@@ -282,6 +282,149 @@ describe("EntraIdNormalizer - Identity Protection", () => {
   });
 });
 
+/*
+ * A risky user (RiskyUsers) is one record a user, dated by
+ * riskLastUpdatedDateTime, which Azure moves - exporting the record again,
+ * under the same id - each time the user's risk changes. Each change is an
+ * event of its own (#12484): its id says when the risk changed, so the
+ * duplicate check no longer takes a later change for a copy of the first,
+ * and the user's id alone - what every change was stored under before - is
+ * looked up beside it. A detection's id and time are its own.
+ */
+describe("EntraIdNormalizer - a risky user's changes of risk", () => {
+  const USER_ID: string = "6a1b2c3d4e5f60718293a4b5c6d7e8f9";
+
+  // A risky user as Graph's riskyUser describes it, its risk changed at `changedAt`.
+  function riskyUser(
+    changedAt: string,
+    overrides: JSONObject = {},
+  ): JSONObject {
+    return entraRiskDetection({
+      activityDateTime: undefined,
+      detectedDateTime: undefined,
+      riskEventType: undefined,
+      riskLevel: "low",
+      riskLastUpdatedDateTime: changedAt,
+      ...overrides,
+    });
+  }
+
+  function read(record: JSONObject): SecurityRecordReading {
+    const reading: SecurityRecordReading | null = readEntraRisk(
+      record,
+      EntraLog.RiskyUsers,
+    );
+
+    expect(reading).not.toBeNull();
+
+    return reading!;
+  }
+
+  test("a change of risk is an event of its own: its id says when the risk changed, the user's id alone looked up beside it", () => {
+    const record: JSONObject = riskyUser("2026-10-30T10:15:00Z");
+    const reading: SecurityRecordReading = read(record);
+
+    expect(reading.eventUid).toBe(
+      `entra:risk:${USER_ID}:2026-10-30T10:15:00.000Z`,
+    );
+    expect(reading.eventUidAliases).toEqual([`entra:risk:${USER_ID}`]);
+    expect(reading.time?.toISOString()).toBe("2026-10-30T10:15:00.000Z");
+
+    const event: NormalizedSecurityEvent = toNormalizedSecurityEvent({
+      reading,
+      vendorName: "Microsoft",
+      productName: "Microsoft Entra ID",
+      raw: record,
+    });
+
+    // Its time no longer moves under its id: its copy is looked for around it.
+    expect(event).not.toHaveProperty("storedTimeRange");
+    expect(event.eventUidAliases).toEqual([`entra:risk:${USER_ID}`]);
+  });
+
+  test("a later change - to high risk, then confirmed compromised - is another event each time; the same export read twice is the same one", () => {
+    const low: SecurityRecordReading = read(riskyUser("2026-10-30T10:15:00Z"));
+    const lowAgain: SecurityRecordReading = read(
+      riskyUser("2026-10-30T10:15:00Z"),
+    );
+    const high: SecurityRecordReading = read(
+      riskyUser("2026-10-30T11:40:00.1234567Z", { riskLevel: "high" }),
+    );
+    const compromised: SecurityRecordReading = read(
+      riskyUser("2026-10-30T12:05:00Z", {
+        riskLevel: "high",
+        riskState: "confirmedCompromised",
+      }),
+    );
+
+    expect(lowAgain.eventUid).toBe(low.eventUid);
+    expect(
+      [low, high, compromised].map((reading: SecurityRecordReading): string => {
+        return reading.eventUid;
+      }),
+    ).toEqual([
+      `entra:risk:${USER_ID}:2026-10-30T10:15:00.000Z`,
+      `entra:risk:${USER_ID}:2026-10-30T11:40:00.123Z`,
+      `entra:risk:${USER_ID}:2026-10-30T12:05:00.000Z`,
+    ]);
+    for (const reading of [low, high, compromised]) {
+      expect(reading.eventUidAliases).toEqual([`entra:risk:${USER_ID}`]);
+    }
+    expect([low.severity, high.severity, compromised.severity]).toEqual([
+      OcsfSeverity.Low,
+      OcsfSeverity.High,
+      OcsfSeverity.Critical,
+    ]);
+  });
+
+  test("from Azure's export, read by Your logs: the same id and alias", () => {
+    const record: JSONObject = riskyUser("2026-10-30T11:40:00Z", {
+      riskLevel: "high",
+    });
+    const exported: SecurityRecordReading | null = readEntraExportRecord(
+      entraExport("RiskyUsers", record),
+    );
+
+    expect(exported?.eventUid).toBe(read(record).eventUid);
+    expect(exported?.eventUidAliases).toEqual([`entra:risk:${USER_ID}`]);
+  });
+
+  test("a detection's id and time are its own: no alias, and when it was detected", () => {
+    const detection: SecurityRecordReading | null = readEntraRisk(
+      entraRiskDetection({ riskLastUpdatedDateTime: "2026-10-30T10:15:00Z" }),
+      EntraLog.UserRiskEvents,
+    );
+
+    expect(detection?.eventUid).toBe(`entra:risk:${USER_ID}`);
+    expect(detection).not.toHaveProperty("eventUidAliases");
+    expect(detection?.time?.toISOString()).toBe("2026-10-30T09:51:00.000Z");
+    expect(
+      toNormalizedSecurityEvent({
+        reading: detection!,
+        vendorName: "Microsoft",
+        productName: "Microsoft Entra ID",
+        raw: entraRiskDetection(),
+      }),
+    ).not.toHaveProperty("storedTimeRange");
+  });
+
+  test("a change with no date a time can be read from keeps the user's id, its copy looked for anywhere", () => {
+    const record: JSONObject = riskyUser("not a date");
+    const reading: SecurityRecordReading = read(record);
+
+    expect(reading.eventUid).toBe(`entra:risk:${USER_ID}`);
+    expect(reading).not.toHaveProperty("eventUidAliases");
+    expect(
+      toNormalizedSecurityEvent({
+        reading,
+        vendorName: "Microsoft",
+        productName: "Microsoft Entra ID",
+        raw: record,
+      }).storedTimeRange,
+    ).toBeNull();
+  });
+});
+
 describe("EntraIdNormalizer - shapes and both paths", () => {
   test("a sign-in and a directory audit are told apart by their fields", () => {
     expect(isEntraSignIn(entraSignIn())).toBe(true);

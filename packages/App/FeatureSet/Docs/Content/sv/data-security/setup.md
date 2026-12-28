@@ -171,7 +171,7 @@ Så den ordning som de flesta team följer är: konfigurationsnivån överallt, 
 
 En skanning läser lite av ett datalager, inom projektets gränser, och slutar efter 8 minuter oavsett vad som återstår. Nästa skanning fortsätter därifrån: den hoppar över ett objekt som inte har ändrats sedan det lästes, om det inte var 7 eller fler dagar sedan.
 
-- **Buckets och containrar** provtas efter sort, inte efter antal. Objektnamnen listas först, högst tio gånger så många som skanningen får läsa och aldrig fler än 200 000. Varje namn blir sitt mönster, där datum, UUID:n, långa hexsekvenser och tal blir `*`, så `exports/2026-10-27/users-0001.csv` blir `exports/*/users-*.csv`. De senaste objekten för varje mönster läses, ett av varje innan ett andra av något, och högst 5 av ett och samma mönster. Varje objekt läses från början: högst **Byte per objekt** av det, och **Byte per skanning** totalt. En skanning provtar högst 10 containrar i ett Azure-lagringskonto.
+- **Buckets och containrar** provtas efter sort, inte efter antal. Objektnamnen listas först, högst tio gånger så många som skanningen får läsa och aldrig fler än 200 000. Varje namn blir sitt mönster, där datum, UUID:n, långa hexsekvenser och tal blir `*`, så `exports/2026-10-27/users-0001.csv` blir `exports/*/users-*.csv`. De senaste objekten för varje mönster läses, ett av varje innan ett andra av något, och högst 5 av ett och samma mönster. Nästa skanning börjar med de mönster som den här inte hann med. En bucket eller container med fler objekt än en skanning listar behöver flera skanningar, som var och en fortsätter efter det sista namnet från den förra: med standardgränserna behöver 1 000 000 objekt högst 70 skanningar, och fler bara där en skanning inte kan läsa ett objekt av varje mönster. En sådan skanning tittar också i mapparna, med en fjärdedel av sina listförfrågningar, så att en mapp sällan väntar tills alla namn före den har listats. Av mappar som bara skiljer sig genom ett datum, ett tal eller ett ID tittar den i den sista efter namn. Varje objekt läses från början: högst **Byte per objekt** av det, och **Byte per skanning** totalt. En skanning provtar högst 10 containrar i ett Azure-lagringskonto, alla tillsammans inom samma gränser, och nästa börjar med dem som den inte hann med. För att utelämna en container lägger du till dess namn med ett snedstreck, till exempel `backups/`, i datalagrets **Skanningsundantag**.
 - **Filer läses som det de är.** CSV och TSV per kolumn, JSON och JSON lines per sökväg, `.env`, `.ini`, `.properties`, TOML och YAML per nyckel, XML och HTML som sin text, Word-, Excel- och PowerPoint-filer efter sin text och sina celler, och allt annat som fritext. En gzip-fil packas upp först. Bilder, Parquet, Avro, PDF och andra binära format läses inte, och skanningen säger det.
 - **Dataset och databaser** läses tabell för tabell: högst **Tabeller per skanning** tabeller, och **Rader per tabell** rader från varje.
 - **Sökkluster** läses index för index, så som en databas läses tabell för tabell: högst **Tabeller per skanning** index och **Rader per tabell** dokument ur varje, de nyaste först där indexet har en `@timestamp`. En dataström läses som ett index, och index vars namn bara skiljer sig i datum eller tal, som `logs-2026.11.26` och `logs-2026.11.27`, som ett, vid det nyaste som innehåller dokument. Klustrets egna index, vars namn börjar med en punkt, läses inte. Varje begäran är en GET, så skanningen kan inte skriva till klustret, vad dess användare än får göra.
@@ -186,6 +186,8 @@ Datasäkerhet provtar PostgreSQL-, MySQL- och SQL Server-databaser, och Elastics
 
 - **Från OneUptimes workers.** I datalagrets **Inställningar** sätter du **Anslutningssträng** till en som bara kan läsa, som `postgresql://reader:password@db.internal:5432/app`, eller `https://reader:password@search.internal:9200` för ett sökkluster. Den krypteras i vila och returneras aldrig av API:t. Ge den en användare som kan läsa och inget annat. I OneUptime Cloud når dess workers bara adresser på internet.
 - **Från en sond i ditt nätverk.** Välj sonden under **Skanna från sond**, och ange i **Anslutningsvariabel för sond** namnet på den miljövariabel på sonden som innehåller anslutningssträngen. Sonden läser datalagret inifrån ditt nätverk och skickar bara tillbaka det den hittade: anslutningssträngen når aldrig OneUptime. Se [Anpassade sonder](/docs/probe/custom-probe) för att köra en sond. En sond från en tidigare version får bara databaser: Uppdatera den så att den skannar ett sökkluster.
+
+En anslutningssträng till PostgreSQL eller MySQL begär TLS och säger vad som kontrolleras, som den gör för Dataobserverbarhet: se [TLS till PostgreSQL, Redshift och MySQL](/docs/data-observability/connect#tls-till-postgresql-redshift-och-mysql).
 
 ### Ett sökklusters anslutningssträng
 
@@ -266,11 +268,11 @@ Det sparar aldrig ett råvärde. Varje sorts värde maskeras så att en person k
 | En dokumentmärkning | Märkningen som den är skriven, som "Confidential": den säger vad dokumentet är |
 | Allt annat | Dess två till fyra sista tecken, med avgränsarna kvar, som `***-**-6789` |
 
-Stäng av **Spara maskerade prov** i projektets inställningar för att bara spara antal: från nästa skanning av varje datalager sparar fynden som den skriver inga prov.
+Stäng av **Spara maskerade prov** i projektets inställningar för att bara spara antal. Då tas proven bort ur alla projektets fynd, även i datalager som inte längre skannas, och en skanning som pågår sparar inga. Slår du på det igen får ett fynd prov från nästa skanning av sitt datalager.
 
 Kopior av data mellan datalager hittas med fingeravtryck, inte med värden: 128 tal på 16 bitar för varje datatyp, hashade med en nyckel som är projektets egen (se [Så förblir fingeravtrycken privata](/docs/data-security/flows-access-residency#hur-fingeravtrycken-förblir-privata)).
 
-Ett fynd räknas till sitt datalager i 30 dagar efter att en skanning senast såg det, eftersom ett prov kan missa det som fortfarande finns där. Ett fynd som inte har setts på 90 dagar tas bort. Ett datalager har högst 2 000 fynd.
+Ett fynd räknas till sitt datalager i 30 dagar efter att en skanning senast såg det, eftersom ett prov kan missa det som fortfarande finns där. Om ett datalager skannas mer sällan än var 15:e dag räknas även det som de två senaste skanningarna såg. Ett datalager som det tar flera skanningar att läsa helt behåller sina fynd tills det har lästs helt två gånger till utan dem. Ett fynd som inte har setts på 90 dagar tas bort när det inte längre räknas. Ett datalager har högst 2 000 fynd.
 
 ## Inställningar
 
@@ -284,10 +286,10 @@ Inställningarna för Datasäkerhet är en uppsättning per projekt, i avsnittet
 | **Hitta namn och gatuadresser** | På | Läser fritext efter personnamn och gatuadresser med en liten modell inne i skannern. Det är inte OneUptime AI, och texten lämnar aldrig skannern. Se [Namn och gatuadresser i fritext](/docs/data-security/data-types#namn-och-gatuadresser-i-fritext). |
 | **Hitta namn och gatuadresser i telemetri** | Av | Telemetriskanningen varje timme läser också loggtexter, undantagsmeddelanden och AI-konversationer med modellen, upp till en minut i timmen. Bara medan inställningen ovan är på. |
 | **Spara maskerade prov** | På | Sparar upp till tre maskerade prov med varje fynd. När den är av sparas bara antal. |
-| **Öppna säkerhetsärenden** | På | Öppnar ett säkerhetsärende, grupperat per datalager, när ett kritiskt problem öppnas. |
-| **Skapa larm** | Av | Skapar ett larm, som når den som har jour, när ett kritiskt problem öppnas. |
+| **Öppna säkerhetsärenden** | På | Öppnar ett säkerhetsärende, grupperat per datalager, när ett problem öppnas som kritiskt eller blir kritiskt. |
+| **Skapa larm** | Av | Skapar ett larm, som når den som har jour, när ett problem öppnas som kritiskt eller blir kritiskt. |
 | **Larmallvar** | Tom | Allvarlighetsgraden för de larmen. Tom betyder projektets allvarligaste. |
-| **Deklarera incidenter** | Av | Deklarerar en incident, som din incidentprocess hanterar, när ett kritiskt problem öppnas. |
+| **Deklarera incidenter** | Av | Deklarerar en incident, som din incidentprocess hanterar, när ett problem öppnas som kritiskt eller blir kritiskt. |
 | **Incidentallvar** | Tom | Allvarlighetsgraden för de incidenterna. Tom betyder projektets allvarligaste. |
 | **Avisera ägare** | På | Skickar e-post till ett datalagers ägare när ett problem öppnas på det. |
 | **Objekt per skanning** | 2 000 | Det högsta antalet objekt som en skanning av en bucket läser, från 10 till 50 000. |
@@ -307,7 +309,7 @@ Skanningen säger varför: "Innehållsskanning kräver anslutningens innehållsb
 :::
 
 :::details En kontroll säger att den inte kan avgöra
-Ett faktum som läsaren inte kunde läsa - en behörighet som rollen inte har, ett API som inte är påslaget - är okänt, aldrig gissat. Dess kontroll rapporterar att den inte kan avgöra, och ett problem som den öppnade förblir öppet: ingen får dra slutsatsen att ett problem är åtgärdat för att OneUptime inte kunde titta. Konfigurationsläsningens varningar säger vad den inte kunde läsa. Kör anslutningens kommando igen för att bevilja det som saknas.
+Ett faktum som läsaren inte kunde läsa - en behörighet som rollen inte har, ett API som inte är påslaget - är okänt, aldrig gissat. Dess kontroll rapporterar att den inte kan avgöra, och ett problem som den öppnade förblir öppet: ingen får dra slutsatsen att ett problem är åtgärdat för att OneUptime inte kunde titta. Konfigurationsläsningens varningar säger vad den inte kunde läsa, och det gör även problemets **Tidslinje**. Kör anslutningens kommando igen för att bevilja det som saknas.
 :::
 
 :::details Ett datalagers exponering visar Kan inte kontrolleras

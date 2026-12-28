@@ -14,7 +14,7 @@ An API monitor calls an HTTP endpoint on a schedule, with the method, headers an
 
 ## How it works
 
-On each check, a probe sends the request, follows any redirects, and records the status code, the response time, the headers and the body. A request that fails, times out, answers with a `4xx` or `5xx` status, or takes longer than 10 seconds is tried again, up to the number of retries you allow. OneUptime then runs the result through the monitor's criteria.
+On each check, a probe sends the request, follows any redirects, and records the status code, the response time, the headers and the body. A request that fails, times out, answers with a `4xx` or `5xx` status, or takes longer than 10 seconds is tried again, up to the number of retries you allow, unless the monitor's criteria accept that answer as it is. OneUptime then runs the result through the monitor's criteria.
 
 ```mermaid title="One check of an API"
 sequenceDiagram
@@ -35,7 +35,7 @@ A probe that has lost its own network connection reports no result, so it cannot
 ## Before you begin
 
 - **A role that can create monitors**: Project Owner, Project Admin, Project Member, Monitor Admin or Monitor Member, or a custom role with the Create Monitor permission.
-- **A probe that can reach the API.** Your project's default probes are picked for every new monitor. If a firewall sits in front of the API, allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). An API on a private network needs a [custom probe](/docs/probe/custom-probe) inside that network, allowed to reach private addresses: see [Private Network Access](/docs/self-hosted/private-network-access).
+- **A probe that can reach the API.** Your project's default probes are picked for every new monitor. If a firewall sits in front of the API, allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). The checks carry the `User-Agent` `OneUptime-Probe/<version>`, unless the monitor sets one of its own, so a bot filter can let them in by `OneUptime-Probe`. Any client can send that name, so go by the addresses where you know them. An API on a private network needs a [custom probe](/docs/probe/custom-probe) inside that network, allowed to reach private addresses: see [Private Network Access](/docs/self-hosted/private-network-access).
 - **Credentials as monitor secrets.** If the API needs a key or a token, store it as a [monitor secret](/docs/monitor/monitor-secrets) first, so the monitor only holds a reference to it.
 
 ## Create an API monitor
@@ -98,7 +98,7 @@ Use `{{random}}` the same way: `https://api.example.com/health?nocache={{random}
 
 ### API Request Type
 
-The HTTP method to send. **GET** is the default; the others are **POST**, **PUT**, **PATCH**, **DELETE** and **HEAD**. If a **HEAD** request is answered with a `4xx` or `5xx` status, the probe repeats it as a `GET`.
+The HTTP method to send. **GET** is the default; the others are **POST**, **PUT**, **PATCH**, **DELETE** and **HEAD**. If a **HEAD** request is answered with a `4xx` or `5xx` status, the probe repeats it as a `GET`. After a server answers `HEAD` with `405` or `501`, that monitor sends `GET` straight away for the next hour.
 
 ### More fields
 
@@ -150,9 +150,9 @@ The client certificate is only presented while the request stays on the URL's or
 
 #### Retries and timeouts
 
-**Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. The probe waits one second between attempts, and every attempt gets the full **Request Timeout (seconds)**.
+**Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. The probe waits one second between attempts. A check fits in 90% of the monitoring interval: every attempt gets the full **Request Timeout (seconds)**, or what is left of that time when it is less, and a failed attempt is retried only when there is time left for another as long. A monitor checked every minute, with the 60-second default, gets one attempt of 54 seconds when nothing answers.
 
-These failures are retried: connection errors, timeouts, `4xx` and `5xx` responses, and responses slower than 10 seconds. These are not, because trying again cannot change them: an invalid or blocked URL, more than 10 redirects, and a response larger than 512 KiB.
+These failures are retried: connection errors, timeouts, `4xx` and `5xx` responses, and responses slower than 10 seconds. These are not, because trying again cannot change them: an invalid or blocked URL, more than 10 redirects, and a response larger than 512 KiB. Nor is a `4xx` or `5xx` status your criteria count as online, such as the `401` of a page behind a sign-in or the `404` of an address that must stay gone. A response slower than 10 seconds is retried only when a criteria reads the response time.
 
 ## Criteria
 
@@ -232,7 +232,7 @@ To ride out a restart, turn on **Evaluate this criteria over a period of time** 
 ## Troubleshooting
 
 :::details The API answers my requests, but the monitor is offline
-The probe got a different answer than you. The incident's root cause, and **Monitoring Logs** on the monitor, show what the probe saw. Check that the probe sends what the API expects: the method, the `Authorization` header, the body. A firewall or a rate limiter in front of the API may also block the probes: allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses).
+The probe got a different answer than you. The incident's root cause, and **Monitoring Logs** on the monitor, show what the probe saw. Check that the probe sends what the API expects: the method, the `Authorization` header, the body. A firewall or a rate limiter in front of the API may also block the probes: allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). A bot filter can also let the checks in by the `User-Agent` they carry, `OneUptime-Probe/<version>`.
 :::
 
 :::details The monitor sends `{{monitorSecrets.NAME}}` literally

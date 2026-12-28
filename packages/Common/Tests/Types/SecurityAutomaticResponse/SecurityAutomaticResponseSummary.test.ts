@@ -52,10 +52,12 @@ describe("the trial run's summary", () => {
         {
           value: "198.51.100.7",
           outcome: SecurityAutomaticResponseOutcome.StoppedAtLimit,
+          createdAt: new Date("2026-11-22T08:05:00.000Z"),
         },
         {
           value: "198.51.100.8",
           outcome: SecurityAutomaticResponseOutcome.StoppedAtLimit,
+          createdAt: new Date("2026-11-22T09:05:00.000Z"),
         },
         // #11389: through a private proxy nothing vouches for, twice: one address.
         {
@@ -75,7 +77,66 @@ describe("the trial run's summary", () => {
       sparedCannotTell: 1,
       sparedUnvouchedProxy: 1,
       wouldHaveStopped: 2,
+      wouldHaveStoppedAddresses: 2,
     });
+  });
+
+  test("counts stopped hours and addresses past the hourly limit separately", () => {
+    const oneHourRows: Array<{
+      value: string;
+      outcome: SecurityAutomaticResponseOutcome;
+      createdAt: Date;
+    }> = [
+      ...Array.from({ length: 50 }, (_v: unknown, index: number) => {
+        return {
+          value: `198.51.100.${index}`,
+          outcome: SecurityAutomaticResponseOutcome.Blocked,
+          createdAt: new Date(Date.UTC(2026, 10, 22, 10, 0, index % 60)),
+        };
+      }),
+      ...Array.from({ length: 300 }, (_v: unknown, index: number) => {
+        return {
+          value: `203.0.${Math.floor(index / 256)}.${index % 256}`,
+          outcome: SecurityAutomaticResponseOutcome.StoppedAtLimit,
+          createdAt: new Date(
+            Date.UTC(2026, 10, 22, 10, 1 + Math.floor(index / 60), index % 60),
+          ),
+        };
+      }),
+    ];
+
+    expect(summarizeSecurityAutomaticResponseTrial(oneHourRows)).toEqual(
+      expect.objectContaining({
+        wouldActOn: 50,
+        wouldHaveStopped: 1,
+        wouldHaveStoppedAddresses: 300,
+      }),
+    );
+
+    const twoHourRows: Array<{
+      value: string;
+      outcome: SecurityAutomaticResponseOutcome;
+      createdAt: Date;
+    }> = [
+      ...oneHourRows,
+      ...Array.from({ length: 300 }, (_v: unknown, index: number) => {
+        return {
+          value: `203.1.${Math.floor(index / 256)}.${index % 256}`,
+          outcome: SecurityAutomaticResponseOutcome.StoppedAtLimit,
+          createdAt: new Date(
+            Date.UTC(2026, 10, 22, 11, 2 + Math.floor(index / 60), index % 60),
+          ),
+        };
+      }),
+    ];
+
+    expect(summarizeSecurityAutomaticResponseTrial(twoHourRows)).toEqual(
+      expect.objectContaining({
+        wouldActOn: 50,
+        wouldHaveStopped: 2,
+        wouldHaveStoppedAddresses: 600,
+      }),
+    );
   });
 
   test("a trial that saw nothing says nothing would have happened", () => {
@@ -87,6 +148,7 @@ describe("the trial run's summary", () => {
       sparedCannotTell: 0,
       sparedUnvouchedProxy: 0,
       wouldHaveStopped: 0,
+      wouldHaveStoppedAddresses: 0,
     });
   });
 

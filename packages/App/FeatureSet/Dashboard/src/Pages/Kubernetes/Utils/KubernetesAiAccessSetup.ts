@@ -6,6 +6,8 @@ import {
   AGENT_AI_FIXES_SETTING_VALUES,
   AgentAiFixesMode,
 } from "Common/Types/AI/AgentAiSettings";
+import { isKubernetesNamespaceName } from "Common/Types/Kubernetes/Compliance/KubernetesComplianceFramework";
+import { getKubernetesAgentChartVersionFlagSuffix } from "Common/Types/Kubernetes/KubernetesAgentChartVersion";
 import {
   KUBERNETES_AGENT_HELM_NAMESPACE,
   KUBERNETES_AGENT_HELM_RELEASE,
@@ -125,8 +127,10 @@ export interface AiAgentHelmCommands {
  * Every command starts with `helm repo update`: a cached chart index
  * resolves the old chart, whose values schema refuses aiAgent.* with
  * "Additional property aiAgent is not allowed" — which reads as "this
- * feature does not exist". Each command is complete on its own. No chart
- * version is named: published charts carry the OneUptime version.
+ * feature does not exist". Each command is complete on its own. When
+ * serverVersion is a release, --version pins the chart to that release so
+ * the Kubernetes AI agent stays on the release this OneUptime runs (#13276);
+ * a development or pre-release build omits --version.
  *
  * Every command that sets fixes names investigation too: a release that
  * names either one hands both to the agent, so an unnamed investigation
@@ -135,9 +139,12 @@ export interface AiAgentHelmCommands {
  */
 export function getAiAgentHelmCommands(
   settings: AiAgentChartSettings = AI_AGENT_DEFAULT_FIXES_ON_SETTINGS,
+  serverVersion?: unknown,
 ): AiAgentHelmCommands {
+  const versionFlag: string =
+    getKubernetesAgentChartVersionFlagSuffix(serverVersion);
   const install: string = `helm repo update
-helm upgrade ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent \\
+helm upgrade ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent${versionFlag} \\
   --namespace ${KUBERNETES_AGENT_HELM_NAMESPACE} ${KUBERNETES_AGENT_KEEP_VALUES_FLAG} \\
   --set aiAgent.enabled=true`;
   const settingsFlags: string = getAiAgentSettingsFlags(settings);
@@ -158,14 +165,14 @@ helm upgrade ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent \\
 
 /*
  * Where to look when the agent is offline. The namespace is the one the
- * agent last reported for its own pod (posture.podNamespace) when it did,
- * otherwise the install instructions' namespace.
+ * agent last reported for its own pod (posture.podNamespace) when that is a
+ * namespace's name, otherwise the install instructions' namespace.
  */
 export function getAiAgentLogsCommand(namespace?: string | undefined): string {
-  const podNamespace: string =
-    typeof namespace === "string" && namespace.trim().length > 0
-      ? namespace.trim()
-      : KUBERNETES_AGENT_HELM_NAMESPACE;
+  const reported: string = namespace?.trim() || "";
+  const podNamespace: string = isKubernetesNamespaceName(reported)
+    ? reported
+    : KUBERNETES_AGENT_HELM_NAMESPACE;
 
   return `kubectl logs -n ${podNamespace} -l component=${KUBERNETES_AI_AGENT_COMPONENT} --tail=100`;
 }

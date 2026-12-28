@@ -52,3 +52,8 @@ JavaScriptSDK/src/cli/server-monitor/out/scripts/prettify/*
 
 # Docs pages: Prettier's Markdown breaks their callouts, containers and code samples.
 packages/App/FeatureSet/Docs/Content/**/*.md
+
+# The SDK's generated models, written by `oneuptime generate ts-sdk` (CI fails when they differ from what it writes),
+# and descriptors laid out one mistake to a line, which its GeneratedTypes test compiles on purpose.
+packages/SDK/src/generated/
+packages/SDK/Tests/Fixtures/Uncompiled/

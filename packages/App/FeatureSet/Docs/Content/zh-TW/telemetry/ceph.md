@@ -263,7 +263,7 @@ docker compose down
 
 ## AI 代理程式
 
-代理程式的 `docker-compose.yml` 也會執行 **Ceph AI 代理程式**，也就是 `oneuptime-ceph-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`）。當 OneUptime AI 調查此叢集上的事件或警示時，會透過它執行唯讀的 `ceph` 命令——`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`——並且只在你允許時套用修正，例如將 OSD 重新標記為 in 或清除 `noout`。它和 Collector 一樣，註冊為名為 `CEPH_CLUSTER_NAME` 的叢集，並顯示在 OneUptime 中該叢集的 **人工智慧 → AI 代理程式** 頁面上。
+代理程式的 `docker-compose.yml` 也會執行 **Ceph AI 代理程式**，也就是 `oneuptime-ceph-ai-agent`（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。當 OneUptime AI 調查此叢集上的事件或警示時，會透過它執行唯讀的 `ceph` 命令——`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`——並且只在你允許時套用修正，例如將 OSD 重新標記為 in 或清除 `noout`。它和 Collector 一樣，註冊為名為 `CEPH_CLUSTER_NAME` 的叢集，並顯示在 OneUptime 中該叢集的 **人工智慧 → AI 代理程式** 頁面上。
 
 - **AI 調查預設為開啟。** 代理程式連線後，OneUptime AI 會用它來調查該叢集上的事件和警示，叢集的 **概覽** 會顯示代理程式的狀態。若要停止，請在代理程式執行的位置設定 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理程式頁面上 **AI 可以執行的操作** 下的 **變更** 會顯示方法），或不安裝代理程式。
 - **它自己的 Ceph 用戶端就是硬性界限。** 它以 `client.oneuptime-ai` 身分連線，使用叢集的最小 `ceph.conf` 和該用戶端的金鑰圈，兩者放在 `docker-compose.yml` 旁邊的 `ceph/` 資料夾中（以唯讀方式掛載到 `/etc/ceph`）。只有讀取 caps 時，它執行的任何命令都無法變更叢集。全新安裝時，`install.sh` 會提議建立該用戶端；再次執行時絕不會建立。切勿將 admin 金鑰圈放進該資料夾。

@@ -7,7 +7,7 @@ import {
   PageSearchPermission,
   PageSearchSection,
   PageSearchSetting,
-} from "./PageSearchIndex";
+} from "./PageSearchTypes";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -296,6 +296,30 @@ const isGateOpen: (
 
   return true;
 };
+
+/*
+ * A record's pages as Search offers them in this project (#9204): one its
+ * menu lists only behind a gate - a status page's Monitor Group Rules, only
+ * where the project has monitor groups turned on (#13431) - while the gate
+ * is open, as the pages that need no record wait for theirs. With no
+ * availability yet, none behind a gate is offered.
+ */
+export function withRecordPagesOffered<
+  T extends { pages: Array<{ gate?: PageSearchGate | undefined }> },
+>(kind: T, availability: PageSearchAvailability | null): T {
+  return {
+    ...kind,
+    pages: kind.pages.filter(
+      (page: { gate?: PageSearchGate | undefined }): boolean => {
+        if (!page.gate) {
+          return true;
+        }
+
+        return availability !== null && isGateOpen(page.gate, availability);
+      },
+    ),
+  };
+}
 
 const isActionAllowed: (
   action: PageSearchAction,

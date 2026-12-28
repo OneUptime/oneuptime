@@ -244,8 +244,14 @@ describe("the Microsoft Teams column, in every language", () => {
       expect(bodyRows.length).toBeGreaterThan(0);
 
       for (const row of bodyRows) {
-        const teamsSwitch: HTMLElement =
-          within(row).getAllByRole("switch")[MICROSOFT_TEAMS_COLUMN]!;
+        /*
+         * The column's own cell, after the event's: a row whose event has
+         * no WhatsApp template has no WhatsApp switch, so counting switches
+         * would read the column after it.
+         */
+        const teamsSwitch: HTMLElement = within(
+          row.children[MICROSOFT_TEAMS_COLUMN + 1] as HTMLElement,
+        ).getByRole("switch");
         const name: string = teamsSwitch.getAttribute("aria-label") || "";
 
         expect(teamsSwitch).toHaveAttribute("aria-checked", "true");

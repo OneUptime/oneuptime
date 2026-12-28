@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-Importér logins, mappeændringer og risikoregistreringer fra [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) i OneUptimes sikkerhedsbegivenheder og, hvis du vil, de logins, apps foretager i baggrunden, og aktiviteten i Exchange, SharePoint, OneDrive og Teams fra [Microsoft 365-auditloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Der søger du i dem ved siden af dine logs, traces og metrikker, korrelerer dem med alle andre kilder og kalder vagten op for dem, der betyder noget. OneUptime læser dem med en appregistrering, som du opretter, og ændrer intet i din lejer.
+Importér logins, mappeændringer og risikoregistreringer fra [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) i OneUptimes sikkerhedsbegivenheder og, hvis du vil, de logins, apps foretager i baggrunden, og aktiviteten i Exchange, SharePoint, OneDrive og Teams fra [Microsoft 365-auditloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Der søger du i dem ved siden af dine logs, traces og metrikker, korrelerer dem med alle andre kilder og kalder vagten op for dem, der betyder noget. OneUptime læser dem med en appregistrering, som du opretter, og ændrer intet i din lejer, medmindre du lader dine [playbooks](/docs/telemetry/security-cases#inddæmning) suspendere brugere og logge dem ud der.
 
 :::cards
 - [Opsæt forbindelsen](#opsæt-forbindelsen): En appregistrering, dens tilladelser og forbindelsens formular.
 - [Hvad der importeres](#hvad-der-importeres): Hvilke poster, og hvordan hver bliver en sikkerhedsbegivenhed.
-- [Sådan fungerer polling](#sådan-fungerer-polling): Det vindue, hver poll læser, og hvorfor det overlapper det forrige med 30 minutter.
+- [Sådan fungerer polling](#sådan-fungerer-polling): Det vindue, hver poll læser, og hvorfor det overlapper det forrige med 10 minutter.
 - [Fejlfinding](#fejlfinding): Hvad hver fejl betyder, og hvad du skal ændre.
 :::
 
@@ -92,7 +92,7 @@ Med **Microsoft 365-auditlog** slået til importeres de poster, et sikkerhedstea
 | En Exchange-cmdlet, som `New-InboxRule` eller `Set-Mailbox`, en indbakkeregel oprettet i Outlook, eller mail sendt som en anden | API Activity (`6003`) | Medium, når den videresender mail, med `microsoft365.forwardsMail` sat til `true` |
 | En tildelt postkassetilladelse, som `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | En fil delt i SharePoint eller OneDrive | File Hosting Activity (`6006`) | Low med en gæst eller et link, som alle kan åbne, med `microsoft365.sharedOutside` sat til `true` |
-| En administrator af en webstedssamling tilføjet eller fjernet | User Access Management (`3005`) | Low |
+| En administrator af en webstedssamling tilføjet eller fjernet | User Access Management (`3005`) | Low, når en tilføjes, Informational, når en fjernes |
 | Mail med malware eller phishing fundet af Microsoft Defender for Office 365 | Detection Finding (`2004`) | High for malware, Medium for phishing |
 | En advarsel, som Microsoft 365 udløste | Detection Finding (`2004`) | Advarslens egen |
 | En app, en bot eller en connector tilføjet til et team | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ De samme logins, mappeændringer og risikoregistreringer kan også nå OneUptime
 
 - **Poster læses efter, hvornår Entra ID registrerede dem**, `activityDateTime` for en ændring, `createdDateTime` for et login og `detectedDateTime` for en risikoregistrering.
 - **Den første poll ser 24 timer tilbage**, så en ny forbindelse straks viser sine nylige poster.
-- **Hver senere poll starter 30 minutter før den gemte markør.** Microsoft dokumenterer, at begge logs ankommer minutter for sent, så overlappet læser en forsinket post ved den næste poll, og dubletter kasseres efter post-id i projektet.
+- **Hver senere poll starter 10 minutter før den gemte markør.** Microsoft dokumenterer, at begge logs ankommer minutter for sent, så overlappet læser en forsinket post ved den næste poll, og dubletter kasseres efter post-id i projektet. En gang i timen læser én poll også de 3 timer før markøren igen, og dens tjek **Read late records** fortæller, hvad den fandt, så en post, som Microsoft gør læsbar op til 2 timer for sent, læses inden for cirka en time.
 - **En poll læser højst 24 timer forbi markøren.** En forbindelse, hvis markør er kommet bagud, indhenter i en række vinduer på 24 timer.
 - **En lejer uden Microsoft Entra ID P1 eller P2** importerer sine mappeændringer, og hver kørsels kontrol **Read sign-ins** advarer om, at logins ikke blev læst.
 - **En mislykket kørsel ændrer intet.** Efter en netværksfejl eller en fejlstatus fra Graph forbliver markøren og vindueslængden, som de var, og den næste poll læser det samme vindue igen. Den eneste undtagelse er en anmodning, der fik timeout: markøren bliver, men det næste vindue er halvt så langt, fordi et vindue, der er for tungt til at blive besvaret i tide, ville få timeout ved hvert forsøg.

@@ -91,6 +91,7 @@ Copilot 只从其代理功能导出 OpenTelemetry：VS Code 的聊天和代理�
 
 - **每个键也会以 `resource.` 前缀形式读取。** OTLP 摄取会把资源属性存放在该前缀下，因此 `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` 会以 `resource.team.id` 的形式到达。不带前缀的键优先尝试，因此 span 上的值胜过整个进程上的值。
 - **调用有邮箱时，用量标签页显示人员的邮箱，否则显示 ID。** 显示同一邮箱的行会合并，因此一位工程师用两台机器也只占一行。
+- **没有指明是谁的调用，会计入其会话的用量指标所指明的人。** Gemini CLI 把 `user.email` 放在指标上而不是调用上，会话的 ID 则两者都有。如果你的角色可以读取追踪但不能读取指标，用量标签页会把这类调用计入 **未归属** 。
 - **被清除规则隐藏的人员或团队不会分摊任何用量。** 邮箱被规则隐藏的调用，若规则保留了完整的 ID，则按 ID 显示。否则，无论规则是脱敏、掩码还是哈希处理，用量标签页都将其计入被清除规则隐藏的用量这一行。
 - **只从 AI 调用中读取身份。** `user.id`、`user.email` 和 `team.id` 是浏览器和后端 span 也会携带的通用键；只有已被识别为 AI 调用的 span 才会填入这些列。
 - **不会从日志记录中读取身份。** 这对 Codex 很重要，因为它只在日志上放置 `user.email`。
@@ -185,14 +186,13 @@ OneUptime 还会从 `gen_ai.client.token.usage`、`gen_ai.client.token.count`、
 | GitHub Copilot | 关闭：`captureContent`，托管设置可以用 `lockCaptureContent` 锁定 |
 | LiteLLM | 使用默认的 `otel` 回调时开启（用 `turn_off_message_logging` 关闭）；在 OpenTelemetry v2 模式下关闭 |
 
-Codex 默认还会把它的指标发送给 OpenAI：请参阅 [OpenAI Codex](/docs/telemetry/openai-codex)。在你有意采集内容的地方，追踪的 **清理规则** 和 **丢弃过滤器** 会像对其他遥测一样对其生效。
+Codex 默认还会把它的指标发送给 OpenAI：请参阅 [OpenAI Codex](/docs/telemetry/openai-codex)。在你有意采集内容的地方，请用内容到达之处的规则，在存储前将其屏蔽或丢弃。Claude Code、Cursor、Codex 和 Gemini CLI 以日志事件发送内容，所以适用的是日志的 **清理规则** 和 **丢弃过滤器**，两者都在 **日志 → 设置** 下。工具或网关放在 span 上的内容，适用的是 **追踪 → 设置** 下追踪自己的规则。一边的规则不会影响另一边：请参阅 [清理敏感数据](/docs/telemetry/drop-filters-and-scrub-rules#清理敏感数据)。
 
 ## OneUptime 尚未做到的事
 
 - **除了 Cursor 的，没有编程工具的管理 API 连接器。** OneUptime 会读取这些工具背后的 OpenAI、Anthropic、Azure、Bedrock 和 Vertex AI 账户，以及 Cursor 团队的 Admin API（ [AI 提供商账户](/docs/telemetry/ai-provider-accounts) ），但不会读取 GitHub 的 Copilot 计费，以及 Windsurf 或 JetBrains 的 API。
 - **除非工具报告，否则成本是估算值。** 报告的成本会原样使用；否则 OneUptime 按标价为 token 计价。Cursor 的 `cursor.cost.usage` 本身就是估算值。
 - **不会读取日志记录上的身份。** Codex 只在日志上发送的 `user.email` 不会与支出关联。
-- **尚未读取 Cursor 的 `cursor.user.email`** ，因此 Cursor 用户显示为其整数 `cursor.user.id`。
 - **Codex 的 span 不指明模型** ，因此 OneUptime 无法为其计价：Codex 显示按人员的 token，其成本只出现在总数中。
 - **工具变化很快。** 如果本页说某个工具没有导出功能，请在围绕网关构建之前查看其最新文档。
 

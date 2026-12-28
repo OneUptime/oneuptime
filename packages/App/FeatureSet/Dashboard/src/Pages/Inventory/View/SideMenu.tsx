@@ -75,7 +75,7 @@ const InventoryItemSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           },
-          icon: IconProp.Workflow,
+          icon: IconProp.Waterfall,
         },
         {
           link: {

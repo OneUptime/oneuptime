@@ -23,6 +23,12 @@
 # ContainerAgentLogSeverity.test.js, and agent-log-severity-behaviour.sh in the
 # real collector, on the version the chart pins and on 0.96.0.
 #
+# Issue #12463 runs each reader that searches the whole line once: the general
+# read's preamble and level field and slog's read are no route's test, but
+# regex_parsers whose patterns match every line, each followed by a router
+# that checks what it read. Every route the router tests a line on is
+# anchored at the start of the line.
+#
 # The patterns read the rendered collector config with the ConfigMap's own
 # indent stripped: a receiver at 2, its operators at 6, an operator's keys at
 # 8, a route's at 12. They are single-quoted, so a backslash is the regex's own.
@@ -39,7 +45,33 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n        id: severity-router\n        routes:\n(?:[ ]*#[^\n]*\n)*          - output: severity-parser\n            expr: ''attributes\["severity_text"\] != nil''\n(?:[ ]*#[^\n]*\n)*          - output: parse-klog-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: add-exception-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: add-warning-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-numeric-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-mongodb-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-cnpg-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-clef-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: add-clef-information\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-redis-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-nest-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-logrus-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-mysql-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-jul-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-sidekiq-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-php-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-gitea-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-severity-from-body\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-slog-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: add-fallback-severity\n            expr: ''attributes\["log\.iostream"\] != "stderr"''\n(?:[ ]*#[^\n]*\n)*        default: severity-unspecified\n'
+          pattern: '\n        id: severity-router\n        routes:\n(?:[ ]*#[^\n]*\n)*          - output: severity-parser\n            expr: ''attributes\["severity_text"\] != nil''\n(?:[ ]*#[^\n]*\n)*          - output: parse-klog-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: add-exception-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: add-warning-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-numeric-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-mongodb-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-cnpg-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-clef-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: add-clef-information\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-redis-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-nest-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-logrus-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-mysql-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-jul-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-sidekiq-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-php-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*          - output: parse-gitea-severity\n            expr: [^\n]+\n(?:[ ]*#[^\n]*\n)*        default: parse-severity-from-body\n'
+      # A line none of them reads goes to the general read's preamble, then
+      # its level field, then slog's levels, each read once and checked, and
+      # with nothing read to INFO on stdout and to no severity on stderr.
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n      - type: regex_parser\n        id: parse-severity-from-body\n        regex: ''\(\?i\)\^\(\?:[^\n]*\)\?''\n        parse_from: body\n        output: severity-preamble-read\n      - type: router\n        id: severity-preamble-read\n        routes:\n          - output: severity-parser\n            expr: ''attributes\["severity_text"\] != ""''\n        default: parse-severity-field\n(?:[ ]*#[^\n]*\n)*      - type: regex_parser\n        id: parse-severity-field\n        regex: ''\(\?i\)\^\(\?:\[\\s\\S\]\*\?[^\n]*\)\?''\n        parse_from: body\n        output: severity-field-read\n      - type: router\n        id: severity-field-read\n        routes:\n          - output: severity-parser\n            expr: ''attributes\["severity_text"\] != ""''\n        default: parse-slog-severity\n(?:[ ]*#[^\n]*\n)*      - type: regex_parser\n        id: parse-slog-severity\n        regex: ''\^\(\?:\[\\s\\S\]\*\?[^\n]*\)\?''\n        parse_from: body\n        output: severity-slog-read\n(?:[ ]*#[^\n]*\n)*      - type: router\n        id: severity-slog-read\n        routes:\n          - output: severity-parser\n            expr: ''attributes\["severity_text"\] != ""''\n          - output: add-fallback-severity\n            expr: ''attributes\["log\.iostream"\] != "stderr"''\n        default: remove-unread-severity\n(?:[ ]*#[^\n]*\n)*      - type: add\n        id: add-fallback-severity\n        field: attributes\.severity_text\n        value: INFO\n        output: severity-parser\n(?:[ ]*#[^\n]*\n)*      - type: remove\n        id: remove-unread-severity\n        field: attributes\.severity_text\n        output: severity-unspecified\n'
+  # Issue #12463: no reader's pattern runs twice on a line it does not read.
+  # The router tests a line only on the patterns of the readers anchored at
+  # its start, which fail at once on a line of any other format, and the
+  # readers that search the whole line are no route's test.
+  - it: tests a line only on anchored patterns, and reads the whole line once
+    set:
+      clusterName: prod-us
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n        id: severity-router\n        routes:\n(?:(?:[ ]*#[^\n]*|          - output: [a-z-]+|            expr: ''(?:attributes\["severity_text"\] != nil|body matches "\^[^\n]*)'')\n)+        default: parse-severity-from-body\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'expr: ''body matches "\(\?i\)'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'expr: ''body matches "[^\n]*level\\"\?\[=:\]'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '- output: (?:parse-severity-from-body|parse-severity-field|parse-slog-severity)\n'
   # Issue #11226: each format that keeps its level in a place of its own has
   # a reader anchored on that place, which hands its text to the one parser.
   - it: reads MongoDB, CloudNativePG, Serilog, Redis, NestJS, logrus, MySQL, java.util.logging, Sidekiq, PHP and Gitea where each keeps its level
@@ -145,10 +177,14 @@ tests:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: '\n        id: parse-klog-severity\n        regex: ''\^\(\?P<severity_text>\[IWEF\]\)\\d\{4\}'
-      # The general read: an RFC 3339 time with its Z, a zone's name, hclog's @.
+      # The general read: in the preamble, an RFC 3339 time with its Z and a
+      # zone's name; as a level field, hclog's @level.
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n        id: parse-severity-from-body\n        regex: ''\(\?i\)[^\n]*\(\?:Z\|\[\+-\]\\d\\d[^\n]*\(\?-i:UTC\|GMT\|[^\n]*@\?\(\?:log\[\._\]\?level[^\n]*\(\?-i:LOG\)'
+          pattern: '\n        id: parse-severity-from-body\n        regex: ''\(\?i\)[^\n]*\(\?:Z\|\[\+-\]\\d\\d[^\n]*\(\?-i:UTC\|GMT\|[^\n]*\(\?-i:LOG\)'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n        id: parse-severity-field\n        regex: ''\(\?i\)[^\n]*@\?\(\?:log\[\._\]\?level[^\n]*\(\?-i:LOG\)'
   - it: reads an exception's header as an error and a warning category as a warning
     set:
       clusterName: prod-us
@@ -193,7 +229,7 @@ tests:
           pattern: '''severity_number != SEVERITY_NUMBER_UNSPECIFIED and severity_number < SEVERITY_NUMBER_ERROR'''
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '        default: severity-unspecified\n'
+          pattern: '\n        id: remove-unread-severity\n        field: attributes\.severity_text\n        output: severity-unspecified\n'
   - it: renders the same chain for collector 0.96.0, which --reuse-values keeps
     set:
       clusterName: prod-us
@@ -204,7 +240,7 @@ tests:
           pattern: '\n  filelog:\n'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n          - output: add-fallback-severity\n            expr: ''attributes\["log\.iostream"\] != "stderr"''\n(?:[ ]*#[^\n]*\n)*        default: severity-unspecified\n'
+          pattern: '\n          - output: add-fallback-severity\n            expr: ''attributes\["log\.iostream"\] != "stderr"''\n(?:[ ]*#[^\n]*\n)*        default: remove-unread-severity\n'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: '\n      - type: noop\n        id: severity-unspecified\n'

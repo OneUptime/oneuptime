@@ -138,6 +138,7 @@ jest.mock("../../../UI/Utils/Permission", () => {
 
 import EscalationRules from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/EscalationRule/EscalationRules";
 import { NO_ONE_NEXT_TOOLTIP } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/EscalationRule/EscalationRuleReadiness";
+import { SCHEDULE_OFF_HOURS_TOOLTIP } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleOffHours";
 import OnCallDutyEscalationRule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicyEscalationRuleTeam from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
@@ -196,6 +197,11 @@ interface ScheduleJoinRow {
   next?: boolean | undefined;
   // Nobody is on call in the schedule right now.
   uncovered?: boolean | undefined;
+  /*
+   * ...because it is in its off hours (#12654): when they end, as its
+   * roster has them.
+   */
+  offHoursUntil?: Date | undefined;
 }
 
 interface PageFixture {
@@ -325,6 +331,9 @@ function servePage(fixture: PageFixture): void {
                   ...(join.uncovered
                     ? {}
                     : { currentUserIdOnRoster: new ObjectID(USER_SAM) }),
+                  ...(join.offHoursUntil
+                    ? { rosterOffHoursUntil: join.offHoursUntil }
+                    : {}),
                 },
               };
             });
@@ -1916,5 +1925,159 @@ describe("a level's card header", () => {
       header.compareDocumentPosition(description) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+});
+
+/*
+ * A SCHEDULE IN ITS OFF HOURS IS NO LEVEL THAT PAGES NOBODY (#12654).
+ *
+ * A schedule that covers only its layers' active hours has nobody on call
+ * outside them, and nobody is meant to be: a page that reaches nobody then
+ * waits until the hours begin. Its chip says "Off hours" beside its name,
+ * calmly - not the amber "No one on call" of a schedule that would page no
+ * one - on the level's card and in the escalation summary. Once the moment
+ * its roster gives has passed, it says nothing: the hours have begun, and
+ * nobody on call then is a gap, warned of as before.
+ */
+describe("a schedule in its off hours", () => {
+  function summary(): HTMLElement {
+    return screen
+      .getByText("Escalation summary")
+      .closest("div.rounded-xl") as HTMLElement;
+  }
+
+  function inHours(hours: number): Date {
+    return new Date(Date.now() + hours * 3600 * 1000);
+  }
+
+  function offHours(until: Date): PageFixture {
+    return {
+      rules: [{ id: RULE_ONE_ID, name: "Level 1", escalateAfterInMinutes: 15 }],
+      schedules: {
+        [RULE_ONE_ID]: [
+          {
+            joinId: PRIMARY_JOIN_ID,
+            scheduleId: SCHEDULE_PRIMARY,
+            uncovered: true,
+            offHoursUntil: until,
+          },
+        ],
+      },
+    };
+  }
+
+  test("REGRESSION (#12654): the level's chip says Off hours, calmly - not No one on call", async () => {
+    const cards: Array<HTMLElement> = await renderPage(offHours(inHours(10)));
+
+    const chip: HTMLElement = within(cards[0]!).getByTestId(
+      "escalation-rule-schedule-chip",
+    );
+
+    expect(
+      within(chip).getByTestId("escalation-rule-schedule-off-hours"),
+    ).toHaveTextContent("Off hours");
+    expect(chip).not.toHaveTextContent("No one on call");
+    expect(chip.className).toContain("ring-gray-200");
+    expect(chip.className).not.toContain("amber");
+    expect(chip.getAttribute("title")).toBe(SCHEDULE_OFF_HOURS_TOOLTIP);
+    expect(SCHEDULE_OFF_HOURS_TOOLTIP).toBe(
+      "Nobody is meant to be on call in this schedule now. A page that reaches nobody waits until its on-call hours begin.",
+    );
+  });
+
+  test("the escalation summary says it too, in the chip's own case", async () => {
+    await renderPage(offHours(inHours(10)));
+
+    const tag: HTMLElement = await within(summary()).findByTestId(
+      "escalation-summary-off-hours",
+    );
+
+    expect(tag.textContent).toBe("off hours");
+
+    const responder: HTMLElement = tag.closest(
+      '[data-testid="escalation-summary-responder"]',
+    ) as HTMLElement;
+
+    expect(responder).toHaveTextContent("Primary rotation off hours");
+    expect(responder).not.toHaveTextContent("no one on call");
+    expect(responder.className).toContain("bg-gray-50");
+    expect(responder.getAttribute("title")).toBe(SCHEDULE_OFF_HOURS_TOOLTIP);
+  });
+
+  test("its Next in rotation is in off hours too - never No one next", async () => {
+    const cards: Array<HTMLElement> = await renderPage({
+      rules: [{ id: RULE_ONE_ID, name: "Level 1", escalateAfterInMinutes: 15 }],
+      schedules: {
+        [RULE_ONE_ID]: [
+          {
+            joinId: PRIMARY_NEXT_JOIN_ID,
+            scheduleId: SCHEDULE_PRIMARY,
+            next: true,
+            uncovered: true,
+            offHoursUntil: inHours(10),
+          },
+        ],
+      },
+      rotations: { [SCHEDULE_PRIMARY]: [[USER_SAM]] },
+    });
+
+    // One person in its rotation, read and drawn.
+    await waitFor(() => {
+      expect(
+        getListMock.mock.calls.some((call: Array<unknown>): boolean => {
+          return (
+            (call[0] as { modelType?: unknown }).modelType ===
+            OnCallDutyPolicyScheduleLayerUser
+          );
+        }),
+      ).toBe(true);
+    });
+    await act(async (): Promise<void> => {});
+
+    const chip: HTMLElement = within(cards[0]!).getByTestId(
+      "escalation-rule-next-in-rotation-chip",
+    );
+
+    expect(chip).toHaveTextContent("Off hours");
+    expect(chip).not.toHaveTextContent("No one on call");
+    expect(
+      within(cards[0]!).queryByTestId("escalation-rule-no-one-next"),
+    ).toBeNull();
+  });
+
+  test("once the moment its roster gives has passed, nobody on call is a gap again", async () => {
+    const cards: Array<HTMLElement> = await renderPage(offHours(inHours(-1)));
+
+    const chip: HTMLElement = within(cards[0]!).getByTestId(
+      "escalation-rule-schedule-chip",
+    );
+
+    expect(chip).toHaveTextContent("No one on call");
+    expect(
+      within(chip).queryByTestId("escalation-rule-schedule-off-hours"),
+    ).toBeNull();
+    expect(chip.className).toContain("ring-amber-300");
+  });
+
+  test("somebody on call is on call, whatever its roster says", async () => {
+    const cards: Array<HTMLElement> = await renderPage({
+      rules: [{ id: RULE_ONE_ID, name: "Level 1", escalateAfterInMinutes: 15 }],
+      schedules: {
+        [RULE_ONE_ID]: [
+          {
+            joinId: PRIMARY_JOIN_ID,
+            scheduleId: SCHEDULE_PRIMARY,
+            offHoursUntil: inHours(10),
+          },
+        ],
+      },
+    });
+
+    const chip: HTMLElement = within(cards[0]!).getByTestId(
+      "escalation-rule-schedule-chip",
+    );
+
+    expect(chip).not.toHaveTextContent("Off hours");
+    expect(chip).not.toHaveTextContent("No one on call");
   });
 });

@@ -226,6 +226,11 @@ describe("an empty view state lands each explorer on its defaults", () => {
     expect(TRACES_CODE).toContain(
       "setSpanType(readTraceSpanTypeFromSavedView(state, defaultSpanType))",
     );
+    expect(TRACES_CODE).toContain(
+      "const nextSort: TraceSortState = readTraceSortFromSavedView(state)",
+    );
+    expect(TRACES_CODE).toContain("setSortField(nextSort.field)");
+    expect(TRACES_CODE).toContain("setSortOrder(nextSort.order)");
     expect(TRACES_CODE).toContain("setPage(1)");
     expect(TRACES_CODE).toContain(
       "setPageSize(state.pageSize || DEFAULT_PAGE_SIZE)",
@@ -362,6 +367,18 @@ describe("the logs explorer offers the same way out", () => {
     });
 
     expect(missing).toEqual([]);
+  });
+
+  test("applying a view writes every piece of state clearing one writes", () => {
+    /*
+     * The other way round: what clearing puts back that applying leaves alone
+     * is still the search before the view, over the view's list.
+     */
+    const applied: Array<string> = stateSettersIn(APPLY_BODY);
+
+    expect(applied).toContain("setSearchQuery(");
+    expect(applied).toContain("setSubmittedSearch(");
+    expect(applied).toEqual(stateSettersIn(CLEAR_BODY));
   });
 
   test("the fields clearing resets are the ones a saved view can carry", () => {

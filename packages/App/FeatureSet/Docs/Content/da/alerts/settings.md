@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Hvad den får med"]
         direction LR
-        label["Etiketregler"] --> oncall["Vagtregler"]
+        label["Etiketregler"] --> oncall["Vagtregler"] --> grouping["Grupperingsregler"]
     end
     subgraph page["Hvad den starter"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Bagefter"]
         direction LR
-        grouping["Grupperingsregler"] --> reminder["Påmindelsesregler"]
+        reminder["Påmindelsesregler"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ Reglerne adskiller sig i, hvordan flere match afgøres:
 
 **Vagtregler**, **Ejerregler**, **Etiketregler** og **Privatlivsregler** har to faner: **Advarselsregler** for advarsler og **Episoderegler**, som handler på samme måde på hver ny advarselsepisode. En ny regel starter aktiveret; slå **Aktiveret** fra på dens redigeringsformular for at sætte den på pause, og listen viser et grønt **Aktiveret** eller et gråt **Deaktiveret** for hver regel.
 
-De fleste regler handler på advarsler og episoder, der oprettes, efter at du har gemt dem. For at anvende en ejer-, etiket- eller privatlivsregel på dem, du allerede har, bruger du **Kør nu**: se [Kør regler på eksisterende ressourcer](/docs/configuration/run-rules-now). Påmindelsesregler er undtagelsen: Når du gemmer en, matches hver åben advarsel igen.
+De fleste regler handler på advarsler og episoder, der oprettes, efter at du har gemt dem. For at anvende en ejer-, etiket- eller privatlivsregel på dem, du allerede har, bruger du **Kør nu**: se [Kør regler på eksisterende ressourcer](/docs/configuration/run-rules-now). Påmindelsesregler er undtagelsen: Når du gemmer en, matches hver åben advarsel igen. Ændrer du kun dens navn eller beskrivelse, forbliver de næste påmindelser, som de er.
 
 ### Betingelser
 
@@ -92,6 +92,8 @@ En alvorsgrad tilkalder ingen af sig selv: En vagtregel, der matcher på **Alvor
 En vagtregel kan også se på, hvem der ejer advarslen. **Ejer af advarsel** med **Er en af** gælder, når en af de personer og teams, du vælger, er blandt advarslens ejere, og med **Er ingen af**, når ingen af dem er. Kun de personer og teams, der er tilføjet som ejere, tæller: at være medlem af et ejerteam tæller ikke. Ejere tilføjes ofte, efter at en advarsel er oprettet, i hånden, af en arbejdsgang eller fra Slack. Når en ejer tilføjes til eller fjernes fra en advarsel, der ikke er løst, tjekkes reglerne med en **Ejer af advarsel**-betingelse igen: en regel, som advarslen nu matcher, kalder sine politikker én gang, og advarslens feed siger hvorfor. **Når den går ned** matcher disse regler med de ejere, en advarsel fra en monitor får: de personer og teams, dens kriterier angiver, ejerne af den netværksenhed, den overvåger, og dem, ejerregler tilføjer.
 
 En regel tilkalder, så snart en advarsel matcher den. For at lade den vente på arbejdstiden i stedet, svarer du **Kun i arbejdstiden** på **Hvornår skal denne regel tilkalde?** under **Flere felter**. **Arbejdstid** starter som mandag til fredag, 09:00 til 17:00, i din egen tidszone: vælg andre dage, et andet **Starttidspunkt** eller **Sluttidspunkt** eller en anden **Tidszone**, og en sætning under valget fortæller, hvad der sker. På listen viser reglen sin arbejdstid under navnet. En advarsel, der matcher uden for de tider, får en kørsel, der venter og ikke tilkalder nogen; når arbejdstiden begynder, tilkalder politikken sin første eskaleringsregel og eskalerer som normalt. Bliver advarslen bekræftet eller løst først, bliver ingen tilkaldt. Ændrer advarslen sig, mens den venter, så den nu matcher en regel, der tilkalder med det samme, for eksempel fordi dens alvorlighed hæves, begynder kørslen at tilkalde straks, og advarslens feed fortæller hvorfor. To regler, der tilkalder den samme politik, tilkalder den, så snart en af dem tillader det: en regel for dine højeste alvorligheder, der tilkalder med det samme, ved siden af en regel for resten, der venter på arbejdstiden, holder nætterne rolige.
+
+Arbejdstiden kan også udelade et teams helligdage: vælg en helligdagskalender under **Helligdage**, nedenfor tiderne (se [Vagtplaner](/docs/on-call/schedules)), så venter en advarsel, der matcher på en af dens helligdage, på den næste arbejdsdag. Med arbejdstid mandag til fredag, 08:00 til 16:00, i Europe/Copenhagen og en kalender med 25. december venter en advarsel kl. 17:00 torsdag den 24. december, og tilkaldelsen starter kl. 08:00 mandag den 28. december. På listen siger reglen under navnet, at den ikke tilkalder på helligdage. Via API'et er kalenderen reglens `workingHoursHolidayCalendarId`.
 
 Arbejdstid, der skrives med API'et, Terraform eller MCP-serveren, ligger på de dage, den nævner: hvert ugentligt tidsrums `startTime` og `endTime` skal falde på dets `startDay` og `endDay` i reglens `workingHoursTimezone`, ellers afvises skrivningen med en `400`, der nævner tidsrummet og giver et tidspunkt på den nævnte dag, der kan sendes. En dag, der udelades, udfyldes ud fra tiden, og en ny `workingHoursTimezone`, der skrives uden arbejdstiden, beholder arbejdstiden på sit ur, som formularen gør. En opgradering af OneUptime flyttede hvert gemt tidsrum, hvis tider faldt på en anden dag end den, det nævnte, og ikke på den dag i nogen tidszone, over på den dag, det nævner, på samme klokkeslæt, og sagde det i feedet for hver vagtpolitik, reglen tilkalder. Et tidsrum, som en tidszone kunne forklare, forblev uændret, så det tilkalder som hidtil: reglen viser **Arbejdstid at tjekke** under navnet, og dens formular fortæller, hvad tidsrummet blev gemt som. Vælg de dage, du mener, og gem derefter reglen.
 
@@ -151,21 +153,21 @@ Ejere får hver påmindelse som **Påmindelse om advarsel**, som er slået til v
 
 ### Noteskabeloner
 
-**Advarsler → Indstillinger → Noteskabeloner** rummer færdig tekst til private noter. Kortet **Skabeloner til private noter for advarsler** viser dem; **Opret Noteskabelon for advarsler** beder om et **Skabelonnavn**, en **Skabelonbeskrivelse** og **Note**. En skabelon tilbydes, når nogen skriver en privat note på en advarsel eller en episode, og når de bekræfter eller løser en, og dens tekst kan redigeres, før den slås op. Noteskabeloner for advarsler er ren tekst: I modsætning til noteskabeloner for hændelser udfylder de ingen variabler.
+**Advarsler → Indstillinger → Skabeloner og felter → Noteskabeloner** rummer færdig tekst til private noter. Kortet **Skabeloner til private noter for advarsler** viser dem; **Opret Noteskabelon for advarsler** beder om et **Skabelonnavn**, en **Skabelonbeskrivelse** og **Note**. En skabelon tilbydes, når nogen skriver en privat note på en advarsel eller en episode, og når de bekræfter eller løser en, og dens tekst kan redigeres, før den slås op. Noteskabeloner for advarsler er ren tekst: I modsætning til noteskabeloner for hændelser udfylder de ingen variabler.
 
 ### Brugerdefinerede felter
 
-**Advarsler → Indstillinger → Brugerdefinerede felter** tilføjer dine egne felter til hver advarsel, for eksempel et kundeniveau eller en sagsreference. Udfyld dem på advarslens side **Brugerdefinerede felter** eller via API'et som `customFields`. Et felt kan kopiere sin værdi fra et brugerdefineret felt på en monitor i stedet for at blive skrevet ind: se [Felter, der kopieres fra en monitor](/docs/incidents/settings#felter-der-kopieres-fra-en-monitor), som fungerer på samme måde for advarsler.
+**Advarsler → Indstillinger → Skabeloner og felter → Brugerdefinerede felter** tilføjer dine egne felter til hver advarsel, for eksempel et kundeniveau eller en sagsreference. Udfyld dem på advarslens side **Brugerdefinerede felter** eller via API'et som `customFields`. Et felt kan kopiere sin værdi fra et brugerdefineret felt på en monitor i stedet for at blive skrevet ind: se [Felter, der kopieres fra en monitor](/docs/incidents/settings#felter-der-kopieres-fra-en-monitor), som fungerer på samme måde for advarsler.
 
 ### Målinger
 
-**Advarsler → Indstillinger → Målinger** tager tid på, hvor længe ting tager for hver advarsel. Vælg **Tid til bekræftelse** eller **Tid til løsning** eller to tidspunkter efter eget valg, for eksempel når **Advarslen bliver oprettet**, og når den går ind i en tilstand, du vælger. Hver måling vises på advarslens side og i diagrammer som `oneuptime.alert.measurement.<key>`. Se [Målinger](/docs/incidents/settings#målinger), som fungerer på samme måde for advarsler.
+**Advarsler → Indstillinger → Skabeloner og felter → Målinger** tager tid på, hvor længe ting tager for hver advarsel. Vælg **Tid til bekræftelse** eller **Tid til løsning** eller to tidspunkter efter eget valg, for eksempel når **Advarslen bliver oprettet**, og når den går ind i en tilstand, du vælger. Hver måling vises på advarslens side og i diagrammer som `oneuptime.alert.measurement.<key>`. Se [Målinger](/docs/incidents/settings#målinger), som fungerer på samme måde for advarsler.
 
 **Tid til bekræftelse efter tilkald** tæller fra **Nogen bliver tilkaldt første gang**, når en vagtpolitik eller et direkte tilkald første gang gav nogen besked om advarslen, i stedet for fra det tidspunkt, hvor den blev oprettet: en advarsel, der opstår om natten, men først fører til et tilkald om morgenen, får ikke natten regnet med. En advarsel, hvor ingen blev tilkaldt, har ingen værdi. Se [Tid til bekræftelse efter tilkald](/docs/incidents/settings#tid-til-bekræftelse-efter-tilkald).
 
 ### Medlemskab af episoder
 
-**Advarsler → Indstillinger → Medlemskab af episoder** afgør, om en advarsel kan være i mere end én episode. Slå **En advarsel kan kun være i én episode** til, så bliver en advarsel, der er i en episode, ikke føjet til nogen anden, hverken fra dashboardet eller via API'et, en arbejdsgang eller en grupperingsregel, før den er taget ud af den episode. Kontakten er slået fra, indtil du slår den til, og kun Projektejere og Projektadministratorer kan ændre den. At slå den til tager ingen advarsel ud af en episode. Se [Én episode pr. hændelse](/docs/incidents/episodes#én-episode-pr-hændelse), som fungerer på samme måde for advarsler.
+**Advarsler → Indstillinger → Skabeloner og felter → Medlemskab af episoder** afgør, om en advarsel kan være i mere end én episode. Slå **En advarsel kan kun være i én episode** til, så bliver en advarsel, der er i en episode, ikke føjet til nogen anden, hverken fra dashboardet eller via API'et, en arbejdsgang eller en grupperingsregel, før den er taget ud af den episode. Kontakten er slået fra, indtil du slår den til, og kun Projektejere og Projektadministratorer kan ændre den. At slå den til tager ingen advarsel ud af en episode. Se [Én episode pr. hændelse](/docs/incidents/episodes#én-episode-pr-hændelse), som fungerer på samme måde for advarsler.
 
 ### Nummerering
 

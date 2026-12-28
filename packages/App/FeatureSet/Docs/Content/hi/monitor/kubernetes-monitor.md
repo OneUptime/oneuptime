@@ -24,7 +24,7 @@ flowchart TB
 
 - क्लस्टर में OneUptime Kubernetes एजेंट चल रहा हो। [Kubernetes एजेंट (Helm स्थापना)](/docs/monitor/kubernetes-agent) देखें; इंस्टॉल के कुछ मिनट बाद क्लस्टर **Kubernetes** के अंतर्गत दिखने लगता है।
 - कंट्रोल प्लेन टेम्पलेट (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**) के लिए: एजेंट का कंट्रोल प्लेन स्क्रेप, `controlPlane.enabled`, जो API सर्वर को सीधे पढ़ लेता है; etcd और शेड्यूलर के लिए उनके एंडपॉइंट भी देने होते हैं (देखें [कंट्रोल प्लेन निगरानी चालू करें](/docs/telemetry/kubernetes-agent#कंट्रोल-प्लेन-निगरानी-चालू-करें))। प्रबंधित क्लस्टर (EKS, GKE, AKS) ये एंडपॉइंट उपलब्ध नहीं कराते, इसलिए वहाँ इन मॉनिटरों को कभी डेटा नहीं मिलता।
-- लागत टेम्पलेट (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**) के लिए: एजेंट की लागत निगरानी, जो `gke-autopilot` और `eks-fargate` प्रीसेट को छोड़कर डिफ़ॉल्ट रूप से चालू है (देखें [Kubernetes लागत ऑब्ज़र्वेबिलिटी](/docs/telemetry/kubernetes-cost))।
+- लागत टेम्पलेट (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**) के लिए: एजेंट की लागत निगरानी, जो तब तक बंद रहती है जब तक आप उसे `--set cost.enabled=true` से चालू न करें (देखें [Kubernetes लागत ऑब्ज़र्वेबिलिटी](/docs/telemetry/kubernetes-cost))।
 
 ## Kubernetes मॉनिटर बनाएं
 

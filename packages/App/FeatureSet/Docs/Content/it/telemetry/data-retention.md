@@ -86,7 +86,7 @@ Servizi, host, cluster Kubernetes, host Docker e Podman, cluster Docker Swarm, P
 ### Quando il piano o la licenza non include più le sostituzioni
 
 - **Su un'installazione self-hosted**, le sostituzioni smettono di applicarsi quando la prova Enterprise o il periodo di tolleranza finiscono senza una licenza. La nuova telemetria viene conservata secondo il predefinito del progetto, le schede diventano di sola lettura e nulla di ciò che avete impostato viene eliminato: attivate una licenza e tornano ad applicarsi. Vedete [Edizione Enterprise](/docs/self-hosted/enterprise#quando-una-licenza-scade-o-manca).
-- **Su OneUptime Cloud**, una sostituzione rimasta impostata da una prova continua ad applicarsi sotto il piano Scale. La sua pagina la mostra sotto la scheda di upgrade, con un pulsante **Rimuovi sostituzione** che funziona su ogni piano. Impostare di nuovo una sostituzione richiede il piano Scale.
+- **Su OneUptime Cloud**, una sostituzione rimasta impostata da una prova o da un piano superiore continua ad applicarsi sotto il piano Scale, e la telemetria si paga per i giorni che fissa. Potete rimuoverla su ogni piano: fate clic su **Rimuovi sostituzione** sotto la scheda di upgrade. Quella del progetto si trova in **Altre impostazioni** su **Conservazione dei dati**, e quella di un servizio o di una risorsa in **Altre impostazioni** nella sua pagina **Impostazioni**. Tramite l'API, impostate `telemetryRetentionConfig` su `null` e, per un servizio o una risorsa, anche `retainTelemetryDataForDays`. Impostare di nuovo una sostituzione, anche con meno giorni, richiede il piano Scale.
 
 ## Altri dati con una conservazione propria
 
@@ -97,10 +97,24 @@ Servizi, host, cluster Kubernetes, host Docker e Podman, cluster Docker Swarm, P
 | Metriche dei monitor, e le metriche che registrano gli SLO | 30 giorni, salvo modifiche | Su un'installazione self-hosted, **Conservazione delle metriche del monitor (giorni)** nell'Admin Dashboard |
 | [Utilizzo della telemetria](/docs/telemetry/usage), un conteggio per risorsa, segnale e giorno | 120 giorni, salvo modifiche | Su un'installazione self-hosted, **Conservazione dell'utilizzo della telemetria (giorni)** nell'Admin Dashboard |
 | Incidenti e avvisi risolti, con le loro cronologie, note e file | Finché il progetto non sceglie una durata | **Incidenti → Impostazioni → Conservazione dei dati** e **Avvisi → Impostazioni → Conservazione dei dati**: vedete [Conservazione dei dati](/docs/incidents/settings#conservazione-dei-dati). Su un'installazione self-hosted, **Conserva al massimo** nell'Admin Dashboard sottopone tutti i progetti a un limite |
+| Log di notifica: email, SMS, chiamate, notifiche push, webhook e messaggi WhatsApp, Telegram e dello spazio di lavoro | 30 giorni, salvo modifiche; 3 giorni su OneUptime Cloud | Su un'installazione self-hosted, **Log di notifica** nell'Admin Dashboard |
+| Log di esecuzione: esecuzioni dei flussi di lavoro, esecuzioni delle politiche di reperibilità e gli avvisi che hanno inviato, esecuzioni delle pipeline di dati e log IA | 90 giorni, salvo modifiche; su OneUptime Cloud, 30 giorni, e 90 per le esecuzioni delle pipeline di dati | Su un'installazione self-hosted, **Log di esecuzione** nell'Admin Dashboard |
+| Il controllo dietro ogni incidente, avviso e cambio di stato di un monitor, come lo mostra **Visualizza log** | Per intero per 90 giorni, salvo modifiche, 90 giorni su OneUptime Cloud; poi solo il suo riepilogo: codice di stato, tempo di risposta e criteri soddisfatti | Su un'installazione self-hosted, **Controlli completi** nell'Admin Dashboard |
+| Le attività di codice, le indagini su incidenti e avvisi e le chat di OneUptime AI, con ogni passaggio compiuto dall'IA | 90 giorni, salvo modifiche, 90 giorni su OneUptime Cloud, contati dall'ultimo messaggio di un'attività o di una chat; ciò che è ancora in corso viene conservato, così come un'attività la cui richiesta di pull è aperta o la cui correzione unita è ancora verificata in produzione | Su un'installazione self-hosted, **Attività, indagini e chat** nell'Admin Dashboard |
+| I cambi di stato di ogni monitor, con il controllo dietro ciascuno, e il suo feed | Tutti, salvo modifiche; su OneUptime Cloud, gli elementi del feed per 3 anni | Su un'installazione self-hosted, **Cambi di stato** nell'Admin Dashboard |
+
+### Cronologia di stato dei monitor
+
+Il tempo di attività, le pagine di stato e gli SLO vengono calcolati dai cambi di stato di ogni monitor, quindi vengono conservati tutti finché un amministratore non sceglie una durata in **Cronologia di stato dei monitor** nell'Admin Dashboard: 400 giorni, oppure 2, 3 o 5 anni. Poi, ogni giorno:
+
+- Ogni cambio di stato terminato da più tempo viene eliminato, con il controllo che lo ha causato, e così ogni elemento più vecchio del feed di un monitor.
+- Lo stato attuale di un monitor, e ogni cambio che copre parte degli ultimi 90 giorni, restano sempre, così le pagine di stato, le panoramiche dei monitor e i gruppi di monitor non perdono mai un giorno che mostrano.
+- Ogni durata è più lunga dei 366 giorni che uno SLO può guardare indietro, quindi uno SLO misura lo stesso.
+- Il tempo di attività di un intervallo che inizia prima del cambio più vecchio conservato conta solo il tempo coperto dai cambi conservati, e la sequenza temporale di stato di un monitor inizia da quel cambio.
 
 ## Quanto costa la conservazione
 
-- **Su OneUptime Cloud**, la telemetria si paga per GB acquisito, e il prezzo per GB include 15 giorni di conservazione. Una conservazione più lunga costa proporzionalmente di più: 30 giorni costano il doppio per GB rispetto a 15. Una conservazione più breve costa proporzionalmente di meno, ma una conservazione inferiore a 7 giorni si paga come 7 giorni. **Impostazioni del progetto → Telemetria e APM → Utilizzo** mostra, giorno per giorno, quanto ha inviato ogni servizio e per quanto tempo viene conservato.
+- **Su OneUptime Cloud**, la telemetria si paga per GB acquisito, e il prezzo per GB include 15 giorni di conservazione. Una conservazione più lunga costa proporzionalmente di più: 30 giorni costano il doppio per GB rispetto a 15. Una conservazione più breve costa proporzionalmente di meno, ma una conservazione inferiore a 7 giorni si paga come 7 giorni. Ogni record si paga per i giorni in cui viene conservato: un tipo di telemetria, una gravità dei log, uno stato degli span o un servizio che conservate più a lungo costa più del resto, e ciò che conservate per meno tempo costa meno. Un'eccezione non costa di più quando viene conservata più a lungo insieme al log o allo span da cui proviene. Conta anche una sostituzione rimasta impostata da una prova o da un piano superiore, finché non [la rimuovete](#quando-il-piano-o-la-licenza-non-include-più-le-sostituzioni). **Impostazioni del progetto → Telemetria e APM → Utilizzo** mostra, giorno per giorno, quanto ha inviato ogni servizio e per quanto tempo viene conservato.
 - **In self-hosting**, la telemetria vive in ClickHouse, e la conservazione moltiplica il suo disco. Vedete [Dimensionamento](/docs/installation/sizing#la-conservazione-e-il-suo-effetto-sullo-storage).
 
 La telemetria che non vi serve non costa nulla se non viene mai salvata: i [Filtri di scarto e regole di mascheramento](/docs/telemetry/drop-filters-and-scrub-rules) la scartano all'arrivo.
@@ -116,7 +130,7 @@ Le sostituzioni della conservazione richiedono l'Edizione Enterprise su un'insta
 :::
 
 :::details Lo spazio su disco torna un giorno dopo la scadenza dei dati
-I record scaduti smettono di comparire in ricerche, grafici ed elenchi appena scadono. Sul disco, log e metriche vengono eliminati alla prima mezzanotte successiva, quindi il loro spazio torna fino a un giorno dopo.
+I record scaduti smettono di comparire in ricerche, grafici ed elenchi appena scadono. Sul disco, log, metriche, tracce, eccezioni e profili vengono eliminati alla prima mezzanotte successiva, quindi il loro spazio torna fino a un giorno dopo.
 :::
 
 ## Passaggi successivi

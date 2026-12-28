@@ -1,4 +1,3 @@
-import { REDACTED } from "../../../Server/Utils/LogRedaction";
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import IncomingRequestSubscriptionConfirmationUtil, {
   EVENT_GRID_VALIDATION_VALID_FOR_MS,
@@ -206,8 +205,8 @@ describe("a copy cut before the link was kept", () => {
     ).toEqual([]);
   });
 
-  test("masks with the mask the credential rules write", () => {
-    expect(MASKED_VALUE).toBe(REDACTED);
+  test("masks with the standard redaction token", () => {
+    expect(MASKED_VALUE).toBe("[REDACTED]");
   });
 
   test("of Event Grid's link is found, with no link", () => {

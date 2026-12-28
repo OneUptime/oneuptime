@@ -41,6 +41,7 @@ import {
   getCoverageGaps,
   getStatusConsequence,
   getVerifiedMethods,
+  isNotDeliveredOnly,
 } from "../Readiness/ReadinessTypes";
 import {
   translatePlural,
@@ -1019,7 +1020,16 @@ export const buildRuleReadinessReport: (params: {
       continue;
     }
 
-    if (readiness.status === READINESS_STATUS_PARTIALLY_READY) {
+    /*
+     * Not one who Needs setup only because the last pages sent to one of
+     * their methods were not delivered (#12946): their pages follow their
+     * rules, so no sentence here about gaps is true of them. The Readiness
+     * page names the method.
+     */
+    if (
+      readiness.status === READINESS_STATUS_PARTIALLY_READY &&
+      !isNotDeliveredOnly(readiness)
+    ) {
       gaps.push({ ...issue, kind: "gap" });
     }
   }

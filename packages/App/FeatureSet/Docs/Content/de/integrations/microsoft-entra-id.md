@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-Importieren Sie die Anmeldungen, Verzeichnisänderungen und Risikoerkennungen von [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) in die Sicherheitsereignisse von OneUptime und, wenn Sie möchten, die Anmeldungen, die Apps im Hintergrund vornehmen, und die Aktivität in Exchange, SharePoint, OneDrive und Teams aus dem [Microsoft 365-Audit-Protokoll](https://learn.microsoft.com/en-us/purview/audit-log-activities). Dort durchsuchen Sie sie neben Ihren Logs, Traces und Metriken, verknüpfen sie mit jeder anderen Quelle und alarmieren die Bereitschaft für die wichtigen. OneUptime liest sie mit einer App-Registrierung, die Sie anlegen, und ändert nichts in Ihrem Mandanten.
+Importieren Sie die Anmeldungen, Verzeichnisänderungen und Risikoerkennungen von [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) in die Sicherheitsereignisse von OneUptime und, wenn Sie möchten, die Anmeldungen, die Apps im Hintergrund vornehmen, und die Aktivität in Exchange, SharePoint, OneDrive und Teams aus dem [Microsoft 365-Audit-Protokoll](https://learn.microsoft.com/en-us/purview/audit-log-activities). Dort durchsuchen Sie sie neben Ihren Logs, Traces und Metriken, verknüpfen sie mit jeder anderen Quelle und alarmieren die Bereitschaft für die wichtigen. OneUptime liest sie mit einer App-Registrierung, die Sie anlegen, und ändert nichts in Ihrem Mandanten, es sei denn, Sie lassen Ihre [Playbooks](/docs/telemetry/security-cases#eindämmung) dort Benutzer sperren und abmelden.
 
 :::cards
 - [Die Verbindung einrichten](#die-verbindung-einrichten): Eine App-Registrierung, ihre Berechtigungen und das Formular der Verbindung.
 - [Was importiert wird](#was-importiert-wird): Welche Datensätze, und wie aus jedem ein Sicherheitsereignis wird.
-- [So funktioniert das Abfragen](#so-funktioniert-das-abfragen): Das Zeitfenster jeder Abfrage, und warum es sich um 30 Minuten überlappt.
+- [So funktioniert das Abfragen](#so-funktioniert-das-abfragen): Das Zeitfenster jeder Abfrage, und warum es sich um 10 Minuten überlappt.
 - [Fehlerbehebung](#fehlerbehebung): Was jeder Fehler bedeutet und was zu ändern ist.
 :::
 
@@ -92,7 +92,7 @@ Mit eingeschaltetem **Microsoft 365-Audit-Protokoll** werden die Datensätze dar
 | Ein Exchange-Cmdlet wie `New-InboxRule` oder `Set-Mailbox`, eine in Outlook angelegte Posteingangsregel oder im Namen eines anderen gesendete E-Mail | API Activity (`6003`) | Medium, wenn sie E-Mails weiterleitet, mit `microsoft365.forwardsMail` auf `true` |
 | Eine erteilte Postfachberechtigung, etwa `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | Eine in SharePoint oder OneDrive geteilte Datei | File Hosting Activity (`6006`) | Low mit einem Gast oder einem Link, den jeder öffnen kann, mit `microsoft365.sharedOutside` auf `true` |
-| Ein hinzugefügter oder entfernter Websitesammlungsadministrator | User Access Management (`3005`) | Low |
+| Ein hinzugefügter oder entfernter Websitesammlungsadministrator | User Access Management (`3005`) | Low beim Hinzufügen, Informational beim Entfernen |
 | Von Microsoft Defender for Office 365 gefundene Schadsoftware- oder Phishing-E-Mail | Detection Finding (`2004`) | High für Schadsoftware, Medium für Phishing |
 | Eine Warnung, die Microsoft 365 ausgelöst hat | Detection Finding (`2004`) | Der eigene der Warnung |
 | Eine App, ein Bot oder ein Connector, der einem Team hinzugefügt wurde | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ Dieselben Anmeldungen, Verzeichnisänderungen und Risikoerkennungen können OneU
 
 - **Datensätze werden danach gelesen, wann Entra ID sie erfasst hat**, `activityDateTime` bei einer Änderung, `createdDateTime` bei einer Anmeldung und `detectedDateTime` bei einer Risikoerkennung.
 - **Die erste Abfrage blickt 24 Stunden zurück**, sodass eine neue Verbindung ihre jüngsten Datensätze sofort zeigt.
-- **Jede spätere Abfrage beginnt 30 Minuten vor dem gespeicherten Cursor.** Microsoft dokumentiert, dass beide Protokolle Minuten verspätet ankommen, deshalb liest die Überlappung einen verspäteten Datensatz bei der nächsten Abfrage, und Duplikate werden innerhalb des Projekts nach Datensatz-ID verworfen.
+- **Jede spätere Abfrage beginnt 10 Minuten vor dem gespeicherten Cursor.** Microsoft dokumentiert, dass beide Protokolle Minuten verspätet ankommen, deshalb liest die Überlappung einen verspäteten Datensatz bei der nächsten Abfrage, und Duplikate werden innerhalb des Projekts nach Datensatz-ID verworfen. Einmal pro Stunde liest eine Abfrage außerdem die 3 Stunden vor dem Cursor noch einmal, und ihre Prüfung **Read late records** sagt, was sie gefunden hat, sodass ein Datensatz, den Microsoft bis zu 2 Stunden verspätet lesbar macht, innerhalb von etwa einer Stunde gelesen wird.
 - **Eine Abfrage liest höchstens 24 Stunden über den Cursor hinaus.** Eine Verbindung, deren Cursor zurückliegt, holt in einer Reihe von 24-Stunden-Fenstern auf.
 - **Ein Mandant ohne Microsoft Entra ID P1 oder P2** importiert seine Verzeichnisänderungen, und die Prüfung **Read sign-ins** jedes Laufs warnt, dass keine Anmeldungen gelesen wurden.
 - **Ein fehlgeschlagener Lauf ändert nichts.** Nach einem Netzwerkfehler oder einem Fehlerstatus von Graph bleiben der Cursor und die Fensterlänge, wie sie waren, und die nächste Abfrage liest dasselbe Zeitfenster erneut. Die einzige Ausnahme ist eine Anfrage, deren Zeit abgelaufen ist: Der Cursor bleibt, aber das nächste Zeitfenster ist halb so lang, denn ein Zeitfenster, das zu schwer ist, um rechtzeitig beantwortet zu werden, würde bei jedem Versuch ablaufen.

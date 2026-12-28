@@ -78,10 +78,6 @@ const SERVED_FILE_PATTERN: RegExp =
 // Ingestion keys are UUIDs; the E2E spec matches the key by that shape.
 const UUID_KEY: string = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
-// The swarm disconnect sweep: 15 minutes of time OneUptime was receiving.
-const SWARM_DISCONNECT_AFTER_15_MINUTES: RegExp =
-  /markDisconnectedClusters[\s\S]*?ReceivingCoverage\.getSilenceCutoff\(\{\s*silenceInMinutes: 15,/;
-
 const METHODS: Array<DockerSwarmInstallMethod> =
   DOCKER_SWARM_INSTALL_METHODS.map(
     (
@@ -1024,6 +1020,8 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
     ]);
     // Pinned with the collector image, not a setting.
     settings.delete("APP_VERSION");
+    // The Go runtime's, fixed at the memory limiter's limit (#12456).
+    settings.delete("GOMEMLIMIT");
     expect([...names].sort()).toEqual([...settings].sort());
   });
 
@@ -1062,16 +1060,44 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
     expect(keys).not.toContain("host.name");
     expect(keys).not.toContain("container.runtime");
 
-    const labels: Record<string, string> =
+    expect(
       collectorConfig["receivers"]["docker_stats"][
         "container_labels_to_metric_labels"
+      ],
+    ).toBeUndefined();
+    const copiedLabels: Array<{ strict: string }> =
+      collectorConfig["receivers"]["docker_stats"][
+        "container_labels_to_resource_attributes"
       ];
+    expect(copiedLabels).toEqual([
+      { strict: "com.docker.swarm.service.name" },
+      { strict: "com.docker.swarm.node.id" },
+    ]);
+    const taskLabelStatements: Array<string> =
+      collectorConfig["processors"]["transform/swarm-task-labels"][
+        "metric_statements"
+      ][0]["statements"];
+    const setResourceAttrPattern: RegExp =
+      /^set\(resource\.attributes\["([^"]+)"\]/;
+    const taskLabelAttributes: Array<string> = taskLabelStatements
+      .map((statement: string): string | null => {
+        const match: RegExpExecArray | null =
+          setResourceAttrPattern.exec(statement);
+        return match ? match[1]! : null;
+      })
+      .filter((name: string | null): name is string => {
+        return name !== null;
+      });
+    expect(taskLabelAttributes).toEqual([
+      "docker.swarm.service.name",
+      "docker.swarm.node.id",
+    ]);
     const collects: string = topicTitled(
       guideFor("install-script").advanced,
       "What the agent collects",
     ).markdown;
     for (const attribute of [
-      ...Object.values(labels),
+      ...taskLabelAttributes,
       "docker.swarm.node.name",
       "docker.swarm.cluster.name",
     ]) {
@@ -1163,15 +1189,15 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
     expect(readme).toContain("`failed to emit ...`");
     expect(inventoryScript).toContain("failed to emit");
     // "marked disconnected after 15 minutes without telemetry".
-    const service: string = fs.readFileSync(
+    const domainSweeps: string = fs.readFileSync(
       path.join(
         REPO_ROOT,
-        "packages/Common/Server/Services/DockerSwarmClusterService.ts",
+        "rust/crates/ou-workers/src/executors/domain_sweeps.rs",
       ),
       "utf8",
     );
-    // 15 minutes of time OneUptime was receiving (issue #2825).
-    expect(service).toMatch(SWARM_DISCONNECT_AFTER_15_MINUTES);
+    expect(domainSweeps).toContain('"DockerSwarm:CleanupStaleResources"');
+    expect(domainSweeps).toContain("mark_stale_collectors_disconnected");
     for (const markdown of [scriptMarkdown, composeMarkdown]) {
       expect(markdown).toContain("marked disconnected after 15 minutes");
     }

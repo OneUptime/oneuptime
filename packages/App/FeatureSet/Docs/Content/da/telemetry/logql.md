@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Hvad LogQL dækker
 
-- **Logforespørgsler**: stream-selektorer med `=`, `!=`, `=~` og `!~`; linjefiltre `|=`, `!=`, `|~` og `!~`, med `or`; parserne `json` og `logfmt`; labelfiltre på tekst, tal, varigheder og størrelser, med `and`, `or` og `__error__`; `line_format` med `{{.label}}`; `drop`, `keep` og `decolorize`.
+- **Logforespørgsler**: stream-selektorer med `=`, `!=`, `=~` og `!~`; linjefiltre `|=`, `!=`, `|~` og `!~`, med `or`; parserne `json` og `logfmt`; labelfiltre på tekst, tal, varigheder og størrelser, med `and`, `or` og `__error__`; `line_format` med `{{.label}}` og `{{__line__}}`; `drop`, `keep` og `decolorize`.
 - **Metrikforespørgsler**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` og `absent_over_time`; over et label taget med `unwrap` (med `duration()` eller `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` og `quantile_over_time`; og `offset`.
 - **Omkring dem**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` og `bottomk`, med `by` eller `without`; aritmetik, sammenligninger (med `bool`), `and`, `or` og `unless`, med `on`, `ignoring`, `group_left` og `group_right`; `sort`, `sort_desc`, `label_replace` og `vector()`.
 
-Parserne `pattern`, `regexp` og `unpack`, `label_format`, `json` med navngivne felter, `ip()`-filtre og `line_format`-skabeloner ud over `{{.label}}` er ikke tilgængelige endnu. En forespørgsel, der bruger en af dem, afvises med en meddelelse, der nævner den.
+Parserne `pattern`, `regexp` og `unpack`, `label_format`, `json` og `logfmt` med navngivne felter eller flag, `drop` og `keep` med en værdi, `ip()`-filtre og `line_format`-skabeloner ud over `{{.label}}` og `{{__line__}}` er ikke tilgængelige endnu. En forespørgsel, der bruger en af dem, afvises med en meddelelse, der nævner den.
 
 ## API'et
 
@@ -110,6 +110,8 @@ API'et besvarer ruterne i Lokis HTTP-API, med `GET` eller `POST`, under `/api/lo
 
 Tider er nanosekunder siden 1970, Unix-sekunder eller RFC 3339, og et interval er timen før `end`, medmindre det siger andet. En logforespørgsel svarer med `limit` linjer, 100 som standard, de nyeste først, medmindre `direction=forward`. Svarene er i Lokis format, og fejl er ren tekst, som Loki skriver dem. `/loki/api/v1/status/buildinfo` svarer som en Loki 3-server.
 
+Svar på metrikforespørgsler gemmes i nogle få sekunder. En metrikforespørgsel, hvis tidspunkt er nu, eller hvis interval slutter nu, udregnes højst én gang hvert 15. sekund og deles af alle, der stiller den og må læse de samme tjenester; et interval på mere end en time udregnes højst hvert 30. sekund, på mere end et døgn hvert 45. og på en uge eller mere hvert 60. Derfor deler seerne af et dashboard ét svar, og dets nyeste punkt kan være så mange sekunder gammelt. En metrikforespørgsel om et tidligere tidspunkt eller interval svarer for præcis det tidspunkt, den spørger om, og en logforespørgsel læser sine linjer hver gang. En metrikforespørgsel, der besvares med et gemt svar, tæller med i de 12.000 anmodninger i minuttet, men ikke i de 1.200.
+
 ## Grænser
 
 Hver forespørgsel er begrænset, så et dashboard med mange paneler ikke kan overbelaste OneUptime:
@@ -120,10 +122,13 @@ Hver forespørgsel er begrænset, så et dashboard med mange paneler ikke kan ov
 | Logs, en logforespørgsel læser, når filtre efter dens parsere frasorterer nogle | 20.000 |
 | Logs, en metrikforespørgsel selv læser, når ClickHouse ikke kan tælle dem | 100.000 |
 | Serier, en metrikforespørgsel svarer med | 500 |
+| Labels eller værdier, én liste kan have | 10.000 |
+| Logs, en liste over labels, værdier eller serier laves af, de nyeste først | 10.000.000 eller 2 GB |
 | Punkter i én serie i en intervalforespørgsel | 11.000 |
 | Logs, én læsning giver tilbage | 64 MB |
 | Tid, en læsning må tage | 30 sekunder |
-| Forespørgsler, et projekt må sende hvert minut | 1.200 |
+| Anmodninger, et projekt må sende hvert minut | 12.000 |
+| Anmodninger hvert minut, der ikke besvares med et gemt svar | 1.200 |
 
 En metrikforespørgsel, hvis pipeline kun er linjefiltre, som `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, tælles der, hvor loggene ligger, så den læser slet ingen linjer.
 
@@ -138,7 +143,7 @@ Selektoren finder logs uden at nævne en værdi, som `{service_name=~".*"}`. Til
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Projektets dashboards og klienter sendte mere end 1.200 forespørgsler til API'et i dette minut. Panelerne indlæses igen i næste minut; opdater dashboards sjældnere for at holde dig under grænsen.
+Projektets dashboards og klienter sendte mere end 1.200 anmodninger i dette minut, der ikke blev besvaret med et gemt svar, eller mere end 12.000 i alt. Panelerne indlæses igen i næste minut; opdater dashboards sjældnere for at holde dig under grænsen.
 :::
 
 ## Næste trin

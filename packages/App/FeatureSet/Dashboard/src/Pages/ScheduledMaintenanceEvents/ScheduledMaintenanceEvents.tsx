@@ -1,6 +1,7 @@
 import ScheduledMaintenancesTable from "../../Components/ScheduledMaintenance/ScheduledMaintenanceTable";
 import { takePreviousCalendarChoice } from "../../Components/ScheduledMaintenance/ScheduledMaintenanceView";
 import PageMap from "../../Utils/PageMap";
+import { ALL_SCHEDULED_MAINTENANCE_EVENTS_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
@@ -59,7 +60,7 @@ const ScheduledMaintenancesPage: FunctionComponent<
           projectId: projectObjectId,
         }}
         saveFilterProps={{
-          tableId: "all-scheduled-maintenance-events-table",
+          tableId: ALL_SCHEDULED_MAINTENANCE_EVENTS_LIST_URL_STATE_KEY,
         }}
         emptyState={firstRun.emptyState}
         // Where a newcomer first meets the word: what maintenance is (#6935).

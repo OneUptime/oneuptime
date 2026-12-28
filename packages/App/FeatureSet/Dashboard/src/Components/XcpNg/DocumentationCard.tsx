@@ -12,6 +12,7 @@ import {
   resolveXcpNgConnectMethod,
 } from "../../Pages/XcpNg/Utils/DocumentationMarkdown";
 import { XCP_NG_DOCUMENTATION_TRANSLATIONS } from "../../Pages/XcpNg/Utils/DocumentationTranslations";
+import { AppVersion } from "Common/UI/Config";
 
 export interface ComponentProps extends SetupGuideFrameProps {
   title: string;
@@ -55,6 +56,7 @@ const XcpNgDocumentationCard: FunctionComponent<ComponentProps> = (
           hasApiKey: context.hasApiKey,
           method: resolveXcpNgConnectMethod(context.option),
           xenOrchestraName: props.xenOrchestraName,
+          serverVersion: AppVersion,
         });
       }}
       translations={XCP_NG_DOCUMENTATION_TRANSLATIONS}

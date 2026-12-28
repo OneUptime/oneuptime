@@ -208,7 +208,7 @@ oneuptime whoami --check
 OneUptime Cloud에서 프로젝트가 **Growth** 플랜보다 낮아서 API 키가 작동을 멈췄습니다. 프로젝트를 업그레이드하면 같은 키가 다시 작동하며, CLI에서는 바꿀 것이 없습니다.
 :::
 
-:::details "API error (422): You do not have permissions" 메시지
+:::details "API error (422): You do not have permission to read incidents" 메시지
 키의 권한이 명령이 요청하는 범위에 미치지 못합니다. **프로젝트 설정 → 고급 → API 키**에 있는 키의 페이지에서 키에 역할이나 권한을 주세요. 메시지에는 요청을 통과시킬 권한이 나옵니다.
 :::
 
@@ -222,6 +222,14 @@ OneUptime Cloud에서 프로젝트가 **Growth** 플랜보다 낮아서 API 키�
 
 :::details 주소로 보낸 요청이 실패함
 `Error: Request failed to https://...`는 CLI가 그 주소에서 OneUptime에 닿지 못했다는 뜻입니다. `oneuptime whoami`로 URL을 확인하세요. OneUptime을 여는 주소에 `https://`를 붙인 것입니다(예: `https://oneuptime.com`).
+:::
+
+:::details 주소는 응답했지만 OneUptime의 응답이 아닌 경우
+`Error: https://... answered with a web page, not as OneUptime does.`는 다른 무언가가 명령에 응답했다는 뜻입니다. 다른 웹사이트이거나, OneUptime 앞에서 먼저 로그인을 요구하는 프록시입니다. OneUptime은 명령을 받지 못했으므로 저장되거나 변경되거나 삭제된 것이 없으며, 종료 코드는 `1`입니다. `oneuptime whoami`로 URL을 확인하세요. 프록시가 로그인을 요구한다면 CLI의 요청은 로그인 없이 통과시키세요. 요청에 담긴 키가 누가 보냈는지 말해 줍니다. 주소 앞에 `API error (502)`, `(503)` 또는 `(504)`가 있으면 OneUptime 앞의 프록시가 OneUptime에서 응답을 받지 못한 것입니다. OneUptime이 시작 중이거나 멈춰 있을 수 있습니다. 1분 뒤에 다시 시도하세요.
+:::
+
+:::details 서버의 인증서가 받아들여지지 않음
+`Error: Request failed to https://... The server's certificate was not accepted`는 서버가 보여 준 인증서를 CLI가 신뢰하지 않는다는 뜻입니다. 대개 회사 자체 인증 기관이 서명한 인증서이거나, TLS를 검사하는 프록시가 보여 주는 인증서입니다. 인증 기관의 인증서를 PEM 파일에 넣고 `NODE_EXTRA_CA_CERTS`를 그 경로로 설정하세요. CLI는 시스템의 인증서와 함께 그것을 신뢰합니다. `NODE_TLS_REJECT_UNAUTHORIZED=0`은 검사를 끄며, 무언가를 시험해 볼 때만 써야 합니다. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## 다음 단계

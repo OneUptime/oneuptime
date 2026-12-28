@@ -92,21 +92,21 @@ receivers:
     # Series Azure returns per metric and resource (default 10).
     maximum_number_of_records_per_resource: 50
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -248,20 +248,20 @@ receivers:
         # Metrics read per scrape, at most. Each costs 4 GetMetricData queries.
         limit: 1000
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [aws_cloudwatch/ec2, aws_cloudwatch/ebs, aws_cloudwatch/applicationelb, aws_cloudwatch/rds, aws_cloudwatch/lambda, aws_cloudwatch/dynamodb]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -306,21 +306,21 @@ receivers:
       cert_file: /etc/otelcol-contrib/tls/server.crt
       key_file: /etc/otelcol-contrib/tls/server.key
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [awscloudwatchmetricstreams_encoding]
   pipelines:
     metrics:
       receivers: [awsfirehose]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -388,20 +388,20 @@ receivers:
       - metric_descriptor_filter: 'metric.type = starts_with("redis.googleapis.com/")'
       - metric_descriptor_filter: 'metric.type = starts_with("run.googleapis.com/")'
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [googlecloudmonitoring]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **रिपोर्ट कर रहा** का मतलब है कि प्रदाता ने पिछले एक घंटे में संसाधन के बारे में कोई मेट्रिक भेजा; बिना मेट्रिक के एक घंटे के बाद यह **रिपोर्ट नहीं कर रहा** दिखाता है। कुछ संसाधन स्वभाव से शांत होते हैं, जैसे कोई Key Vault जिसे किसी ने कॉल नहीं किया, या कोई बकेट जिसके स्टोरेज मेट्रिक्स CloudWatch दिन में एक बार प्रकाशित करता है, और ये अपने अगले डेटा पॉइंट के साथ लौट आते हैं।
 - जो संसाधन **7 दिन तक कोई मेट्रिक नहीं भेजता**, वह अपने आप संग्रहीत हो जाता है: Auto Scaling ग्रुप द्वारा बदला गया इंस्टेंस, हटाया गया वॉल्यूम, खत्म हो चुका बकेट। वह अपने लेबल, स्वामी और इतिहास **क्लाउड → उन्नत → संग्रहीत** में रखता है, और फिर से रिपोर्ट करते ही अपने आप बहाल हो जाता है। जिस संसाधन को आप खुद संग्रहीत करते हैं, वह संग्रहीत ही रहता है; जिसे आप शांत रहते समय बहाल करते हैं, वह रिपोर्ट करने तक सूची में रहता है।
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - जिस संसाधन को प्रदाता अब भी रिपोर्ट करता है, उसे हटाने का कोई फ़ायदा नहीं: वह अपने अगले मेट्रिक्स से फिर खोज लिया जाता है। इसके बजाय उसे संग्रहीत करें।
 - जब किसी प्रोजेक्ट में **5,000** लाइव (संग्रहीत नहीं) संसाधन हो जाते हैं, तो खोज नए संसाधन बनाना बंद कर देती है और एक चेतावनी लॉग करती है; संग्रहीत संसाधन नहीं गिने जाते।
 
@@ -626,7 +627,6 @@ stateDiagram-v2
 | वेरिएबल | डिफ़ॉल्ट | मतलब |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | संसाधन के संग्रहीत होने से पहले बिना मेट्रिक के दिन (कम से कम 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | खोज के और संसाधन बनाना बंद करने से पहले किसी प्रोजेक्ट में कितने लाइव संसाधन हो सकते हैं (`0` खोज को बंद करता है) |
 
 ## किसी संसाधन पर अलर्ट
 

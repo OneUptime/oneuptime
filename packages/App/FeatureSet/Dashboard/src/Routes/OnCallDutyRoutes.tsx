@@ -17,6 +17,8 @@ import OnCallDutyUserOverrides from "../Pages/OnCallDuty/UserOverrides";
 import OnCallDutyReadiness from "../Pages/OnCallDuty/Readiness";
 import OnCallDutyGuidedSetup from "../Pages/OnCallDuty/GuidedSetup";
 import OnCallDutyCalendarFeeds from "../Pages/OnCallDuty/CalendarFeeds";
+import OnCallDutyHolidayCalendars from "../Pages/OnCallDuty/HolidayCalendars";
+import OnCallDutyHolidayCalendarView from "../Pages/OnCallDuty/HolidayCalendarView";
 import OnCallDutyScheduleTimeline from "../Pages/OnCallDuty/ScheduleTimeline";
 
 import OnCallDutyPolicyViewUserOverrides from "../Pages/OnCallDuty/OnCallDutyPolicy/UserOverrides";
@@ -52,6 +54,7 @@ import WorkspaceConnectionSlack from "../Pages/OnCallDuty/WorkspaceConnectionSla
 // Microsoft Teams
 import WorkspaceConnectionTeams from "../Pages/OnCallDuty/WorkspaceConnectionMicrosoftTeams";
 import WorkspaceConnectionMattermost from "../Pages/OnCallDuty/WorkspaceConnectionMattermost";
+import WorkspaceConnectionMatrix from "../Pages/OnCallDuty/WorkspaceConnectionMatrix";
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 
 // User Time Logs
@@ -169,6 +172,24 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
 
         <PageRoute
           path={
+            OnCallDutyRoutePath[
+              PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX
+            ] || ""
+          }
+          element={
+            <WorkspaceConnectionMatrix
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
             OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTIONS] ||
             ""
           }
@@ -181,6 +202,7 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
               mattermostPage={
                 PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST
               }
+              matrixPage={PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX}
             />
           }
         />
@@ -237,6 +259,33 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
             <OnCallDutyCalendarFeeds
               {...props}
               pageRoute={RouteMap[PageMap.ON_CALL_DUTY_CALENDAR_FEEDS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={
+            OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS] || ""
+          }
+          element={
+            <OnCallDutyHolidayCalendars
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS] as Route
+              }
+            />
+          }
+        />
+        <PageRoute
+          path={
+            OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDAR_VIEW] ||
+            ""
+          }
+          element={
+            <OnCallDutyHolidayCalendarView
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDAR_VIEW] as Route
+              }
             />
           }
         />

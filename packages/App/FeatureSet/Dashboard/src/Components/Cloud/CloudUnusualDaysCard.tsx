@@ -3,6 +3,7 @@ import {
   CloudCostAnomaly,
   CloudCostState,
   fromCloudCostDay,
+  getCloudAccountCostSummaryInCurrency,
 } from "Common/Types/Cloud/CloudCost";
 import {
   getCloudCostAnomalyIncrease,
@@ -69,7 +70,8 @@ function nameOf(account: CloudAccountRow): string {
 }
 
 /*
- * Every unusual day of the accounts read in the page's currency: the
+ * Every unusual day of the accounts read in the page's currency - in US
+ * dollars, an account billed in another as its cloud converted it - the
  * newest day first, then by account, each account's own line before its
  * services', the furthest above usual first.
  */
@@ -80,13 +82,13 @@ export function getCloudUnusualDayRows(data: {
   const rows: Array<CloudUnusualDayRow> = [];
 
   for (const account of data.accounts) {
-    const summary: CloudAccountRow["costSummary"] = account.costSummary;
+    const own: CloudAccountRow["costSummary"] = account.costSummary;
+    const summary: CloudAccountRow["costSummary"] =
+      own && own.state === CloudCostState.Reading
+        ? getCloudAccountCostSummaryInCurrency(own, data.currency)
+        : null;
 
-    if (
-      !summary ||
-      summary.state !== CloudCostState.Reading ||
-      summary.currency.toUpperCase() !== data.currency.toUpperCase()
-    ) {
+    if (!summary) {
       continue;
     }
 

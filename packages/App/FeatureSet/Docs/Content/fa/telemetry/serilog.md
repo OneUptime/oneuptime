@@ -14,7 +14,7 @@
 
 ```mermaid title="از Serilog تا OneUptime"
 flowchart TB
-    app["برنامهٔ .NET شما با Serilog لاگ می‌نویسد"] --> sink["sink اوپن‌تلمتری رویدادها را دسته‌ای می‌کند"]
+    app["برنامهٔ .NET شما با Serilog لاگ می‌نویسد"] --> sink["sink OpenTelemetry رویدادها را دسته‌ای می‌کند"]
     sink -->|"OTLP/HTTP + کلید دریافت داده"| ingest["OneUptime /otlp/v1/logs"]
     ingest --> logs["لاگ‌ها، با ویژگی‌ها به‌صورت attribute"]
     ingest -->|"attributeهای استثنا"| exceptions["استثناها"]
@@ -64,7 +64,7 @@ sink رویدادهای لاگ را دسته‌ای می‌کند و در پس�
 :::steps
 ### بسته‌های NuGet را نصب کنید
 
-Serilog و sink اوپن‌تلمتری را به پروژه‌تان اضافه کنید:
+Serilog و sink OpenTelemetry را به پروژه‌تان اضافه کنید:
 
 ```bash
 dotnet add package Serilog

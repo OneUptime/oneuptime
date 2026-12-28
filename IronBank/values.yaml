@@ -15,14 +15,16 @@ image:
   # for evaluation.
   type: enterprise-edition
   overrides:
-    app: registry1.dso.mil/ironbank/oneuptime/app:16.0.0
-    nginx: registry1.dso.mil/ironbank/oneuptime/ingress:16.0.0
-    runner: registry1.dso.mil/ironbank/oneuptime/runner:16.0.0
-    probe: registry1.dso.mil/ironbank/oneuptime/probe:16.0.0
+    app: registry1.dso.mil/ironbank/oneuptime/app:18.3.0
+    nginx: registry1.dso.mil/ironbank/oneuptime/ingress:18.3.0
+    runner: registry1.dso.mil/ironbank/oneuptime/runner:18.3.0
+    probe: registry1.dso.mil/ironbank/oneuptime/probe:18.3.0
     postgres: registry1.dso.mil/ironbank/opensource/postgres/postgresql:17.11
     clickhouse: registry1.dso.mil/ironbank/opensource/clickhouse:26.3.20.7
     valkey: registry1.dso.mil/ironbank/opensource/valkey-io/valkey:9.1.3
-    # The cleanup CronJobs (cronJobs.cleanup), off by default.
+    # The chart's kubectl Jobs: the hook that grows a data volume, the cleanup
+    # CronJobs (cronJobs.cleanup, off by default) and the others the chart's
+    # templates/_kubectl.tpl lists. Without it they run the Runner image above.
     kubectl: registry1.dso.mil/ironbank/opensource/kubernetes/kubectl:v1.36.6
 
 # A docker-registry Secret in the release's namespace, holding your Registry1
@@ -33,6 +35,24 @@ imagePullSecrets:
 # `helm test` runs OneUptime's test image, which is not on Iron Bank.
 testHook:
   enabled: false
+
+# The probe's browser-runner sidecar (`oneuptime/browser-runner`) has no Iron
+# Bank project yet, so synthetic browser checks are off on an Iron Bank install
+# unless you provide your own `image.overrides.browser-runner` and re-enable it.
+probes:
+  one:
+    browserRunner:
+      enabled: false
+
+# The key-exchange groups the ingress offers. Iron Bank's nginx-alpine, which
+# the ingress image is built on, links an OpenSSL without ML-KEM: it refuses
+# the chart's default list, whose post-quantum hybrid groups come first. The
+# ingress then leaves those groups out itself, and says so in its log
+# (#13985); an image from before that did not start. So an install from Iron
+# Bank offers the classical groups only, in the default list's order, until
+# that image has OpenSSL 3.5.
+nginx:
+  sslEcdhCurve: "X25519:prime256v1:secp384r1:secp521r1"
 
 # Iron Bank's datastores run as users of their own, where the images a stock
 # install runs start as root and take ownership of their volumes. fsGroup gives

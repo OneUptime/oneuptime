@@ -13,11 +13,21 @@ import {
   getSeverityTileClasses,
   getStatusElement,
   getStatusLabel,
+  getTriageVerdictElement,
 } from "../../../Components/AIInsights/InsightPresentation";
+import {
+  getInsightClosedReason,
+  getInsightNotedReason,
+  InsightNotedReason,
+  InsightReason,
+} from "../../../Components/AIInsights/InsightNotedReason";
+import InsightReasonSentence from "../../../Components/AIInsights/InsightReasonSentence";
+import RelatedInsights from "../../../Components/AIInsights/RelatedInsights";
 import InsightFactsList, {
   InsightFact,
 } from "../../../Components/AIInsights/InsightFactsList";
 import InsightPanel from "../../../Components/AIInsights/InsightPanel";
+import InsightTriageReport from "../../../Components/AIInsights/InsightTriageReport";
 import InsightActionError, {
   InsightActionRefusal,
   readInsightActionRefusal,
@@ -35,6 +45,8 @@ import { doesInsightOfferTelemetryAiFix } from "../../../Components/TelemetryAi/
 import SpanMetricsStepPanel from "../../../Components/TelemetryAi/SpanMetricsStepPanel";
 import { doesInsightOfferSpanMetricsStep } from "../../../Components/TelemetryAi/SpanMetricsStepCopy";
 import ChatActivityFeed from "../../../Components/AIChat/ChatActivityFeed";
+import { openAskAi } from "../../../Components/AIChat/AskAiEvents";
+import useAiOffered from "../../../Utils/UseAiOffered";
 import { toActivityFeedRun } from "../../../Components/AIChat/ActivityFeedRun";
 import AiRunFailureNotice from "../../../Components/AI/AiRunFailureNotice";
 import { formatAiRunTime } from "../../../Components/AI/AiRunFailureWords";
@@ -45,11 +57,13 @@ import {
   buildMetricExplorerRoute,
   getEvidenceWindow,
 } from "../../../Utils/AIInsightExplorerLinks";
-import { buildTraceViewRoute } from "../../../Utils/LogsCrossSignalPivot";
 import {
-  formatDroppedScopeHint,
-  resolveServiceIdsByNames,
-} from "../../../Utils/MetricsCrossSignalPivot";
+  AIInsightResource,
+  getAIInsightResource,
+} from "../../../Utils/AIInsightResource";
+import { getUsedByRowRoute } from "../../../Components/UsedBy/UsedByWords";
+import { buildTraceViewRoute } from "../../../Utils/LogsCrossSignalPivot";
+import { formatDroppedScopeHint } from "../../../Utils/MetricsCrossSignalPivot";
 import {
   AIInsightMetricShape,
   buildAIInsightMonitorRoute,
@@ -67,6 +81,7 @@ import AIAgentTaskPullRequest from "Common/Models/DatabaseModels/AIAgentTaskPull
 import FixProductionReport, {
   parseFixProductionReport,
 } from "Common/Types/AI/FixProductionReport";
+import FixProductionStatus from "Common/Types/AI/FixProductionStatus";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -82,7 +97,6 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import OneUptimeDate from "Common/Types/Date";
-import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -114,6 +128,7 @@ import React, {
   useState,
 } from "react";
 import { useParams } from "react-router-dom";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   translatableTerm,
@@ -144,10 +159,9 @@ const ACTION_ROUTES: Record<InsightAction, string> = {
  * that feed the AI's measured per-detector precision. Every one of those
  * actions is reversible from this page — including after the insight closes.
  */
-const AIInsightViewPage: FunctionComponent<
-  PageComponentProps
-> = (): ReactElement => {
+const AIInsightView: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const isAiOffered: boolean = useAiOffered();
   /*
    * The id must come from useParams (a stable string), NOT from
    * Navigation.getLastParamAsObjectID(): that helper mints a fresh ObjectID
@@ -219,8 +233,11 @@ const AIInsightViewPage: FunctionComponent<
             severity: true,
             status: true,
             humanVerdict: true,
+            humanVerdictAt: true,
             serviceName: true,
             telemetryServiceId: true,
+            resourceType: true,
+            resourceId: true,
             telemetryExceptionId: true,
             traceId: true,
             metricName: true,
@@ -230,6 +247,7 @@ const AIInsightViewPage: FunctionComponent<
             occurrenceCount: true,
             detailMarkdown: true,
             triageSummaryMarkdown: true,
+            classification: true,
             fixAiRunId: true,
           },
         });
@@ -323,21 +341,20 @@ const AIInsightViewPage: FunctionComponent<
     triageRun?.status && !AIRunStatusHelper.isTerminalStatus(triageRun.status),
   );
 
-  useEffect(() => {
-    if (!isTriageActive) {
-      return;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      fetchTriage().catch(() => {
+  /*
+   * Only while the tab is shown, a read at a time: a triage stuck short of
+   * its end (its worker gone) would otherwise be read every few seconds for
+   * as long as a forgotten tab stays open. Coming back to the tab reads it
+   * once at once.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return fetchTriage().catch(() => {
         // handled inside fetchTriage
       });
-    }, POLL_INTERVAL_MS);
-
-    return () => {
-      return clearInterval(interval);
-    };
-  }, [isTriageActive, fetchTriage]);
+    },
+    isTriageActive ? POLL_INTERVAL_MS : null,
+  );
 
   // The fix task's pull request verdict, read once per fix task.
   const fixAiRunId: string | undefined = insight?.fixAiRunId?.toString();
@@ -369,6 +386,8 @@ const AIInsightViewPage: FunctionComponent<
           skip: 0,
           select: {
             _id: true,
+            codeRepositoryId: true,
+            mergeCommitSha: true,
             productionStatus: true,
             productionCheck: true,
             productionSummary: true,
@@ -378,11 +397,21 @@ const AIInsightViewPage: FunctionComponent<
         });
 
       for (const pullRequest of result.data) {
+        const isRegressed: boolean =
+          pullRequest.productionStatus === FixProductionStatus.Regressed;
         const report: FixProductionReport | undefined =
           parseFixProductionReport({
             status: pullRequest.productionStatus,
             check: pullRequest.productionCheck,
             summary: pullRequest.productionSummary,
+            ...(isRegressed && pullRequest.id
+              ? { pullRequestId: pullRequest.id.toString() }
+              : {}),
+            ...(isRegressed &&
+            pullRequest.mergeCommitSha &&
+            pullRequest.codeRepositoryId
+              ? { canRevert: true }
+              : {}),
           });
 
         if (report && isCurrent) {
@@ -529,59 +558,7 @@ const AIInsightViewPage: FunctionComponent<
     [status, humanVerdict, modelId, reopenStatus, fetchInsight],
   );
 
-  /*
-   * Service-name -> ObjectID resolution for the investigate link, needed
-   * only when a detector stored the name without the id (e.g. an
-   * ErrorLogSpike attributed to a non-Service entity). One cached list
-   * call (MetricsCrossSignalPivot.resolveServiceIdsByNames), fired lazily
-   * in exactly that degraded case so the ordinary page load costs nothing
-   * extra; on failure the link falls back to attribute passthrough — never
-   * a broken link.
-   */
-  const [resolvedServiceId, setResolvedServiceId] = useState<string | null>(
-    null,
-  );
-
   const insightType: string | undefined = insight?.insightType;
-  const serviceName: string = insight?.serviceName || "";
-  const telemetryServiceId: string =
-    insight?.telemetryServiceId?.toString() || "";
-  const telemetryExceptionId: string =
-    insight?.telemetryExceptionId?.toString() || "";
-
-  useEffect(() => {
-    const needsServiceResolution: boolean = Boolean(
-      serviceName &&
-        !telemetryServiceId &&
-        (insightType === AIInsightType.ErrorLogSpike ||
-          insightType === AIInsightType.TraceLatencyRegression ||
-          ((insightType === AIInsightType.NewException ||
-            insightType === AIInsightType.ExceptionSpike) &&
-            !telemetryExceptionId)),
-    );
-
-    if (!needsServiceResolution) {
-      return;
-    }
-
-    let isCancelled: boolean = false;
-
-    resolveServiceIdsByNames([serviceName])
-      .then((mapping: Dictionary<string>) => {
-        if (!isCancelled && mapping[serviceName]) {
-          setResolvedServiceId(mapping[serviceName] as string);
-        }
-      })
-      .catch(() => {
-        // Best-effort — the link degrades to attribute passthrough.
-      });
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [insightType, serviceName, telemetryServiceId, telemetryExceptionId]);
-
-  const serviceIdString: string = telemetryServiceId || resolvedServiceId || "";
 
   // The per-detector "prove or disprove me in the explorer" deep link.
   const investigationLink: AIInsightExplorerLink | null = useMemo(() => {
@@ -592,8 +569,10 @@ const AIInsightViewPage: FunctionComponent<
     return buildInsightInvestigationLink({
       insightType: insight.insightType,
       serviceName: insight.serviceName,
-      serviceId: serviceIdString || undefined,
-      telemetryExceptionId: telemetryExceptionId || undefined,
+      serviceId: insight.telemetryServiceId?.toString(),
+      resourceType: insight.resourceType,
+      resourceId: insight.resourceId?.toString(),
+      telemetryExceptionId: insight.telemetryExceptionId?.toString(),
       metricName: insight.metricName,
       lastSeenAt: insight.lastSeenAt,
       spikeWindowMinutes: insight.evidence?.logSpike?.windowMinutes,
@@ -601,8 +580,11 @@ const AIInsightViewPage: FunctionComponent<
       trace: insight.evidence?.trace,
       log: insight.evidence?.log,
       metric: insight.evidence?.metric,
+      rumFrustration: insight.evidence?.rumFrustration,
+      rumWebVitals: insight.evidence?.rumWebVitals,
+      productFunnel: insight.evidence?.productFunnel,
     });
-  }, [insight, serviceIdString, telemetryExceptionId]);
+  }, [insight]);
 
   /*
    * What a drifting metric IS, for the Create Monitor button: a cumulative
@@ -665,6 +647,14 @@ const AIInsightViewPage: FunctionComponent<
     status && AIInsightStatusHelper.isTerminalStatus(status),
   );
   const isDismissed: boolean = status === AIInsightStatus.Dismissed;
+  // Why it does not ask for attention, while it is only noted.
+  const notedReason: InsightNotedReason | undefined =
+    status === AIInsightStatus.Detected
+      ? getInsightNotedReason(insight)
+      : undefined;
+  // Why it stands where it does, when no person put it there.
+  const reason: InsightReason | undefined =
+    isTerminal && !humanVerdict ? getInsightClosedReason(insight) : notedReason;
 
   /*
    * A button is disabled only when pressing it would change nothing — never
@@ -811,16 +801,31 @@ const AIInsightViewPage: FunctionComponent<
 
   if (insight.serviceName) {
     /*
-     * Linkified through ServiceElement when the service's ObjectID is known
-     * (stored by the detector, or resolved from the name above) — the
-     * component itself suppresses navigation for the synthetic "Unknown
-     * Service". Plain text otherwise.
+     * What the insight is about, named by its kind and opened on its own
+     * page: a service through ServiceElement (the component itself suppresses
+     * navigation for the synthetic "Unknown Service"), any other resource on
+     * its kind's page. Told by its ID, never by its name: a cluster may be
+     * called like a service. Plain text when the insight says no ID.
      */
-    let serviceValue: string | ReactElement = insight.serviceName;
+    const resource: AIInsightResource | null = getAIInsightResource(insight);
+    const resourceRoute: Route | null = resource
+      ? getUsedByRowRoute(resource.kind, resource.id)
+      : null;
+    let value: string | ReactElement = insight.serviceName;
 
-    if (serviceIdString) {
+    if (resourceRoute) {
+      value = (
+        <Link
+          to={resourceRoute}
+          className="hover:underline"
+          title={insight.serviceName}
+        >
+          {insight.serviceName}
+        </Link>
+      );
+    } else if (!resource && insight.telemetryServiceId) {
       const service: Service = new Service();
-      service.id = new ObjectID(serviceIdString);
+      service.id = insight.telemetryServiceId;
       service.name = insight.serviceName;
 
       /*
@@ -829,7 +834,7 @@ const AIInsightViewPage: FunctionComponent<
        * overflowed to the left and lost its start ("eu-west-1-production").
        * Whole under the pointer (the fact's title).
        */
-      serviceValue = (
+      value = (
         <span className="flex min-w-0 justify-end [&>*]:min-w-0">
           <ServiceElement
             service={service}
@@ -840,9 +845,10 @@ const AIInsightViewPage: FunctionComponent<
     }
 
     facts.push({
-      label: "Service",
+      label:
+        resource?.name || (insight.telemetryServiceId ? "Service" : "Resource"),
       icon: IconProp.Cube,
-      value: serviceValue,
+      value,
       title: insight.serviceName,
     });
   }
@@ -965,7 +971,7 @@ const AIInsightViewPage: FunctionComponent<
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   {getInsightTypeElement(insight.insightType)}
                   {getSeverityElement(insight.severity)}
-                  {getStatusElement(status || undefined, fixTask)}
+                  {getStatusElement(status || undefined, fixTask, notedReason)}
                   {getHumanVerdictElement(humanVerdict)}
                 </div>
               </div>
@@ -978,7 +984,9 @@ const AIInsightViewPage: FunctionComponent<
              * cooldown, and with the bar gone a misclick was unrecoverable
              * from the UI. Reopen replaces Resolve once the insight closes —
              * "close as handled" has nothing left to do on a closed insight,
-             * while the verdict stays changeable in both directions.
+             * while the verdict stays changeable in both directions. It also
+             * brings back one that is only noted because its triage found it
+             * to be expected.
              */}
             <div className="flex flex-shrink-0 flex-wrap items-center gap-2">
               {investigationLink ? (
@@ -1038,6 +1046,21 @@ const AIInsightViewPage: FunctionComponent<
               ) : (
                 <></>
               )}
+              {isAiOffered ? (
+                <Button
+                  title="Ask AI"
+                  icon={IconProp.Sparkles}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  buttonSize={ButtonSize.Small}
+                  dataTestId="ai-insight-ask-ai"
+                  tooltip="Ask OneUptime AI about this insight in context."
+                  onClick={() => {
+                    openAskAi();
+                  }}
+                />
+              ) : (
+                <></>
+              )}
               <Button
                 title="Confirm"
                 icon={IconProp.Check}
@@ -1068,20 +1091,29 @@ const AIInsightViewPage: FunctionComponent<
                   });
                 }}
               />
-              {isTerminal ? (
+              {isTerminal || notedReason?.isReopenOffered ? (
                 <Button
                   title="Reopen"
                   icon={IconProp.Refresh}
                   buttonStyle={ButtonStyleType.OUTLINE}
                   buttonSize={ButtonSize.Small}
                   disabled={isSavingAction}
-                  tooltip="Undo: puts the insight back in the queue and clears the verdict."
+                  tooltip={
+                    isTerminal
+                      ? "Undo: puts the insight back in the queue and clears the verdict."
+                      : undefined
+                  }
                   onClick={() => {
                     performAction("reopen").catch(() => {
                       // handled inside performAction
                     });
                   }}
                 />
+              ) : (
+                <></>
+              )}
+              {isTerminal ? (
+                <></>
               ) : (
                 <Button
                   title="Resolve"
@@ -1115,10 +1147,18 @@ const AIInsightViewPage: FunctionComponent<
         </div>
 
         {/*
-         * Says what a closed insight means and — the part that was missing —
+         * Says why a noted insight asks for nothing, why OneUptime closed
+         * one, what a closed insight means and — the part that was missing —
          * that it is not a dead end.
          */}
         <p className="border-t border-gray-100 bg-gray-50 px-5 py-3 text-xs text-gray-500 md:px-6">
+          {reason ? (
+            <>
+              <InsightReasonSentence reason={reason} />{" "}
+            </>
+          ) : (
+            <></>
+          )}
           {isTerminal
             ? translator.translateTemplate(
                 "This insight is closed as {{status}}. OneUptime does not reopen it, and files a new one if this happens again, but you can reopen it here, or change your answer, at any time.",
@@ -1139,6 +1179,26 @@ const AIInsightViewPage: FunctionComponent<
        */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
         <div className="min-w-0 space-y-5 xl:col-span-2">
+          {/*
+           * What OneUptime AI made of it comes first once it has: whoever
+           * opens a finding wants to know what is wrong and what to do
+           * (issue #14343). The verdict is the title's badge.
+           */}
+          {insight.triageSummaryMarkdown ? (
+            <InsightPanel
+              title="AI Triage"
+              icon={IconProp.Sparkles}
+              badge={getTriageVerdictElement(insight.classification)}
+            >
+              <InsightTriageReport
+                reportMarkdown={insight.triageSummaryMarkdown}
+                insightId={modelId.toString()}
+              />
+            </InsightPanel>
+          ) : (
+            <></>
+          )}
+
           {/*
            * What the finding rests on, in a reader's words: the numbers
            * OneUptime counted in the telemetry when it filed it (the
@@ -1174,28 +1234,14 @@ const AIInsightViewPage: FunctionComponent<
             )}
           </InsightPanel>
 
-          {triageRun || insight.triageSummaryMarkdown ? (
+          {triageRun && !insight.triageSummaryMarkdown ? (
             <InsightPanel
               title="AI Triage"
               icon={IconProp.Sparkles}
               description="OneUptime AI looked into this without changing anything: the likely cause, what it affects and what to do first, with the evidence for each."
             >
               <div className="space-y-5">
-                {insight.triageSummaryMarkdown ? (
-                  /*
-                   * safeMode is mandatory here too: this summary is LLM output
-                   * produced from a prompt that embeds the insight's detail
-                   * markdown and the telemetry behind it, so it is
-                   * prompt-injectable — the model can be talked into emitting
-                   * an image or link the attacker chose. Same defense the AI
-                   * chat uses for the same reason
-                   * (Components/AIChat/SafeChatMarkdown).
-                   */
-                  <MarkdownViewer
-                    text={insight.triageSummaryMarkdown}
-                    safeMode={true}
-                  />
-                ) : isTriageFailed && triageRun ? (
+                {isTriageFailed ? (
                   /*
                    * What stopped it, in words to act on, how many times it
                    * was tried, and Try again (issues #6437, #6438).
@@ -1237,7 +1283,7 @@ const AIInsightViewPage: FunctionComponent<
                   is not drawn as a second message (a chat bubble that said
                   "Triaging…" again under the strip that said it).
                 */}
-                {!insight.triageSummaryMarkdown && triageEvents.length > 0 ? (
+                {triageEvents.length > 0 ? (
                   <section
                     aria-labelledby={triageActivityHeadingId}
                     data-testid="ai-triage-activity"
@@ -1254,9 +1300,7 @@ const AIInsightViewPage: FunctionComponent<
                         hideChrome={true}
                         showLiveIndicator={false}
                         maxVisibleSteps={MAX_VISIBLE_STEPS}
-                        run={
-                          triageRun ? toActivityFeedRun(triageRun) : undefined
-                        }
+                        run={toActivityFeedRun(triageRun)}
                         showStepTimes={true}
                         hasEarlierEvents={hasEarlierTriageEvents}
                       />
@@ -1378,10 +1422,24 @@ const AIInsightViewPage: FunctionComponent<
           <InsightPanel title="Details" icon={IconProp.List}>
             <InsightFactsList facts={facts} />
           </InsightPanel>
+
+          <RelatedInsights
+            insightId={modelId.toString()}
+            isClosed={isTerminal}
+          />
         </div>
       </div>
     </div>
   );
+};
+
+// A page of its own for each insight: one may link to another.
+const AIInsightViewPage: FunctionComponent<
+  PageComponentProps
+> = (): ReactElement => {
+  const { id } = useParams();
+
+  return <AIInsightView key={id} />;
 };
 
 export default AIInsightViewPage;

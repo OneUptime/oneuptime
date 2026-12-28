@@ -36,7 +36,7 @@ Hver sonde kører en flowopsamler. Den lytter på tre UDP-porte, og hver port l�
 Sonden afkoder posterne, ganger samplede tal op igen med samplingraten, lægger posterne for én samtale sammen hvert par sekunder og sender dem til OneUptime. Hver post knyttes til en enhed efter den adresse, enheden sender den fra - for sFlow agentadressen i datagrammet:
 
 1. en enhed, som sonden poller, hvis værtsnavn er den adresse (eller slås op til den), eller som har den under **Andre adresser** på sin **Indstillinger**-side;
-2. på din egen (brugerdefinerede) sonde en hvilken som helst enhed i projektet med adressen som værtsnavn eller blandt sine andre adresser;
+2. på din egen (brugerdefinerede) sonde en hvilken som helst enhed i projektet med adressen som værtsnavn eller blandt sine andre adresser (nummererer lokationer deres netværk ens, kun en enhed på en lokation, hvor sonden poller enheder eller er standardsonde);
 3. ellers gemmes flowene på din egen sonde til netværkets Trafik-side under **Afsendere af flows**, indtil du siger, hvilken enhed de hører til. En global sonde smider dem væk.
 
 Flows gemmes i 30 dage, og en side viser højst 31 dage.
@@ -58,7 +58,9 @@ Opsamleren er slået til som standard. Dens indstillinger er miljøvariabler på
 | PROBE_SFLOW_RECEIVER_PORT           | sFlow-porten; `0` stopper lytningen på den                          | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | Accepterede datagrammer pr. minut på tværs af alle enheder og porte | 6000    |
 
-De 6.000 datagrammer i minuttet deles af alle enheder, der eksporterer til sonden. Med hundredvis af enheder skal du hæve `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` eller fordele enhederne på flere sonder: datagrammer over grænsen kasseres, og sondens log fortæller hvor mange (se [Fejlfinding](#fejlfinding)). Et Meraki-miljø behøver slet ingen eksport: se [Cisco Meraki uden NetFlow](#cisco-meraki-uden-netflow).
+På `probe-1`, den sonde, en selvhostet OneUptime kører med Docker Compose, sætter du de første fire i `config.env` som `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` og `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` og kører derefter `npm start`.
+
+De 6.000 datagrammer i minuttet deles af alle enheder, der eksporterer til sonden. Når de er brugt op, kommer en enhed, der har sendt mindre end en tiendedel af dem, stadig igennem, op til lige så mange igen for alle sådanne enheder. Med hundredvis af enheder skal du hæve `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` eller fordele enhederne på flere sonder: datagrammer over grænsen kasseres, og sondens log fortæller hvor mange, og hvilken adresse der sendte flest (se [Fejlfinding](#fejlfinding)). Et Meraki-miljø behøver slet ingen eksport: se [Cisco Meraki uden NetFlow](#cisco-meraki-uden-netflow).
 
 ### Cisco IOS XE (Flexible NetFlow)
 
@@ -215,7 +217,7 @@ Intet tilføjes to gange: En enhed, hvis serienummer, MAC-adresse eller adresse 
 
 Meraki giver hver organisation 10 API-forespørgsler i sekundet, som deles af alle applikationer, der læser den. OneUptime bruger højst 3 af dem, sænker farten, når Meraki beder om det, og stopper en læsning efter 900 forespørgsler eller 6 minutter; den næste fortsætter et minut senere. En organisation med 1.200 netværk får sine uplinks samt deres tab og latens læst med ét kald pr. vindue hver og sine netværks applikationer og klienter over nogle få læsninger.
 
-Forbindelserne står nederst på netværkets Trafik-side under **Meraki**, hver med hvordan det går, og hvad dens seneste læsning dækkede. Hver har én knap til det næste trin: **Læs nu** læser den med det samme, **Slå til** slår den til igen, når den er slået fra, og **Opdater API-nøgle** erstatter en nøgle, som Meraki afviste, og tester den nye nøgle, før den gemmes. Dens menu har **Rediger** (dens navn, hvor ofte uplinks læses, en ny nøgle), **Tilføj enheder**, **Slå fra** og **Slet**. En læsning, der fejler, fortæller hvorfor, både dér og over trafikken: en afvist nøgle, en nøgle, der ikke kan læse organisationen, Meraki, der beder OneUptime om at sænke farten, eller netværk, hvis trafikanalyse er slået fra. Over trafikken fører **Gennemse** til forbindelsen. Kun Projektejere og Projektadministratorer kan forbinde Meraki og ændre eller læse en forbindelse.
+Forbindelserne står nederst på netværkets Trafik-side under **Meraki**, hver med hvordan det går, og hvad dens seneste læsning dækkede. Hver har én knap til det næste trin: **Læs nu** læser den med det samme, **Slå til** slår den til igen, når den er slået fra, og **Opdater API-nøgle** erstatter en nøgle, som Meraki afviste, og tester den nye nøgle, før den gemmes. Dens menu har **Rediger** (dens navn, hvor ofte uplinks læses, en ny nøgle), **Tilføj enheder**, **Slå fra** og **Slet**. En læsning, der fejler, fortæller hvorfor, både dér og over trafikken: en afvist nøgle, en nøgle, der ikke kan læse organisationen, Meraki, der beder OneUptime om at sænke farten, eller netværk, hvis trafikanalyse er slået fra. Over trafikken fører **Gennemse** til forbindelsen. Kun Projektejere, Projektadministratorer og Netværksadministratorer kan forbinde Meraki og ændre eller læse en forbindelse.
 
 **Hvem taler med hvem** viser, hvad hvert netværk nåede: værten eller adressen med den protokol, port og applikation, Meraki så, trafikken hver vej, flows og det højeste antal klienter i ét vindue. Tættere på en samtale kommer Meraki-dashboardets API ikke: det siger aldrig, hvilken klient der talte med hvad, og det tæller hverken pakker eller fejl på et uplink. For at se hver samtale, fra adresse til adresse, med dens pakker skal du også sende NetFlow fra MX-appliancerne ([Cisco Meraki MX og Z](#cisco-meraki-mx-og-z)): siden har så begge, kun en kontakt fra hinanden.
 
@@ -282,7 +284,7 @@ Opslagene holder aldrig flowene tilbage. De travleste adresser slås op først, 
 
 ## Hvad der ikke er med
 
-- **Alarmer på flows.** Der er endnu ingen flowbaseret monitor. For at få alarm om et travlt link skal du bruge alarmerne for grænsefladeudnyttelse i [netværksenhedsmonitoren](/docs/monitor/network-device-monitor), som læser SNMP.
+- **Advarsler på flows.** Der er endnu ingen flowbaseret monitor. For at få advarsel om et travlt link skal du bruge advarslerne for grænsefladeudnyttelse i [netværksenhedsmonitoren](/docs/monitor/network-device-monitor), som læser SNMP.
 - **Applikationsnavne ud over porten.** Der er ingen dyb pakkeinspektion, og Cisco NBAR-applikationsnavne læses ikke.
 - **Samtaler og pakker fra Meraki-dashboardets API.** Det siger, hvad hvert netværk nåede, ikke hvilken klient der talte med det, og det tæller hverken pakker eller fejl på et uplink: send også NetFlow fra MX-appliancerne for at se dem.
 - **Registrering af anomalier** i trafikken.

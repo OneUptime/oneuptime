@@ -117,7 +117,7 @@ docker compose up -d
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime 也會根據接收器傳送的資料，寫入它用來判斷每個 VM 
 
 ### VM 電源狀態
 
-接收器不會傳送 VM 的電源狀態指標。它 **只為已開機的 VM** 傳送 `vcenter.vm.cpu.*`，因此 OneUptime 會根據每次收集中送達的內容推斷狀態：回報了 CPU 指標的 VM 為 **Powered on**；只回報了記憶體和磁碟使用量的 VM 為 **已關機**（或已暫停：vSphere 在這裡不區分兩者）。VM 範本沒有電源狀態。這種推斷 **一次讀取一整次收集**，所以隨附的 `batch` 處理器設定了很大的 `send_batch_size`，並刻意不設定 `send_batch_max_size`：一次收集如果被拆分到兩次匯出中，就會把清單計數歸零並把 VM「關機」。請保持隨附的 batch 設定不變。
+接收器不會傳送 VM 的電源狀態指標。它 **只為已開機的 VM** 傳送 `vcenter.vm.cpu.*`，因此 OneUptime 會根據每次收集中送達的內容推斷狀態：回報了 CPU 指標的 VM 為 **Powered on**；只回報了記憶體和磁碟使用量的 VM 為 **已關機**（或已暫停：vSphere 在這裡不區分兩者）。VM 範本沒有電源狀態。這種推斷 **一次讀取一整次收集**，所以匯出器隨附的 `sending_queue.batch` 設定了很大的 `min_size`，並刻意設定了 `max_size: 0`（無上限）：一次收集如果被拆分到兩次匯出中，就會把清單計數歸零並把 VM「關機」。請保持隨附的 batch 設定不變。
 
 ## OneUptime 中的 vCenter
 
@@ -447,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ sudo rm -r /opt/oneuptime-vmware-agent
 
 ## AI 代理程式
 
-代理程式的 `docker-compose.yml` 也會執行 **VMware AI 代理程式**，也就是 `oneuptime-vmware-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`）。當 OneUptime AI 調查此 vCenter 上的事件或警示時，會透過它執行唯讀的 `govc` 命令——`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`——並且只在你允許時套用修正，例如把 VM 重新開機。它和 Collector 一樣，註冊為名為 `VMWARE_VCENTER_NAME` 的 vCenter，並顯示在 OneUptime 中該 vCenter 的 **人工智慧 → AI 代理程式** 頁面上。
+代理程式的 `docker-compose.yml` 也會執行 **VMware AI 代理程式**，也就是 `oneuptime-vmware-ai-agent`（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。當 OneUptime AI 調查此 vCenter 上的事件或警示時，會透過它執行唯讀的 `govc` 命令——`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`——並且只在你允許時套用修正，例如把 VM 重新開機。它和 Collector 一樣，註冊為名為 `VMWARE_VCENTER_NAME` 的 vCenter，並顯示在 OneUptime 中該 vCenter 的 **人工智慧 → AI 代理程式** 頁面上。
 
 - **AI 調查預設為開啟。** 代理程式連線後，OneUptime AI 會用它來調查該 vCenter 上的事件和警示，vCenter 的 **概覽** 頁面會顯示代理程式的狀態。若要停止，請在代理程式執行的位置設定 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理程式頁面上 **AI 可以執行的操作** 下的 **變更** 會顯示方法），或不安裝代理程式。
 - **vSphere 角色就是硬性界限。** 調查會以 Collector 的 **Read-Only** 使用者（`VCENTER_USERNAME` / `VCENTER_PASSWORD`）登入，該使用者只能讀取，別無他用。修正需要一個 AI 代理程式專用的使用者，其角色可以為 VM 開機、關機和重設（`VirtualMachine.Interact.PowerOn`、`PowerOff` 和 `Reset`），只在 AI 可以修正的資料夾上指派，並設定為 `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`。
@@ -531,7 +531,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details vCenter 顯示為已中斷連線
-當 OneUptime 在 15 分鐘內沒有從 vCenter 收到任何資料時，vCenter 會變為已中斷連線；OneUptime 每 5 分鐘檢查一次，而且它自身未在接收資料的時間不計入。請檢查 Collector 是否在執行、其日誌是否沒有匯出錯誤，以及一次收集能否在 `VCENTER_COLLECTION_INTERVAL` 內完成（請參閱下方關於大型清單的項目）。收到下一批資料後，vCenter 會重新變為已連線。
+當 OneUptime 在 15 分鐘內沒有從 vCenter 收到任何資料時，vCenter 會變為已中斷連線；OneUptime 每 5 分鐘檢查一次，而且它自身未在接收資料的時間不計入。請檢查 Collector 是否在執行、其日誌是否沒有匯出錯誤，以及一次收集能否在 `VCENTER_COLLECTION_INTERVAL` 內完成（請參閱下方關於大型清單的項目）。收到下一批資料後，vCenter 會重新變為已連線。如果[探測器](/docs/telemetry/vmware-agentless)收集某個 vCenter 的間隔超過 5 分鐘，則只有在連續缺少兩次收集後，它才會變為已中斷連線。
 :::
 
 :::details x509 或 TLS 錯誤
@@ -547,7 +547,7 @@ Read-Only 角色是在沒有 **Propagate to children** 的情況下指派給 vCe
 :::
 
 :::details 所有 VM 都顯示為已關機
-VM 的電源狀態是根據與其記憶體和磁碟資料點在同一次收集中送達的 `vcenter.vm.cpu.*` 資料點推斷的（請參閱 [VM 電源狀態](#vm-電源狀態)）。如果你修改了 `batch` 處理器並新增了 `send_batch_max_size`，大型清單就會被拆分到多次匯出中，CPU 資料點會落到與其餘資料不同的要求裡：請還原隨附的 batch 設定。
+VM 的電源狀態是根據與其記憶體和磁碟資料點在同一次收集中送達的 `vcenter.vm.cpu.*` 資料點推斷的（請參閱 [VM 電源狀態](#vm-電源狀態)）。如果你修改了 `sending_queue.batch` 並設定了非零的 `max_size`，大型清單就會被拆分到多次匯出中，CPU 資料點會落到與其餘資料不同的要求裡：請還原隨附的 batch 設定。
 :::
 
 :::details 主機顯示沒有回應或未回報使用量

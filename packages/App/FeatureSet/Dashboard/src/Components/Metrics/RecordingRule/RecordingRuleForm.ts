@@ -29,6 +29,13 @@ export const RECORDING_RULE_DEFAULTS_SUMMARY: string = translationKey(
   "The rule writes its metric every minute, starting within a minute of being saved.",
 );
 
+/*
+ * What the help of all three recording rule pages says of the output metric
+ * name, after how it is made (#18721).
+ */
+export const OUTPUT_METRIC_NAME_IS_ONE_RULES_HELP: string =
+  "No other recording rule of the project can have the same name, whether it reads metrics, logs or traces. Rules that shared a name before keep running, and their numbers mix in every chart: a notice above the list names them, so that you can give each one a name of its own.";
+
 /**
  * The sentence under the folded More fields header while its fields hold
  * their defaults - no description, Enabled on - or nothing once one is set:

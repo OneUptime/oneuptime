@@ -88,6 +88,15 @@ Un incident, une alerte ou un épisode créé déjà pris en compte ou résolu �
 
 Un niveau qui n'a personne à alerter quand il est atteint est passé immédiatement : le niveau suivant est alerté tout de suite, sans attendre. C'est le cas d'un niveau sans intervenant, et d'un niveau dont les intervenants ne laissent personne à alerter à ce moment-là : une équipe sans membre, un planning où personne n'est d'astreinte, ou des personnes absentes sans remplaçant, qui ont quitté le projet ou qui ne peuvent pas être jointes du tout. Quand aucun niveau n'a personne à alerter, la politique s'arrête immédiatement et ne se répète pas.
 
+Un niveau dont aucune alerte n'a été livrée est aussi passé immédiatement. Quand l'opérateur, le service push ou le service de messagerie signale que chaque alerte envoyée par un niveau a échoué (un SMS non livré, un appel qui a échoué, une notification push que le téléphone n'a jamais reçue, un e-mail qui a rebondi) et que les personnes qu'il a alertées n'ont plus rien à envoyer, le niveau suivant est alerté tout de suite, sans attendre la fin du délai du niveau. Le fil d'activité de l'incident ou de l'alerte l'indique. Le niveau attend comme avant quand l'une de ses alertes peut encore joindre quelqu'un :
+
+- une alerte pas encore signalée, ou encore en cours d'envoi ;
+- un e-mail que le serveur de messagerie a accepté, sauf si le service de messagerie propre au serveur signale qu'il a rebondi, ce qu'il fait une fois configuré pour cela : voir [Lire les rebonds et les plaintes pour spam](/docs/emails/email-providers#lire-les-rebonds-et-les-plaintes-pour-spam). Un e-mail envoyé par le serveur SMTP propre d'un projet n'est jamais signalé, il compte donc comme livré ;
+- un appel qui a sonné sans réponse : il a atteint le téléphone ;
+- une personne dont les règles ont encore quelque chose à envoyer, comme un appel après 5 minutes, ou une notification qui se répète jusqu'à sa prise en compte.
+
+Un message qui ne part pas parce que son fournisseur ne répond pas compte lui aussi comme un échec : la politique continue, et OneUptime essaie encore de l'envoyer jusqu'à ce que quelqu'un réponde à l'alerte, pendant un jour au plus. Le dernier niveau de la politique attend toujours la fin de son délai avant que la politique ne recommence ou ne s'arrête : un téléphone éteint n'est donc pas alerté de nouveau dans la minute. Les alertes s'arrêtent comme d'habitude dès que l'incident ou l'alerte est pris en compte ou résolu.
+
 Pour répéter une politique, cliquez sur **Modifier** sur la carte **Politique de répétition**, choisissez **Recommencer depuis Level 1** et indiquez **Combien de fois de plus ?**.
 
 ### Le résumé de l'escalade
@@ -171,7 +180,7 @@ Une alerte non envoyée indique pourquoi dans les **Journaux d'astreinte** de la
 
 Les Propriétaires du projet en sont informés une fois par e-mail, jusqu'à ce que le solde soit rechargé ou que le canal soit réactivé.
 
-Une alerte qui n'a pas pu atteindre le service de notification de OneUptime indique `Could not reach the Notification service to send this (ECONNREFUSED).`, avec le code de l'erreur réseau entre les parenthèses. Une alerte dont l'envoi ne s'est jamais terminé, par exemple parce qu'un serveur a redémarré pendant l'envoi, indique `Sending did not finish within 15 minutes, so this notification may not have been sent.` Si l'envoi se termine finalement, son résultat remplace ce message.
+Une alerte dont l'envoi ne s'est jamais terminé, par exemple parce qu'un serveur a redémarré pendant l'envoi, indique `Sending did not finish within 15 minutes, so this notification may not have been sent.` Si l'envoi se termine finalement, son résultat remplace ce message.
 
 Sur OneUptime Cloud, chaque SMS, appel, message WhatsApp et Telegram est payé sur le solde du projet dans **Paramètres du projet > Notifications > Canaux de notification** : son coût exact est débité du solde lorsque le fournisseur l'accepte, quel que soit le nombre de messages envoyés en même temps.
 
@@ -263,7 +272,7 @@ La carte de chaque règle propose **Modifier la règle**, et un menu **⋯** ave
 
 Les règles d'escalade sont la ressource `/api/on-call-duty-policy-escalation-rule` ; les personnes, équipes et plannings qu'une règle alerte sont les ressources `/api/on-call-duty-policy-escalation-rule-user`, `-team` et `-schedule`.
 
-- Une règle créée sans `name` porte le nom de son niveau, comme dans le tableau de bord : **Level 3** pour une règle qui devient le troisième niveau de sa politique. La ressource Terraform des règles d'escalade exige toujours un nom.
+- Une règle créée sans `name` porte le nom de son niveau, comme dans le tableau de bord : **Level 3** pour une règle qui devient le troisième niveau de sa politique.
 - `escalateAfterInMinutes` n'a pas de valeur par défaut en dehors du tableau de bord. Une règle créée sans cette valeur n'attend pas : le niveau suivant est alerté dès que celui-ci s'est exécuté. Définissez-la explicitement — 30 est la valeur que propose le tableau de bord.
 - Une règle créée avec `onCallSchedules`, `teams` ou `users` (des listes d'identifiants) dans ses `miscDataProps` reçoit ces intervenants ; c'est ainsi que le sélecteur **Notifier** du tableau de bord les envoie. Une règle créée sans eux n'alerte personne tant que vous n'ajoutez pas d'intervenants via les ressources ci-dessus.
 - Une règle créée avec `nextInRotationSchedules` (une liste d'identifiants de plannings) dans ses `miscDataProps` alerte la personne suivante de la rotation de chacun de ces plannings. Sur la ressource `-schedule`, une ligne dont `pageNextInRotation` vaut `true` fait de même ; cette valeur est fixée à la création de la ligne.

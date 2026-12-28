@@ -12,7 +12,13 @@ interface ScreenIntroProps {
   compact?: boolean;
 }
 
-/** A screen's large title with an optional short explanation beneath it. */
+/**
+ * A screen's large title with an optional short explanation beneath it.
+ *
+ * The eyebrow above the title is a quiet line of context ("Good morning",
+ * "Account recovery") in the secondary ink and sentence case: shouted in the
+ * accent colour it competed with the title it was there to introduce.
+ */
 export default function ScreenIntro({
   title,
   description,
@@ -25,14 +31,14 @@ export default function ScreenIntro({
     <View
       style={[
         {
-          marginBottom: compact ? spacing.lg : spacing.xl,
+          marginBottom: compact ? spacing.md : spacing.lg,
           gap: spacing.xs,
         },
         style,
       ]}
     >
       {eyebrow ? (
-        <AppText variant="overline" tone="accent">
+        <AppText variant="subhead" weight="500" tone="secondary">
           {eyebrow}
         </AppText>
       ) : null}

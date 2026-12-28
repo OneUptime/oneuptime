@@ -69,6 +69,9 @@ Nunca se retrasa ni se cuenta:
 | Estado de la instancia | Advertencias de Postgres, Valkey y ClickHouse para los administradores de la instancia |
 | Suscriptores de páginas de estado | Cada correo que tu página de estado envía a tus propios suscriptores |
 | Incumplimientos de SLA | Un incidente del que eres propietario que no cumple su plazo SLA de respuesta o de resolución |
+| Casos de seguridad | Un caso Crítico, un paso que espera tu aprobación, un objetivo de respuesta a punto de incumplirse o incumplido |
+| Aprobación de notas públicas | Una nota pública que espera tu aprobación |
+| Informes de costos de nube | Cada informe que se te envía a ti o a un equipo del que formas parte, con su archivo |
 
 Solo afecta al correo. SMS, llamadas, notificaciones push, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost y webhooks se entregan de inmediato, exactamente como antes, también para las notificaciones cuyo correo se retuvo.
 
@@ -82,6 +85,8 @@ Solo afecta al correo. SMS, llamadas, notificaciones push, WhatsApp, Telegram, S
 | Retraso añadido a una notificación retenida | Unos seis minutos, en el peor caso. |
 
 El límite por hora lo aplica la base de datos, no un temporizador, así que se mantiene incluso durante una tormenta que dure horas.
+
+Cuando el servidor de correo no acepta un correo de resumen, no se pierde nada: sus notificaciones siguen en cola y salen en el siguiente resumen, cinco minutos después, junto con lo que se haya retenido desde entonces. OneUptime sigue intentándolo durante un día, o durante una hora cuando el servidor de correo rechaza el propio correo.
 
 ## Desactivar el resumen para ti
 

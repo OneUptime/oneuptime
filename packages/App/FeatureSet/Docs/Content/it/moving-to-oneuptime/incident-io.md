@@ -21,7 +21,7 @@ flowchart TB
 - **La chiave viene usata una sola volta.** Viene conservata cifrata mentre OneUptime legge il tuo account ed eliminata appena la lettura finisce, che sia riuscita o no. Non viene mai più mostrata né scritta in un log.
 - **OneUptime si limita a leggere.** Chiama solo l'API di incident.io, `api.incident.io`. Quando incident.io gli chiede di rallentare, attende e riprova.
 - **Non viene creato nulla finché non avvii l'importazione.** L'anteprima mostra, per ogni elemento, se è nuovo, se è già in OneUptime (e viene usato così com'è), se l'ha portato un'importazione precedente o perché non può essere importato.
-- **Rieseguirla non crea mai nulla due volte.** OneUptime ricorda cosa ha portato ogni importazione, in base all'ID di incident.io. Eseguila di nuovo dopo aver aggiunto persone o pianificazioni in incident.io e verranno creati solo i nuovi elementi.
+- **Rieseguirla non crea mai nulla due volte.** OneUptime ricorda cosa ha portato ogni importazione, in base all'ID di incident.io. Eseguila di nuovo dopo aver aggiunto persone o pianificazioni in incident.io e verranno creati solo i nuovi elementi. Ciò che un'importazione precedente non ha potuto completare viene proposto di nuovo, e l'importazione aggiunge ciò che manca.
 
 ## Prima di iniziare
 
@@ -63,7 +63,7 @@ Il report conta ciò che è stato creato, invitato e non importato, ed elenca og
 | Ruoli degli incidenti | Ruoli degli incidenti | Il ruolo principale corrisponde al Comandante dell'incidente di OneUptime, e gli altri ruoli vengono creati. OneUptime registra chi ha dichiarato ogni incidente, quindi il ruolo di segnalatore non serve. |
 | Campi personalizzati | Campi personalizzati dell'incidente | I campi a selezione singola diventano elenchi a discesa, quelli a selezione multipla elenchi a discesa a selezione multipla, quelli di testo e di link testo e quelli numerici numeri, con le loro opzioni. |
 
-Una rotazione con più persone reperibili contemporaneamente diventa una pianificazione di OneUptime per ogni persona reperibile, perché una pianificazione di OneUptime ha una sola persona reperibile alla volta. Ogni policy di reperibilità che avvisava la pianificazione le avvisa tutte.
+Una rotazione con più persone reperibili contemporaneamente diventa una pianificazione di OneUptime per ogni persona reperibile, perché una pianificazione di OneUptime ha una sola persona reperibile alla volta. Ogni policy di reperibilità che avvisava la pianificazione le avvisa tutte. Un passaggio che avvisa una sola rotazione di una pianificazione avvisa solo le pianificazioni di OneUptime che quella rotazione è diventata, e l'anteprima indica quando nella stessa pianificazione ci sono anche altre rotazioni.
 
 ## Cosa non viene importato
 

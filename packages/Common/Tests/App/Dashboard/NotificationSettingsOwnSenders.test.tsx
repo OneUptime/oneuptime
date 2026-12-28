@@ -41,7 +41,9 @@ import { MemoryRouter } from "react-router-dom";
  *
  * Whether on-call calls tell a voicemail from a person answering (#6594) is
  * a switch folded there too, beside how members are paged by default: on for
- * every project, so it is named, and set - Off - only once switched off.
+ * every project, so it is named, and set - Off - only once switched off. So
+ * is what on-call calls say after the keys (#12547): named, and set once the
+ * project keeps a call message of its own.
  *
  * The tables and cards are recorded rather than drawn (each has a suite of
  * its own: CustomSmtpConfigForm, TwilioConfigUse and the balance pages'):
@@ -180,6 +182,17 @@ jest.mock(
   },
 );
 
+// What on-call calls say after the keys (#12547): CallMessageCard tests it.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/CallMessageCard",
+  () => {
+    return {
+      __esModule: true,
+      default: mockRecorder("call-message-card"),
+    };
+  },
+);
+
 import NotificationSettings, {
   NOTIFICATION_SETTINGS_MORE_DESCRIPTION,
   NOTIFICATION_SETTINGS_MORE_TEST_ID,
@@ -201,6 +214,10 @@ import {
   VOICEMAIL_DETECTION_PLACE,
   VOICEMAIL_DETECTION_TITLE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/VoicemailDetectionWords";
+import {
+  CALL_MESSAGE_PLACE,
+  CALL_MESSAGE_TITLE,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/CallMessageWords";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Route from "../../../Types/API/Route";
@@ -290,13 +307,14 @@ describe.each([false, true])(
       billingEnabledForTest = isBillingOn;
     });
 
-    test("the channel switches stay on the page; how members are paged by default, then the two tables, wait in More settings, last", async () => {
+    test("the channel switches stay on the page; how members are paged by default, what calls do, then the two tables, wait in More settings, last", async () => {
       await renderPage();
 
       expect(cardsIn(fold())).toEqual([
         "default-ladder-card",
         "phone-for-on-call-card",
         "voicemail-detection-card",
+        "call-message-card",
         "custom-smtp-table",
         "twilio-config-table",
       ]);
@@ -326,16 +344,16 @@ describe.each([false, true])(
       expect(fold()).toContainElement(all[all.length - 1]!);
     });
 
-    test("folded, it names the default ladder, the phone ask, voicemail and the two tables, and nothing is set before they say so", async () => {
+    test("folded, it names the default ladder, the phone ask, voicemail and the call message - the two tables after them, counted - and nothing is set before they say so", async () => {
       await renderPage();
 
       expect(header()).toHaveAttribute("aria-expanded", "false");
+      // Four names at most, the rest counted (FOLDED_SECTION_MAX_ITEMS).
       expect(listedNames(header())).toEqual([
         DEFAULT_LADDER_TITLE,
         PHONE_FOR_ON_CALL_TITLE,
         VOICEMAIL_DETECTION_TITLE,
-        CUSTOM_SMTP_CONFIGS_TITLE,
-        TWILIO_CONFIG_TITLE,
+        CALL_MESSAGE_TITLE,
       ]);
       expect(setChips(fold())).toEqual([]);
 
@@ -403,6 +421,34 @@ describe.each([false, true])(
       expect(setChips(fold())).toEqual([]);
     });
 
+    test("the call message is set once the project keeps one, never shown there (#12547)", async () => {
+      await renderPage();
+
+      const onChange: (message: string | null) => void = latestPropsOf(
+        "call-message-card",
+      )["onChange"] as (message: string | null) => void;
+
+      // The project's own message.
+      expect(String(latestPropsOf("call-message-card")["projectId"])).toBe(
+        PROJECT_ID,
+      );
+      expect(setChips(fold())).toEqual([]);
+
+      await act(async () => {
+        onChange("{{severity}} on {{resourcesAffected}}. {{title}}.");
+      });
+
+      expect(setChips(fold())).toEqual([CALL_MESSAGE_TITLE]);
+      expect(fold()).not.toHaveTextContent("{{severity}}");
+      expect(header()).toHaveAttribute("aria-expanded", "false");
+
+      await act(async () => {
+        onChange(null);
+      });
+
+      expect(setChips(fold())).toEqual([]);
+    });
+
     test("each table that lists a config says how many, folded", async () => {
       await renderPage();
 
@@ -429,6 +475,7 @@ describe.each([false, true])(
       [DEFAULT_LADDER_PLACE, "default-ladder-for-new-members"],
       [PHONE_FOR_ON_CALL_PLACE, "phone-for-people-on-call"],
       [VOICEMAIL_DETECTION_PLACE, "voicemail-on-on-call-calls"],
+      [CALL_MESSAGE_PLACE, "call-message"],
       [CUSTOM_SMTP_CONFIGS_PLACE, "custom-smtp-configs"],
       [TWILIO_CONFIG_PLACE, "twilio-config"],
     ])("opened at #%s, it opens there", async (place: string, name: string) => {

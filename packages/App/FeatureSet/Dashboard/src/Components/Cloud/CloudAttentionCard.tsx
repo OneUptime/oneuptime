@@ -3,6 +3,7 @@ import React, {
   ReactElement,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
@@ -16,6 +17,7 @@ import ObjectID from "Common/Types/ObjectID";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import NeedsAttentionCard from "../ResourcePart/NeedsAttentionCard";
 import { ResourceAttentionItem } from "../ResourcePart/ResourceAttention";
 import PageMap from "../../Utils/PageMap";
@@ -34,12 +36,12 @@ import {
  *
  * It reads only the resources whose last read found something
  * (CloudResource.healthSeverity, a partial index), so it works for an
- * estate of any size, and again every minute while the page is open. A
- * calm estate draws no card; a read that fails says so in the card's
- * frame, with Refresh.
+ * estate of any size, and again every minute while the page is open and
+ * its tab shown. A calm estate draws no card; a read that fails says so in
+ * the card's frame, with Refresh.
  */
 
-// How often the card reads again while the page is open.
+// How often the card reads again while the page is open and shown.
 export const CLOUD_ATTENTION_REFRESH_MS: number = 60 * 1000;
 
 // The most resources one read lists; the card says when there are more.
@@ -110,6 +112,14 @@ export interface ComponentProps {
   onFailed?: (() => void) | undefined;
 }
 
+// What a read asks for, and whom it tells: the props as they are when it starts.
+interface ReadOptions {
+  query: Query<CloudResource>;
+  showAccount: boolean;
+  onLoaded: ((attention: CloudAttention) => void) | undefined;
+  onFailed: (() => void) | undefined;
+}
+
 const CloudAttentionCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -124,41 +134,61 @@ const CloudAttentionCard: FunctionComponent<ComponentProps> = (
     });
   }, []);
 
+  /*
+   * Only the newest read lands: one asked before the query changed, the
+   * page refreshed or Refresh was pressed - or before the card went away -
+   * is dropped when it answers.
+   */
+  const readSequence: React.MutableRefObject<number> = useRef<number>(0);
+  const options: ReadOptions = {
+    query: props.query,
+    showAccount: props.showAccount === true,
+    onLoaded: props.onLoaded,
+    onFailed: props.onFailed,
+  };
+  const optionsRef: React.MutableRefObject<ReadOptions> =
+    useRef<ReadOptions>(options);
+  optionsRef.current = options;
+
+  const read: () => Promise<void> = useCallback(async (): Promise<void> => {
+    const sequence: number = ++readSequence.current;
+    const current: ReadOptions = optionsRef.current;
+
+    try {
+      const found: CloudAttention = await fetchCloudAttention({
+        query: current.query,
+        showAccount: current.showAccount,
+      });
+      if (sequence !== readSequence.current) {
+        return;
+      }
+      setError("");
+      setAttention(found);
+      current.onLoaded?.(found);
+    } catch (err) {
+      if (sequence !== readSequence.current) {
+        return;
+      }
+      setError(API.getFriendlyMessage(err));
+      current.onFailed?.();
+    }
+  }, []);
+
   useEffect(() => {
-    let ignore: boolean = false;
-
-    const read: () => void = (): void => {
-      fetchCloudAttention({
-        query: props.query,
-        showAccount: props.showAccount === true,
-      })
-        .then((found: CloudAttention): void => {
-          if (!ignore) {
-            setError("");
-            setAttention(found);
-            props.onLoaded?.(found);
-          }
-        })
-        .catch((err: Error): void => {
-          if (!ignore) {
-            setError(API.getFriendlyMessage(err));
-            props.onFailed?.();
-          }
-        });
-    };
-
-    read();
-
-    const timer: ReturnType<typeof setInterval> = setInterval(
-      read,
-      CLOUD_ATTENTION_REFRESH_MS,
-    );
-
-    return (): void => {
-      ignore = true;
-      clearInterval(timer);
-    };
+    void read();
   }, [queryKey, props.refreshToken, attempt]);
+
+  useEffect(() => {
+    return (): void => {
+      readSequence.current += 1;
+    };
+  }, []);
+
+  /*
+   * Every minute while the tab is shown (#12441): none while it is hidden,
+   * one on coming back, and none while the last one's read is still running.
+   */
+  useVisibilityAwareInterval(read, CLOUD_ATTENTION_REFRESH_MS);
 
   return (
     <NeedsAttentionCard

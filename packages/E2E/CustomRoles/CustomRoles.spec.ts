@@ -9,7 +9,12 @@ import {
   readFixtureEdition,
   skipUnlessEnterprise,
 } from "../SuiteHelpers/Edition";
-import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import {
+  boxesInOneFrame,
+  FrameBox,
+  wordBoxesInOneFrame,
+  wordsOf,
+} from "../SuiteHelpers/Frames";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
@@ -280,12 +285,6 @@ async function openTeamMoreSettings(page: Page): Promise<void> {
   await expect(header).toHaveAttribute("aria-expanded", "true");
 }
 
-async function topOf(locator: Locator): Promise<number> {
-  const box: { y: number } | null = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  return box!.y;
-}
-
 async function submitDialog(page: Page): Promise<void> {
   await dialog(page).getByTestId("modal-footer-submit-button").click();
 }
@@ -317,18 +316,6 @@ async function pickRecord(
     .getByRole("listbox")
     .getByRole("option", { name: name, exact: true })
     .click();
-}
-
-/*
- * Where an element's text starts, not its box: a centred line sits inside a
- * box as wide as its neighbour's, so only the text's own edge tells.
- */
-async function textLeftEdge(locator: Locator): Promise<number> {
-  return await locator.evaluate((element: Element): number => {
-    const range: Range = document.createRange();
-    range.selectNodeContents(element);
-    return range.getBoundingClientRect().left;
-  });
 }
 
 test.describe("Teams > Settings > Roles", () => {
@@ -851,13 +838,11 @@ test.describe("the Teams menu", () => {
      * Its two lines start at one edge: a button centres its text, which set
      * "Navigate to" off-centre above "Settings / Roles".
      */
-    const labelLeft: number = await textLeftEdge(
-      menuButton.getByText("Navigate to", { exact: true }),
-    );
-    const whereLeft: number = await textLeftEdge(
-      menuButton.getByRole("heading", { name: "Settings / Roles" }),
-    );
-    expect(Math.abs(labelLeft - whereLeft)).toBeLessThanOrEqual(1);
+    const [labelWords, whereWords] = (await wordBoxesInOneFrame([
+      wordsOf(menuButton.getByText("Navigate to", { exact: true })),
+      wordsOf(menuButton.getByRole("heading", { name: "Settings / Roles" })),
+    ])) as [FrameBox, FrameBox];
+    expect(Math.abs(labelWords.x - whereWords.x)).toBeLessThanOrEqual(1);
 
     // A role's own page names its own menu's entry.
     await openRole(page, ROLE_IDS["responder"]!);
@@ -1282,10 +1267,13 @@ test.describe("a team's Permissions page", () => {
     await expect(row(own, "Workflow Viewer")).toBeVisible();
 
     // Below what the team can do itself, above what it can never do.
-    expect(await topOf(own)).toBeLessThan(await topOf(customRoles));
-    expect(await topOf(customRoles)).toBeLessThan(
-      await topOf(card(page, "Block Permissions")),
-    );
+    const [ownBox, customRolesBox, blockBox] = (await boxesInOneFrame([
+      own,
+      customRoles,
+      card(page, "Block Permissions"),
+    ])) as [FrameBox, FrameBox, FrameBox];
+    expect(ownBox.y).toBeLessThan(customRolesBox.y);
+    expect(customRolesBox.y).toBeLessThan(blockBox.y);
 
     const ownListRead: RecordedList | undefined = (
       await fixtureLog(page)

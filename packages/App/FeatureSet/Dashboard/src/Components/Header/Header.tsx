@@ -4,18 +4,20 @@ import {
 } from "../../Utils/LiveProjects";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-/*
- * import SearchBox from './SearchBox';
- * import Notifications from './Notifications';
- */
+import { getUnresolvedExceptionsListRoute } from "../../Utils/ExceptionsCoveringTimeRange";
 import AskAI from "./AskAI";
 import Help from "./Help";
+import QuickCreate from "./QuickCreate";
 import Search from "./Search";
 import Logo from "./Logo";
 import ProjectPicker from "./ProjectPicker";
 import Upgrade from "./Upgrade";
 import UserProfile from "./UserProfile";
 import { listenToHeaderCountChanges } from "./HeaderLiveCounts";
+import {
+  ActiveIncidentsView,
+  getActiveIncidentsRoute,
+} from "../Incident/ActiveIncidentsView";
 import SubscriptionPlan from "Common/Types/Billing/SubscriptionPlan";
 import OneUptimeDate from "Common/Types/Date";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -41,7 +43,7 @@ import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import IsNull from "Common/Types/BaseDatabase/IsNull";
+import { getUnresolvedExceptionsClauses } from "Common/Types/Telemetry/UnresolvedExceptions";
 import { DASHBOARD_HEADER_COUNTS_ROUTE } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
 import ObjectID from "Common/Types/ObjectID";
@@ -83,7 +85,6 @@ import OnCallLookupFailedLine from "./OnCallLookupFailedLine";
 import { getBellItemsOnServer } from "./BellItemsOnServer";
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
-import CurrentOnCallPolicyModal from "../OnCallPolicy/CurrentOnCallPolicyModal";
 import useNotificationSetupNudge, {
   NotificationSetupNudgeState,
 } from "./useNotificationSetupNudge";
@@ -167,9 +168,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   const [unresolvedExceptionsCount, setUnresolvedExceptionsCount] =
     useState<number>(0);
   const [aiInsightsCount, setAiInsightsCount] = useState<number>(0);
-
-  const [showCurrentOnCallPolicyModal, setShowCurrentOnCallPolicyModal] =
-    useState<boolean>(false);
 
   const fetchIncidentsCount: PromiseVoidFunction =
     useCallback(async (): Promise<void> => {
@@ -394,20 +392,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     };
   }, [countSubscriptionKey]);
 
-  const [
-    currentOnCallDutyEscalationPolicyUser,
-    setCurrentOnCallDutyEscalationPolicyUser,
-  ] = useState<Array<OnCallDutyPolicyEscalationRuleUser>>([]);
-  const [
-    currentOnCallDutyEscalationPolicyTeam,
-    setCurrentOnCallDutyEscalationPolicyTeam,
-  ] = useState<Array<OnCallDutyPolicyEscalationRuleTeam>>([]);
-
-  const [
-    currentOnCallDutyEscalationPolicySchedule,
-    setCurrentOnCallDutyEscalationPolicySchedule,
-  ] = useState<Array<OnCallDutyPolicyEscalationRuleSchedule>>([]);
-
   /*
    * Why the policies the person is on duty for could not be read
    * (API.getFriendlyMessage). Said quietly in the bell, with Try again: it
@@ -596,9 +580,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           modelType: TelemetryException,
           query: {
             projectId: projectId,
-            isResolved: false,
-            isArchived: false,
-            mergedIntoTelemetryExceptionId: new IsNull(),
+            ...getUnresolvedExceptionsClauses(),
           },
         })
           .then((count: number): void => {
@@ -620,10 +602,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           modelType: AIInsight,
           query: {
             projectId: projectId,
-            status: new Includes([
-              AIInsightStatus.ActionRequired,
-              AIInsightStatus.Detected,
-            ]),
+            status: AIInsightStatus.ActionRequired,
           },
         })
           .then((count: number): void => {
@@ -764,9 +743,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     let isCancelled: boolean = false;
 
     setCurrentOnCallPolicies([]);
-    setCurrentOnCallDutyEscalationPolicyUser([]);
-    setCurrentOnCallDutyEscalationPolicyTeam([]);
-    setCurrentOnCallDutyEscalationPolicySchedule([]);
     setOnCallDutyPolicyFetchError(null);
 
     const fetchCurrentOnCallDutyPolicies: PromiseVoidFunction =
@@ -812,13 +788,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
                 OnCallDutyPolicyEscalationRuleSchedule,
               ) as Array<OnCallDutyPolicyEscalationRuleSchedule>;
 
-            setCurrentOnCallDutyEscalationPolicyUser(escalationRulesByUser);
-            setCurrentOnCallDutyEscalationPolicyTeam(escalationRulesByTeam);
-            setCurrentOnCallDutyEscalationPolicySchedule(
-              escalationRulesBySchedule,
-            );
-
-            // now get the current on call schedules fron escalationRulesBySchedule
+            // now get the current on call schedules from escalationRulesBySchedule
             const currentOnCallPolicies: Array<OnCallDutyPolicy> = [];
 
             for (const escalationRule of escalationRulesBySchedule) {
@@ -1210,8 +1180,12 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   ): void => {
     switch (item.id) {
       case "incidents":
+        /*
+         * Active Incidents lists every incident not resolved yet (#12604):
+         * the bell opens it on the ones it counts, nobody acknowledged yet.
+         */
         Navigation.navigate(
-          RouteUtil.populateRouteParams(RouteMap[PageMap.ACTIVE_INCIDENTS]!),
+          getActiveIncidentsRoute(ActiveIncidentsView.NotAcknowledged),
         );
         break;
       case "alerts":
@@ -1260,11 +1234,11 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         );
         break;
       case "unresolvedExceptions":
-        Navigation.navigate(
-          RouteUtil.populateRouteParams(
-            RouteMap[PageMap.EXCEPTIONS_UNRESOLVED]!,
-          ),
-        );
+        /*
+         * Every exception the count counted, whenever it was last seen: the
+         * list's own default window (Past 1 Day) hid the older ones (#13131).
+         */
+        Navigation.navigate(getUnresolvedExceptionsListRoute());
         break;
       case "aiInsights":
         Navigation.navigate(
@@ -1359,6 +1333,10 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
+            <QuickCreate
+              selectedProject={props.selectedProject}
+              wrapperClassName={FROM_TABLET_WIDTH_CLASS_NAME}
+            />
             <div className={FROM_TABLET_WIDTH_CLASS_NAME}>
               <Search />
             </div>
@@ -1374,6 +1352,17 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             <NotificationBell
               items={buildNotificationItems()}
               onItemClick={handleNotificationItemClick}
+              onNotificationSettingsClick={
+                props.selectedProject?.id
+                  ? () => {
+                      Navigation.navigate(
+                        RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.USER_SETTINGS]!,
+                        ),
+                      );
+                    }
+                  : undefined
+              }
               notice={
                 onCallDutyPolicyFetchError ? (
                   <OnCallLookupFailedLine
@@ -1409,23 +1398,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           </>
         }
       />
-      {showCurrentOnCallPolicyModal && (
-        <CurrentOnCallPolicyModal
-          showModal={showCurrentOnCallPolicyModal}
-          onClose={() => {
-            setShowCurrentOnCallPolicyModal(false);
-          }}
-          currentOnCallDutyEscalationPolicyUsers={
-            currentOnCallDutyEscalationPolicyUser
-          }
-          currentOnCallDutyEscalationPolicyTeams={
-            currentOnCallDutyEscalationPolicyTeam
-          }
-          currentOnCallDutyEscalationPolicySchedules={
-            currentOnCallDutyEscalationPolicySchedule
-          }
-        />
-      )}
     </>
   );
 };

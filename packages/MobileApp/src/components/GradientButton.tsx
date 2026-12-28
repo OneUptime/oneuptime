@@ -28,6 +28,8 @@ interface GradientButtonProps {
   size?: "md" | "sm";
   style?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
+  /** What pressing it does, where the label alone does not say. */
+  accessibilityHint?: string;
 
   /*
    * Needed because the label is not always a stable handle. A button whose
@@ -40,11 +42,15 @@ interface GradientButtonProps {
 }
 
 /**
- * The app's button. The name is historical; it no longer draws a gradient.
+ * The app's button. The name is historical; it draws no gradient.
  *
  * primary: the one main action on a screen. secondary: an outlined
  * alternative. tonal: a softer accent action. destructive: irreversible or
  * risky actions. ghost: low-emphasis text actions.
+ *
+ * Every variant is a flat fill. A sheen, a glow or a coloured shadow made
+ * each button compete with the next one, and on a screen of response
+ * actions the one that mattered no longer stood out.
  */
 export default function GradientButton({
   label,
@@ -56,6 +62,7 @@ export default function GradientButton({
   size = "md",
   style,
   accessibilityLabel,
+  accessibilityHint,
   testID,
 }: GradientButtonProps): React.JSX.Element {
   const { theme } = useTheme();
@@ -111,6 +118,7 @@ export default function GradientButton({
        * moment they ask what it is doing.
        */
       accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityHint={accessibilityHint}
       accessibilityState={{ disabled: isDisabled, busy: loading }}
       aria-disabled={isDisabled}
       aria-busy={loading}
@@ -120,9 +128,10 @@ export default function GradientButton({
         return [
           {
             minHeight: size === "sm" ? 44 : 50,
-            paddingHorizontal: size === "sm" ? spacing.md : spacing.lg + 2,
+            paddingHorizontal: size === "sm" ? spacing.md + 2 : spacing.lg + 2,
             paddingVertical: size === "sm" ? spacing.sm : spacing.md,
             borderRadius: radius.md,
+            overflow: "hidden",
             alignItems: "center",
             justifyContent: "center",
             backgroundColor:

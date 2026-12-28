@@ -91,7 +91,7 @@ It is a workflow like any other, so you can change what it does: page for critic
 
 ### Severities
 
-Huntress gives every incident report one of three severities. The trigger's **Incident Severity ID** is the incident severity the report opens at: the one its setting picks, or else your incident severities' rank order, as **Incidents → Settings → Incident Severity** lists them:
+Huntress gives every incident report one of three severities. The trigger's **Incident Severity ID** is the incident severity the report opens at: the one its setting picks, or else your incident severities' rank order, as **Incidents → Settings → States & Severities → Incident Severity** lists them:
 
 | Huntress severity | What Huntress means by it | Setting | Incident severity when the setting is empty |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ The trigger opens on Huntress: its URL, a check beside each setup step that is d
 
 | Value | What it holds |
 | --- | --- |
-| **Event** | `created`, `comment-added` or `closed`. A report that is already closed or dismissed is `closed`, whichever event carried it. |
+| **Event** | `created`, `comment-added` or `closed`. A comment is `comment-added` whatever the report's status. Any other event of a report that is already closed or dismissed is `closed`. |
 | **Report ID** | The report's number in Huntress. |
 | **Severity** | `critical`, `high` or `low`. |
 | **Status** | The report's status in Huntress, such as `sent`, `closed` or `dismissed`. |
@@ -174,7 +174,7 @@ The workflow was deleted or archived, its trigger is no longer **Huntress Incide
 :::
 
 :::details No incident was opened
-Open the workflow's runs and the run of the report. If **Incident From Another Tool** failed with `This project has no incident severities to put the incident at.`, add one under **Incidents → Settings → Incident Severity**.
+Open the workflow's runs and the run of the report. If **Incident From Another Tool** failed with `This project has no incident severities to put the incident at.`, add one under **Incidents → Settings → States & Severities → Incident Severity**.
 :::
 
 :::details Nobody was paged

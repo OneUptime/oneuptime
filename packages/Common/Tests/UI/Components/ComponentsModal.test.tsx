@@ -165,6 +165,9 @@ describe("the start view leads with what people use", () => {
       "Transform Data",
       "For Each (Loop)",
       "Sleep",
+      // A person's go-ahead, and the checks after a deploy (#13347).
+      "Request Approval",
+      "Verify Production Health",
       // The pictures a record's Markdown shows, for an email to attach (#11256).
       "Get Files From Markdown",
       // The files a record holds, for an email to attach (#11477).

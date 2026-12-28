@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Vad det bär med sig"]
         direction LR
-        label["Etikettregler"] --> oncall["Jourregler"]
+        label["Etikettregler"] --> oncall["Jourregler"] --> grouping["Grupperingsregler"]
     end
     subgraph page["Vad det startar"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Efteråt"]
         direction LR
-        grouping["Grupperingsregler"] --> reminder["Påminnelseregler"]
+        reminder["Påminnelseregler"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ Reglerna skiljer sig åt i hur flera matchningar avgörs:
 
 **Jourregler**, **Ägarregler**, **Etikettregler** och **Sekretessregler** har två flikar: **Larmregler**, för larm, och **Episodregler**, som verkar på samma sätt på varje ny larmepisod. En ny regel börjar aktiverad; slå av **Aktiverad** i dess redigeringsformulär för att pausa den, och listan visar en grön **Aktiverad** eller en grå **Inaktiverad** för varje regel.
 
-De flesta regler verkar på larm och episoder som skapas efter att du har sparat dem. För att tillämpa en ägar-, etikett- eller sekretessregel på dem som du redan har använder du **Kör nu**: se [Köra regler på befintliga resurser](/docs/configuration/run-rules-now). Påminnelseregler är undantaget: När du sparar en matchas varje öppet larm på nytt.
+De flesta regler verkar på larm och episoder som skapas efter att du har sparat dem. För att tillämpa en ägar-, etikett- eller sekretessregel på dem som du redan har använder du **Kör nu**: se [Köra regler på befintliga resurser](/docs/configuration/run-rules-now). Påminnelseregler är undantaget: När du sparar en matchas varje öppet larm på nytt. Om du bara ändrar namnet eller beskrivningen ligger de nästa påminnelserna kvar.
 
 ### Villkor
 
@@ -92,6 +92,8 @@ En allvarlighetsgrad larmar ingen på egen hand: En jourregel som matchar **Allv
 En jourregel kan också titta på vem som äger larmet. **Ägare av larm** med **Är en av** gäller när en av de personer och team du väljer finns bland larmets ägare, och med **Är ingen av** när ingen av dem gör det. Bara de personer och team som har lagts till som ägare räknas: att vara medlem i ett ägarteam räknas inte. Ägare läggs ofta till efter att ett larm har skapats, för hand, av ett arbetsflöde eller från Slack. När en ägare läggs till eller tas bort från ett larm som inte är löst kontrolleras reglerna med ett **Ägare av larm**-villkor igen: en regel som larmet nu matchar larmar sina policyer en gång, och larmets flöde säger varför. **När den går ner** matchar dessa regler mot de ägare som ett larm från en övervakning kommer att ha: de personer och team som kriterierna anger, ägarna till nätverksenheten som den bevakar, och dem som ägarregler lägger till.
 
 En regel larmar så snart ett larm matchar den. För att låta den vänta på arbetstid i stället svarar du **Endast under arbetstid** på **När ska den här regeln larma?** under **Fler fält**. **Arbetstid** börjar som måndag till fredag, 09:00 till 17:00, i din egen tidszon: välj andra dagar, en annan **Starttid** eller **Sluttid** eller en annan **Tidszon**, så säger en mening under valet vad som händer. I listan visar regeln sin arbetstid under namnet. Ett larm som matchar utanför de tiderna får en körning som väntar och inte larmar någon; när arbetstiden börjar larmar policyn sin första eskaleringsregel och eskalerar som vanligt. Bekräftas eller löses larmet först larmas ingen. Ändras larmet medan det väntar så att det nu matchar en regel som larmar direkt, till exempel för att dess allvarlighetsgrad höjs, börjar körningen larma genast, och larmets flöde säger varför. Två regler som larmar samma policy larmar den så snart någon av dem tillåter det: en regel för dina högsta allvarlighetsgrader som larmar direkt, bredvid en regel för resten som väntar på arbetstid, håller nätterna lugna.
+
+Arbetstiden kan också utelämna ett teams helgdagar: välj en helgdagskalender under **Helgdagar**, nedanför arbetstiden (se [Jourscheman](/docs/on-call/schedules)), så väntar ett larm som matchar på en av dess helgdagar till nästa arbetsdag. Med arbetstid måndag till fredag, 08:00 till 16:00, i Europe/Copenhagen och en kalender med 25 december börjar larmningen för ett larm klockan 17:00 torsdag den 24 december först klockan 08:00 måndag den 28 december. I listan säger regeln under sitt namn att den inte larmar på helgdagar. Via API:et är kalendern regelns `workingHoursHolidayCalendarId`.
 
 Arbetstid som skrivs med API:et, Terraform eller MCP-servern ligger på de dagar den nämner: `startTime` och `endTime` i varje veckofönster måste infalla på dess `startDay` och `endDay` i regelns `workingHoursTimezone`, annars avvisas skrivningen med en `400` som nämner fönstret och ger en tid på den nämnda dagen att skicka. En dag som utelämnas fylls i utifrån tiden, och en ny `workingHoursTimezone` som skrivs utan arbetstiden behåller arbetstiden på sin klocka, som formuläret gör. En uppgradering av OneUptime flyttade varje sparat fönster vars tider inföll på en annan dag än den det nämnde, och inte på den dagen i någon tidszon, till dagen det nämner, vid samma tid på dygnet, och noterade det i flödet för varje jourpolicy som regeln larmar. Ett fönster som en tidszon kunde förklara lämnades orört, så att det larmar som förut: regeln visar **Arbetstid att kontrollera** under namnet, och dess formulär visar hur fönstret sparades. Välj de dagar du menar och spara sedan regeln.
 
@@ -151,21 +153,21 @@ I **Påminnelser** ställer du in **Påminnelseintervall (minuter)**, hur ofta �
 
 ### Anteckningsmallar
 
-**Larm → Inställningar → Anteckningsmallar** innehåller färdig text för privata anteckningar. Kortet **Mallar för privata anteckningar för larm** listar dem; **Skapa Anteckningsmall för larm** frågar efter **Mallnamn**, **Mallbeskrivning** och **Anteckning**. En mall erbjuds när någon skriver en privat anteckning på ett larm eller en episod, och när de bekräftar eller löser ett, och dess text kan redigeras innan den publiceras. Anteckningsmallar för larm är ren text: Till skillnad från anteckningsmallar för incidenter fyller de inte i några variabler.
+**Larm → Inställningar → Mallar och fält → Anteckningsmallar** innehåller färdig text för privata anteckningar. Kortet **Mallar för privata anteckningar för larm** listar dem; **Skapa Anteckningsmall för larm** frågar efter **Mallnamn**, **Mallbeskrivning** och **Anteckning**. En mall erbjuds när någon skriver en privat anteckning på ett larm eller en episod, och när de bekräftar eller löser ett, och dess text kan redigeras innan den publiceras. Anteckningsmallar för larm är ren text: Till skillnad från anteckningsmallar för incidenter fyller de inte i några variabler.
 
 ### Anpassade fält
 
-**Larm → Inställningar → Anpassade fält** lägger till dina egna fält på varje larm, till exempel en kundnivå eller en ärendereferens. Fyll i dem på larmets sida **Anpassade fält**, eller via API:et som `customFields`. Ett fält kan kopiera sitt värde från ett anpassat fält på en monitor i stället för att skrivas in: se [Fält som kopieras från en monitor](/docs/incidents/settings#fält-som-kopieras-från-en-monitor), som fungerar på samma sätt för larm.
+**Larm → Inställningar → Mallar och fält → Anpassade fält** lägger till dina egna fält på varje larm, till exempel en kundnivå eller en ärendereferens. Fyll i dem på larmets sida **Anpassade fält**, eller via API:et som `customFields`. Ett fält kan kopiera sitt värde från ett anpassat fält på en monitor i stället för att skrivas in: se [Fält som kopieras från en monitor](/docs/incidents/settings#fält-som-kopieras-från-en-monitor), som fungerar på samma sätt för larm.
 
 ### Mätningar
 
-**Larm → Inställningar → Mätningar** mäter hur lång tid saker tar för varje larm. Välj **Tid till bekräftelse** eller **Tid till lösning**, eller två egna tidpunkter, till exempel när **Larmet skapas** och när det går in i ett tillstånd som du väljer. Varje mätning visas på larmets sida och i diagram som `oneuptime.alert.measurement.<key>`. Se [Mätningar](/docs/incidents/settings#mätningar), som fungerar på samma sätt för larm.
+**Larm → Inställningar → Mallar och fält → Mätningar** mäter hur lång tid saker tar för varje larm. Välj **Tid till bekräftelse** eller **Tid till lösning**, eller två egna tidpunkter, till exempel när **Larmet skapas** och när det går in i ett tillstånd som du väljer. Varje mätning visas på larmets sida och i diagram som `oneuptime.alert.measurement.<key>`. Se [Mätningar](/docs/incidents/settings#mätningar), som fungerar på samma sätt för larm.
 
 **Tid till bekräftelse efter utlarmning** räknas från **Någon larmas för första gången**, när en jourpolicy eller en direkt utlarmning först aviserade någon om larmet, i stället för från när det skapades: ett larm som uppstår på natten och larmas ut på morgonen får inte natten tillräknad. Ett larm som ingen larmades om har inget värde. Se [Tid till bekräftelse efter utlarmning](/docs/incidents/settings#tid-till-bekräftelse-efter-utlarmning).
 
 ### Medlemskap i episoder
 
-**Larm → Inställningar → Medlemskap i episoder** avgör om ett larm kan ingå i mer än en episod. Slå på **Ett larm kan bara ingå i en episod**, så läggs ett larm som finns i en episod inte till i någon annan, varken från instrumentpanelen eller via API:t, ett arbetsflöde eller en grupperingsregel, förrän det har tagits ut ur den episoden. Reglaget är avslaget tills du slår på det, och bara Projektägare och Projektadministratörer kan ändra det. Att slå på det tar inte ut något larm ur en episod. Se [En episod per incident](/docs/incidents/episodes#en-episod-per-incident), som fungerar på samma sätt för larm.
+**Larm → Inställningar → Mallar och fält → Medlemskap i episoder** avgör om ett larm kan ingå i mer än en episod. Slå på **Ett larm kan bara ingå i en episod**, så läggs ett larm som finns i en episod inte till i någon annan, varken från instrumentpanelen eller via API:t, ett arbetsflöde eller en grupperingsregel, förrän det har tagits ut ur den episoden. Reglaget är avslaget tills du slår på det, och bara Projektägare och Projektadministratörer kan ändra det. Att slå på det tar inte ut något larm ur en episod. Se [En episod per incident](/docs/incidents/episodes#en-episod-per-incident), som fungerar på samma sätt för larm.
 
 ### Numrering
 

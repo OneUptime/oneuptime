@@ -24,7 +24,7 @@ flowchart TB
 - 재정의가 반영됩니다. 누군가 나를 대신하면 일정은 그 사람에게 넘어가고( `(covering for <Name>)` 가 붙음) 캘린더 앱에서는 같은 일정으로 남으므로, 중복되지 않고 그 자리에서 업데이트됩니다. 일부만 재정의하면 근무가 맞닿은 여러 일정으로 나뉩니다.
 - 기본값은 과거 2일과 앞으로 90일입니다. 과거 60일, 앞으로 180일까지 넓힐 수 있습니다. 일정이 5,000개를 넘는 피드는 짧아지며, 캘린더 설명에 그렇게 표시됩니다.
 - 일정은 한가함( `TRANSP:TRANSPARENT` )으로 표시되므로 구독한 피드가 내 일정을 막지 않습니다. 또한 비공개로 표시되지 않으므로, 공유 팀 캘린더에서는 볼 수 있는 모든 사람에게 제목이 보입니다.
-- 시간은 UTC로 보내지고 캘린더 앱이 변환합니다. 설명에는 스케줄 시간대와 내 시간대의 현지 시각이 적힙니다. 내 시간대는 **사용자 프로필** (대시보드 오른쪽 위의 내 사진)의 **시간대** 에서, 스케줄의 시간대는 해당 **레이어** 페이지의 **일정 시간대** 카드에서 설정합니다. 시간대가 없는 스케줄은 호출과 마찬가지로 서버의 시간대로 계산되며, 일정에 그렇게 표시됩니다.
+- 시간은 UTC로 보내지고 캘린더 앱이 변환합니다. 설명에는 스케줄 시간대와 내 시간대의 현지 시각이 적힙니다. 내 시간대는 **사용자 프로필** (대시보드 오른쪽 위의 내 사진)의 **시간대** 에서, 스케줄의 시간대는 해당 **레이어** 페이지의 **일정 시간대** 카드에서 설정합니다. 시간대가 없는 스케줄은 호출과 마찬가지로 UTC로 계산되며, 일정에 그렇게 표시됩니다.
 
 고정 배정(에스컬레이션 정책 규칙에 직접 지정한 사용자나 팀)은 시작과 끝이 없으므로 어떤 피드에도 나타나지 않습니다. OneUptime Cloud에서 피드는 온콜 스케줄과 같은 요금제(Growth)를 따르며, 그보다 낮은 요금제의 프로젝트는 오류 대신 빈 캘린더를 받습니다.
 
@@ -184,12 +184,12 @@ OneUptime 자체는 최신 데이터를 제공합니다. 레이어, 로테이션
 캘린더 앱은 구독한 피드의 알람을 전달하지 않습니다. Google은 버리고, Apple은 기본적으로 제거하고, Outlook은 단순화합니다. 그래서 OneUptime이 자체 알림을 보냅니다.
 
 :::steps
-1. **사용자 설정** > **프로필 및 캘린더** > **캘린더 피드** 를 엽니다.
-2. **근무 전 알림** 카드에서 미리 알릴 시점을 고릅니다: **1주**, **1일**, **1시간**, **15분**, 또는 **사용자 지정** 으로 15분에서 14일 사이의 값. 여러 개를 함께 고를 수 있습니다.
+1. **사용자 설정** > **알림 설정**(온콜 탭)의 **내 대기 근무 시작 전** 아래, 또는 **사용자 설정** > **프로필 및 캘린더** > **캘린더 피드**의 **근무 전 알림** 카드를 엽니다.
+2. 미리 알릴 시점을 고릅니다: **1주**, **1일** (기본으로 켜짐), **1시간**, **15분**, 또는 **사용자 지정** 으로 15분에서 14일 사이의 값. 여러 개를 함께 고를 수 있습니다.
 3. 알림을 받는 방법은 **사용자 설정** > **알림 설정** (온콜 탭)의 **내 대기 근무 시작 전** 에서 고릅니다. 이메일과 푸시가 기본으로 켜져 있습니다.
 :::
 
-각 알림은 근무마다 한 번 보내집니다. 메시지에는 스케줄, 스케줄이 호출하는 정책, 내 시간대의 시작 시각이 담깁니다.
+각 알림은 근무마다 한 번 보내집니다. 메시지에는 스케줄, 그 근무에 나를 호출하는 정책, 내 시간대의 시작 시각이 담깁니다. 누군가 한 정책에서만 나를 대신하면 그 정책은 그 사람에게, 나머지 정책은 나에게 알립니다.
 
 - 늦게 설정된 재정의 때문에 근무가 알림 시점 안으로 들어온 경우(누군가 시작 20분 전에 근무를 넘겨준 경우 등)에는 즉시 한 번 늦은 알림을 받습니다.
 - 알림을 받은 근무가 다른 사람에게 넘어가면 **예정된 내 대기 근무가 재배정됨** 을 받습니다. 별도의 이벤트 유형이므로 따로 끌 수 있습니다.
@@ -246,7 +246,7 @@ OneUptime 자체는 최신 데이터를 제공합니다. 레이어, 로테이션
 OneUptime의 자체 Nginx는 피드 요청을 로그에 남기지 않습니다.
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance
 
 ## 자체 호스팅 구성
 
-따로 켤 것은 없습니다. 피드는 모든 설치에서 작동합니다. 네 개의 환경 변수로 제어하며, Docker Compose에서는 `config.env` 에, Helm에서는 values의 `onCallCalendarFeed` 아래에 설정합니다(차트의 [구성 참조](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) 참조).
+따로 켤 것은 없습니다. 피드는 모든 설치에서 작동합니다. 네 개의 환경 변수로 제어하며, Docker Compose에서는 `config.env` 에, Helm에서는 values의 `onCallCalendarFeed` 아래에 설정합니다(차트의 [구성 참조](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) 참조).
 
 | 변수 | Helm 값 | 기본값 | 효과 |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance
 그 밖의 관련 사항:
 
 - **`HOST` 및 `HTTP_PROTOCOL`** 로 링크를 만듭니다. `HOST` 가 비어 있거나 `localhost` 이거나 `HTTP_PROTOCOL` 이 `http` 이면 피드 페이지에 경고가 표시되고 링크는 외부에서 작동하지 않습니다. `HOST` 가 사설 주소( `10.x`, `172.16–31.x`, `192.168.x`, 컨테이너 이름처럼 점이 없는 이름, 또는 `.internal`, `.local`, `.lan` 등 아래의 이름)이면 페이지에서 Google 캘린더와 웹용 Outlook이 링크에 접근할 수 없다고 알려 줍니다. 같은 네트워크의 컴퓨터에 있는 앱은 여전히 접근할 수 있습니다.
-- **`TRUSTED_PROXY_HOPS`** 는 주소별 제한이 어떤 주소를 셀지 정합니다. 기본값 `1` 은 기본 Docker Compose 및 Helm 구성에 맞습니다. `X-Forwarded-For` 에 덧붙이는 자체 프록시(CDN, WAF, 부하 분산 장치)마다 1을 더하세요. 그렇지 않으면 모든 캘린더 클라이언트가 같은 주소로 보여 하나의 예산을 나눠 씁니다. 차트 문서의 [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) 를 참조하세요.
+- **`TRUSTED_PROXY_HOPS`** 는 주소별 제한이 어떤 주소를 셀지 정합니다. 기본값 `1` 은 기본 Docker Compose 및 Helm 구성에 맞습니다. `X-Forwarded-For` 에 덧붙이는 자체 프록시(CDN, WAF, 부하 분산 장치)마다 1을 더하세요. 그렇지 않으면 모든 캘린더 클라이언트가 같은 주소로 보여 하나의 예산을 나눠 씁니다. 차트 문서의 [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) 를 참조하세요.
 - **Redis** 는 캐시와 속도 제한기를 뒷받침합니다. 둘 다 우아하게 저하됩니다. Redis가 없어도 피드는 느려질 뿐 계속 만들어지고, 속도 제한기는 요청을 통과시킵니다.
 - Helm 차트의 분할 모드( `worker.enabled: true` )에서는 피드가 API 계층에서 만들어지므로, 매 정시에 몰리는 캘린더 클라이언트에 맞춰 그 계층의 규모를 정하세요.
 - 위의 Nginx 액세스 로그 예외는 함께 제공되는 `packages/Nginx/default.conf.template` 에 포함되어 있습니다. 템플릿을 사용자 지정할 때도 유지하세요.
@@ -327,7 +327,7 @@ OneUptime이 사설 네트워크에 _접근_ 하게 하는 것( [사설 네트�
 :::
 
 :::details 시간이 맞지 않습니다
-파일의 모든 시간은 UTC이며, 캘린더 앱이 자기 시간대로 변환합니다. 근무가 일정한 차이만큼 밀려 보인다면 스케줄의 시간대(해당 **레이어** 페이지의 **일정 시간대** )와 내 시간대( **사용자 프로필** 의 **시간대** )를 확인하세요. 시간대가 없는 스케줄은 서버의 시간대로 계산되며, 일정에 그렇게 표시됩니다.
+파일의 모든 시간은 UTC이며, 캘린더 앱이 자기 시간대로 변환합니다. 근무가 일정한 차이만큼 밀려 보인다면 스케줄의 시간대(해당 **레이어** 페이지의 **일정 시간대** )와 내 시간대( **사용자 프로필** 의 **시간대** )를 확인하세요. 시간대가 없는 스케줄은 UTC로 계산되며, 일정에 그렇게 표시됩니다.
 :::
 
 :::details 피드가 짧아졌다고 표시됩니다

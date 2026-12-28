@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Wat LogQL ondersteunt
 
-- **Logquery's**: streamselectors met `=`, `!=`, `=~` en `!~`; regelfilters `|=`, `!=`, `|~` en `!~`, met `or`; de parsers `json` en `logfmt`; labelfilters op tekst, getallen, duren en groottes, met `and`, `or` en `__error__`; `line_format` met `{{.label}}`; `drop`, `keep` en `decolorize`.
+- **Logquery's**: streamselectors met `=`, `!=`, `=~` en `!~`; regelfilters `|=`, `!=`, `|~` en `!~`, met `or`; de parsers `json` en `logfmt`; labelfilters op tekst, getallen, duren en groottes, met `and`, `or` en `__error__`; `line_format` met `{{.label}}` en `{{__line__}}`; `drop`, `keep` en `decolorize`.
 - **Metriekquery's**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` en `absent_over_time`; over een label dat met `unwrap` is genomen (met `duration()` of `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` en `quantile_over_time`; en `offset`.
 - **Daaromheen**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` en `bottomk`, met `by` of `without`; rekenkunde, vergelijkingen (met `bool`), `and`, `or` en `unless`, met `on`, `ignoring`, `group_left` en `group_right`; `sort`, `sort_desc`, `label_replace` en `vector()`.
 
-De parsers `pattern`, `regexp` en `unpack`, `label_format`, `json` met benoemde velden, `ip()`-filters en `line_format`-sjablonen die verder gaan dan `{{.label}}` zijn nog niet beschikbaar. Een query die er een gebruikt, wordt geweigerd met een melding die het noemt.
+De parsers `pattern`, `regexp` en `unpack`, `label_format`, `json` en `logfmt` met benoemde velden of vlaggen, `drop` en `keep` met een waarde, `ip()`-filters en `line_format`-sjablonen die verder gaan dan `{{.label}}` en `{{__line__}}` zijn nog niet beschikbaar. Een query die er een gebruikt, wordt geweigerd met een melding die het noemt.
 
 ## De API
 
@@ -110,6 +110,8 @@ De API beantwoordt de routes van de HTTP-API van Loki, met `GET` of `POST`, onde
 
 Tijden zijn nanoseconden sinds 1970, Unix-seconden of RFC 3339, en een bereik is het uur vóór `end`, tenzij het iets anders zegt. Een logquery antwoordt met `limit` regels, standaard 100, de nieuwste eerst, behalve met `direction=forward`. Antwoorden zijn in het formaat van Loki, en fouten zijn platte tekst, zoals Loki ze schrijft. `/loki/api/v1/status/buildinfo` antwoordt als een Loki 3-server.
 
+Antwoorden op metriekquery's worden een paar seconden bewaard. Een metriekquery waarvan het tijdstip nu is, of waarvan het bereik nu eindigt, wordt hoogstens eens per 15 seconden berekend en gedeeld door iedereen die hem stelt en dezelfde services mag lezen; een bereik van meer dan een uur wordt hoogstens elke 30 seconden berekend, van meer dan een dag elke 45, en van een week of meer elke 60. Zo delen de kijkers van een dashboard één antwoord, en kan het nieuwste punt zoveel seconden oud zijn. Een metriekquery van een eerder tijdstip of bereik antwoordt voor precies het tijdstip dat hij vraagt, en een logquery leest zijn regels elke keer. Een metriekquery die met een bewaard antwoord wordt beantwoord, telt mee voor de 12.000 verzoeken per minuut, maar niet voor de 1.200.
+
 ## Limieten
 
 Elke query is begrensd, zodat een dashboard met veel panelen OneUptime niet kan overbelasten:
@@ -120,10 +122,13 @@ Elke query is begrensd, zodat een dashboard met veel panelen OneUptime niet kan 
 | Logs die een logquery leest, als filters na zijn parsers er een paar laten vallen | 20.000 |
 | Logs die een metriekquery zelf leest, als ClickHouse ze niet kan tellen | 100.000 |
 | Reeksen waarmee een metriekquery antwoordt | 500 |
+| Labels of waarden die één lijst kan bevatten | 10.000 |
+| Logs waaruit een lijst van labels, waarden of reeksen wordt gemaakt, de nieuwste eerst | 10.000.000 of 2 GB |
 | Punten in één reeks van een bereikquery | 11.000 |
 | Logs die één leesactie teruggeeft | 64 MB |
 | Tijd die een leesactie mag duren | 30 seconden |
-| Query's die een project per minuut mag sturen | 1.200 |
+| Verzoeken die een project per minuut mag sturen | 12.000 |
+| Verzoeken per minuut die niet met een bewaard antwoord worden beantwoord | 1.200 |
 
 Een metriekquery waarvan de pijplijn alleen uit regelfilters bestaat, zoals `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, wordt geteld waar de logs staan, en leest dus helemaal geen regels.
 
@@ -138,7 +143,7 @@ De selector vindt logs zonder een waarde te noemen, zoals `{service_name=~".*"}`
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-De dashboards en clients van het project stuurden deze minuut meer dan 1.200 query's naar de API. De panelen laden de volgende minuut weer; vernieuw dashboards minder vaak om eronder te blijven.
+De dashboards en clients van het project stuurden deze minuut meer dan 1.200 verzoeken die niet met een bewaard antwoord werden beantwoord, of meer dan 12.000 in totaal. De panelen laden de volgende minuut weer; vernieuw dashboards minder vaak om eronder te blijven.
 :::
 
 ## Volgende stappen

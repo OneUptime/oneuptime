@@ -5,6 +5,7 @@ import UpdateStatusUtil, {
   UpdateState,
   UpdateStatus,
 } from "../../../Types/UpdateCheck/UpdateStatus";
+import { ReleaseChannel } from "../../../Types/UpdateCheck/ReleaseChannel";
 import { getUpgradeGuideUrl } from "../../Utils/UpdateStatus";
 import {
   PluralTemplate,
@@ -20,7 +21,11 @@ import React, { FunctionComponent, ReactElement } from "react";
  * self-hosted installation:
  *
  *   - "Update available": a newer release is out. Amber, quiet: most
- *     releases are routine.
+ *     releases are routine. On hover it counts the breaking changes the
+ *     releases in between list (#12885), which minor releases carry too.
+ *     On the stable channel (#12895) the newer release is the newest
+ *     stable one, and the words say so, and that the installation follows
+ *     the stable channel.
  *   - "Security update": a published security advisory affects the version
  *     this installation runs, and a release fixes it. Red, with a shield:
  *     the one state worth interrupting someone for.
@@ -43,6 +48,8 @@ export const UPDATE_STATUS_PILL_COPY: {
   securityUpdate: string;
   securityAdvisory: string;
   updateDescription: string;
+  stableUpdateDescription: string;
+  breakingChangesDescription: PluralTemplate;
   securityUpdateDescription: PluralTemplate;
   securityAdvisoryDescription: PluralTemplate;
   opensGuide: string;
@@ -53,6 +60,16 @@ export const UPDATE_STATUS_PILL_COPY: {
   updateDescription: translationKey(
     "Version {{latest}} is available. This installation runs {{current}}.",
   ),
+  // On the stable channel, which the installation follows (#12895).
+  stableUpdateDescription: translationKey(
+    "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.",
+  ),
+  // After it, when the releases in between list any (#12885).
+  breakingChangesDescription: {
+    one: "{{count}} breaking change between them: read it before you update.",
+    other:
+      "{{count}} breaking changes between them: read them before you update.",
+  },
   securityUpdateDescription: {
     one: "A published security advisory affects version {{current}}, which this installation runs. Upgrade to {{recommended}}.",
     other:
@@ -92,13 +109,23 @@ export const describeUpdateStatus: (
     );
   }
 
-  return translator.translateTemplate(
-    UPDATE_STATUS_PILL_COPY.updateDescription,
+  const update: string = translator.translateTemplate(
+    status.channel === ReleaseChannel.Stable
+      ? UPDATE_STATUS_PILL_COPY.stableUpdateDescription
+      : UPDATE_STATUS_PILL_COPY.updateDescription,
     {
       latest: status.latestVersion || "",
       current: status.currentVersion,
     },
   );
+
+  // Breaking changes ship in minor releases too (RELEASING.md).
+  return status.breakingChangeCount > 0
+    ? `${update} ${translator.translatePlural(
+        UPDATE_STATUS_PILL_COPY.breakingChangesDescription,
+        status.breakingChangeCount,
+      )}`
+    : update;
 };
 
 const UpdateStatusPill: FunctionComponent<ComponentProps> = (

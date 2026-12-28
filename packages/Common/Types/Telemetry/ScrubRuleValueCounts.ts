@@ -48,6 +48,13 @@ export interface ScrubRuleValueCountOfRule {
   services: Array<ScrubRuleValueCountOfService>;
 }
 
+// A rule that is for one service, which was deleted since (#20395).
+export interface ScrubRuleOfDeletedService {
+  scrubRuleId: string;
+  // What its telemetry came under: the rule scrubs what still arrives under it.
+  serviceName: string;
+}
+
 export interface ScrubRuleValueCountsAnswer {
   // When the count starts (ISO 8601), and over how many days.
   since: string;
@@ -56,6 +63,8 @@ export interface ScrubRuleValueCountsAnswer {
   isChecked: boolean;
   // A rule asked about with no row changed nothing in the days.
   rules: Array<ScrubRuleValueCountOfRule>;
+  // Those of the rules asked about whose service is deleted, counted or not.
+  rulesOfDeletedServices: Array<ScrubRuleOfDeletedService>;
 }
 
 const UUID_PATTERN: RegExp =
@@ -147,11 +156,26 @@ export function readScrubRuleValueCountsAnswer(
     });
   }
 
+  const rulesOfDeletedServices: Array<ScrubRuleOfDeletedService> = [];
+
+  for (const item of Array.isArray(json["rulesOfDeletedServices"])
+    ? json["rulesOfDeletedServices"]
+    : []) {
+    const rule: Record<string, unknown> = asObject(item);
+    const scrubRuleId: string = asText(rule["scrubRuleId"]).toLowerCase();
+    const serviceName: string = asText(rule["serviceName"]);
+
+    if (UUID_PATTERN.test(scrubRuleId) && serviceName) {
+      rulesOfDeletedServices.push({ scrubRuleId, serviceName });
+    }
+  }
+
   return {
     since: asText(json["since"]),
     days: asCount(json["days"]) || SCRUB_RULE_VALUE_COUNT_DAYS,
     isChecked: json["isChecked"] === true,
     rules,
+    rulesOfDeletedServices,
   };
 }
 

@@ -2,6 +2,7 @@ import OneUptimeDate from "Common/Types/Date";
 import PingMonitorResponse from "Common/Types/Monitor/PingMonitor/PingMonitorResponse";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
+import { translationKey } from "Common/Types/Translator";
 import HostAddressUtil from "Common/Utils/HostAddressUtil";
 import { composedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -9,6 +10,7 @@ import { formatPercent } from "../../NetworkDevice/DeviceDiagnosticsViewModel";
 import { formatMilliseconds } from "../../../Utils/Milliseconds";
 import React, { FunctionComponent, ReactElement } from "react";
 import NetworkPathView from "./NetworkPathView";
+import PingFallbackFacts from "./PingFallbackFacts";
 import ProbeAttemptsView from "./ProbeAttemptsView";
 import SummaryErrorFacts from "./SummaryErrorFacts";
 import { SummaryFact, SummaryFacts, SummaryView } from "./SummaryFacts";
@@ -38,6 +40,16 @@ const PingMonitorView: FunctionComponent<ComponentProps> = (
     props.probeMonitorResponse.totalAttempts ?? probeAttempts.length;
   const hadRetries: boolean = totalAttempts > 1;
 
+  const isOnline: boolean | undefined = props.probeMonitorResponse.isOnline;
+  let status: string = isOnline
+    ? translationKey("Online")
+    : translationKey("Offline");
+
+  // A probe that cannot ping may have heard nothing of the host (#17751).
+  if (isOnline === undefined && props.probeMonitorResponse.pingFallback) {
+    status = translationKey("Unknown");
+  }
+
   return (
     <SummaryView dataTestId="ping-monitor-summary">
       <SummaryFacts>
@@ -54,9 +66,7 @@ const PingMonitorView: FunctionComponent<ComponentProps> = (
         <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Status"
-          value={translator.translateTemplate(
-            props.probeMonitorResponse.isOnline ? "Online" : "Offline",
-          )}
+          value={translator.translateTemplate(status)}
         />
         <SummaryFact
           title="Response Time (in ms)"
@@ -79,6 +89,12 @@ const PingMonitorView: FunctionComponent<ComponentProps> = (
       </SummaryFacts>
 
       <SummaryErrorFacts probeMonitorResponse={props.probeMonitorResponse} />
+
+      {/*
+       * A probe that cannot ping checked it over TCP port 80: says so, and
+       * why (#12955).
+       */}
+      <PingFallbackFacts probeMonitorResponse={props.probeMonitorResponse} />
 
       {pingResponse && (
         <SummaryFacts dataTestId="ping-monitor-packet-facts">

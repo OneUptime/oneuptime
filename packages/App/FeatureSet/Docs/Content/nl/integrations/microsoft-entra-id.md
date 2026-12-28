@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-Importeer de aanmeldingen, directorywijzigingen en risicodetecties van [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) in de beveiligingsgebeurtenissen van OneUptime en, als je wilt, de aanmeldingen die apps op de achtergrond doen en de activiteit van Exchange, SharePoint, OneDrive en Teams uit het [Microsoft 365-auditlogboek](https://learn.microsoft.com/en-us/purview/audit-log-activities). Daar doorzoek je ze naast je logs, traces en metrics, correleer je ze met elke andere bron en roep je de dienst op voor wat ertoe doet. OneUptime leest ze met een app-registratie die jij maakt, en verandert niets in je tenant.
+Importeer de aanmeldingen, directorywijzigingen en risicodetecties van [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) in de beveiligingsgebeurtenissen van OneUptime en, als je wilt, de aanmeldingen die apps op de achtergrond doen en de activiteit van Exchange, SharePoint, OneDrive en Teams uit het [Microsoft 365-auditlogboek](https://learn.microsoft.com/en-us/purview/audit-log-activities). Daar doorzoek je ze naast je logs, traces en metrics, correleer je ze met elke andere bron en roep je de dienst op voor wat ertoe doet. OneUptime leest ze met een app-registratie die jij maakt, en verandert niets in je tenant, tenzij je je [playbooks](/docs/telemetry/security-cases#inperking) daar gebruikers laat opschorten en afmelden.
 
 :::cards
 - [De verbinding instellen](#de-verbinding-instellen): Een app-registratie, haar machtigingen en het formulier van de verbinding.
 - [Wat er wordt geïmporteerd](#wat-er-wordt-geïmporteerd): Welke records, en hoe elk record een beveiligingsgebeurtenis wordt.
-- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 30 minuten met het vorige overlapt.
+- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 10 minuten met het vorige overlapt.
 - [Problemen oplossen](#problemen-oplossen): Wat elke fout betekent en wat je moet wijzigen.
 :::
 
@@ -92,7 +92,7 @@ Met **Microsoft 365-auditlogboek** aan worden de records waarop een beveiligings
 | Een Exchange-cmdlet, zoals `New-InboxRule` of `Set-Mailbox`, een regel voor het Postvak IN die in Outlook is gemaakt, of e-mail die als iemand anders is verzonden | API Activity (`6003`) | Medium als ze e-mail doorstuurt, met `microsoft365.forwardsMail` op `true` |
 | Een toegekende postvakmachtiging, zoals `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | Een bestand dat in SharePoint of OneDrive is gedeeld | File Hosting Activity (`6006`) | Low met een gast of een link die iedereen kan openen, met `microsoft365.sharedOutside` op `true` |
-| Een sitecollectiebeheerder toegevoegd of verwijderd | User Access Management (`3005`) | Low |
+| Een sitecollectiebeheerder toegevoegd of verwijderd | User Access Management (`3005`) | Low bij toevoegen, Informational bij verwijderen |
 | Malware- of phishingmail gevonden door Microsoft Defender for Office 365 | Detection Finding (`2004`) | High voor malware, Medium voor phishing |
 | Een waarschuwing die Microsoft 365 gaf | Detection Finding (`2004`) | Die van de waarschuwing zelf |
 | Een app, bot of connector die aan een team is toegevoegd | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ Dezelfde aanmeldingen, directorywijzigingen en risicodetecties kunnen OneUptime 
 
 - **Records worden gelezen op het moment waarop Entra ID ze vastlegde**, `activityDateTime` voor een wijziging, `createdDateTime` voor een aanmelding en `detectedDateTime` voor een risicodetectie.
 - **De eerste poll kijkt 24 uur terug**, zodat een nieuwe verbinding meteen haar recente records toont.
-- **Elke volgende poll begint 30 minuten voor de opgeslagen cursor.** Microsoft documenteert dat beide logboeken minuten te laat binnenkomen, dus de overlap leest een laat record bij de volgende poll, en duplicaten worden binnen het project op record-ID weggelaten.
+- **Elke volgende poll begint 10 minuten voor de opgeslagen cursor.** Microsoft documenteert dat beide logboeken minuten te laat binnenkomen, dus de overlap leest een laat record bij de volgende poll, en duplicaten worden binnen het project op record-ID weggelaten. Eén keer per uur leest één poll ook de 3 uur voor de cursor opnieuw, en zijn controle **Read late records** vertelt wat hij vond, dus een record dat Microsoft tot 2 uur te laat leesbaar maakt, wordt binnen ongeveer een uur gelezen.
 - **Een poll leest hooguit 24 uur voorbij de cursor.** Een verbinding waarvan de cursor achterliep, haalt de achterstand in met een reeks vensters van 24 uur.
 - **Een tenant zonder Microsoft Entra ID P1 of P2** importeert zijn directorywijzigingen, en de controle **Read sign-ins** van elke run waarschuwt dat aanmeldingen niet zijn gelezen.
 - **Een mislukte run verandert niets.** Na een netwerkfout, of een foutstatus van Graph, blijven de cursor en de vensterlengte zoals ze waren, en leest de volgende poll hetzelfde venster opnieuw. De enige uitzondering is een verzoek dat een time-out kreeg: de cursor blijft staan, maar het volgende venster is half zo lang, omdat een venster dat te zwaar is om op tijd te beantwoorden bij elke poging een time-out zou krijgen.

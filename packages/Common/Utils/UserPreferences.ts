@@ -20,6 +20,12 @@ export enum UserPreferenceType {
    * (Common/UI/Components/TelemetryViewer/useFacetSidebarWidth).
    */
   FacetSidebarWidth = "FacetSidebarWidth",
+  /*
+   * Whether a person collapsed the desktop navigation sidebar, remembered
+   * across sub-pages and sections, per person
+   * (Common/UI/Components/SideMenu/useSideMenuCollapsed).
+   */
+  SideMenuCollapsed = "SideMenuCollapsed",
 }
 
 export default class UserPreferences {
@@ -42,6 +48,41 @@ export default class UserPreferences {
     key: string;
     userPreferenceType: UserPreferenceType;
     value: number;
+  }): void {
+    const { key, userPreferenceType, value } = data;
+
+    const finalKey: string = `${userPreferenceType}.${key}`;
+    LocalStorage.setItem(finalKey, value);
+  }
+
+  public static getUserPreferenceByTypeAsBoolean(data: {
+    key: string;
+    userPreferenceType: UserPreferenceType;
+  }): boolean | null {
+    const { key, userPreferenceType } = data;
+
+    const finalKey: string = `${userPreferenceType}.${key}`;
+    const value: unknown = LocalStorage.getItem(finalKey);
+
+    if (typeof value === "boolean") {
+      return value;
+    }
+
+    if (value === "true") {
+      return true;
+    }
+
+    if (value === "false") {
+      return false;
+    }
+
+    return null;
+  }
+
+  public static saveUserPreferenceByTypeAsBoolean(data: {
+    key: string;
+    userPreferenceType: UserPreferenceType;
+    value: boolean;
   }): void {
     const { key, userPreferenceType, value } = data;
 

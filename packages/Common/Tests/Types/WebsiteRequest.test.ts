@@ -5,6 +5,7 @@ import Route from "../../Types/API/Route";
 import URL from "../../Types/API/URL";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { HTTPResponseBodyBudget } from "../../Utils/HTTPResponseBodyReader";
+import type { AxiosRequestConfig } from "axios";
 import { Readable } from "stream";
 
 /*
@@ -263,8 +264,15 @@ describe("WebsiteRequest.fetch", () => {
       limitRedirectResponseBody: true,
     });
 
-    expect(axiosMock.mock.calls[0]![1]).toMatchObject({
-      signal: controller.signal,
+    const options: AxiosRequestConfig = axiosMock.mock.calls[0]![1];
+
+    /*
+     * The signal itself, by identity: toMatchObject would compare it member
+     * by member, and on jest 29 that walks into the AbortSignal's own
+     * internals until the call stack runs out.
+     */
+    expect(options.signal).toBe(controller.signal);
+    expect(options).toMatchObject({
       responseType: "stream",
       maxContentLength: -1,
     });
@@ -426,14 +434,19 @@ describe("WebsiteRequest.fetch", () => {
     });
 
     expect(axiosMock).toHaveBeenCalledTimes(2);
-    expect(axiosMock.mock.calls[0]![1]).toMatchObject({
+
+    const headOptions: AxiosRequestConfig = axiosMock.mock.calls[0]![1];
+    const getOptions: AxiosRequestConfig = axiosMock.mock.calls[1]![1];
+
+    // The signal by identity, as in the stream test above.
+    expect(headOptions.signal).toBe(controller.signal);
+    expect(headOptions).toMatchObject({
       method: HTTPMethod.HEAD,
-      signal: controller.signal,
       responseType: "stream",
     });
-    expect(axiosMock.mock.calls[1]![1]).toMatchObject({
+    expect(getOptions.signal).toBe(controller.signal);
+    expect(getOptions).toMatchObject({
       method: HTTPMethod.GET,
-      signal: controller.signal,
       responseType: "stream",
     });
     expect(response.responseBody.toString()).toBe("fallback");

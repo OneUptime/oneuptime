@@ -477,12 +477,11 @@ describe("the Private Users page", () => {
   test("Go to Share opens the form's Share page", async () => {
     mockServer.form = { requireSignIn: false };
 
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation(() => {
-      return undefined;
-    });
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation(() => {
+        return undefined;
+      });
 
     await openPrivateUsers();
 

@@ -82,7 +82,7 @@ OneUptime 每分鐘讀取符合監測器篩選器、且在其時間視窗內開�
 | `telemetryServiceIds` | 來自這些遙測服務之一的剖析資料。 | 空：所有服務 |
 | `entityKeys` | 來自這些主機、Pod、容器和其他基礎架構實體之一的剖析資料。 | 空：所有實體 |
 | `attributes` | 屬性具有這些值的剖析資料。 | 空：無條件 |
-| `lastXSecondsOfProfiles` | 在評估前這麼多秒內開始的剖析資料。 | 無：務必設定，否則會計算所有已儲存的剖析資料，計數永遠不會降到 0 |
+| `lastXSecondsOfProfiles` | 在評估前這麼多秒內開始的剖析資料。 | `300`：最近五分鐘 |
 
 剖析資料必須符合您設定的所有篩選器才會被讀取。在表單中，**函式** 設定 `functionName`，**分析內容** 設定 `profileTypes`（選 **所有類型的效能剖析** 時為空），**監控效能剖析的時長（時間）** 設定 `lastXSecondsOfProfiles`，**依服務篩選** 和 **依基礎架構實體篩選** 設定 `telemetryServiceIds` 和 `entityKeys`。
 
@@ -90,7 +90,7 @@ OneUptime 每分鐘讀取符合監測器篩選器、且在其時間視窗內開�
 
 - **每分鐘。** 效能剖析監測器不是由探測器檢查，因此沒有可設定的間隔，也沒有 **探測器與間隔** 頁面。
 - **每次評估兩個數字。** 監測器會計算符合所有篩選器、且在 `lastXSecondsOfProfiles` 內開始的剖析資料，並測量該函式在這些剖析資料中的佔比。剖析器會依固定間隔上傳，所以請讓時間視窗留出容納多次上傳的空間。
-- **一次一種單位。** 佔比只累加同一種單位的樣本：當讀取的類型混合了單位，例如來自 SDK 的以奈秒計的 CPU 時間和來自 eBPF 的樣本數，它會讀取視窗中樣本最多的單位。
+- **一次一種單位。** 佔比只累加同一種單位的樣本：當讀取的類型混合了單位，例如來自 SDK 的以奈秒計的 CPU 時間和來自 eBPF 的樣本數，它會讀取視窗中樣本最多的單位。 What an evaluation says, and so the root cause of an incident or alert, names the kind that was read. With **Every kind of profile** it can be another one in the next window: pick one kind for a threshold that always means the same.
 - **沒有剖析資料就是計數 0，也沒有佔比。** 剖析器停止上傳的服務計數為 0，而 **函式佔比（%）** 條件不會符合空的視窗：請針對 **效能剖析數量** 發出警示，以便知道剖析已停止。
 - **OneUptime 本身的停機不算沉默。** 只要時間視窗中包含 OneUptime 本身沒有接收資料的時間（正在重新啟動、升級或追趕積壓），檢查就會等待：狀態不會改變，也不會開啟或解決任何事件或警示。請參閱 [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving)。
 - **條件由上而下。** 第一個符合的條件決定結果，因此請把最嚴重的放在最前面。

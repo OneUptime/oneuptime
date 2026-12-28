@@ -240,7 +240,7 @@ export default class OnCallCalendarFeedUtil {
     "Not attached to any escalation policy, so it will not page anyone.";
 
   public static readonly LEGACY_TIMEZONE_NOTE: string =
-    "schedule has no timezone set (expanded in the server's zone, as paging does)";
+    "schedule has no timezone set (expanded in UTC, as paging does)";
 
   /*
    * ---------------------------------------------------------------------
@@ -772,8 +772,9 @@ export default class OnCallCalendarFeedUtil {
    * whether anyone) is assigned and of when the layer starts: each layer is
    * expanded with one synthetic user from the window start, so the result is
    * exactly its restriction windows — the whole window for an unrestricted
-   * layer, Mon-Fri 09:00-17:00 for a business-hours layer. A coverage hole
-   * is only worth an event when it falls inside this envelope.
+   * layer, Mon-Fri 09:00-17:00 for a business-hours layer — less the
+   * holidays a layer is off on. A coverage hole is only worth an event when
+   * it falls inside this envelope.
    */
   public static computeCoverageEnvelope(
     input: CoverageEnvelopeInput,
@@ -794,6 +795,8 @@ export default class OnCallCalendarFeedUtil {
           handOffTime: layer.handOffTime,
           rotation: layer.rotation,
           timezone: layer.timezone,
+          // A layer off on holidays never means to cover them (HolidayCalendar).
+          holidays: layer.holidays,
           calendarStartDate: input.windowStart,
           calendarEndDate: input.windowEnd,
         },

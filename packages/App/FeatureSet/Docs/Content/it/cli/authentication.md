@@ -208,7 +208,7 @@ La chiave non è una chiave API di OneUptime, è scaduta oppure è stata reimpos
 Su OneUptime Cloud, il progetto è sotto il piano **Growth**, quindi le sue chiavi API hanno smesso di funzionare. Porta il progetto a un piano superiore, e la stessa chiave funziona di nuovo: nella CLI non c'è nulla da cambiare.
 :::
 
-:::details Il messaggio «API error (422): You do not have permissions»
+:::details Il messaggio «API error (422): You do not have permission to read incidents»
 I permessi della chiave non arrivano a ciò che il comando chiede. Dai alla chiave un ruolo o un permesso dalla sua pagina in **Impostazioni del progetto → Avanzato → Chiavi API**: il messaggio nomina i permessi che lascerebbero passare la richiesta.
 :::
 
@@ -222,6 +222,14 @@ Una variabile d'ambiente o un flag sostituisce il valore del contesto. `env | gr
 
 :::details La richiesta all'indirizzo non riesce
 `Error: Request failed to https://...` significa che la CLI non ha potuto raggiungere OneUptime a quell'indirizzo. Controlla l'URL con `oneuptime whoami`: è l'indirizzo a cui apri OneUptime, con `https://`, come `https://oneuptime.com`.
+:::
+
+:::details L'indirizzo ha risposto, ma non come fa OneUptime
+`Error: https://... answered with a web page, not as OneUptime does.` significa che qualcos'altro ha risposto al comando: un altro sito web, oppure un proxy davanti a OneUptime che chiede prima di accedere. OneUptime non ha mai visto il comando, quindi nulla è stato salvato, modificato o eliminato, e il codice di uscita è `1`. Controlla l'URL con `oneuptime whoami`. Se un proxy chiede di accedere, lascia passare senza accesso le richieste della CLI: la chiave che contengono dice chi le ha inviate. Con `API error (502)`, `(503)` o `(504)` prima dell'indirizzo, un proxy davanti a OneUptime non ha ricevuto risposta: OneUptime potrebbe essere in avvio o fermo. Riprova tra un minuto.
+:::
+
+:::details Il certificato del server non è stato accettato
+`Error: Request failed to https://... The server's certificate was not accepted` significa che la CLI non si fida del certificato mostrato dal server: spesso uno firmato dall'autorità di certificazione della tua azienda, o uno mostrato da un proxy che ispeziona il TLS. Metti il certificato dell'autorità in un file PEM e imposta `NODE_EXTRA_CA_CERTS` sul suo percorso: la CLI se ne fida accanto ai certificati del sistema. `NODE_TLS_REJECT_UNAUTHORIZED=0` disattiva il controllo, cosa da fare solo per una prova. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Passi successivi

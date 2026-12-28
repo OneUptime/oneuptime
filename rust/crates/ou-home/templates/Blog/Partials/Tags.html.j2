@@ -1,0 +1,13 @@
+{% set tagColors = [{"bg": "bg-blue-50", "border": "border-blue-200", "text": "text-blue-700", "dot": "bg-blue-400", "hoverBg": "hover:bg-blue-100", "hoverBorder": "hover:border-blue-300"}, {"bg": "bg-emerald-50", "border": "border-emerald-200", "text": "text-emerald-700", "dot": "bg-emerald-400", "hoverBg": "hover:bg-emerald-100", "hoverBorder": "hover:border-emerald-300"}, {"bg": "bg-purple-50", "border": "border-purple-200", "text": "text-purple-700", "dot": "bg-purple-400", "hoverBg": "hover:bg-purple-100", "hoverBorder": "hover:border-purple-300"}, {"bg": "bg-amber-50", "border": "border-amber-200", "text": "text-amber-700", "dot": "bg-amber-400", "hoverBg": "hover:bg-amber-100", "hoverBorder": "hover:border-amber-300"}, {"bg": "bg-rose-50", "border": "border-rose-200", "text": "text-rose-700", "dot": "bg-rose-400", "hoverBg": "hover:bg-rose-100", "hoverBorder": "hover:border-rose-300"}, {"bg": "bg-sky-50", "border": "border-sky-200", "text": "text-sky-700", "dot": "bg-sky-400", "hoverBg": "hover:bg-sky-100", "hoverBorder": "hover:border-sky-300"}] %}
+
+{% if ((blogPost.tags | length) > 0) %}
+    <div class="flex flex-wrap gap-2">
+        {% for i in range(0, (blogPost.tags | length)) %}{% set tc = tagColors[(hash_tag(blogPost.tags[i]) % (tagColors | length))] %}{% set tagPath = blog_tag_path(blogPost.tags[i]) %}
+            {% if tagPath %}<a href="{{ tagPath }}" class="group/tag">{% else %}<span class="group/tag">{% endif %}
+                <span class="inline-flex items-center gap-1.5 rounded-full border {{ tc.border }} {{ tc.bg }} px-3 py-1 text-xs font-medium {{ tc.text }} shadow-sm {{ tc.hoverBg }} {{ tc.hoverBorder }} transition">
+                    <span class="h-1.5 w-1.5 rounded-full {{ tc.dot }}"></span>
+                    {{ blogPost.tags[i] }}                </span>
+            {% if tagPath %}</a>{% else %}</span>{% endif %}
+        {% endfor %}
+    </div>
+{% endif %}

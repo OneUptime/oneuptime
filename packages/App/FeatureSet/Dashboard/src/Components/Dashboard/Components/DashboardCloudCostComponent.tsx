@@ -157,7 +157,7 @@ function toAllocationPoints(
 
 /*
  * The widget's figures for its days: over its scope, on its basis, in the
- * currency most of the viewer's accounts are billed in.
+ * currency Costs totals the viewer's accounts in (getCloudCostTotalsCurrency).
  */
 export async function readCloudCostWidget(data: {
   scope: CloudCostWidgetScope;
@@ -348,8 +348,8 @@ const DashboardCloudCostComponentElement: FunctionComponent<ComponentProps> = (
         }
 
         /*
-         * The viewer's accounts: the currency most of them are billed in,
-         * as Costs totals them, and their names.
+         * The viewer's accounts: the currency Costs totals them in, and
+         * their names.
          */
         const [basis, accounts]: [CloudCostBasis, Array<CloudAccountRow>] =
           await Promise.all([

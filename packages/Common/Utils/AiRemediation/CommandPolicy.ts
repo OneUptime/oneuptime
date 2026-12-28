@@ -184,6 +184,26 @@ const AUTO_EXECUTION_STRUCTURAL_RULES: Array<StructuralRule> = [
   },
   {
     test: (c: string) => {
+      return c.includes("$");
+    },
+    reason: "shell variable expansion cannot auto-execute",
+  },
+  {
+    test: (c: string) => {
+      return (
+        c.includes("(") || c.includes(")") || c.includes("{") || c.includes("}")
+      );
+    },
+    reason: "subshells and brace expansion cannot auto-execute",
+  },
+  {
+    test: (c: string) => {
+      return c.includes("\\");
+    },
+    reason: "shell escape backslashes cannot auto-execute",
+  },
+  {
+    test: (c: string) => {
       return c.includes(">") || c.includes("<");
     },
     reason: "redirection cannot auto-execute",

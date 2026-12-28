@@ -12,6 +12,7 @@ import {
 } from "./BackupFormat";
 import BackupRun from "Common/Models/DatabaseModels/BackupRun";
 import BackupSetting from "Common/Models/DatabaseModels/BackupSetting";
+import { readBackupDrillCouldNotRun } from "Common/Types/Backup/BackupRestoreChecks";
 import {
   BackupRunKind,
   BackupRunStatus,
@@ -29,10 +30,10 @@ import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparato
 
 /*
  * The top of the Backups page: how backups are doing, in one look. What
- * runs now (a backup or a restore, its step, how far, for how long), or
- * else whether backups are on, when the last one ran - or that it failed,
- * why, and the newest backup there still is to go back to - and when the
- * next one runs.
+ * runs now (a backup, a restore or a restore drill, its step, how far, for
+ * how long), or else whether backups are on, when the last one ran - or
+ * that it failed, why, and the newest backup there still is to go back to -
+ * when the next one runs, and how the last restore drill went.
  *
  * One primary action: Back up now, or Turn on while the schedule is off
  * (what puts the page right again). The rest - Find backups, turning the
@@ -47,6 +48,8 @@ export interface ComponentProps {
   lastBackup: BackupRun | null;
   // The newest backup that succeeded: what a failed last one leaves to restore.
   newestSucceeded?: BackupRun | null | undefined;
+  // The newest restore drill that passed or failed (#12907).
+  lastDrill?: BackupRun | null | undefined;
   // The time the next scheduled backup runs (the overview's).
   nextBackupAt: string | null;
   // New backups and settings changes are allowed (the license includes backups).
@@ -215,6 +218,8 @@ const BackupStatusCard: FunctionComponent<ComponentProps> = (
     if (run) {
       const progress: BackupRunProgress = getBackupRunProgress(run);
       const isRestore: boolean = run.kind === BackupRunKind.Restore;
+      // A restore drill restores a backup too, beside the live data (#12907).
+      const isDrill: boolean = run.kind === BackupRunKind.Drill;
       const isQueued: boolean = run.status === BackupRunStatus.Queued;
       const written: number | undefined = progress.step?.progress?.doneBytes;
       const elapsed: number | null = isQueued
@@ -230,16 +235,18 @@ const BackupStatusCard: FunctionComponent<ComponentProps> = (
           <div className="min-w-0 flex-1">
             {/* The card's title, a heading as every card's is. */}
             <h2 className="text-base font-semibold text-gray-900">
-              {isRestore
-                ? run.manifest?.["startedAt"]
-                  ? translator.translateTemplate(BackupsCopy.restoring, {
-                      time: formatBackupDateTime(
-                        new Date(String(run.manifest["startedAt"])),
-                        clock,
-                      ),
-                    })
-                  : translator.translateText(BackupsCopy.restoringPlain)
-                : translator.translateText(BackupsCopy.backingUp)}
+              {isDrill
+                ? translator.translateText(BackupsCopy.drilling)
+                : isRestore
+                  ? run.manifest?.["startedAt"]
+                    ? translator.translateTemplate(BackupsCopy.restoring, {
+                        time: formatBackupDateTime(
+                          new Date(String(run.manifest["startedAt"])),
+                          clock,
+                        ),
+                      })
+                    : translator.translateText(BackupsCopy.restoringPlain)
+                  : translator.translateText(BackupsCopy.backingUp)}
             </h2>
             <div
               className="mt-1 text-sm text-gray-600"
@@ -262,7 +269,7 @@ const BackupStatusCard: FunctionComponent<ComponentProps> = (
               {!isQueued && written !== undefined && written > 0 ? (
                 <span className="text-gray-500">
                   <InlineSeparator />
-                  {isRestore && progress.step?.progress?.totalBytes
+                  {(isRestore || isDrill) && progress.step?.progress?.totalBytes
                     ? translator.translateTemplate(BackupsCopy.stepsRead, {
                         done: formatBackupSize(written, translator.language),
                         total: formatBackupSize(
@@ -313,9 +320,13 @@ const BackupStatusCard: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
-            {isRestore ? (
+            {isRestore || isDrill ? (
               <p className="mt-3 text-sm text-gray-500">
-                {translator.translateText(BackupsCopy.restoreRunningNote)}
+                {translator.translateText(
+                  isDrill
+                    ? BackupsCopy.drillRunningNote
+                    : BackupsCopy.restoreRunningNote,
+                )}
               </p>
             ) : (
               <></>
@@ -427,6 +438,58 @@ const BackupStatusCard: FunctionComponent<ComponentProps> = (
       lines.push(
         <div key="next" data-testid="backups-status-next">
           {next}
+        </div>,
+      );
+    }
+
+    // How the last restore drill went (#12907): proof the backups restore, or that one did not.
+    const drill: BackupRun | null | undefined = props.lastDrill;
+
+    if (drill?.finishedAt) {
+      const isDrillFailed: boolean = drill.status === BackupRunStatus.Failed;
+      // Restarted while it ran, or nothing to restore: it tried no backup, so it is not red.
+      const isDrillNotRun: boolean =
+        isDrillFailed && readBackupDrillCouldNotRun(drill.runnerState);
+      // ClickHouse was in the backup and not restored: the drill proved PostgreSQL alone.
+      const isPostgresOnly: boolean =
+        !isDrillFailed &&
+        typeof drill.runnerState?.["clickhouseNotRestored"] === "string";
+      const drillDuration: number | null = getBackupRunDurationInMs(
+        drill,
+        clock.now,
+      );
+
+      lines.push(
+        <div
+          key="drill"
+          className={
+            isDrillFailed && !isDrillNotRun ? "text-red-700" : undefined
+          }
+          data-testid="backups-status-drill"
+        >
+          {translator.translateTemplate(
+            isDrillNotRun
+              ? BackupsCopy.lastDrillNotRun
+              : isDrillFailed
+                ? BackupsCopy.lastDrillFailed
+                : isPostgresOnly
+                  ? BackupsCopy.lastDrillPassedPostgresOnly
+                  : BackupsCopy.lastDrillPassed,
+            { time: formatBackupTimeAgo(new Date(drill.finishedAt), clock) },
+          )}
+          {!isDrillFailed && drillDuration !== null ? (
+            <span className="text-gray-500">
+              <InlineSeparator />
+              {translator.translateTemplate(BackupsCopy.stepsTook, {
+                duration: formatBackupDuration(
+                  drillDuration,
+                  translator.language,
+                ),
+              })}
+            </span>
+          ) : (
+            <></>
+          )}
         </div>,
       );
     }

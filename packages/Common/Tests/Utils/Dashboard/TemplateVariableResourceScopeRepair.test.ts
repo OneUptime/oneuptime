@@ -50,6 +50,7 @@ const SCOPED_TEMPLATES: Array<[DashboardTemplateType, DashboardResourceScope]> =
       DashboardResourceScope.KubernetesCluster,
     ],
     [DashboardTemplateType.Host, DashboardResourceScope.Host],
+    [DashboardTemplateType.ActiveDirectory, DashboardResourceScope.Host],
     [DashboardTemplateType.Proxmox, DashboardResourceScope.ProxmoxCluster],
     [DashboardTemplateType.OpenStack, DashboardResourceScope.OpenStackCloud],
     [DashboardTemplateType.VMware, DashboardResourceScope.VMwareVCenter],

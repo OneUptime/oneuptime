@@ -1,0 +1,1022 @@
+{
+  "signingKey": "a-signing-key-for-tests-only",
+  "before": {
+    "nodes": [
+      {
+        "id": "p",
+        "type": "node",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "id": "slot",
+          "nodeType": "PlaceholderNode",
+          "metadataId": "",
+          "arguments": {}
+        }
+      },
+      {
+        "id": "n1",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 100
+        },
+        "data": {
+          "id": "start",
+          "nodeType": "Node",
+          "componentType": "Trigger",
+          "metadataId": "manual",
+          "internalId": "internal-n1",
+          "error": "",
+          "arguments": {},
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n2",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 320
+        },
+        "data": {
+          "id": "tell",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "slack-send-message-to-channel",
+          "internalId": "internal-n2",
+          "error": "",
+          "arguments": {
+            "webhook-url": "https://example.com/hook",
+            "text": "Größe \"é\" 😀\n",
+            "retry-count": 2,
+            "channel-name": null
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n3",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 540
+        },
+        "data": {
+          "id": "check",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "if-else",
+          "internalId": "internal-n3",
+          "error": "",
+          "arguments": {
+            "input-1": "{{local.components.start.returnValues.value}}",
+            "operator": "==",
+            "input-2": ""
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n4",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 760
+        },
+        "data": {
+          "id": "call",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "api-post",
+          "internalId": "internal-n4",
+          "error": "",
+          "arguments": {
+            "url": "https://example.com/api",
+            "request-body": "{\"b\": 1.50, \"a\": [true, null, \"{\\\"z\\\":1e3}\"]}",
+            "request-headers": {
+              "X-B": "1",
+              "x-a": "2"
+            }
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n5",
+        "type": "node",
+        "position": {
+          "x": 500,
+          "y": 760
+        },
+        "data": {
+          "id": "note",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "log",
+          "internalId": "internal-n5",
+          "error": "",
+          "arguments": {
+            "value": "not {json"
+          },
+          "returnValues": {}
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "n1",
+        "target": "n2",
+        "sourceHandle": "success",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "n2",
+        "target": "n3",
+        "sourceHandle": "success",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "n3",
+        "target": "n4",
+        "sourceHandle": "yes",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e4",
+        "source": "n3",
+        "target": "n5",
+        "sourceHandle": "no",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e5",
+        "source": "n3",
+        "target": "nobody",
+        "sourceHandle": "no",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "draft": {
+    "steps": [
+      {
+        "id": "start",
+        "componentId": "manual"
+      },
+      {
+        "id": "tell",
+        "componentId": "slack-send-message-to-channel",
+        "arguments": {
+          "webhook-url": "[hidden]",
+          "text": "Hello",
+          "retry-count": "2"
+        }
+      },
+      {
+        "id": "check",
+        "componentId": "if-else"
+      },
+      {
+        "id": "call",
+        "componentId": "api-post"
+      },
+      {
+        "id": "note",
+        "componentId": "log"
+      },
+      {
+        "id": "more",
+        "componentId": "log",
+        "arguments": {
+          "value": "{{local.components.call.returnValues.response-status}} {{#each local.components.check.returnValues.x}}{{this}}{{/each}}"
+        }
+      }
+    ],
+    "connections": [
+      {
+        "from": "start",
+        "to": "tell"
+      },
+      {
+        "from": "tell",
+        "to": "check",
+        "fromOutput": "success"
+      },
+      {
+        "from": "tell",
+        "to": "more",
+        "fromOutput": "error"
+      },
+      {
+        "from": "check",
+        "to": "call",
+        "fromOutput": "yes"
+      },
+      {
+        "from": "check",
+        "to": "note",
+        "fromOutput": "no"
+      }
+    ]
+  },
+  "savedElsewhere": {
+    "nodes": [
+      {
+        "id": "p",
+        "type": "node",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "id": "slot",
+          "nodeType": "PlaceholderNode",
+          "metadataId": "",
+          "arguments": {}
+        }
+      },
+      {
+        "id": "n1",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 100
+        },
+        "data": {
+          "id": "start",
+          "nodeType": "Node",
+          "componentType": "Trigger",
+          "metadataId": "manual",
+          "internalId": "internal-n1",
+          "error": "",
+          "arguments": {},
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n2",
+        "type": "node",
+        "position": {
+          "x": 7,
+          "y": 320
+        },
+        "data": {
+          "id": "tell",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "slack-send-message-to-channel",
+          "internalId": "internal-n2",
+          "error": "",
+          "arguments": {
+            "webhook-url": "https://example.com/hook",
+            "text": "Größe \"é\" 😀\n",
+            "retry-count": 2,
+            "channel-name": null
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n3",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 540
+        },
+        "data": {
+          "id": "check",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "if-else",
+          "internalId": "internal-n3",
+          "error": "",
+          "arguments": {
+            "input-1": "{{local.components.start.returnValues.value}}",
+            "operator": "==",
+            "input-2": ""
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n4",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 760
+        },
+        "data": {
+          "id": "call",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "api-post",
+          "internalId": "internal-n4",
+          "error": "",
+          "arguments": {
+            "url": "https://example.com/api",
+            "request-body": "{\"b\": 1.50, \"a\": [true, null, \"{\\\"z\\\":1e3}\"]}",
+            "request-headers": {
+              "X-B": "1",
+              "x-a": "2"
+            }
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n5",
+        "type": "node",
+        "position": {
+          "x": 500,
+          "y": 760
+        },
+        "data": {
+          "id": "note",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "log",
+          "internalId": "internal-n5",
+          "error": "",
+          "arguments": {
+            "value": "changed since"
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n9",
+        "type": "node",
+        "position": {
+          "x": 500,
+          "y": 980
+        },
+        "data": {
+          "id": "after",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "log",
+          "internalId": "internal-n9",
+          "error": "",
+          "arguments": {
+            "value": "new since"
+          },
+          "returnValues": {}
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "n1",
+        "target": "n2",
+        "sourceHandle": "success",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "n2",
+        "target": "n3",
+        "sourceHandle": "success",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "n3",
+        "target": "n4",
+        "sourceHandle": "yes",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e4",
+        "source": "n3",
+        "target": "n5",
+        "sourceHandle": "no",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e5",
+        "source": "n3",
+        "target": "nobody",
+        "sourceHandle": "no",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e9",
+        "source": "n5",
+        "target": "n9",
+        "sourceHandle": "out",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "savedThere": {
+    "nodes": [
+      {
+        "id": "p",
+        "type": "node",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "id": "slot",
+          "nodeType": "PlaceholderNode",
+          "metadataId": "",
+          "arguments": {}
+        }
+      },
+      {
+        "id": "n1",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 100
+        },
+        "data": {
+          "id": "start",
+          "nodeType": "Node",
+          "componentType": "Trigger",
+          "metadataId": "manual",
+          "internalId": "internal-n1",
+          "error": "",
+          "arguments": {},
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n2",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 320
+        },
+        "data": {
+          "id": "tell",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "slack-send-message-to-channel",
+          "internalId": "internal-n2",
+          "error": "",
+          "arguments": {
+            "webhook-url": "https://example.com/other",
+            "text": "Größe \"é\" 😀\n",
+            "retry-count": 2,
+            "channel-name": null
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n3",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 540
+        },
+        "data": {
+          "id": "check",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "if-else",
+          "internalId": "internal-n3",
+          "error": "",
+          "arguments": {
+            "input-1": "{{local.components.start.returnValues.value}}",
+            "operator": "==",
+            "input-2": ""
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n4",
+        "type": "node",
+        "position": {
+          "x": 100,
+          "y": 760
+        },
+        "data": {
+          "id": "call",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "api-post",
+          "internalId": "internal-n4",
+          "error": "",
+          "arguments": {
+            "url": "https://example.com/api",
+            "request-body": "{\"b\": 1.50, \"a\": [true, null, \"{\\\"z\\\":1e3}\"]}",
+            "request-headers": {
+              "X-B": "1",
+              "x-a": "2"
+            }
+          },
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "n5",
+        "type": "node",
+        "position": {
+          "x": 500,
+          "y": 760
+        },
+        "data": {
+          "id": "note",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "log",
+          "internalId": "internal-n5",
+          "error": "",
+          "arguments": {
+            "value": "not {json"
+          },
+          "returnValues": {}
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "n1",
+        "target": "n2",
+        "sourceHandle": "success",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "n2",
+        "target": "n3",
+        "sourceHandle": "success",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "n3",
+        "target": "n4",
+        "sourceHandle": "yes",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e4",
+        "source": "n3",
+        "target": "n5",
+        "sourceHandle": "no",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e5",
+        "source": "n3",
+        "target": "nobody",
+        "sourceHandle": "no",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "empty": {
+    "nodes": [
+      {
+        "id": "p",
+        "type": "node",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "id": "slot",
+          "nodeType": "PlaceholderNode",
+          "metadataId": "",
+          "arguments": {}
+        }
+      }
+    ],
+    "edges": []
+  },
+  "firstDraft": {
+    "steps": [
+      {
+        "id": "one",
+        "componentId": "manual"
+      },
+      {
+        "id": "log",
+        "componentId": "log"
+      }
+    ],
+    "connections": [
+      {
+        "from": "one",
+        "to": "log"
+      }
+    ]
+  },
+  "secondTrigger": {
+    "nodes": [
+      {
+        "id": "t2",
+        "type": "node",
+        "position": {
+          "x": 1,
+          "y": 1
+        },
+        "data": {
+          "id": "two",
+          "nodeType": "Node",
+          "componentType": "Trigger",
+          "metadataId": "manual",
+          "internalId": "internal-t2",
+          "error": "",
+          "arguments": {},
+          "returnValues": {}
+        }
+      },
+      {
+        "id": "t3",
+        "type": "node",
+        "position": {
+          "x": 1,
+          "y": 300
+        },
+        "data": {
+          "id": "said",
+          "nodeType": "Node",
+          "componentType": "Component",
+          "metadataId": "log",
+          "internalId": "internal-t3",
+          "error": "",
+          "arguments": {
+            "value": "x"
+          },
+          "returnValues": {}
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "t",
+        "source": "t2",
+        "target": "t3",
+        "sourceHandle": "success",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "shownBefore": {
+    "steps": [
+      {
+        "id": "start",
+        "componentId": "manual",
+        "arguments": {}
+      },
+      {
+        "id": "tell",
+        "componentId": "slack-send-message-to-channel",
+        "arguments": {
+          "webhook-url": "https://example.com/hook",
+          "text": "Größe \"é\" 😀\n",
+          "retry-count": 2,
+          "channel-name": null
+        }
+      },
+      {
+        "id": "check",
+        "componentId": "if-else",
+        "arguments": {
+          "input-1": "{{local.components.start.returnValues.value}}",
+          "operator": "==",
+          "input-2": ""
+        }
+      },
+      {
+        "id": "call",
+        "componentId": "api-post",
+        "arguments": {
+          "url": "https://example.com/api",
+          "request-body": "{\"b\": 1.50, \"a\": [true, null, \"{\\\"z\\\":1e3}\"]}",
+          "request-headers": {
+            "X-B": "1",
+            "x-a": "2"
+          }
+        }
+      },
+      {
+        "id": "note",
+        "componentId": "log",
+        "arguments": {
+          "value": "not {json"
+        }
+      }
+    ],
+    "connections": [
+      {
+        "from": "start",
+        "to": "tell",
+        "fromOutput": "success"
+      },
+      {
+        "from": "tell",
+        "to": "check",
+        "fromOutput": "success"
+      },
+      {
+        "from": "check",
+        "to": "call",
+        "fromOutput": "yes"
+      },
+      {
+        "from": "check",
+        "to": "note",
+        "fromOutput": "no"
+      }
+    ]
+  },
+  "proposedOn": {
+    "graphRevision": 4,
+    "steps": [
+      {
+        "id": "call",
+        "fingerprint": "f0b6c2c4d73e4881"
+      },
+      {
+        "id": "check",
+        "fingerprint": "f2fb2f492d8c1ead"
+      },
+      {
+        "id": "more",
+        "fingerprint": null
+      },
+      {
+        "id": "tell",
+        "fingerprint": "15c4de330f994a29"
+      }
+    ]
+  },
+  "firstProposedOn": {
+    "graphRevision": 4,
+    "steps": [
+      {
+        "id": "log",
+        "fingerprint": null
+      },
+      {
+        "id": "one",
+        "fingerprint": null
+      }
+    ]
+  },
+  "changes": {
+    "added": [
+      "Log"
+    ],
+    "removed": [],
+    "changed": [
+      "Send Message to Slack"
+    ]
+  },
+  "onSavedElsewhere": {
+    "draft": {
+      "steps": [
+        {
+          "id": "start",
+          "componentId": "manual",
+          "arguments": {}
+        },
+        {
+          "id": "tell",
+          "componentId": "slack-send-message-to-channel",
+          "arguments": {
+            "webhook-url": "https://example.com/hook",
+            "text": "Hello",
+            "retry-count": "2"
+          }
+        },
+        {
+          "id": "check",
+          "componentId": "if-else",
+          "arguments": {
+            "input-1": "{{local.components.start.returnValues.value}}",
+            "operator": "==",
+            "input-2": ""
+          }
+        },
+        {
+          "id": "call",
+          "componentId": "api-post",
+          "arguments": {
+            "url": "https://example.com/api",
+            "request-body": "{\"b\": 1.50, \"a\": [true, null, \"{\\\"z\\\":1e3}\"]}",
+            "request-headers": {
+              "X-B": "1",
+              "x-a": "2"
+            }
+          }
+        },
+        {
+          "id": "note",
+          "componentId": "log",
+          "arguments": {
+            "value": "changed since"
+          }
+        },
+        {
+          "id": "after",
+          "componentId": "log",
+          "arguments": {
+            "value": "new since"
+          }
+        },
+        {
+          "id": "more",
+          "componentId": "log",
+          "arguments": {
+            "value": "{{local.components.call.returnValues.response-status}} {{#each local.components.check.returnValues.x}}{{this}}{{/each}}"
+          }
+        }
+      ],
+      "connections": [
+        {
+          "from": "note",
+          "to": "after",
+          "fromOutput": "out"
+        },
+        {
+          "from": "start",
+          "to": "tell",
+          "fromOutput": "success"
+        },
+        {
+          "from": "tell",
+          "to": "check",
+          "fromOutput": "success"
+        },
+        {
+          "from": "tell",
+          "to": "more",
+          "fromOutput": "error"
+        },
+        {
+          "from": "check",
+          "to": "call",
+          "fromOutput": "yes"
+        },
+        {
+          "from": "check",
+          "to": "note",
+          "fromOutput": "no"
+        }
+      ]
+    },
+    "nodeIds": [
+      "n1",
+      "n2",
+      "n3",
+      "n4",
+      "n5",
+      "n9",
+      "new"
+    ],
+    "positions": [
+      {
+        "x": 100,
+        "y": 100
+      },
+      {
+        "x": 7,
+        "y": 320
+      },
+      {
+        "x": 100,
+        "y": 540
+      },
+      {
+        "x": 100,
+        "y": 760
+      },
+      {
+        "x": 500,
+        "y": 760
+      },
+      {
+        "x": 500,
+        "y": 980
+      },
+      {
+        "x": 396,
+        "y": 540
+      }
+    ]
+  },
+  "onSavedThere": {
+    "stepIds": [
+      "tell"
+    ],
+    "problems": []
+  },
+  "onSecondTrigger": {
+    "stepIds": [],
+    "problems": [
+      "A workflow has one trigger, and this one has 2. Make a second workflow for the other trigger."
+    ]
+  },
+  "partsSeen": [
+    {
+      "id": "step:start",
+      "fingerprint": "20f51246ebf3f485"
+    },
+    {
+      "id": "step:tell",
+      "fingerprint": "772243fe00a98238"
+    },
+    {
+      "id": "step:check",
+      "fingerprint": "211162c301ee6a36"
+    },
+    {
+      "id": "step:call",
+      "fingerprint": "cf122811f0c4b6a7"
+    },
+    {
+      "id": "step:note",
+      "fingerprint": "9abefa1c95b23102"
+    },
+    {
+      "id": "connection:[\"start\",\"success\",\"tell\"]",
+      "fingerprint": "connected"
+    },
+    {
+      "id": "connection:[\"tell\",\"success\",\"check\"]",
+      "fingerprint": "connected"
+    },
+    {
+      "id": "connection:[\"check\",\"yes\",\"call\"]",
+      "fingerprint": "connected"
+    },
+    {
+      "id": "connection:[\"check\",\"no\",\"note\"]",
+      "fingerprint": "connected"
+    }
+  ],
+  "partsSaved": [
+    {
+      "id": "step:call",
+      "fingerprint": "cf122811f0c4b6a7"
+    },
+    {
+      "id": "step:check",
+      "fingerprint": "211162c301ee6a36"
+    },
+    {
+      "id": "step:more",
+      "fingerprint": "c35c5f90d8c5a0c6"
+    },
+    {
+      "id": "step:tell",
+      "fingerprint": "10d3dc144da63a84"
+    },
+    {
+      "id": "connection:[\"start\",\"success\",\"tell\"]",
+      "fingerprint": "connected"
+    },
+    {
+      "id": "connection:[\"tell\",\"success\",\"check\"]",
+      "fingerprint": "connected"
+    },
+    {
+      "id": "connection:[\"tell\",\"error\",\"more\"]",
+      "fingerprint": "connected"
+    },
+    {
+      "id": "connection:[\"check\",\"yes\",\"call\"]",
+      "fingerprint": "connected"
+    },
+    {
+      "id": "connection:[\"check\",\"no\",\"note\"]",
+      "fingerprint": "connected"
+    }
+  ],
+  "undoneUnseen": {
+    "partIds": [
+      "step:after",
+      "connection:[\"note\",\"out\",\"after\"]"
+    ],
+    "namedStepIds": [
+      "after"
+    ]
+  },
+  "undoneNeverRead": {
+    "partIds": [
+      "step:tell",
+      "step:after",
+      "connection:[\"note\",\"out\",\"after\"]"
+    ],
+    "namedStepIds": [
+      "tell",
+      "after"
+    ]
+  }
+}

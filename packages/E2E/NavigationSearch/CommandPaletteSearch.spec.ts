@@ -1,5 +1,5 @@
 import { expect, Locator, Page, Route, test } from "@playwright/test";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -260,21 +260,17 @@ test("a breadcrumb stays inside the panel, without a sideways scroll", async ({
   await expect(options(page).first()).toBeVisible();
 
   const listbox: Locator = page.getByRole("listbox");
-  const box: { x: number; width: number } | null = await listbox.boundingBox();
-  expect(box).not.toBeNull();
-
   const crumbs: Locator = page.locator('[data-testid$="-breadcrumb"]');
-  const count: number = await crumbs.count();
-  expect(count).toBeGreaterThan(0);
+  const crumbLocators: Array<Locator> = await crumbs.all();
+  expect(crumbLocators.length).toBeGreaterThan(0);
 
-  for (let index: number = 0; index < count; index++) {
-    const crumb: { x: number; width: number } | null = await crumbs
-      .nth(index)
-      .boundingBox();
-    expect(crumb).not.toBeNull();
-    expect(crumb!.x + crumb!.width).toBeLessThanOrEqual(
-      box!.x + box!.width + 1,
-    );
+  const [box, ...crumbBoxes] = (await boxesInOneFrame([
+    listbox,
+    ...crumbLocators,
+  ])) as [FrameBox, ...Array<FrameBox>];
+
+  for (const crumb of crumbBoxes) {
+    expect(crumb.x + crumb.width).toBeLessThanOrEqual(box.x + box.width + 1);
   }
 
   await expectNoSidewaysScroll(page);

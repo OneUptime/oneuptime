@@ -327,7 +327,7 @@
       <div class="mt-12 grid grid-cols-1 md:grid-cols-2 gap-4">
         <div class="rounded-xl bg-white p-6 ring-1 ring-gray-200">
           <h3 class="text-base font-semibold text-gray-900">Encryption</h3>
-          <p class="mt-2 text-sm text-gray-600 leading-relaxed">All data encrypted at rest using AES-256. All data in transit secured with TLS 1.2 or TLS 1.3 only; older protocols disabled. Customer-managed keys (BYOK) available for enterprise via AWS KMS, Azure Key Vault, GCP KMS, or HashiCorp Vault.</p>
+          <p class="mt-2 text-sm text-gray-600 leading-relaxed">All data encrypted at rest using AES-256. All data in transit secured with TLS 1.2 or TLS 1.3 only; older protocols disabled. TLS 1.3 connections negotiate post-quantum hybrid ML-KEM key exchange (X25519MLKEM768 on OneUptime Cloud; plus SecP256r1MLKEM768 and SecP384r1MLKEM1024 on self-hosted ingress) with automatic classical fallback. Customer-managed keys (BYOK) available for enterprise via AWS KMS, Azure Key Vault, GCP KMS, or HashiCorp Vault.</p>
         </div>
 
         <div class="rounded-xl bg-white p-6 ring-1 ring-gray-200">

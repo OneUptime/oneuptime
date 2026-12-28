@@ -4,7 +4,7 @@ Um monitor de host acompanha uma máquina – CPU, memória, discos, carga e pro
 
 :::cards
 - [Criar o monitor](#criar-um-monitor-de-host): Seis passos no painel.
-- [Modelos](#modelos-de-alerta-prontos): Dez alertas prontos para um host silencioso ou reiniciado, CPU, memória, swap, disco, inodes, carga, processos e unidades systemd com falha.
+- [Modelos](#modelos-de-alerta-prontos): Onze alertas prontos para um host silencioso ou reiniciado, CPU, memória, swap, disco, inodes, carga, processos, unidades systemd com falha e serviços do Windows parados.
 - [Métricas](#métricas-coletadas): As métricas de host com que você pode alertar, e suas unidades.
 - [Host ou servidor / VM?](#monitor-de-host-ou-monitor-de-servidor-vm): Qual dos dois monitores de máquinas usar.
 - [Vários discos](#hosts-com-vários-discos): Um monitor para todos os discos, um incidente por disco.
@@ -96,7 +96,7 @@ Clique em **Criar monitor**. O OneUptime abre a página do monitor e o avalia a 
 
 ## Modelos de alerta prontos
 
-A lista de **Sobre o que alertar** oferece dez modelos. Cada um monta um monitor completo: uma consulta, um critério que dispara e outro que se recupera. Os limites são pontos de partida que você pode editar.
+A lista de **Sobre o que alertar** oferece onze modelos. Cada um monta um monitor completo: uma consulta, um critério que dispara e outro que se recupera. Os limites são pontos de partida que você pode editar.
 
 Um critério só dispara quando a condição vale em todos os minutos da sua janela, e se recupera 10% além do limite para que um valor oscilando na linha não fique mudando de estado.
 
@@ -112,10 +112,11 @@ Um critério só dispara quando a condição vale em todos os minutos da sua jan
 | High Load Average (1m) | Aviso | `system.cpu.load_average.1m`, Avg, últimos 5 minutos | Acima de 4 | Em 3,6 ou menos |
 | High Process Count | Aviso | `system.processes.count`, Max, últimos 5 minutos | Acima de 2000 | Em 1800 ou menos |
 | Systemd Unit Failed | Aviso | `systemd.unit.state` com `systemd.unit.active_state = failed`, Max por `resource.systemd.unit.name`, últimos 5 minutos | Acima de 0 | Em 0 ou menos |
+| Windows Service Stopped | Aviso | `windows.service.status` com `startup_mode = auto_start`, Max por `name`, últimos 5 minutos | Diferente de 4 (em execução) | Em 4 |
 
 **Gravidade** é o rótulo que o seletor mostra. O incidente e o alerta que um modelo cria começam com a gravidade de incidente e de alerta mais alta do seu projeto; altere-as nos critérios.
 
-- **Host Stopped Reporting** dispara quando nada chega do host por dez minutos: a máquina está fora do ar ou inacessível, ou o coletor dela parou, perdeu a rota até o OneUptime ou teve o token revogado. Ele se resolve quando os dados voltam. Quando os dados param, os outros modelos não têm nada para comparar e mantêm o último status, então é este que avisa você.
+- **Host Stopped Reporting** dispara quando nada chega do host por dez minutos: a máquina está fora do ar ou inacessível, ou o coletor dela parou, perdeu a rota até o OneUptime ou teve o token revogado. Ele se resolve quando os dados voltam. Quando os dados param, os outros modelos não têm nada para comparar e mantêm o último status, então é este que avisa você. Para um host que uma [sonda lê](/docs/telemetry/hosts-agentless) com menos frequência do que a cada 5 minutos, ele dispara quando faltam duas leituras seguidas, e uma verificação entre duas leituras não muda nada.
 - **Host Restarted** dispara no primeiro relatório após uma inicialização: o host está ativo há menos de dez minutos. Ele lê `system.uptime` do scraper `system` do coletor, que as configurações padrão do OneUptime ativam, e se resolve sozinho cerca de quinze minutos após a inicialização, quando cada valor da sua janela de cinco minutos chega a pelo menos onze minutos. Um host fora do ar dispara **Host Stopped Reporting** no lugar.
 - **CPU** é o tempo ocupado (`user` mais `system`), o mesmo número que a **Visão geral** do host mostra em gráfico. Espera de E/S e steal ficam de fora.
 - **Memória** exclui buffers e cache de páginas, então um host ocupado principalmente por cache não o dispara.
@@ -125,6 +126,7 @@ Um critério só dispara quando a condição vale em todos os minutos da sua jan
 - **Média de carga** é um tamanho bruto da fila de execução, não dividido pelo número de núcleos: 4 é saturação em um host de 2 núcleos e rotina em um de 32, então aumente-o em hosts grandes.
 - **Contagem de processos** compara o maior estado de processo individual (`running`, `sleeping`, …), não o total do host, então não vai bater com uma listagem de processos. O scraper de processos informa no Linux, macOS e BSD, não no Windows.
 - **Systemd Unit Failed** abre um alerta por serviço systemd no estado `failed`, a partir do receiver `systemd` do coletor, que a configuração padrão do OneUptime lê em hosts Linux com systemd. Ele se resolve quando a unidade volta a rodar ou quando `systemctl reset-failed` a limpa.
+- **Windows Service Stopped** abre um alerta por serviço com o tipo de inicialização **Automático** que está há cinco minutos sem rodar, a partir do receiver `windows_service` do coletor, que a configuração padrão do OneUptime lê em hosts Windows. Ele se resolve quando o serviço volta a rodar ou passa a **Manual** ou **Desabilitado**. Os serviços que param sozinhos, como atualizadores, ficam de fora: o filtro do monitor em `name` os lista, e você pode acrescentar qualquer outro do qual não queira saber.
 
 ## Dispositivos Android
 
@@ -220,7 +222,7 @@ Um monitor que você não cria a partir de um modelo começa com dois critérios
 | 2 | Verificar se _nome do monitor_ está online | A primeira consulta tem dados | Marca o monitor como **Operacional**. |
 
 > [!IMPORTANT]
-> Um valor de `0` é um dado, então uma métrica que costuma ser zero, como reinícios ou erros, não deixa o monitor offline. Para receber alertas sobre um valor, comece por um modelo ou adicione um critério com um limite. Quando nenhum dado chega e nenhum critério corresponde, o monitor mantém o status e os incidentes abertos continuam abertos: silêncio não é recuperação. O tempo em que o próprio OneUptime não recebia dados nunca conta como falta de dados: uma verificação cuja janela o inclui espera, como explica [Quando o OneUptime não recebe dados](/docs/monitor/when-oneuptime-is-not-receiving).
+> Um valor de `0` é um dado, então uma métrica que costuma ser zero, como reinícios ou erros, não deixa o monitor offline. Para receber alertas sobre um valor, comece por um modelo ou adicione um critério com um limite. Quando nenhum dado chega e nenhum critério corresponde, o monitor mantém o status e os incidentes abertos continuam abertos: silêncio não é recuperação. O mesmo vale para um recurso que fica em silêncio enquanto outros enviam dados, até que ele volte a enviar, seja arquivado ou complete 24 horas em silêncio. O tempo em que o próprio OneUptime não recebia dados nunca conta como falta de dados: uma verificação cuja janela o inclui espera, como explica [Quando o OneUptime não recebe dados](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Hosts com vários discos
 
@@ -268,6 +270,7 @@ A consulta não tem **Agrupar por**. Cada verificação então lê só o disco m
 ## Próximos passos
 
 :::cards
+- [Hosts sem agente](/docs/telemetry/hosts-agentless): Monitorar hosts Linux, Windows, SNMP ou BMC bare-metal a partir de uma sonda sem agente.
 - [Coletor OpenTelemetry no host](/docs/telemetry/host-otel-collector): Instalar e configurar o coletor que este monitor lê.
 - [Monitor de servidor / VM](/docs/monitor/server-monitor): O monitor de máquinas para o qual um agente envia relatórios.
 - [Monitor de métricas](/docs/monitor/metrics-monitor): Alertar com base em qualquer métrica, entre hosts e serviços.

@@ -169,12 +169,12 @@ AI heeft eerst drie dingen nodig: een LLM-provider, een gekoppelde repository (o
 
 ## Nieuwe en stijgende uitzonderingen vinden en oplossen met AI
 
-Elke 15 minuten doorzoekt OneUptime uw uitzonderingen op nieuwe, op uitzonderingen die plotseling veel vaker optreden en op services waarvan de uitzonderingen geen stacktrace hebben, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request voor elk inzicht dat het kan oplossen. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
+Elke 15 minuten doorzoekt OneUptime uw uitzonderingen op nieuwe, op uitzonderingen die plotseling veel vaker optreden en op services waarvan de uitzonderingen geen stacktrace hebben, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan dat aanhoudt en opent een pull request voor elk inzicht dat het kan oplossen wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
 
 | Bevinding | Wanneer OneUptime die vastlegt | De pull request |
 | --- | --- | --- |
-| **Nieuwe uitzondering** | Een uitzondering die in de afgelopen 24 uur voor het eerst is gezien en al 3 keer of vaker is opgetreden. | Verhelpt de uitzondering, of handelt haar beter af. |
-| **Piek in uitzonderingen** | Een uitzondering die in het afgelopen uur 10 keer of vaker is opgetreden, met 5 keer of meer haar uurtempo van de 24 uur daarvoor. | Verhelpt de uitzondering, of handelt haar beter af. |
+| **Nieuwe uitzondering** | Een uitzondering die in de afgelopen 48 uur voor het eerst is gezien, 3 keer of vaker is opgetreden en nog steeds optreedt. In de eerste 24 uur van een service, als nog niemand kan zeggen welke van haar fouten nieuw zijn, pas vanaf 50 keer. Een uitzondering die terugkomt nadat OneUptime haar bevinding heeft gesloten, krijgt een nieuwe. | Verhelpt de uitzondering, of handelt haar beter af. |
+| **Piek in uitzonderingen** | Een uitzondering die meer dan 48 uur geleden voor het eerst is gezien en in het afgelopen uur 10 keer of vaker is opgetreden, met 5 keer of meer haar uurtempo van de 24 uur daarvoor. | Verhelpt de uitzondering, of handelt haar beter af. |
 | **Ontbrekende stack trace** | De uitzonderingen die een service de afgelopen dag vastlegde, hebben geen stacktrace en zijn samen 20 keer of vaker opgetreden. | Laat de service bij elke uitzondering een stacktrace vastleggen. |
 
 De pull request van een nieuwe of stijgende uitzondering is de eigen AI-taak van de uitzondering, die haar pagina **Oplossen met AI** start, en hij wacht tot OneUptime AI de bevinding heeft onderzocht. Vindt het de schuldige code (`code-fault`), dan verhelpt de pull request die, zoals **De code corrigeren** doet. Vindt het een verwachte fout (`user-error` of `expected-denial`), dan handelt de pull request de fout beter af, zoals **De fout beter afhandelen** doet. Elk ander oordeel opent zelf geen pull request. Met **Verwachte uitzonderingen archiveren** aan wordt een verwachte weigering in plaats daarvan gearchiveerd en krijgt die geen pull request.
@@ -183,13 +183,13 @@ OneUptime AI opent er alleen zelf een voor een uitzondering die in uw eigen code
 
 ### Inschakelen
 
-**Uitzonderingen → AI → Instellingen** bevat de schakelaar **Nieuwe en stijgende uitzonderingen vinden en oplossen**, die voor nieuwe projecten aan staat. Zolang die uit staat, horen nieuwe en stijgende uitzonderingen zoals voorheen bij de AI-inzichten: zie [AI SRE](/docs/ai/ai-sre#inzichten-proactieve-detectie). Staat **AI inschakelen** uit, dan worden ze nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
+**Uitzonderingen → AI → Instellingen** bevat twee schakelaars: **Nieuwe en stijgende uitzonderingen vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Nieuwe en stijgende uitzonderingen oplossen met pull requests**, uit totdat u deze aanzet. Zolang **Nieuwe en stijgende uitzonderingen vinden** uit staat, horen nieuwe en stijgende uitzonderingen zoals voorheen bij de AI-inzichten: zie [AI SRE](/docs/ai/ai-sre#inzichten-proactieve-detectie). Staat **AI inschakelen** uit, dan worden ze nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
-OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
+OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), voor alle telemetrie die het oplost samen, één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 
-Zonder regel onderzoekt OneUptime AI elke uitzondering die het vindt meteen en opent een pull request voor elke uitzondering die het kan oplossen. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
+Zonder regel onderzoekt OneUptime AI elke gevonden uitzondering en opent voor elke uitzondering die het kan oplossen een pull request zolang oplossen aan staat. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
 
 | Stap | Wat die beslist |
 | --- | --- |
@@ -197,7 +197,7 @@ Zonder regel onderzoekt OneUptime AI elke uitzondering die het vindt meteen en o
 | **Onderzoeken** | **Meteen**, of **Alleen als het na een wachttijd nog gevonden wordt**: een uitzondering die tijdens de wachttijd verdwijnt, wordt niet onderzocht. |
 | **Herstel** | **Niet herstellen**, **Eerst om goedkeuring vragen** of **Herstellen zonder te vragen**. Eerst vragen laat de pull request aan een persoon over: de bevinding biedt **Oplossen met AI** aan. |
 
-Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de LLM-provider die OneUptime AI ervoor mag gebruiken. Is er niets gekozen, dan mag het ze allemaal gebruiken, en de standaard-LLM-provider van het project.
+Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de LLM-provider die OneUptime AI ervoor mag gebruiken. Is er niets gekozen, dan mag het ze allemaal gebruiken, en de standaard-LLM-provider van het project. De **AI-context** van de regel bevat [notities over waar hij op van toepassing is](/docs/ai/ai-context#de-eigen-notities-van-een-ai-regel), die OneUptime AI na die van het project leest.
 
 ### Zien wat het deed
 
@@ -226,7 +226,7 @@ Als OneUptime niet kan lezen bij welke uitzondering een voorval hoort, probeert 
 :::
 
 :::details De vingerafdruk van een uitzondering is veranderd
-Als een scrub-regel een deel verbergt van waaruit de vingerafdruk van een uitzondering is gemaakt, zoals een kaartnummer in het bericht, kan iedereen die de uitzondering leest gissingen naar de verborgen waarde hashen en met de vingerafdruk vergelijken. Daarom zet OneUptime de uitzondering bij het volgende voorval dat de regel verandert over naar een vingerafdruk met een sleutel van uw project. Het blijft dezelfde uitzondering, met haar status, toegewezene, geschiedenis en tellingen. De eerder vastgelegde voorvallen houden de oude vingerafdruk tot hun bewaartermijn afloopt, en de pagina van de uitzondering toont ze nog steeds; daarna wordt de oude vingerafdruk verwijderd. Een waarde die OneUptime weglaat voordat de vingerafdruk wordt gemaakt, zoals een e-mailadres, verandert niets.
+Als een scrub-regel een deel verbergt van waaruit de vingerafdruk van een uitzondering is gemaakt, zoals een kaartnummer in het bericht, kan iedereen die de uitzondering leest gissingen naar de verborgen waarde hashen en met de vingerafdruk vergelijken. Daarom zet OneUptime de uitzondering bij het volgende voorval dat de regel verandert over naar een vingerafdruk met een sleutel van uw project. Het blijft dezelfde uitzondering, met haar status, toegewezene, geschiedenis en tellingen. De eerder vastgelegde voorvallen houden de oude vingerafdruk tot hun bewaartermijn afloopt, en de pagina van de uitzondering toont ze nog steeds; daarna wordt de oude vingerafdruk verwijderd. Een waarde die OneUptime weglaat voordat de vingerafdruk wordt gemaakt, zoals een e-mailadres, verandert niets. Een uitzondering van een Java-programma die een eerdere versie van OneUptime groepeerde op een klasse die de JVM tijdens het draaien maakt, zoals `$Proxy45`, wordt bij haar volgende voorval op dezelfde manier verplaatst: zulke namen zijn na elke herstart anders en tellen daarom niet meer mee.
 :::
 
 :::details Een opgeloste uitzondering komt steeds terug

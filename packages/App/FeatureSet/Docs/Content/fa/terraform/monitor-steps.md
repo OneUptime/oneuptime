@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | وب‌سایت، API، Ping، IP، پورت، گواهی SSL، NTP | URL، نام میزبان یا نشانی IP که باید بررسی شود. به `monitor_destination_type` نیاز دارد. |
 | `monitor_destination_type` | string | همان‌ها | `URL`، `Hostname` یا `IP`، بسته به آنچه نوع مانیتور می‌پذیرد: برای مانیتورهای وب‌سایت، API و گواهی SSL یک URL؛ برای مانیتورهای Ping، IP، پورت و NTP یک نام میزبان یا نشانی IP. |
 | `port` | number | پورت، NTP | پورت TCP برای بررسی، مانند `443`. برای NTP، پورت UDP که سرور زمان روی آن پاسخ می‌دهد: وقتی تعیین نشده باشد `123`. |
+| `require_ldap_answer` | bool | پورت | پس از آنکه پورت اتصال را پذیرفت، [پاسخ LDAP](/docs/monitor/port-monitor#سرورهای-دایرکتوری) هم لازم باشد. |
 | `request_type` | string | وب‌سایت، API | متد HTTP: `GET`، `POST`، `PUT`، `DELETE`، `HEAD` یا `PATCH`. وقتی تعیین نشده باشد سرور `GET` را به کار می‌برد. |
 | `request_headers` | map(string) | وب‌سایت، API | سرآیندهایی که فرستاده می‌شوند: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | بدنهٔ درخواست، به‌صورت متن. |
@@ -380,7 +381,7 @@ criteria = [
 | وب‌سایت / API | `Is Online`، `Response Time (in ms)`، `Response Status Code`، `Response Body`، `Response Header`، `Response Header Value`، `JavaScript Expression`، `Is Request Timeout` |
 | Ping / IP | `Is Online`، `Response Time (in ms)`، `Packet Loss (in %)`، `Jitter (in ms)`، `Is Request Timeout` |
 | پورت | `Is Online`، `Response Time (in ms)` (کل زمان اتصال در داشبورد)، `Port DNS Lookup Time (in ms)`، `Port TCP Connect Time (in ms)`، `Is Request Timeout` |
-| گواهی SSL | `Is Valid Certificate`، `Is Not A Valid Certificate`، `Is Self Signed Certificate`، `Is Expired Certificate`، `Is Revoked Certificate`، `Expires In Days`، `Expires In Hours` |
+| گواهی SSL | `Is Valid Certificate`، `Is Not A Valid Certificate`، `Is Self Signed Certificate`، `Is Expired Certificate`، `Is Revoked Certificate`، `Supports Post-Quantum Key Exchange`، `Expires In Days`، `Expires In Hours` |
 | درخواست ورودی | `Incoming Request`، `Request Body`، `Request Header`، `Request Header Value`، `JavaScript Expression` |
 | ایمیل ورودی | `Email Received`، `Email Subject`، `Email From Address`، `Email To Address`، `Email Body` |
 | سرور | `Is Online`، `CPU Usage (in %)`، `Memory Usage (in %)`، `Disk Usage (in %)` (با `disk_path`)، `Server Process Name` |

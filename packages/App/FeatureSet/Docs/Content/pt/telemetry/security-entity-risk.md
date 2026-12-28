@@ -82,7 +82,7 @@ Algumas entidades importam mais do que outras: um controlador de domínio, a con
 | Alta | ×1.5 |
 | Extrema | ×2 |
 
-Uma entrada é um valor ou um padrão com `*`, sem diferenciar maiúsculas: `dc-*` nomeia cada controlador de domínio, e `*@contractors.example` cada terceirizado. **Tipo** a restringe a usuários, hosts, endereços IP ou repositórios de dados; vazio corresponde a todos. Quando várias entradas nomeiam uma entidade, conta a mais específica: um valor escrito por extenso antes de um padrão, e um padrão mais longo antes de um mais curto. Uma alteração chega à pontuação de cada entidade em minutos. A Segurança de dados inclui por conta própria os repositórios de dados que considera sensíveis, os Confidenciais como Alta e os Restritos como Extrema; altere uma dessas entradas e ela passa a ser sua, e a Segurança de dados não mexe mais nela.
+Uma entrada é um valor ou um padrão com `*`, sem diferenciar maiúsculas: `dc-*` nomeia cada controlador de domínio, e `*@contractors.example` cada terceirizado. **Tipo** a restringe a usuários, hosts, endereços IP ou repositórios de dados; vazio corresponde a todos. Quando várias entradas nomeiam uma entidade, conta a mais específica: um valor escrito por extenso antes de um padrão, e um padrão mais longo antes de um mais curto. Uma alteração chega à pontuação de cada entidade em minutos. A Segurança de dados inclui por conta própria os repositórios de dados que considera sensíveis, os Confidenciais como Alta e os Restritos como Extrema; altere uma dessas entradas e ela passa a ser sua, e a Segurança de dados não mexe mais nela. Uma entrada excluída volta enquanto o repositório de dados for sensível; se esse repositório importa menos para você, mude a entrada dele para Baixa.
 
 ## A página de uma entidade
 

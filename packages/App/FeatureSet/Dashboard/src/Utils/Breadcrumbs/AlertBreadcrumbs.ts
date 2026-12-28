@@ -24,6 +24,10 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST,
       ["Project", "Alerts", "Mattermost"],
     ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
+      ["Project", "Alerts", "Matrix"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_WORKSPACE_CONNECTIONS, [
       "Project",
       "Alerts",

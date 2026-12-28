@@ -120,6 +120,7 @@ Through the API, **Only Unhandled Exceptions** is `unhandledOnly` and **Leave Ou
 
 - **Every minute.** An Exceptions monitor is not checked by probes, so it has no interval to set and no **Probes & Interval** page.
 - **Occurrences, not exception types.** The monitor counts every time a matching exception occurred within the **Time window**. One exception thrown 40 times counts 40.
+- **A mobile app's crash counts when it arrives.** An app that crashes sends the crash when it is next opened, often hours later, with the time it happened. So its crashes, ANRs and hangs count in the window they arrive in, each once, for **New Exceptions** and the shares of sessions and installs too, and the alert says when they happened. What arrives more than a day after it happened is not counted, so a drawer of old devices that are switched on alerts nobody. It is the same for crashes that [Sentry's SDKs](/docs/telemetry/compatible-endpoints#sentry-sdks) report.
 - **Resolved and archived exceptions are left out.** Unless you turn on **Include Resolved Exceptions** or **Include Archived Exceptions**, the occurrences of an exception you marked resolved or archived do not count. Marking an exception resolved can therefore close the incident it opened. When a resolved exception occurs again, it is un-resolved automatically and counted again.
 - **No exceptions is a count of 0.**
 - **OneUptime's own downtime is not silence.** While the time window holds time OneUptime itself was not receiving data — it was restarting, being upgraded or catching up — the check waits: the status does not change, and no incident or alert is opened or resolved. See [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -155,7 +156,7 @@ An Exceptions monitor made in Create Monitor starts on the rule of what you pick
 | **A resolved exception comes back** | **Exceptions that came back**: **More than** `0` in **Last 10 minutes** | Creates an alert, which resolves itself |
 | **Exceptions spike** | **Unusually high** in **Last 15 minutes** | Creates an alert, which resolves itself |
 
-An Exceptions monitor created through the API or Terraform without criteria starts with these criteria:
+An Exceptions monitor created through the API or Terraform has only the criteria you give it. Without any, it is never judged and stays in the status it started in. These two are a start:
 
 | Criteria | Filter | Effect |
 | --- | --- | --- |

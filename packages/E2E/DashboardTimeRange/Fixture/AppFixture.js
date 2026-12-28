@@ -55,6 +55,7 @@ import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import {
   METRIC_TYPES,
   PROJECT_ID,
+  boardMetrics,
   buildConfig,
   getScenario,
   seriesFor,
@@ -71,6 +72,7 @@ const language = ["de", "ja", "fa"].includes(params.get("lang"))
 
 const record = {
   aggregates: [],
+  boardMetrics: boardMetrics(),
   lists: [],
   saves: [],
   unexpected: [],

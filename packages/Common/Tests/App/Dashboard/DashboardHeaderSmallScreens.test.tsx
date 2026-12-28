@@ -39,9 +39,10 @@ import englishLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/en.j
  */
 
 /*
- * esbuild inlines .svg imports as data URLs, and the header logo decodes its
- * import to recolour the mark for dark mode. Jest maps every .svg to one shared
- * mock, so this single factory covers the wordmark and the blank avatar both.
+ * A development build inlines .svg imports as data URLs (a production build
+ * writes the wordmark and the mark as files of their own, #12421). Jest maps
+ * every .svg to one shared mock, so this single factory covers the wordmark,
+ * the mark and the blank avatar.
  */
 const ASSET_DATA_URL: string = "data:image/svg+xml;base64,bG9nbw==";
 
@@ -441,9 +442,8 @@ describe("dashboard header on small screens", () => {
 
     fireEvent.click(getButton(/View notifications/));
 
-    const panel: HTMLElement = (
-      await screen.findByText(`${INCIDENT_COUNT} Active Incidents`)
-    ).closest("div.absolute") as HTMLElement;
+    await screen.findByText(`${INCIDENT_COUNT} Active Incidents`);
+    const panel: HTMLElement = screen.getByTestId("notification-bell-dropdown");
 
     expect(panel).not.toBeNull();
     expect(panel.className).toContain("w-64");

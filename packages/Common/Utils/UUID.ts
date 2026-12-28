@@ -59,8 +59,10 @@ export default class UUID {
    * sort lexicographically after ids generated earlier (same-millisecond
    * ids tie on the prefix and order randomly). Used for analytics-row
    * `_id`s: time-ordered ids cluster inserts and compress far better in
-   * ClickHouse than fully-random v4 UUIDs. Postgres ids keep using
-   * `generate()` (random v4) — do not switch those.
+   * ClickHouse than fully-random v4 UUIDs. In Postgres, only new rows of
+   * tables marked @TimeOrderedIds take them (Types/Database/
+   * TimeOrderedIds says which tables may); every other Postgres id stays
+   * random (`generate()`, or the column's uuid_generate_v4() default).
    *
    * Every ingested log, span and metric data point takes one, so this is on
    * the telemetry hot path: the random bytes come from a block drawn once

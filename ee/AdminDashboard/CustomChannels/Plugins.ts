@@ -22,7 +22,7 @@ const CustomChannelsPlugins: Pick<
       path: CUSTOM_CHANNELS_SETTINGS_PAGE_PATH,
       title: "Custom Channels",
       section: "Notifications",
-      icon: IconProp.Notification,
+      icon: IconProp.Webhook,
       keywords: ["custom notification channels", "webhook", "notifications"],
       component: lazy(() => {
         return import("./CustomChannelsSettingsPage");

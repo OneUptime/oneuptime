@@ -29,7 +29,7 @@ Hver melding teller i `notification.send.count`, på hver kanal, ikke bare vaktt
 
 ## Slå dem på
 
-Ingenting registreres før OneUptime har en OpenTelemetry-eksportør: uten en koster målingene ingenting og lagres ingen steder. Pek den mot et OneUptime-prosjekt, med en Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) fra det prosjektet, eller mot en hvilken som helst backend som tar imot OTLP over HTTP.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Pek den mot et OneUptime-prosjekt, med en Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) fra det prosjektet, eller mot en hvilken som helst backend som tar imot OTLP over HTTP. Med eller uten eksportør teller siden Levering under OneUptime-tilstand i Admin Dashboard meldingene til alle prosjekter det siste døgnet, og hvorfor de mislyktes.
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime trenger både endepunktet og headerne: uten en header sender det ingen
 
 ### Send deltaer til et OneUptime-prosjekt
 
-OneUptime sender tellere og histogrammer slik OpenTelemetry gjør som standard: hvert punkt inneholder den løpende summen siden den serverprosessen startet. Målingsutforskeren legger sammen punktene i hvert trinn av et diagram, så den leser antall og persentiler for et tidsrom nøyaktig bare fra deltaer, punkter som inneholder det som har skjedd siden det forrige. Når målingene går til et OneUptime-prosjekt, send deltaer:
+OneUptime sender tellere og histogrammer slik OpenTelemetry gjør som standard: hvert punkt inneholder den løpende summen siden den serverprosessen startet. Målingsutforskeren legger sammen punktene til en teller i hvert trinn av et diagram, så det som skjedde i et tidsrom, teller den bare fra deltaer, punkter som inneholder det som har skjedd siden det forrige. Når målingene går til et OneUptime-prosjekt, send deltaer:
 
 :::tabs
 @tab Kubernetes
@@ -100,12 +100,12 @@ Hver attributt har én av noen få faste verdier, aldri et prosjekt, en person, 
 
 | Attributt | Verdier |
 | --- | --- |
-| `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, eller `none` når ingenting ble gitt til noen |
-| `notification.provider.config` | `global` for installasjonens egen konto og innstillinger; `project` for et prosjekts egen Twilio-konto, SMTP-server, webhook eller arbeidsområdetilkobling, der det er prosjektets sak å rette feilene |
+| `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `matrix`, `custom_channel` |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `unified_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `matrix`, `webhook`, `custom_channel`, eller `none` når ingenting ble gitt til noen |
+| `notification.provider.config` | `global` for installasjonens egen konto og innstillinger; `project` for et prosjekts egen SMS- og anropsleverandør, SMTP-server, webhook eller arbeidsområdetilkobling, der det er prosjektets sak å rette feilene |
 | `notification.on_call_page` | `true` for en varsling fra en vakttilkalling, ellers `false` |
 | `outcome` | `success`, `failure` eller `not_sent`, som nedenfor |
-| `notification.destination` | Slack, Microsoft Teams og Mattermost: `direct_message` til én person, `channel` for et innlegg i en kanal eller en Teams-gruppechat, `incoming_webhook` for en innkommende webhook, for eksempel en statussideabonnents. Webhooks: `status_page_subscriber` for en statussideabonnents egen webhook. Utelatt for en persons webhook og for alle andre kanaler |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost og Matrix: `direct_message` til én person, `channel` for et innlegg i en kanal, et Matrix-rom eller en Teams-gruppechat, `incoming_webhook` for en innkommende webhook, for eksempel en statussideabonnents. Webhooks: `status_page_subscriber` for en statussideabonnents egen webhook. Utelatt for en persons webhook og for alle andre kanaler |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Bare egendefinerte kanaler: kanalens ID, og navnet dens kuttet til 100 tegn |
 
 - `success`: leverandøren tok imot meldingen.
@@ -121,18 +121,35 @@ En melding til en statussideabonnents egen webhook telles én gang, uansett hvor
 | Kanal | Leverandør | `outcome` | Varighet |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`, `undelivered`, `failed` | Til Twilio melder statusen |
+| `sms` | `sms_and_call_gateway` | `delivered`, `undelivered`, `failed` | Til gatewayen melder statusen |
+| `sms` | `smpp` | `delivered`, `undelivered`, `failed` | Til SMPP-serveren melder statusen |
+| `sms` | `aws_end_user_messaging` | `delivered`, `undelivered`, `failed` | Til AWS melder statusen |
+| `sms` | `telnyx` | `delivered`, `undelivered`, `failed` | Til Telnyx melder statusen |
+| `sms` | `vonage` | `delivered`, `undelivered`, `failed` | Til Vonage melder statusen |
+| `sms` | `plivo` | `delivered`, `undelivered`, `failed` | Til Plivo melder statusen |
+| `sms` | `azure_communication_services` | `delivered`, `undelivered`, `failed` | Til Azure melder statusen |
+| `sms` | `sinch` | `delivered`, `undelivered`, `failed` | Til Sinch melder statusen |
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Til anropet ble besvart, eller ellers endte |
+| `call` | `sms_and_call_gateway` | `answered`, `not_answered`, `failed` | Til gatewayen melder statusen |
+| `call` | `telnyx` | `answered`, `not_answered`, `failed` | Til Telnyx melder statusen |
+| `call` | `vonage` | `answered`, `not_answered`, `failed` | Til Vonage melder statusen |
+| `call` | `plivo` | `answered`, `not_answered`, `failed` | Til Plivo melder statusen |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Til Azure melder statusen |
+| `call` | `sinch` | `answered`, `not_answered`, `failed` | Til Sinch melder statusen |
+| `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Til SIP Voice Gateway melder statusen |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Ikke målt: en kvittering sier om Apple eller Google tok imot pushen, ikke når |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Til Meta melder statusen |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Til e-posttjenesten melder det |
 
-Et anrop som ringte ut, var opptatt eller ble avvist, er `not_answered`. En push til en app som ikke finnes lenger, er `undelivered`, og en lest WhatsApp-melding teller som levert. `notification.provider.config` er bare `project` for SMS og anrop på et prosjekts egen Twilio-konto.
+Et anrop som ringte ut, var opptatt eller ble avvist, er `not_answered`. En push til en app som ikke finnes lenger, er `undelivered`, en lest WhatsApp-melding teller som levert, og en e-post som ble returnert for godt, er `undelivered`. En e-post som e-posttjenesten ikke sendte, eller sluttet å prøve å levere, er `failed`. En e-post som er merket som spam, telles bare med i klageandelen: Den kom frem. `notification.provider.config` er bare `project` for SMS og anrop hos et prosjekts egen SMS- og anropsleverandør.
 
 Statuser kommer bare der leverandøren kan melde dem:
 
-- SMS og anrop: gjennom Twilio, når Twilio kan nå serveren din på dens `HOST` (se [Twilio-integrasjon](/docs/self-hosted/twilio-integration#3-konfigurer-nettverkstilgang)). SMS- og anropsgatewayen melder ingen.
+- SMS og anrop: fra leverandøren, når den kan nå serveren din på dens `HOST` (for Twilio, se [Twilio-integrasjon](/docs/self-hosted/twilio-integration#3-konfigurer-nettverkstilgang)), og fra SMPP-serveren over dens egen tilkobling. Leverandørene HTTP-mal, SNPP og Amazon SNS melder ingen, og SMS- og anropsgatewayen melder dem bare når konfigurasjonen dens setter `enableStatusCallback` til `true`.
 - WhatsApp: når Metas webhook er satt opp for installasjonen din.
 - Push: fra Expos kvitteringer, som OneUptime leser omtrent 15 minutter etter pushen, også gjennom push-reléet. Installasjonen som sendte pushen, teller den.
-- E-post, Telegram, webhooks, chat og egendefinerte kanaler melder ingen endelig status.
+- E-post: for en e-post som ble sendt gjennom serverens egne innstillinger, når serveren leser hendelsene til e-posttjenesten sin (se [Les returnerte e-poster og spamklager](/docs/emails/email-providers#les-returnerte-e-poster-og-spamklager)).
+- Telegram, webhooks, chat og egendefinerte kanaler melder ingen endelig status.
 
 ## Slik tas tiden på en tilkalling
 
@@ -255,7 +272,7 @@ Formelen `$b / $a * 100` er andelen som ikke ble levert. Teleoperatører og avsl
 Kontroller at `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` og `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` begge er angitt, og i Docker Compose at `DISABLE_TELEMETRY_FOR_APP` er `false`, og start deretter OneUptime på nytt. Når OneUptime starter, logger det en advarsling hvis det ikke kan lese en header, eller hvis det ikke sender noe. En måling dukker først opp når noe er registrert, så send en varsling først.
 :::
 
-:::details Et antall bare vokser, eller en persentil rører seg knapt
+:::details Et antall bare vokser
 Målingene kommer som løpende summer. Send deltaer: se [Send deltaer til et OneUptime-prosjekt](#send-deltaer-til-et-oneuptime-prosjekt).
 :::
 

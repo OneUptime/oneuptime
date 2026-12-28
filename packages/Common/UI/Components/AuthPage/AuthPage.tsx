@@ -25,14 +25,14 @@ export const AUTH_PAGE_COLUMN_CLASS: string = "w-full max-w-md mx-auto";
 
 // A name of any length wraps rather than running off a phone's screen.
 export const AUTH_PAGE_TITLE_CLASS: string =
-  "mt-4 sm:mt-6 break-words text-center text-xl sm:text-2xl tracking-tight text-gray-900";
+  "mt-4 sm:mt-6 break-words text-center text-xl sm:text-2xl font-semibold tracking-tight text-gray-900";
 
 export const AUTH_PAGE_SUBTITLE_CLASS: string =
   "mt-2 text-balance text-center text-sm text-gray-600 px-2 sm:px-0";
 
 // Rounded on a phone too: a square card running edge to edge read as a sheet.
 export const AUTH_PAGE_CARD_CLASS: string =
-  "bg-white py-6 px-4 shadow-sm sm:shadow rounded-lg sm:py-8 sm:px-10";
+  "bg-white py-6 px-4 rounded-xl border border-gray-200/80 shadow-sm sm:py-8 sm:px-10";
 
 export const AUTH_PAGE_FOOTER_CLASS: string = "mt-4 sm:mt-5 text-center";
 

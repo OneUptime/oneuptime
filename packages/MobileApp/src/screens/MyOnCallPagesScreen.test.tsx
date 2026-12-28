@@ -153,11 +153,13 @@ describe("My pages response workflow", () => {
     expect(screen.queryByTestId("page-card-failed")).toBeNull();
     expect(screen.queryByTestId("page-card-escalated")).toBeNull();
     expect(screen.getByTestId("page-card-unanswered")).toBeTruthy();
-    await fireEvent.press(screen.getByText("All (4)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "All (4)" }));
     expect(screen.getByTestId("page-card-answered")).toBeTruthy();
     expect(screen.getByTestId("page-card-failed")).toBeTruthy();
     expect(screen.getByTestId("page-card-escalated")).toBeTruthy();
-    await fireEvent.press(screen.getByText("Unacknowledged (1)"));
+    await fireEvent.press(
+      screen.getByRole("tab", { name: "Unacknowledged (1)" }),
+    );
     expect(screen.queryByTestId("page-card-answered")).toBeNull();
   });
 
@@ -184,7 +186,7 @@ describe("My pages response workflow", () => {
     );
     expect(mockRefetch).toHaveBeenCalled();
 
-    await fireEvent.press(screen.getByText("All (2)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "All (2)" }));
     await fireEvent.press(screen.getByTestId("page-quick-action-observer-1"));
     expect(mockMarkObserverSeen).toHaveBeenCalledWith(
       "project-1",
@@ -415,7 +417,7 @@ describe("an observer's page in My pages", () => {
     expect(screen.queryByTestId("page-card-observer")).toBeNull();
     expect(screen.getByTestId("page-card-responder")).toBeTruthy();
 
-    await fireEvent.press(screen.getByText("All (2)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "All (2)" }));
     expect(screen.getByTestId("page-card-observer")).toBeTruthy();
     expect(screen.getByTestId("page-observer-observer")).toBeTruthy();
     expect(screen.getByText("FYI (observer)")).toBeTruthy();
@@ -439,7 +441,9 @@ describe("an observer's page in My pages", () => {
     expect(flatStyle("pages-summary").backgroundColor).toBe(
       lightColors.statusSuccessBg,
     );
-    expect(screen.getByText("Unacknowledged (0)")).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: "Unacknowledged (0)" }),
+    ).toBeTruthy();
   });
 
   test("seen, it says Seen - never Acknowledged", async (): Promise<void> => {
@@ -452,7 +456,7 @@ describe("an observer's page in My pages", () => {
     ];
 
     await render(<MyOnCallPagesScreen />);
-    await fireEvent.press(screen.getByText("All (1)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "All (1)" }));
 
     expect(screen.getByText("Seen")).toBeTruthy();
     expect(screen.queryByText("Acknowledged")).toBeNull();
@@ -468,7 +472,7 @@ describe("an observer's page in My pages", () => {
     ];
 
     await render(<MyOnCallPagesScreen />);
-    await fireEvent.press(screen.getByText("All (1)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "All (1)" }));
     await fireEvent.press(screen.getByTestId("page-card-observer"));
 
     expect(mockNavigate).toHaveBeenCalledTimes(1);
@@ -522,7 +526,7 @@ describe("a page merged into another of theirs in My pages", () => {
     expect(screen.queryByTestId("page-card-billing")).toBeNull();
     expect(screen.getByTestId("page-card-payments")).toBeTruthy();
 
-    await fireEvent.press(screen.getByText("All (2)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "All (2)" }));
     expect(screen.getByTestId("page-card-billing")).toBeTruthy();
     expect(screen.getByText("Already paged")).toBeTruthy();
     expect(
@@ -573,7 +577,7 @@ describe("a page merged into another of theirs in My pages", () => {
     ];
 
     await render(<MyOnCallPagesScreen />);
-    await fireEvent.press(screen.getByText("All (1)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "All (1)" }));
     await fireEvent.press(screen.getByTestId("page-card-billing"));
 
     expect(mockNavigate).toHaveBeenCalledTimes(1);
@@ -629,7 +633,7 @@ describe("My pages layout", () => {
     ];
 
     await render(<MyOnCallPagesScreen />);
-    await fireEvent.press(screen.getByText("All (2)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "All (2)" }));
 
     expect(
       within(screen.getByTestId("pages-list"))

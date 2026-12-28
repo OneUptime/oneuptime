@@ -97,11 +97,11 @@ Et stort spor indlæser 500 spans ad gangen. Klik på knappen nederst i sporet f
 
 Diagrammet over listen viser antallet af spans over tid, fordelt på status. Vælg et andet mål i diagrammets hoved for i stedet at vise deres gennemsnitlige, mediane (P50) eller P95-svartid.
 
-For mere skal du skifte listen fra **Spans** til **Analyser**. Vælg en tidsserie, en topliste eller en tabel; mål antal forespørgsler, antal fejl eller svartider (gennemsnit, P50, P90, P95, P99, minimum eller maksimum); og gruppér efter span-navn, tjeneste, status, span-type eller en vilkårlig attribut og derefter efter et andet felt. En topliste eller en tabel viser fra 5 til 100 grupper.
+For mere skal du skifte listen fra **Spans** til **Analyser**. Vælg en tidsserie, en topliste eller en tabel; mål antal forespørgsler, antal fejl eller svartider (gennemsnit, P50, P90, P95, P99, minimum eller maksimum); og gruppér efter span-navn, tjeneste, status, span-type eller en vilkårlig attribut. En tidsserie eller en tabel kan også grupperes efter endnu et felt. En topliste eller en tabel viser fra 5 til 100 grupper.
 
 ## Følg, gem og del
 
-- Klik på **Sat på pause** over listen for at slå live-opdateringer til. Knappen viser derefter **Live**, og listen kigger efter nye spans hvert 10. sekund. Klik igen for at sætte på pause.
+- Klik på **Live** over listen for at slå live-opdateringer til. Listen kigger efter nye spans hvert 10. sekund, sættes automatisk på pause (og viser **Sat på pause**), mens du undersøger en span eller ruller ned, og slås fra, når du klikker på knappen igen.
 - **Gemte visninger** gemmer en søgning, dens filtre og tidsintervallet under et navn til alle i projektet. Gemte visninger fungerer som i [Protokoludforsker](/docs/telemetry/logs-explorer#gem-en-visning).
 - Knapperne **Protokoller** og **Metrikker** åbner de udforskere for det samme tidsvindue, med så meget af din filtrering, som de kan bruge. Peg på en knap for at se, hvad den ikke kan tage med.
 
@@ -113,11 +113,11 @@ Fanen **Indsigter** opsummerer forespørgslerne i et tidsinterval:
 - en sundhedstabel over dine tjenester, sorteret efter fejlrate, så de tjenester, der kræver opmærksomhed, kommer først;
 - de seneste fejlede forespørgsler og de langsomste.
 
-Begræns den til bestemte tjenester med rullelisten ved siden af tidsvælgeren.
+Begræns den til bestemte tjenester med rullelisten ved siden af tidsvælgeren. Når et tidsinterval rummer for meget til at blive talt på én gang, beskriver fanen den nyeste del og angiver, hvornår den begynder.
 
 ## Find og ret langsomme og fejlende operationer med AI
 
-Hver time gennemgår OneUptime hver tjenestes spor fra den seneste time for operationer, der er langsomme, der fejler, eller hvis spor ikke kan vise hvorfor, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request, der retter det. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
+Hver time gennemgår OneUptime hver tjenestes spor fra den seneste time for operationer, der er langsomme, der fejler, eller hvis spor ikke kan vise hvorfor, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt, der varer ved, og åbner en pull request, der retter det, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
 En operation er en tjenestes spans med samme navn, såsom `GET /orders`. OneUptime læser en tjeneste, så snart den har sendt mindst 100 spans i den seneste time, og opretter tre slags fund:
 
@@ -127,17 +127,19 @@ En operation er en tjenestes spans med samme navn, såsom `GET /orders`. OneUpti
 | **Fejlende operation** | Mindst 20 af operationens spans fejlede, 5 % eller flere af dem, og de seneste fejl siger hvorfor, med en undtagelse eller en fejlmeddelelse. | Retter årsagen til, at den fejler. |
 | **Manglende sporing** | Sporene kan ikke vise hvorfor: hver af en tjenestes 500 eller flere spans var roden i sit spor uden noget span fra tjenesten under sig, en langsom forespørgsel brugte 60 % eller mere af sin tid (og 500 ms eller mere) i ét span uden noget sporet under sig, eller en operations fejl registrerede hverken en fejlmeddelelse eller en undtagelse. | Tilføjer den manglende sporing. |
 
+Hver time læser OneUptime op til tre tjenester grundigt for hver slags problem: tre med langsomme operationer, tre med fejlende operationer og tre uden spans inde i deres forespørgsler. I hver ser den på de to langsomste operationer og de to, der fejler mest. Har flere tjenester et problem, fortsætter de næste timer med dem, der er læst for længst siden, og en tjeneste, der endnu ikke er læst, kommer først.
+
 OneUptime AI åbner kun selv pull requesten for en fejlende operation, når den finder den skyldige kode. En fejl, der kommer et andet sted fra, såsom en afhængighed, der er nede, får ingen pull request, medmindre nogen beder om en med **Ret med AI**.
 
 ### Slå det til
 
-**Spor → AI → Indstillinger** rummer kontakten **Find og ret langsomme og fejlende operationer**, der er slået til for nye projekter. Er **Aktivér AI** slået fra, findes langsomme og fejlende operationer stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
+**Spor → AI → Indstillinger** rummer to kontakter: **Find langsomme og fejlende operationer**, der er slået til som standard for alle projekter (skrivebeskyttet; ændrer ingen kode), og **Ret langsomme og fejlende operationer med pull requests**, der er slået fra, indtil du slår den til. Er **Aktivér AI** slået fra, findes langsomme og fejlende operationer stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
 
-OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
+OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), for al den telemetri, den retter, tilsammen, én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
 
 ### AI-regler
 
-Uden regler undersøger OneUptime AI straks hvert problem, den finder i dine spor, og åbner en pull request for hvert, den kan rette. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
+Uden regler undersøger OneUptime AI hvert problem i dine spor og åbner en pull request for hvert, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
 
 | Trin | Hvad det afgør |
 | --- | --- |
@@ -145,7 +147,7 @@ Uden regler undersøger OneUptime AI straks hvert problem, den finder i dine spo
 | **Undersøge** | **Med det samme** eller **Kun hvis stadig fundet efter en ventetid**: et problem, der forsvinder i ventetiden, undersøges ikke. |
 | **Rettelse** | **Ret ikke**, **Spørg, før der rettes** eller **Ret uden at spørge**. At spørge først overlader pull requesten til en person: fundet tilbyder **Ret med AI**. |
 
-Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den LLM-udbyder, som OneUptime AI må bruge for den. Er intet valgt, må den bruge dem alle og projektets standard-LLM-udbyder.
+Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den LLM-udbyder, som OneUptime AI må bruge for den. Er intet valgt, må den bruge dem alle og projektets standard-LLM-udbyder. Dens **AI-kontekst** er [noter om det, den matcher](/docs/ai/ai-context#en-ai-regels-egne-noter), som OneUptime AI læser efter projektets.
 
 ### Se, hvad den gjorde
 

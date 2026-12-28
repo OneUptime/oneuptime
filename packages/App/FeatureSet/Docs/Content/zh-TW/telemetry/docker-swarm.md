@@ -221,7 +221,7 @@ docker compose down
 
 ## AI 代理程式
 
-swarm 的 `docker-compose.yml`（以及 `install.sh`）也會執行 **Docker Swarm AI 代理程式**：第三個容器 `oneuptime-docker-swarm-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`），會在 OneUptime AI 調查此叢集上的事件或警示時，執行它要求的唯讀 `docker` 命令——`docker node ls`、`docker service ps web --no-trunc`、`docker service logs --tail 200 web`——並且只在你允許時套用修正，例如對指定服務進行滾動重新啟動。它讀取與 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY` 和 `DOCKER_SWARM_CLUSTER_NAME`，因此服務的正是這個叢集，並顯示在 OneUptime 中該叢集的 **人工智慧 → AI 代理程式** 頁面上。
+swarm 的 `docker-compose.yml`（以及 `install.sh`）也會執行 **Docker Swarm AI 代理程式**：第三個容器 `oneuptime-docker-swarm-ai-agent`（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`），會在 OneUptime AI 調查此叢集上的事件或警示時，執行它要求的唯讀 `docker` 命令——`docker node ls`、`docker service ps web --no-trunc`、`docker service logs --tail 200 web`——並且只在你允許時套用修正，例如對指定服務進行滾動重新啟動。它讀取與 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY` 和 `DOCKER_SWARM_CLUSTER_NAME`，因此服務的正是這個叢集，並顯示在 OneUptime 中該叢集的 **人工智慧 → AI 代理程式** 頁面上。
 
 - **AI 調查預設為開啟。** 代理程式連線後，OneUptime AI 會用它來調查該叢集上的事件和警示，叢集的 **概覽** 會顯示代理程式的狀態。若要停止，請在代理程式執行的位置設定 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理程式頁面上 **AI 可以執行的操作** 下的 **變更** 會顯示方法），或不安裝代理程式。
 - 和清單輪詢器一樣，它 **必須在管理節點上執行**：節點、服務和工作命令只在管理節點上可用。在工作節點上，它什麼也不執行，並且在節點成為管理節點之前不會為叢集註冊（它的 `/status` 會說明原因）。每個叢集執行一個。

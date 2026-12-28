@@ -48,6 +48,10 @@ export interface AIInsightHighlightFinding {
    * summary, capped), when it triaged the finding.
    */
   triageSummary?: string | undefined;
+  // Unified 0–100 business & user impact priority score, when computed.
+  impactScore?: number | undefined;
+  // Plain-English explanation of what drives the impact priority score.
+  impactExplanation?: string | undefined;
 }
 
 // The service behind the most open findings.
@@ -59,7 +63,7 @@ export interface AIInsightHighlightService {
 }
 
 export interface AIInsightHighlights {
-  // The open findings the caller may read (Detected, ActionRequired, FixOpened), as read.
+  // The findings that ask for attention or are being fixed (ActionRequired, FixOpened), as read.
   openCount: number;
   // The finding to look at first.
   topFinding?: AIInsightHighlightFinding | undefined;

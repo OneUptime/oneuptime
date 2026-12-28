@@ -95,7 +95,7 @@ const RESOLVE_STEMS: Record<string, Array<string>> = {
 
 // The descriptions that name an incident or alert being acknowledged.
 const ACKNOWLEDGING_DESCRIPTIONS: Array<string> = [
-  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.",
+  "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.",
   "Acknowledging the incident acknowledges its linked alerts and stops their on-call escalations.",
   "A measurement is the time between two moments in an incident, like time to acknowledge. OneUptime charts it for every incident, so you see if your team gets faster.",
   "The state incidents from this template start in. Leave empty for the usual one; starting acknowledged or resolved pages no one.",
@@ -103,7 +103,7 @@ const ACKNOWLEDGING_DESCRIPTIONS: Array<string> = [
 
 // The descriptions that name an incident, alert or exception being resolved.
 const RESOLVING_DESCRIPTIONS: Array<string> = [
-  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.",
+  "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.",
   "Resolving the incident resolves its linked alerts, unless an alert is linked to another open incident.",
   "Count exceptions marked as resolved too. A resolved exception that happens again is always counted.",
   "How long after an alert or incident resolves before this rule may open another. Defaults to the long window.",

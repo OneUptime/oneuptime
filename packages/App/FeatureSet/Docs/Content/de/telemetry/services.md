@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **Der Name ist die Identität des Dienstes.** Groß- und Kleinschreibung spielen beim Vergleich keine Rolle, `Checkout-API` und `checkout-api` sind also ein Dienst. Ein neuer `service.name` beginnt einen neuen Dienst.
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **Container benennen sich selbst.** Telemetrie der Docker- und Podman-Agenten benennt einen Dienst nach seinem Container, wenn sie keinen `service.name` hat.
 - **Ein Ingestion-Schlüssel kann den Dienst festlegen.** OpenTelemetry-Daten, die mit einem Schlüssel gesendet werden, dessen **Festgelegter Dienstname** gesetzt ist, landen unter diesem Namen, egal was ihr `service.name` sagt. Siehe [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys#einen-browser-schlüssel-absichern).
 - **Browser und Telefone sind keine Dienste.** Telemetrie aus einem Browser oder einer mobilen App, und alles, was mit einem Browser- oder Mobil-Schlüssel gesendet wird, gehört stattdessen zu einer [RUM-Anwendung](/docs/rum/applications).
@@ -47,7 +48,7 @@ Jedes Mal, wenn Telemetrie eintrifft, rückt **Zuletzt gesehen** des Dienstes vo
 
 ## Einen Dienst finden
 
-Öffnen Sie **Produkte → Ressourcen → Dienste**. **Alle Dienste** listet jeden Dienst mit **Name**, **Beschreibung**, **Technologie**, **Zuletzt gesehen**, **Beschriftungen** und **Eigentümer**.
+Öffnen Sie **Produkte → Ressourcen → Dienste**. **Alle Dienste** listet jeden Dienst mit **Name**, **Integrität**, **Beschreibung**, **Technologie**, **Zuletzt gesehen**, **Beschriftungen** und **Eigentümer**.
 
 - Suchen Sie nach Name oder Beschreibung, und filtern Sie über die Leiste über der Liste nach Eigentümer oder Beschriftung.
 - Wählen Sie mehrere Dienste aus, um allen auf einmal Beschriftungen oder Eigentümer zu geben oder sie zu archivieren.
@@ -105,7 +106,7 @@ Regeln geben neuen Diensten bei ihrer Anlage Beschriftungen und Eigentümer, ent
 Archivieren Sie einen Dienst, den Sie nicht mehr beobachten, dessen Verlauf Sie aber behalten möchten. Ein archivierter Dienst ist in **Alle Dienste** ausgeblendet, sammelt aber weiter Telemetrie. Archivieren Sie ihn auf seiner Seite **Einstellungen** oder wählen Sie mehrere in der Liste aus. Um einen zurückzuholen, öffnen Sie **Dienste → Erweitert → Archiviert**.
 
 > [!WARNING]
-> Wenn Sie einen Dienst löschen, werden auch seine Source Maps sowie die für ihn festgelegten Metrik-Pipeline-Regeln und LLM-Kostenbudgets gelöscht. Empfängt OneUptime weiterhin seine Telemetrie, wird der Dienst wieder angelegt, ohne die Beschriftungen, Eigentümer und Einstellungen, die Sie ihm gegeben haben. Um ihn von der Liste zu nehmen und alles zu behalten, archivieren Sie ihn stattdessen.
+> Wenn Sie einen Dienst löschen, werden auch seine Source Maps sowie die für ihn festgelegten Metrik-Pipeline-Regeln und LLM-Kostenbudgets gelöscht. Empfängt OneUptime weiterhin seine Telemetrie, wird der Dienst wieder angelegt, ohne die Beschriftungen, Eigentümer und Einstellungen, die Sie ihm gegeben haben. Die [Scrub-Regeln](/docs/telemetry/drop-filters-and-scrub-rules#sensible-daten-bereinigen) für ihn bleiben und bereinigen diese Telemetrie wie zuvor. Um ihn von der Liste zu nehmen und alles zu behalten, archivieren Sie ihn stattdessen.
 
 ## Fehlerbehebung
 

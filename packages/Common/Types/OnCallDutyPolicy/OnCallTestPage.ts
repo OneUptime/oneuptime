@@ -23,12 +23,13 @@ import { StateListType } from "../../Utils/StateOrder";
  * .TestPage, and it has no incident, alert or episode behind it. So:
  *
  *   - WHAT IT REACHES IS WHAT A REAL PAGE REACHES. It stands in for a kind of
- *     record (an incident or an alert: OnCallTestPageRecordKind) and one of
- *     its severities, kept on the run, and each person is reached through
- *     their own On-Call Rules for exactly that kind and severity - the same
- *     rules, the same methods, the same order, the same user overrides,
- *     schedules and teams - without the waits: every rule for the severity
- *     runs at once, and a push does not repeat.
+ *     record (an incident or an alert, or an episode of either:
+ *     OnCallTestPageRecordKind) and one of its severities, kept on the run,
+ *     and each person is reached through their own On-Call Rules for exactly
+ *     that kind and severity - the same rules, the same methods, the same
+ *     order, the same user overrides, schedules and teams - without the
+ *     waits: every rule for the severity runs at once, and a push does not
+ *     repeat.
  *   - EVERY MESSAGE SAYS TEST in its first words, on every channel, in the
  *     person's language (OnCallTestPageWords), and that nothing is wrong.
  *   - NOTHING PUBLIC OR PERMANENT HAPPENS. With no record there is nothing for
@@ -59,14 +60,20 @@ import { StateListType } from "../../Utils/StateOrder";
  * server or browser APIs.
  */
 
-// The kind of record a test page stands in for.
+/*
+ * The kind of record a test page stands in for: an incident or an alert, or
+ * an episode of either, whose page runs On-Call Rules of its own (#20121).
+ * In the order How to Reach Me has the rules for each.
+ */
 export enum OnCallTestPageRecordKind {
   Incident = "Incident",
+  IncidentEpisode = "IncidentEpisode",
   Alert = "Alert",
+  AlertEpisode = "AlertEpisode",
 }
 
 export const ON_CALL_TEST_PAGE_RECORD_KINDS: ReadonlyArray<OnCallTestPageRecordKind> =
-  [OnCallTestPageRecordKind.Incident, OnCallTestPageRecordKind.Alert];
+  Object.values(OnCallTestPageRecordKind);
 
 export function isOnCallTestPageRecordKind(
   value: unknown,
@@ -76,16 +83,38 @@ export function isOnCallTestPageRecordKind(
   );
 }
 
+// The On-Call Rules a real page of each kind runs.
+const RULE_TYPES: Readonly<
+  Record<OnCallTestPageRecordKind, NotificationRuleType>
+> = {
+  [OnCallTestPageRecordKind.Incident]:
+    NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
+  [OnCallTestPageRecordKind.IncidentEpisode]:
+    NotificationRuleType.ON_CALL_EXECUTED_INCIDENT_EPISODE,
+  [OnCallTestPageRecordKind.Alert]: NotificationRuleType.ON_CALL_EXECUTED_ALERT,
+  [OnCallTestPageRecordKind.AlertEpisode]:
+    NotificationRuleType.ON_CALL_EXECUTED_ALERT_EPISODE,
+};
+
 /*
  * The On-Call Rules a test page of this kind runs: a person's rules for
- * incidents, or for alerts - the ones a real page of that kind runs.
+ * incidents, for alerts or for the episodes of either - the ones a real page
+ * of that kind runs.
  */
 export function getOnCallTestPageRuleType(
   kind: OnCallTestPageRecordKind,
 ): NotificationRuleType {
-  return kind === OnCallTestPageRecordKind.Alert
-    ? NotificationRuleType.ON_CALL_EXECUTED_ALERT
-    : NotificationRuleType.ON_CALL_EXECUTED_INCIDENT;
+  return RULE_TYPES[kind];
+}
+
+// Whether it is about alerts, and has one of their severities.
+export function isOnCallTestPageOfAlerts(
+  kind: OnCallTestPageRecordKind,
+): boolean {
+  return (
+    kind === OnCallTestPageRecordKind.Alert ||
+    kind === OnCallTestPageRecordKind.AlertEpisode
+  );
 }
 
 /*
@@ -96,7 +125,7 @@ export function getOnCallTestPageRuleType(
 export function getOnCallTestPageSeverityList(
   kind: OnCallTestPageRecordKind,
 ): StateListType.IncidentSeverity | StateListType.AlertSeverity {
-  return kind === OnCallTestPageRecordKind.Alert
+  return isOnCallTestPageOfAlerts(kind)
     ? StateListType.AlertSeverity
     : StateListType.IncidentSeverity;
 }
@@ -628,6 +657,23 @@ export enum OnCallTestPageLineCode {
   NoVerifiedMethod = "NoVerifiedMethod",
   // No rule covers the severity, and paging their verified methods failed.
   FallbackFailed = "FallbackFailed",
+  /*
+   * Every rule for the severity goes through a channel that is off
+   * (#18293), so their other verified methods were paged instead - or the
+   * project does not fall back, or they have none to fall back to.
+   * `channels`.
+   */
+  ChannelsOffFallsBack = "ChannelsOffFallsBack",
+  ChannelsOffNoFallback = "ChannelsOffNoFallback",
+  ChannelsOffNothingToFallBackTo = "ChannelsOffNothingToFallBackTo",
+  /*
+   * The same where a rule names a method that cannot be used (#17996): it is
+   * not verified, or its device no longer receives notifications.
+   * `channels`: those of their rules.
+   */
+  UnusableMethodsFallsBack = "UnusableMethodsFallsBack",
+  UnusableMethodsNoFallback = "UnusableMethodsNoFallback",
+  UnusableMethodsNothingToFallBackTo = "UnusableMethodsNothingToFallBackTo",
   // They are not a member of the project. `name`.
   NotProjectMember = "NotProjectMember",
   // They are away, and nobody covers for them. `name`, `awayUntil`.
@@ -670,6 +716,11 @@ export interface OnCallTestPageLine {
    * WorkspaceNotConnected.
    */
   channel?: OnCallPageChannel | undefined;
+  /*
+   * ChannelsOffFallsBack and the two after it: the channels that are off.
+   * UnusableMethodsFallsBack and the two after it: those of their rules.
+   */
+  channels?: Array<OnCallPageChannel> | undefined;
   // PushDeviceNoLongerReceives.
   isMobileApp?: boolean | undefined;
   // The person's, the team's or the schedule's name, by the code.
@@ -832,6 +883,11 @@ export interface OnCallTestPagePreviewMethod {
   address?: string | undefined;
   // "After 5 minutes" on a real page; a test sends it at once.
   notifyAfterMinutes: number;
+  /*
+   * Whether a page may use it: verified - or an SMS or a call to a number
+   * an administrator added, on a server that pages such numbers before
+   * they are verified (#11265, #12627).
+   */
   isVerified: boolean;
   canAcknowledge: boolean;
   /*
@@ -842,6 +898,14 @@ export interface OnCallTestPagePreviewMethod {
    * method for a person with no rule.
    */
   isFallback?: boolean | undefined;
+  /*
+   * An SMS or WhatsApp number whose last pages were not delivered, as On-Call
+   * Readiness marks it (ReadinessMethod.isUndelivered, #12946): still paged,
+   * but counted as reaching nobody. Said only when the reader asked
+   * (getPreviewMethodsOfRule's undeliveredMethodIds): the view of who would
+   * be told does (#13085); a test's own preview does not.
+   */
+  isUndelivered?: boolean | undefined;
 }
 
 /*
@@ -894,7 +958,23 @@ export enum OnCallTestPageWarningCode {
    * test sends the person nothing.
    */
   NoRuleNothingToFallBackTo = "NoRuleNothingToFallBackTo",
-  // A channel a rule of theirs uses is switched off in the project.
+  /*
+   * Every rule for the severity goes through a channel that is off
+   * (#18293): the test goes to their other verified methods, listed for the
+   * person - or the project does not fall back, or they have none it may
+   * use. `channels`.
+   */
+  ChannelsOffFallsBack = "ChannelsOffFallsBack",
+  ChannelsOffNoFallback = "ChannelsOffNoFallback",
+  ChannelsOffNothingToFallBackTo = "ChannelsOffNothingToFallBackTo",
+  /*
+   * The same where a rule names a method that cannot be used (#17996).
+   * `channels`: those of their rules.
+   */
+  UnusableMethodsFallsBack = "UnusableMethodsFallsBack",
+  UnusableMethodsNoFallback = "UnusableMethodsNoFallback",
+  UnusableMethodsNothingToFallBackTo = "UnusableMethodsNothingToFallBackTo",
+  // A channel a rule of theirs uses is switched off, in the project or, for push, on the server.
   ChannelOff = "ChannelOff",
   // A method a rule of theirs uses is not verified (a custom channel: off).
   MethodNotVerified = "MethodNotVerified",
@@ -904,6 +984,11 @@ export interface OnCallTestPageWarning {
   code: OnCallTestPageWarningCode;
   // The channel it is about: ChannelOff and MethodNotVerified.
   channel?: OnCallPageChannel | undefined;
+  /*
+   * The channels that are off: ChannelsOffFallsBack and the two after it.
+   * Those of their rules: UnusableMethodsFallsBack and the two after it.
+   */
+  channels?: Array<OnCallPageChannel> | undefined;
   // The sentence, in English.
   message: string;
 }
@@ -920,6 +1005,12 @@ export enum OnCallTestPageNotPagedCode {
   NobodyNextInRotation = "NobodyNextInRotation",
   // A schedule it names has nobody on call now.
   NobodyOnCall = "NobodyOnCall",
+  /*
+   * A schedule it names is in its off hours (#12654): it covers only its
+   * layers' active hours, and nobody is meant to be on call now. A page
+   * that reaches nobody waits until its on-call hours begin.
+   */
+  OffHours = "OffHours",
   // Somebody it names is away, and nobody covers for them.
   AwayWithNobodyCovering = "AwayWithNobodyCovering",
   // Somebody it names is not a member of the project.
@@ -932,8 +1023,10 @@ export interface OnCallTestPageNotPaged {
   levelOrder?: number | undefined;
   // TeamHasNoMembers.
   teamName?: string | undefined;
-  // NobodyNextInRotation, NobodyOnCall.
+  // NobodyNextInRotation, NobodyOnCall, OffHours.
   scheduleName?: string | undefined;
+  // OffHours: when the schedule's on-call hours begin, as an ISO date.
+  onCallHoursBeginAt?: string | undefined;
   // AwayWithNobodyCovering, NotProjectMember.
   userName?: string | undefined;
   // AwayWithNobodyCovering: when they are back, as an ISO date.

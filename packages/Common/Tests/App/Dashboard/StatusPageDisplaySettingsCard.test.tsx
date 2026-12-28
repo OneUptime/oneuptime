@@ -124,6 +124,7 @@ const NEW_PAGE: StoredColumns = {
   showEpisodesOnStatusPage: true,
   showEpisodeHistoryInDays: 14,
   groupIncidentsByEpisode: true,
+  showRelatedIncidentsOnEpisodes: true,
   showEpisodeLabelsOnStatusPage: false,
   showAnnouncementsOnStatusPage: true,
   showAnnouncementHistoryInDays: 14,
@@ -474,7 +475,7 @@ const LIST_SWITCHES: Array<DisplaySwitchColumn> = [
 ];
 
 describe("reading the status page", () => {
-  test("asks once for the card's seventeen columns and nothing else", async () => {
+  test("asks once for the card's eighteen columns and nothing else", async () => {
     await renderCard();
     await loaded();
 
@@ -493,6 +494,7 @@ describe("reading the status page", () => {
       showEpisodesOnStatusPage: true,
       showEpisodeHistoryInDays: true,
       groupIncidentsByEpisode: true,
+      showRelatedIncidentsOnEpisodes: true,
       showEpisodeLabelsOnStatusPage: true,
       showAnnouncementsOnStatusPage: true,
       showAnnouncementHistoryInDays: true,
@@ -505,7 +507,7 @@ describe("reading the status page", () => {
       // What each chip shows.
       downtimeMonitorStatuses: { _id: true, name: true, color: true },
     });
-    expect(DISPLAY_SETTING_COLUMNS).toHaveLength(17);
+    expect(DISPLAY_SETTING_COLUMNS).toHaveLength(18);
   });
 
   test("asks once for the project's monitor statuses, in their colours and priority order, for the downtime picker", async () => {
@@ -600,7 +602,7 @@ describe("reading the status page", () => {
       );
     }
 
-    expect(screen.getAllByRole("switch")).toHaveLength(10);
+    expect(screen.getAllByRole("switch")).toHaveLength(11);
     expect(screen.getAllByRole("spinbutton")).toHaveLength(5);
 
     // The downtime picker; the precision only while the overall % is on.
@@ -618,6 +620,7 @@ describe("reading the status page", () => {
       IncidentStatusPageScopeCopy.onlyShowScopedIncidentsTitle,
       "Show Episodes",
       "Show Incidents Grouped by Episode",
+      "Show Related Incidents on Episodes",
       "Show Episode Labels",
       "Show Announcements",
       "Show Maintenance Events",
@@ -1143,6 +1146,7 @@ describe("showing incidents grouped by episode", () => {
     expect(within(episodes).getAllByRole("switch")).toEqual([
       switchFor("showEpisodesOnStatusPage"),
       switchFor(GROUPING),
+      switchFor("showRelatedIncidentsOnEpisodes"),
       switchFor("showEpisodeLabelsOnStatusPage"),
     ]);
     expect(switchFor(GROUPING)).toHaveAttribute("aria-checked", "true");
@@ -1321,6 +1325,116 @@ describe("showing incidents grouped by episode", () => {
       ).toBeInTheDocument();
     });
     expect(switchFor(GROUPING)).toHaveAttribute("aria-checked", "true");
+  });
+});
+
+describe("showing related incidents on episodes", () => {
+  const RELATED: DisplaySwitchColumn = "showRelatedIncidentsOnEpisodes";
+
+  test("a new page has it on under Show Episodes, saying what visitors see", async () => {
+    await renderCard();
+    await loaded();
+
+    expect(switchFor(RELATED)).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByRole("switch", {
+        name: "Show Related Incidents on Episodes",
+      }),
+    ).toBe(switchFor(RELATED));
+    expect(
+      within(switchRowFor(RELATED)).getByText(
+        StatusPageDisplaySettingsCopy.showRelatedIncidentsOnEpisodesDescription,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test("flipping it saves that column alone and updates the description", async () => {
+    await renderCard();
+    await loaded();
+
+    await press(RELATED);
+
+    await waitFor(() => {
+      expect(lastUpdate()["data"]).toEqual({
+        showRelatedIncidentsOnEpisodes: false,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        within(switchRowFor(RELATED)).getByText(
+          StatusPageDisplaySettingsCopy.hideRelatedIncidentsOnEpisodesDescription,
+        ),
+      ).toBeInTheDocument();
+    });
+
+    await waitFor(() => {
+      expect(switchFor(RELATED)).not.toHaveAttribute("aria-disabled", "true");
+    });
+
+    await press(RELATED);
+
+    await waitFor(() => {
+      expect(lastUpdate()["data"]).toEqual({
+        showRelatedIncidentsOnEpisodes: true,
+      });
+    });
+    expect(updatesOf(RELATED)).toEqual([
+      { showRelatedIncidentsOnEpisodes: false },
+      { showRelatedIncidentsOnEpisodes: true },
+    ]);
+  });
+
+  test.each([
+    "showIncidentsOnStatusPage",
+    "showEpisodesOnStatusPage",
+  ] as Array<DisplaySwitchColumn>)(
+    "turning %s off hides it, and turning it back on restores it",
+    async (list: DisplaySwitchColumn) => {
+      await renderCard();
+      await loaded();
+
+      await press(list);
+
+      await waitFor(() => {
+        expect(querySwitchFor(RELATED)).not.toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(switchFor(list)).not.toHaveAttribute("aria-disabled", "true");
+      });
+
+      await press(list);
+
+      await waitFor(() => {
+        expect(querySwitchFor(RELATED)).toBeInTheDocument();
+      });
+      expect(switchFor(RELATED)).toHaveAttribute("aria-checked", "true");
+    },
+  );
+
+  test("names no plan, and saves on the free plan", async () => {
+    plan = PlanType.Free;
+
+    getJestSpyOn(
+      SubscriptionPlan,
+      "isFeatureAccessibleOnCurrentPlan",
+    ).mockImplementation((needed: unknown): boolean => {
+      return needed === PlanType.Free;
+    });
+
+    await renderCard();
+    await loaded();
+
+    expect(
+      within(switchRowFor(RELATED)).queryByTestId("pill"),
+    ).not.toBeInTheDocument();
+
+    await press(RELATED);
+
+    await waitFor(() => {
+      expect(updatesOf(RELATED)).toEqual([
+        { showRelatedIncidentsOnEpisodes: false },
+      ]);
+    });
   });
 });
 

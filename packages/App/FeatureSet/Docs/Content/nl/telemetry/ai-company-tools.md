@@ -29,7 +29,7 @@ De chats komen binnen zoals de AI-aanroepen van je apps, dus scrubregels, dropfi
 
 ## Voordat je begint
 
-- De rol Projecteigenaar of Projectbeheerder. Alleen zij kunnen een tool koppelen, wijzigen of verwijderen.
+- De rol Projecteigenaar, Projectbeheerder of AI-/LLM-beheerder. Alleen zij kunnen een tool koppelen, wijzigen of verwijderen.
 - Een beheerder van de tool, om de inloggegevens te maken: de sectie van elke tool hieronder zegt wie.
 - Je mensen geïnformeerd, en het antwoord van je juridische afdeling of HR.
 
@@ -42,7 +42,7 @@ Open **Producten → AI / LLM → Koppelen**. Klik onder **De AI-tools van je be
 
 ### Plak de inloggegevens
 
-Vul bij **Inloggegevens** in wat de tool vraagt. Geheimen worden versleuteld opgeslagen en nooit meer getoond.
+Vul bij **Inloggegevens** in wat de tool vraagt. Geheimen worden versleuteld opgeslagen en nooit meer getoond. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van de tenant of de cloud ervan wordt er opnieuw om gevraagd.
 
 ### Kies wie mag lezen
 
@@ -139,7 +139,7 @@ Verleen voor Copilot beheerderstoestemming voor de Graph-machtigingen van de app
 :::
 
 :::details Iemand kan de gesprekken niet zien
-**Wie gesprekken kan lezen** staat op **Projecteigenaren en Projectbeheerders**. Een Projecteigenaar of Projectbeheerder kan dat wijzigen met **Bewerken** in de rij van de verbinding.
+**Wie gesprekken kan lezen** staat op **Projecteigenaren en Projectbeheerders**. Een Projecteigenaar, Projectbeheerder of AI-/LLM-beheerder kan dat wijzigen met **Bewerken** in de rij van de verbinding.
 :::
 
 :::details De gesprekken tonen wie de vraag stelde, maar geen woorden

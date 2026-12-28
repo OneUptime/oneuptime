@@ -13,17 +13,23 @@ import {
   getSeverityTileClasses,
   getStatusElement,
 } from "./InsightPresentation";
+import { getInsightNotedReason } from "./InsightNotedReason";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import { CodeTaskSummaryJSON } from "Common/Types/AI/CodeTask";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import { showFullValueWhenCutShort } from "Common/UI/Components/Table/FullValueTitle";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import {
+  getAvailableQuickTriageActions,
+  InsightQuickTriageAction,
+} from "./InsightTriageActions";
 import InsightTitleText from "./InsightTitleText";
 
 export interface ComponentProps {
@@ -44,24 +50,62 @@ export interface ComponentProps {
    * status says where the task stands.
    */
   fixTask?: CodeTaskSummaryJSON | undefined;
+  // How many more insights most likely have its cause and wait behind it.
+  relatedCount?: number | undefined;
+  /*
+   * Multi-select checkbox state for bulk triage on the inbox.
+   */
+  isSelected?: boolean | undefined;
+  onToggleSelect?: ((insightId: string) => void) | undefined;
+  /*
+   * One-click hover/focus quick-triage actions (Confirm, Dismiss, Resolve)
+   * shown from md up; only valid transitions for this insight are rendered.
+   */
+  onQuickAction?:
+    | ((insight: AIInsight, action: InsightQuickTriageAction) => void)
+    | undefined;
+  isBusy?: boolean | undefined;
 }
 
-/*
- * The keyboard focus indicator is a ring, not a tinted background. Theme.css
- * remaps light Tailwind utilities by exact class token; it covers
- * focus-visible:ring-indigo-* but has no focus-visible:bg-* rule at all, so a
- * tinted focus background would keep its literal indigo-50 in dark mode and
- * put near-white text on a near-white row. ring-inset because the list frame
- * is rounded-xl + overflow-hidden, which clips an outward ring on the first
- * and last rows.
- *
- * The `group` marker lives on the <li>, not here: the row's investigate
- * affordance is a SIBLING anchor of this Link (an anchor nested inside an
- * anchor is invalid HTML), and it needs the same hover scope as the
- * group-hover styling inside the row.
- */
-const ROW_CLASS_NAME: string =
-  "flex items-center gap-4 px-4 py-3.5 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500";
+const ROW_CLASS_NAME: string = "flex items-center gap-4 px-4 py-3.5";
+
+interface QuickActionAppearance {
+  labelKey: string;
+  ariaTemplate: string;
+  icon: IconProp;
+  testId: string;
+  className: string;
+}
+
+const QUICK_ACTION_APPEARANCE: Record<
+  InsightQuickTriageAction,
+  QuickActionAppearance
+> = {
+  confirm: {
+    labelKey: translationKey("Confirm"),
+    ariaTemplate: translationKey("Confirm insight: {{title}}"),
+    icon: IconProp.Check,
+    testId: "ai-insight-quick-confirm",
+    className:
+      "border-gray-200 bg-white text-emerald-700 hover:border-emerald-200 hover:bg-emerald-50",
+  },
+  dismiss: {
+    labelKey: translationKey("Dismiss"),
+    ariaTemplate: translationKey("Dismiss insight: {{title}}"),
+    icon: IconProp.Close,
+    testId: "ai-insight-quick-dismiss",
+    className:
+      "border-gray-200 bg-white text-rose-700 hover:border-rose-200 hover:bg-rose-50",
+  },
+  resolve: {
+    labelKey: translationKey("Resolve"),
+    ariaTemplate: translationKey("Resolve insight: {{title}}"),
+    icon: IconProp.CheckCircle,
+    testId: "ai-insight-quick-resolve",
+    className:
+      "border-gray-200 bg-white text-gray-700 hover:bg-gray-100 hover:text-gray-900",
+  },
+};
 
 interface MetaItem {
   element: ReactElement;
@@ -95,16 +139,17 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
 
   /*
    * The one-click investigate deep link (same builder as the detail page's
-   * primary action). List rows never resolve service names — the stored
-   * telemetryServiceId is used when present and the scope otherwise
-   * degrades inside the builder — so rendering the list costs no extra
-   * queries. Null (no affordance) for unknown detector types.
+   * primary action), scoped to what the insight is about by its stored ID,
+   * so rendering the list costs no extra queries. Null (no affordance) for
+   * unknown detector types.
    */
   const investigationLink: AIInsightExplorerLink | null =
     buildInsightInvestigationLink({
       insightType: insight.insightType,
       serviceName: insight.serviceName,
       serviceId: insight.telemetryServiceId?.toString(),
+      resourceType: insight.resourceType,
+      resourceId: insight.resourceId?.toString(),
       telemetryExceptionId: insight.telemetryExceptionId?.toString(),
       metricName: insight.metricName,
       lastSeenAt: insight.lastSeenAt,
@@ -136,6 +181,12 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
   const lastSeenTitle: string | undefined = insight.lastSeenAt
     ? OneUptimeDate.getDateAsLocalFormattedString(insight.lastSeenAt)
     : undefined;
+
+  const statusElement: ReactElement = getStatusElement(
+    insight.status,
+    props.fixTask,
+    getInsightNotedReason(insight),
+  );
 
   const metaItems: Array<MetaItem> = [];
 
@@ -173,10 +224,7 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
   }
 
   if (insight.status) {
-    metaItems.push({
-      element: getStatusElement(insight.status, props.fixTask),
-      isNarrowLayoutOnly: true,
-    });
+    metaItems.push({ element: statusElement, isNarrowLayoutOnly: true });
   }
 
   if (occurrenceCount > 0) {
@@ -198,14 +246,61 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
     });
   }
 
+  if (props.relatedCount) {
+    metaItems.push({
+      element: (
+        <span data-testid="ai-insight-related-count">
+          {translator.translatePlural(
+            { one: "+{{count}} related", other: "+{{count}} related" },
+            props.relatedCount,
+          )}
+        </span>
+      ),
+    });
+  }
+
+  const insightId: string = insight.id?.toString() || "";
+  const insightTitle: string = insight.title || "";
+  const quickActions: Array<InsightQuickTriageAction> = props.onQuickAction
+    ? getAvailableQuickTriageActions(insight)
+    : [];
+  const selectLabel: string = translator.translateTemplate(
+    "Select insight: {{title}}",
+    { title: insightTitle },
+  ) as string;
+
   return (
     /*
-     * `relative` + `group` so the investigate affordance below can overlay
-     * the row's chevron slot and share its hover scope while remaining a
-     * sibling of the row link (anchors must not nest).
+     * Stretched-link row: the title <Link> covers the row via its ::after
+     * pseudo-element, while the selection checkbox, quick-triage buttons and
+     * investigate link sit as relative z-10 siblings (never nested inside the
+     * link — NestedControlsGuard / valid HTML).
      */
-    <li className="group relative">
-      <Link to={viewRoute} className={ROW_CLASS_NAME}>
+    <li
+      data-testid="ai-insight-row"
+      data-selected={props.isSelected ? "true" : undefined}
+      className={`group relative transition-colors ${
+        props.isSelected ? "bg-indigo-50/40" : "hover:bg-gray-50"
+      }`}
+    >
+      <div className={ROW_CLASS_NAME}>
+        {props.onToggleSelect ? (
+          <div className="relative z-10 flex flex-shrink-0 items-center">
+            <input
+              type="checkbox"
+              checked={Boolean(props.isSelected)}
+              onChange={() => {
+                props.onToggleSelect?.(insightId);
+              }}
+              data-testid="ai-insight-select"
+              aria-label={selectLabel}
+              className="h-4 w-4 cursor-pointer rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+            />
+          </div>
+        ) : (
+          <></>
+        )}
+
         <span
           className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg ${getSeverityTileClasses(
             insight.severity,
@@ -230,7 +325,12 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
             className="line-clamp-2 text-sm font-semibold text-gray-900 [overflow-wrap:anywhere] group-hover:text-indigo-600"
             onMouseEnter={showFullValueWhenCutShort}
           >
-            <InsightTitleText text={insight.title || ""} />
+            <Link
+              to={viewRoute}
+              className="rounded after:absolute after:inset-0 after:content-[''] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <InsightTitleText text={insightTitle} />
+            </Link>
           </p>
 
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500">
@@ -263,13 +363,61 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
         </div>
 
         {/*
+         * Hover/focus inline quick-triage actions, visible from md up (not
+         * gated to xl). At xl they overlay the right-hand metadata columns on
+         * hover/focus so column alignment across rows stays rock-solid.
+         */}
+        {props.onQuickAction && quickActions.length > 0 ? (
+          <div
+            data-testid="ai-insight-quick-actions"
+            className={`relative z-10 max-md:hidden flex-shrink-0 items-center gap-1 rounded-lg border border-gray-200 bg-white px-1.5 py-1 transition-opacity md:flex xl:absolute xl:right-12 xl:top-1/2 xl:-translate-y-1/2 ${
+              props.isBusy
+                ? "opacity-100"
+                : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+            }`}
+          >
+            {quickActions.map((action: InsightQuickTriageAction) => {
+              const appearance: QuickActionAppearance =
+                QUICK_ACTION_APPEARANCE[action];
+              const ariaLabel: string = translator.translateTemplate(
+                appearance.ariaTemplate,
+                { title: insightTitle },
+              ) as string;
+
+              return (
+                <button
+                  key={action}
+                  type="button"
+                  data-testid={appearance.testId}
+                  disabled={Boolean(props.isBusy)}
+                  aria-label={ariaLabel}
+                  onClick={() => {
+                    props.onQuickAction?.(insight, action);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${appearance.className} ${getHandDrawnButtonStateClassName(
+                    {
+                      isBusy: Boolean(props.isBusy),
+                    },
+                  )}`}
+                >
+                  <Icon icon={appearance.icon} className="h-3.5 w-3.5" />
+                  <span>{translator.translateText(appearance.labelKey)}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <></>
+        )}
+
+        {/*
          * The column header labels these three, but a header row is not table
          * semantics — nothing associates it with the cells. Each cell carries
          * its own unit for assistive technology, which the narrow layout gets
          * from the meta line above.
          */}
         <div className="max-xl:hidden w-52 flex-shrink-0 xl:block">
-          {getStatusElement(insight.status, props.fixTask)}
+          {statusElement}
         </div>
         <div className="max-xl:hidden w-24 flex-shrink-0 text-right text-sm tabular-nums text-gray-700 xl:block">
           {occurrenceCount > 0 ? (
@@ -321,7 +469,7 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
         >
           <Icon icon={IconProp.ChevronRight} className="h-5 w-5" />
         </span>
-      </Link>
+      </div>
 
       {investigationLink ? (
         /*

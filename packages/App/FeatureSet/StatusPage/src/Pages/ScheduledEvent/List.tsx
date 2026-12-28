@@ -172,11 +172,15 @@ const Overview: FunctionComponent<PageComponentProps> = (
       if (!id) {
         throw new BadDataException("Status Page ID is required");
       }
-      const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
+      /*
+       * Read with GET (#12391): a page for everyone answers with an ETag
+       * that the browser, and any cache in front of OneUptime, keeps for a
+       * few seconds; a page that is not is answered no-store, kept by none.
+       */
+      const response: HTTPResponse<JSONObject> = await API.get<JSONObject>({
         url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
           `/scheduled-maintenance-events/${id.toString()}`,
         ),
-        data: {},
         headers: API.getDefaultHeaders(),
       });
 

@@ -5,10 +5,9 @@ import JSONFunctions from "../JSONFunctions";
 import { joinSerializableObjectDictionary } from "../JoinedSerializableObjects";
 import ObjectID from "../ObjectID";
 import { Translator } from "../Translator";
-import MonitorStep from "./MonitorStep";
+import MonitorStep, { MonitorStepValidationOptions } from "./MonitorStep";
 import MonitorStepLimit from "./MonitorStepLimit";
 import MonitorType from "./MonitorType";
-import { FindOperator } from "typeorm";
 
 export interface MonitorStepsType {
   monitorStepsInstanceArray: Array<MonitorStep>;
@@ -99,7 +98,7 @@ export default class MonitorSteps extends DatabaseProperty {
   }
 
   public static override fromJSON(
-    json: JSONObject | MonitorSteps | undefined,
+    json: JSONObject | MonitorSteps | null | undefined,
   ): MonitorSteps {
     if (!json) {
       return new MonitorSteps();
@@ -107,10 +106,6 @@ export default class MonitorSteps extends DatabaseProperty {
 
     if (json instanceof MonitorSteps) {
       return json;
-    }
-
-    if (!json) {
-      throw new BadDataException("Invalid monitor steps");
     }
 
     if (json["_type"] !== "MonitorSteps") {
@@ -150,14 +145,18 @@ export default class MonitorSteps extends DatabaseProperty {
   }
 
   public static getValidationError(
-    value: MonitorSteps,
+    value: MonitorSteps | null | undefined,
     monitorType: MonitorType,
+    options?: MonitorStepValidationOptions,
   ): string | null {
-    if (!value.data) {
+    if (!value || !value.data) {
       return "Monitor Steps is required";
     }
 
-    if (value.data.monitorStepsInstanceArray.length === 0) {
+    if (
+      !value.data.monitorStepsInstanceArray ||
+      value.data.monitorStepsInstanceArray.length === 0
+    ) {
       return "Monitor Steps is required";
     }
 
@@ -172,17 +171,21 @@ export default class MonitorSteps extends DatabaseProperty {
     }
 
     for (const step of value.data.monitorStepsInstanceArray) {
-      if (MonitorStep.getValidationError(step, monitorType)) {
-        return MonitorStep.getValidationError(step, monitorType);
+      const stepError: string | null = MonitorStep.getValidationError(
+        step,
+        monitorType,
+        options,
+      );
+
+      if (stepError) {
+        return stepError;
       }
     }
 
     return null;
   }
 
-  protected static override toDatabase(
-    value: MonitorSteps | FindOperator<MonitorSteps>,
-  ): JSONObject | null {
+  public static override toDatabase(value: MonitorSteps): JSONObject | null {
     if (value && value instanceof MonitorSteps) {
       return MonitorSteps.toDatabaseJSON((value as MonitorSteps).toJSON());
     } else if (value) {
@@ -220,9 +223,7 @@ export default class MonitorSteps extends DatabaseProperty {
     };
   }
 
-  protected static override fromDatabase(
-    value: JSONObject,
-  ): MonitorSteps | null {
+  public static override fromDatabase(value: JSONObject): MonitorSteps | null {
     if (!value) {
       return null;
     }

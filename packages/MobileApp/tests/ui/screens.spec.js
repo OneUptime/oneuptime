@@ -246,7 +246,7 @@ test.describe("in dark mode", () => {
       return getComputedStyle(root).backgroundColor;
     });
     // The dark canvas, not the light one.
-    expect(canvas).not.toBe("rgb(243, 244, 247)");
+    expect(canvas).not.toBe("rgb(245, 245, 247)");
     await capture(page, "home-dark", testInfo);
 
     await tab(page, "Incidents");

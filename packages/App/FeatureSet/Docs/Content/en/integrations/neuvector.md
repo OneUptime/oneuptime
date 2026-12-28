@@ -121,7 +121,7 @@ Important safety behaviours:
 | Quarantine reports that the workload cannot be quarantined | Host-network pods (`hostNetwork: true`) and NeuVector's own system containers have `cap_quarantine: false` in NeuVector and cannot be quarantined. |
 
 :::details NeuVector sends its alerts, but none is stored
-What NeuVector sends is stored by the background workers: on a self-hosted install with `DISABLE_QUEUE_WORKERS=true` on the app and no separate worker deployment, alerts are taken in and never stored. **Test connection** shows it as a failed **Background workers** check. Set it to `false`, or run the worker deployment (Helm: `worker.enabled: true`).
+OneUptime stores what NeuVector sends within the request that brings it, whether or not background workers run: nothing is stored later. When it cannot store an alert, it answers `503` with `Retry-After`, and **Test connection** shows a failed **Security event storage** check. On a self-hosted install, check that ClickHouse runs and that the app can reach it.
 :::
 
 ## Next steps

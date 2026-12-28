@@ -327,6 +327,54 @@ export function getErrorPatternSearchText(
   return "";
 }
 
+/*
+ * The text of a pattern that every body grouped under it holds as written:
+ * its runs between placeholders and spaces, the longest first, each once.
+ *
+ * A read of one pattern asks for these before it normalizes a body
+ * (LogErrorPatternSql's prefilter, #12267), so only the bodies that hold
+ * them are put through the rules. That leaves out no body of the pattern:
+ * a rule replaces what it matches with a placeholder and the last one a run
+ * of whitespace with a space, none replaces anything with nothing, and no
+ * rule matches a placeholder's `<` or `>`, so a placeholder stays whole.
+ * Two characters side by side in a pattern, neither of them a space nor in
+ * a placeholder, were side by side in the body, and a run of them is text
+ * of the body. Placeholder-shaped text the body held itself is left out of
+ * the runs, as is whitespace JavaScript knows and RE2 does not: they only
+ * split a run, and a piece of a run is text of the body too.
+ *
+ * A pattern as long as the expression keeps may have been cut inside a
+ * placeholder (`... at <timest`), which no body holds: its last run is
+ * left out. Its length is counted in UTF-16 code units, never fewer than
+ * the code points ClickHouse cuts by, so a pattern cut by either engine is
+ * caught.
+ */
+export function getErrorPatternLiteralRuns(
+  pattern: string | undefined | null,
+): Array<string> {
+  if (typeof pattern !== "string" || pattern.length === 0) {
+    return [];
+  }
+
+  const runs: Array<string> = [];
+
+  for (const segment of pattern.split(PLACEHOLDER_TOKEN)) {
+    for (const run of segment.split(WHITESPACE_RUN)) {
+      if (run.length > 0) {
+        runs.push(run);
+      }
+    }
+  }
+
+  if (pattern.length >= LOG_ERROR_PATTERN_MAX_LENGTH) {
+    runs.pop();
+  }
+
+  return Array.from(new Set(runs)).sort((a: string, b: string): number => {
+    return b.length - a.length;
+  });
+}
+
 /**
  * A short, single-line label for a pattern, for list rows and chips.
  * Truncation is by characters with an ellipsis; the full pattern stays

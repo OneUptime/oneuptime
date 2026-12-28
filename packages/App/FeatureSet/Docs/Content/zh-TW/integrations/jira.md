@@ -71,7 +71,7 @@ flowchart TB
 | Add Jira comments to the alert as private notes | 把關聯問題上的每條留言作為私人備註複製到警示中。 | 網站 URL、API URL、API 權杖，以及用於 **Comment created** 的 Jira Webhook |
 | Add Jira issue changes to the alert as private notes | 把對關聯問題的每次編輯（優先順序、經辦人、摘要等）作為私人備註記錄到警示中。狀態變更交給上面的範本處理。 | 網站 URL，以及用於 **Issue updated** 的 Jira Webhook |
 
-除非你開啟相應開關，否則 OneUptime → Jira 範本都不會把標記為 [**私人事件**](/docs/incidents/declaring-incidents#第-1-步事件詳細資訊) 的事件或標記為 **私人警示** 的警示傳送到 Jira：記錄本身、它的狀態、備註和編輯都不會發送。請參閱 [限制](#限制)。
+OneUptime → Jira 範本都不會把標記為 [**私人事件**](/docs/incidents/declaring-incidents#第-1-步事件詳細資訊) 的事件或標記為 **私人警示** 的警示傳送到 Jira：記錄本身、它的狀態、備註和編輯都不會發送。請參閱 [限制](#限制)。
 
 ### 警示有何不同
 
@@ -82,7 +82,7 @@ flowchart TB
 - **只有兩種嚴重程度，所以 Medium 會變成 Low。** 新專案有三種事件嚴重程度，但只有 High 和 Low 兩種警示嚴重程度。建立範本把 Jira 的優先順序分配到專案已有的嚴重程度上。在預設的兩種嚴重程度下，Highest、High、Critical 和 Blocker 會變成 High，其他所有優先順序（包括 Medium 和 Major）都會變成 Low。要把 Medium 傳送為 High，請在 `prepare-alert-1` 指令碼的 `PRIORITY_RANK` 中把 `medium: 1` 改為 `medium: 0`。
 - **警示的連結和標籤。** 問題連結到 `/dashboard/<project id>/alerts/<alert id>`，並帶有標籤 `oneuptime-alert-<alert id>`。
 - **編號會說明它是什麼的編號。** 在預設的 `#` 字首下，警示和事件可能都是 `#12`，因此範本會寫成 `Alert #12` 或 `Incident #12`。帶有自己字首的編號（例如 `ALT-12`）按原樣寫入。
-- **私人警示。** 被手動或被警示隱私規則標記為 **私人警示** 的警示不會進入 Jira，除非你把 `SYNC_PRIVATE_ALERTS` 設為 `true`。
+- **私人警示。** 被手動或被警示隱私規則標記為 **私人警示** 的警示不會進入 Jira。
 
 **監測器會自行產生警示，而且可能產生很多。** **Create a Jira issue when an alert is created** 會為每一條警示建立問題。除非每條警示都值得一張工單，否則請在 Jira 步驟前面加一個條件。只為 High 警示建立問題：
 
@@ -183,7 +183,7 @@ project = OPS AND issuetype = Alert AND (labels is EMPTY OR labels != oneuptime)
 每次執行的 **步驟** 都會說明範本做了什麼，因此請在 **執行記錄** 中開啟這次執行，看看它是如何結束的：
 
 - **已執行**：完成了工作，最後一步會給出問題、事件或警示。
-- **已執行**，且 **用 JavaScript 檢查** 步驟走了 **否**：有意跳過了該事件，該步驟會說明原因：問題沒有關聯到這類記錄、備註來自 Jira、記錄是私人的，或者新狀態沒有對應到任何 Jira 狀態。
+- **已執行**，且 **用 JavaScript 檢查** 步驟走了 **否**：有意跳過了該事件，該步驟會說明原因：問題沒有關聯到這類記錄、備註來自 Jira，或者新狀態沒有對應到任何 Jira 狀態。
 - **錯誤**：某個步驟失敗了，它在 **步驟** 中的項目會說明原因。對於 Jira 呼叫，其中包含 Jira 的回應。
 - 在 `link-issue-1` 處 **錯誤**：依 Jira 問題建立記錄的範本已建立了記錄，但 Jira 沒有接受關聯標籤，所以其他範本暫時找不到它。請手動新增標籤。
 
@@ -255,8 +255,6 @@ const STATE_TO_JIRA_STATUS = {
 | --- | --- | --- |
 | `STATE_TO_JIRA_STATUS` | Move the Jira issue when the incident (or alert) is acknowledged or resolved — `plan-transition-1` | 把 OneUptime 狀態名稱對應到 Jira 狀態名稱，例如 `{ Resolved: 'Resolved', Acknowledged: 'In Progress' }`。未列出的狀態按含義處理：已確認會把問題移到 In Progress 狀態，已解決移到 Done 狀態，其他任何狀態都會被跳過。當執行日誌要求你這樣做時，在這裡指定狀態——請參閱 [轉換範本如何選擇狀態](#轉換範本如何選擇狀態)。 |
 | `PREFERRED_STATUS`, `NEVER_GUESS` | Move the Jira issue when the incident (or alert) is acknowledged or resolved — `plan-transition-1` | 範本按含義選擇時優先使用的狀態名稱，以及除非 `STATE_TO_JIRA_STATUS` 指定、否則永不選擇的狀態名稱。兩者都是不區分大小寫、與狀態名稱進行符合的正規表示式。 |
-| `SYNC_PRIVATE_INCIDENTS` | 每個事件用的 OneUptime → Jira 範本 — `prepare-issue-1`、`plan-transition-1` 或 `build-comment-1` | `false` 讓標記為 **私人事件** 的事件不進入 Jira：不為它建立問題，不移動它的問題，也不發布它的備註和編輯。設為 `true` 則照樣傳送。每個範本都有自己的副本，所以請在每個應傳送它們的範本中設定。 |
-| `SYNC_PRIVATE_ALERTS` | 每個警示用的 OneUptime → Jira 範本 — `prepare-issue-1`、`plan-transition-1` 或 `build-comment-1` | 對標記為 **私人警示** 的警示作用相同：`false` 以同樣的方式讓它們不進入 Jira，`true` 則照樣傳送。請在每個應傳送它們的警示範本中設定。 |
 | `JIRA_STATUS_TO_STATE` | Acknowledge or resolve the incident (or alert) when its Jira issue moves — `read-event-1` | 把 Jira 狀態名稱對應到 OneUptime 狀態名稱，例如 `{ 'In Review': 'Monitoring' }`。未列出的狀態按 Jira 的狀態類別處理：In Progress 確認事件或警示，Done 解決它，To Do 不對應到任何狀態。 |
 | `PRIORITY_RANK` | Declare an incident when a Jira issue is created — `prepare-incident-1`；Create an alert when a Jira issue is created — `prepare-alert-1` | 把用小寫書寫的 Jira 優先順序對應到 `0`（最高的嚴重程度）、`1` 或 `2`（最低的嚴重程度），介於兩者之間的嚴重程度在這個範圍內分配。未列出的優先順序落在中間。對於新專案的兩種警示嚴重程度，`0` 是 High，`1` 和 `2` 都是 Low，所以除非你把它改為 `medium: 0`，否則 Medium 會變成 Low。 |
 | `EVENTS` | Add Jira comments to the incident (or alert) as private notes — `read-comment-1` | 會變成備註的留言事件。新增 `'comment_updated'` 可以同時複製編輯（每次編輯都會成為一條新備註），同時還要在 Jira Webhook 上勾選 **Comment updated**。 |
@@ -272,12 +270,12 @@ const STATE_TO_JIRA_STATUS = {
 
 - **僅限 Jira Cloud。** 範本使用 Basic 驗證呼叫 Jira Cloud REST API v3。Data Center 沒有 v3，並且以 `Bearer` 方式接受個人存取權杖，因此每個 API 區塊都需要 [Jira Data Center](#jira-data-center) 中的修改：`/rest/api/2/...` 路徑、用純字串代替 Atlassian Document Format 內文，以及標頭。`find-issue-1` 區塊改動最大：Data Center 沒有 `/search/jql`，因此它們必須改為向 `/rest/api/2/search` 傳送 `POST`。
 - **從 Jira 宣告的事件是安靜的。** 它們建立時對狀態頁隱藏，也不通知狀態頁訂閱者，因為問題的文字不是為客戶寫的。要顯示某個事件，請在事件的 **設定** 頁面開啟 **於狀態頁面可見**（請參閱 [不在狀態頁上顯示事件](/docs/incidents/states-and-severities#讓事件不出現在狀態頁面上)），或者在範本的 `incident-from-another-tool-1` 區塊中開啟 **更多欄位** 底下的 **在狀態頁面上顯示**。
-- **私人事件和警示留在 OneUptime 中。** OneUptime → Jira 範本會跳過它們，每次跳過都會在 **執行記錄** 中註明。要照樣傳送，請把 `SYNC_PRIVATE_INCIDENTS` 或 `SYNC_PRIVATE_ALERTS` 設為 `true`。之後再把記錄設為私人，會從那時起停止同步，但不會收回 Jira 已有的內容。Jira → OneUptime 範本不做檢查，因此已關聯問題上的留言、編輯和狀態變更仍會到達私人記錄。
+- **私人事件和警示留在 OneUptime 中。** 沒有工作流程會[因它們而啟動](/docs/workflows/configuration#工作流程步驟可以做什麼)，因此它們的任何內容都不會傳送到 Jira，**執行記錄** 中也不會有相應的執行。之後再把記錄設為私人，會從那時起停止同步，但不會收回 Jira 已有的內容。已關聯問題上的留言、編輯和狀態變更也不會到達私人記錄。
 - **一切都不會往回走。** 重新開啟 Jira 問題不會改變 OneUptime 中的任何內容，To Do 類別中的狀態不對應到任何狀態。請參閱 [順序是真正的約束](/docs/incidents/states-and-severities#順序是真正的限制而不是顯示偏好)。轉換範本也從不把問題移到更早的狀態類別。
 - **每個警示都會得到一個問題。** 除私人警示外，警示的建立問題範本會為每個警示建立問題，包括監測器產生的每一個。[警示有何不同](#警示有何不同) 介紹瞭如何新增條件。
 - **最初幾秒可能找不到問題。** Jira 的搜尋會在問題變化後稍過片刻才跟上，因此在記錄建立後最初幾秒內發生的備註、狀態變更或編輯，可能找不到新問題，並以 `No Jira issue is labelled …` 跳過結束。這樣的執行不會重試。記錄剛從 Jira 建立、標籤尚未新增時也是如此。
 - **私人和公開在 Jira 中的含義不同。** 在 Jira Service Management 專案中，帶有根本原因和修復內容的私人備註和編輯留言會成為內部留言，而事件的公開備註會成為客戶可以看到的留言。在其他任何類型的專案中，它們都是能看到該問題的任何人都能讀到的普通留言。
-- **編輯留言跟隨儲存，而不是跟隨變更。** 事件和警示的詳細資訊表單每次儲存時都會發送標題和嚴重程度，因此只改了標籤或私人設定後儲存，也會發布一條留言，內容與上一條相同。觸發器交給工作流程的是記錄的當前狀態，而不是變更的內容。
+- **編輯留言說明的是記錄的當前狀態，而不是變更的內容。** 觸發器交給工作流程的是記錄的當前狀態，因此留言不會說明編輯了哪個欄位。如果儲存時標題、嚴重程度、描述、根本原因和修復說明都沒有變化，例如只改了標籤，就不會發布留言。
 - **格式不會跨系統保留。** 備註以純文字形式發布到 Jira，因此 Markdown 會以原始字元到達。Jira 的富文字以 Jira Webhook 傳送的維基標記（例如 `*bold*`）到達 OneUptime，並按原樣讀取：在問題、留言、狀態或名稱中輸入的圖片、連結、HTML、圖表或聊天提及（例如 `<!channel>`）只會顯示為字元，不起任何作用，因為在本會觸發它的字元之後會插入一個不可見的 word joiner。複製這段文字時 word joiner 也會被保留。問題的連結指向工作流程的 **Jira Site URL** 所指的網站。工作流程會保留它建立時的指令碼，因此用舊版本範本建立的工作流程會按那個版本的方式寫入文字：要獲得這種行為，請從範本重新建立它。
 - **在有 Jira Site URL 之前建立的工作流程會把問題連結到事件所指的網站。** 工作流程會保留它建立時的指令碼和設定，因此在其範本詢問 **Jira Site URL** 之前建立的根據問題建立記錄、留言或問題變更工作流程，仍會從事件中問題的位址取得連結的網站。要連結到你自己的網站，請從會詢問 **Jira Site URL** 的範本重新建立該工作流程。啟用新工作流程，把它的 Webhook URL 貼上到 Jira Webhook 中替換舊的 URL（每個工作流程都有自己的 URL），然後刪除舊工作流程。
 - **錯誤或過期的權杖很少直接說明問題。** 在你的網站 URL 上，Jira 對無法驗證身分的呼叫會像對待匿名存取者一樣回應，而不是傳回 `401`。因此錯誤或過期的權杖會表現為建立範本的 `The target project doesn't exist or you don't have permission to create issues in it`（一個 `400`）、`Issue does not exist or you do not have permission to see it`（一個 `404`），或者跳過資訊 `No Jira issue is labelled oneuptime-incident-<id>, or the Jira credentials cannot see it.`。單純的 `401` 主要是 `api.atlassian.com` 位址傳回的。要測試這個值，請把它傳送到 `/rest/api/3/myself`：值有效時，它會傳回帳戶的名稱和電子郵件；無效時傳回 `401`。

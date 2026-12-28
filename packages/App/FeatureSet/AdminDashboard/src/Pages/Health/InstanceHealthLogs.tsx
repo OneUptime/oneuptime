@@ -1,15 +1,23 @@
+import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
+import {
+  InstanceHealthLogWords,
+  parseInstanceHealthLogWords,
+  writeInstanceHealthLogWords,
+} from "Common/Types/InstallationHealth/InstanceHealthLogWords";
+import InstanceCapacityUtil from "Common/Types/InstanceCapacity/InstanceCapacity";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import Link from "Common/UI/Components/Link/Link";
+import { formatProgressPercent } from "Common/UI/Components/ProgressBar/ProgressBar";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
@@ -23,6 +31,7 @@ import React, {
   useState,
 } from "react";
 import { formatHealthDateTime as formatDateTime } from "./HealthTime";
+import UpgradeReportBlock from "./UpgradeReportBlock";
 
 const asObject: (value: unknown) => JSONObject = (
   value: unknown,
@@ -43,35 +52,6 @@ const toNumberOrNull: (value: unknown) => number | null = (
 
   const parsed: number = Number(value);
   return isNaN(parsed) ? null : parsed;
-};
-
-const bytesToReadable: (value: unknown) => string = (
-  value: unknown,
-): string => {
-  const bytes: number | null = toNumberOrNull(value);
-
-  if (bytes === null) {
-    return EMPTY_VALUE_MARK;
-  }
-  if (bytes === 0) {
-    return "0\u00A0B";
-  }
-
-  const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
-  const exponent: number = Math.min(
-    Math.floor(Math.log(bytes) / Math.log(1024)),
-    units.length - 1,
-  );
-  const scaled: number = bytes / Math.pow(1024, exponent);
-  const decimals: number = scaled >= 10 || exponent === 0 ? 0 : 1;
-
-  // The figure held to its unit by a no-break space (#8720).
-  return `${scaled.toFixed(decimals)}\u00A0${units[exponent]}`;
-};
-
-const formatPercent: (value: unknown) => string = (value: unknown): string => {
-  const percent: number | null = toNumberOrNull(value);
-  return percent === null ? EMPTY_VALUE_MARK : `${percent.toFixed(1)}%`;
 };
 
 const humanize: (value: unknown) => string = (value: unknown): string => {
@@ -120,6 +100,47 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   PostgresReplicationSlotNotification: translationKey(
     "PostgreSQL Replication Slot Notification",
   ),
+  // What the server is about to run out of (OneUptime Health > Capacity).
+  ValkeyCapacityNotification: translationKey(
+    "Valkey Memory Capacity Notification",
+  ),
+  QueueBacklogNotification: translationKey(
+    "Background Jobs Capacity Notification",
+  ),
+  PostgresConnectionCapacityNotification: translationKey(
+    "PostgreSQL Connections Capacity Notification",
+  ),
+  // PostgreSQL's volume (#12766).
+  PostgresDiskCapacityNotification: translationKey(
+    "PostgreSQL Disk Capacity Notification",
+  ),
+  ProbeBacklogNotification: translationKey(
+    "Global Probes Capacity Notification",
+  ),
+  // The certificate people get at HOST (#12970).
+  ServedCertificateNotification: translationKey(
+    "HTTPS Certificate Notification",
+  ),
+  // What an upgrade changed, once the new release has run for 15 minutes (#12894).
+  Upgrade: translationKey("Upgrade"),
+  // A log level raised for a while in Diagnostic Logs (#12835).
+  LogLevelRaised: translationKey("Log Level Raised"),
+  LogLevelRaiseEnded: translationKey("Raised Log Level Ended"),
+  LogLevelRaiseRanOut: translationKey("Raised Log Level Ran Out"),
+  // Settings > Monitor This OneUptime, turned on or off (#12833).
+  SelfMonitoringTurnedOn: translationKey("Monitor This OneUptime Turned On"),
+  SelfMonitoringTurnedOff: translationKey("Monitor This OneUptime Turned Off"),
+  // A queue's failed jobs retried or discarded on OneUptime Health (#12933).
+  FailedJobsRetried: translationKey("Failed Jobs Retried"),
+  FailedJobsDiscarded: translationKey("Failed Jobs Discarded"),
+  // A fix a master admin ran from a finding of OneUptime Health (#12802).
+  ClickHousePruningTurnedOn: translationKey("ClickHouse Pruning Turned On"),
+  TestEmailSent: translationKey("Test Email Sent"),
+  PendingMigrationsRun: translationKey("Pending Migrations Run"),
+  ClickHouseMutationKilled: translationKey("ClickHouse Mutation Killed"),
+  PostgresProcessEnded: translationKey("PostgreSQL Process Ended"),
+  // ENCRYPTION_SECRET made the database's key (#13026).
+  EncryptionSecretAdopted: translationKey("ENCRYPTION_SECRET Adopted"),
 };
 
 const STATUS_NAMES: Record<string, string> = {
@@ -200,6 +221,90 @@ const hasMetadata: (value: unknown) => boolean = (value: unknown): boolean => {
   return value !== null && value !== undefined && String(value).length > 0;
 };
 
+/*
+ * A row's message in the reader's language (#12803): its words, where the
+ * server kept them (InstanceHealthLogWords), else the message it wrote, in
+ * English - a row written before, or by a check that keeps no words.
+ */
+export const getLogMessage: (
+  log: JSONObject,
+  translator: Translator,
+) => string = (log: JSONObject, translator: Translator): string => {
+  const words: InstanceHealthLogWords | null = parseInstanceHealthLogWords(
+    log["messageTemplate"],
+    log["messageValues"],
+  );
+
+  if (words) {
+    return writeInstanceHealthLogWords(words, translator, {
+      setsValuesApart: true,
+    });
+  }
+
+  return log["message"] ? String(log["message"]) : "";
+};
+
+const PRUNED_DISK_TEST_ID: string = "pruned-disk";
+
+/*
+ * What filled the disk that telemetry was deleted from (#13128): how much of
+ * what was used on it was telemetry and, when that was less than half, what
+ * makes room there instead. On Docker Compose PostgreSQL, images and backups
+ * are on the same disk. A row from before the server kept both says neither.
+ */
+const PrunedDisk: FunctionComponent<{ metadata: JSONObject }> = (props: {
+  metadata: JSONObject;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const telemetry: number | null = toNumberOrNull(
+    props.metadata["telemetryInBytes"],
+  );
+  const used: number | null = toNumberOrNull(
+    asObject(props.metadata["worstDisk"])["usedInBytes"],
+  );
+
+  if (telemetry === null || used === null) {
+    return <></>;
+  }
+
+  return (
+    <div
+      className="text-sm text-gray-700 mt-2 break-words"
+      data-testid={PRUNED_DISK_TEST_ID}
+    >
+      {translator.translateTemplate(
+        "Telemetry took {{telemetry}} of the {{used}} used on the fullest disk.",
+        {
+          telemetry: InstanceCapacityUtil.formatBytes(telemetry, translator),
+          used: InstanceCapacityUtil.formatBytes(used, translator),
+        },
+        { setsValuesApart: true },
+      )}
+      {telemetry * 2 < used ? (
+        <>
+          {" "}
+          {translator.translateText(
+            "Most of it was something else, which pruning does not touch. On Docker Compose, npm run cleanup removes the images of earlier releases, and OneUptime's data can have a disk of its own.",
+          )}{" "}
+          <Link
+            to={
+              new Route(
+                "/docs/installation/docker-compose#put-oneuptimes-data-on-its-own-disk",
+              )
+            }
+            openInNewTab={true}
+            className="text-indigo-600 hover:underline"
+          >
+            {translator.translateText("Put OneUptime's data on its own disk")}
+          </Link>
+        </>
+      ) : (
+        <></>
+      )}
+    </div>
+  );
+};
+
 const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [logs, setLogs] = useState<JSONArray>([]);
@@ -254,7 +359,7 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
   return (
     <Card
       title="OneUptime Health log"
-      description="Datastore health notifications for ClickHouse, PostgreSQL and Valkey, plus automatic ClickHouse pruning work performed by this instance."
+      description="What OneUptime Health did on this server: each capacity, datastore or certificate notification sent to master admins, each ClickHouse pruning run, and each log level raised."
       buttons={[
         {
           title: "Refresh",
@@ -362,10 +467,18 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                     />
                   </div>
 
-                  {log["message"] ? (
+                  {log["message"] || log["messageTemplate"] ? (
                     <div className="text-sm text-gray-700 mt-3 whitespace-pre-wrap break-words">
-                      {String(log["message"])}
+                      {getLogMessage(log, translator)}
                     </div>
+                  ) : (
+                    <></>
+                  )}
+
+                  <PrunedDisk metadata={asObject(metadata)} />
+
+                  {log["eventType"] === "Upgrade" ? (
+                    <UpgradeReportBlock metadata={metadata} />
                   ) : (
                     <></>
                   )}
@@ -381,7 +494,11 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                             translator.translateText(
                               "Capacity before",
                             ) as string,
-                            formatPercent(before),
+                            formatProgressPercent(
+                              before,
+                              translator.language,
+                              1,
+                            ),
                           )
                         : null}
                       {after !== null
@@ -389,19 +506,31 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                             translator.translateText(
                               "Capacity after",
                             ) as string,
-                            formatPercent(after),
+                            formatProgressPercent(
+                              after,
+                              translator.language,
+                              1,
+                            ),
                           )
                         : null}
                       {threshold !== null
                         ? renderMetric(
                             translator.translateText("Trigger") as string,
-                            formatPercent(threshold),
+                            formatProgressPercent(
+                              threshold,
+                              translator.language,
+                              1,
+                            ),
                           )
                         : null}
                       {target !== null
                         ? renderMetric(
                             translator.translateText("Target") as string,
-                            formatPercent(target),
+                            formatProgressPercent(
+                              target,
+                              translator.language,
+                              1,
+                            ),
                           )
                         : null}
                       {freed !== null
@@ -409,7 +538,7 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                             translator.translateText(
                               "Estimated space freed",
                             ) as string,
-                            bytesToReadable(freed),
+                            InstanceCapacityUtil.formatBytes(freed, translator),
                           )
                         : null}
                     </div>

@@ -33,6 +33,7 @@ import SloDelete from "../Pages/Slo/View/Delete";
 import SloWorkspaceConnectionSlack from "../Pages/Slo/WorkspaceConnectionSlack";
 import SloWorkspaceConnectionMicrosoftTeams from "../Pages/Slo/WorkspaceConnectionMicrosoftTeams";
 import SloWorkspaceConnectionMattermost from "../Pages/Slo/WorkspaceConnectionMattermost";
+import SloWorkspaceConnectionMatrix from "../Pages/Slo/WorkspaceConnectionMatrix";
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import { getDeveloperDocsRoutes } from "../Components/DeveloperDocs/DeveloperDocsRoutes";
@@ -163,6 +164,18 @@ const SloRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX] || ""}
+          element={
+            <SloWorkspaceConnectionMatrix
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
           path={SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTIONS] || ""}
           element={
             <WorkspaceConnectionsOverview
@@ -171,6 +184,7 @@ const SloRoutes: FunctionComponent<ComponentProps> = (
                 PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS
               }
               mattermostPage={PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST}
+              matrixPage={PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX}
             />
           }
         />

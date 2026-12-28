@@ -25,7 +25,7 @@ flowchart TB
     ack["Vous prenez en compte"] -.->|"arrête le reste"| third
 ```
 
-La plupart des messages peuvent prendre en compte l'alerte : les e-mails, les SMS et les messages WhatsApp, Telegram, Slack, Microsoft Teams et Mattermost contiennent un lien de prise en compte, et un appel vous demande d'appuyer sur 1. Si vous ne pouvez pas prendre une alerte, les mêmes messages vous permettent de l'escalader, et un appel vous demande d'appuyer sur 2 : la politique alerte tout de suite son niveau suivant, et vous n'êtes plus alerté à ce sujet. Voir [Escalader une alerte](/docs/on-call/escalation-rules#escalader-une-alerte). Chaque alerte reçue figure dans **Paramètres utilisateur → Journaux d'astreinte**, où **Voir la chronologie** montre chaque message envoyé et ce qu'il est devenu, tel que son journal de notification le dit : **Livrés** pour un SMS que son opérateur a livré, **Lu** pour un message WhatsApp que vous avez ouvert, et **Appel en cours** tant qu'un appel sonne encore.
+La plupart des messages peuvent prendre en compte l'alerte : les e-mails, les SMS et les messages WhatsApp, Telegram, Slack, Microsoft Teams et Mattermost contiennent un lien de prise en compte, et un appel vous demande d'appuyer sur 1. Si vous ne pouvez pas prendre une alerte, les mêmes messages vous permettent de l'escalader, et un appel vous demande d'appuyer sur 2 : la politique alerte tout de suite son niveau suivant, et vous n'êtes plus alerté à ce sujet. Voir [Escalader une alerte](/docs/on-call/escalation-rules#escalader-une-alerte). Chaque alerte reçue figure dans **Paramètres utilisateur → Alertes d'astreinte et appels → Journaux d'astreinte**, où **Voir la chronologie** montre chaque message envoyé et ce qu'il est devenu, tel que son journal de notification le dit : **Livrés** pour un SMS que son opérateur a livré, **Lu** pour un message WhatsApp que vous avez ouvert, et **Appel en cours** tant qu'un appel sonne encore.
 
 ### Ce que dit un appel
 
@@ -44,9 +44,11 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Si vous appuyez sur une touche que l'appel n'a pas proposée, comme 3, # ou *, l'appel dit « That key does nothing. » et vous redemande une touche. Il le fait au plus deux fois, autant de fois qu'il énonce les touches quand vous n'appuyez sur aucune ; ensuite, une mauvaise touche met fin à l'appel et l'alerte reste non prise en compte. Les touches 1 et 2 fonctionnent comme toujours.
+Si vous appuyez sur une touche que l'appel n'a pas proposée, comme 3, # ou *, l'appel dit « That key does nothing. » et vous redemande une touche. Il le fait au plus deux fois, autant de fois qu'il énonce les touches quand vous n'appuyez sur aucune ; ensuite, une mauvaise touche met fin à l'appel et l'alerte reste non prise en compte. Les touches 1 et 2 fonctionnent comme toujours. Un appel passé par votre propre [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) propose aussi la touche 3, qui résout ce dont parle l'alerte.
 
 L'appel nomme votre projet. Un appel qui ne concerne aucun projet, comme un code de vérification, nomme OneUptime, ou le nom que porte votre installation auto-hébergée. Un titre de plus d'environ 100 caractères est coupé après un mot entier, et OneUptime conserve le titre complet. Les lettres d'un numéro comme `INC-42` sont prononcées une à une, pour que la voix ne les lise jamais comme un mot.
+
+Un Propriétaire du projet ou un Administrateur du projet peut choisir ce que disent les appels à la place du titre, dans **Message des appels**, replié sous **Plus de paramètres** sur **Paramètres du projet → Notifications → Canaux de notification**. Un message peut dire `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` et `{{description}}` de l'incident ou de l'alerte : avec `{{severity}} on {{resourcesAffected}}. {{title}}.`, l'appel ci-dessus dit « Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe. » après les touches, puis de nouveau avec elles. Le reste de l'appel, de qui il vient jusqu'aux touches et à l'au revoir, reste celui de OneUptime, dans la langue de l'appel ; le message est dit tel que vous l'écrivez. Une phrase qui nomme quelque chose que l'incident ou l'alerte n'a pas, comme une description, est ignorée, et s'il ne reste rien à dire, l'appel dit le titre. Un appel dit jusqu'à 150 caractères du message et 100 d'une même valeur, coupés après un mot entier, et laisse de côté les adresses web. La carte montre l'appel pour un incident d'exemple pendant que vous écrivez. Dans l'API, le message est le champ `callMessageTemplate` du projet.
 
 Un appel est dans la langue dans laquelle vous utilisez OneUptime quand le compte Twilio par lequel il passe parle avec l'une des voix de OneUptime : tout ce qu'il dit, y compris les réponses à vos touches, avec une voix de votre langue, une voix de femme si la voix du compte est une voix de femme, et une voix d'homme si c'est une voix d'homme. Les touches restent les mêmes : 1 pour prendre en compte, 2 pour escalader. Un appel passé par un compte qui garde sa voix par défaut est en anglais, tout comme un appel vers quelqu'un qui utilise OneUptime en persan, qu'aucune voix ne parle : voir [La voix avec laquelle parlent les appels](/docs/self-hosted/twilio-integration#la-voix-avec-laquelle-parlent-les-appels).
 
@@ -54,12 +56,12 @@ L'appel qui vérifie votre numéro de téléphone est lui aussi dans votre langu
 
 ## Une seule séquence pour tout
 
-**Paramètres utilisateur → Comment me joindre** s'ouvre sur votre séquence : des étapes numérotées que chaque appel essaie tour à tour, pour les incidents, les alertes et les épisodes de toute gravité. Chaque étape est un moment, par exemple tout de suite ou après 5 minutes, avec les méthodes vérifiées qui partent ensemble à ce moment-là. Une étape suivante ne part que si personne n'a encore pris l'appel en compte.
+**Paramètres utilisateur → Comment me joindre** s'ouvre sur votre séquence : des étapes numérotées que chaque appel essaie tour à tour, pour les incidents, les alertes et les épisodes de toute gravité. Chaque étape est un moment, par exemple tout de suite ou après 5 minutes, avec les méthodes qui partent ensemble à ce moment-là. Une étape suivante ne part que si personne n'a encore pris l'appel en compte.
 
 :::steps
 ### Ajouter un moyen de vous joindre
 
-Cliquez sur **Ajouter** dans une étape pour envoyer l'une de vos méthodes vérifiées au moment de cette étape, ou sur **Ajouter une étape** pour commencer une nouvelle étape après la dernière. Un numéro ou une adresse qui attend encore son code apparaît sous **Pas encore vérifié**, avec **Vérifier**. Sans quitter la page, **Ajouter votre téléphone** sous les étapes envoie un code à votre numéro, et une fois vérifié, le numéro vous alerte par SMS et par appel téléphonique ; **Utiliser ce navigateur** et **Obtenir l'application** ajoutent le push de la même façon.
+Cliquez sur **Ajouter** dans une étape pour envoyer l'une de vos méthodes vérifiées au moment de cette étape, ou sur **Ajouter une étape** pour commencer une nouvelle étape après la dernière. Un numéro ou une adresse qui attend encore son code apparaît sous **Pas encore vérifié**, avec **Vérifier**. Un numéro de SMS ou d'appel téléphonique qu'un administrateur a ajouté pour vous peut figurer dans une étape avant que vous ne le vérifiiez, marqué **Non vérifié**, si votre serveur le permet : voir [Les règles d'un coéquipier](#les-règles-dun-coéquipier). Sans quitter la page, **Ajouter votre téléphone** sous les étapes envoie un code à votre numéro, et une fois vérifié, le numéro vous alerte par SMS et par appel téléphonique ; **Utiliser ce navigateur** et **Obtenir l'application** ajoutent le push de la même façon.
 
 ### Choisir quand l'utiliser
 
@@ -70,7 +72,7 @@ Cliquez sur le moment d'une étape, par exemple **Tout de suite**, et choisissez
 Cliquez sur **Enregistrer les modifications**, qui apparaît dès que quelque chose a changé. Les mêmes règles sont écrites dans chaque carte de chaque onglet : celles que vous ajouteriez à la main à chaque carte.
 :::
 
-**Tester vos appels**, au pied de la page, vous envoie un appel de test à travers elles.
+**Tester vos appels**, au pied de la page, vous envoie un appel de test à travers elles. Sous **Gravité**, choisissez lesquelles tester : celles des incidents, des épisodes d'incident, des alertes ou des épisodes d'alerte d'une gravité.
 
 Quand votre serveur ne peut pas envoyer d'e-mails, de SMS ou d'appels téléphoniques pour le moment, une étape de ce type est marquée **Non envoyé pour le moment**, et la page dit une seule fois qui peut le configurer.
 
@@ -95,7 +97,7 @@ Une gravité que votre projet a archivée vient après les autres, marquée **Ar
 
 ## Les règles de départ
 
-Chaque méthode que vous vérifiez reçoit une règle sur chaque carte de chaque onglet, envoyée dès que vous êtes alerté. Votre e-mail de connexion les a depuis le jour de votre arrivée, pour qu'une alerte vous joigne toujours. Vérifiez un numéro de téléphone pour les SMS, et chaque alerte vous envoie aussi un SMS. Quand votre projet a une séquence par défaut, une méthode que vous vérifiez la suit à la place : voir [La séquence par défaut](#la-séquence-par-défaut).
+Chaque méthode que vous vérifiez reçoit une règle sur chaque carte de chaque onglet, envoyée dès que vous êtes alerté. Votre e-mail de connexion les a depuis le jour de votre arrivée, pour qu'une alerte vous joigne toujours. Vérifiez un numéro de téléphone pour les SMS, et chaque alerte vous envoie aussi un SMS. Une gravité que vous avez désactivée exprès le reste. Quand votre projet a une séquence par défaut, une méthode que vous vérifiez la suit à la place : voir [La séquence par défaut](#la-séquence-par-défaut).
 
 C'est un départ sûr, et en général trop. Réduisez-le à ce que chaque gravité mérite :
 
@@ -115,9 +117,9 @@ Avec une séquence par défaut, une méthode que vous vérifiez reçoit une règ
 
 Pour la donner aux membres qui ont déjà des règles, un administrateur utilise **Appliquer la séquence par défaut** sur la page Disponibilité : voir [Appliquer la séquence par défaut](/docs/on-call/readiness#appliquer-la-séquence-par-défaut). Chacun d'eux reçoit un e-mail.
 
-Pour la suivre vous-même, cliquez sur **Partir de la séquence par défaut**, à côté de **Différent pour certaines gravités**. Vos étapes deviennent celles de la séquence, avec vos propres méthodes vérifiées : un moyen que vous n'avez pas vérifié est laissé de côté et nommé, et vous gardez vos propres étapes à sa place. Rien ne change tant que vous n'avez pas cliqué sur **Enregistrer les modifications**.
+Pour la suivre vous-même, cliquez sur **Partir de la séquence par défaut**, à côté de **Différent pour certaines gravités**. Vos étapes deviennent celles de la séquence, avec vos propres méthodes vérifiées, ou un numéro marqué **Non vérifié** si votre serveur le permet : un moyen qui ne peut pas encore vous joindre est laissé de côté et nommé, et vous gardez vos propres étapes à sa place. Rien ne change tant que vous n'avez pas cliqué sur **Enregistrer les modifications**.
 
-**Téléphone des personnes d'astreinte**, à côté, demande à toutes les personnes d'astreinte un numéro vérifié pour les SMS, les appels téléphoniques ou WhatsApp. Tant que vous n'en avez pas, cette page le dit au-dessus de **Ajouter votre téléphone**, et Disponibilité et Santé de la configuration vous nomment. Personne n'est bloqué.
+**Téléphone des personnes d'astreinte**, à côté, demande à toutes les personnes d'astreinte un numéro vérifié pour les SMS, les appels téléphoniques ou WhatsApp, ou un numéro de SMS ou d'appel téléphonique marqué **Non vérifié** si votre serveur le permet. Tant que vous n'en avez pas, cette page le dit au-dessus de **Ajouter votre téléphone**, et Disponibilité et Santé de la configuration vous nomment. Personne n'est bloqué.
 
 ## Ajouter une règle
 
@@ -128,7 +130,7 @@ Allez dans **Paramètres utilisateur → Comment me joindre**, ouvrez l'onglet d
 
 ### Choisir la méthode
 
-Cliquez sur **Ajouter une règle de notification**. Dans **Méthode de notification**, choisissez l'une de vos méthodes vérifiées ; une méthode que vous n'avez pas vérifiée n'est pas proposée.
+Cliquez sur **Ajouter une règle de notification**. Dans **Méthode de notification**, choisissez l'une de vos méthodes vérifiées ; une méthode que vous n'avez pas vérifiée n'est pas proposée, sauf un numéro de SMS ou d'appel téléphonique ajouté par un administrateur, si votre serveur le permet, qui affiche **Ajouté par l'administrateur · Actif (Non vérifié)** sous son nom.
 
 ### Choisir le son d'un push
 
@@ -165,7 +167,7 @@ Une gravité que votre projet ajoute plus tard reçoit des règles en quelques m
 Une alerte qui ne trouve toujours pas de règle est quand même envoyée à vos méthodes vérifiées, et vous recevez un e-mail à ce sujet ; voir [Quand aucune règle ne correspond](/docs/notifications/index#quand-aucune-règle-ne-correspond).
 
 :::details Désactiver une gravité exprès
-L'API peut enregistrer une règle de désinscription, avec `isOptOut` activé et sans méthode : vous n'êtes alors pas du tout alerté pour ce type d'alerte et cette gravité, et rien ne prend le relais. La ligne affiche **Muet : notifications désactivées pour cette règle**, et la supprimer réactive les alertes. Une gravité ajoutée plus tard est aussi muette quand chaque règle que vous avez sur cet onglet est une désinscription.
+L'API peut enregistrer une règle de désinscription, avec `isOptOut` activé et sans méthode : vous n'êtes alors pas du tout alerté pour ce type d'alerte et cette gravité, et rien ne prend le relais. La ligne affiche **Muet : notifications désactivées pour cette règle**, et la supprimer réactive les alertes. Tant que vous ne l'avez pas supprimée, une méthode que vous vérifiez plus tard n'y reçoit aucune règle. Une gravité ajoutée plus tard est aussi muette quand chaque règle que vous avez sur cet onglet est une désinscription.
 :::
 
 :::details Désactiver le repli pour tout un projet
@@ -175,6 +177,8 @@ Un Propriétaire du projet, ou une personne disposant de **Manage Billing**, peu
 ## Les règles d'un coéquipier
 
 Les Propriétaires du projet et les Administrateurs du projet peuvent voir et modifier la même page pour toute personne du projet : dans **Utilisateurs**, ils ouvrent la personne, puis **Comment me joindre** dans la section **Astreinte**. **Disponibilité**, juste à côté, montre si chaque gravité la joint. Quand quelqu'un d'autre ajoute, modifie ou supprime vos règles, vous recevez un e-mail à ce sujet, et chaque changement figure dans le journal d'audit du projet.
+
+Ils peuvent aussi ajouter un numéro de SMS ou d'appel téléphonique pour quelqu'un, dans **Méthodes de notification**, juste à côté. Seul son propriétaire peut le vérifier, mais l'admin d'un serveur auto-hébergé peut laisser un appel le joindre avant : voir [Vérifier les numéros de téléphone des membres de l'équipe](/docs/self-hosted/twilio-integration#5-vérifier-les-numéros-de-téléphone-des-membres-de-léquipe). Le numéro peut alors figurer dans une étape sans attendre, marqué **Non vérifié** là où il est choisi et dans son étape, et dès que son propriétaire le vérifie, la marque disparaît et les étapes qui le nomment restent telles quelles. Avec ce réglage désactivé, comme il l'est toujours sur OneUptime Cloud, un appel ne joint un numéro qu'une fois vérifié, et une étape qui nomme encore un numéro non vérifié est marquée **Non vérifié** elle aussi, avec la raison pour laquelle elle n'est pas envoyée.
 
 ## Dépannage
 

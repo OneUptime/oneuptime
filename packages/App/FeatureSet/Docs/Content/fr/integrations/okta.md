@@ -1,11 +1,11 @@
 # Journal système Okta
 
-Importez le [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) dans les événements de sécurité de OneUptime : les connexions des utilisateurs, les défis MFA, les modifications de comptes et de groupes, et les propres détections de menaces d'Okta. Vous les y recherchez à côté de vos logs, traces et métriques, vous les corrélez avec toutes les autres sources, et vous prévenez l'astreinte pour ceux qui comptent. OneUptime les lit avec un jeton d'API que vous créez, et ne modifie rien dans Okta.
+Importez le [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) dans les événements de sécurité de OneUptime : les connexions des utilisateurs, les défis MFA, les modifications de comptes et de groupes, et les propres détections de menaces d'Okta. Vous les y recherchez à côté de vos logs, traces et métriques, vous les corrélez avec toutes les autres sources, et vous prévenez l'astreinte pour ceux qui comptent. OneUptime les lit avec un jeton d'API que vous créez, et ne modifie rien dans Okta, sauf si vous laissez vos [playbooks](/docs/telemetry/security-cases#confinement) y suspendre et déconnecter des utilisateurs.
 
 :::cards
 - [Configurer la connexion](#configurer-la-connexion): Un jeton d'API et le formulaire de la connexion.
 - [Ce qui est importé](#ce-qui-est-importé): Quels événements, et comment chacun devient un événement de sécurité.
-- [Fonctionnement des interrogations](#fonctionnement-des-interrogations): La fenêtre que lit chaque interrogation, et pourquoi elle chevauche la précédente de 15 minutes.
+- [Fonctionnement des interrogations](#fonctionnement-des-interrogations): La fenêtre que lit chaque interrogation, et pourquoi elle chevauche la précédente de 5 minutes.
 - [Dépannage](#dépannage): Ce que signifie chaque erreur, et ce qu'il faut changer.
 :::
 
@@ -24,7 +24,7 @@ Chaque minute, OneUptime interroge chaque connexion activée dont l'intervalle d
 ## Avant de commencer
 
 - Dans OneUptime, le rôle Propriétaire du projet, Administrateur du projet ou Administrateur de la sécurité. Les rôles Membre de la sécurité et Lecteur de la sécurité voient les connexions et l'historique de leurs exécutions, mais ne peuvent pas les modifier.
-- Un administrateur Okta qui peut voir le System Log, pour créer le jeton. Un jeton peut faire ce que peut son administrateur : utilisez donc un Read-only Administrator, qui lit le System Log et ne modifie rien. Un administrateur en lecture seule voit aussi les utilisateurs, les groupes, les applications et les paramètres : gardez donc le jeton aussi précieusement qu'un mot de passe.
+- Un administrateur Okta qui peut voir le System Log, pour créer le jeton. Un jeton peut faire ce que peut son administrateur : utilisez donc un Read-only Administrator, qui lit le System Log et ne modifie rien. Un administrateur en lecture seule voit aussi les utilisateurs, les groupes, les applications et les paramètres : gardez donc le jeton aussi précieusement qu'un mot de passe. Pour que les playbooks puissent suspendre, réactiver et déconnecter des utilisateurs (voir [Confinement](/docs/telemetry/security-cases#confinement)), utilisez un administrateur qui gère ces utilisateurs.
 - Idéalement, un compte de service pour cet administrateur. Okta désactive un jeton quand son administrateur est désactivé, et quand il reste 30 jours inutilisé. L'interrogation l'utilise toutes les quelques minutes, il reste donc utilisé tant que la connexion est activée.
 - Si votre organisation n'accepte les appels d'API que depuis une zone réseau, une zone qui contient les adresses depuis lesquelles OneUptime appelle : sur OneUptime Cloud, ses adresses sortantes, et sur une installation auto-hébergée, l'adresse publique de vos hôtes d'application et de workers.
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **L'heure de publication est le curseur.** Un événement du System Log est l'activité elle-même : `published` est donc à la fois le moment où elle s'est produite et ce que lit l'interrogation.
 - **La première interrogation remonte 24 heures en arrière**, si bien qu'une nouvelle connexion montre tout de suite ses événements récents.
-- **Chaque interrogation suivante commence 15 minutes avant le curseur enregistré.** Okta prévient qu'une requête avec une heure de fin peut omettre des événements retardés, ce qu'il dit rare. Le chevauchement les lit à l'interrogation suivante. Un événement retardé de plus de 15 minutes peut passer derrière le curseur : importez sa plage de temps pour le récupérer.
+- **Chaque interrogation suivante commence 5 minutes avant le curseur enregistré.** Okta prévient qu'une requête avec une heure de fin peut omettre des événements retardés, ce qu'il dit rare. Le chevauchement les lit à l'interrogation suivante. Un événement retardé de plus de 5 minutes peut passer derrière le curseur : importez sa plage de temps pour le récupérer.
 - **Une interrogation lit au plus 24 heures au-delà du curseur.** Une connexion dont le curseur a pris du retard le rattrape en une suite de fenêtres de 24 heures, et sa **Santé** indique **Rattrapage en cours**.
 - **Les doublons sont écartés par `uuid`** au sein du projet, si bien que le chevauchement, une fenêtre relue et un import ne stockent jamais un événement deux fois.
 
@@ -129,9 +129,9 @@ Une interrogation lit au plus 10 000 événements, en 20 requêtes au plus. Quan
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Les événements sont lus les plus anciens d'abord, OneUptime déplace donc le curseur à l'heure de publication du dernier événement lu, et l'interrogation suivante commence là, sans le chevauchement de 15 minutes, avec la même longueur de fenêtre. Une organisation chargée rattrape 10 000 événements par interrogation, au lieu de relire les mêmes. Le chevauchement revient une fois que le curseur a avancé de 15 minutes au-delà de ce point.
+Les événements sont lus les plus anciens d'abord, OneUptime déplace donc le curseur à l'heure de publication du dernier événement lu, et l'interrogation suivante commence là, sans le chevauchement de 5 minutes, avec la même longueur de fenêtre. Une organisation chargée rattrape 10 000 événements par interrogation, au lieu de relire les mêmes. Le chevauchement revient une fois que le curseur a avancé de 5 minutes au-delà de ce point.
 
-Quand une exécution ne parvient pas du tout à dépasser le curseur enregistré, par exemple parce que les 15 minutes de chevauchement contiennent à elles seules plus de 10 000 événements, OneUptime raccourcit plutôt la fenêtre :
+Quand une exécution ne parvient pas du tout à dépasser le curseur enregistré, par exemple parce que les 5 minutes de chevauchement contiennent à elles seules plus de 10 000 événements, OneUptime raccourcit plutôt la fenêtre :
 
 1. **Réduire.** L'interrogation suivante lit une fenêtre deux fois plus courte, depuis le même point de départ, et continue de la diviser par deux jusqu'à ce qu'une fenêtre soit lue entièrement, jusqu'à une minute. L'avertissement de l'exécution le dit : `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Revenir à la taille normale.** Une fois une fenêtre lue entièrement, la suivante est de nouveau deux fois plus longue, jusqu'à 24 heures.

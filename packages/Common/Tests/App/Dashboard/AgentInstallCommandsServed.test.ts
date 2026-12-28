@@ -844,7 +844,9 @@ describe("the served list covers every agent the Dashboard installs with a scrip
          * out (from OneUptime Cloud), never a Dashboard guide. The Custom
          * Probe and Self-Hosted Runner install scripts are standalone
          * self-hosted installers served for docs/CLI setup rather than from
-         * a Dashboard agent setup guide.
+         * a Dashboard agent setup guide. Helm install diagnostics checks
+         * OneUptime's own Helm install: helm install's notes and the docs
+         * hand it out.
          */
         return ![
           InstallScriptName.KubernetesAgent,
@@ -853,6 +855,7 @@ describe("the served list covers every agent the Dashboard installs with a scrip
           InstallScriptName.AirGapped,
           InstallScriptName.Probe,
           InstallScriptName.Runner,
+          InstallScriptName.Diagnose,
         ].includes(entry.name);
       })
         .map((entry: InstallScriptEntry): string => {

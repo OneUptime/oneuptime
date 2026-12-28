@@ -45,6 +45,7 @@ podman run -d \
   --name oneuptime-podman-agent \
   --user 0:0 \
   --restart unless-stopped \
+  --memory 640m \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -v /var/lib/containers/storage:/var/lib/containers/storage:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
@@ -66,7 +67,7 @@ podman run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman \
   -e PODMAN_HOST_NAME="my-podman-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 @tab Podman Compose
 این را با نام `docker-compose.yml` در پوشه‌ای روی میزبان ذخیره کنید. سرویس دوم [عامل هوش مصنوعی](#عامل-هوش-مصنوعی) است: برای اجرای کالکتور بدون بررسی‌های هوش مصنوعی آن را کنار بگذارید.
@@ -77,21 +78,31 @@ services:
     image: oneuptime/podman-agent:release
     container_name: oneuptime-podman-agent
     user: "0:0"
+    mem_limit: 640m
     restart: unless-stopped
+    depends_on:
+      oneuptime-podman-agent-config-check:
+        condition: service_completed_successfully
     volumes:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
-    environment:
+    environment: &collector-environment
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
+      # Log operators of your own. Their values go into .env.
+      - ONEUPTIME_LOG_OPERATOR_1
+      - ONEUPTIME_LOG_OPERATOR_2
+      - ONEUPTIME_LOG_OPERATOR_3
+      - ONEUPTIME_LOG_OPERATOR_4
+      - ONEUPTIME_LOG_OPERATOR_5
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
   oneuptime-podman-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
     container_name: oneuptime-podman-ai-agent
     user: "0:0"
     restart: unless-stopped
@@ -105,6 +116,13 @@ services:
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
+  # Checks the configuration, with your log operators, before the agent starts.
+  oneuptime-podman-agent-config-check:
+    image: oneuptime/podman-agent:release
+    container_name: oneuptime-podman-agent-config-check
+    command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    environment: *collector-environment
+    restart: "no"
 ```
 
 آن را در همان پوشه اجرا کنید:
@@ -215,7 +233,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 کالکتور با عملگری که نمی‌تواند بسازد راه‌اندازی نمی‌شود، پس پیش از آنکه عامل آن‌ها را اجرا کند بررسی‌شان کنید:
 
 - `install.sh`، اگر با این متغیرها اجرا شود، پیش از دست زدن به عامل کنونی‌تان آن‌ها را با `validate` خودِ کالکتور بررسی می‌کند. اگر کالکتور آن‌ها را نپذیرد، اسکریپت با پیام کالکتور متوقف می‌شود و عاملتان به کار ادامه می‌دهد.
-- با Podman Compose، آن‌ها را در `.env` کنار `docker-compose.yml` بگذارید، هر مقدار میان تک‌نقل‌قول، و `podman compose up -d` را اجرا کنید. سرویس `oneuptime-podman-agent-config-check` نخست همان بررسی را انجام می‌دهد. وقتی `podman compose` خودِ Docker Compose را اجرا می‌کند، عامل تنها اگر از بررسی بگذرد راه‌اندازی می‌شود؛ podman-compose عامل را هرچه بررسی بگوید راه‌اندازی می‌کند، پس خروجی بررسی را با `podman compose logs oneuptime-podman-agent-config-check` بخوانید.
+- با Podman Compose، آن‌ها را در `.env` کنار `docker-compose.yml` بگذارید، هر مقدار میان تک‌نقل‌قول، و `podman compose up -d` را اجرا کنید. سرویس `oneuptime-podman-agent-config-check` نخست همان بررسی را انجام می‌دهد. وقتی `podman compose` خودِ Docker Compose را اجرا می‌کند، عامل تنها اگر از بررسی بگذرد راه‌اندازی می‌شود؛ podman-compose عامل را هرچه بررسی بگوید راه‌اندازی می‌کند، پس خروجی بررسی را با `podman compose logs oneuptime-podman-agent-config-check` بخوانید. یک `docker-compose.yml` بدون این سرویس آن‌ها را به عامل نمی‌رساند: فایل بخش [عامل را اجرا کنید](#عامل-را-اجرا-کنید) را با مقدارهای خودتان به کار ببرید.
 - با Podman CLI، بررسی را خودتان با دیگر متغیرهای عامل اجرا کنید و سپس عامل را با همان پرچم‌های `-e` راه‌اندازی کنید:
 
 ```bash
@@ -237,7 +255,7 @@ podman run --rm \
 @tab Podman CLI
 ```bash
 podman pull oneuptime/podman-agent:release
-podman pull oneuptime/resource-ai-agent:release
+podman pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 podman stop oneuptime-podman-agent oneuptime-podman-ai-agent
 podman rm oneuptime-podman-agent oneuptime-podman-ai-agent
 ```
@@ -245,6 +263,7 @@ podman rm oneuptime-podman-agent oneuptime-podman-ai-agent
 سپس هر دو فرمان `podman run` را از [عامل را اجرا کنید](#عامل-را-اجرا-کنید) دوباره اجرا کنید.
 @tab Podman Compose
 ```bash
+sed -i.bak 's|oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*|oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}|g' docker-compose.yml && rm -f docker-compose.yml.bak
 podman compose pull
 podman compose up -d
 ```
@@ -270,12 +289,12 @@ podman compose down
 
 ## عامل هوش مصنوعی
 
-فرمان‌ها و فایل Compose بالا، [`install.sh`](https://oneuptime.com/install/podman-agent) عامل Podman و [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml) آن، همه **عامل هوش مصنوعی Podman** را اجرا می‌کنند: کانتینر دومی به نام `oneuptime-podman-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`) که فرمان‌های فقط‌خواندنی‌ای را که OneUptime AI هنگام بررسی یک حادثه یا هشدار روی این میزبان می‌خواهد اجرا می‌کند — از راه API سازگار با Docker در Podman و با CLI در `docker`: `docker ps -a`، `docker logs --tail 200 web`، `docker container inspect web` — و فقط اگر اجازه دهید اصلاح‌هایی مانند راه‌اندازی دوباره یک کانتینر نام‌برده را اعمال می‌کند. همان `ONEUPTIME_URL`، `ONEUPTIME_INGESTION_KEY` و `PODMAN_HOST_NAME` کالکتور را می‌خواند، پس دقیقاً به همین میزبان خدمت می‌کند و در صفحه **عامل هوش مصنوعی** میزبان در OneUptime دیده می‌شود.
+فرمان‌ها و فایل Compose بالا، [`install.sh`](https://oneuptime.com/install/podman-agent) عامل Podman و [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml) آن، همه **عامل هوش مصنوعی Podman** را اجرا می‌کنند: کانتینر دومی به نام `oneuptime-podman-ai-agent` (ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) که فرمان‌های فقط‌خواندنی‌ای را که OneUptime AI هنگام بررسی یک حادثه یا هشدار روی این میزبان می‌خواهد اجرا می‌کند — از راه API سازگار با Docker در Podman و با CLI در `docker`: `docker ps -a`، `docker logs --tail 200 web`، `docker container inspect web` — و فقط اگر اجازه دهید اصلاح‌هایی مانند راه‌اندازی دوباره یک کانتینر نام‌برده را اعمال می‌کند. همان `ONEUPTIME_URL`، `ONEUPTIME_INGESTION_KEY` و `PODMAN_HOST_NAME` کالکتور را می‌خواند، پس دقیقاً به همین میزبان خدمت می‌کند و در صفحه **عامل هوش مصنوعی** میزبان در OneUptime دیده می‌شود.
 
 - **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** همین که عامل وصل شود، OneUptime AI حادثه‌ها و هشدارهای این میزبان را با آن بررسی می‌کند و **نمای کلی** میزبان وضعیت عامل را نشان می‌دهد. برای توقف، `ONEUPTIME_AI_INVESTIGATION=false` را جایی که عامل اجرا می‌شود تنظیم کنید (**تغییر** زیر **کارهای مجاز هوش مصنوعی** در صفحه عامل هوش مصنوعی روشش را نشان می‌دهد)، یا عامل را کنار بگذارید.
 - فقط‌خواندنی است مگر آنکه آن را با `ONEUPTIME_AI_ALLOW_WRITES=true` اجرا کنید؛ `ONEUPTIME_AI_WRITE_TARGETS` (برای نمونه `web-*,api-*`) محدود می‌کند که یک اصلاح به کدام کانتینرها دست بزند. آن را با `ONEUPTIME_AI_FIXES` هم اجرا کنید تا بگویید اصلاح‌ها چگونه اجرا شوند — `ask-for-approval` (یک نفر هر کدام را تأیید می‌کند)، `automatic` یا `bypass-approval` — و صفحه عامل هوش مصنوعی آن را فقط‌خواندنی نشان می‌دهد ([کارهای مجاز هوش مصنوعی، تنظیم‌شده به دست عامل](/docs/ai/infrastructure-ai-agents#کارهای-مجاز-هوش-مصنوعی-تعیینشده-بهدست-عامل)).
 - به همان سوکتی نیاز دارد که کالکتور دارد و با آن سوکت سوارشده به‌عنوان root اجرا می‌شود، چون مالک سوکت root است — و در Podman با حالت rootful هر کس بتواند از سوکت استفاده کند روی این میزبان root است، چه با `:ro` چه بدون آن. مرز را سیاست فرمان عامل تعیین می‌کند: هرگز `exec`، `run`، `rm` یا `prune` را اجرا نمی‌کند و هرگز خودش، کالکتور یا هر چیزی در `ONEUPTIME_AI_PROTECTED_TARGETS` (الگوهای glob نام کانتینر) را تغییر نمی‌دهد.
-- `install.sh --no-ai-agent` آن را کنار می‌گذارد؛ `podman rm -f oneuptime-podman-ai-agent` آن را برمی‌دارد. آن را مانند کالکتور به‌روز کنید: `podman pull oneuptime/resource-ai-agent:release`، برش دارید و دوباره اجرایش کنید.
+- `install.sh --no-ai-agent` آن را کنار می‌گذارد؛ `podman rm -f oneuptime-podman-ai-agent` آن را برمی‌دارد. آن را مانند کالکتور به‌روز کنید: `podman pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`، برش دارید و دوباره اجرایش کنید.
 
 چه چیزی می‌تواند اجرا کند، اصلاح‌ها چگونه کار می‌کنند و چگونه اشکالش را رفع کنید: [عامل‌های AI زیرساخت](/docs/ai/infrastructure-ai-agents#میزبانهای-docker-و-podman).
 

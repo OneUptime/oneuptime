@@ -16,7 +16,7 @@ import {
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing } from "../theme/tokens";
-import { getReadableIndicatorColor, rgbToHex, withAlpha } from "../utils/color";
+import { getReadableIndicatorColor, rgbToHex } from "../utils/color";
 import { matchesSearch } from "../utils/search";
 import { toTimestamp } from "../utils/duration";
 import {
@@ -65,22 +65,19 @@ interface MaintenanceSection {
 
 const PHASE_SECTION_META: Record<
   ScheduledMaintenancePhase,
-  { title: string; tone: StatusTone; icon: keyof typeof Ionicons.glyphMap }
+  { title: string; tone: StatusTone }
 > = {
   ongoing: {
     title: "Ongoing",
     tone: "info",
-    icon: "construct",
   },
   scheduled: {
     title: "Upcoming",
-    tone: "warning",
-    icon: "calendar",
+    tone: "neutral",
   },
   ended: {
     title: "Completed",
-    tone: "success",
-    icon: "checkmark-circle",
+    tone: "neutral",
   },
 };
 
@@ -94,11 +91,7 @@ function MaintenanceSectionHeader({
   phase: ScheduledMaintenancePhase;
 }): React.JSX.Element {
   const { theme } = useTheme();
-  const meta: {
-    title: string;
-    tone: StatusTone;
-    icon: keyof typeof Ionicons.glyphMap;
-  } = PHASE_SECTION_META[phase];
+  const meta: { title: string; tone: StatusTone } = PHASE_SECTION_META[phase];
   const tone: { text: string; background: string } = getToneColors(
     theme,
     meta.tone,
@@ -117,11 +110,6 @@ function MaintenanceSectionHeader({
         backgroundColor: theme.colors.backgroundPrimary,
       }}
     >
-      <Ionicons
-        name={meta.icon}
-        size={18}
-        color={phase === "ended" ? theme.colors.textTertiary : tone.text}
-      />
       <AppText
         accessibilityRole="header"
         variant="headline"
@@ -135,17 +123,17 @@ function MaintenanceSectionHeader({
       <View
         testID={`maintenance-section-${phase}-count`}
         style={{
-          minWidth: 24,
+          minWidth: 22,
           alignItems: "center",
-          paddingHorizontal: spacing.sm,
-          paddingVertical: spacing.xxs,
+          paddingHorizontal: spacing.sm - 2,
+          paddingVertical: 1,
           borderRadius: radius.pill,
           backgroundColor: tone.background,
         }}
       >
         <AppText
           variant="caption"
-          weight="700"
+          weight="600"
           color={tone.text}
           style={{ fontVariant: ["tabular-nums"] }}
         >
@@ -247,10 +235,7 @@ function MaintenanceCard({
           marginBottom: spacing.md,
           borderRadius: radius.lg,
           borderWidth: 1,
-          borderColor:
-            phase === "ongoing"
-              ? withAlpha(theme.colors.statusInfo, theme.dark ? 0.45 : 0.32)
-              : theme.colors.borderSubtle,
+          borderColor: theme.colors.borderSubtle,
           backgroundColor: pressed
             ? theme.colors.backgroundTertiary
             : theme.colors.backgroundElevated,
@@ -293,14 +278,9 @@ function MaintenanceCard({
                 height: 8,
                 borderRadius: 4,
                 backgroundColor: dotColor,
-                borderWidth: 1,
-                borderColor: withAlpha(
-                  theme.colors.textPrimary,
-                  theme.dark ? 0.16 : 0.1,
-                ),
               }}
             />
-            <AppText variant="caption" weight="700">
+            <AppText variant="caption" weight="600">
               {stateName}
             </AppText>
           </View>

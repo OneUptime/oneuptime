@@ -1,0 +1,45 @@
+name: Add swap for a build that needs more memory than the runner has
+description: >-
+  Adds a swap file of `size-gb` on /. Needs a Linux runner, and the repository
+  checked out (it is a local action).
+
+# A hosted runner, amd64 or arm64, has 16 GB of memory and 3 GB of swap. A
+# build that needs more ends the runner itself: the job stops with "The runner
+# has received a shutdown signal" and exit 143, and no word why.
+#
+# Two builds need more. The last link of the server's program (`oneuptime`, in
+# rust/Dockerfile.app and rust/Dockerfile.probe) took 20.7 GB on arm64 on
+# 2026-12-25: 15.7 GB of memory and 5 GB of swap. Without this file it ended
+# the runner in three of six builds. And the crates of rust.yml's tests,
+# compiled side by side to measure coverage (runs 51275327258 and
+# 51303859815).
+#
+# Swap is slow, but only the build's peak uses it, and only for a few minutes.
+# Tests/Ops/ServerImageBuildRoom.test.js holds every job that builds the
+# server's program for a release to running this first.
+
+inputs:
+  size-gb:
+    description: The size of the swap file, in GB.
+    required: false
+    default: "16"
+
+runs:
+  using: composite
+  steps:
+    - name: Add the swap file
+      shell: bash
+      env:
+        SIZE_GB: ${{ inputs.size-gb }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$SIZE_GB" =~ ^[0-9]+$ ]]; then
+          echo "::error title=add-swap::size-gb must be a whole number of GB, got '${SIZE_GB}'."
+          exit 1
+        fi
+        sudo fallocate -l "${SIZE_GB}G" /swapfile-build
+        sudo chmod 600 /swapfile-build
+        sudo mkswap /swapfile-build
+        sudo swapon /swapfile-build
+        free -h
+        df -h /

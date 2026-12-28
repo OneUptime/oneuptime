@@ -141,7 +141,7 @@ processors:
       # Shown as the agent version, with a sign when a newer one is out. The collector
       # release install-logs.sh pins, its last number raised when these files change.
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.167.1"
         action: upsert
       # OneUptime routes a batch by service.name first, so one here would register a
       # phantom Service instead of reaching the cloud.
@@ -149,10 +149,6 @@ processors:
         action: delete
       - key: service.instance.id
         action: delete
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -174,12 +170,18 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 4096
 
 service:
   extensions: [file_storage]
   pipelines:
     logs:
       receivers: [journald]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, resource]
       exporters: [otlphttp]

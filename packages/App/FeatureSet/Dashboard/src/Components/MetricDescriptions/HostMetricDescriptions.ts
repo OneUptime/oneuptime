@@ -53,12 +53,16 @@ export type HostMetric =
   | "filesystem"
   | "loadAverage"
   | "processes"
+  | "battery"
+  | "temperature"
   // Host overview: charts
   | "availabilityChart"
   | "cpuChart"
   | "memoryChart"
   | "diskSpaceChart"
   | "networkChart"
+  | "batteryChart"
+  | "temperatureChart"
   // Host overview: Filesystems table and Hardware & Runtime card
   | "filesystemSize"
   | "filesystemFree"
@@ -119,6 +123,12 @@ export const HOST_METRIC_DESCRIPTIONS: Record<HostMetric, string> = {
   processes: translationKey(
     "Processes running or ready to run on a CPU in the newest interval; the total on the line below counts every state and is updated at most about once a minute. Where states are not reported, as on Windows, it counts every process seen in the last 5 minutes.",
   ),
+  battery: translationKey(
+    "Battery charge reported by the Android agent, averaged over the last 5 minutes of the range (usually the whole range on ranges over 12 hours or with no recent data); below, whether the device is on external power or battery. Amber below 20%, red below 10%.",
+  ),
+  temperature: translationKey(
+    "Device battery temperature in °C from the Android agent, averaged over the last 5 minutes of the range (usually the whole range over 12 hours or without recent data); below, Android's thermal status. Amber at Moderate or 45 °C, red at Severe or 55 °C.",
+  ),
   availabilityChart: translationKey(
     "Up if OneUptime received metrics from this host in that interval, Down if nothing arrived; one missed minute between up ones counts as up. The uptime badge leaves out time OneUptime was not receiving, and the newest interval is not judged until data arrives.",
   ),
@@ -133,6 +143,12 @@ export const HOST_METRIC_DESCRIPTIONS: Record<HostMetric, string> = {
   ),
   networkChart: translationKey(
     "Bytes per second received (In) and sent (Out), added up across every network interface the host reports, including loopback when the collector sends it. Worked out from the change in each interface's byte counters between intervals.",
+  ),
+  batteryChart: translationKey(
+    "Battery charge percentage reported by the Android agent in each interval of the selected range.",
+  ),
+  temperatureChart: translationKey(
+    "Device battery temperature in degrees Celsius reported by the Android agent in each interval of the selected range.",
   ),
   filesystemSize: translationKey(
     "This mount's total size: used, free and the space reserved for root added up, each averaged over the selected range. Sizes use 1024-based units, so 1 GiB is 1,024 MiB.",

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import {
   DATA_ATTENTION_KIND_ORDER,
+  DATA_CHECK_HEALTHS_NEEDING_ATTENTION,
+  DATA_CHECK_RUN_STATUSES_NEEDING_ATTENTION,
   DBT_TEST_ERRORED_STATUS,
   DBT_TEST_FAILED_STATUS,
   DataAttentionItem,
@@ -10,6 +12,7 @@ import {
   DataObservabilitySetupStep,
   DataObservabilitySetupStepState,
   EMPTY_DATA_OBSERVABILITY_SETUP,
+  canDataCheckNeedAttention,
   getDataCheckHealth,
   getDataObservabilitySetupSteps,
   sortDataAttentionItems,
@@ -278,6 +281,97 @@ describe("whether a check passes", () => {
         hasOpenAlert: false,
       }),
     ).toBe(DataCheckHealth.CouldNotRun);
+  });
+});
+
+/*
+ * WHICH CHECKS A READ OF WHAT NEEDS SOMEONE READS (#12988): only those
+ * that can need someone - with an alert, or a last run that failed or
+ * errored. Reading no other check is safe only while no other check can be
+ * failing or unable to run, for any reader: every combination of what
+ * getDataCheckHealth weighs is tried, so a new way of failing breaks this.
+ */
+describe("which checks can need someone", () => {
+  const STATUSES: Array<string | null | undefined> = [
+    undefined,
+    null,
+    "",
+    DataCheckRunStatus.Ran,
+    DataCheckRunStatus.Failed,
+    DBT_TEST_FAILED_STATUS,
+    DBT_TEST_ERRORED_STATUS,
+    "Pass",
+    "Warn",
+    "Skipped",
+  ];
+
+  test("every check getDataCheckHealth calls failing or unable to run is one of them, whoever reads it", () => {
+    let needingAttention: number = 0;
+
+    for (const isEnabled of [true, false, undefined, null]) {
+      for (const lastRunAt of [null, new Date("2026-12-04T10:00:00.000Z")]) {
+        for (const lastRunStatus of STATUSES) {
+          for (const isDbtTest of [true, false]) {
+            for (const hasAlert of [true, false]) {
+              // An open alert is an alert of its monitor: open to this reader or not.
+              for (const hasOpenAlert of hasAlert ? [true, false] : [false]) {
+                const health: DataCheckHealth = getDataCheckHealth({
+                  isEnabled,
+                  lastRunAt,
+                  lastRunStatus,
+                  isDbtTest,
+                  hasAlert,
+                  hasOpenAlert,
+                });
+
+                if (!DATA_CHECK_HEALTHS_NEEDING_ATTENTION.includes(health)) {
+                  continue;
+                }
+
+                needingAttention++;
+
+                expect({
+                  isEnabled,
+                  lastRunStatus,
+                  isDbtTest,
+                  hasAlert,
+                  hasOpenAlert,
+                  health,
+                  isRead: canDataCheckNeedAttention({
+                    hasAlert,
+                    lastRunStatus,
+                  }),
+                }).toEqual({
+                  isEnabled,
+                  lastRunStatus,
+                  isDbtTest,
+                  hasAlert,
+                  hasOpenAlert,
+                  health,
+                  isRead: true,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Something was tried: failing with an open alert, and failed or errored runs.
+    expect(needingAttention).toBeGreaterThan(20);
+  });
+
+  test("with no alert and a run that went, a check is never one: passing, waiting or off", () => {
+    for (const lastRunStatus of [DataCheckRunStatus.Ran, "Pass", null]) {
+      expect(
+        canDataCheckNeedAttention({ hasAlert: false, lastRunStatus }),
+      ).toBe(false);
+    }
+
+    expect([...DATA_CHECK_RUN_STATUSES_NEEDING_ATTENTION].sort()).toEqual([
+      "Errored",
+      "Failed",
+    ]);
   });
 });
 

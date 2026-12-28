@@ -20,7 +20,7 @@ flowchart TB
     subgraph workload["ワークロード"]
         direction LR
         app["OpenTelemetry SDK<br/>を組み込んだアプリ"]
-        sidecar["サイドカー Collector<br/>(任意)"]
+        sidecar["サイドカーのコレクター<br/>(任意)"]
     end
     app -->|"OTLP"| sidecar
     app -->|"OTLP + token"| ingest["OneUptime"]
@@ -94,7 +94,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 8. `host.id`
 9. `host.name`
 
-プラットフォーム自身の識別子を、意図的に先に使います。サイドカー Collector とアプリケーションの SDK の両方から見え、再起動しても変わらないからです。SDK は通常、プロセスごとに新しい `service.instance.id` を作ります (Node.js SDK は既定でそうします)。そのため、これを先にキーにすると一つの ECS タスクが二行に分かれてしまいます。`service.instance.id` は、プラットフォームが独自の識別子を設定しない場合に使われます。[サポートされているプラットフォーム](#サポートされているプラットフォーム) の **インスタンスの識別子** 列は、各プラットフォームの一般的な構成で使われる属性を示しています。
+プラットフォーム自身の識別子を、意図的に先に使います。サイドカーのコレクターとアプリケーションの SDK の両方から見え、再起動しても変わらないからです。SDK は通常、プロセスごとに新しい `service.instance.id` を作ります (Node.js SDK は既定でそうします)。そのため、これを先にキーにすると一つの ECS タスクが二行に分かれてしまいます。`service.instance.id` は、プラットフォームが独自の識別子を設定しない場合に使われます。[サポートされているプラットフォーム](#サポートされているプラットフォーム) の **インスタンスの識別子** 列は、各プラットフォームの一般的な構成で使われる属性を示しています。
 
 ### 環境を追加する
 
@@ -126,7 +126,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 
 アプリが一度も送っていない数値は 0 とは表示されません。トレースを送っていないアプリのリクエスト、エラー率、レイテンシのタイルには **トレースを受信していません** と表示され、テレメトリがインスタンスを示していない実行中のアプリの **インスタンス** タイルには **報告されていません** と表示されます。アプリがトレース、ログ、インスタンス、バージョンを送るまで、その **概要** の先頭には **セットアップ チェック** が表示され、テレメトリの種類ごとの行に **受信済み**、**未受信**、**セットアップが必要** のいずれかと、何を追加すればよいかを示します。
 
-30 日間何も送らないアプリは、そのリビジョンとともに削除されます。30 日間どのインスタンスも報告しないリビジョンも、アプリがまだ実行していない限り削除されます。セルフホストの OneUptime では、`CLOUD_APP_RETENTION_DAYS` でこの 30 を設定します。
+30 日間何も送らないアプリは、そのリビジョンとともに削除されます。30 日間どのインスタンスも報告しないリビジョンも、アプリがまだ実行していない限り削除されます。この日数は環境の最後のテレメトリからさかのぼって数えるため、何も送らなくなった環境のアプリは残ります。セルフホストの OneUptime では、`CLOUD_APP_RETENTION_DAYS` でこの 30 を設定します。
 
 ## クラウド環境にならないもの
 
@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### テレメトリにクラウド属性を付ける
 
 :::tabs
-@tab Sidecar collector
+@tab サイドカーのコレクター
 タスク、インスタンス、レプリカの中に置く二つ目のコンテナです。アプリケーションは `localhost:4318` にエクスポートし、Collector の `resourcedetection` プロセッサーが、通過するすべてのデータに `cloud.*` を付けます。トークンは Collector が持ち、ECS ではタスクごとの CPU とメモリも送ります:
 
 ```yaml title="collector.yaml"
@@ -164,27 +164,31 @@ processors:
 ### OTLP を OneUptime にエクスポートする
 
 :::tabs
-@tab Sidecar collector
+@tab サイドカーのコレクター
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
 ```
 

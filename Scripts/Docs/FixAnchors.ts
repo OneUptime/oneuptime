@@ -17,7 +17,7 @@
  * DOCS_CONTENT_DIR points it at another content directory (the tests use
  * one of their own).
  */
-import { slugifyMarkdownHeading } from "../../packages/Common/Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../packages/Common/Utils/MarkdownSlugify";
 import * as fs from "fs";
 import * as path from "path";
 

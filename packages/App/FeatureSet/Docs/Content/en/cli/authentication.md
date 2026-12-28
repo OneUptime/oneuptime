@@ -208,7 +208,7 @@ The key is not an API key of OneUptime, has expired, or was reset. Find it in **
 On OneUptime Cloud, the project is below the **Growth** plan, so its API keys stopped working. Upgrade the project, and the same key works again: nothing to change in the CLI.
 :::
 
-:::details API error (422): You do not have permissions
+:::details API error (422): You do not have permission to read incidents
 The key's permissions do not reach what the command asks for. Give the key a role or a permission on its page in **Project Settings → Advanced → API Keys**: the message names the permissions that would let the request in.
 :::
 
@@ -222,6 +222,14 @@ An environment variable or a flag replaces the context's value. `env | grep ONEU
 
 :::details Request failed to the address
 `Error: Request failed to https://...` means the CLI could not reach OneUptime at that address. Check the URL with `oneuptime whoami`: it is the address you open OneUptime at, with `https://`, such as `https://oneuptime.com`.
+:::
+
+:::details The address answered, but not as OneUptime does
+`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them. With `API error (502)`, `(503)` or `(504)` before the address, a proxy in front of OneUptime got no answer from it: OneUptime may be starting or stopped. Try again in a minute.
+:::
+
+:::details The server's certificate was not accepted
+`Error: Request failed to https://... The server's certificate was not accepted` means the CLI does not trust the certificate the server showed: often one your company's own certificate authority signed, or one a proxy that inspects TLS shows. Put the authority's certificate in a PEM file and set `NODE_EXTRA_CA_CERTS` to its path: the CLI trusts it beside the system's certificates. `NODE_TLS_REJECT_UNAUTHORIZED=0` turns the check off, which you should do only to try something out. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Next steps

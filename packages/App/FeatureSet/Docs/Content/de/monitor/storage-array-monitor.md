@@ -185,11 +185,11 @@ Ein Kriterium löst nur aus, wenn die Bedingung für **jeden** Wert in seinem Fe
 | Capacity Above 90% | Kapazität | Kritisch | `powerstore_cap_physical_used_percent`, Max pro `appliance_id`, letzte 15 Minuten | > 90 — eine Appliance weist bald Schreibvorgänge ab; erholt sich bei ≤ 81 |
 | High Read Latency | Leistung | Warnung | `powerstore_perf_avg_read_latency`, Avg pro `appliance_id`, letzte 15 Minuten | > 5000 µs (5 ms); erholt sich bei ≤ 4500 |
 | High Write Latency | Leistung | Warnung | `powerstore_perf_avg_write_latency`, Avg pro `appliance_id`, letzte 15 Minuten | > 5000 µs (5 ms); erholt sich bei ≤ 4500 |
-| Drive Failed | Hardware | Kritisch | `powerstore_hardware_Drive_state`, Min pro `name`, letzte 10 Minuten | < 1 — ein Laufwerk ist ausgefallen oder wurde entfernt; erholt sich bei ≥ 1 |
+| Drive Failed | Hardware | Kritisch | `powerstore_hardware_drive_state`, Min pro `name`, letzte 10 Minuten | < 1 — ein Laufwerk ist ausgefallen oder wurde entfernt; erholt sich bei ≥ 1 |
 | Node Unhealthy | Hardware | Kritisch | `powerstore_hardware_node_state`, Min pro `name`, letzte 10 Minuten | < 1 — ein Knoten ist nicht Healthy; erholt sich bei ≥ 1 |
-| Power Supply Unhealthy | Hardware | Warnung | `powerstore_hardware_Power_Supply_state`, Min pro `name`, letzte 10 Minuten | < 1 — ein Netzteil ist ausgefallen oder ohne Strom; erholt sich bei ≥ 1 |
-| Fan Unhealthy | Hardware | Warnung | `powerstore_hardware_Fan_state`, Min pro `name`, letzte 10 Minuten | < 1 — ein Lüfter ist ausgefallen; erholt sich bei ≥ 1 |
-| Battery Unhealthy | Hardware | Warnung | `powerstore_hardware_Battery_state`, Min pro `name`, letzte 10 Minuten | < 1 — ein Batterie-Backup-Modul ist gestört; erholt sich bei ≥ 1 |
+| Power Supply Unhealthy | Hardware | Warnung | `powerstore_hardware_power_supply_state`, Min pro `name`, letzte 10 Minuten | < 1 — ein Netzteil ist ausgefallen oder ohne Strom; erholt sich bei ≥ 1 |
+| Fan Unhealthy | Hardware | Warnung | `powerstore_hardware_fan_state`, Min pro `name`, letzte 10 Minuten | < 1 — ein Lüfter ist ausgefallen; erholt sich bei ≥ 1 |
+| Battery Unhealthy | Hardware | Warnung | `powerstore_hardware_battery_state`, Min pro `name`, letzte 10 Minuten | < 1 — ein Batterie-Backup-Modul ist gestört; erholt sich bei ≥ 1 |
 | Drive Wearing Out | Hardware | Warnung | `powerstore_wear_metrics_by_drive`, Min pro `name`, letzte 15 Minuten | < 10 — einem Laufwerk bleiben weniger als 10 % seiner Ausdauer; erholt sich bei ≥ 11 |
 | NAS Server Not Started | Dateisysteme | Warnung | `powerstore_nas_server_operational_status`, Max pro `name`, letzte 10 Minuten | < 1 — ein NAS-Server ist gestoppt oder beeinträchtigt; erholt sich bei ≥ 1 |
 | Volume Not Ready | Array-Zustand | Warnung | `powerstore_volume_state`, Max pro `name`, letzte 15 Minuten | < 1 — ein Volume ist offline; erholt sich bei ≥ 1 |
@@ -212,7 +212,7 @@ Die eigenen Warnungen eines PowerStore kommen als Protokolle an, daher sind ihre
 | Template | Kategorie | Schweregrad | Beobachtet | Löst aus, wenn |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Verfügbarkeit | Kritisch | `netapp_cluster_new_status`, Count, letzte 10 Minuten | Keine Daten im gesamten Fenster — der Agent oder Harvest läuft nicht mehr, oder der Cluster antwortet Harvest nicht mehr; erholt sich, wenn wieder Daten eintreffen |
-| Cluster Not Healthy | Array-Zustand | Warnung | `netapp_cluster_new_status`, Max, letzte 10 Minuten | < 1 — ONTAP meldet den Cluster als nicht fehlerfrei; erholt sich bei ≥ 1 |
+| Cluster Not Healthy | Array-Zustand | Warnung | `netapp_cluster_new_status`, Min, letzte 10 Minuten | < 1 — ONTAP meldet den Cluster als nicht fehlerfrei; erholt sich bei ≥ 1 |
 | System Health Alert | Array-Zustand | Warnung | `netapp_health_support_alerts`, Max pro `name`, letzte 5 Minuten | > 0 — die Systemzustandsüberwachung von ONTAP hat eine Warnung ausgelöst (ein fehlender Pfad zu einem Shelf, ein Konnektivitätsproblem eines Knotens). Ein Vorfall pro Warnung; erholt sich, wenn ONTAP sie aufhebt |
 | Emergency EMS Event | Array-Zustand | Kritisch | `netapp_ems_events` gefiltert auf `severity=emergency`, Max pro `message`, letzte 1 Stunde, beliebiger Messwert | > 0 — ONTAP hat ein Ereignis der Stufe emergency protokolliert. Ein Vorfall pro Ereignis; erholt sich, wenn eine Stunde ohne weiteres Ereignis vergeht |
 | Alert EMS Event | Array-Zustand | Kritisch | `netapp_ems_events` gefiltert auf `severity=alert`, Max pro `message`, letzte 1 Stunde, beliebiger Messwert | > 0 — ONTAP hat ein Ereignis der Stufe alert protokolliert (ein Lüfter ist ausgefallen); erholt sich, wenn eine Stunde ohne weiteres Ereignis vergeht |
@@ -225,22 +225,22 @@ Die eigenen Warnungen eines PowerStore kommen als Protokolle an, daher sind ihre
 | High Read Latency | Leistung | Warnung | `netapp_cluster_read_latency`, Avg, letzte 15 Minuten | > 10000 µs (10 ms); erholt sich bei ≤ 9000 |
 | High Write Latency | Leistung | Warnung | `netapp_cluster_write_latency`, Avg, letzte 15 Minuten | > 10000 µs (10 ms); erholt sich bei ≤ 9000 |
 | Volume Latency Above 20 ms | Leistung | Warnung | `netapp_volume_read_latency`, Avg pro `volume` und `svm`, letzte 15 Minuten | > 20000 µs; erholt sich bei ≤ 18000 |
-| Node Not Healthy | Hardware | Kritisch | `netapp_node_new_status`, Max pro `node`, letzte 10 Minuten | < 1 — ONTAP meldet den Knoten als nicht fehlerfrei; erholt sich bei ≥ 1 |
+| Node Not Healthy | Hardware | Kritisch | `netapp_node_new_status`, Min pro `node`, letzte 10 Minuten | < 1 — ONTAP meldet den Knoten als nicht fehlerfrei; erholt sich bei ≥ 1 |
 | Takeover Not Possible | Hardware | Kritisch | `netapp_health_ha_alerts`, Max pro `node`, letzte 5 Minuten | > 0 — ein Knoten kann seinen HA-Partner nicht übernehmen, ein Ausfall würde den Speicher dieses Partners also offline nehmen; erholt sich, sobald er es wieder kann |
 | Disk Failed | Hardware | Kritisch | `netapp_health_disk_alerts` gefiltert auf `container_type=broken`, Max pro `disk`, letzte 5 Minuten | > 0 — ein Datenträger ist defekt; erholt sich, wenn er ersetzt ist |
 | Shelf Fault | Hardware | Kritisch | `netapp_health_shelf_alerts` gefiltert auf `severity=error`, Max pro `shelf`, letzte 5 Minuten | > 0 — ONTAP meldet einen Fehler an einem Festplatten-Shelf (ein Netzteil, ein Modul, ein Pfad); erholt sich, wenn ONTAP ihn aufhebt |
 | Node Fan Failed | Hardware | Warnung | `netapp_node_failed_fan`, Max pro `node`, letzte 10 Minuten | > 0 ausgefallene Lüfter; erholt sich bei ≤ 0 |
 | Node Power Supply Failed | Hardware | Kritisch | `netapp_node_failed_power`, Max pro `node`, letzte 10 Minuten | > 0 ausgefallene Netzteile; erholt sich bei ≤ 0 |
-| Shelf Power Supply Failed | Hardware | Kritisch | `netapp_shelf_psu_status`, Max pro `shelf`, letzte 10 Minuten | < 1 — das Netzteil eines Shelfs ist nicht normal; erholt sich bei ≥ 1 |
-| Shelf Fan Failed | Hardware | Warnung | `netapp_shelf_fan_status`, Max pro `shelf`, letzte 10 Minuten | < 1 — der Lüfter eines Shelfs ist nicht normal; erholt sich bei ≥ 1 |
+| Shelf Power Supply Failed | Hardware | Kritisch | `netapp_shelf_psu_status`, Min pro `shelf`, letzte 10 Minuten | < 1 — das Netzteil eines Shelfs ist nicht normal; erholt sich bei ≥ 1 |
+| Shelf Fan Failed | Hardware | Warnung | `netapp_shelf_fan_status`, Min pro `shelf`, letzte 10 Minuten | < 1 — der Lüfter eines Shelfs ist nicht normal; erholt sich bei ≥ 1 |
 | Ethernet Port Down | Hardware | Warnung | `netapp_health_network_ethernet_port_alerts`, Max pro `port` und `node`, letzte 5 Minuten | > 0 — ein aktivierter Ethernet-Port ist ausgefallen; erholt sich, wenn seine Verbindung wieder aktiv ist |
 | FC Port Link Failures | Hardware | Warnung | `netapp_fcp_link_failure`, Max pro `port` und `node`, letzte 15 Minuten | > 0 — die Verbindung eines Fibre-Channel-Ports ist im Fenster ausgefallen; erholt sich bei ≤ 0 |
 | SnapMirror Behind Schedule | Replikation | Warnung | `netapp_snapmirror_lag_time` geteilt durch `netapp_snapmirror_schedule_seconds`, Max pro `destination_location`, letzte 15 Minuten | > 1.5 — eine Beziehung ist mehr als anderthalb Zeitplanintervalle im Rückstand (bei einem stündlichen Zeitplan 90 Minuten); erholt sich bei ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replikation | Kritisch | `netapp_snapmirror_labels` gefiltert auf `healthy=false`, Max pro `destination_location`, letzte 5 Minuten | > 0 — ONTAP meldet die Beziehung als fehlerhaft, mit dem Grund in ihrem Label `unhealthy_reason`; erholt sich, wenn ONTAP sie als fehlerfrei meldet |
 | SnapMirror Lag Above 1 Day | Replikation | Warnung | `netapp_snapmirror_lag_time`, Max pro `destination_location`, letzte 15 Minuten | > 86400 s, unabhängig von ihrem Zeitplan; erholt sich bei ≤ 77760 |
-| Aggregate Offline | Verfügbarkeit | Kritisch | `netapp_aggr_new_status`, Max pro `aggr`, letzte 10 Minuten | < 1 — ein Aggregat ist nicht online, daher ist keines seiner Volumes erreichbar; erholt sich bei ≥ 1 |
-| Volume Offline | Verfügbarkeit | Warnung | `netapp_volume_new_status`, Max pro `volume` und `svm`, letzte 10 Minuten | < 1 — ein Volume ist nicht online; erholt sich bei ≥ 1 |
-| LUN Offline | Verfügbarkeit | Kritisch | `netapp_lun_new_status`, Max pro `lun`, `volume` und `svm`, letzte 10 Minuten | < 1 — eine LUN ist nicht online, und ihre Hosts haben den Datenträger verloren; erholt sich bei ≥ 1 |
+| Aggregate Offline | Verfügbarkeit | Kritisch | `netapp_aggr_new_status`, Min pro `aggr`, letzte 10 Minuten | < 1 — ein Aggregat ist nicht online, daher ist keines seiner Volumes erreichbar; erholt sich bei ≥ 1 |
+| Volume Offline | Verfügbarkeit | Warnung | `netapp_volume_new_status`, Min pro `volume` und `svm`, letzte 10 Minuten | < 1 — ein Volume ist nicht online; erholt sich bei ≥ 1 |
+| LUN Offline | Verfügbarkeit | Kritisch | `netapp_lun_new_status`, Min pro `lun`, `volume` und `svm`, letzte 10 Minuten | < 1 — eine LUN ist nicht online, und ihre Hosts haben den Datenträger verloren; erholt sich bei ≥ 1 |
 | SVM Stopped | Verfügbarkeit | Warnung | `netapp_svm_labels` gefiltert auf `state=stopped` und `type=data`, Max pro `svm`, letzte 10 Minuten | > 0 — eine Daten-SVM ist gestoppt; erholt sich, wenn sie wieder läuft. Die SVMs, die ONTAP für sich selbst behält, werden nie überwacht |
 
 ### PowerMax
@@ -276,7 +276,7 @@ Die eigenen Warnungen eines PowerStore kommen als Protokolle an, daher sind ihre
 | Capacity Above 80% | Kapazität | Warnung | `powerscale_ifs_used_percent`, Max, letzte 15 Minuten | > 80, einschließlich des für virtuelle Hot Spares zurückgehaltenen Platzes; erholt sich bei ≤ 72 |
 | Capacity Above 90% | Kapazität | Kritisch | `powerscale_ifs_used_percent`, Max, letzte 5 Minuten | > 90 — der Cluster steht kurz davor, Schreibvorgänge abzulehnen; erholt sich bei ≤ 81 |
 | Quota Near Its Limit | Kapazität | Warnung | `powerscale_quota_used_percent`, Max pro `quota`, letzte 15 Minuten | > 90 seines Hard-Limits oder, wenn es keines hat, seines Soft-Limits. Ein Vorfall pro Kontingent; erholt sich bei ≤ 81 |
-| Quota Full | Kapazität | Kritisch | `powerscale_quota_used_percent`, Max pro `quota`, letzte 5 Minuten | ≥ 100 — Schreibvorgänge unter dem Pfad des Kontingents schlagen bei einem Hard-Limit fehl. Ein Vorfall pro Kontingent; erholt sich bei < 90 |
+| Quota Full | Kapazität | Kritisch | `powerscale_quota_used_percent`, Max pro `quota`, letzte 15 Minuten | ≥ 100 — Schreibvorgänge unter dem Pfad des Kontingents schlagen bei einem Hard-Limit fehl. Ein Vorfall pro Kontingent; erholt sich bei < 90 |
 | High Protocol Latency | Leistung | Warnung | `powerscale_protocol_latency_microseconds`, Max pro `protocol`, letzte 10 Minuten | > 20000 µs (20 ms) auf dem langsamsten Knoten. Ein Vorfall pro Protokoll; erholt sich bei ≤ 18000 |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ Der Agent sendet alles, was das Array exportiert, und eine Sonde alles, was sie 
 | `powerstore_volume_state` | — | PowerStore | `count` | 1, solange ein Volume Ready ist, 0, solange es Initializing oder Offline ist oder gelöscht wird. Nach name gruppieren, um das Volume zu finden, das Hosts nicht erreichen. |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | Größe jedes Volumes, wie Hosts sie sehen, in Bytes. |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | Daten, die Hosts in jedes Volume geschrieben haben, in Bytes, vor Deduplizierung und Komprimierung. |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Leselatenz jedes Volumes in Mikrosekunden. Nach volume_id gruppieren, das den Namen des Volumes enthält, um das langsame Volume zu finden. |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Schreiblatenz jedes Volumes in Mikrosekunden. |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | Leseoperationen pro Sekunde jedes Volumes. |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | Schreiboperationen pro Sekunde jedes Volumes. |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Pro Sekunde aus jedem Volume gelesene Bytes. |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Pro Sekunde in jedes Volume geschriebene Bytes. |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Leselatenz jedes Volumes in Mikrosekunden. Nach volume_id gruppieren, das den Namen des Volumes enthält, um das langsame Volume zu finden. |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Schreiblatenz jedes Volumes in Mikrosekunden. |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | Leseoperationen pro Sekunde jedes Volumes. |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | Schreiboperationen pro Sekunde jedes Volumes. |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Pro Sekunde aus jedem Volume gelesene Bytes. |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Pro Sekunde in jedes Volume geschriebene Bytes. |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | Den Volumes jeder Volume-Gruppe bereitgestellte Kapazität, in Bytes. Nach name gruppieren. |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | Daten, die Hosts in die Volumes jeder Volume-Gruppe geschrieben haben, in Bytes, vor Deduplizierung und Komprimierung. |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Leselatenz über die Volumes jeder Volume-Gruppe, in Mikrosekunden. Nach volume_group_id gruppieren, das den Namen der Gruppe enthält. |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Schreiblatenz über die Volumes jeder Volume-Gruppe, in Mikrosekunden. |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | Lese- und Schreiboperationen pro Sekunde über die Volumes jeder Volume-Gruppe. |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Leselatenz über die Volumes jeder Volume-Gruppe, in Mikrosekunden. Nach volume_group_id gruppieren, das den Namen der Gruppe enthält. |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Schreiblatenz über die Volumes jeder Volume-Gruppe, in Mikrosekunden. |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | Lese- und Schreiboperationen pro Sekunde über die Volumes jeder Volume-Gruppe. |
 | `netapp_svm_new_status` | — | ONTAP | — | 1, solange eine SVM läuft — gruppieren Sie nach `svm` |
 | `netapp_svm_labels` | `state=stopped`, `type=data` | ONTAP | — | Eine Serie pro Daten-SVM, die gestoppt ist |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | Belegter Anteil des Speicherplatzes jedes Volumes, wie `volume show` ihn meldet — gruppieren Sie nach `volume` und `svm` |
@@ -624,22 +624,22 @@ Der Agent sendet alles, was das Array exportiert, und eine Sonde alles, was sie 
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | Fehler pro Sekunde an jeder Ethernet- und Fibre-Channel-Schnittstelle — anhaltende Fehler bedeuten meist ein defektes Kabel, eine defekte Optik oder einen defekten Switch-Port                              |
 | `purefb_hardware_health`                      | —                                | FlashBlade | —          | Zustand jeder Hardwarekomponente (Blades, Fabric-Module, Netzteile, Lüfter, ...): 1 = gesund, 2 = unbenutzt, 0 = nicht gesund. Nehmen Sie das Minimum pro `name`                                              |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 1, solange ein Knoten einer Appliance Healthy ist, 0 in jedem anderen Zustand, den sein Label state nennt (Failed, Disconnected, Initializing ...). Nach name und appliance_id gruppieren. |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 1, solange ein Laufwerk Healthy ist, 0, wenn es ausgefallen, entfernt oder nicht bereit ist. Nach name gruppieren, um einen Vorfall pro Laufwerk auszulösen. |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 1, solange ein Laufwerk Healthy ist, 0, wenn es ausgefallen, entfernt oder nicht bereit ist. Nach name gruppieren, um einen Vorfall pro Laufwerk auszulösen. |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | Verbleibender Anteil der Schreibausdauer jedes Laufwerks, in Prozent. Ein Laufwerk nahe 0 ist nahe am Ende seiner Lebensdauer: Planen Sie seinen Austausch. |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 1, solange das Lüftermodul eines Knotens Healthy ist, 0, wenn es ausgefallen oder entfernt ist. |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 1, solange das Netzteil eines Knotens Healthy ist, 0, wenn es ausgefallen, ohne Eingangsstrom oder getrennt ist. |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 1, solange das Batterie-Backup-Modul eines Knotens Healthy ist, 0, wenn es gestört oder getrennt ist. |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 1, solange das Lüftermodul eines Knotens Healthy ist, 0, wenn es ausgefallen oder entfernt ist. |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 1, solange das Netzteil eines Knotens Healthy ist, 0, wenn es ausgefallen, ohne Eingangsstrom oder getrennt ist. |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 1, solange das Batterie-Backup-Modul eines Knotens Healthy ist, 0, wenn es gestört oder getrennt ist. |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 1, solange die Verbindung eines Fibre-Channel-Ports besteht, 0, solange sie getrennt ist, was bei einem Port ohne Kabel immer der Fall ist. Nach fc_port_id gruppieren, das den Namen des Ports enthält. |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 1, solange die Verbindung eines Ethernet-Ports besteht, 0, solange sie getrennt ist. Nach eth_port_id gruppieren, das den Namen des Ports enthält. |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Lesevorgangs über jeden Fibre-Channel-Port, in Mikrosekunden. |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Schreibvorgangs über jeden Fibre-Channel-Port, in Mikrosekunden. |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | Lese- und Schreiboperationen pro Sekunde über jeden Fibre-Channel-Port. |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Pro Sekunde über jeden Fibre-Channel-Port gelesene und geschriebene Bytes. |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Pro Sekunde an jedem Fibre-Channel-Port empfangene Frames mit ungültiger CRC. Anhaltende Fehler bedeuten meist ein defektes Kabel, eine defekte Optik oder einen defekten Switch-Port. |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Verbindungsausfälle pro Sekunde an jedem Fibre-Channel-Port. Jeder ist einen Blick auf Kabel, Optik und Switch des Ports wert. |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Pro Sekunde an jedem Ethernet-Port empfangene Bytes. |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Pro Sekunde an jedem Ethernet-Port gesendete Bytes. |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Pro Sekunde an jedem Ethernet-Port mit CRC-Fehler empfangene Pakete. Anhaltende Fehler bedeuten meist ein defektes Kabel, eine defekte Optik oder einen defekten Switch-Port. |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Lesevorgangs über jeden Fibre-Channel-Port, in Mikrosekunden. |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Schreibvorgangs über jeden Fibre-Channel-Port, in Mikrosekunden. |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | Lese- und Schreiboperationen pro Sekunde über jeden Fibre-Channel-Port. |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Pro Sekunde über jeden Fibre-Channel-Port gelesene und geschriebene Bytes. |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Pro Sekunde an jedem Fibre-Channel-Port empfangene Frames mit ungültiger CRC. Anhaltende Fehler bedeuten meist ein defektes Kabel, eine defekte Optik oder einen defekten Switch-Port. |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Verbindungsausfälle pro Sekunde an jedem Fibre-Channel-Port. Jeder ist einen Blick auf Kabel, Optik und Switch des Ports wert. |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Pro Sekunde an jedem Ethernet-Port empfangene Bytes. |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Pro Sekunde an jedem Ethernet-Port gesendete Bytes. |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Pro Sekunde an jedem Ethernet-Port mit CRC-Fehler empfangene Pakete. Anhaltende Fehler bedeuten meist ein defektes Kabel, eine defekte Optik oder einen defekten Switch-Port. |
 | `netapp_node_new_status` | — | ONTAP | — | 1, solange ONTAP einen Knoten als fehlerfrei meldet — gruppieren Sie nach `node` |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | Wie ausgelastet die Prozessoren jedes Knotens sind |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | Ausgefallene Lüfter jedes Knotens |
@@ -707,16 +707,16 @@ Der Agent sendet alles, was das Array exportiert, und eine Sonde alles, was sie 
 | `purefb_file_systems_space_bytes`              | `space=total_physical`        | FlashBlade | `bytes` | Physischer Platz, den jedes Dateisystem belegt                                               |
 | `purefb_file_systems_space_bytes`              | `space=available_ratio`       | FlashBlade | `ratio` | Noch verfügbarer Anteil der bereitgestellten Größe jedes Dateisystems, 0 bis 1 — nahe 0 ist sein Kontingent fast erschöpft |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | 1, solange ein NAS-Server Started ist, 0, solange er Stopped, Starting, Stopping, übernommen oder Degraded ist (er läuft ohne seinen Ersatzknoten). Nach name gruppieren. |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Lesevorgangs, den jeder NAS-Server bedient, in Mikrosekunden. Nach nas_id gruppieren, das den Namen des Servers enthält. |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Schreibvorgangs, den jeder NAS-Server bedient, in Mikrosekunden. |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | Lese- und Schreiboperationen pro Sekunde, die jeder NAS-Server bedient. |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Lesevorgangs, den jeder NAS-Server bedient, in Mikrosekunden. Nach nas_id gruppieren, das den Namen des Servers enthält. |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Schreibvorgangs, den jeder NAS-Server bedient, in Mikrosekunden. |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | Lese- und Schreiboperationen pro Sekunde, die jeder NAS-Server bedient. |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | Anteil der belegten Größe jedes Dateisystems, in Prozent: sein logisch belegter Speicher geteilt durch seine bereitgestellte Größe. Nach name gruppieren. |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | Größe jedes Dateisystems, wie Clients sie sehen, in Bytes. |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | Daten, die Clients in jedes Dateisystem geschrieben haben, in Bytes. |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Lesevorgangs aus jedem Dateisystem, in Mikrosekunden. Nach name gruppieren. |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Schreibvorgangs in jedes Dateisystem, in Mikrosekunden. |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Leseoperationen pro Sekunde jedes Dateisystems. |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Schreiboperationen pro Sekunde jedes Dateisystems. |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Lesevorgangs aus jedem Dateisystem, in Mikrosekunden. Nach name gruppieren. |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | Durchschnittliche Latenz eines Schreibvorgangs in jedes Dateisystem, in Mikrosekunden. |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Leseoperationen pro Sekunde jedes Dateisystems. |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Schreiboperationen pro Sekunde jedes Dateisystems. |
 
 ### Buckets
 
@@ -759,7 +759,7 @@ Ein Monitor, den Sie nicht aus einer Vorlage bauen, beginnt mit zwei Kriterien:
 | 2 | Prüfen, ob _Monitorname_ online ist | Die erste Abfrage hat Daten | Markiert den Monitor als **Betriebsbereit**. |
 
 > [!IMPORTANT]
-> Ein Wert von `0` sind Daten: Eine Metrik, die oft null ist, etwa Neustarts oder Fehler, setzt den Monitor nicht auf offline. Um bei einem Wert benachrichtigt zu werden, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Kommen gar keine Daten an und trifft kein Kriterium zu, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Zeit, in der OneUptime selbst keine Daten empfing, gilt nie als fehlende Daten: Eine Prüfung, deren Zeitfenster solche Zeit enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
+> Ein Wert von `0` sind Daten: Eine Metrik, die oft null ist, etwa Neustarts oder Fehler, setzt den Monitor nicht auf offline. Um bei einem Wert benachrichtigt zu werden, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Kommen gar keine Daten an und trifft kein Kriterium zu, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Dasselbe gilt für eine einzelne Ressource, die verstummt, während andere berichten, bis sie wieder berichtet, archiviert wird oder 24 Stunden lang still war. Zeit, in der OneUptime selbst keine Daten empfing, gilt nie als fehlende Daten: Eine Prüfung, deren Zeitfenster solche Zeit enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` ist der `storage.array.name` des Arrays - der `STORAGE_ARRAY_NAME`, mit dem der Agent gestartet wurde -, nicht seine OneUptime-ID. `storageSystem` ist `purestorage.flasharray`, `purestorage.flashblade` oder `netapp.ontap`. Es entscheidet, welchen Katalog und welche Vorlagen das Formular zeigt und welches Label ein Volume- oder Hardwarefilter liest.
+`arrayIdentifier` ist der `storage.array.name` des Arrays - der `STORAGE_ARRAY_NAME`, mit dem der Agent gestartet wurde -, nicht seine OneUptime-ID. `storageSystem` ist `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` oder `hpe.nimble`. Es entscheidet, welchen Katalog und welche Vorlagen das Formular zeigt und welches Label ein Volume- oder Hardwarefilter liest.
 
 ## Fehlerbehebung
 

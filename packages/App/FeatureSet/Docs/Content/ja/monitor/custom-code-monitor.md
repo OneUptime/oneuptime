@@ -223,18 +223,20 @@ return {
 
 | 名前 | 内容 |
 | --- | --- |
-| `axios` | Promise ベースの HTTP クライアントです。`axios(...)` のほか、`axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request`、`create` を呼び出せます。リクエストとレスポンスのサイズには上限があり (それぞれ 10 MB)、リダイレクトはたどらず、プローブのプロキシは使いません。 |
-| `crypto` | `createHash` と `createHmac` (`update()` を 1 回呼んでから `digest()`)、`randomBytes`、`randomInt`、`randomUUID`。Node.js の `crypto` モジュールではないので、暗号化や署名はありません。 |
+| `axios` | Promise ベースの HTTP クライアントです。`axios(...)` のほか、`axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request`、`create` を呼び出せます。1 回の実行のリクエストは合計 10 MB まで、レスポンスも合計 10 MB までで、リダイレクトはたどらず、プローブのプロキシは使いません。 |
+| `crypto` | `createHash` と `createHmac` (データの各部分ごとに `update()` を呼んでから `digest()`)、`randomBytes`、`randomInt`、`randomUUID`。Node.js の `crypto` モジュールではないので、暗号化や署名はありません。 |
 | `http`、`https` | `axios` に渡すための `Agent` クラスだけです。たとえば `httpsAgent: new https.Agent({ rejectUnauthorized: false })` のように使います。`request` や `get` はありません。 |
 | `console.log` | デバッグ用にデータを記録します。あるのは `console.log` だけで、`console.error` などはありません。 |
 | `oneuptime.captureMetric` | カスタムメトリクスを記録します。[カスタムメトリクス](#カスタムメトリクス) を参照してください。 |
 | `oneuptime.getTotpCode` | ワンタイムコードのシークレットの現在のコードを作ります：`await oneuptime.getTotpCode("NAME")`。[モニター シークレットを使う](#モニター-シークレットを使う) を参照してください。 |
 | `setTimeout`、`clearTimeout`、`sleep(ms)` | スクリプト内で待機します。待機がスクリプトのタイムアウトを超えることはありません。 |
 
+言語そのものは完全です。現在の JavaScript にあるものはすべて使え、`Intl` もすべての言語とタイムゾーンに対応しています。`Temporal`、`WebAssembly`、`Atomics`、モジュール (`import`) は意図的に省いています。`Intl.Segmenter` は、中国語、日本語、タイ語、ラオス語、クメール語、ビルマ語のテキストを独自の辞書で単語に分けるので、まれな単語はブラウザーとは違う位置で区切られることがあります。
+
 ## 考慮事項
 
 - **タイムアウト。** 60 秒を超えて実行されたスクリプトは停止され、チェックは "Script execution timed out" で失敗します。セルフホストのプローブでは、`PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` で上限を変更できます。
-- **メモリ。** 実行ごとに、メモリ上限が 128 MB の専用サンドボックスが割り当てられます。
+- **メモリ。** 実行ごとに、メモリ上限が 128 MB の専用サンドボックスが割り当てられます。2 MB を超えるメモリが必要な実行は、プローブが全スクリプト用に持つ 512 MB から残りを取ります。ほかの実行がそれを使っている間は、それらが終わるまで待ち、この待ち時間はタイムアウトには数えられません。
 - **リダイレクト。** `axios` はリダイレクトをたどらないので、リダイレクトする URL ではリクエストが失敗します。最終的な URL を使ってください。
 
 ## トラブルシューティング

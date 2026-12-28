@@ -38,6 +38,11 @@ import {
   useIncidentPublicNotes,
 } from "../hooks/useIncidentPublicNotes";
 import {
+  useIncidentPostmortem,
+  useIncidentPostmortemActionItems,
+} from "../hooks/useIncidentPostmortem";
+import { useNow } from "../hooks/useNow";
+import {
   changeIncidentState,
   updateIncidentRootCauseAndRemediation,
 } from "../api/incidents";
@@ -85,7 +90,6 @@ import { QueryClient, useQueryClient } from "@tanstack/react-query";
 import AddNoteModal, { type NoteVisibility } from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
-import GradientButton from "../components/GradientButton";
 import MarkdownEditorSheet from "../components/MarkdownEditorSheet";
 import StatePickerSheet from "../components/StatePickerSheet";
 import {
@@ -95,6 +99,7 @@ import {
   SeverityPickerSheet,
 } from "../components/CommanderActionSheets";
 import {
+  CommanderActionGrid,
   DetailHeaderIconButton,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
@@ -107,11 +112,13 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
+  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
 import NotesSection from "../components/NotesSection";
 import RootCauseCard from "../components/RootCauseCard";
+import PostmortemSection from "../components/PostmortemSection";
 import MarkdownContent from "../components/MarkdownContent";
 import { useHaptics } from "../hooks/useHaptics";
 import { useToast } from "../components/Toast";
@@ -176,6 +183,12 @@ export default function IncidentDetailScreen({
   );
   const { data: videoCalls, refetch: refetchVideoCalls } =
     useIncidentVideoCalls(projectId, incidentId);
+  const { data: postmortem, refetch: refetchPostmortem } =
+    useIncidentPostmortem(projectId, incidentId);
+  const { data: postmortemActionItems, refetch: refetchPostmortemActionItems } =
+    useIncidentPostmortemActionItems(projectId, incidentId);
+  // Whether an action item is overdue changes at midnight, not every second.
+  const now: number = useNow(60 * 1000);
 
   const currentUserId: string | null = useOptionalCurrentUserId();
   const { successFeedback, errorFeedback } = useHaptics();
@@ -262,6 +275,8 @@ export default function IncidentDetailScreen({
       refetchPublicNotes(),
       refetchMembers(),
       refetchVideoCalls(),
+      refetchPostmortem(),
+      refetchPostmortemActionItems(),
       queryClient.invalidateQueries({
         queryKey: ["record-owners", "incidents", projectId, incidentId],
       }),
@@ -969,16 +984,10 @@ export default function IncidentDetailScreen({
               marginBottom: spacing.lg,
               borderRadius: radius.lg,
               borderWidth: 1,
-              borderColor: withAlpha(theme.colors.actionPrimary, 0.35),
+              borderColor: theme.colors.borderSubtle,
               backgroundColor: pressed
-                ? withAlpha(
-                    theme.colors.actionPrimary,
-                    theme.dark ? 0.24 : 0.14,
-                  )
-                : withAlpha(
-                    theme.colors.actionPrimary,
-                    theme.dark ? 0.14 : 0.08,
-                  ),
+                ? theme.colors.backgroundTertiary
+                : theme.colors.backgroundElevated,
               ...elevation("card", theme.dark),
             };
           }}
@@ -990,13 +999,13 @@ export default function IncidentDetailScreen({
               borderRadius: radius.md,
               alignItems: "center",
               justifyContent: "center",
-              backgroundColor: theme.colors.actionPrimary,
+              backgroundColor: theme.colors.cardAccent,
             }}
           >
             <Ionicons
-              name="videocam-outline"
+              name="videocam"
               size={20}
-              color={theme.colors.textInverse}
+              color={theme.colors.actionPrimary}
             />
           </View>
           <View style={{ flex: 1, gap: 2 }}>
@@ -1019,104 +1028,108 @@ export default function IncidentDetailScreen({
                 : "Tap to join video bridge"}
             </Text>
           </View>
-          <Text
+          <View
             style={{
-              ...typography.subhead,
-              fontWeight: "700",
-              color: theme.colors.actionPrimary,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.xs,
+              paddingHorizontal: spacing.md,
+              paddingVertical: spacing.xs + 2,
+              borderRadius: radius.pill,
+              backgroundColor: theme.colors.actionPrimary,
             }}
           >
-            Join Call
-          </Text>
+            <Text
+              style={{
+                ...typography.footnote,
+                fontWeight: "600",
+                color: theme.colors.textInverse,
+              }}
+            >
+              Join Call
+            </Text>
+            <Ionicons
+              name="arrow-forward"
+              size={13}
+              color={theme.colors.textInverse}
+            />
+          </View>
         </Pressable>
       ) : null}
-      <View
+      <CommanderActionGrid
         testID="incident-commander-actions"
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: spacing.sm,
-          marginBottom: spacing.xl,
-        }}
-      >
-        {states && states.length > 1 ? (
-          <GradientButton
-            testID="incident-change-state-button"
-            label={isResolved ? "Reopen" : "State"}
-            accessibilityLabel={
-              isResolved ? "Reopen incident" : "Change incident state"
-            }
-            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
-            variant="secondary"
-            size="sm"
-            disabled={changingState}
-            onPress={() => {
-              setStateSheetVisible(true);
-            }}
-          />
-        ) : null}
-        <GradientButton
-          testID="incident-change-severity-button"
-          label="Severity"
-          accessibilityLabel="Change incident severity"
-          icon="flame-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setSeveritySheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-manage-owners-button"
-          label="Owners"
-          accessibilityLabel="Manage incident owners"
-          icon="people-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setOwnersSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-manage-labels-button"
-          label="Labels"
-          accessibilityLabel="Manage incident labels"
-          icon="pricetags-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setLabelsSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-page-oncall-button"
-          label="Page On-Call"
-          accessibilityLabel="Page on-call policy"
-          icon="megaphone-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setPageOnCallSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-public-update-button"
-          label="Status Update"
-          accessibilityLabel="Post public status page update"
-          icon="globe-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            openNoteModal("public");
-          }}
-        />
-      </View>
+        items={[
+          ...(states && states.length > 1
+            ? [
+                {
+                  testID: "incident-change-state-button",
+                  label: isResolved ? "Reopen" : "State",
+                  accessibilityLabel: isResolved
+                    ? "Reopen incident"
+                    : "Change incident state",
+                  icon: (isResolved
+                    ? "refresh-outline"
+                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  disabled: changingState,
+                  onPress: () => {
+                    setStateSheetVisible(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            testID: "incident-change-severity-button",
+            label: "Severity",
+            accessibilityLabel: "Change incident severity",
+            icon: "flame-outline",
+            onPress: () => {
+              setSeveritySheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-manage-owners-button",
+            label: "Owners",
+            accessibilityLabel: "Manage incident owners",
+            icon: "people-outline",
+            onPress: () => {
+              setOwnersSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-manage-labels-button",
+            label: "Labels",
+            accessibilityLabel: "Manage incident labels",
+            icon: "pricetags-outline",
+            onPress: () => {
+              setLabelsSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-page-oncall-button",
+            label: "Page On-Call",
+            accessibilityLabel: "Page on-call policy",
+            icon: "megaphone-outline",
+            onPress: () => {
+              setPageOnCallSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-public-update-button",
+            label: "Status Update",
+            accessibilityLabel: "Post public status page update",
+            icon: "globe-outline",
+            onPress: () => {
+              openNoteModal("public");
+            },
+          },
+        ]}
+      />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
       ) : null}
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         {incident.declaredAt ? (
           <ResponseInfoRow
             label="Declared"
@@ -1283,7 +1296,6 @@ export default function IncidentDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Root Cause"
-        iconName="bulb-outline"
         actionLabel={rootCauseText ? "Edit" : undefined}
         onAction={
           rootCauseText
@@ -1303,7 +1315,6 @@ export default function IncidentDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Remediation Notes"
-        iconName="medkit-outline"
         actionLabel={remediationNotesText ? "Edit" : undefined}
         onAction={
           remediationNotesText
@@ -1323,6 +1334,20 @@ export default function IncidentDetailScreen({
           }}
         />
       </ResponseSection>
+      <PostmortemSection
+        postmortem={postmortem}
+        actionItems={postmortemActionItems}
+        currentUserId={currentUserId}
+        now={new Date(now)}
+        onOpenOnWeb={() => {
+          void openRecordInWeb({
+            kind: "incident",
+            projectId,
+            recordId: incidentId,
+            page: "postmortem",
+          });
+        }}
+      />
       {(publicNotes && publicNotes.length > 0) ||
       pendingPublicNotes.length > 0 ? (
         <View style={{ marginBottom: spacing.xl }}>
@@ -1350,7 +1375,6 @@ export default function IncidentDetailScreen({
               }
             }}
             title="Status Page Updates"
-            iconName="globe-outline"
             actionLabel="Post Update"
             testIDPrefix="public-notes"
             badgeLabel="Public"
@@ -1395,11 +1419,7 @@ export default function IncidentDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection
-          title="Activity Feed"
-          iconName="pulse-outline"
-          count={feed.length}
-        >
+        <ResponseSection title="Activity Feed" count={feed.length}>
           <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}

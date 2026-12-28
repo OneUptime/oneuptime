@@ -335,7 +335,7 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
       <div className="flex flex-col items-center justify-center w-full h-full gap-1.5">
         <div className="w-10 h-10 rounded-full bg-indigo-50 flex items-center justify-center">
           <div className="h-5 w-5 text-indigo-300">
-            <Icon icon={IconProp.ChartBar} />
+            <Icon icon={IconProp.ChartBar} className="h-5 w-5" />
           </div>
         </div>
         <p className={DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}>

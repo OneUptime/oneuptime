@@ -21,7 +21,7 @@ flowchart TB
     ou -->|"faas.name"| fn["توابع بدون سرور<br/>یکی برای هر سرویس"]
 ```
 
-تشخیص‌دهندهٔ منبع GCP در اپن‌تلمتری، سرور فراداده و متغیرهای محیطی `K_SERVICE` و `K_REVISION` را می‌خواند و این‌ها را تنظیم می‌کند:
+تشخیص‌دهندهٔ منبع GCP در OpenTelemetry، سرور فراداده و متغیرهای محیطی `K_SERVICE` و `K_REVISION` را می‌خواند و این‌ها را تنظیم می‌کند:
 
 | ویژگی | مقدار روی Cloud Run | کاربرد |
 | ------------------ | ------------------------------ | ----------------------------------------------------------------------------------------- |
@@ -41,11 +41,11 @@ flowchart TB
 
 - **یک کلید دریافت داده.** در **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** یک کلید **سرور** بسازید و توکن آن را کپی کنید.
 - **`gcloud`**، واردشده به پروژه، با API Secret Manager روشن: `gcloud services enable secretmanager.googleapis.com`.
-- **برنامهٔ شما که با یک SDK اپن‌تلمتری ابزارگذاری شده** و OTLP صادر می‌کند.
+- **برنامهٔ شما که با یک SDK OpenTelemetry ابزارگذاری شده** و OTLP صادر می‌کند.
 
 ## انتخاب این‌که تله‌متری چگونه از سرویس خارج شود
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | کالکتور جانبی |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------- |
 | کانتینر اضافه | هیچ | `otel-collector` در سرویس |
 | مناسب برای | یک سرویس، و jobهای Cloud Run | چند سرویس در یک پروژه، یا SDKای که نمی‌تواند تشخیص‌دهنده اجرا کند |
@@ -75,7 +75,7 @@ gcloud secrets add-iam-policy-binding oneuptime-otlp-headers \
 ```
 
 Cloud Run مقدار یک راز را همان‌طور که هست در متغیر می‌گذارد، و `OTEL_EXPORTER_OTLP_HEADERS` به کل جفت `name=value` نیاز دارد، پس این راز کل سرآیند را نگه می‌دارد.
-@tab Sidecar collector
+@tab کالکتور جانبی
 ```bash
 printf '%s' "YOUR_TELEMETRY_INGESTION_TOKEN" | gcloud secrets create oneuptime-ingestion-token \
   --data-file=- \
@@ -127,7 +127,7 @@ gcloud run services update checkout-api --region us-central1 \
 ```
 
 پیشوند `^@^` باعث می‌شود `gcloud` فهرست آن پرچم را به‌جای `,` روی `@` تقسیم کند. بدون آن، `gcloud` مقدار `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,gcp` را در هر ویرگول می‌شکند و با `Bad syntax for dict arg [host]` شکست می‌خورد.
-@tab Sidecar collector
+@tab کالکتور جانبی
 1. **Google Cloud console → Cloud Run → click the service → Edit & deploy new revision**.
 2. در زبانهٔ **Containers** کانتینر خود را باز کنید و به **Variables & Secrets** بروید. متغیرهای برنامهٔ زیر را اضافه کنید.
 3. روی **+ Add container** کلیک کنید. نشانی ایمیج کانتینر را `otel/opentelemetry-collector-contrib:latest` بگذارید و زیر **Container command and arguments** آرگومان `--config=env:OTEL_COLLECTOR_CONFIG` را اضافه کنید.
@@ -217,12 +217,15 @@ spec:
                   resourcedetection:
                     detectors: [env, gcp]
                     timeout: 5s
-                  batch: {}
                 exporters:
                   otlphttp/oneuptime:
                     endpoint: https://oneuptime.com/otlp
                     headers:
                       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+                    sending_queue:
+                      sizer: items
+                      queue_size: 100000
+                      batch: {}
                 extensions:
                   health_check:
                     endpoint: 0.0.0.0:13133
@@ -231,15 +234,15 @@ spec:
                   pipelines:
                     traces:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
                     metrics:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
                     logs:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
           startupProbe:
             httpGet:

@@ -150,7 +150,7 @@ Elk verzoek in een test heeft een deadline van 20 seconden. Een test importeert 
 
 ## Beveiligingsgebeurtenissen naar Splunk sturen
 
-OneUptime kan wat het vindt ook naar Splunk sturen, via de HTTP Event Collector (HEC), zodat je zoekopdrachten en dashboards de detecties van OneUptime naast die van jezelf zien. Elke beveiligingsgebeurtenis is één HEC-gebeurtenis met de sourcetype `oneuptime:security`, met velden die heten zoals het Common Information Model van Splunk ze noemt: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` en `severity`.
+OneUptime kan wat het vindt ook naar Splunk sturen, via de HTTP Event Collector (HEC), zodat je zoekopdrachten en dashboards de detecties van OneUptime naast die van jezelf zien. Elke beveiligingsgebeurtenis is één HEC-gebeurtenis met de sourcetype `oneuptime:security`, met velden die heten zoals het Common Information Model van Splunk ze noemt: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` en `severity`. Bij een aanmelding is `action` `success` of `failure`, bij elke andere gebeurtenis `allowed` of `blocked`.
 
 :::steps
 ### Een HEC-token maken
@@ -159,7 +159,7 @@ Open in Splunk Web **Settings → Data inputs → HTTP Event Collector** en klik
 
 ### De bestemming toevoegen
 
-Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Splunk onder **SIEM** en klik op **Volgende**. Vul de **HEC-URL** in en plak het token in **HEC-token**. **Index** en **Brontype** zijn optioneel: leeg gelaten gaan gebeurtenissen naar de standaardindex van het token met de sourcetype `oneuptime:security`.
+Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Splunk onder **SIEM** en klik op **Volgende**. Vul de **HEC-URL** in en plak het token in **HEC-token**. **Index** en **Brontype** zijn optioneel: leeg gelaten gaan gebeurtenissen naar de standaardindex van het token met de sourcetype `oneuptime:security`. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ### Een testgebeurtenis verzenden en beginnen met verzenden
 
@@ -167,7 +167,11 @@ Klik op **Testgebeurtenis verzenden**: één informatieve gebeurtenis gaat met d
 :::
 
 - De **HEC-URL** moet `https` gebruiken, met een certificaat dat OneUptime vertrouwt: certificaatcontroles worden nooit overgeslagen.
-- Gebeurtenissen gaan in batches van maximaal 500. Een gebeurtenis die Splunk weigert, wordt weggelaten en genoemd in **Fout bekijken**, een drukke collector (`503`) wordt opnieuw geprobeerd, en een geweigerd token of een geweigerde index stopt het verzenden totdat je het oplost.
+- Gebeurtenissen gaan in batches van maximaal 500, en een drukke collector (`503`) wordt opnieuw geprobeerd.
+- Een gebeurtenis die Splunk weigert, wordt genoemd in **Fout bekijken**, en de **Status** staat op **Sommige gebeurtenissen niet verzonden**. OneUptime verzendt haar na vijf minuten opnieuw, daarna minder vaak, maximaal 7 dagen lang; er wachten maximaal 200 gebeurtenissen tegelijk.
+- Als Splunk niet antwoordt, of de instellingen of elke gebeurtenis weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Splunk antwoordde. Na een uur krijgen je Beveiligingsbeheerders, of je Projecteigenaren als die er niet zijn, een e-mail.
+- Wat meer dan een dag geleden is binnengekomen en nog niet verzonden kon worden, wordt niet meer verzonden. **Fout bekijken** zegt hoeveel gebeurtenissen dat waren en wanneer ze binnenkwamen.
+- Een gebeurtenis die meer dan een dag nadat ze gebeurde binnenkomt, bijvoorbeeld van een laptop die offline was, wordt niet verzonden. **Fout bekijken** zegt hoeveel dat er waren en wanneer ze binnenkwamen.
 - Notable events die OneUptime uit Splunk heeft geïmporteerd, worden nooit naar Splunk teruggestuurd.
 
 ## Problemen oplossen

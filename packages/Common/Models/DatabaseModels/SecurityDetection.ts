@@ -10,8 +10,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -26,7 +24,6 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import SecurityDetectionSource from "../../Types/SecurityCase/SecurityDetectionSource";
 import OcsfSeverity from "../../Types/SecurityEvent/OcsfSeverity";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One signal in a case: a detection rule's match for one group, a
@@ -83,9 +80,6 @@ const columnAccess: {
 })
 @CrudApiEndpoint(new Route("/security-detection"))
 @OwnedThrough("securityCaseId", SecurityCase)
-@Entity({
-  name: "SecurityDetection",
-})
 @TableMetadata({
   tableName: "SecurityDetection",
   singularName: "Security Detection",
@@ -94,8 +88,12 @@ const columnAccess: {
   tableDescription:
     "A signal inside a security case: a detection rule's match, a threat intelligence hit, or an alert from a connected security product, with how often it fired.",
 })
-@Index(["projectId", "fingerprint"])
-@Index(["securityCaseId", "lastSeenAt"])
+/*
+ * Deleting a threat intelligence feed or a security event connection clears
+ * it from the detections it raised (ON DELETE SET NULL). Without an index
+ * the database reads the whole table to find them, inside the delete
+ * (#12206). Partial, so a row that names neither costs no entry.
+ */
 export default class SecurityDetection extends BaseModel {
   @ColumnAccessControl(columnAccess)
   @TableColumn({
@@ -105,33 +103,15 @@ export default class SecurityDetection extends BaseModel {
     title: "Project",
     description: "Relation to the project this detection belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this detection belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -143,33 +123,15 @@ export default class SecurityDetection extends BaseModel {
     title: "Security Case",
     description: "The case this detection belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Security Case ID",
     description: "ID of the case this detection belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityCaseId?: ObjectID = undefined;
 
@@ -182,11 +144,6 @@ export default class SecurityDetection extends BaseModel {
     description:
       "What fired, about what: the rule's name and the value it grouped on.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public title?: string = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -195,10 +152,6 @@ export default class SecurityDetection extends BaseModel {
     type: TableColumnType.Markdown,
     title: "Description",
     description: "What the detection saw, in Markdown.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
   })
   public description?: string = undefined;
 
@@ -214,12 +167,6 @@ export default class SecurityDetection extends BaseModel {
     defaultValue: OcsfSeverity.Medium,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: OcsfSeverity.Medium,
-  })
   public severity?: OcsfSeverity = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -231,11 +178,6 @@ export default class SecurityDetection extends BaseModel {
     title: "Source",
     description:
       "What raised it: a Detection Rule, Threat Intel, a Connected Product, Entity Risk, or a person (Manual).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public source?: SecurityDetectionSource = undefined;
 
@@ -252,11 +194,6 @@ export default class SecurityDetection extends BaseModel {
     description:
       "Identifies the same signal across repeats: the source and what it fired for.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public fingerprint?: string = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -268,11 +205,6 @@ export default class SecurityDetection extends BaseModel {
     description:
       "The name of what fired: the detection rule, the threat intel feed, or the connected product's own rule.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public ruleName?: string = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -283,32 +215,14 @@ export default class SecurityDetection extends BaseModel {
     title: "Detection Rule",
     description: "The detection rule that fired, for a rule's detection.",
   })
-  @ManyToOne(
-    () => {
-      return DetectionRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "detectionRuleId" })
   public detectionRule?: DetectionRule = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
     title: "Detection Rule ID",
     description: "ID of the detection rule that fired.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public detectionRuleId?: ObjectID = undefined;
 
@@ -320,18 +234,6 @@ export default class SecurityDetection extends BaseModel {
     title: "Threat Intel Feed",
     description: "The feed whose indicator matched, for a threat intel hit.",
   })
-  @ManyToOne(
-    () => {
-      return ThreatIntelFeed;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "threatIntelFeedId" })
   public threatIntelFeed?: ThreatIntelFeed = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -340,11 +242,6 @@ export default class SecurityDetection extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Threat Intel Feed ID",
     description: "ID of the feed whose indicator matched.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public threatIntelFeedId?: ObjectID = undefined;
 
@@ -357,18 +254,6 @@ export default class SecurityDetection extends BaseModel {
     description:
       "The connection the alert was imported through, for a connected product's alert.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityEventConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityEventConnectionId" })
   public securityEventConnection?: SecurityEventConnection = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -377,11 +262,6 @@ export default class SecurityDetection extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Security Event Connection ID",
     description: "ID of the connection the alert was imported through.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityEventConnectionId?: ObjectID = undefined;
 
@@ -394,11 +274,6 @@ export default class SecurityDetection extends BaseModel {
     description:
       "The value the rule grouped its matches by, such as the host or IP address they share.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public groupValue?: string = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -409,10 +284,6 @@ export default class SecurityDetection extends BaseModel {
     description:
       "The users, hosts, IP addresses, domains and files the detection names, each as { type, value }.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public entities?: JSONArray = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -422,10 +293,6 @@ export default class SecurityDetection extends BaseModel {
     title: "MITRE ATT&CK Tactics",
     description: "ATT&CK tactic ids the detection is tagged with.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public mitreTactics?: Array<string> = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -434,10 +301,6 @@ export default class SecurityDetection extends BaseModel {
     type: TableColumnType.JSON,
     title: "MITRE ATT&CK Techniques",
     description: "ATT&CK technique ids the detection is tagged with.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public mitreTechniques?: Array<string> = undefined;
 
@@ -450,11 +313,6 @@ export default class SecurityDetection extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public eventCount?: number = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -465,11 +323,6 @@ export default class SecurityDetection extends BaseModel {
     defaultValue: 1,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
-  })
   public fireCount?: number = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -479,22 +332,15 @@ export default class SecurityDetection extends BaseModel {
     title: "First Seen At",
     description: "When the detection first fired.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstSeenAt?: Date = undefined;
 
   @ColumnAccessControl(columnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When the detection last fired.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -504,10 +350,6 @@ export default class SecurityDetection extends BaseModel {
     type: TableColumnType.VeryLongText,
     title: "Sample Message",
     description: "The message of one of the events behind the detection.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public sampleMessage?: string = undefined;
 
@@ -523,11 +365,6 @@ export default class SecurityDetection extends BaseModel {
     title: "Event UID",
     description:
       "eventUid of the security event that records the detection: the Detection Finding a rule or feed wrote, or the imported alert.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public eventUid?: string = undefined;
 
@@ -556,10 +393,6 @@ export default class SecurityDetection extends BaseModel {
     description:
       "The events the detection matched when it fired, as OneUptime kept them, with how far their requests got.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public matchedEvents?: JSONObject = undefined;
 
   /*
@@ -584,10 +417,6 @@ export default class SecurityDetection extends BaseModel {
     title: "Recent Firing Keys",
     description:
       "The names of the latest firings the detection took, so that one handed again is taken once.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public recentFiringKeys?: JSONArray = undefined;
 }

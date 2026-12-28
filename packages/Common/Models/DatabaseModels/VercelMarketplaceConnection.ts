@@ -2,15 +2,12 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * A Vercel project connected to a OneUptime resource (see
@@ -46,17 +43,12 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "Vercel projects connected to a OneUptime resource from Vercel Marketplace, and the monitor that watches each one's production domain.",
 })
-@Entity({
-  name: "VercelMarketplaceConnection",
-})
-@Index(["marketplaceSubscriptionId", "vercelProjectId"], { unique: true })
 export default class VercelMarketplaceConnection extends BaseModel {
   @ColumnAccessControl({
     create: [],
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ObjectID,
@@ -65,11 +57,6 @@ export default class VercelMarketplaceConnection extends BaseModel {
       "The resource the Vercel project is connected to: its marketplace purchase.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ObjectID,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public marketplaceSubscriptionId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -77,18 +64,12 @@ export default class VercelMarketplaceConnection extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ObjectID,
     title: "Project ID",
     description: "The OneUptime project of the resource.",
     example: "5f8b9c0d-e1f2-3a4b-5c6d-7e8f9a0b1c2d",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ObjectID,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -104,11 +85,6 @@ export default class VercelMarketplaceConnection extends BaseModel {
     description: "The connected Vercel project.",
     example: "prj_ndlgr43fadlPyCtREAqxxdyFK",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public vercelProjectId?: string = undefined;
 
   @ColumnAccessControl({
@@ -122,11 +98,6 @@ export default class VercelMarketplaceConnection extends BaseModel {
     title: "Vercel Project Name",
     description: "The Vercel project's name, as Vercel last gave it.",
     example: "storefront",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public vercelProjectName?: string = undefined;
 
@@ -143,11 +114,6 @@ export default class VercelMarketplaceConnection extends BaseModel {
       "The Vercel project's production domain, which the monitor checks. Empty until the project has one.",
     example: "storefront.vercel.app",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public productionDomain?: string = undefined;
 
   @ColumnAccessControl({
@@ -162,11 +128,6 @@ export default class VercelMarketplaceConnection extends BaseModel {
     description:
       "The website monitor OneUptime made for the production domain, if it made one.",
     example: "b1c2d3e4-f5a6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ObjectID,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 }

@@ -126,6 +126,8 @@ const RunbookPicker: FunctionComponent<ComponentProps> = (
   const [isLoadingRunbooks, setIsLoadingRunbooks] = useState<boolean>(false);
   // What is typed, and the text the list was last searched for.
   const [pickerSearch, setPickerSearch] = useState<string>("");
+  const pickerSearchRef: React.RefObject<HTMLInputElement> =
+    useRef<HTMLInputElement>(null);
   const [searchedText, setSearchedText] = useState<string>("");
   // Only the latest search may write the list.
   const searchIdRef: MutableRefObject<number> = useRef<number>(0);
@@ -463,24 +465,56 @@ const RunbookPicker: FunctionComponent<ComponentProps> = (
           }}
         >
           <div className="space-y-3">
-            <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">
-                <Icon
-                  icon={IconProp.Search}
-                  size={SizeProp.Regular}
-                  className="text-gray-400"
-                />
+            <div className="group relative">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+              >
+                <Icon icon={IconProp.Search} size={SizeProp.Regular} />
               </span>
               <input
+                ref={pickerSearchRef}
                 data-unsaved-changes-ignore
                 type="text"
+                aria-label={translator
+                  .translateText("Search runbooks...")
+                  ?.replace(/[…]+$|\.{3}$/, "")
+                  .trim()}
                 placeholder={translator.translateText("Search runbooks...")}
                 value={pickerSearch}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                   setPickerSearch(e.target.value);
                 }}
-                className="block w-full rounded-md border border-gray-300 bg-white pl-10 pr-3 py-2 text-sm placeholder-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                  if (e.key === "Escape" && pickerSearch) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setPickerSearch("");
+                  }
+                }}
+                className={`block w-full rounded-md border border-gray-300 bg-white ps-10 py-2 text-sm text-gray-900 placeholder-gray-400 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+                  pickerSearch ? "pe-8" : "pe-3"
+                }`}
               />
+              {pickerSearch ? (
+                <button
+                  type="button"
+                  aria-label={translator.translateText("Clear search")}
+                  title={translator.translateText("Clear search")}
+                  onMouseDown={(e: React.MouseEvent<HTMLButtonElement>) => {
+                    e.preventDefault();
+                  }}
+                  onClick={() => {
+                    setPickerSearch("");
+                    pickerSearchRef.current?.focus();
+                  }}
+                  className="absolute inset-y-0 end-1.5 my-auto flex h-6 w-6 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                >
+                  <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <></>
+              )}
             </div>
 
             {isLoadingRunbooks ? (

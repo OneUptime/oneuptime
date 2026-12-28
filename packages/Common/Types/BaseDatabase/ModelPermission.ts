@@ -1,7 +1,7 @@
 import HeldPermissionsUtil from "../HeldPermissions";
 import Permission, {
-  PermissionHelper,
   UserTenantAccessPermission,
+  doesPermissionsIntersect,
   instanceOfUserTenantAccessPermission,
 } from "../Permission";
 
@@ -32,12 +32,14 @@ export default class ModelPermission {
     const userPermissions: Array<Permission> =
       userProjectPermissions as Array<Permission>;
 
+    /*
+     * The function, not PermissionHelper's method: every page that reads a
+     * model reaches this file, and naming PermissionHelper would load its
+     * table there (#12645).
+     */
     return Boolean(
       userPermissions &&
-        PermissionHelper.doesPermissionsIntersect(
-          modelPermissions,
-          userPermissions,
-        ),
+        doesPermissionsIntersect(modelPermissions, userPermissions),
     );
   }
 }

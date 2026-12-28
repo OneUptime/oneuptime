@@ -19,6 +19,7 @@ import {
 } from "../ResourceAiAgent/ResourceAiAccess";
 import {
   AiRemediationCommandGitOps,
+  AiRemediationGitOpsLastingFix,
   AiRemediationGitOpsUtil,
   AiRemediationRevertWatch,
 } from "./AiRemediationGitOps";
@@ -26,6 +27,10 @@ import {
   parseRemediationTrackRecord,
   RemediationTrackRecord,
 } from "./RemediationTrackRecord";
+import {
+  TelemetryVerificationBaseline,
+  TelemetryVerificationBaselineUtil,
+} from "./TelemetryVerificationBaseline";
 import {
   OpenStackChangeReach,
   parseStoredOpenStackChangeReach,
@@ -270,6 +275,12 @@ export interface AiRemediationCommand {
    */
   revertWatch?: AiRemediationRevertWatch | undefined;
   /*
+   * Kubectl only: when GitOpsLastingFixTrigger resolves the owning GitOps
+   * repository (on temporary-mutation detection or controller putBackAt) and
+   * enqueues or proposes a lasting GitOps manifest/Helm/Kustomize PR.
+   */
+  gitOpsLastingFix?: AiRemediationGitOpsLastingFix | undefined;
+  /*
    * A change proposed for approval, on a resource whose agent can dry-run
    * it (a cloud account's Cloud AI agent): the latest dry run of it.
    * Absent when none was asked for.
@@ -313,6 +324,12 @@ export interface AiRemediationCommandPlan {
    * recovery sweep resumes it instead of leaving the cluster half-reverted.
    */
   rollbackHeartbeatAt?: string | undefined;
+  /*
+   * Pre-remediation telemetry / SLO snapshot captured for monitor-less
+   * subjects (TelemetryRemediationVerifier) so every verification sweep
+   * compares live post-remediation signals against one immutable baseline.
+   */
+  telemetryVerificationBaseline?: TelemetryVerificationBaseline | undefined;
 }
 
 /*
@@ -326,6 +343,46 @@ export function isSettledCommandExecutionStatus(
     status === AiRemediationCommandExecutionStatus.Succeeded ||
     status === AiRemediationCommandExecutionStatus.Failed ||
     status === AiRemediationCommandExecutionStatus.Skipped
+  );
+}
+
+/*
+ * Whether a fix was rolled back, as the rollback step on its card says it:
+ * it did not work, and OneUptime undid what it ran, is undoing it, or could
+ * not undo all of it - a rollback that failed asks for the change to be
+ * undone by hand. A fix nothing of which was undone was not (Not rolled
+ * back): its owner had put back what it changed, or none of its commands
+ * has an undo.
+ *
+ * Its change is not one to keep, so none of its steps becomes a pull
+ * request to the code: the card offers none (#13481), the server refuses
+ * one asked for (DeclaredCodeChanges.start, #13500), and OneUptime opens
+ * none on its own (GitOpsLastingFixTrigger). One rule for all three, so
+ * they never disagree.
+ */
+export function isFixRolledBack(
+  plan: Pick<
+    AiRemediationCommandPlan,
+    "commands" | "rollbackStatus" | "rollbackHeartbeatAt"
+  >,
+): boolean {
+  if (
+    plan.rollbackStatus === AiRemediationRollbackStatus.Completed ||
+    plan.rollbackStatus === AiRemediationRollbackStatus.Failed
+  ) {
+    return true;
+  }
+
+  if (plan.rollbackStatus === AiRemediationRollbackStatus.NotApplicable) {
+    return false;
+  }
+
+  // Not settled yet: under way once an undo started, or the rollback arm beat.
+  return (
+    Boolean(plan.rollbackHeartbeatAt) ||
+    plan.commands.some((command: AiRemediationCommand): boolean => {
+      return Boolean(command.rollbackExecution);
+    })
   );
 }
 
@@ -739,6 +796,14 @@ export class AiRemediationCommandPlanUtil {
     if (typeof json["rollbackHeartbeatAt"] === "string") {
       plan.rollbackHeartbeatAt = json["rollbackHeartbeatAt"];
     }
+    const telemetryVerificationBaseline:
+      | TelemetryVerificationBaseline
+      | undefined = TelemetryVerificationBaselineUtil.parse(
+      json["telemetryVerificationBaseline"],
+    );
+    if (telemetryVerificationBaseline) {
+      plan.telemetryVerificationBaseline = telemetryVerificationBaseline;
+    }
 
     return plan;
   }
@@ -815,18 +880,21 @@ export class AiRemediationCommandPlanUtil {
     };
   }
 
-  // A stored Kubectl step's GitOps facts and revert watch, when well-formed.
+  // A stored Kubectl step's GitOps facts, revert watch and lasting-fix link, when well-formed.
   private static parseKubectlFacts(
     obj: JSONObject,
-  ): Pick<AiRemediationCommand, "gitOps" | "revertWatch"> {
+  ): Pick<AiRemediationCommand, "gitOps" | "revertWatch" | "gitOpsLastingFix"> {
     const gitOps: AiRemediationCommandGitOps | undefined =
       AiRemediationGitOpsUtil.parseCommandGitOps(obj["gitOps"]);
     const revertWatch: AiRemediationRevertWatch | undefined =
       AiRemediationGitOpsUtil.parseRevertWatch(obj["revertWatch"]);
+    const gitOpsLastingFix: AiRemediationGitOpsLastingFix | undefined =
+      AiRemediationGitOpsUtil.parseLastingFix(obj["gitOpsLastingFix"]);
 
     return {
       ...(gitOps ? { gitOps } : {}),
       ...(revertWatch ? { revertWatch } : {}),
+      ...(gitOpsLastingFix ? { gitOpsLastingFix } : {}),
     };
   }
 

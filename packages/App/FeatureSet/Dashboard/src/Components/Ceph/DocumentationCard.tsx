@@ -12,6 +12,7 @@ import {
   resolveCephInstallMethod,
 } from "../../Pages/Ceph/Utils/DocumentationMarkdown";
 import { CEPH_DOCUMENTATION_TRANSLATIONS } from "../../Pages/Ceph/Utils/DocumentationTranslations";
+import { AppVersion } from "Common/UI/Config";
 
 export interface ComponentProps extends SetupGuideFrameProps {
   title: string;
@@ -44,6 +45,7 @@ const CephDocumentationCard: FunctionComponent<ComponentProps> = (
           hasApiKey: context.hasApiKey,
           method: resolveCephInstallMethod(context.option),
           clusterName: props.clusterName,
+          serverVersion: AppVersion,
         });
       }}
       translations={CEPH_DOCUMENTATION_TRANSLATIONS}

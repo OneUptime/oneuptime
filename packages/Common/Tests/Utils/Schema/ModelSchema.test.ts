@@ -16,6 +16,7 @@ import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { ALWAYS_READABLE_COLUMNS } from "../../../Utils/Schema/BaseSchema";
+import { getCountByGroupColumns } from "../../../Utils/DeveloperDocs/CountByGroupFacts";
 
 /*
  * Unit tests for ModelSchema — the Zod schema generator behind the public API
@@ -327,13 +328,41 @@ describe("ModelSchema (Postgres)", () => {
     });
   });
 
+  /*
+   * A grouped count's groupBy (#12670): one to three of the fields the
+   * model groups by, each once - none for a model the spec documents no
+   * grouped count of, such as API keys, whose service refuses one.
+   */
   describe("getGroupByModelSchema", () => {
-    test("builds a group-by schema and accepts an empty object", () => {
+    test("takes one to three of the fields a grouped count groups by, and is none where there is no grouped count", () => {
+      let answering: number = 0;
+
       for (const modelType of SAMPLE_MODELS) {
+        const columns: Array<string> = getCountByGroupColumns(new modelType());
         const schema: any = ModelSchema.getGroupByModelSchema({ modelType });
-        expect(isZodObject(schema)).toBe(true);
-        expect(schema.safeParse({}).success).toBe(true);
+
+        if (columns.length === 0) {
+          expect(schema).toBeNull();
+          continue;
+        }
+
+        answering++;
+        expect(schema.safeParse([columns[0]]).success).toBe(true);
+        expect(schema.safeParse(columns.slice(0, 3)).success).toBe(true);
+        // No field, more than three, the record's own id, or not a list.
+        expect(schema.safeParse([]).success).toBe(false);
+        expect(
+          schema.safeParse([columns[0], columns[0], columns[0], columns[0]])
+            .success,
+        ).toBe(false);
+        expect(schema.safeParse(["_id"]).success).toBe(false);
+        expect(schema.safeParse({}).success).toBe(false);
       }
+
+      expect(answering).toBeGreaterThan(2);
+      expect(ModelSchema.getGroupByModelSchema({ modelType: ApiKey })).toBe(
+        null,
+      );
     });
   });
 

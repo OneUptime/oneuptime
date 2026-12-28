@@ -1,6 +1,6 @@
 # Achter een VPN of firewall
 
-Een zelf gehoste OneUptime kan van het openbare internet af blijven: elke melding gaat via uitgaande verbindingen. Een paar dingen komen echter wel binnen. Een responder tikt in een bericht op **Acknowledge**, Twilio meldt een toets die tijdens een gesprek is ingedrukt, Slack meldt een klik op een knop. Deze pagina zet ze allemaal op een rij: wie er daarvoor verbinding maakt met uw server en via welk pad, zodat u alleen publiceert wat u gebruikt, of helemaal niets.
+Een zelf gehoste OneUptime kan van het openbare internet af blijven: elke waarschuwing gaat via uitgaande verbindingen. Een paar dingen komen echter wel binnen. Een responder tikt in een bericht op **Acknowledge**, Twilio meldt een toets die tijdens een gesprek is ingedrukt, Slack meldt een klik op een knop. Deze pagina zet ze allemaal op een rij: wie er daarvoor verbinding maakt met uw server en via welk pad, zodat u alleen publiceert wat u gebruikt, of helemaal niets.
 
 :::cards
 - [Wie verbinding maakt met uw server](#wie-verbinding-maakt-met-uw-server): De telefoons van responders, en de providers die callbacks sturen.
@@ -21,6 +21,7 @@ Versturen heeft nooit inkomende toegang nodig: OneUptime legt zelf uitgaande ver
 | Iemand koppelt een Telegram-account | Telegram | Ja, of poll Telegram en sta niets toe |
 | Iemand klikt op een knop in een Slack- of Microsoft Teams-bericht | Slack of Microsoft | Nee: geen van beide publiceert vaste adressen |
 | WhatsApp meldt dat een bericht is bezorgd of gelezen | Meta | Nee: Meta publiceert geen vaste adressen |
+| De maildienst van de server meldt dat een e-mail onbestelbaar was, als spam is gemarkeerd of is afgeleverd | Amazon SNS, SendGrid, Mailgun, Postmark of Resend | Alleen waar de maildienst de adressen publiceert waarvandaan hij verstuurt |
 
 Een zelf gehoste server praat rechtstreeks met deze providers, nooit via de eigen servers van OneUptime, dus er is geen lijst met OneUptime-adressen om toe te staan.
 
@@ -66,7 +67,7 @@ Nadat een responder heeft bevestigd, opent de pagina de waarschuwing in het dash
 
 ### Telegram
 
-Voor het versturen van meldingen is alleen uitgaand HTTPS naar `api.telegram.org` nodig. Een account koppelen betekent dat uw server het bericht `/start` ontvangt dat iemand naar uw bot stuurt, op een van twee manieren:
+Voor het versturen van waarschuwingen is alleen uitgaand HTTPS naar `api.telegram.org` nodig. Een account koppelen betekent dat uw server het bericht `/start` ontvangt dat iemand naar uw bot stuurt, op een van twee manieren:
 
 - **Via polling**: zet **Poll Telegram for Messages** aan in **Admin Dashboard > Instellingen > Telegram**. OneUptime haalt de berichten van de bot om de paar seconden via uitgaand HTTPS bij Telegram op, dus er hoeft niets uw server te bereiken.
 - **Via een webhook**: Telegram post elk bericht naar `POST /api/notification/telegram/webhook`. Telegram [verstuurt webhooks](https://core.telegram.org/bots/webhooks) vanaf `149.154.160.0/20` en `91.108.4.0/22`, dus u kunt alleen die adressen toestaan.
@@ -79,6 +80,10 @@ Wanneer een responder op 1 drukt om een oproep te bevestigen, stuurt Twilio de t
 
 Meldingen versturen en bevestigen heeft niets inkomends nodig. Meta stuurt ontvangst- en leesbevestigingen naar `/api/notification/whatsapp/webhook`; zonder die bevestigingen kan het WhatsApp-logboek van OneUptime niet tonen of een bericht is bezorgd, gelezen of mislukt nadat Meta het had geaccepteerd. Meta ondertekent elk verzoek en publiceert geen vaste adressen.
 
+### E-mail
+
+E-mail versturen heeft niets inkomends nodig. Om bounces en spamklachten te lezen, stuurt de maildienst van de server ze naar `POST /api/notification/email/events/<mail service>`, zoals `/api/notification/email/events/sendgrid`; zonder die meldingen blijft een e-mail die terugkwam nadat de maildienst hem had aangenomen, in het E-maillogboek op **Succes** staan. Elke maildienst ondertekent zijn gebeurtenissen, en OneUptime weigert elke gebeurtenis die niet is ondertekend met wat u hebt opgeslagen: zie [Bounces en spamklachten lezen](/docs/emails/email-providers#bounces-en-spamklachten-lezen).
+
 ### Slack en Microsoft Teams
 
 Knoppen, menu's en opdrachten in hun berichten roepen uw server aan vanaf adressen die geen van beide publiceert. De paden, en hoe u ze publiceert, staan in [Slack-integratie](/docs/self-hosted/slack-integration) en [Microsoft Teams-integratie](/docs/self-hosted/microsoft-teams-integration).
@@ -86,6 +91,8 @@ Knoppen, menu's en opdrachten in hun berichten roepen uw server aan vanaf adress
 ## Volgende stappen
 
 :::cards
+- [Telegram-integratie](/docs/self-hosted/telegram-integration): Koppel een Telegram-bot met polling zonder configuratie of met een webhook.
+- [WhatsApp-integratie](/docs/self-hosted/whatsapp-integration): Verbind Meta WhatsApp Business met optionele bezorgwebhooks.
 - [Twilio-integratie](/docs/self-hosted/twilio-integration): Sms en oproepen via uw eigen Twilio-account.
 - [Pushmeldingen](/docs/self-hosted/push-notifications): De push-relay, en wat uw server en telefoons bereiken.
 - [Apps – Overzicht](/docs/mobile-desktop-apps/index): Verbind de OneUptime On-Call-app met uw server.

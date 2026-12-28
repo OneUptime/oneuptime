@@ -102,7 +102,7 @@ Ajoutez une section `<match>` qui envoie les enregistrements à OneUptime. Rempl
 </label>
 ```
 
-`json_array true` envoie chaque bloc du tampon comme un seul tableau JSON, et `flush_interval 10s` envoie le tampon toutes les 10 secondes. `chunk_limit_size 900k` maintient chaque requête sous 1 Mo, le maximum qu'accepte OneUptime sur ce point de terminaison.
+`json_array true` envoie chaque bloc du tampon comme un seul tableau JSON, et `flush_interval 10s` envoie le tampon toutes les 10 secondes. `chunk_limit_size 900k` maintient chaque requête bien sous 50 Mo, le maximum qu'accepte OneUptime sur ce point de terminaison.
 
 Le réglage par défaut de Fluentd fonctionne aussi : sans `content_type` ni `json_array true`, Fluentd envoie du JSON délimité par des sauts de ligne, un enregistrement par ligne, et OneUptime lit chaque ligne comme l'enregistrement qu'elle est, avec `compress gzip` ou sans.
 
@@ -272,7 +272,7 @@ La clé d'ingestion est absente, inconnue ou expirée. Vérifiez la valeur de `x
 :::
 
 :::details Fluentd journalise `413`
-La requête dépasse 1 Mo, le maximum qu'accepte OneUptime sur ce point de terminaison. Définissez `chunk_limit_size 900k` dans la section `<buffer>`, comme dans la configuration ci-dessus.
+La requête dépasse 50 Mo, le maximum qu'accepte OneUptime sur ce point de terminaison. Définissez `chunk_limit_size 900k` dans la section `<buffer>`, comme dans la configuration ci-dessus.
 :::
 
 :::details Fluentd journalise `429`, `502`, `503` ou `504`

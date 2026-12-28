@@ -10,6 +10,11 @@ import {
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { SpyInstance } from "jest-mock";
 import * as React from "react";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * A probe's packet captures - or a device's - with Start Packet Capture in
@@ -17,7 +22,8 @@ import * as React from "react";
  * table is captured rather than rendered, so what is pinned is what it is
  * handed: which captures it lists, who sees which button and why one is
  * locked, what each row says, that the list keeps re-reading while
- * something runs, and what Download and Stop do.
+ * something runs - only while its tab is shown (#12692) - and what
+ * Download and Stop do.
  */
 
 type MockedFn = ReturnType<typeof jest.fn>;
@@ -250,6 +256,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 describe("a probe that can capture", () => {
@@ -669,6 +676,7 @@ describe("Download and Stop", () => {
 describe("while something is waiting or running", () => {
   test("the list re-reads itself every few seconds, and stops once nothing is", () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
 
     render(<PacketCapturesTable probe={probe()} />);
 
@@ -701,5 +709,50 @@ describe("while something is waiting or running", () => {
     });
 
     expect(latestTable()["refreshToggle"]).toBe(settled);
+  });
+
+  /*
+   * #12692: the list was re-read every five seconds on a setInterval of its
+   * own, in a tab left hidden too. Only the running clocks' second hand,
+   * which reads nothing, still ticks on its own.
+   */
+  test("hidden for an hour, the list is not re-read; shown again, once at once, and five seconds later", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+
+    render(<PacketCapturesTable probe={probe()} />);
+
+    act(() => {
+      (
+        latestTable()["onFetchSuccess"] as (items: Array<PacketCapture>) => void
+      )([row({ status: PacketCaptureStatus.Pending })]);
+    });
+
+    const first: unknown = latestTable()["refreshToggle"];
+
+    await setTabVisibility("hidden");
+    act(() => {
+      jest.advanceTimersByTime(60 * 60 * 1000);
+    });
+
+    expect(latestTable()["refreshToggle"]).toBe(first);
+
+    await setTabVisibility("visible");
+
+    const shown: unknown = latestTable()["refreshToggle"];
+
+    expect(shown).not.toBe(first);
+
+    act(() => {
+      jest.advanceTimersByTime(PACKET_CAPTURE_POLL_INTERVAL_IN_MS - 1000);
+    });
+
+    expect(latestTable()["refreshToggle"]).toBe(shown);
+
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+
+    expect(latestTable()["refreshToggle"]).not.toBe(shown);
   });
 });

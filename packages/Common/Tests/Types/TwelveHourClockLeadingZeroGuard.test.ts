@@ -41,9 +41,10 @@ describe("a two-digit hour is asked for only on a 24-hour clock", () => {
 
     /*
      * The sweep reads the product's files: the 24-hour patterns (Date's
-     * "HH:mm", a cron's next run, the zone probes) ask for two digits.
+     * "HH:mm" and DateLanguage's zone probe) ask for two digits (a third
+     * sits in ee/ when the enterprise checkout is present).
      */
-    expect(twoDigitHours).toBeGreaterThanOrEqual(3);
+    expect(twoDigitHours).toBeGreaterThanOrEqual(2);
     expect(found).toEqual([]);
   });
 

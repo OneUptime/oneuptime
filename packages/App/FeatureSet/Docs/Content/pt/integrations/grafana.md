@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 Uma instalação auto-hospedada tem o próprio host no lugar de `oneuptime.com`.
 :::
 
-Cada alerta de uma notificação abre o próprio incidente, até o limite de **Máximo de incidentes por requisição** (`100`, a menos que você o mude), e o `status` de cada alerta decide quando o incidente dele é resolvido. O `fingerprint` do Grafana identifica um alerta pelos rótulos dele, então é o valor pelo qual agrupar. Veja [Receber alertas de outro sistema](/docs/monitor/incoming-request-monitor#receber-alertas-de-outro-sistema) para o que cada configuração faz.
+Cada alerta de uma notificação abre o próprio incidente, e o `status` de cada alerta decide quando o incidente dele é resolvido. De uma notificação são lidos no máximo tantos alertas quantos **Máximo de incidentes por requisição** permite (`100`, a menos que você o mude). Quando mais de 50 deles precisam de um incidente novo ao mesmo tempo, os 50 primeiros recebem o seu, e mais um incidente é aberto para o restante: a descrição os nomeia, e ele se resolve com o último deles. O `fingerprint` do Grafana identifica um alerta pelos rótulos dele, então é o valor pelo qual agrupar. Veja [Receber alertas de outro sistema](/docs/monitor/incoming-request-monitor#receber-alertas-de-outro-sistema) para o que cada configuração faz.
 
 > [!WARNING]
 > Não agrupe por um rótulo que todos os alertas de uma notificação compartilham. A política de notificação padrão do Grafana agrupa os alertas por `grafana_folder` e `alertname`, então todos os alertas de uma notificação têm o mesmo `alertname`: agrupar por `requestBody.alerts[*].labels.alertname` junta a notificação inteira em um incidente.

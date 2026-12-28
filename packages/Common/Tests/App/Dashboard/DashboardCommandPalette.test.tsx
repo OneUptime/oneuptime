@@ -1322,6 +1322,31 @@ describe("DashboardCommandPalette and the products a project hides (#6814)", () 
     );
     expect(dangerZoneOption).toHaveTextContent("Delete Project");
   });
+
+  test("Products modal continuously shows the Cmd+K search footer even while products match (#11991)", () => {
+    getCurrentProjectIdMock.mockReturnValue(new ObjectID("project-a"));
+    renderDashboardChrome();
+
+    fireEvent.click(screen.getByRole("button", { name: /Products/i }));
+    const productsSearch: HTMLElement = screen.getByRole("combobox", {
+      name: "Search products",
+    });
+
+    // Hidden when empty.
+    expect(screen.queryByTestId("navbar-menu-search-footer")).toBeNull();
+
+    // Typing "Logs" matches a product AND still renders the continuous Cmd+K bridge footer.
+    fireEvent.change(productsSearch, { target: { value: "Logs" } });
+    const footerButton: HTMLElement = screen.getByTestId(
+      "navbar-menu-search-footer-button",
+    );
+    expect(footerButton).toHaveTextContent('Search everything for "Logs"');
+
+    fireEvent.click(footerButton);
+    expect(screen.queryByRole("dialog", { name: "Products menu" })).toBeNull();
+    expect(palette()).toBeInTheDocument();
+    expect(screen.getByTestId("command-palette-input")).toHaveValue("Logs");
+  });
 });
 
 /*

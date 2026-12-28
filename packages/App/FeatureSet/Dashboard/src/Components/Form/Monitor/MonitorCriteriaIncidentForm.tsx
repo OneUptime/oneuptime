@@ -83,7 +83,25 @@ const MonitorCriteriaIncidentForm: FunctionComponent<ComponentProps> = (
       },
     );
 
+  /*
+   * Hands back what changes, never the incident it was drawn with: that is
+   * the caller's own already. Handed back on mount, it told the caller of a
+   * change nobody made, and a telemetry rule (TelemetryRuleEditor) rewrites
+   * the step's criteria from the rule it was drawn with on each change. So
+   * when an infrastructure monitor's form set its template's criteria in
+   * the same commit as this mounted - the second monitor of a visit, its
+   * form's code already loaded - the template was replaced with what was
+   * there before. An incident this form makes up itself, with no initial
+   * value, is handed back once, as it always was.
+   */
+  const drawnWith: React.MutableRefObject<CriteriaIncident | undefined> =
+    React.useRef<CriteriaIncident | undefined>(props.initialValue);
+
   useEffect(() => {
+    if (criteriaIncident === drawnWith.current) {
+      return;
+    }
+
     props.onChange?.(criteriaIncident);
   }, [criteriaIncident]);
 

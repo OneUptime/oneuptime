@@ -88,6 +88,15 @@ Un incidente, un avviso o un episodio creato già riconosciuto o risolto — reg
 
 Un livello che non ha nessuno da avvisare quando viene raggiunto viene superato subito: il livello successivo viene avvisato immediatamente, senza attendere. È un livello senza destinatari, e uno i cui destinatari in quel momento non lasciano nessuno da avvisare: un team senza membri, una pianificazione in cui nessuno è reperibile, o persone assenti senza un sostituto, che hanno lasciato il progetto o che non sono raggiungibili in alcun modo. Quando nessun livello ha qualcuno da avvisare, la policy si ferma subito e non si ripete.
 
+Viene superato subito anche un livello di cui nessun avviso è stato consegnato. Quando l'operatore telefonico, il servizio di notifiche push o il servizio di posta segnala che ogni avviso inviato da un livello è fallito (un SMS non recapitato, una chiamata non riuscita, una notifica push che il telefono non ha mai ricevuto, un'e-mail respinta) e alle persone che ha avvisato non resta niente da inviare, il livello successivo viene avvisato immediatamente, senza attendere la fine dell'attesa del livello. Il feed dell'incidente o dell'avviso lo indica. Il livello attende come prima quando uno qualsiasi dei suoi avvisi può ancora raggiungere qualcuno:
+
+- un avviso il cui esito non è ancora stato segnalato, o che è ancora in fase di invio;
+- un'e-mail accettata dal server di posta, a meno che il servizio di posta del server stesso non segnali che è stata respinta, cosa che fa una volta configurato per farlo: vedi [Leggere le email respinte e le segnalazioni di spam](/docs/emails/email-providers#leggere-le-email-respinte-e-le-segnalazioni-di-spam). Di un'e-mail inviata tramite il server SMTP di un progetto non arriva mai alcuna segnalazione, quindi conta come consegnata;
+- una chiamata che ha squillato ma a cui nessuno ha risposto: ha raggiunto il telefono;
+- una persona le cui regole hanno ancora qualcosa da inviare, come una chiamata dopo 5 minuti, o una notifica che si ripete fino alla conferma.
+
+Anche un messaggio che non parte perché il suo provider non risponde conta come fallito: la policy va avanti, e OneUptime continua a provare a inviarlo finché qualcuno non risponde all'avviso, per un giorno al massimo. L'ultimo livello della policy attende sempre la fine della sua attesa prima che la policy ricominci o si fermi, così un telefono spento non viene avvisato di nuovo entro un minuto. Gli avvisi si fermano come sempre appena l'incidente o l'avviso viene confermato o risolto.
+
 Per ripetere una policy, fai clic su **Modifica** nella scheda **Criterio di ripetizione**, scegli **Ricomincia da Level 1** e imposta **Quante volte ancora?**.
 
 ### Il riepilogo dell'escalation
@@ -171,7 +180,7 @@ Un avviso non inviato indica il motivo nei **Log di reperibilità** della person
 
 I Proprietari del progetto ricevono un'email una volta, finché il saldo non viene ricaricato o il canale non viene riattivato.
 
-Un avviso che non ha potuto raggiungere il servizio di notifica di OneUptime dice `Could not reach the Notification service to send this (ECONNREFUSED).`, con il codice dell'errore di rete tra le parentesi. Un avviso il cui invio non è mai terminato, per esempio perché un server si è riavviato durante l'invio, dice `Sending did not finish within 15 minutes, so this notification may not have been sent.` Se l'invio termina comunque, il suo risultato sostituisce quel messaggio.
+Un avviso il cui invio non è mai terminato, per esempio perché un server si è riavviato durante l'invio, dice `Sending did not finish within 15 minutes, so this notification may not have been sent.` Se l'invio termina comunque, il suo risultato sostituisce quel messaggio.
 
 Su OneUptime Cloud ogni SMS, chiamata, messaggio WhatsApp e Telegram viene pagato con il saldo del progetto in **Impostazioni del progetto > Notifiche > Canali di notifica**: il suo costo esatto viene scalato dal saldo quando il fornitore lo accetta, indipendentemente da quanti messaggi partono insieme.
 
@@ -263,7 +272,7 @@ La scheda di ogni regola ha **Modifica regola** e un menu **⋯** con le altre a
 
 Le regole di escalation sono la risorsa `/api/on-call-duty-policy-escalation-rule`; le persone, i team e le pianificazioni che una regola avvisa sono le risorse `/api/on-call-duty-policy-escalation-rule-user`, `-team` e `-schedule`.
 
-- Una regola creata senza `name` prende il nome del suo livello, come nella dashboard: **Level 3** per una regola che diventa il terzo livello della sua policy. La risorsa Terraform delle regole di escalation richiede ancora un nome.
+- Una regola creata senza `name` prende il nome del suo livello, come nella dashboard: **Level 3** per una regola che diventa il terzo livello della sua policy.
 - `escalateAfterInMinutes` non ha un valore predefinito fuori dalla dashboard. Una regola creata senza di esso non attende: il livello successivo viene avvisato non appena questo è stato eseguito. Impostalo esplicitamente: 30 è il valore suggerito dalla dashboard.
 - Una regola creata con `onCallSchedules`, `teams` o `users` (elenchi di ID) nei suoi `miscDataProps` riceve quei destinatari; è così che li invia il selettore **Notifica** della dashboard. Una regola creata senza di essi non avvisa nessuno finché non aggiungi destinatari tramite le risorse indicate sopra.
 - Una regola creata con `nextInRotationSchedules` (un elenco di ID di pianificazioni) nei suoi `miscDataProps` avvisa la persona successiva nella rotazione di ognuna di quelle pianificazioni. Nella risorsa `-schedule`, una riga con `pageNextInRotation` impostato a `true` fa lo stesso; il valore viene impostato quando la riga viene creata.

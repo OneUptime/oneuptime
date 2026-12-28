@@ -23,9 +23,10 @@ import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
  * not asked for, one not read lately marked, a crowded period said; Calendar
  * Settings: each calendar's status and last read, adding one (its link
  * refused when it is not one), Change link, Turn off, a refused Read now; the
- * month grid with each event a link drawn soft in
- * its state's colour (a pale wash and a stripe, as the list's state pills)
- * and today marked; a busy day's "+N more" and the list it opens; Week;
+ * month grid with each event drawn soft in
+ * its state's colour (a pale wash and a stripe, as the list's state pills),
+ * opening a summary of itself with the way to its page, and today marked; a
+ * busy day's "+N more" and the list it opens; Week;
  * the toolbar's Today and arrows moving through the months, by mouse and by
  * keyboard; the + that schedules maintenance on a day still to come (and
  * nowhere else); a slow or failing read; the Subscribe to calendar dialog -
@@ -57,6 +58,9 @@ const SOFT_BLOCK_PATTERN: RegExp = /oneuptime-calendar-event--soft/;
 
 // An event's own page.
 const EVENT_PAGE_PATTERN: RegExp = /\/scheduled-maintenance-events\//;
+
+// The fixture's "Database upgrade", on 20 October: its page.
+const DATABASE_UPGRADE_PAGE: string = `/dashboard/${PROJECT_ID}/scheduled-maintenance-events/30000000-0000-4000-8000-000000000002`;
 
 // The + of 20 October, named for what it does.
 const SCHEDULE_ON_THE_20TH_PATTERN: RegExp = /^Schedule maintenance on .*20/;
@@ -1252,25 +1256,70 @@ test.describe("the month", () => {
     await shot(page, "month");
   });
 
-  test("an event's link opens its page, and is named with its state", async ({
+  /*
+   * An event opens a summary of itself where it is (#12068), rather than
+   * leaving the calendar: its title, a link to its page, its state.
+   */
+  test("an event opens its summary, and is named with its state", async ({
     page,
   }: {
     page: Page;
   }) => {
     await open(page, "");
 
-    const link: Locator = eventLink(page, "Database upgrade");
+    const event: Locator = eventLink(page, "Database upgrade");
 
-    await expect(link).toHaveAttribute(
+    await expect(event).toHaveAttribute(
       "aria-label",
       "Database upgrade, Scheduled",
     );
+    await expect(event).toHaveAttribute("aria-haspopup", "dialog");
+    await expect(event).toHaveAttribute("aria-expanded", "false");
 
-    await link.click();
+    await event.click();
 
-    await expect(page.getByTestId("fixture-navigated")).toContainText(
-      `/dashboard/${PROJECT_ID}/scheduled-maintenance-events/30000000-0000-4000-8000-000000000002`,
-    );
+    const summary: Locator = page.getByRole("dialog", {
+      name: "Database upgrade",
+    });
+
+    await expect(summary).toBeVisible();
+    await expect(event).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      summary.getByTestId("maintenance-calendar-popover-title-link"),
+    ).toHaveAttribute("href", DATABASE_UPGRADE_PAGE);
+    await expect(
+      summary.getByTestId("maintenance-calendar-popover-state-pill"),
+    ).toHaveText("Scheduled");
+
+    // Still on the calendar.
+    await expect(page.getByTestId("fixture-navigated")).toHaveCount(0);
+    await expect(calendar(page)).toBeVisible();
+
+    await shot(page, "month-event-summary");
+  });
+
+  test("an event's summary opens its page, from its title or Open event", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const control of [
+      "maintenance-calendar-popover-title-link",
+      "maintenance-calendar-popover-open",
+    ]) {
+      await open(page, "");
+      await eventLink(page, "Database upgrade").click();
+
+      await page
+        .getByRole("dialog", { name: "Database upgrade" })
+        .getByTestId(control)
+        .click();
+
+      await expect(
+        page.getByTestId("fixture-navigated"),
+        control,
+      ).toContainText(DATABASE_UPGRADE_PAGE);
+    }
   });
 
   test("a keyboard reaches an event's link", async ({
@@ -1329,7 +1378,7 @@ test.describe("the month", () => {
       }),
     ).toEqual({ overflowY: "auto", scrolls: true });
 
-    // Its events are the grid's soft blocks, and links to their events.
+    // Its events are the grid's soft blocks.
     const first: Locator = list.locator(".rbc-event").first();
 
     await expect(first).toHaveClass(SOFT_BLOCK_PATTERN);
@@ -1338,11 +1387,25 @@ test.describe("the month", () => {
         return getComputedStyle(element).fontSize;
       }),
     ).toBe("12px");
-    await expect(
-      first.getByTestId("scheduled-maintenance-calendar-event"),
-    ).toHaveAttribute("href", EVENT_PAGE_PATTERN);
 
     await shot(page, "month-busy-day-list");
+
+    // Each opens its summary, as on the grid, with the way to its page.
+    const firstEvent: Locator = first.getByTestId(
+      "scheduled-maintenance-calendar-event",
+    );
+
+    await expect(firstEvent).toHaveAttribute("aria-haspopup", "dialog");
+
+    const title: string = ((await firstEvent.textContent()) || "").trim();
+
+    await firstEvent.click();
+
+    await expect(
+      page
+        .getByRole("dialog", { name: title })
+        .getByTestId("maintenance-calendar-popover-title-link"),
+    ).toHaveAttribute("href", EVENT_PAGE_PATTERN);
   });
 
   test("the arrows move through the months, asking for each, and Today comes back", async ({

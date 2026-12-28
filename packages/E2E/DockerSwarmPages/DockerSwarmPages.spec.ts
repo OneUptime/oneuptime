@@ -107,7 +107,11 @@ interface ListRequest {
 
 interface Recorded {
   listRequests: Array<ListRequest>;
-  aggregateRequests: Array<{ modelName: string; name: string | null }>;
+  aggregateRequests: Array<{
+    modelName: string;
+    names: Array<string | null>;
+    groupedByName: boolean;
+  }>;
   apiRequests: Array<{ method: string; url: string }>;
   unhandled: Array<Record<string, unknown>>;
 }
@@ -367,14 +371,28 @@ test.describe("the Swarm's Metrics tab, every metric's name in full", () => {
     );
     expect(catalogReads.length).toBeGreaterThanOrEqual(1);
 
-    // A sparkline per metric, and nothing else aggregated.
+    /*
+     * A sparkline per metric, and nothing else aggregated: since #12432 the
+     * page's names together, grouped by name - one request per aggregation,
+     * here one, as the swarm's metrics share theirs - where it sent one a row.
+     */
+    expect(reads.aggregateRequests.length).toBeGreaterThanOrEqual(1);
+    expect(reads.aggregateRequests[0]).toEqual({
+      modelName: "MetricItemV3",
+      names: METRIC_NAMES,
+      groupedByName: true,
+    });
     expect(
-      reads.aggregateRequests
-        .map((request: { name: string | null }) => {
-          return request.name;
-        })
-        .sort(),
-    ).toEqual(expect.arrayContaining(METRIC_NAMES));
+      Array.from(
+        new Set(
+          reads.aggregateRequests.flatMap(
+            (request: Recorded["aggregateRequests"][number]) => {
+              return request.names;
+            },
+          ),
+        ),
+      ).sort(),
+    ).toEqual(METRIC_NAMES);
   });
 
   test("dark, on a phone: the stacked rows keep their names and stay inside the page", async ({
@@ -1028,9 +1046,11 @@ async function expectShowMoreOpensAll(
 
   await expect(toggle).toHaveText("Show more");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  const closed: Box = await boxOf(description);
+  const [closed, toggleBox] = (await boxesInOneFrame([
+    description,
+    toggle,
+  ])) as [FrameBox, FrameBox];
   expect(closed.height).toBeLessThanOrEqual(2 * lineHeight + 1);
-  const toggleBox: Box = await boxOf(toggle);
   expect(toggleBox.y).toBeGreaterThanOrEqual(closed.y + closed.height - 0.5);
   // Its padding pulled back by as much: its words start where the text does.
   expect(Math.abs(toggleBox.x + 6 - closed.x)).toBeLessThanOrEqual(1);
@@ -1596,12 +1616,15 @@ test.describe("the Overview of a swarm in trouble", () => {
     await openOverview(page, TROUBLE);
 
     const card: Locator = page.getByTestId("docker-swarm-needs-attention");
-    const cardBox: Box = await boxOf(card);
-    expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(PHONE.width + 0.5);
-    for (const reason of await page
+    const reasonLocators: Array<Locator> = await page
       .getByTestId("docker-swarm-needs-attention-reason")
-      .all()) {
-      const box: Box = await boxOf(reason);
+      .all();
+    const [cardBox, ...reasonBoxes] = (await boxesInOneFrame([
+      card,
+      ...reasonLocators,
+    ])) as [FrameBox, ...Array<FrameBox>];
+    expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(PHONE.width + 0.5);
+    for (const box of reasonBoxes) {
       expect(box.x + box.width).toBeLessThanOrEqual(
         cardBox.x + cardBox.width + 0.5,
       );

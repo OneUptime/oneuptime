@@ -1,12 +1,12 @@
 # Status Page Branding & Domains
 
-Your status page is the one OneUptime screen your customers look at, so it should look like yours and live on your own domain, such as `status.yourcompany.com`. This page walks the **Branding** page card by card, then puts the page on your domain: add the domain, add its DNS records, and the free SSL certificate follows on its own.
+Your status page is the one OneUptime screen your customers look at, so it should look like yours and live on your own domain, such as `status.yourcompany.com`. This page walks the **Appearance** page card by card, then puts the page on your domain: add the domain, add its DNS records, and the free SSL certificate follows on its own.
 
 > [!TIP]
 > New here? Follow the guide first: [Publish a Status Page](/docs/guides/status-page).
 
 :::cards
-- [The Branding page](#the-branding-page): Logo, theme, title, favicon, links, footer, colors and languages.
+- [The Appearance page](#the-appearance-page): Logo, theme, title, favicon, links, footer, colors and languages.
 - [Custom HTML, CSS and JavaScript](#custom-html-css-and-javascript): Anything the built-in controls do not cover.
 - [Custom domains](#custom-domains): Your own hostname, with a free certificate.
 - [The Status column](#reading-the-domain-status-column): Where each domain is on its way to HTTPS.
@@ -14,21 +14,21 @@ Your status page is the one OneUptime screen your customers look at, so it shoul
 
 ## Where each branding control lives
 
-Open a status page, and the side menu's **Branding** section has three items:
+Open a status page, and the side menu's **Branding** section has two pages, the first with two tabs:
 
 | Page | What you set there |
 | ---- | ------------------ |
-| **Branding** | Logo and cover image, the theme (light, dark, or as each visitor's device is set), header links, the intro text, the copyright line and footer links. Folded under **More settings**: the page title and search engine description, the favicon, history chart colors, languages and search engine indexing. |
+| **Appearance** (on the **Visual Branding** tab) | Logo and cover image, the theme (light, dark, or as each visitor's device is set), header links, the intro text, the copyright line and footer links. Folded under **More settings**: the page title and search engine description, the favicon, history chart colors, languages and search engine indexing. |
+| **Appearance** (on the **HTML, CSS & JavaScript** tab) | Header HTML, footer HTML, custom CSS, custom JavaScript. |
 | **Custom Domains** | Your own domain, its DNS record, and its free SSL certificate. |
-| **HTML, CSS & JavaScript** | Header HTML, footer HTML, custom CSS, custom JavaScript. |
 
 Three things that look like branding are on **Status Pages → your page → Advanced → Settings** (`{id}/settings`) instead, because they decide what the page shows rather than how it looks: the overall uptime percent, which monitor statuses count against uptime, and the "Powered by OneUptime" line. The first two are rows of the **What your status page shows** card there, and the line has a card of its own, folded under **More settings** just under it.
 
-Branding used to be split across separate **Essential Branding**, **Header**, **Footer**, **Overview Page** and **Languages** screens. Their old addresses (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` and `{id}/languages`) now open the **Branding** page, so old bookmarks and links still work.
+Branding used to be split across separate **Essential Branding**, **Header**, **Footer**, **Overview Page** and **Languages** screens. Their old addresses (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` and `{id}/languages`) now open the **Appearance** page, so old bookmarks and links still work.
 
-## The Branding page
+## The Appearance page
 
-**Status Pages → your page → Branding → Branding** (`{id}/branding`). Each card saves on its own. After the logo and the theme, the cards follow your status page from top to bottom: the header's links, the intro text at the top of the overview, then the footer. What few people change is folded under **More settings**, at the bottom: the title and search engine description, the favicon, the history chart's colors, the languages and search engine indexing.
+**Status Pages → your page → Branding → Appearance** (on the **Visual Branding** tab, `{id}/branding`). Each card saves on its own. After the logo and the theme, the cards follow your status page from top to bottom: the header's links, the intro text at the top of the overview, then the footer. What few people change is folded under **More settings**, at the bottom: the title and search engine description, the favicon, the history chart's colors, the languages and search engine indexing.
 
 ### Logo and cover image
 
@@ -145,7 +145,7 @@ They used to be two cards of their own, **Overall Uptime Percent** and **Downtim
 
 ## Custom HTML, CSS and JavaScript
 
-**Status Pages → your page → Branding → HTML, CSS & JavaScript** (`{id}/custom-code`) has four cards, each edited on its own and stored in a column of the status page:
+**Status Pages → your page → Branding → Appearance** (on the **HTML, CSS & JavaScript** tab, `{id}/custom-code`) has four cards, each edited on its own and stored in a column of the status page:
 
 | Card | Column | What it holds |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ They used to be two cards of their own, **Overall Uptime Percent** and **Downtim
 
 On OneUptime Cloud, adding or changing any of them needs the **Growth** plan. Emptying one works on every plan, so custom code a trial added can always be removed.
 
-**There is no brand-color picker.** Besides the **Theme**, which makes the page light or dark, the only built-in color controls anywhere are **Default Bar Color** and the history chart bar color rules, under **More settings** on the **Branding** page. Fonts, background colors, accent colors and layout tweaks all go through **Custom CSS**. If you have been looking for a "brand color" field, this is the answer: there isn't one, and this box is the way to do it.
+**There is no brand-color picker.** Besides the **Theme**, which makes the page light or dark, the only built-in color controls anywhere are **Default Bar Color** and the history chart bar color rules, under **More settings** on the **Appearance** page. Fonts, background colors, accent colors and layout tweaks all go through **Custom CSS**. If you have been looking for a "brand color" field, this is the answer: there isn't one, and this box is the way to do it.
 
 **Custom code in the dark theme.** Your custom CSS and HTML apply in both themes. While the page is dark, its `<html>` element has the class `dark`, so a CSS rule that starts with `html.dark` styles only the dark theme: `html.dark .my-banner { background: #1e293b; }`. A rule without it applies in both, so a background or text color you set for the light page is kept on the dark one too: check your custom CSS in both themes. With custom CSS or header or footer HTML on the page, the **Theme** card says so under its choices.
 
@@ -220,7 +220,7 @@ In **Domain** (placeholder `status.example.com`), type the whole address people 
 
 #### Keep the free certificate, or upload your own
 
-**More fields** is folded, and its header says which certificate the domain will use: "We issue a free SSL certificate for this domain and renew it automatically." Open it only to use a certificate of your own: switch **Upload Custom Certificate** on, then paste the **Certificate** and the **Certificate Private Key** in PEM format. Both are then required. The key is stored encrypted and never shown again. A certificate and key that do not belong together are refused, with the reason under the field that is wrong.
+**More fields** is folded, and its header says which certificate the domain will use: "We issue a free SSL certificate for this domain and renew it automatically." Open it only to use a certificate of your own: switch **Upload Custom Certificate** on, then paste the **Certificate** and the **Certificate Private Key** in PEM format. Both are then required. The key is stored encrypted and never shown again. A certificate and key that do not belong together are refused, with the reason under the field that is wrong. So is a certificate that has expired or is not valid yet, and one whose names do not cover the domain: a wildcard certificate covers the names one level below its own.
 
 #### Continue
 
@@ -255,14 +255,14 @@ OneUptime follows the whole CNAME chain, so a record that points at a name of yo
 
 Once the CNAME record is found, the dialog says "Your CNAME record is verified." and what happens to the certificate next. The free certificate is ordered at that moment. If requests to the address still do not reach OneUptime, for example because a proxy in front of a self-hosted server does not pass the address on, the dialog says so: the certificate cannot be issued until they do.
 
-OneUptime checks the CNAME record of every unverified domain every 15 minutes and verifies yours as soon as it is live, whether or not you come back. Until a domain is verified and its certificate is in place, its row has a **DNS Setup** action that opens the same dialog. On a verified domain whose certificate order keeps failing, or whose certificate has expired, **Check now** there orders again and shows why the last order failed. It orders at most once per domain every 15 minutes; in between, OneUptime keeps retrying on its own.
+OneUptime checks the CNAME record of every unverified domain and verifies yours as soon as it is live, whether or not you come back: every 15 minutes for the first hour after the domain is added, hourly for the first day, daily for the first 30 days and weekly after that. Editing the domain, or a **Check now** that finds no record, starts this over. Until a domain is verified and its certificate is in place, its row has a **DNS Setup** action that opens the same dialog. On a verified domain whose certificate order keeps failing, or whose certificate has expired, **Check now** there orders again and shows why the last order failed. It orders at most once per domain every 15 minutes; in between, OneUptime keeps retrying on its own.
 
 ### SSL certificates
 
 Every custom domain gets a free certificate from Let's Encrypt, issued and renewed automatically. There is nothing to click:
 
 - **Check now** orders the certificate the moment the record is found. The dialog then says the certificate is usually live within 15 minutes.
-- When the 15-minute check verifies a domain, it orders the domain's certificate in the same check.
+- When a scheduled check verifies a domain, it orders the domain's certificate in the same check.
 - Renewal is automatic, well before the certificate expires. If your DNS does not answer for a moment while a certificate is being renewed, the certificate keeps serving and is renewed on a later attempt. A failed DNS check never removes a certificate that is still valid.
 
 A new certificate is served within 15 minutes of being issued, because that is how often certificates are written out to the servers that answer for your domain. The Status column says _usually_ within 15 minutes: when many domains are waiting at once, they are worked through a few at a time.
@@ -273,7 +273,9 @@ If an order fails, the domain's Status column says so, with the reason on the li
 
 If you uploaded your own certificate under **More fields**, OneUptime serves that one instead, within 15 minutes of saving. Upload its replacement before it expires by editing the domain.
 
-A self-hosted installation without a Let's Encrypt account key, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in the Helm chart), issues no free certificates. There, a domain is live as soon as its CNAME record is verified, and its Status column says so: serve its HTTPS at your own proxy or load balancer, or upload a certificate under **More fields**.
+When a domain is about to stop opening over HTTPS for a cause only your project can fix, the Project Owners get an email naming the domain, why, the date it stops working and its **Custom Domains** page, and the project's Setup Health says so at the top. That is a free certificate that has failed to renew for a day with under three weeks left, a CNAME record that no longer points to OneUptime while the certificate still serves, or a certificate you uploaded that expires within 30 days, and again within 7. Each is told once, in one email a day at most. A self-hosted server sends no such email with `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` in the Helm chart).
+
+A self-hosted installation issues free certificates when it has a Let's Encrypt account key. With `PROVISION_SSL=true` (`ssl.provision` in the Helm chart), OneUptime makes one and keeps it. Behind a proxy of your own, `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` in the Helm chart) does the same: custom domains must then reach the server itself on ports 80 and 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in the Helm chart) sets a key of your own instead. With none of these, it issues no free certificates. There, a domain is live as soon as its CNAME record is verified, and its Status column says so: serve its HTTPS at your own proxy or load balancer, or upload a certificate under **More fields**.
 
 ### Reissuing a certificate
 
@@ -290,17 +292,19 @@ The same button, with the same 24 hour limit, is on dashboard custom domains und
 
 ### Reading the domain Status column
 
-The **Status** column says where each domain is on its way to HTTPS, in one of eight states. When an order failed, the reason is on the line below.
+The **Status** column says where each domain is on its way to HTTPS, in one of ten states. When an order failed, the reason is on the line below.
 
 | What the Status column says | What it means |
 | --------------------------- | ------------- |
-| Waiting for DNS: add the CNAME record. | The CNAME record is not found yet. Open **DNS Setup** for the record, add it at your DNS provider, then click **Check now** or wait for the 15-minute check. |
+| Waiting for DNS: add the CNAME record. | The CNAME record is not found yet. Open **DNS Setup** for the record, add it at your DNS provider, then click **Check now** or wait for the next scheduled check. |
 | Issuing a free certificate, usually within 15 minutes. | The record is verified, and the certificate is being ordered or written out. Nothing to do. |
 | Could not issue a free certificate yet. We keep trying. | The record is verified, but ordering its certificate failed, for the reason on the line below. Fix the cause, then open **DNS Setup** and click **Check now** to order again now. |
 | Certificate expired. We keep trying to renew it. | The domain's certificate has expired because its renewals failed. Open **DNS Setup** and click **Check now** to renew it now and see why. |
 | Certificate issued, renews automatically. | Done. The domain serves its certificate over HTTPS, and OneUptime renews it. |
 | Certificate issued, but renewing it failed. We keep trying. | The domain still serves a valid certificate, but its last renewal failed, for the reason on the line below. OneUptime tries again well before the certificate expires. |
 | Uses your uploaded certificate. | The record is verified, and the domain is served with the certificate you uploaded. |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | Verified. Uses your own proxy's HTTPS. | On a self-hosted installation without a Let's Encrypt account key, the record is verified and the domain is live. Its HTTPS is up to your own proxy, unless you upload a certificate. |
 
 :::details A domain stays on "Waiting for DNS" long after I added the record
@@ -308,7 +312,7 @@ Open **DNS Setup** and click **Check now**: under the record, it says what OneUp
 :::
 
 :::details The Status column says it could not issue a free certificate
-Look for a CAA record on your domain that leaves out `letsencrypt.org`, and, on a self-hosted install, check that your server answers on port 80. Fix the cause, then click **Check now** in **DNS Setup** to order again.
+The Status column gives Let's Encrypt's own reason and what to do about it: often a CAA record on your domain that leaves out `letsencrypt.org`, or, on a self-hosted install, a server that does not answer on port 80. Fix the cause, then click **Check now** in **DNS Setup** to order again.
 :::
 
 ### Who can check and reissue

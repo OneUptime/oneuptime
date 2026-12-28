@@ -48,6 +48,12 @@ import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import User from "../../../UI/Utils/User";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 jest.mock("react-i18next", () => {
   return {
@@ -73,7 +79,11 @@ jest.mock("react-i18next", () => {
  *     always said;
  *   - the page asks again every ERASURE_PROGRESS_REFRESH_IN_MS while a
  *     request is open and the page is in view, never while none is open or
- *     the tab is hidden, and reads the list again once a request moved on.
+ *     the tab is hidden - once on coming back to it (#12692) - and never on
+ *     top of a read still running; it reads the list again once a request
+ *     moved on.
+ *
+ * The clock is a fake one, so the page's own timer runs as the test moves it.
  */
 
 configure({ asyncUtilTimeout: 15000 });
@@ -96,7 +106,6 @@ let listed: Array<SecurityUserErasureRequest> = [];
 let lines: Array<SecurityUserErasureProgressLine> = [];
 let progressAsks: number = 0;
 let listReads: number = 0;
-let ticks: Array<() => void> = [];
 
 function requestOf(
   id: string,
@@ -137,6 +146,9 @@ function grant(permissions: Array<Permission>): void {
 }
 
 beforeEach(() => {
+  jest.useFakeTimers();
+  // The page's timer ticks exactly on its interval.
+  tickOnTheInterval();
   window.localStorage.clear();
   window.sessionStorage.clear();
   PermissionGate.clearPermissionPropsCache();
@@ -169,7 +181,6 @@ beforeEach(() => {
   ];
   progressAsks = 0;
   listReads = 0;
-  ticks = [];
 
   jest
     .spyOn(ModelAPI, "getList")
@@ -202,43 +213,20 @@ beforeEach(() => {
 
     return new HTTPResponse<JSONObject>(200, {}, {}) as unknown as never;
   }) as never);
-
-  // The page's own timer is run by hand: one tick is one ERASURE_PROGRESS_REFRESH_IN_MS.
-  const setInterval: typeof window.setInterval = window.setInterval;
-
-  jest.spyOn(window, "setInterval").mockImplementation(((
-    handler: () => void,
-    timeout?: number,
-  ): unknown => {
-    if (timeout === ERASURE_PROGRESS_REFRESH_IN_MS) {
-      ticks.push(handler);
-
-      return 0;
-    }
-
-    return setInterval(handler, timeout);
-  }) as never);
 });
 
 afterEach(() => {
   cleanup();
+  jest.useRealTimers();
   jest.restoreAllMocks();
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    get: (): DocumentVisibilityState => {
-      return "visible";
-    },
-  });
+  resetTabVisibility();
 });
 
+// Lets what the page started land: its reads, and what they set going.
 async function settle(): Promise<void> {
-  await act(async (): Promise<void> => {
-    for (let i: number = 0; i < 6; i++) {
-      await new Promise<void>((resolve: () => void) => {
-        setTimeout(resolve, 0);
-      });
-    }
-  });
+  for (let i: number = 0; i < 3; i++) {
+    await advance(0);
+  }
 }
 
 async function renderPage(): Promise<void> {
@@ -263,12 +251,9 @@ function statusLines(): Array<string> {
     });
 }
 
+// One tick of the page's timer: ERASURE_PROGRESS_REFRESH_IN_MS on.
 async function tick(): Promise<void> {
-  await act(async (): Promise<void> => {
-    for (const handler of ticks) {
-      handler();
-    }
-  });
+  await advance(ERASURE_PROGRESS_REFRESH_IN_MS);
   await settle();
 }
 
@@ -337,8 +322,6 @@ describe("Erasure Requests, while a request reads Erasing (#11232)", () => {
   test("asks again while a request is open, and reads the list again once one has moved on", async () => {
     await renderPage();
 
-    expect(ticks.length).toBeGreaterThan(0);
-
     const readsBefore: number = listReads;
 
     // Nothing has moved on: the line is read again, the list is not.
@@ -395,19 +378,64 @@ describe("Erasure Requests, while a request reads Erasing (#11232)", () => {
     expect(progressAsks).toBeLessThanOrEqual(1 + 2 * 2);
   });
 
-  test("asks nothing while the tab is hidden", async () => {
+  test("hidden for an hour it asks nothing; shown again, once at once, and again thirty seconds later", async () => {
+    await renderPage();
+    expect(progressAsks).toBe(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * 60 * 1000);
+    expect(progressAsks).toBe(1);
+
+    await setTabVisibility("visible");
+    await settle();
+    expect(progressAsks).toBe(2);
+
+    await advance(ERASURE_PROGRESS_REFRESH_IN_MS - 1);
+    expect(progressAsks).toBe(2);
+    await advance(1);
+    expect(progressAsks).toBe(3);
+  });
+
+  test("a read that outlasts thirty seconds is left to land: none starts on top of it", async () => {
     await renderPage();
 
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      get: (): DocumentVisibilityState => {
-        return "hidden";
-      },
-    });
+    // From now on the lines wait until the test lets the server answer.
+    const answers: Array<() => void> = [];
+    jest.spyOn(API, "post").mockImplementation(((args: {
+      url: { toString: () => string };
+    }): Promise<unknown> => {
+      if (!args.url.toString().endsWith(SECURITY_USER_ERASURE_PROGRESS_PATH)) {
+        return Promise.resolve(new HTTPResponse<JSONObject>(200, {}, {}));
+      }
+
+      progressAsks++;
+
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push(() => {
+          resolve(
+            new HTTPResponse<JSONObject>(200, progressLinesToJSON(lines), {}),
+          );
+        });
+      });
+    }) as never);
 
     await tick();
+    expect(progressAsks).toBe(2);
 
-    expect(progressAsks).toBe(1);
+    // Three minutes go by while it runs: not a read among them.
+    await advance(6 * ERASURE_PROGRESS_REFRESH_IN_MS);
+    expect(progressAsks).toBe(2);
+
+    await act(async () => {
+      for (const answer of answers.splice(0)) {
+        answer();
+      }
+    });
+    await settle();
+
+    // The next read comes on the next tick, not the six it skipped.
+    await tick();
+    expect(progressAsks).toBe(3);
   });
 
   test("with no request open, asks nothing at all", async () => {
@@ -416,6 +444,9 @@ describe("Erasure Requests, while a request reads Erasing (#11232)", () => {
     await renderPage();
 
     expect(progressAsks).toBe(0);
-    expect(ticks).toHaveLength(0);
+
+    await advance(4 * ERASURE_PROGRESS_REFRESH_IN_MS);
+
+    expect(progressAsks).toBe(0);
   });
 });

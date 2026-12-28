@@ -128,15 +128,14 @@ async function staysInside(
   locator: Locator,
   container: Locator,
 ): Promise<boolean> {
-  const box: { x: number; width: number } = (await container.boundingBox())!;
-  const count: number = await locator.count();
+  const items: Array<Locator> = await locator.filter({ visible: true }).all();
+  const [box, ...inners] = (await boxesInOneFrame([container, ...items])) as [
+    FrameBox,
+    ...Array<FrameBox>,
+  ];
 
-  for (let index: number = 0; index < count; index++) {
-    const inner: { x: number; width: number } | null = await locator
-      .nth(index)
-      .boundingBox();
-
-    if (inner && inner.x + inner.width > box.x + box.width + 1) {
+  for (const inner of inners) {
+    if (inner.x + inner.width > box.x + box.width + 1) {
       return false;
     }
   }

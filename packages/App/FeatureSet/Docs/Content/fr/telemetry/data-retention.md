@@ -86,7 +86,7 @@ Les services, les hôtes, les clusters Kubernetes, les hôtes Docker et Podman, 
 ### Quand le plan ou la licence n'inclut plus les remplacements
 
 - **Sur une installation auto-hébergée**, les remplacements cessent de s'appliquer une fois l'essai Enterprise ou la période de grâce terminés sans licence. La nouvelle télémétrie est conservée selon le défaut du projet, les cartes passent en lecture seule, et rien de ce que vous avez défini n'est supprimé : activez une licence et ils s'appliquent de nouveau. Voir [Édition Enterprise](/docs/self-hosted/enterprise#quand-une-licence-expire-ou-manque).
-- **Sur OneUptime Cloud**, un remplacement qu'un essai a laissé défini continue de s'appliquer sous le plan Scale. Sa page l'affiche sous la carte de mise à niveau, avec un bouton **Supprimer le remplacement** qui fonctionne dans tous les plans. Définir à nouveau un remplacement demande le plan Scale.
+- **Sur OneUptime Cloud**, un remplacement qu'un essai ou un plan supérieur a laissé défini continue de s'appliquer sous le plan Scale, et la télémétrie est facturée pour les jours qu'il fixe. Vous pouvez le supprimer dans tous les plans : cliquez sur **Supprimer le remplacement** sous la carte de mise à niveau. Celui du projet se trouve sous **Plus de paramètres** sur **Rétention des données**, et celui d'un service ou d'une ressource sous **Plus de paramètres** sur sa page **Paramètres**. Via l'API, mettez `telemetryRetentionConfig` à `null` et, pour un service ou une ressource, `retainTelemetryDataForDays` aussi. Définir à nouveau un remplacement, même avec moins de jours, demande le plan Scale.
 
 ## Autres données avec leur propre rétention
 
@@ -97,10 +97,24 @@ Les services, les hôtes, les clusters Kubernetes, les hôtes Docker et Podman, 
 | Métriques des moniteurs, et les métriques que les SLO enregistrent | 30 jours, sauf changement | Sur une installation auto-hébergée, **Rétention des métriques du moniteur (jours)** dans l'Admin Dashboard |
 | [Utilisation de la télémétrie](/docs/telemetry/usage), un compte par ressource, signal et jour | 120 jours, sauf changement | Sur une installation auto-hébergée, **Rétention de l'utilisation de la télémétrie (jours)** dans l'Admin Dashboard |
 | Incidents et alertes résolus, avec leurs chronologies, leurs notes et leurs fichiers | Jusqu'à ce que le projet choisisse une durée | **Incidents → Paramètres → Rétention des données** et **Alertes → Paramètres → Rétention des données** : voir [Rétention des données](/docs/incidents/settings#rétention-des-données). Sur une installation auto-hébergée, **Conserver au maximum** dans l'Admin Dashboard soumet tous les projets à une limite |
+| Journaux de notification : e-mails, SMS, appels, notifications push, webhooks et messages WhatsApp, Telegram et d'espace de travail | 30 jours, sauf changement ; 3 jours sur OneUptime Cloud | Sur une installation auto-hébergée, **Journaux de notification** dans l'Admin Dashboard |
+| Journaux d'exécution : exécutions de flux de travail, exécutions de politiques d'astreinte et les alertes qu'elles ont envoyées, exécutions de pipelines de données et journaux IA | 90 jours, sauf changement ; sur OneUptime Cloud, 30 jours, et 90 pour les exécutions de pipelines de données | Sur une installation auto-hébergée, **Journaux d'exécution** dans l'Admin Dashboard |
+| La vérification derrière chaque incident, alerte et changement de statut d'un moniteur, telle que **Voir les journaux** l'affiche | En entier pendant 90 jours, sauf changement, 90 jours sur OneUptime Cloud ; ensuite, seulement son résumé : code de statut, temps de réponse et critères remplis | Sur une installation auto-hébergée, **Vérifications complètes** dans l'Admin Dashboard |
+| Les tâches de code, les investigations d'incidents et d'alertes et les conversations de OneUptime AI, avec chaque étape effectuée par l'IA | 90 jours, sauf changement, 90 jours sur OneUptime Cloud, à compter du dernier message d'une tâche ou d'une conversation ; ce qui est encore en cours est conservé, tout comme une tâche dont la demande de tirage est ouverte ou dont le correctif fusionné est encore vérifié en production | Sur une installation auto-hébergée, **Tâches, investigations et conversations** dans l'Admin Dashboard |
+| Les changements de statut de chaque moniteur, avec la vérification derrière chacun, et son fil d'activité | Tous, sauf changement ; sur OneUptime Cloud, les éléments du fil d'activité pendant 3 ans | Sur une installation auto-hébergée, **Changements d'état** dans l'Admin Dashboard |
+
+### Historique de statut des moniteurs
+
+Le temps de fonctionnement, les pages de statut et les SLO sont calculés à partir des changements de statut de chaque moniteur, donc tous sont conservés jusqu'à ce qu'un administrateur choisisse une durée sous **Historique de statut des moniteurs** dans l'Admin Dashboard : 400 jours, ou 2, 3 ou 5 ans. Ensuite, chaque jour :
+
+- Chaque changement de statut terminé depuis plus longtemps est supprimé, avec la vérification qui l'a déclenché, ainsi que chaque élément plus ancien du fil d'activité d'un moniteur.
+- Le statut actuel d'un moniteur, et chaque changement qui couvre une partie des 90 derniers jours, restent toujours, afin que les pages de statut, les vues d'ensemble des moniteurs et les groupes de moniteurs ne perdent jamais un jour qu'ils affichent.
+- Chaque durée est plus longue que les 366 jours sur lesquels un SLO peut remonter, donc un SLO mesure la même chose.
+- Le temps de fonctionnement sur une plage qui commence avant le plus ancien changement conservé ne compte que le temps que couvrent les changements conservés, et la chronologie de statut d'un moniteur commence à ce changement.
 
 ## Ce que coûte la rétention
 
-- **Sur OneUptime Cloud**, la télémétrie est facturée par Go ingéré, et le prix par Go inclut 15 jours de rétention. Une rétention plus longue coûte proportionnellement plus : 30 jours coûtent deux fois plus par Go que 15. Une rétention plus courte coûte proportionnellement moins, mais une rétention de moins de 7 jours est facturée comme 7 jours. **Paramètres du projet → Télémétrie & APM → Utilisation** montre, jour par jour, combien chaque service a envoyé et combien de temps c'est conservé.
+- **Sur OneUptime Cloud**, la télémétrie est facturée par Go ingéré, et le prix par Go inclut 15 jours de rétention. Une rétention plus longue coûte proportionnellement plus : 30 jours coûtent deux fois plus par Go que 15. Une rétention plus courte coûte proportionnellement moins, mais une rétention de moins de 7 jours est facturée comme 7 jours. Chaque enregistrement est facturé pour les jours où il est conservé : un type de télémétrie, une gravité de journal, un statut de span ou un service que vous conservez plus longtemps coûte plus que le reste, et ce que vous conservez moins longtemps coûte moins. Une exception ne coûte pas plus quand elle est conservée plus longtemps avec le journal ou le span d'où elle vient. Un remplacement qu'un essai ou un plan supérieur a laissé défini compte aussi, jusqu'à ce que [vous le supprimiez](#quand-le-plan-ou-la-licence-ninclut-plus-les-remplacements). **Paramètres du projet → Télémétrie & APM → Utilisation** montre, jour par jour, combien chaque service a envoyé et combien de temps c'est conservé.
 - **En auto-hébergement**, la télémétrie vit dans ClickHouse, et la rétention multiplie son disque. Voir [Dimensionnement](/docs/installation/sizing#la-rétention-et-son-effet-sur-le-stockage).
 
 La télémétrie dont vous n'avez pas besoin ne coûte rien si elle n'est jamais stockée : les [Filtres de suppression et règles de masquage](/docs/telemetry/drop-filters-and-scrub-rules) la jettent à son arrivée.
@@ -116,7 +130,7 @@ Les remplacements de rétention demandent l'Édition Enterprise sur une installa
 :::
 
 :::details L'espace disque revient un jour après l'expiration des données
-Les enregistrements expirés n'apparaissent plus dans les recherches, les graphiques et les listes dès qu'ils expirent. Sur le disque, les journaux et les métriques sont supprimés au premier minuit qui suit, donc leur espace revient jusqu'à un jour plus tard.
+Les enregistrements expirés n'apparaissent plus dans les recherches, les graphiques et les listes dès qu'ils expirent. Sur le disque, les journaux, les métriques, les traces, les exceptions et les profils sont supprimés au premier minuit qui suit, donc leur espace revient jusqu'à un jour plus tard.
 :::
 
 ## Étapes suivantes

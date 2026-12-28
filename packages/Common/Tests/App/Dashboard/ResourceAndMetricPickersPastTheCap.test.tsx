@@ -75,7 +75,7 @@ jest.mock(
 
 const LATE_HOST: string = "host-WB1500KSK02";
 const ARCHIVED_HOST: string = "host-WB-retired";
-const LATE_METRIC: string = "k8s.pod.WB.network.io";
+const LATE_METRIC: string = "k8s.pod.wb.network.io";
 
 const BEFORE_WB: number = LIMIT_PER_PROJECT + 50;
 
@@ -271,7 +271,7 @@ describe("a metric query's metric", () => {
     expect(await MetricTypeSearch.search("  ")).toEqual([]);
     expect(server.callsFor(MetricType)).toHaveLength(0);
 
-    const found: Array<MetricType> = await MetricTypeSearch.search(".WB.");
+    const found: Array<MetricType> = await MetricTypeSearch.search(".wb.");
 
     expect(
       found.map((metric: MetricType): string => {
@@ -369,7 +369,7 @@ describe("the metric picker", () => {
     const input: HTMLElement = screen.getAllByRole("combobox")[0]!;
 
     await act(async () => {
-      fireEvent.change(input, { target: { value: ".WB." } });
+      fireEvent.change(input, { target: { value: ".wb." } });
     });
 
     await waitFor(

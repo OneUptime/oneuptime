@@ -73,7 +73,7 @@ function build(edition) {
 
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 /*
  * What every index.ejs loads right after the runtime: left and right follow
@@ -87,7 +87,7 @@ const readingDirection = path.join(
 // The Admin Dashboard's own font, so the page is measured as it is drawn.
 const font = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 
 /*

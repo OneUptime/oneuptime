@@ -232,6 +232,7 @@ OneUptime kan også sende det, det finder, til Google SecOps, så det SIEM, dit 
 | Sikkerhedshændelse | UDM-hændelsestype |
 | --- | --- |
 | Et login | `USER_LOGIN` |
+| Et logout | `USER_LOGOUT` |
 | En proces, der startes, åbnes, injiceres i eller afsluttes | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | En proces, der hævede sine rettigheder | `PROCESS_PRIVILEGE_ESCALATION` |
 | Enhver anden procesaktivitet | `PROCESS_UNCATEGORIZED` |
@@ -247,7 +248,7 @@ Opret i Google Cloud en tjenestekonto i det projekt, din SecOps-instans er knytt
 
 ### Tilføj destinationen
 
-Åbn **Produkter → Sikkerhedshændelser → Forbindelser**. Klik på **Tilføj destination** under **Send til dit SIEM**, vælg Google SecOps under **SIEM**, og klik på **Næste**. Vælg **Region**, udfyld **Instansens ressourcenavn** som for connectoren ovenfor, og indsæt nøglen i **Tjenestekontoens JSON**.
+Åbn **Produkter → Sikkerhedshændelser → Forbindelser**. Klik på **Tilføj destination** under **Send til dit SIEM**, vælg Google SecOps under **SIEM**, og klik på **Næste**. Vælg **Region**, udfyld **Instansens ressourcenavn** som for connectoren ovenfor, og indsæt nøglen i **Tjenestekontoens JSON**. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres adressen, skal den indtastes igen.
 
 ### Send en testhændelse
 
@@ -255,12 +256,15 @@ Klik på **Send en testhændelse**. Én `GENERIC_EVENT` fra produktet `OneUptime
 
 ### Vælg, hvad der sendes
 
-Behold **Kun detektioner** under **Hvad der skal sendes**, altså det, dine regler og din trusselsintelligens fandt, og de alarmer, dine forbundne produkter rejste, eller vælg **Alle sikkerhedshændelser**. Klik på **Begynd at sende**.
+Behold **Kun detektioner** under **Hvad der skal sendes**, altså det, dine regler og din trusselsintelligens fandt, og de advarsler, dine forbundne produkter rejste, eller vælg **Alle sikkerhedshændelser**. Klik på **Begynd at sende**.
 :::
 
 - En destination sender de hændelser, der kommer ind fra det øjeblik, den gemmes, aldrig projektets historik, og sender nye hvert minut.
-- Alarmer, som OneUptime har importeret fra Google SecOps, sendes aldrig tilbage dertil.
-- Når Google SecOps ikke svarer eller afviser en batch, beholder destinationen sin plads og prøver igen ved næste kørsel. Dens **Status** viser **Fejler**, og **Vis fejl** viser, hvad Google SecOps svarede.
+- Advarsler, som OneUptime har importeret fra Google SecOps, sendes aldrig tilbage dertil.
+- En hændelse, Google SecOps afviser, nævnes i **Vis fejl**, og **Status** viser **Nogle hændelser ikke sendt**. OneUptime sender den igen efter fem minutter og derefter sjældnere, i op til 7 dage; op til 200 hændelser venter ad gangen.
+- Når Google SecOps ikke svarer, eller afviser indstillingerne eller alle hændelser, beholder destinationen sin plads og prøver igen ved næste kørsel. Dens **Status** viser **Fejler**, og **Vis fejl** viser, hvad Google SecOps svarede. Efter en time får dine Sikkerhedsadministratorer, eller dine Projektejere, hvor der ingen er, en e-mail.
+- Det, der kom ind for mere end et døgn siden og endnu ikke kunne sendes, sendes ikke længere. **Vis fejl** siger, hvor mange hændelser det var, og hvornår de kom ind.
+- En hændelse, der kommer ind mere end et døgn efter, at den skete, f.eks. fra en bærbar computer, der var offline, sendes ikke. **Vis fejl** siger, hvor mange der var, og hvornår de kom ind.
 
 ## Fejlfinding
 
@@ -305,6 +309,7 @@ En poll blev forsøgt, og noget i den mislykkedes, en poll kunne ikke læse hele
 - `Google SecOps alerts fetch returned ...`: Chronicle svarede `200`, men brødteksten var ikke en læsbar strøm af registreringsadvarsler: tom, ikke JSON eller en form, som parseren ikke genkender. Det rapporteres med vilje i stedet for at blive talt som et tomt vindue: at behandle en brødtekst, den ikke kunne læse, som "ingen advarsler" ville flytte markøren forbi alt, der blev overset.
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`: Chronicle accepterede anmodningen, kørte den og afviste forespørgslen inde i den brødtekst, den returnerede (`validSnapshotQuery` eller `validBaselineQuery` false, eller `queryValidationErrors`). Det er Googles afvisning, og der er ingen HTTP-status nogen steder i den.
 - `timed out after 60 seconds with no response`: hverken Googles OAuth-endpoint eller Chronicle svarede, før klienten gav op (en forbindelsestest bruger en frist på 20 sekunder pr. anmodning og rapporterer den samme ordlyd med det tal). Intet kom tilbage, så meddelelsen peger ikke på nogen side; tjek udgående trafik fra OneUptime-workeren og også lejeren.
+- `Google SecOps detections search did not complete: Could not reach data source: ...`, eller det samme med `token exchange` eller et andet trin: anmodningen fik intet svar: et navn, der ikke kan slås op, et certifikat, OneUptime ikke har tillid til, eller en afvist adresse. Ingen registrering kom frem. Kontrollér, at OneUptime-appen og -workerne kan nå `oauth2.googleapis.com` og din regions Chronicle-vært, f.eks. `us-chronicle.googleapis.com`, over HTTPS, gennem den proxy, du eventuelt bruger.
 - En meddelelse, der ikke passer til noget ovenfor, kom ikke fra Google. En, der begynder med et feltnavn, `Region`, `Instance resource name` eller `Service account JSON`, betyder, at de gemte indstillinger ikke består valideringen: rediger forbindelsen, eller erstat nøglen med **Opdater legitimationsoplysninger**. En forbindelse, der er overført fra den tidligere Google SecOps-connector, og hvis gemte indstillinger ikke længere består de nuværende regler, havner her, indtil den redigeres. Ellers lå fejlen på OneUptimes side: som regel kom registreringerne frem, og det var skrivningen af dem til telemetrilageret, der mislykkedes.
 :::
 

@@ -1,0 +1,100 @@
+[package]
+name = "ou-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+hex.workspace = true
+# AWS Signature Version 4 of the Cloud AI agent's calls (cloud_ai::aws): no AWS SDK.
+hmac.workspace = true
+http.workspace = true
+# The AI agents' own connection to the API of a pool or a cluster (direct_http): the
+# certificates of its CA file alone, the name it is asked by, never a proxy.
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+# MongoDB's SCRAM-SHA-1 password digest (database_ai::scram).
+md-5.workspace = true
+# What a command OneUptime AI ran printed, its credentials masked before it leaves the agent:
+# Node's output redactors, pure, so the host agent builds for Windows and macOS too.
+ou-command-redaction.workspace = true
+ou-config.workspace = true
+# What Data Observability reads a PostgreSQL or MySQL database with, the server's statements
+# and the agent's alike (#11148): builds wherever the agent does.
+ou-database-agent.workspace = true
+ou-db-ch.workspace = true
+# Its TLS connections and what they trust. Without the feature `openssl`: the agent is built for
+# Windows, macOS and FreeBSD too, and makes them with rustls.
+ou-http-kit.workspace = true
+ou-runtime.workspace = true
+# The kubectl policy the k8s-ai collector enforces, without the Runner and
+# the server crates it needs: the host agent builds for Windows and macOS too.
+ou-kubectl-policy.workspace = true
+# The way to a PostgreSQL that OneUptime AI looks into: its sessions have the time zone the
+# database gives their login.
+ou-postgres-relay.workspace = true
+# What OneUptime AI may run on the resource the resource-ai and host-ai collectors serve: Node's
+# resource command policy, pure, so the host agent builds for Windows and macOS too.
+ou-resource-policy.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+regex-automata.workspace = true
+reqwest.workspace = true
+# The PEM files of certificates that its settings name.
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# SCRAM-SHA-1 and SCRAM-SHA-256, as a MongoDB user logs in (database_ai::scram).
+sha1.workspace = true
+sha2.workspace = true
+# The Database AI agent's PostgreSQL and MySQL/MariaDB connections (database_ai::drivers), as the
+# Data Observability reader beside it makes them.
+sqlx = { workspace = true, features = ["mysql"] }
+# SASLprep of a MongoDB user's password for SCRAM-SHA-256 (database_ai::scram).
+stringprep.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+# The clouds.yaml the OpenStack AI agent shares with the exporter (openstack_ai::clouds).
+yaml-rust2.workspace = true
+
+# Kills a command's whole process group at its timeout, reads the agent's own uid to check
+# the private job directories' parent (spawn_sandbox), and asks a Mac or a BSD for the usage of
+# its disks (host::mac_bsd).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+
+# What a Windows server's report asks Windows for (host::windows_answers): its API and registry, and
+# its management classes.
+[target.'cfg(windows)'.dependencies]
+winsafe.workspace = true
+wmi.workspace = true
+
+[dev-dependencies]
+ou-http-kit = { workspace = true, features = ["testing"] }
+# The test PostgreSQL and Valkey the Database AI agent's diagnostics run against.
+ou-testkit.workspace = true
+# Servers with every kind of certificate. The agent's own connections stay with rustls.
+ou-tls = { workspace = true, features = ["testing"] }
+# Xen Orchestra's certificates in the XCP-ng transport's tests, and the servers that show them.
+rcgen.workspace = true
+rustls.workspace = true
+tempfile.workspace = true
+# The paused clock of the AI agents' loop (ai_agent): a day of waiting in a moment.
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+tower.workspace = true
+tracing-subscriber.workspace = true

@@ -232,6 +232,7 @@ OneUptime kan wat het vindt ook naar Google SecOps sturen, zodat de SIEM waarin 
 | Beveiligingsgebeurtenis | UDM-gebeurtenistype |
 | --- | --- |
 | Een aanmelding | `USER_LOGIN` |
+| Een afmelding | `USER_LOGOUT` |
 | Een proces dat wordt gestart, geopend, geïnjecteerd of beëindigd | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | Een proces dat zijn rechten verhoogde | `PROCESS_PRIVILEGE_ESCALATION` |
 | Elke andere procesactiviteit | `PROCESS_UNCATEGORIZED` |
@@ -247,7 +248,7 @@ Maak in Google Cloud een serviceaccount aan in het project waaraan uw SecOps-ins
 
 ### De bestemming toevoegen
 
-Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Google SecOps onder **SIEM** en klik op **Volgende**. Kies de **Regio**, vul de **Resourcenaam van de instantie** in zoals bij de connector hierboven en plak de sleutel in **JSON van het serviceaccount**.
+Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Google SecOps onder **SIEM** en klik op **Volgende**. Kies de **Regio**, vul de **Resourcenaam van de instantie** in zoals bij de connector hierboven en plak de sleutel in **JSON van het serviceaccount**. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ### Een testgebeurtenis versturen
 
@@ -260,7 +261,10 @@ Houd onder **Wat te verzenden** de keuze **Alleen detecties**, dus wat uw regels
 
 - Een bestemming verstuurt de gebeurtenissen die binnenkomen vanaf het moment dat ze is opgeslagen, nooit de geschiedenis van het project, en verstuurt nieuwe elke minuut.
 - Waarschuwingen die OneUptime uit Google SecOps heeft geïmporteerd, worden er nooit naar teruggestuurd.
-- Als Google SecOps niet antwoordt of een batch weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Google SecOps antwoordde.
+- Een gebeurtenis die Google SecOps weigert, wordt genoemd in **Fout bekijken**, en de **Status** staat op **Sommige gebeurtenissen niet verzonden**. OneUptime verzendt haar na vijf minuten opnieuw, daarna minder vaak, maximaal 7 dagen lang; er wachten maximaal 200 gebeurtenissen tegelijk.
+- Als Google SecOps niet antwoordt, of de instellingen of elke gebeurtenis weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Google SecOps antwoordde. Na een uur krijgen je Beveiligingsbeheerders, of je Projecteigenaren als die er niet zijn, een e-mail.
+- Wat meer dan een dag geleden is binnengekomen en nog niet verzonden kon worden, wordt niet meer verzonden. **Fout bekijken** zegt hoeveel gebeurtenissen dat waren en wanneer ze binnenkwamen.
+- Een gebeurtenis die meer dan een dag nadat ze gebeurde binnenkomt, bijvoorbeeld van een laptop die offline was, wordt niet verzonden. **Fout bekijken** zegt hoeveel dat er waren en wanneer ze binnenkwamen.
 
 ## Problemen oplossen
 
@@ -305,11 +309,12 @@ Er is een poll geprobeerd en daarin ging iets mis, een poll kon zijn hele venste
 - `Google SecOps alerts fetch returned ...`: Chronicle antwoordde `200`, maar de body was geen leesbare stroom van detectiewaarschuwingen: leeg, geen JSON of een vorm die de parser niet herkent. Dit wordt met opzet gemeld in plaats van als leeg venster geteld: een body die niet gelezen kon worden als "geen waarschuwingen" behandelen, zou de cursor voorbij alles schuiven wat gemist is.
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`: Chronicle accepteerde het verzoek, voerde het uit en weigerde de query in de body die het teruggaf (`validSnapshotQuery` of `validBaselineQuery` false, of `queryValidationErrors`). Dit is de weigering van Google, en er staat nergens een HTTP-status in.
 - `timed out after 60 seconds with no response`: noch het OAuth-eindpunt van Google noch Chronicle antwoordde voordat de client opgaf (een verbindingstest gebruikt een deadline van 20 seconden per verzoek en meldt dezelfde tekst met dat getal). Er kwam niets terug, dus de melding wijst geen kant aan; controleer het uitgaande verkeer van de OneUptime-worker en ook de tenant.
+- `Google SecOps detections search did not complete: Could not reach data source: ...`, of hetzelfde met `token exchange` of een andere stap: het verzoek kreeg geen antwoord: een naam die niet wordt omgezet, een certificaat dat OneUptime niet vertrouwt, of een geweigerd adres. Er kwam geen detectie binnen. Controleer of de OneUptime-app en -workers `oauth2.googleapis.com` en de Chronicle-host van je regio, zoals `us-chronicle.googleapis.com`, via HTTPS kunnen bereiken, via de proxy die je eventueel gebruikt.
 - Een melding die op niets hierboven past, kwam niet van Google. Een die begint met een veldnaam, `Region`, `Instance resource name` of `Service account JSON`, betekent dat de opgeslagen instellingen niet door de validatie komen: bewerk de verbinding, of vervang de sleutel met **Inloggegevens bijwerken**. Een verbinding die is meegekomen van de eerdere Google SecOps-connector en waarvan de opgeslagen instellingen niet meer door de huidige regels komen, belandt hier tot ze wordt bewerkt. Anders lag de fout aan de kant van OneUptime: meestal kwamen de detecties binnen en mislukte het schrijven ervan naar de telemetrieopslag.
 :::
 
 :::details Last Error citeert `Unknown name "pageSize": Cannot bind query parameter`
-De melding luidt `Google SecOps alerts fetch failed (HTTP 400)` en wijst een niet-ondersteunde verzoekparameter bij de waarschuwingsweergave aan. Upstream **13.0.0** heeft bij dat eindpunt `pageSize` al vervangen door `alertListOptions.maxReturnedAlerts`. Controleer de werkelijke app- en worker-images, ook eigen builds en apart gedeployde workers, als deze fout nog verschijnt. De sleutel van het serviceaccount vervangen corrigeert geen niet-ondersteunde queryparameter. Een geslaagde OAuth-tokenuitwisseling bevestigt dat de referentie is geaccepteerd; de weigering van de parameter alleen bewijst geen authenticatie of autorisatie.
+De foutmelding luidt `Google SecOps alerts fetch failed (HTTP 400)` en wijst een niet-ondersteunde verzoekparameter bij de waarschuwingsweergave aan. Upstream **13.0.0** heeft bij dat eindpunt `pageSize` al vervangen door `alertListOptions.maxReturnedAlerts`. Controleer de werkelijke app- en worker-images, ook eigen builds en apart gedeployde workers, als deze fout nog verschijnt. De sleutel van het serviceaccount vervangen corrigeert geen niet-ondersteunde queryparameter. Een geslaagde OAuth-tokenuitwisseling bevestigt dat de referentie is geaccepteerd; de weigering van de parameter alleen bewijst geen authenticatie of autorisatie.
 :::
 
 ### Een waarschuwingsverzoek geeft nog steeds `400 INVALID_ARGUMENT` terug

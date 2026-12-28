@@ -1,7 +1,3 @@
-import {
-  DropdownOption,
-  DropdownOptionGroup,
-} from "../Components/Dropdown/Dropdown";
 import LocalStorage from "./LocalStorage";
 import TabProject from "./TabProject";
 import { JSONObject, JSONValue } from "../../Types/JSON";
@@ -10,9 +6,6 @@ import HeldPermissionsUtil, {
 } from "../../Types/HeldPermissions";
 import ObjectID from "../../Types/ObjectID";
 import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
   UserGlobalAccessPermission,
   UserTenantAccessPermission,
 } from "../../Types/Permission";
@@ -352,37 +345,6 @@ export default class PermissionUtil {
     const hash: JSONValue = readStored(GLOBAL_PERMISSIONS_HASH_STORAGE_KEY);
 
     return typeof hash === "string" && hash ? hash : null;
-  }
-
-  public static projectPermissionsAsDropdownOptions(): Array<DropdownOptionGroup> {
-    const permissions: Array<PermissionProps> =
-      PermissionHelper.getTenantPermissionProps();
-
-    const groupMap: Map<PermissionGroup, Array<DropdownOption>> = new Map();
-
-    for (const permissionProp of permissions) {
-      const group: PermissionGroup = permissionProp.group;
-
-      if (!groupMap.has(group)) {
-        groupMap.set(group, []);
-      }
-
-      groupMap.get(group)!.push({
-        value: permissionProp.permission,
-        label: permissionProp.title,
-      });
-    }
-
-    const groups: Array<DropdownOptionGroup> = [];
-
-    for (const [group, options] of groupMap) {
-      groups.push({
-        label: group,
-        options,
-      });
-    }
-
-    return groups;
   }
 
   /*

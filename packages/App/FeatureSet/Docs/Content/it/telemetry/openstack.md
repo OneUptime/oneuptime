@@ -593,7 +593,7 @@ Cosa significa per i numeri:
 
 ### Prezzi
 
-I prezzi sono tuoi e sono facoltativi. Senza, la pagina mostra l'utilizzo. In **Prezzi**, imposta una valuta e un prezzo orario per una vCPU, un GB di memoria, un GB di volume, un floating IP, un GB di immagine e un GB di snapshot. **Avanzato** ha un prezzo per ora-istanza per flavor, che allora è l'intero prezzo di quel flavor, un prezzo per tipo di volume, e un interruttore per escludere le istanze spente. Un mese è circa 730 ore.
+I prezzi sono tuoi e sono facoltativi. Senza, la pagina mostra l'utilizzo. In **Prezzi**, imposta una valuta e un prezzo orario per una vCPU, un GB di memoria, un GB di volume, un floating IP, un GB di immagine e un GB di snapshot. **Altri campi** ha un prezzo per ora-istanza per flavor, che allora è l'intero prezzo di quel flavor, un prezzo per tipo di volume, e un interruttore per escludere le istanze spente. Un mese è circa 730 ore.
 
 Un prezzo pari a zero significa nessun prezzo, non un cloud gratuito. Ciò che non ha prezzo viene dichiarato tale, e un progetto che ha usato qualcosa senza prezzo viene contato nella pagina, così un totale di ciò che ha prezzo non viene mai spacciato per il totale. I prezzi di oggi si applicano all'intero di ogni periodo mostrato, anche al mese scorso, quindi cambiare un prezzo non si legge come un movimento dell'utilizzo di un progetto. Un prezzo cambiato ora compare entro 15 minuti.
 
@@ -611,7 +611,7 @@ Se il cloud esegue [CloudKitty](https://github.com/openstack/cloudkitty), ciò c
 
 ### Budget
 
-Un budget dice a quanto può arrivare un progetto, o un intero cloud, in un mese, nella valuta dei tuoi prezzi. Come per [i budget di un cloud connesso](/docs/telemetry/cloud-costs), genera un avviso la prima volta in un mese che la stima supera ciascuna sua quota (80% e 100% se non indichi altro), e uno quando mantenere ciò che è mantenuto ora lo supererebbe prima della fine del mese. Un nuovo mese riparte da zero, e gli avvisi del mese scorso vengono risolti. Un budget genera solo avvisi: non ferma nulla. Senza prezzi né CloudKitty non c'è nulla da confrontare, quindi resta in silenzio e la sua riga dice che non è stato controllato.
+Un budget dice a quanto può arrivare un progetto, o un intero cloud, in un mese, nella valuta dei tuoi prezzi. Come per [i budget di un cloud connesso](/docs/telemetry/cloud-costs), genera un avviso la prima volta in un mese che la stima supera ciascuna sua quota (80% e 100% se non indichi altro), e uno quando mantenere ciò che è mantenuto ora lo supererebbe prima della fine del mese. Un nuovo mese riparte da zero, e gli avvisi del mese scorso vengono risolti. Anche disattivare o eliminare un budget risolve i suoi avvisi. Se ne cambi l'importo durante il mese, la lettura successiva segue quello nuovo: un avviso che non vale più viene risolto, e superare una quota del nuovo importo genera di nuovo un avviso. Un budget genera solo avvisi: non ferma nulla. Senza prezzi né CloudKitty non c'è nulla da confrontare, quindi resta in silenzio e la sua riga dice che non è stato controllato.
 
 ### Cosa si potrebbe recuperare
 
@@ -1536,7 +1536,11 @@ Salva la tua chiave [OSProfiler](#traccia-le-richieste-attraverso-il-piano-di-co
 
 #### Disattivarlo
 
-Disattiva il controllo e non partono più esecuzioni. Finché non resta nulla che porti il suo nome, la sonda continua a eseguire il solo janitor, ed è per questo che la credenziale viene conservata così a lungo. Poi OneUptime dimentica la credenziale e la chiave, e puoi eliminare il progetto. Eliminare il cloud in OneUptime le dimentica subito e non ripulisce nulla, quindi disattiva prima il controllo e aspetta che la pagina smetta di dire che sta ripulendo. Se la credenziale è sparita prima, trova ciò che resta per nome:
+Disattiva il controllo e non partono più esecuzioni. Finché non resta nulla che porti il suo nome, la sonda continua a eseguire il solo janitor, ed è per questo che la credenziale viene conservata così a lungo. Poi OneUptime dimentica la credenziale e la chiave, e puoi eliminare il progetto.
+
+I controlli API restano attivi, con la credenziale con cui una sonda raccoglie il cloud. Un cloud che raccoglie l'agente non ne ha nessuna su una sonda, e i controlli che vanno a un indirizzo proprio o passano per una sonda propria non possono usarla, quindi questi conservano la credenziale del controllo del ciclo di vita, e la pagina lo dice. Quando smette di dire che sta ripulendo, scegli **Modifica** in **Controlli API** e inserisci un'altra credenziale per loro. Elimina il progetto dopo, altrimenti **Token Issue Failing** si apre per ogni regione.
+
+Eliminare il cloud in OneUptime dimentica subito la credenziale e la chiave e non ripulisce nulla, quindi disattiva prima il controllo e aspetta che la pagina smetta di dire che sta ripulendo. Se la credenziale è sparita prima, trova ciò che resta per nome:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
@@ -1547,7 +1551,7 @@ Archiviare il cloud non disattiva nulla di tutto questo. Un cloud archiviato è 
 
 ## Agente IA
 
-Il `docker-compose.yml` dell'agente esegue anche l'**Agente IA OpenStack**, `oneuptime-openstack-ai-agent` (immagine `oneuptime/resource-ai-agent:release`). Mentre OneUptime AI indaga su un incidente o un avviso su questo cloud, esegue tramite esso comandi `openstack` di sola lettura — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — e cita ciò che ha eseguito. Nell'agente non c'è alcun binario `openstack` né una shell: ogni comando diventa una `GET` al servizio che risponde, con la credenziale dell'agente stesso. L'agente si registra con lo stesso `OPENSTACK_CLOUD_NAME` che riporta il collector, quindi serve questo cloud.
+Il `docker-compose.yml` dell'agente esegue anche l'**Agente IA OpenStack**, `oneuptime-openstack-ai-agent` (immagine `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Mentre OneUptime AI indaga su un incidente o un avviso su questo cloud, esegue tramite esso comandi `openstack` di sola lettura — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — e cita ciò che ha eseguito. Nell'agente non c'è alcun binario `openstack` né una shell: ogni comando diventa una `GET` al servizio che risponde, con la credenziale dell'agente stesso. L'agente si registra con lo stesso `OPENSTACK_CLOUD_NAME` che riporta il collector, quindi serve questo cloud.
 
 - **Le indagini IA sono attive per default.** Una volta connesso l'agente, OneUptime AI indaga con esso su incidenti e avvisi di questo cloud, e la **Panoramica** del cloud mostra lo stato dell'agente. Per fermarle, imposta `ONEUPTIME_AI_INVESTIGATION=false` dove gira l'agente. **IA → Agente IA** ha lo stato dell'agente, **Testa la connessione**, **Reimposta l'agente** e le istruzioni di installazione, **IA → Insight** ciò che ha fatto, e **IA → Log** i comandi che ha eseguito.
 - **Legge, finché non dici altrimenti.** Le correzioni sono disattivate finché non le scegli due volte, e usano una credenziale propria: vedi [Correzioni](#correzioni). Utenti, credenziali e assegnazioni di ruoli di Keystone, console, ciò che un guest ha stampato e i secret di Barbican sono off-limits per esso, da leggere o da modificare.
@@ -1741,17 +1745,17 @@ Le immagini sono fissate in `docker-compose.yml`, quindi ciò che copi è esatta
 
 | Immagine | Da dove viene | A cosa serve |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Il collector. Sempre, e i profili [log](#log-dei-servizi) e [tracce](#traccia-le-richieste-attraverso-il-piano-di-controllo) eseguono lo stesso |
+| `otel/opentelemetry-collector-contrib:0.167.0` | Docker Hub | Il collector. Sempre, e i profili [log](#log-dei-servizi) e [tracce](#traccia-le-richieste-attraverso-il-piano-di-controllo) eseguono lo stesso |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | L'exporter incluso, e quello che legge le quote dei progetti. Non serve se [esegui il tuo exporter](#installa-e-avvia-lagente) |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | L'[agente IA](#agente-ia). Non serve se togli il suo servizio da `docker-compose.yml`. Il tag `release` si sposta a ogni release di OneUptime, quindi copialo di nuovo quando aggiorni |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | L'[agente IA](#agente-ia). Non serve se togli il suo servizio da `docker-compose.yml`. Il tag corrisponde alla tua release di OneUptime, quindi copia il tag della nuova release quando aggiorni |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Solo il [percorso del database](/docs/telemetry/openstack-very-large-clouds#il-percorso-dei-database) |
 
 Le due che nominano un digest vengono copiate per digest, quindi un mirror che mantiene il digest contiene gli stessi byte. Su una macchina che raggiunge Internet e il tuo registry, `crane copy` lo mantiene (lo fa anche `skopeo copy --all --preserve-digests`). Oppure salvale in un file con `docker save`, portalo dall'altra parte e fai `docker load` sulla macchina dell'agente.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.167.0 registry.example.com/otel/opentelemetry-collector-contrib:0.167.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 Poi, sulla macchina dell'agente, esegui [lo script di installazione](#installa-e-avvia-lagente) come di consueto, dal tuo OneUptime. Prova a scaricare le immagini, lo dice quando non ci riesce, e parte con quelle che la macchina ha. Con un registry, cambia ogni `image:` in `docker-compose.yml` con la tua copia ed esegui `docker compose up -d`. `install.sh` sostituisce `docker-compose.yml` a ogni esecuzione e conserva il tuo modificato come `docker-compose.yml.bak.<timestamp>`, quindi rifai la modifica dopo un [aggiornamento](#aggiornare-lagente).

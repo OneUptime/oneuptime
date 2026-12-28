@@ -9,6 +9,7 @@ A resource is one row on your status page: a monitor, or a monitor group, with a
 - [Add a monitor](#add-a-monitor): Put a monitor on the page, with the name visitors read.
 - [Groups](#groups): Split the page into sections, and nest them.
 - [Monitor rules](#add-monitors-automatically-with-monitor-rules): Let a rule add every matching monitor for you.
+- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
 - [Import groups from CSV](#importing-groups-from-csv): Build a deep hierarchy in one go.
 :::
 
@@ -124,7 +125,7 @@ The **More fields** section is the same on the single-add form and the bulk moda
 
 Groups have their own copies of these switches (see below), so a group can show a rolled-up percentage while the monitors inside it stay quiet, or the other way round.
 
-The colors of the history chart bars are set under **More settings** on the **Branding** page, and which monitor statuses count as "down" in **Counts as downtime**, in the **What your status page shows** card on **Settings**, both covered in [Status Page Branding & Domains](/docs/status-pages/branding-and-domains).
+The colors of the history chart bars are set under **More settings** on the **Appearance** page, and which monitor statuses count as "down" in **Counts as downtime**, in the **What your status page shows** card on **Settings**, both covered in [Status Page Branding & Domains](/docs/status-pages/branding-and-domains).
 
 Each bar is one day. Point at a bar, or click it (tap it on a phone, or press Enter on it with the keyboard), to read the day: its uptime, how long each status lasted, the incidents declared that day and the scheduled maintenance that ran on it, each linked to its own page. On a page that shows episodes but not incidents, the day lists instead the episode each of its incidents belongs to, once, linked to the episode's page. A day with scheduled maintenance has a blue band across the top of its bar, and while an event is in progress, each resource of its monitors says "Under maintenance" beside its name. Maintenance changes neither a bar's color nor the uptime, which come from the monitor's statuses. An event with a **Change Monitor Status to** counts its time as that status: to count planned work as up, give it a status that is not one of the page's **Counts as downtime** statuses. An event with none leaves its time out of the bars and the uptime, as time with monitoring off is left out: nothing checked the monitor, so the status it was left in says nothing about the work. A day it fills reads **Paused for scheduled maintenance**, not **Not monitored**. See [What an event affects](/docs/scheduled-maintenance/index#what-an-event-affects).
 
@@ -241,6 +242,30 @@ The rule runs at once against every monitor that already exists, and the list sh
 :::
 
 After that, a rule runs again for a monitor whenever one is created or its labels, name or description change. A rule removes only the resources it added: turning it off or deleting it takes those off the page, and a monitor you added by hand is never touched. A monitor already on the page is never added twice.
+
+## Add monitor groups automatically with monitor group rules
+
+Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+
+:::steps
+### Open Monitor Group Rules
+
+Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+
+### Say which monitor groups it matches
+
+On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+
+### Pick where the monitor groups go
+
+On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+
+### Save the monitor group rule
+
+The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+:::
+
+After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
 
 ## Importing groups from CSV
 

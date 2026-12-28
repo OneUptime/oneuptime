@@ -37,7 +37,7 @@ Under **Medlemsincidenter** tar **Ta bort** på en rad, eller på de markerade r
 
 ## En episod per incident
 
-En incident kan finnas i flera episoder samtidigt. För att hålla varje incident i högst en episod slår du på **En incident kan bara ingå i en episod** under **Incidenter → Inställningar → Medlemskap i episoder**. För larm heter reglaget **Ett larm kan bara ingå i en episod**, under **Larm → Inställningar → Medlemskap i episoder**. Båda är avslagna tills du slår på dem, och bara Projektägare och Projektadministratörer kan ändra dem.
+En incident kan finnas i flera episoder samtidigt. För att hålla varje incident i högst en episod slår du på **En incident kan bara ingå i en episod** under **Incidenter → Inställningar → Fält och arbetsflöde → Medlemskap i episoder**. För larm heter reglaget **Ett larm kan bara ingå i en episod**, under **Larm → Inställningar → Mallar och fält → Medlemskap i episoder**. Båda är avslagna tills du slår på dem, och bara Projektägare och Projektadministratörer kan ändra dem.
 
 Så länge det är påslaget läggs en incident som finns i en episod inte till i någon annan:
 
@@ -88,7 +88,7 @@ För larm skickar du `alertEpisodeId` och `alertIds` till `/api/alert-episode-me
 
 ## Vem som leder en incidentepisod
 
-En incidentepisods **Översikt** visar dess **Incidentansvarig** i rubriken, den som har projektets primära roll i episodens **Episodroller**, bredvid dess **Ägare**. Så länge ingen har den rollen och episoden är öppen öppnar **Tilldela** en lista över projektets personer direkt under den. Så länge episoden är öppen lämnar den incidentansvariges namn över rollen: peka på det, så visas **Klicka för att tilldela på nytt** under det, och klicka sedan på det, eller tryck på Enter på det, så tar den du väljer över rollen i ett steg, på episoden och på varje incident i den. Att lämna över en roll kräver behörighet att ändra episodens roller: rollerna **Projektägare**, **Projektadministratör**, **Projektmedlem**, **Incidentadministratör** och **Incidentmedlem**, eller **Edit Incident Episode Role Member** i en anpassad roll, när deras behörighet når den här episoden. För alla andra, och på en löst episod, är namnet vanlig text. Larmepisoder har inga roller.
+En incidentepisods **Översikt** visar dess **Incidentansvarig** i rubriken, den som har projektets primära roll i episodens **Episodroller**, bredvid dess **Ägare**. Så länge ingen har den rollen och episoden är öppen öppnar **Tilldela** en lista över projektets personer direkt under den. Så länge episoden är öppen lämnar den incidentansvariges namn över rollen: peka på det, så visas **Klicka för att tilldela på nytt** under det, och klicka sedan på det, eller tryck på Enter på det, så tar den du väljer över rollen i ett steg, på episoden och på varje incident i den. En incident där någon annan är incidentansvarig behåller den personen. Att lämna över en roll kräver behörighet att ändra episodens roller: rollerna **Projektägare**, **Projektadministratör**, **Projektmedlem**, **Incidentadministratör** och **Incidentmedlem**, eller **Edit Incident Episode Role Member** i en anpassad roll, när deras behörighet når den här episoden. För alla andra, och på en löst episod, är namnet vanlig text. Larmepisoder har inga roller.
 
 ## Skriva ner rotorsaken
 

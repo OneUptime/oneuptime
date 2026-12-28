@@ -98,14 +98,14 @@ const RUNBOOK_ID: string = "2a000000-0000-4000-8000-0000000000a1";
 
 type CreateSuccess = (item: Runbook, modalType?: ModalType) => Promise<Runbook>;
 
-let navigateSpy: jest.SpyInstance;
+let navigateSpy: jest.Spied<typeof Navigation.navigate>;
 
 beforeEach(() => {
   mockTableProps = null;
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
-  navigateSpy = getJestSpyOn(Navigation, "navigate").mockImplementation(
-    (): void => {},
-  );
+  navigateSpy = jest
+    .spyOn(Navigation, "navigate")
+    .mockImplementation((): void => {});
 });
 
 afterEach(() => {

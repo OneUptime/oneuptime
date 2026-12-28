@@ -89,7 +89,7 @@ Send **GET** or **POST** requests to this URL. HEAD is accepted and treated as G
 
 ### Sending a request body
 
-If you want to address fields inside the body — `{{requestBody.status}}` in an incident title, a JSON path in incident grouping, or a JavaScript Expression criteria — send `Content-Type: application/json`. It is the format these docs assume throughout. The body must be a JSON object or array: malformed JSON, or a bare value such as `"error"`, is refused with a `500`.
+If you want to address fields inside the body — `{{requestBody.status}}` in an incident title, a JSON path in incident grouping, or a JavaScript Expression criteria — send `Content-Type: application/json`. It is the format these docs assume throughout. The body must be a JSON object or array: malformed JSON, or a bare value such as `"error"`, is refused with a `400`.
 
 | Content type | What criteria and templates see |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Value that means recovered         | `resolved`                               | The exact value that marks recovery                                    |
 | Max incidents per request          | `100` (default)                          | Safety cap so a high-cardinality field cannot open unbounded incidents |
 
+**Max incidents per request** limits how many values of one request are read. When more than 50 of them need a new incident at once, the first 50 get their own, and one more incident opens for the rest: its title says how many values it stands for, its description names them, and it resolves when the last of them has recovered. Alerts work the same way.
+
 Grouping belongs to the criteria it is turned on in. The monitor's other criteria do not group: when one of them matches a request, it opens its incident and alert as it would on a monitor where no criteria groups.
 
 ### Path syntax
 
 Paths must start with the literal prefix `requestBody.`. A path without it — `alerts[*].labels.alertname` — finds no value in any request. The `{{ }}` wrapper is optional: `requestBody.status` and `{{requestBody.status}}` behave identically.
 
-- `[*]` fans out over an array — one incident per **distinct** value. Two elements yielding the same value collapse into one incident, and that incident's firing/resolved state is taken from the **first** matching element. **Only the first `[*]` in a path is a wildcard**; `requestBody.groups[*].alerts[*].name` matches nothing.
+- `[*]` fans out over an array — one incident per **distinct** value. Elements with the same value share one incident: it opens, and stays open, while **any** of them still fires, and resolves once **all** of them in the payload have recovered. **Only the first `[*]` in a path is a wildcard**; `requestBody.groups[*].alerts[*].name` matches nothing.
 - `[0]` and `[last]` select a single element, and may follow a `[*]`.
 - Object and array values, empty strings, and nulls are skipped. `0` and `false` are valid keys.
 - The body must be a JSON object; a payload whose top level is an array is not grouped.
@@ -391,7 +393,7 @@ An alert you add to a criteria starts with **Auto Resolve Alert** off as well, s
 
 A recovery resolves only the incidents and alerts of the criteria that reads it: the one whose **Field that signals recovery** and **Value that means recovered** match the payload. Another criteria's incidents and alerts for the same value stay open, and those of a criteria that leaves the fields blank are resolved by hand.
 
-**Max incidents per request** caps extraction, not just creation. Keys past the cap are invisible to recovery as well, so in a payload carrying more distinct keys than the cap, an alert reporting `resolved` beyond it will not close its incident.
+**Max incidents per request** limits how many values of one payload can open an incident: the first that fire, in the payload's order. A value counts once, however many elements have it. Values that have recovered do not count, and their incidents are resolved wherever they stand in the payload. When more values fire, nothing new opens for the rest, and the **Monitor Summary** card says how many they are.
 
 > [!NOTE]
 > A monitor with a criteria that groups by a payload field evaluates every request it receives, one at a time and in the order they arrived, so a burst of alerts and recoveries opens and resolves each value's incident and alert. Up to 1,000 requests, or 16 MB of them, wait to be evaluated; past that, the oldest waiting are skipped, and the **Monitor Summary** card says how many. It names the limit that was reached, and a self-hosted installation can change both: see [Self-hosted notes](#self-hosted-notes). A monitor without grouping evaluates only the newest of the requests waiting for it.
@@ -431,7 +433,7 @@ For a monitor that other systems post their alerts to, an incident about one ale
 
 ## Posting to Slack without paging anyone
 
-A staging environment, or a product whose problems can wait, may want a request posted in a chat channel without paging anyone. An alert that names no on-call policy does this: it posts to Slack, Microsoft Teams or Mattermost through the project's workspace rules, and starts no escalation.
+A staging environment, or a product whose problems can wait, may want a request posted in a chat channel without paging anyone. An alert that names no on-call policy does this: it posts to Slack, Microsoft Teams, Mattermost or Matrix through the project's workspace rules, and starts no escalation.
 
 :::steps
 1. Open the criteria and, under **Actions**, turn on **When filters match, create an alert.** Leave its **On-Call Policies** empty.
@@ -556,13 +558,13 @@ Header names and values are compared whole. Give the complete value, such as `ap
 Click **Confirm Subscription** in the **Monitor Summary** card on the monitor's **Overview**. If newer requests have arrived, open **Monitoring Logs** and click **View Summary** on the confirmation's row. With **Keep request content** off, the monitor keeps no body, so no link either: turn it on in the monitor's **Settings**, and the latest request is shown again with its link.
 :::
 
-:::details The sender gets a 500
+:::details The sender gets a 400
 The request says `Content-Type: application/json` but its body is not a JSON object or array. Send valid JSON, or a different content type.
 :::
 
 ## Self-hosted notes
 
-A monitor that groups by a payload field keeps each request in Valkey until its turn comes. On a self-hosted installation, three settings bound that. With Docker Compose, set them in `config.env`; with Helm, under `incomingRequests` in the chart's values, which gives the app and worker pods the same ones:
+A monitor that groups by a payload field keeps each request in PostgreSQL until its turn comes. On a self-hosted installation, three settings bound that. With Docker Compose, set them in `config.env`; with Helm, under `incomingRequests` in the chart's values, which gives the app and worker pods the same ones:
 
 | Setting | Helm value | Default | Range | What it bounds |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ A monitor that groups by a payload field keeps each request in Valkey until its 
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` to `512` | The megabytes of requests one monitor keeps waiting. Past it, the oldest waiting are skipped. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` to `1000` | The requests one job evaluates before the monitor's job is queued again, behind every job already waiting. |
 
-Raise the first two for senders that burst harder, such as a core switch that goes down and fires thousands of alerts at once, and lower the second for a small Valkey. When requests are skipped, the **Monitor Summary** card says which limit was reached. A value that is not a whole number in its range is not used: the default is, and the app logs a warning that names the setting.
+Raise the first two for senders that burst harder, such as a core switch that goes down and fires thousands of alerts at once, and lower the second for a small database. When requests are skipped, the **Monitor Summary** card says which limit was reached. A value that is not a whole number in its range is not used: the default is, and the app logs a warning that names the setting.
 
 ## Next steps
 

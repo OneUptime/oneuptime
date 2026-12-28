@@ -78,7 +78,7 @@ OneUptime 使用的每個詞彙，都用一兩句話說明，並附上它的其�
 
 決定針對事件、警示或片段呼叫誰，以及沒人確認時下一個呼叫誰。它的各個層級就是上報規則。
 
-又稱：**待命**、**On-Call Duty Policy**、`OnCallDutyPolicy`。參閱 [待命策略](/docs/on-call/policies)。
+又稱：**待命**、**On-Call Duty Policy**、**待命中**、`OnCallDutyPolicy`。參閱 [待命策略](/docs/on-call/policies)。
 
 ### 上報規則
 
@@ -312,7 +312,7 @@ OneUptime 的 SIEM：來自你的日誌、安全工具以及你傳送的其他�
 
 你的應用程式如何逐一函式地使用 CPU 時間和記憶體，由推送到 OneUptime 的 Pyroscope 相容 API 的效能剖析器傳送。
 
-又稱：**效能設定檔**、**持續效能剖析**。參閱 [效能剖析](/docs/telemetry/profiles)。
+又稱：**效能設定檔**、**效能分析器**、**持續效能剖析**。參閱 [效能剖析](/docs/telemetry/profiles)。
 
 ### AI / LLM
 

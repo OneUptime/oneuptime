@@ -60,7 +60,7 @@ Utilisez-le quand la forme de la courbe raconte l'histoire : latence, erreurs, d
 
 ### Valeur
 
-Un grand nombre avec une sparkline : la valeur de la requête sur toute la plage temporelle, additionnée pour une somme ou un comptage, la plus haute pour un maximum, la plus basse pour un minimum, et la moyenne sinon. Une flèche compare la seconde moitié de la plage à la première, chaque moitié calculée de la même façon, colorée selon **Sens de la tendance** : si une valeur plus haute est meilleure ou pire, ou déduit du nom de la métrique. Pointez sur la flèche pour voir la valeur de chaque moitié, et sur la sparkline pour lire la valeur et l'heure de n'importe quel point. **Seuil d'avertissement** colore le fond en jaune et **Seuil critique** en rouge dès que la valeur les atteint.
+Un grand nombre avec une sparkline : la valeur de la requête sur toute la plage temporelle, additionnée pour une somme ou un comptage, la plus haute pour un maximum, la plus basse pour un minimum, et la moyenne sinon. Une flèche compare la seconde moitié de la plage à la première, chaque moitié calculée de la même façon, colorée selon **Sens de la tendance** : si une valeur plus haute est meilleure ou pire, ou déduit du nom de la métrique. Pointez sur la flèche pour voir la valeur de chaque moitié, et sur la sparkline pour lire la valeur et l'heure de n'importe quel point. **Seuil d'avertissement** colore le fond en jaune et **Seuil critique** en rouge dès que la valeur les atteint. Dans les **Paramètres d'affichage** de la requête, **Convertir en taux par seconde** en fait un taux, comme des requêtes par seconde pour un comptage de requêtes, et **Unité** fixe l'unité dans laquelle elle est écrite.
 
 Utilisez-la quand un nombre répond à la question : le taux d'erreur, la latence P95 ou les requêtes servies aujourd'hui.
 
@@ -228,7 +228,7 @@ Ce que coûtent vos clouds, à côté des services qui les dépensent, pour la p
 - **Répartir par** : services, régions, comptes ou ressources. La répartition d'une vue de coûts liste ses groupes, et ce qu'aucun groupe ne prend.
 - **Base de coût** : facturé, amorti ou net. Vide, c'est celle du projet, sur laquelle Coûts s'ouvre.
 
-Les chiffres sont dans la devise dans laquelle la plupart de vos comptes sont facturés. Le voir demande ce que demande de voir Coûts : chaque lecteur voit ce qu'il peut lire. Un tableau de bord public n'affiche que son titre. Voir [Coûts cloud et économies](/docs/telemetry/cloud-costs#rapports-et-exports) pour les rapports et exports des mêmes chiffres.
+Les chiffres sont dans la devise où Coûts les affiche : celle dans laquelle la plupart de vos comptes sont facturés, ou le dollar américain quand leurs clouds en convertissent assez. Le voir demande ce que demande de voir Coûts : chaque lecteur voit ce qu'il peut lire. Un tableau de bord public n'affiche que son titre. Voir [Coûts cloud et économies](/docs/telemetry/cloud-costs#rapports-et-exports) pour les rapports et exports des mêmes chiffres.
 
 ## Sources de données externes
 

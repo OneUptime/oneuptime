@@ -36,7 +36,7 @@ Every probe runs a flow collector. It listens on three UDP ports, and every port
 The probe decodes the records, multiplies sampled counts back up by the sampling rate, sums the records of one conversation every few seconds, and sends them to OneUptime. Each record is matched to a device by the address its device sends it from - for sFlow, the agent address in the datagram:
 
 1. a device the probe polls whose hostname is that address (or resolves to it), or that lists it under **Other Addresses** on its **Settings** page;
-2. on your own (custom) probe, any device in the project with that address as its hostname or among its Other Addresses;
+2. on your own (custom) probe, any device in the project with that address as its hostname or among its Other Addresses (where sites number their networks alike, only one in a site where the probe polls devices or is the default probe);
 3. otherwise, on your own probe, the flows are kept for the network's Traffic page, under **Sending flows**, until you say which device they belong to. A global probe drops them.
 
 Flows are kept for 30 days, and one page shows at most 31 days.
@@ -58,7 +58,9 @@ The collector is on by default. Its settings are environment variables on the pr
 | PROBE_SFLOW_RECEIVER_PORT           | The sFlow port; `0` stops listening on it                           | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | Datagrams accepted per minute, across every device and port         | 6000    |
 
-Those 6,000 datagrams a minute are shared by every device that exports to the probe. With hundreds of devices, raise `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` or spread the devices over several probes: datagrams over the limit are dropped, and the probe's log says how many (see [Troubleshooting](#troubleshooting)). A Meraki estate needs no export at all: see [Cisco Meraki without NetFlow](#cisco-meraki-without-netflow).
+On `probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, set the first four in `config.env` as `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` and `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT`, then run `npm start`.
+
+Those 6,000 datagrams a minute are shared by every device that exports to the probe. Once they are used up, a device that sent less than a tenth of them still gets through, up to as many again for all such devices. With hundreds of devices, raise `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` or spread the devices over several probes: datagrams over the limit are dropped, and the probe's log says how many, and which address sent the most (see [Troubleshooting](#troubleshooting)). A Meraki estate needs no export at all: see [Cisco Meraki without NetFlow](#cisco-meraki-without-netflow).
 
 ### Cisco IOS XE (Flexible NetFlow)
 
@@ -215,7 +217,7 @@ Nothing is added twice: a device whose serial number, MAC address or address ano
 
 Meraki gives each organization 10 API requests a second, shared by every application that reads it. OneUptime uses at most 3 of them, slows down when Meraki asks it to, and stops a read after 900 requests or 6 minutes; the next read carries on a minute later. An organization of 1,200 networks has its uplinks, and their loss and latency, read in one call a window each, and its networks' applications and clients over a few reads.
 
-The connections are listed at the foot of the network's Traffic page, under **Meraki**, each with how it is doing and what its last read covered. Each has one button for the next thing to do: **Read now** reads it at once, **Turn on** turns it back on when it is off, and **Update API key** replaces a key Meraki refused, testing the new key before it is saved. Its menu has **Edit** (its name, how often to read the uplinks, a new key), **Add devices**, **Turn off** and **Delete**. A read that fails says why, there and over the traffic: a refused key, a key that cannot read the organization, Meraki asking OneUptime to slow down, or networks whose traffic analysis is off. Over the traffic, **Review** leads to the connection. Only Project Owners and Project Admins can connect Meraki and change or read a connection.
+The connections are listed at the foot of the network's Traffic page, under **Meraki**, each with how it is doing and what its last read covered. Each has one button for the next thing to do: **Read now** reads it at once, **Turn on** turns it back on when it is off, and **Update API key** replaces a key Meraki refused, testing the new key before it is saved. Its menu has **Edit** (its name, how often to read the uplinks, a new key), **Add devices**, **Turn off** and **Delete**. A read that fails says why, there and over the traffic: a refused key, a key that cannot read the organization, Meraki asking OneUptime to slow down, or networks whose traffic analysis is off. Over the traffic, **Review** leads to the connection. Only Project Owners, Project Admins and Network Admins can connect Meraki and change or read a connection.
 
 **Who talks to whom** lists what each network reached: the host or address, with the protocol, port and application Meraki saw, the traffic each way, the flows and the most clients in one window. That is as close to a conversation as the Meraki dashboard API comes: it never says which client talked to what, and it counts no packets or errors on an uplink. To see every conversation, address to address, with its packets, send NetFlow from the MX appliances as well ([Cisco Meraki MX and Z](#cisco-meraki-mx-and-z)): the page then has both, one switch apart.
 

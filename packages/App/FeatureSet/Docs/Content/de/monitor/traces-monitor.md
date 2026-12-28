@@ -94,7 +94,7 @@ Wenn erfolgreiche Anfragen als OK angezeigt werden sollen, fügen Sie unter **Tr
 ## Wie er ausgewertet wird
 
 - **Jede Minute.** Ein Traces-Monitor wird nicht von Sonden geprüft, deshalb hat er kein Intervall zum Einstellen und keine Seite **Sonden & Intervall**.
-- **Eine Zahl pro Auswertung.** Der Monitor zählt die Spans, die zu jedem Filter passen und innerhalb des **Zeitfenster** vor der Auswertung begonnen haben. Mit **Letzte 5 Minuten** blickt jede Auswertung fünf Minuten zurück, sodass sich die Fenster aufeinanderfolgender Auswertungen überlappen.
+- **Eine Zahl pro Auswertung.** Der Monitor zählt die Spans, die zu jedem Filter passen und innerhalb des **Zeitfenster** vor der Auswertung begonnen haben. Mit **Letzte 5 Minuten** blickt jede Auswertung fünf Minuten zurück, sodass sich die Fenster aufeinanderfolgender Auswertungen überlappen. Ein Span zählt nach seinem Beginn, trifft aber erst ein, wenn er beendet ist: Wählen Sie ein Fenster, das länger ist als die langsamsten Anfragen, die Sie erkennen wollen.
 - **Keine Spans ergeben die Anzahl 0.** Ein Dienst, der keine Traces mehr sendet, liefert 0 – genau darauf achtet **Anfragen bleiben aus**.
 - **Die eigene Ausfallzeit von OneUptime ist keine Stille.** Solange das Zeitfenster Zeit enthält, in der OneUptime selbst keine Daten empfangen hat – weil es neu startete, aktualisiert wurde oder einen Rückstand aufholte –, wartet die Prüfung: Der Status ändert sich nicht, und kein Vorfall und keine Warnung wird eröffnet oder behoben. Siehe [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterien von oben nach unten.** Das erste passende Kriterium entscheidet; stellen Sie also das schwerwiegendste nach oben.
@@ -107,7 +107,7 @@ Ist **Gruppieren nach Attributen** gesetzt, zählt der Monitor die passenden Spa
 
 Ein Gerät, das keine Spans mehr sendet, hinterlässt im Fenster keinen Span, aus dem eine Gruppe entstehen könnte. Deshalb zählt ein gruppierter Monitor, dessen Regel auch bei null Spans zutreffen kann, etwa **Weniger als** `1`, auch jede Gruppe, die in der Woche vor dem Fenster Spans gesendet hat und darin keine, als 0. Eine Gruppe, die länger als diese Woche still ist, fällt heraus, und ihre Warnung wird behoben.
 
-Sendet keine der Gruppen einen Span, ist die ganze App verstummt, nicht ein einzelnes Gerät: Keine Gruppe alarmiert, und die offenen Warnungen bleiben offen, bis Spans ankommen. Ein ungruppierter Monitor wie **App Stopped Reporting** alarmiert in diesem Fall. Höchstens 100 Gruppen werden in einer Prüfung bewertet, die stillen zuerst.
+Sendet keine der Gruppen einen Span, ist die ganze App verstummt, nicht ein einzelnes Gerät: Keine Gruppe alarmiert, und die offenen Warnungen bleiben offen, bis Spans ankommen. Ein ungruppierter Monitor wie **App Stopped Reporting** alarmiert in diesem Fall. Jede Gruppe wird bei jeder Prüfung bewertet, bis zu 10.000, die Spans gesendet haben, und 10.000, die verstummt sind. Gibt es mehr, öffnet sich für die übrigen bei dieser Prüfung nichts und nichts löst sich auf, und das Protokoll des Monitors sagt, wie viele es sind: Grenzen Sie die Filter des Monitors ein, oder gruppieren Sie nach Attributen mit weniger Werten.
 
 ## Kriterien
 
@@ -124,7 +124,7 @@ Die Kriterien eines Traces-Monitors haben einen **Filtertyp**: **Span-Anzahl**, 
 | **Anomal niedrig** | unter diesem Bereich liegt |
 | **Anomal** | außerhalb dieses Bereichs liegt, in die eine oder andere Richtung |
 
-Die Anomaliebedingungen haben keinen **Wert**. Wählen Sie eine **Empfindlichkeit** – Niedrig, Mittel (der Standard) oder Hoch – und, in den eigenen Kriterien, ein **Baseline-Fenster** von 14 (der Standard), 28, 60 oder 90 Tagen. OneUptime rechnet die Anzahl in eine Rate pro Minute um und vergleicht sie mit Fenstern gleicher Länge um dieselbe Zeit in früheren Wochen, so weit das **Baseline-Fenster** zurückreicht; was gerade geschieht, ist nie Teil dieses Vergleichs. Die Baseline umfasst nur die Dienste und Span-Status des Monitors: Seine Span-Namen- und Attributfilter gehören nicht dazu. Minuten ohne Spans zählen mit, sodass ein oft stiller Dienst nicht als ungewöhnlich niedrig gilt, nur weil er still ist. Als ungewöhnlich hoch gilt ein Fenster nur im Vergleich mit den Fenstern, die Spans enthielten, und nur mit mindestens 20, 10 oder 5 Spans bei der Empfindlichkeit Niedrig, Mittel oder Hoch, sodass weder der übliche Schub eines Jobs noch die ersten paar Spans eines stillen Dienstes auslösen. Solange die Dienste des Monitors keine zwei Wochen Verlauf haben, lernt das Kriterium noch und löst nicht aus.
+Die Anomaliebedingungen haben keinen **Wert**. Wählen Sie eine **Empfindlichkeit** – Niedrig, Mittel (der Standard) oder Hoch – und, in den eigenen Kriterien, ein **Baseline-Fenster** von 14 (der Standard), 28, 60 oder 90 Tagen. OneUptime rechnet die Anzahl in eine Rate pro Minute um und vergleicht sie mit Fenstern gleicher Länge um dieselbe Zeit in früheren Wochen, so weit das **Baseline-Fenster** zurückreicht; was gerade geschieht, ist nie Teil dieses Vergleichs. Die Baseline zählt mit allen Filtern des Monitors, auch mit seinen Span-Namen- und Attributfiltern. Ein Monitor mit einem davon braucht die gespeicherten Spans von mehr als zwei Wochen: Werden sie kürzer aufbewahrt, lernt das Kriterium immer weiter und löst nie aus. Minuten ohne Spans zählen mit, sodass ein oft stiller Dienst nicht als ungewöhnlich niedrig gilt, nur weil er still ist. Als ungewöhnlich hoch gilt ein Fenster nur im Vergleich mit den Fenstern, die Spans enthielten, und nur mit mindestens 20, 10 oder 5 Spans bei der Empfindlichkeit Niedrig, Mittel oder Hoch, sodass weder der übliche Schub eines Jobs noch die ersten paar Spans eines stillen Dienstes auslösen. Solange die Dienste des Monitors keine zwei Wochen Verlauf haben, lernt das Kriterium noch und löst nicht aus.
 
 Ein in „Monitor erstellen“ angelegter Traces-Monitor beginnt mit der Regel dessen, was Sie unter **Worüber soll dieser Monitor Sie informieren?** gewählt haben:
 
@@ -133,7 +133,7 @@ Ein in „Monitor erstellen“ angelegter Traces-Monitor beginnt mit der Regel d
 | **Zu viele fehlgeschlagene Anfragen** | **Span-Status** **Fehler**, **Mehr als** `10` in **Letzte 5 Minuten** | Erstellt eine Warnung, die sich selbst behebt |
 | **Anfragen bleiben aus** | **Genau** `0` in **Letzte 10 Minuten** | Meldet einen Vorfall, der sich selbst behebt |
 
-Ein über die API oder Terraform ohne Kriterien angelegter Traces-Monitor beginnt mit diesen Kriterien:
+Ein über die API oder Terraform angelegter Traces-Monitor hat nur die Kriterien, die Sie ihm geben. Ohne Kriterien wird er nie ausgewertet und bleibt in dem Status, in dem er begonnen hat. Diese beiden sind ein Anfang:
 
 | Kriterium | Filter | Wirkung |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ Das Erfassen einer Ausnahme ändert den Status eines Spans nicht. Filtern Sie na
 :::
 
 :::details Ein Anomaliekriterium löst nie aus
-Es lernt noch: Die Dienste des Monitors haben innerhalb des **Baseline-Fenster** noch keine zwei Wochen Verlauf.
+Es lernt noch: Die Dienste des Monitors haben innerhalb des **Baseline-Fenster** noch keine zwei Wochen Verlauf, oder der Monitor filtert nach Span-Namen oder Attribut und seine Spans werden nicht länger als zwei Wochen aufbewahrt. Bei einem Monitor mit **Gruppieren nach Attributen** passen Anomaliebedingungen nie; verwenden Sie dort einen Schwellenwert.
 :::
 
 ## Nächste Schritte

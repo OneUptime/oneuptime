@@ -139,7 +139,7 @@ const TAKEN: UniqueNameCheckAnswer = {
   isTakenByUnreadable: false,
 };
 
-let checkMock: jest.SpyInstance<any, any>;
+let checkMock: jest.Spied<typeof UniqueNamesApi.check>;
 
 function storedProbe(): Probe {
   const probe: Probe = new Probe();
@@ -232,7 +232,7 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  checkMock = getJestSpyOn(UniqueNamesApi, "check").mockResolvedValue({
+  checkMock = jest.spyOn(UniqueNamesApi, "check").mockResolvedValue({
     isRequired: false,
     takenBy: null,
     isTakenByUnreadable: false,

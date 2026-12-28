@@ -20,8 +20,13 @@ import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import CloudCost from "../../../Models/AnalyticsModels/CloudCost";
 import CloudApp from "../../../Models/DatabaseModels/CloudApp";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import CloudResource from "../../../Models/DatabaseModels/CloudResource";
 import AggregateBy from "../../../Types/BaseDatabase/AggregateBy";
+import AggregateModel from "../../../Types/BaseDatabase/AggregatedModel";
+import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
+import ListResult from "../../../Types/BaseDatabase/ListResult";
+import { JSONValue } from "../../../Types/JSON";
 import {
   CloudAccountCostSummary,
   CloudCostState,
@@ -167,11 +172,22 @@ function app(data: {
 
 let environmentsForTest: Array<CloudResource> = [];
 let appsForTest: Array<CloudApp> = [];
-let aggregateSpy: jest.SpyInstance<any, any>;
-let getListSpy: jest.SpyInstance<any, any>;
+let aggregateSpy: jest.Spied<typeof AnalyticsModelAPI.aggregate>;
+let getListSpy: jest.Spied<typeof ModelAPI.getList>;
 
 // Each read's answer, by what it groups by (see aggregateKey).
-let answers: Record<string, Array<Record<string, unknown>>> = {};
+let answers: Record<string, Array<AggregateModel>> = {};
+
+/*
+ * A row of a sum, as AnalyticsModelAPI.aggregate answers it. The breakdown
+ * reads a row's columns and its value, never its time: each is stamped NOW.
+ */
+function sumRow(columns: {
+  value: number;
+  [column: string]: JSONValue;
+}): AggregateModel {
+  return { ...columns, timestamp: NOW };
+}
 
 function aggregateKey(aggregateBy: AggregateBy<CloudCost>): string {
   const columns: Array<string> = Object.keys(aggregateBy.groupBy || {});
@@ -215,86 +231,92 @@ beforeEach(() => {
     app({ id: CHECKOUT_APP, name: "checkout", environmentId: RUN_ENV }),
   ];
   answers = {
-    service: [{ service: "Amazon EC2", value: 100 }],
+    service: [sumRow({ service: "Amazon EC2", value: 100 })],
     "accountId,region,service": [
-      {
+      sumRow({
         accountId: "123456789012",
         region: "us-east-1",
         service: "Amazon Elastic Container Service",
         value: 200,
-      },
-      {
+      }),
+      sumRow({
         accountId: "acme-prod",
         region: "europe-west1",
         service: "Cloud Run",
         value: 90,
-      },
-      {
+      }),
+      sumRow({
         accountId: "123456789012",
         region: "us-east-1",
         service: "Amazon EC2",
         value: 110,
-      },
+      }),
     ],
     "accountId,region,service,resourceId": [
-      {
+      sumRow({
         accountId: "123456789012",
         region: "us-east-1",
         service: "Amazon Elastic Container Service",
         resourceId: "",
         value: 200,
-      },
-      {
+      }),
+      sumRow({
         accountId: "acme-prod",
         region: "europe-west1",
         service: "Cloud Run",
         resourceId:
           "//run.googleapis.com/projects/acme-prod/locations/europe-west1/services/checkout",
         value: 75,
-      },
-      {
+      }),
+      sumRow({
         accountId: "acme-prod",
         region: "europe-west1",
         service: "Cloud Run",
         resourceId: "",
         value: 15,
-      },
+      }),
     ],
     "tag:team": [
-      { attributes: { team: "web" }, value: 600 },
-      { attributes: { team: "payments" }, value: 300 },
-      { attributes: { team: "" }, value: 100 },
+      sumRow({ attributes: { team: "web" }, value: 600 }),
+      sumRow({ attributes: { team: "payments" }, value: 300 }),
+      sumRow({ attributes: { team: "" }, value: 100 }),
     ],
     "tag:env": [
-      { attributes: { env: "prod" }, value: 800 },
-      { attributes: { env: "staging" }, value: 300 },
+      sumRow({ attributes: { env: "prod" }, value: 800 }),
+      sumRow({ attributes: { env: "staging" }, value: 300 }),
     ],
   };
 
-  aggregateSpy = getJestSpyOn(
-    AnalyticsModelAPI,
-    "aggregate",
-  ).mockImplementation(
-    async (request: {
-      aggregateBy: AggregateBy<CloudCost>;
-    }): Promise<unknown> => {
-      const answer: Array<Record<string, unknown>> | undefined =
-        answers[aggregateKey(request.aggregateBy)];
+  aggregateSpy = jest
+    .spyOn(AnalyticsModelAPI, "aggregate")
+    .mockImplementation(
+      async (request: {
+        aggregateBy: AggregateBy<CloudCost>;
+      }): Promise<AggregatedResult> => {
+        const answer: Array<AggregateModel> | undefined =
+          answers[aggregateKey(request.aggregateBy)];
 
-      if (!answer) {
-        throw new Error(`No answer for ${aggregateKey(request.aggregateBy)}`);
-      }
+        if (!answer) {
+          throw new Error(`No answer for ${aggregateKey(request.aggregateBy)}`);
+        }
 
-      return { data: answer };
-    },
-  );
-  getListSpy = getJestSpyOn(ModelAPI, "getList").mockImplementation(
-    async (request: { modelType: unknown }): Promise<unknown> => {
-      return request.modelType === CloudResource
-        ? { data: environmentsForTest, count: environmentsForTest.length }
-        : { data: appsForTest, count: appsForTest.length };
-    },
-  );
+        return { data: answer };
+      },
+    );
+  getListSpy = jest
+    .spyOn(ModelAPI, "getList")
+    .mockImplementation(
+      async (request: {
+        modelType: unknown;
+      }): Promise<ListResult<BaseModel>> => {
+        const rows: Array<BaseModel> =
+          request.modelType === CloudResource
+            ? environmentsForTest
+            : appsForTest;
+
+        return { data: rows, count: rows.length, skip: 0, limit: rows.length };
+      },
+    );
 });
 
 afterEach(() => {
@@ -628,7 +650,7 @@ describe("by resource", () => {
       accountId: "210987654321",
       costSummary: summary({ resources: { state: CloudCostState.Reading } }),
     });
-    answers["resourceId"] = [{ resourceId: "", value: 10 }];
+    answers["resourceId"] = [sumRow({ resourceId: "", value: 10 })];
 
     const breakdown: HTMLElement = await openCard({
       accounts: [refused, read],
@@ -692,7 +714,7 @@ describe("by resource", () => {
         },
       }),
     });
-    answers["resourceId"] = [{ resourceId: "", value: 10 }];
+    answers["resourceId"] = [sumRow({ resourceId: "", value: 10 })];
 
     const breakdown: HTMLElement = await openCard({
       accounts: [WEB, refused],
@@ -723,7 +745,7 @@ describe("by resource", () => {
       accountId: "123456789012",
       costSummary: summary({ state: CloudCostState.NotAllowed }),
     });
-    answers["resourceId"] = [{ resourceId: "", value: 10 }];
+    answers["resourceId"] = [sumRow({ resourceId: "", value: 10 })];
 
     const breakdown: HTMLElement = await openCard({ accounts: [unread, DATA] });
 

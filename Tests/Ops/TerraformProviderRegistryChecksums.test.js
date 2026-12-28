@@ -1177,6 +1177,7 @@ describe(CHECK_WORKFLOW, () => {
     expect([...files].sort()).toEqual([
       "Scripts/Release/GenerateReleaseNotes.js",
       "Scripts/Release/ReleaseAssets.js",
+      "Scripts/Release/ReleaseHistory.js",
       "Scripts/TerraformProvider/ProviderRelease.js",
       SCRIPT,
     ]);

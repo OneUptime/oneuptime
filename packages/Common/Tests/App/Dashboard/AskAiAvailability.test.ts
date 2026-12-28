@@ -226,13 +226,21 @@ describe("every reason can be explained to the person who hit it", () => {
      * Read as source text rather than imported: AIService is server code with
      * a database-shaped import graph, and this file runs in the browser suite.
      */
-    const aiService: string = fs.readFileSync(
-      path.join(REPO_ROOT, "Common", "Server", "Services", "AIService.ts"),
+    const aiGovernance: string = fs.readFileSync(
+      path.resolve(
+        REPO_ROOT,
+        "..",
+        "rust",
+        "crates",
+        "ou-ai",
+        "src",
+        "governance.rs",
+      ),
       "utf8",
     );
 
-    const message: string = (aiService.match(
-      /AI_DISABLED_MESSAGE:\s*string\s*=\s*\n?\s*"([^"]+)"/,
+    const message: string = (aiGovernance.match(
+      /AI_DISABLED_MESSAGE:\s*&str\s*=\s*\n?\s*"([^"]+)"/,
     ) || [])[1] as string;
 
     expect(message).toBeDefined();

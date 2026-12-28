@@ -1,0 +1,216 @@
+<%#
+  The Profiles Overview in the Dashboard: scope bar for checkout-api CPU time,
+  plain-language ProfileHeadline callout, 5-level proportional flame graph
+  color-coded by frame origin, and the functions breakdown table with Fix with AI.
+-%>
+<%
+  const profileKinds = [
+    { label: 'CPU time', active: true },
+    { label: 'Memory', active: false },
+    { label: 'Allocations', active: false },
+    { label: 'Locks', active: false },
+    { label: 'Goroutines', active: false },
+  ];
+
+  const functionsTable = [
+    {
+      name: 'serializeOrderPayload',
+      location: 'src/orders/serializer.ts:84',
+      origin: 'Your code',
+      originPill: 'bg-indigo-50 text-indigo-700 ring-indigo-200',
+      selfPct: '12.8%',
+      totalPct: '41.2%',
+      selfWidth: 'w-[13%]',
+      totalWidth: 'w-[41%]',
+      hotspot: true,
+    },
+    {
+      name: 'JSON.stringify',
+      location: 'node:v8/json:1',
+      origin: 'Runtime',
+      originPill: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      selfPct: '28.4%',
+      totalPct: '28.4%',
+      selfWidth: 'w-[28%]',
+      totalWidth: 'w-[28%]',
+      hotspot: false,
+    },
+    {
+      name: 'pg.Pool.connect',
+      location: 'node_modules/pg-pool/index.js:214',
+      origin: 'Library',
+      originPill: 'bg-amber-50 text-amber-700 ring-amber-200',
+      selfPct: '8.1%',
+      totalPct: '24.1%',
+      selfWidth: 'w-[8%]',
+      totalWidth: 'w-[24%]',
+      hotspot: false,
+    },
+    {
+      name: 'validateCartItems',
+      location: 'src/checkout/validate.ts:42',
+      origin: 'Your code',
+      originPill: 'bg-indigo-50 text-indigo-700 ring-indigo-200',
+      selfPct: '11.2%',
+      totalPct: '16.5%',
+      selfWidth: 'w-[11%]',
+      totalWidth: 'w-[17%]',
+      hotspot: false,
+    },
+  ];
+-%>
+<div role="img" aria-label="The OneUptime Profiles Overview for checkout-api showing CPU time over the past 1 hour compared against before deploy. A plain-language headline states that serializeOrderPayload takes 41.2% of the CPU time in checkout-api and the top 3 functions take 71.8%. A five-level flame graph color-coded by Your code, Library, Runtime and System highlights serializeOrderPayload, JSON.stringify and pg.Pool.connect, followed by the functions table with Self and Total percentages and a Fix with AI action on the hotspot.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Profiles <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="text-gray-700">Overview</span></div>
+      <p class="mt-1 text-[17px] font-semibold text-gray-950">Profiles — Overview</p>
+
+      <!-- Scope Bar -->
+      <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2 text-[10.5px]">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2.5 py-1 font-medium text-gray-900">
+            <span class="h-2 w-2 rounded-full bg-indigo-500"></span>
+            checkout-api
+            <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" /></svg>
+          </span>
+          <span class="inline-flex items-center rounded-md border border-gray-200 bg-gray-50 p-0.5">
+            <% profileKinds.forEach(function (kind) { -%>
+            <span class="rounded px-2 py-0.5 <%= kind.active ? 'bg-indigo-600 font-medium text-white shadow-sm' : 'text-gray-600' %>"><%= kind.label %></span>
+            <% }); -%>
+          </span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <span class="rounded-md border border-gray-200 bg-white px-2 py-1 text-gray-600">Past 1 hour</span>
+          <span class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 font-medium text-amber-700 ring-1 ring-inset ring-amber-200">Compare: Before deploy</span>
+        </div>
+      </div>
+
+      <!-- Plain-language ProfileHeadline -->
+      <div class="mt-3 flex items-center gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/75 px-4 py-2.5">
+        <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md bg-indigo-600 text-white">
+          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.362 5.214A8.252 8.252 0 0112 21 8.25 8.25 0 016.038 7.048 8.287 8.287 0 009 9.6a8.983 8.983 0 013.361-6.867 8.21 8.21 0 003 2.48z" /></svg>
+        </span>
+        <p class="text-[12px] text-indigo-950"><span class="font-mono font-semibold text-indigo-700">serializeOrderPayload</span> takes <span class="font-semibold">41.2%</span> of the CPU time in <span class="font-mono font-medium">checkout-api</span>. The top 3 functions take <span class="font-semibold">71.8%</span>.</p>
+      </div>
+
+      <!-- Flame Graph Card -->
+      <div class="mt-3 rounded-xl border border-gray-200 bg-white p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-[13px] font-semibold text-gray-950">Where the CPU time goes</p>
+          <div class="flex items-center gap-3 text-[10px] text-gray-600">
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-indigo-600"></span>Your code</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-amber-400"></span>Library</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-emerald-500"></span>Runtime</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-slate-300"></span>System</span>
+          </div>
+        </div>
+
+        <!-- 5-Level Proportional Flame Graph -->
+        <div class="mt-3 space-y-1 font-mono text-[10px]">
+          <!-- Level 0 -->
+          <div class="flex h-6 w-full items-center rounded-[3px] bg-slate-200 px-2 text-slate-700">
+            <span class="truncate font-medium">root (100%)</span>
+          </div>
+          <!-- Level 1 -->
+          <div class="flex gap-[2px]">
+            <div class="flex h-6 items-center rounded-[3px] bg-emerald-500 px-2 text-white" style="width: 94%;">
+              <span class="truncate font-medium">http.handleRequest (94%)</span>
+            </div>
+            <div class="flex h-6 items-center rounded-[3px] bg-slate-300 px-1.5 text-slate-700" style="width: 6%;">
+              <span class="truncate">gc</span>
+            </div>
+          </div>
+          <!-- Level 2 -->
+          <div class="flex gap-[2px]">
+            <div class="flex h-6 items-center rounded-[3px] bg-indigo-500 px-2 text-white" style="width: 82%;">
+              <span class="truncate font-medium">checkoutController.create (82%)</span>
+            </div>
+            <div class="flex h-6 items-center rounded-[3px] bg-amber-400 px-2 text-amber-950" style="width: 12%;">
+              <span class="truncate font-medium">auth.verify</span>
+            </div>
+            <div class="h-6 rounded-[3px] bg-gray-100" style="width: 6%;"></div>
+          </div>
+          <!-- Level 3 -->
+          <div class="flex gap-[2px]">
+            <div class="flex h-6 items-center rounded-[3px] bg-indigo-600 px-2 text-white ring-2 ring-inset ring-indigo-300" style="width: 41.2%;">
+              <span class="truncate font-semibold">serializeOrderPayload (41.2%)</span>
+            </div>
+            <div class="flex h-6 items-center rounded-[3px] bg-amber-400 px-2 text-amber-950" style="width: 24.1%;">
+              <span class="truncate font-medium">pg.Pool.connect (24.1%)</span>
+            </div>
+            <div class="flex h-6 items-center rounded-[3px] bg-indigo-400 px-2 text-white" style="width: 16.5%;">
+              <span class="truncate">validateCartItems (16.5%)</span>
+            </div>
+            <div class="h-6 rounded-[3px] bg-gray-100" style="width: 18.2%;"></div>
+          </div>
+          <!-- Level 4 -->
+          <div class="flex gap-[2px]">
+            <div class="flex h-6 items-center rounded-[3px] bg-emerald-500 px-2 text-white" style="width: 28.4%;">
+              <span class="truncate font-medium">JSON.stringify (28.4%)</span>
+            </div>
+            <div class="flex h-6 items-center rounded-[3px] bg-amber-300 px-2 text-amber-950" style="width: 12.8%;">
+              <span class="truncate">crypto.createHmac (12.8%)</span>
+            </div>
+            <div class="flex h-6 items-center rounded-[3px] bg-slate-300 px-2 text-slate-700" style="width: 16%;">
+              <span class="truncate">net.Socket.read</span>
+            </div>
+            <div class="h-6 rounded-[3px] bg-gray-100" style="width: 42.8%;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Functions Table -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2">
+          <p class="text-[12.5px] font-semibold text-gray-950">Functions</p>
+          <span class="inline-flex items-center rounded-md border border-gray-200 bg-gray-50 p-0.5 text-[10px]">
+            <span class="px-2 py-0.5 text-gray-500">Self</span>
+            <span class="rounded bg-white px-2 py-0.5 font-medium text-gray-900 shadow-sm">Total</span>
+            <span class="px-2 py-0.5 text-gray-500">Your code</span>
+          </span>
+        </div>
+        <div class="grid grid-cols-12 gap-2 border-b border-gray-100 bg-gray-50/80 px-4 py-1.5 text-[9.5px] font-semibold uppercase tracking-wider text-gray-500">
+          <div class="col-span-5">Function</div>
+          <div class="col-span-2">Origin</div>
+          <div class="col-span-3">Self / Total</div>
+          <div class="col-span-2 text-right">Action</div>
+        </div>
+        <div class="divide-y divide-gray-100">
+          <% functionsTable.forEach(function (fn) { -%>
+          <div class="grid grid-cols-12 items-center gap-2 px-4 py-2 text-[11px] <%= fn.hotspot ? 'bg-indigo-50/40' : '' %>">
+            <div class="col-span-5 min-w-0">
+              <p class="truncate font-mono text-[10.5px] font-semibold text-gray-950"><%= fn.name %></p>
+              <p class="truncate font-mono text-[9.5px] text-gray-400"><%= fn.location %></p>
+            </div>
+            <div class="col-span-2">
+              <span class="inline-block rounded-md px-1.5 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= fn.originPill %>"><%= fn.origin %></span>
+            </div>
+            <div class="col-span-3">
+              <div class="flex items-center justify-between font-mono text-[10px] tabular-nums">
+                <span class="text-gray-500"><%= fn.selfPct %></span>
+                <span class="font-semibold text-gray-900"><%= fn.totalPct %></span>
+              </div>
+              <div class="relative mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+                <span class="absolute inset-y-0 left-0 rounded-full bg-indigo-200 <%= fn.totalWidth %>"></span>
+                <span class="absolute inset-y-0 left-0 rounded-full bg-indigo-600 <%= fn.selfWidth %>"></span>
+              </div>
+            </div>
+            <div class="col-span-2 text-right">
+              <% if (fn.hotspot) { -%>
+              <span class="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-0.5 text-[10px] font-medium text-white shadow-sm">
+                <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" /></svg>
+                Fix with AI
+              </span>
+              <% } else { -%>
+              <span class="text-[10px] font-medium text-gray-500">Inspect ›</span>
+              <% } -%>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

@@ -178,7 +178,7 @@ OneUptime läser poddmetadata, etiketter, avbildningar, deklarerade portar och v
 
 Var 5:e minut klassificeras containrarna på varje ansluten Docker- eller Podman-värd efter avbildning på samma sätt och grupperas och filtreras sedan efter sina namn och sina Compose-, Swarm- och Testcontainers-etiketter, aldrig efter kommandot som de kör (se nedan). Containrar i en Compose-tjänst (enligt Compose-etiketterna för projekt och tjänst) eller en Swarm-tjänst är en databas med flera medlemmar, och dess arbetsbelastning är den tjänsten (`Compose service/<project>-<service>`, `Swarm service/<service>`). Alla andra containrar är en egen databas under sitt exakta namn (`Container/<name>`), så `redis-6379` och `redis-6380` förblir två. Testcontainers, engångskörningar med `docker compose run`, containrar som kubelet kör på en Docker-nod (Kubernetes-upptäckten hittar dem som poddar) och containrar som körs i mindre än 10 minuter blir aldrig databaser. En containers ålder är dess drifttid, så en som redan har körts så länge blir en databas vid den första körningen efter att agenten har installerats. **Instanser** räknar de containrar som körs, och varje containers sida länkar tillbaka till dess databas (**Open database**). En värd som har registrerats två gånger under samma namn läses en gång, via den registrering som setts senast.
 
-Agenten skickar de etiketterna med varje containers mätvärden när dess `otel-collector-config.yaml` kopierar dem (`container_labels_to_metric_labels`). En äldre Docker- eller Podman-agent gör inte det: uppdatera den, annars är varje container en egen databas, även Testcontainers-körningar och engångskörningar.
+Agenten skickar de etiketterna med varje containers mätvärden när dess `otel-collector-config.yaml` kopierar dem (`container_labels_to_resource_attributes`). En äldre Docker- eller Podman-agent gör inte det: uppdatera den, annars är varje container en egen databas, även Testcontainers-körningar och engångskörningar.
 
 Till skillnad från i Kubernetes läses en containers kommandorad aldrig (agenterna skickar den inte, eftersom den kan innehålla hemligheter), så en långlivad klient- eller felsökningscontainer från en databasavbildning (`sleep infinity`, en `psql`- eller `redis-cli`-loop) blir en databas när den har körts i 10 minuter. Arkivera den för att avfärda den: en databas som en person har arkiverat förblir arkiverad. Låter du den vara blir den [automatiskt arkiverad](#livscykel-arkivering-och-lagring) 7 dagar efter att containern stoppas.
 
@@ -431,7 +431,7 @@ Agenten rapporterar versionen av sina filer som sin **Agentversion**: den collec
 
 ## AI-agent
 
-Database Agents `docker-compose.yml` kör också **Databas-AI-agenten**, tjänsten `oneuptime-database-ai-agent` (avbildningen `oneuptime/resource-ai-agent:release`). Medan OneUptime AI undersöker en incident eller ett larm för den här databasen ber den agenten om diagnostik (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) och tillämpar, bara om du tillåter det, en åtgärd: att avbryta en pågående fråga eller avsluta en session. `db` är inte SQL: varje kommando är en operation från en fast katalog som agenten kör genom motorns egen drivrutin, i en skrivskyddad session med en tidsgräns för varje sats. OneUptime AI skriver aldrig SQL, ett Redis-kommando eller MongoDB-skalkod, och frågetext kommer tillbaka med varje literal ersatt av `?`.
+Database Agents `docker-compose.yml` kör också **Databas-AI-agenten**, tjänsten `oneuptime-database-ai-agent` (avbildningen `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Medan OneUptime AI undersöker en incident eller ett larm för den här databasen ber den agenten om diagnostik (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) och tillämpar, bara om du tillåter det, en åtgärd: att avbryta en pågående fråga eller avsluta en session. `db` är inte SQL: varje kommando är en operation från en fast katalog som agenten kör genom motorns egen drivrutin, i en skrivskyddad session med en tidsgräns för varje sats. OneUptime AI skriver aldrig SQL, ett Redis-kommando eller MongoDB-skalkod, och frågetext kommer tillbaka med varje literal ersatt av `?`.
 
 - **AI-undersökningar är påslagna som standard.** Så snart agenten ansluter undersöker OneUptime AI incidenter och larm för den här databasen med den, och databasens **Översikt** visar agentens status. För att stoppa det anger du `ONEUPTIME_AI_INVESTIGATION=false` där agenten körs (**Ändra** under **Vad AI får göra** på AI-agentens sida visar hur), eller låter bli att installera agenten.
 - Den stöder PostgreSQL, MySQL (och MariaDB och Percona Server), Redis (och Valkey, KeyDB och Dragonfly) och MongoDB. För SQL Server, Oracle, Elasticsearch / OpenSearch och Memcached kör den ingenting och säger det på databasens sida **AI → AI-agent**.
@@ -451,7 +451,7 @@ Dess egna variabler, i samma `.env` (compose-filen skickar dem bara till AI-agen
 | `ONEUPTIME_AI_DATABASE_USERNAME` | övervakningsinloggningen | AI-agentens egen inloggning, som används i stället för `DATABASE_USERNAME` / `DATABASE_PASSWORD` när någon av dessa två är angiven. Skrivs som den är: till skillnad från collectorns inloggning dubbleras inte dess `$` |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | Lösenordet för den inloggningen; sätt det inom enkla citattecken |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: databasen som agenten ansluter till. MongoDB: inloggningens autentiseringsdatabas |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Ett PEM-CA-paket, monterat i containern (se de utkommenterade `volumes` för `oneuptime-database-ai-agent`), som serverns certifikat verifieras mot när `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Ett PEM-CA-paket, monterat i containern (se de utkommenterade `volumes` för `oneuptime-database-ai-agent`), som serverns certifikat verifieras mot när `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | collectorns identitet | Registrerar AI-agenten som en annan databas än collectorns: dess id i OneUptime eller `<engine>\|<address>:<port>`. Lämna den tom |
 | `LOG_LEVEL` | `info` | AI-agentens loggnivå: `debug`, `info`, `warn` eller `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` låter agenten läsa serverns databaser för Dataobserverbarhet; allt annat lämnar det avstängt |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Lägg till den i pipelinen `logs`, före `batch`.
+Lägg till den i pipelinen `logs`.
 
 ## Slutpunkter och regeln om en ägare
 
@@ -651,7 +651,7 @@ En databas **Översikt** säger samma sak: dess hälsa i sidhuvudet (_Hälsa ok�
 
 ## Larm för en databas
 
-En databas flikar **Larm** och **Incidenter** visar vad de monitorer som namnger den har öppnat. Medan databasen är i ett pågående fönster för schemalagt underhåll öppnar de monitorerna inga nya incidenter eller larm, om de inte också namnger en resurs som är utanför fönstret. Deras status uppdateras ändå, och det som de öppnade före fönstret löses ändå. Databaser kan också kopplas till incidenter, larm och schemalagt underhåll för hand, som alla andra resurser: när du skapar en från databasens egen flik **Incidenter**, **Larm** eller **Schemalagt underhåll** är databasen redan vald.
+En databas flikar **Larm** och **Incidenter** visar vad de monitorer som namnger den har öppnat. Medan databasen är i ett pågående fönster för schemalagt underhåll öppnar de monitorerna inga nya incidenter eller larm, om de inte också övervakar något som är utanför fönstret. Deras status uppdateras ändå, och det som de öppnade före fönstret löses ändå. Databaser kan också kopplas till incidenter, larm och schemalagt underhåll för hand, som alla andra resurser: när du skapar en från databasens egen flik **Incidenter**, **Larm** eller **Schemalagt underhåll** är databasen redan vald.
 
 ### Rekommenderade monitorer
 
@@ -672,7 +672,7 @@ Gruppering efter `server.address` kopplar ingenting: gruppera efter `oneuptime.d
 
 ### Vad du ska varna för
 
-Gauges med tröskelvärde (anslutningar mot sin gräns, minne, replikeringsfördröjning, träffkvot i cachen, blockerade sessioner) eller ett förhållande mellan två gauges från samma skrapning. En kumulativ räknare (långsamma frågor, deadlocks, avvisade anslutningar, evictions) växer bara, och monitorer har ingen takt-funktion, så ett tröskelvärde på dess råvärde utlöses en gång och återställs aldrig; fliken **Mätvärden** visar den ändå som takt. För att varna för en sådan gör du om den till deltan i collectorn med en `cumulativetodelta`-processor: varje punkt är då ökningen sedan den föregående, och en summa över monitorns fönster jämförs med tröskelvärdet. I agentens `otel-collector-config.yaml` lägger du till processorn och placerar den i pipelinen `metrics` före `batch`:
+Gauges med tröskelvärde (anslutningar mot sin gräns, minne, replikeringsfördröjning, träffkvot i cachen, blockerade sessioner) eller ett förhållande mellan två gauges från samma skrapning. En kumulativ räknare (långsamma frågor, deadlocks, avvisade anslutningar, evictions) växer bara, och monitorer har ingen takt-funktion, så ett tröskelvärde på dess råvärde utlöses en gång och återställs aldrig; fliken **Mätvärden** visar den ändå som takt. För att varna för en sådan gör du om den till deltan i collectorn med en `cumulativetodelta`-processor: varje punkt är då ökningen sedan den föregående, och en summa över monitorns fönster jämförs med tröskelvärdet. I agentens `otel-collector-config.yaml` lägger du till processorn och placerar den i pipelinen `metrics`:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Lista bara de räknare som du varnar för: från och med då visar databasens diagram de mätvärdena per intervall. En uppgradering ersätter konfigurationen och behåller din redigerade kopia bredvid den (se [Uppgradera och avinstallera](#uppgradera-och-avinstallera)), så tillämpa ändringen igen efteråt.
@@ -711,7 +711,6 @@ Självhostade installationer kan justera upptäckten med de här miljövariabler
 
 | Variabel | Standard | Vad den styr |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Frågor som en slutpunkt behöver inom det 15-minutersfönster som varje 10-minuterskörning tittar på innan spår skapar en databas för den (anslutningsspan som `pg.connect` räknas inte) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Aktiva, icke-arkiverade upptäckta databaser som ett projekt kan ha innan spår, Kubernetes, Docker, Podman och collectorer slutar skapa nya. Bara databaser som skapats för hand är undantagna; `0` stänger av automatiskt skapande |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dagar utan observation innan en orörd upptäckt databas arkiveras (minst 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minuter av tystnad från collectorn innan Engine metrics visar Frånkopplad (minst 10): minst så länge efter de senaste data, och upp till ungefär 12 minuter till (se [Livscykel](#livscykel-arkivering-och-lagring)) |

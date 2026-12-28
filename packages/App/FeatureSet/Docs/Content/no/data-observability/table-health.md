@@ -63,7 +63,7 @@ Hver rad har med seg `oneuptime.data.store.id`, `oneuptime.data.store.name`, `on
 
 ## Ubrukte tabeller
 
-Hver databasemotor som teller lesinger, viser når hver tabell sist ble lest: skanningene i PostgreSQL, performance_schema i MySQL, seeks, scans og lookups i SQL Server, og spørringshistorikken i Redshift, ClickHouse og Databricks. En lesing som er sett i databasespanene til tjenestene dine, teller også.
+Hver databasemotor som teller lesinger, viser når hver tabell sist ble lest: skanningene i PostgreSQL, performance_schema i MySQL, seeks, scans og lookups i SQL Server, og spørringshistorikken i Redshift, ClickHouse og Databricks. En lesing som er sett i databasespanene til tjenestene dine, teller også. Prøvene som Datasikkerhet tar av en tabell, teller ikke.
 
 **Ubrukte tabeller** viser tabellene ingen har lest på 90 dager, de største først, med når hver av dem sist ble skrevet til: en tabell som fortsatt skrives til, men aldri leses, koster skrivingene og lagringen sin. En teller på 0 ved en tabells første innsamling betyr at den ikke er lest siden databasemotorens statistikk startet, så en ubrukt tabell vises som ubrukt fra starten av.
 
@@ -87,7 +87,7 @@ Fanen **Eiere** for en tabell nevner menneskene og teamene den tilhører, og et 
 
 Du skal ikke måtte gjøre dette hundrevis av ganger. **Eierregler** og **Etikettregler** gjelder for hver tabell første gang den dukker opp, matchet etter etikettene, eller etter et regulært uttrykk på navnet, skjemaet eller databasen: alt i `finance` går til økonomiteamet, og alt som heter `*_pii`, får en etikett.
 
-En tillatelse begrenset til `Owned` når bare tabellene som innehaveren eller teamene deres eier, med sjekkene, aktiviteten og de rapporterte problemene deres. Å eie en database gjør deg ikke til eier av tabellene: bruk en eierregel for å gi et team en hel database. **Oversikt**, **Problemer** og tallet ved **Oversikt** teller og viser bare tabellene en slik tillatelse når, slik **Tabeller** og **Sjekker** gjør.
+En tillatelse begrenset til `Owned` når bare tabellene som innehaveren eller teamene deres eier, med sjekkene, aktiviteten og de rapporterte problemene deres. Å eie en database gjør deg ikke til eier av tabellene: bruk en eierregel for å gi et team en hel database. En tillatelse begrenset til `Owned` eller til etiketter når databasene som har en tabell den når: dem viser, åpner, samler inn, slutter å overvåke og endrer den, og enhver annen svarer som en database prosjektet ikke har. Å fjerne eller slette en database tar med seg alle tabellene i den, så det krever en tillatelse som når alle. **Oversikt**, **Problemer** og tallet ved **Oversikt** teller og viser bare tabellene en slik tillatelse når, slik **Tabeller** og **Sjekker** gjør.
 
 ## Når et varsel åpnes
 

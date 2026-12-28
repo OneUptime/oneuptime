@@ -661,10 +661,25 @@ function rootIdentifier(node: ts.Expression): string | null {
   return null;
 }
 
+/*
+ * serve-static, or the file server that sends a file as its build compressed
+ * it and hands serve-static the rest (Common/Server/Utils/PrecompressedFiles.ts,
+ * #12519): either answers GET for files under its prefix.
+ */
 function isStaticFileMount(node: ts.Expression): boolean {
   const identifier: string | null = rootIdentifier(node);
 
-  return identifier === "ExpressStatic" || identifier === "static";
+  if (identifier === "ExpressStatic" || identifier === "static") {
+    return true;
+  }
+
+  return (
+    ts.isCallExpression(node) &&
+    ts.isPropertyAccessExpression(node.expression) &&
+    ts.isIdentifier(node.expression.expression) &&
+    node.expression.expression.text === "PrecompressedFiles" &&
+    node.expression.name.text === "getStaticFilesHandler"
+  );
 }
 
 /*

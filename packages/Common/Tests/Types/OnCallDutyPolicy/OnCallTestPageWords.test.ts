@@ -1,4 +1,4 @@
-import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
+import { getServerTranslator } from "../../Helpers/ServerTranslationTestHelper";
 import { OnCallTestPageRecordKind } from "../../../Types/OnCallDutyPolicy/OnCallTestPage";
 import {
   ON_CALL_TEST_PAGE_CALL_ACKNOWLEDGED,

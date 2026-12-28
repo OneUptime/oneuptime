@@ -22,11 +22,29 @@ import React, { ReactElement } from "react";
  */
 
 /*
- * The wordmark as esbuild hands it to the components: a data: URL. Its text
- * is #121212, the colour the dark-theme variant recolours.
+ * A small SVG as esbuild hands it to the components: a data: URL. Common's
+ * jest maps every image to one stub module, so this stands in for each.
  */
 jest.mock("../../UI/Images/logos/OneUptimeSVG/3-transparent.svg", () => {
   return "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjx0ZXh0IGZpbGw9IiMxMjEyMTIiPk9uZVVwdGltZTwvdGV4dD48L3N2Zz4=";
+});
+
+/*
+ * OneUptime's wordmark and mark, each with its file for a dark background,
+ * as a production build hands them to the components: the address of a
+ * file of its own (#12421).
+ */
+jest.mock("../../UI/Components/ProductLogo/OneUptimeLogoImages", () => {
+  return {
+    ONEUPTIME_LOGO: {
+      light: "/dashboard/dist/assets/3-transparent-LOGOLITE.svg",
+      dark: "/dashboard/dist/assets/3-transparent-dark-LOGODARK.svg",
+    },
+    ONEUPTIME_MARK: {
+      light: "/dashboard/dist/assets/mark-transparent-MARKLITE.svg",
+      dark: "/dashboard/dist/assets/mark-transparent-dark-MARKDARK.svg",
+    },
+  };
 });
 
 // The edition pill fetches the license on mount; here it only has to be seen.
@@ -81,8 +99,7 @@ import DashboardLogo from "../../../App/FeatureSet/Dashboard/src/Components/Head
 import PublicDashboardPoweredByFooter from "../../../App/FeatureSet/PublicDashboard/src/Components/PoweredByFooter";
 import StatusPageFooter from "../../../App/FeatureSet/StatusPage/src/Components/Footer/Footer";
 import ThemeUtil, { Theme } from "../../UI/Utils/Theme";
-
-const SVG_DATA_URL: RegExp = /^data:image\/svg\+xml;base64,/;
+import { ONEUPTIME_LOGO } from "../../UI/Components/ProductLogo/OneUptimeLogoImages";
 
 const ONEUPTIME_ADDRESS: RegExp = /^https:\/\/oneuptime\.com/;
 
@@ -216,10 +233,10 @@ describe.each([
 
       const logo: HTMLElement = screen.getByRole("img", { name: "OneUptime" });
 
-      expect(logo.getAttribute("src")).toMatch(SVG_DATA_URL);
+      expect(logo.getAttribute("src")).toBe(ONEUPTIME_LOGO.light);
     });
 
-    test("is OneUptime's wordmark recoloured in the dark theme", () => {
+    test("is OneUptime's wordmark for a dark background in the dark theme", () => {
       renderLogo();
       const lightSource: string | null = screen
         .getByRole("img", { name: "OneUptime" })
@@ -233,7 +250,8 @@ describe.each([
         .getByRole("img", { name: "OneUptime" })
         .getAttribute("src");
 
-      expect(darkSource).toMatch(SVG_DATA_URL);
+      expect(lightSource).toBe(ONEUPTIME_LOGO.light);
+      expect(darkSource).toBe(ONEUPTIME_LOGO.dark);
       expect(darkSource).not.toBe(lightSource);
     });
 

@@ -1,0 +1,648 @@
+{
+  "provider": "Resend",
+  "cases": [
+    {
+      "name": "plain",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Incident #42 resolved",
+        "html": "<p>Hi Jane,</p><p>The incident is resolved.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "3fd21b3f-f580-4808-811b-2738decc9bd5",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Incident #42 resolved\",\"html\":\"<p>Hi Jane,</p><p>The incident is resolved.</p>\",\"text\":\"Hi Jane,\\n\\nThe incident is resolved.\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Équipe d'astreinte",
+        "to": "jane@acme.test",
+        "subject": "Störung behoben ✅ – Zahlungen",
+        "html": "<h1>Grüße</h1><p>Die Störung ist behoben. 🎉</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "3c381093-9483-4cac-978b-14ac2241d362",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"Équipe d'astreinte <alerts@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Störung behoben ✅ – Zahlungen\",\"html\":\"<h1>Grüße</h1><p>Die Störung ist behoben. 🎉</p>\",\"text\":\"Grüße\\n\\nDie Störung ist behoben. 🎉\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "mostly_non_latin",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён",
+        "html": "<p>Инцидент решён.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "cc621abd-e46d-45a0-9c36-465e58da5503",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"Служба поддержки <alerts@oneuptime.test>\",\"to\":[\"ivan@acme.test\"],\"subject\":\"Инцидент решён\",\"html\":\"<p>Инцидент решён.</p>\",\"text\":\"Инцидент решён.\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "cc_and_reply_to",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "support@oneuptime.test",
+        "cc": [
+          "Jane@Acme.test",
+          "support@oneuptime.test",
+          "ops@acme.test",
+          "jane@acme.test"
+        ],
+        "replyTo": "Jane@Acme.test",
+        "subject": "Feedback (Something's broken): The SLO page shows no budget",
+        "html": "<p>The SLO page shows no budget.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "c505997b-cabb-465e-b856-a76807c7848e",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <notifications@oneuptime.test>\",\"to\":[\"support@oneuptime.test\"],\"cc\":[\"jane@acme.test\",\"ops@acme.test\"],\"reply_to\":[\"jane@acme.test\"],\"subject\":\"Feedback (Something's broken): The SLO page shows no budget\",\"html\":\"<p>The SLO page shows no budget.</p>\",\"text\":\"The SLO page shows no budget.\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "quoted_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Acme, \"Ops\" <Team>",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\"",
+        "html": "<p>Hello</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "3413ef34-8aff-4389-a7e4-f66d736ce108",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"\\\"Acme, \\\\\\\"Ops\\\\\\\" <Team>\\\" <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Say \\\"hello\\\"\",\"html\":\"<p>Hello</p>\",\"text\":\"Hello\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "long_lines",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "A subject long enough that nodemailer has to fold its header line across more than one line of the message",
+        "html": "<p>The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "c2b25061-8a99-4077-a4db-16b5344c7238",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"A subject long enough that nodemailer has to fold its header line across more than one line of the message\",\"html\":\"<p>The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; </p>\",\"text\":\"The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region;\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "inline_image",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Latency graph",
+        "html": "<p>Graph</p><img src=\"cid:image-1@oneuptime\" alt=\"Latency\">",
+        "inlineImages": [
+          {
+            "contentId": "image-1@oneuptime",
+            "fileName": "image-1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "fd7bf5ce-3672-4d9a-874d-f033b994759d",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Latency graph\",\"html\":\"<p>Graph</p><img src=\\\"cid:image-1@oneuptime\\\" alt=\\\"Latency\\\">\",\"text\":\"Graph\\n\\nLatency\",\"attachments\":[{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"image-1.png\",\"content_type\":\"image/png\",\"content_id\":\"image-1@oneuptime\"}]}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime Reports",
+        "to": "finance@acme.test",
+        "subject": "Cloud cost report",
+        "html": "<p>Your report is attached.</p>",
+        "attachments": [
+          {
+            "fileName": "cost report (Dec).csv",
+            "mimeType": "text/csv",
+            "contentBase64": "c2VydmljZSxjb3N0CmFwaSwxMi41MAo="
+          },
+          {
+            "fileName": "Übersicht-2026.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "b8077c40-05f5-49b0-9ef3-7cf1e8038c32",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime Reports <reports@oneuptime.test>\",\"to\":[\"finance@acme.test\"],\"subject\":\"Cloud cost report\",\"html\":\"<p>Your report is attached.</p>\",\"text\":\"Your report is attached.\",\"attachments\":[{\"content\":\"c2VydmljZSxjb3N0CmFwaSwxMi41MAo=\",\"filename\":\"cost report (Dec).csv\",\"content_type\":\"text/csv\"},{\"content\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"filename\":\"Übersicht-2026.csv\",\"content_type\":\"text/csv\"}]}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "image_and_files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Report with chart",
+        "html": "<p>Chart</p><img src=\"cid:chart@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "chart@oneuptime",
+            "fileName": "chart.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [
+          {
+            "fileName": "data.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "YSxiCjEsMgo="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "3965fc5c-6f8e-4760-931d-fa9e7b7dd3fd",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <reports@oneuptime.test>\",\"to\":[\"finance@acme.test\"],\"subject\":\"Report with chart\",\"html\":\"<p>Chart</p><img src=\\\"cid:chart@oneuptime\\\">\",\"text\":\"Chart\",\"attachments\":[{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"chart.png\",\"content_type\":\"image/png\",\"content_id\":\"chart@oneuptime\"},{\"content\":\"YSxiCjEsMgo=\",\"filename\":\"data.csv\",\"content_type\":\"text/csv\"}]}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "no_words",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Image only",
+        "html": "<img src=\"cid:only@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "only@oneuptime",
+            "fileName": "only.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "8e16673e-00b1-42d5-90d3-8366261648ec",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Image only\",\"html\":\"<img src=\\\"cid:only@oneuptime\\\">\",\"text\":\"\",\"attachments\":[{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"only.png\",\"content_type\":\"image/png\",\"content_id\":\"only@oneuptime\"}]}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "multiline_subject_and_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "One\r\nUptime",
+        "to": "jane@acme.test",
+        "subject": "Line one\nline two",
+        "html": "<p>x</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "a44c2408-8ac2-4ce3-8b36-6a3d0e04c858",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"One  Uptime <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Line one line two\",\"html\":\"<p>x</p>\",\"text\":\"x\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "empty_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "",
+        "to": "jane@acme.test",
+        "subject": "",
+        "html": "<p>No subject</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "d2dba1af-a2a7-4443-b3c2-93d4ca64c812",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"notifications@oneuptime.test\",\"to\":[\"jane@acme.test\"],\"subject\":\"\",\"html\":\"<p>No subject</p>\",\"text\":\"No subject\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "specials_in_names",
+      "input": {
+        "fromEmail": "ops@oneuptime.test",
+        "fromName": "Acme, Inc. \"Ops\" \\ Team",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\" to the (new) dashboard: a=b; c<d>",
+        "html": "<p>Quotes</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "de1aaa22-ea2a-455e-a09a-141e170af51d",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"\\\"Acme, Inc. \\\\\\\"Ops\\\\\\\" \\\\\\\\ Team\\\" <ops@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Say \\\"hello\\\" to the (new) dashboard: a=b; c<d>\",\"html\":\"<p>Quotes</p>\",\"text\":\"Quotes\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "long_ascii_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime Notifications for the Production Environment of Acme",
+        "to": "jane@acme.test",
+        "subject": "Monitor checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is degraded",
+        "html": "<p>Long subject</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "6446ccb1-9b96-411c-bbca-88770912cad4",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime Notifications for the Production Environment of Acme <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Monitor checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is degraded\",\"html\":\"<p>Long subject</p>\",\"text\":\"Long subject\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "controls",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Ops\tTeam",
+        "to": "jane@acme.test",
+        "subject": "Alert\u0001 now\tplease",
+        "html": "<p>Controls</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "16cdc9f7-d369-4091-a747-ded1f3fb44fb",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"\\\"Ops\\tTeam\\\" <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Alert\\u0001 now\\tplease\",\"html\":\"<p>Controls</p>\",\"text\":\"Controls\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "quoted_and_literal_addresses",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "\"jane@doe\"@acme.test",
+        "cc": [
+          "ops@[127.0.0.1]",
+          "OPS@[127.0.0.1]",
+          "\"x\\\"y\"@acme.test"
+        ],
+        "replyTo": "\"help@desk\"@acme.test",
+        "subject": "Addresses",
+        "html": "<p>Addresses</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "8d2c4a15-9554-4f59-b368-57cbc0178f3b",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <notifications@oneuptime.test>\",\"to\":[\"\\\"jane@doe\\\"@acme.test\"],\"cc\":[\"ops@[127.0.0.1]\",\"\\\"x\\\\\\\"y\\\"@acme.test\"],\"reply_to\":[\"\\\"help@desk\\\"@acme.test\"],\"subject\":\"Addresses\",\"html\":\"<p>Addresses</p>\",\"text\":\"Addresses\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "long_unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки клиентов и мониторинга инцидентов компании",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён: платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз 🎉🎉🎉 ✅",
+        "html": "<p>Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "3ff9c580-ba6c-44df-a39f-c2f5dbc35971",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"Служба поддержки клиентов и мониторинга инцидентов компании <alerts@oneuptime.test>\",\"to\":[\"ivan@acme.test\"],\"subject\":\"Инцидент решён: платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз 🎉🎉🎉 ✅\",\"html\":\"<p>Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. </p>\",\"text\":\"Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён.\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "emoji",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "🚨🚨 On-call 🚨🚨",
+        "to": "jane@acme.test",
+        "subject": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+        "html": "<p>🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "c0eef6d3-1f56-4721-87f7-313511543167",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"🚨🚨 On-call 🚨🚨 <alerts@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥\",\"html\":\"<p>🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥</p>\",\"text\":\"🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "html_edges",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Edges",
+        "html": "<p>.leading dot</p>\n.\n<p>trailing space </p>\r\n<p>lone\rcr</p>\t<p>a=b c=d café</p>\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</p>\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "069bfc46-0a34-4e96-b926-ecfbeba905b9",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Edges\",\"html\":\"<p>.leading dot</p>\\n.\\n<p>trailing space </p>\\r\\n<p>lone\\rcr</p>\\t<p>a=b c=d café</p>\\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</p>\\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz </p>\",\"text\":\".leading dot\\n\\n.\\n\\ntrailing space\\n\\nlone cr\\n\\na=b c=d café\\n\\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\\n\\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "file_names",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Files",
+        "html": "<p>Files</p>",
+        "attachments": [
+          {
+            "fileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "MQ=="
+          },
+          {
+            "fileName": "Bericht für die Geschäftsführung über den Monat Dezember 2026.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "Mg=="
+          },
+          {
+            "fileName": "say \"hi\".txt",
+            "mimeType": "text/plain",
+            "contentBase64": "aGkK"
+          },
+          {
+            "fileName": "semi;colon.json",
+            "mimeType": "application/json; charset=utf-8",
+            "contentBase64": "e30="
+          },
+          {
+            "fileName": "-dash.png",
+            "mimeType": "IMAGE/PNG",
+            "contentBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "fileName": "'quoted'",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "cQ=="
+          },
+          {
+            "fileName": "Отчёт.txt",
+            "mimeType": "text/plain",
+            "contentBase64": "0L7RgtGH0ZHRgg=="
+          },
+          {
+            "fileName": "big.bin",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "2ed06f7d-431e-448c-a705-fe16a1f9179a",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <notifications@oneuptime.test>\",\"to\":[\"finance@acme.test\"],\"subject\":\"Files\",\"html\":\"<p>Files</p>\",\"text\":\"Files\",\"attachments\":[{\"content\":\"MQ==\",\"filename\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf\",\"content_type\":\"application/pdf\"},{\"content\":\"Mg==\",\"filename\":\"Bericht für die Geschäftsführung über den Monat Dezember 2026.pdf\",\"content_type\":\"application/pdf\"},{\"content\":\"aGkK\",\"filename\":\"say \\\"hi\\\".txt\",\"content_type\":\"text/plain\"},{\"content\":\"e30=\",\"filename\":\"semi;colon.json\",\"content_type\":\"application/json; charset=utf-8\"},{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"-dash.png\",\"content_type\":\"IMAGE/PNG\"},{\"content\":\"cQ==\",\"filename\":\"'quoted'\",\"content_type\":\"application/octet-stream\"},{\"content\":\"0L7RgtGH0ZHRgg==\",\"filename\":\"Отчёт.txt\",\"content_type\":\"text/plain\"},{\"content\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"filename\":\"big.bin\",\"content_type\":\"application/octet-stream\"}]}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    },
+    {
+      "name": "many_images",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Images",
+        "html": "<p>One</p><img src=\"cid:img+1@oneuptime\"><p>Two</p><img src=\"cid:chart.2@oneuptime\"><img src=\"cid:three@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "img+1@oneuptime",
+            "fileName": "image 1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "chart.2@oneuptime",
+            "fileName": "Diagramm ü.gif",
+            "mimeType": "image/gif",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "three@oneuptime",
+            "fileName": "three.jpeg",
+            "mimeType": "image/jpeg",
+            "base64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.resend.com/emails",
+          "headers": {
+            "authorization": "Bearer fixture-resend-key",
+            "content-type": "application/json",
+            "user-agent": "OneUptime Mail",
+            "idempotency-key": "c68aefa3-0a60-41f4-a369-22f76a9077ba",
+            "accept": "*/*"
+          },
+          "body": "{\"from\":\"OneUptime <notifications@oneuptime.test>\",\"to\":[\"jane@acme.test\"],\"subject\":\"Images\",\"html\":\"<p>One</p><img src=\\\"cid:img+1@oneuptime\\\"><p>Two</p><img src=\\\"cid:chart.2@oneuptime\\\"><img src=\\\"cid:three@oneuptime\\\">\",\"text\":\"One\\n\\nTwo\",\"attachments\":[{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"image 1.png\",\"content_type\":\"image/png\",\"content_id\":\"img+1@oneuptime\"},{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"Diagramm ü.gif\",\"content_type\":\"image/gif\",\"content_id\":\"chart.2@oneuptime\"},{\"content\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"filename\":\"three.jpeg\",\"content_type\":\"image/jpeg\",\"content_id\":\"three@oneuptime\"}]}"
+        }
+      ],
+      "messageId": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"
+    }
+  ]
+}

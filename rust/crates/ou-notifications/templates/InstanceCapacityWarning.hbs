@@ -1,0 +1,52 @@
+{{!--
+  A CAPACITY CHECK NEAR ITS LIMIT (EvaluateInstanceCapacity), to each master
+  admin in the language on their account (#12803): this template's own
+  sentences through the email language helpers (Utils/EmailLanguage), and
+  the check's words - the badge, the detail rows, the setting to change and
+  the button - written in that language by InstanceCapacityNotification.
+--}}
+{{> Start this}}
+
+{{> Logo this}}
+
+{{> EmailTitle title=(tt "ACTION REQUIRED: your {{product}} server is running out of room." product=(brandName)) }}
+
+{{> StatusBadge badgeType=badgeType badgeText=badgeText }}
+
+{{> InfoBlock info=(ttHtml "{{product}} checks how close this server is to its limits every five minutes. One of them is near its limit: what is running out, how close it is and the setting that gives it more room are below." product=(brandName)) }}
+
+{{> DetailBoxStart this }}
+{{#if oneuptimeHost}}
+{{> DetailBoxField title=(tt "{{product}} Host:" product=(brandName)) plainText=oneuptimeHost }}
+{{/if}}
+{{#if detail1Title}}
+{{> DetailBoxField title=detail1Title plainText=detail1Text }}
+{{/if}}
+{{#if detail2Title}}
+{{> DetailBoxField title=detail2Title plainText=detail2Text }}
+{{/if}}
+{{#if detail3Title}}
+{{> DetailBoxField title=detail3Title plainText=detail3Text }}
+{{/if}}
+{{#if detail4Title}}
+{{> DetailBoxField title=detail4Title plainText=detail4Text }}
+{{/if}}
+{{#if detail5Title}}
+{{> DetailBoxField title=detail5Title plainText=detail5Text }}
+{{/if}}
+{{#if detail6Title}}
+{{> DetailBoxField title=detail6Title plainText=detail6Text }}
+{{/if}}
+{{> DetailBoxEnd this }}
+
+{{> InfoBlock plainInfo=remediation }}
+
+{{#if healthPageLink}}
+{{> ButtonBlock buttonUrl=healthPageLink buttonText=healthPageButtonText }}
+{{/if}}
+
+{{> InfoBlock info=(ttHtml "You are receiving this email because you are a master admin on this {{product}} server. It is sent once when a limit is near, once more if it turns critical, and not again until that limit is healthy." product=(brandName)) }}
+
+{{> Footer this}}
+
+{{> End this}}

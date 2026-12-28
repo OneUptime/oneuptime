@@ -121,9 +121,9 @@ const STATUSES: Record<string, StatusDefinition> = {
   },
 };
 
-let mockRespondToPost: () => HTTPResponse<JSONObject> =
+let mockRespondToRead: () => HTTPResponse<JSONObject> =
   (): HTTPResponse<JSONObject> => {
-    throw new Error("mockRespondToPost was not set by the test");
+    throw new Error("mockRespondToRead was not set by the test");
   };
 
 jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/User", () => {
@@ -144,8 +144,8 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: () => {
-        return Promise.resolve(mockRespondToPost());
+      get: () => {
+        return Promise.resolve(mockRespondToRead());
       },
       getDefaultHeaders: () => {
         return {};
@@ -750,7 +750,7 @@ function pinTheClockAndServeTheOverview(): void {
     Navigation.navigate = (): void => {};
     jest.useFakeTimers();
     jest.setSystemTime(NOW);
-    mockRespondToPost = (): HTTPResponse<JSONObject> => {
+    mockRespondToRead = (): HTTPResponse<JSONObject> => {
       return new HTTPResponse<JSONObject>(
         200,
         overviewPayload({ uptimeDailyAggregate: aggregateJson(MONITOR_ID) }),
@@ -974,7 +974,7 @@ describe("Status page overview - uptime figures of a flapping monitor under the 
    * page's resources - one here - and was computed from the same capped rows.
    */
   test("with the overall uptime shown, the banner's figure is measured from the buckets too", async () => {
-    mockRespondToPost = (): HTTPResponse<JSONObject> => {
+    mockRespondToRead = (): HTTPResponse<JSONObject> => {
       return new HTTPResponse<JSONObject>(
         200,
         overviewPayload({
@@ -1042,7 +1042,7 @@ describe("Status page overview - a monitor the aggregate does not know about", (
   test.each(FALLBACK_CASES)(
     "it still renders, its uptime taken from the rows, when $name",
     async (fallbackCase: FallbackCase) => {
-      mockRespondToPost = (): HTTPResponse<JSONObject> => {
+      mockRespondToRead = (): HTTPResponse<JSONObject> => {
         return new HTTPResponse<JSONObject>(
           200,
           overviewPayload({

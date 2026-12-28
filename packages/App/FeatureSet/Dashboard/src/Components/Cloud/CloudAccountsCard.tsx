@@ -1,5 +1,8 @@
 import Route from "Common/Types/API/Route";
-import { CloudCostState } from "Common/Types/Cloud/CloudCost";
+import {
+  CloudCostState,
+  getCloudAccountCostSummaryInCurrency,
+} from "Common/Types/Cloud/CloudCost";
 import { getCloudProviderLabel } from "Common/Types/Cloud/CloudPlatform";
 import OneUptimeDate from "Common/Types/Date";
 import Card from "Common/UI/Components/Card/Card";
@@ -51,8 +54,9 @@ export const CLOUD_ACCOUNTS_CARD_SHOWN: number = 8;
 
 /*
  * The accounts in the card's order: those costing the most this month (in
- * the totals' currency) first, then by name as people read numbers in
- * names.
+ * the totals' currency - in US dollars, an account billed in another as
+ * its cloud converted it) first, then by name as people read numbers in
+ * names. Each row still shows the account's cost as it is billed.
  */
 export function sortCloudAccountsBySpend(
   accounts: Array<CloudAccountRow>,
@@ -61,13 +65,13 @@ export function sortCloudAccountsBySpend(
   const spend: (account: CloudAccountRow) => number = (
     account: CloudAccountRow,
   ): number => {
-    const summary: CloudAccountRow["costSummary"] = account.costSummary;
+    const own: CloudAccountRow["costSummary"] = account.costSummary;
+    const summary: CloudAccountRow["costSummary"] =
+      own && own.state === CloudCostState.Reading
+        ? getCloudAccountCostSummaryInCurrency(own, currency)
+        : null;
 
-    return summary &&
-      summary.state === CloudCostState.Reading &&
-      summary.currency.toUpperCase() === currency.toUpperCase()
-      ? summary.monthToDate
-      : -1;
+    return summary ? summary.monthToDate : -1;
   };
 
   return [...accounts].sort(

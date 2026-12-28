@@ -167,6 +167,8 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
   const [logs, setLogs] = useState<string>("");
   // The check the row kept was cut to its size limit (StoredCheckEvidence).
   const [isLogTrimmed, setIsLogTrimmed] = useState<boolean>(false);
+  // Trimmed to its summary for its age (#12203), not cut to fit.
+  const [isLogTrimmedForAge, setIsLogTrimmedForAge] = useState<boolean>(false);
 
   /*
    * The status event whose cause View Cause shows: its root cause and the
@@ -644,6 +646,9 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
               setIsLogTrimmed(
                 StoredCheckEvidence.isTrimmed(item["statusChangeLog"]),
               );
+              setIsLogTrimmedForAge(
+                StoredCheckEvidence.isTrimmedForAge(item["statusChangeLog"]),
+              );
               setShowViewLogsModal(true);
 
               onCompleteAction();
@@ -764,7 +769,10 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
           submitButtonText={"Close"}
           submitButtonStyleType={ButtonStyleType.NORMAL}
         >
-          <TrimmedLogNote isTrimmed={isLogTrimmed} />
+          <TrimmedLogNote
+            isTrimmed={isLogTrimmed}
+            isTrimmedForAge={isLogTrimmedForAge}
+          />
           <SimpleLogViewer title="Status Change Log" height="500px">
             {logs}
           </SimpleLogViewer>

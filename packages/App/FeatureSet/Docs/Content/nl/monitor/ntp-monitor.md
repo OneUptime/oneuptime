@@ -49,7 +49,7 @@ Voer bij **NTP-server** de hostnaam of het IP-adres van de server in, zoals `tim
 
 ### Een naam geven
 
-De **Naam** wordt ingevuld met wat u invulde, zoals `time.example.com`. Houd die of vul uw eigen naam in, zoals `GPS-tijdserver`, en klik dan op **Volgende**.
+De **Naam** wordt ingevuld met wat u invulde, zoals `time.example.com`. Houd die of vul uw eigen naam in, zoals `GPS time server`, en klik dan op **Volgende**.
 
 ### Testen
 

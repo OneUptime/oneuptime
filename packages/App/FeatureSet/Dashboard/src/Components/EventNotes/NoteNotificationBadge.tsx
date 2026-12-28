@@ -1,11 +1,15 @@
-import { SubscriberNotificationResendAction } from "Common/Types/StatusPage/SubscriberNotificationResend";
+import SubscriberNotificationResend, {
+  SubscriberNotificationResendAction,
+} from "Common/Types/StatusPage/SubscriberNotificationResend";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import CheckboxElement from "Common/UI/Components/Checkbox/Checkbox";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import SubscriberNotificationResendCopy from "../StatusPageSubscribers/SubscriberNotificationResendCopy";
+import { ResendNotificationOptions } from "../StatusPageSubscribers/SubscriberNotificationStatus";
 import {
   NoteNotificationSummary,
   NoteNotificationTone,
@@ -16,9 +20,9 @@ import {
  * before it is sent.
  */
 export interface NoteResendConfirmation {
-  // What Resend (after a success) does.
+  // What sending it to everybody again does: Resend, and Retry of an old failure.
   resendDescription: string;
-  // What Retry (after a failure) does.
+  // What Retry does: it goes on with those who were not sent it.
   retryDescription: string;
   // Who it would reach now: the incident's audience summary.
   audience?: ReactElement | undefined;
@@ -29,7 +33,7 @@ export interface ComponentProps {
   // What the notification was about, for the details dialog title.
   kindLabel: string;
   // Sends it again; offered when the summary has a resend action.
-  onRetry?: (() => Promise<void>) | undefined;
+  onRetry?: ((options: ResendNotificationOptions) => Promise<void>) | undefined;
   /*
    * Ask before sending it again, saying what that does and to whom. Left
    * out, Retry sends it straight from the details dialog, as it always did.
@@ -69,6 +73,7 @@ const NoteNotificationBadge: FunctionComponent<ComponentProps> = (
   const [dialogStep, setDialogStep] = useState<DialogStep>("details");
   const [isRetrying, setIsRetrying] = useState<boolean>(false);
   const [retryError, setRetryError] = useState<string>("");
+  const [isToEverybody, setIsToEverybody] = useState<boolean>(false);
 
   const resendAction: SubscriberNotificationResendAction | null = props.onRetry
     ? props.summary.resendAction
@@ -77,6 +82,13 @@ const NoteNotificationBadge: FunctionComponent<ComponentProps> = (
   const isResend: boolean =
     resendAction === SubscriberNotificationResendAction.Resend;
   const hasDetails: boolean = Boolean(props.summary.detail) || isRetryable;
+  /*
+   * Whether Retry goes on with those who were not sent it, as the message
+   * says. Whoever wants everybody told again ticks the box.
+   */
+  const doesRetryGoOn: boolean =
+    resendAction === SubscriberNotificationResendAction.Retry &&
+    SubscriberNotificationResend.doesRetryGoOn(props.summary.detail);
 
   const className: string = `inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
     TONE_CLASS_NAMES[props.summary.tone]
@@ -105,7 +117,9 @@ const NoteNotificationBadge: FunctionComponent<ComponentProps> = (
     setIsRetrying(true);
 
     try {
-      await props.onRetry();
+      await props.onRetry({
+        isToAllStatusPages: isResend || isToEverybody,
+      });
       setIsDetailsOpen(false);
     } catch (err) {
       setRetryError(
@@ -118,6 +132,19 @@ const NoteNotificationBadge: FunctionComponent<ComponentProps> = (
     setIsRetrying(false);
   };
 
+  const everybodyBox: ReactElement = doesRetryGoOn ? (
+    <CheckboxElement
+      title={tx(SubscriberNotificationResendCopy.retryToAllSubscribersLabel)}
+      value={isToEverybody}
+      dataTestId="note-notification-retry-to-everybody"
+      onChange={(value: boolean) => {
+        setIsToEverybody(value);
+      }}
+    />
+  ) : (
+    <></>
+  );
+
   return (
     <>
       {hasDetails ? (
@@ -129,6 +156,7 @@ const NoteNotificationBadge: FunctionComponent<ComponentProps> = (
           onClick={() => {
             setRetryError("");
             setDialogStep("details");
+            setIsToEverybody(false);
             setIsDetailsOpen(true);
           }}
         >
@@ -156,6 +184,7 @@ const NoteNotificationBadge: FunctionComponent<ComponentProps> = (
                     "No additional information is available for this notification.",
                   )}
               </p>
+              {props.resendConfirmation ? <></> : everybodyBox}
             </div>
           }
           isLoading={isRetrying}
@@ -218,11 +247,12 @@ const NoteNotificationBadge: FunctionComponent<ComponentProps> = (
                   data-testid="note-notification-resend-description"
                 >
                   {tx(
-                    isResend
-                      ? props.resendConfirmation.resendDescription
-                      : props.resendConfirmation.retryDescription,
+                    doesRetryGoOn && !isToEverybody
+                      ? props.resendConfirmation.retryDescription
+                      : props.resendConfirmation.resendDescription,
                   )}
                 </p>
+                {everybodyBox}
                 {props.resendConfirmation.audience || <></>}
               </div>
             }

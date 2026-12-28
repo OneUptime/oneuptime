@@ -47,14 +47,16 @@ flowchart TB
 | ステータスページ、公開ダッシュボード、フォームの IP 許可リスト | なし | あり | Scale プラン以上 |
 | ステータスページのアクセス制御: プライベートなステータスページの閲覧者がサインインしたままでいられる時間と、購読できる人 | なし | あり | Scale プラン以上 |
 | ステータスページの「Powered by OneUptime」を非表示にする | なし | あり | Scale プラン以上 |
-| 管理画面の **Health** ダッシュボード: インスタンスの概要、バックグラウンドキュー、インスタンスのログ、PostgreSQL、Valkey、ClickHouse クラスター、診断ログ、テレメトリの取り込み | なし | あり | 該当なし |
-| 管理画面の **Query Console** | なし | あり | 利用不可 |
+| 管理画面の **OneUptime のヘルス** ダッシュボード: インスタンスの概要、バックグラウンドキュー、PostgreSQL、Valkey、ClickHouse クラスター、テレメトリの取り込み | なし | あり | 該当なし |
+| 管理画面の **クエリコンソール** | なし | あり | 利用不可 |
 | PostgreSQL と Valkey (Redis) のヘルスアラート | なし | あり | 該当なし |
 | PostgreSQL と ClickHouse の自分のストレージへのスケジュール[バックアップ](/docs/installation/backups)と復元 | なし | あり | 該当なし |
 | [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels): 自社のアプリなど、独自のサービスを通じて人を呼び出す | なし | あり | 該当なし |
 | [セッションの長さ](/docs/self-hosted/session-length): サインインしたままでいられる時間と、OneUptime を使わずにいられる時間 | なし | あり | 該当なし |
+| [ヘルプとサポート](/docs/self-hosted/help-and-support): サポートメール、チャット、ヘルプリンク、フィードバック、モバイルアプリの案内、サインイン画面のメッセージを自社チーム向けに変更 | なし | あり | 該当なし |
 | ClickHouse の容量ビュー、容量アラート、ディスクの自動整理 | あり | あり | 該当なし |
-| 管理者ダッシュボードの移行ステータス、サポートバンドル、グローバルプローブ | あり | あり | 該当なし |
+| OneUptime のヘルス: 対応が必要なもの、メールアラート付きの容量、停止の通知、ヘルスログ | あり | あり | 該当なし |
+| 管理画面での、マイグレーションのステータス、サポートバンドル、診断ログ、グローバルプローブ、PostgreSQL のロック待ち、バックグラウンドジョブが失敗した理由、いつ何に対応が必要だったか、サーバーで何が変わったか | あり | あり | 該当なし |
 | Enterprise ライセンス、シート、インスタンスの管理 | なし | あり | 該当なし |
 
 どちらのエディションでも、シングルサインオンにはプロジェクト、プライベートなステータスページ、インスタンス全体の「Require SSO to sign in」が含まれます。
@@ -121,6 +123,14 @@ Community のイメージで `IS_ENTERPRISE_EDITION=true` を設定しても、�
 
 AWS Marketplace、Microsoft Marketplace、Google Cloud Marketplace で購入した OneUptime Enterprise には、ライセンスキーは不要です。マーケットプレイスのサブスクリプションがライセンスとなり、ユーザーごとに時間単位で課金されます。[クラウドマーケットプレイス](/docs/installation/cloud-marketplaces) を参照してください。
 
+### ライセンスのページ
+
+OneUptime がライセンスを発行すると、ライセンスの各連絡先に、ライセンスのページへのリンクをメールで送ります。このページでは、ライセンス、そのユーザー、ライセンスを使うインストールを確認し、ライセンスキーをコピーまたはダウンロードし、オフラインライセンストークンを作成し、ライセンスを適用する手順を確認できます。
+
+各リンクは送信先の本人用で、14 日間有効です。新しいリンクを受け取るには、[oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) を開いてメールアドレスを入力します。リンクはライセンスの連絡先にだけ送られます。連絡先を追加または削除するには、[sales@oneuptime.com](mailto:sales@oneuptime.com) までご連絡ください。
+
+ライセンスの期限が切れる前に、OneUptime はその連絡先と、ライセンスと同期するインストールのマスター管理者にメールを送ります。数週間前、続いて 14 日前、7 日前、1 日前です。期限が切れた場合は、当日、猶予期間が終わる一週間前、そして終わったときに通知します。各リマインダーは一度だけ送られます。インストールのユーザー数がライセンスの上限を超えたとき (多くても週に一度) と、ライセンスが更新されたときにも通知します。オンラインで有効化したインストールは更新を自動で取り込み、ネットワークから隔離されたインストールには新しいオフラインライセンストークンが必要です。
+
 ### オンラインでの有効化 (ライセンスキー)
 
 :::steps
@@ -138,7 +148,7 @@ AWS Marketplace、Microsoft Marketplace、Google Cloud Marketplace で購入し�
 
 :::steps
 1. マスター管理者としてサインインし、**Admin Dashboard > 設定 > ライセンス** を開いてオフライン有効化に切り替え、**インスタンス ID** を控えます。
-2. そのインスタンス ID 用のオフラインライセンストークンを OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) に依頼します。
+2. [ライセンスのページ](#ライセンスのページ) でそのインスタンス ID 用のオフラインライセンストークンを作成するか、OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) に依頼します。
 3. トークンをトークン欄に貼り付けて有効化します。
 :::
 
@@ -146,6 +156,45 @@ AWS Marketplace、Microsoft Marketplace、Google Cloud Marketplace で購入し�
 
 > [!IMPORTANT]
 > **オフラインでの有効化には、OneUptime のライセンス署名鍵を信頼するリリースが必要です。** リリースにまだその鍵が含まれていない場合、有効化は「this build does not trust the key that signed this token」で失敗します。その場合はオンラインで有効化するか、鍵を含むリリースにアップグレードしてください。
+
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
 
 ### 毎日のライセンス同期で送信されるもの
 
@@ -187,7 +236,7 @@ stateDiagram-v2
 | --- | --- |
 | **有効なライセンス** | すべてのエンタープライズ機能が動作します。ライセンスされたシート数を超えて新しいユーザーを追加することはできません。既存のユーザーが削除されることはありません。 |
 | **試用期間または猶予期間** (ライセンスのないインストールの最初の 14 日間、またはライセンスの期限が切れてから 30 日間)、または期限が記録されていないライセンスを持つインストール | すべてのエンタープライズ機能が動作し、エディションラベルに警告が表示されます。期限切れ後の猶予期間中も、シートの上限は引き続き適用されます。期限が記録されていないライセンスを持つインストールは、ライセンスのないインストールと同じ 14 日間の試用期間で動作し、シートの上限は適用されません。保持しているライセンスの記録がすでに不完全だからです。 |
-| **試用期間または猶予期間の後** (期限切れ、未設定、無効なライセンス、またはその機能を含まないライセンス) | SCIM プロビジョニング、監査ログの記録、保持期間の上書きが **止まります** (下記参照)。エンタープライズの設定は **読み取り専用** になります。表示と削除はできますが、作成や変更はできません。インシデントに対応できるよう、一つの変更だけは常にできます。SCIM のベアラートークンの差し替えです。ほかのすべてが読み取り専用の間も、SCIM の設定ページではこの操作ができます。SCIM の設定で **ベアラートークンをリセット** を使うと、新しいトークンが一度だけ表示されます。API では `bearerToken` だけを送信します (最低でも 32 文字)。監査ログの記録をオンにしたり範囲を広げたりすることはできません。エンタープライズの Health ダッシュボードと Query Console はロックされます。シートの上限は適用されなくなります。 |
+| **試用期間または猶予期間の後** (期限切れ、未設定、無効なライセンス、またはその機能を含まないライセンス) | SCIM プロビジョニング、監査ログの記録、保持期間の上書きが **止まります** (下記参照)。エンタープライズの設定は **読み取り専用** になります。表示と削除はできますが、作成や変更はできません。インシデントに対応できるよう、一つの変更だけは常にできます。SCIM のベアラートークンの差し替えです。ほかのすべてが読み取り専用の間も、SCIM の設定ページではこの操作ができます。SCIM の設定で **ベアラートークンをリセット** を使うと、新しいトークンが一度だけ表示されます。API では `bearerToken` だけを送信します (最低でも 32 文字)。監査ログの記録をオンにしたり範囲を広げたりすることはできません。エンタープライズの OneUptime のヘルス ダッシュボードとクエリコンソールはロックされます。シートの上限は適用されなくなります。 |
 
 ライセンスが失効すると止まるもの:
 
@@ -195,13 +244,15 @@ stateDiagram-v2
 - **監査ログの記録が止まります。** それまでに記録された監査ログは保持されます。
 - **保持期間の上書きが適用されなくなります。** 新しいテレメトリはプロジェクトの既定の保持期間だけ保持されます。すでに保存されたテレメトリは、書き込まれたときの保持期間を維持します。API で上書きを消去することはできますが、設定することはできません。
 - **ステータスページに再び Powered by OneUptime が表示されます。** この行を非表示にしているページでも、ライセンスが有効化されるまでは表示されます。設定は保持されます。
-- **スケジュールされたバックアップが止まります。** 新しいバックアップは作成されません。作成済みのバックアップは送信先に残り、引き続き復元や削除ができます。
+- **スケジュールされたバックアップと復元訓練が止まります。** 新しいバックアップは作成されません。作成済みのバックアップは送信先に残り、引き続き復元や削除ができます。
 - **カスタムチャネルが止まります。** カスタムチャネルには呼び出しも通知も送信されず、オンコールルールにも表示されません。チャネルとそれを使うルールは保持され、チャネルの削除は引き続きできます。
+- **PostgreSQL と Valkey のヘルスアラートが止まります。** マスター管理者にメールで送られなくなります。エンタープライズの OneUptime のヘルス ダッシュボードとクエリコンソールはロックされます。
+- **ヘルプとサポートは OneUptime の既定値に戻ります。** ライセンスが有効になるまで、すべてのリンクとメッセージに OneUptime の既定値が表示されます。保存済みの設定は保持されます。
 
 止まら **ない** もの:
 
 - **シングルサインオン。** プロジェクト、プライベートなステータスページ、インスタンス全体 (グローバル SSO)、モバイルアプリへの SAML と OIDC のサインイン、そして「Require SSO to sign in」は、すべてのエディションの一部です。ライセンスが失効してもこれらは何も変わらず、シングルサインオンの設定は引き続き編集できます。
-- **中核となる監視は一切影響を受けません**。モニター、アラート、インシデント、オンコール、ステータスページ、テレメトリはすべて動作し続けます。
+- **中核となる監視は一切影響を受けません**。モニター、アラート、インシデント、オンコール、ステータスページ、テレメトリはすべて動作し続けます。呼び出しは引き続きメール、SMS、電話、プッシュ通知、チャットで届きます。
 - **マスター管理者はいつでも自分のパスワードでサインインできます。**
 - **カスタムロール、IP 許可リスト、ステータスページのアクセス制御は引き続き適用されます。** 削除はできますが、作成や変更はできません。
 - **セッションの長さは引き続き適用されます。** 削除はできますが、設定や変更はできません。
@@ -223,8 +274,9 @@ stateDiagram-v2
 - **ステータスページに再び Powered by OneUptime が表示されます。** 設定はデータベースに残り、元に戻すと再びこの行を非表示にします。
 - **カスタムロール、IP 許可リスト、ステータスページのアクセス制御は引き続き適用されます。** その設定にはアップグレードの案内が、まだ設定されている内容と削除するためのボタンとともに表示されます。
 - **セッションの長さは適用されなくなります。** すべてのサインインは Community Edition と同じだけ続きます。値はデータベースに残り、元に戻すと再び適用されます。
+- **ヘルプとサポートは OneUptime の既定値に戻ります。** 保存済みの設定はデータベースに残り、元に戻すと再び適用されます。
 - **エンタープライズの設定ページにはアップグレードの案内が表示されます。** API では、エンタープライズの設定の読み取りと削除、SCIM のベアラートークンのリセットは引き続きできますが、それ以外の作成や変更はできません。監査ログの記録はオンにできません。
-- **エンタープライズの Health ダッシュボード、Query Console、PostgreSQL と Valkey のヘルスアラートが止まります。** ClickHouse の容量監視と整理、移行ステータス、サポートバンドルは引き続き動作します。
+- **エンタープライズの OneUptime のヘルス ダッシュボード、クエリコンソール、PostgreSQL と Valkey のヘルスアラートが止まります。** ClickHouse の容量監視と整理、移行ステータス、サポートバンドルは引き続き動作します。
 
 > [!CAUTION]
 > **ID プロバイダーが SCIM でユーザーをデプロビジョニングしているインストールを Community のイメージに切り替える前に、誰がアクセスできるかを確認してください。** SCIM がなければ、ID プロバイダーで削除した人も OneUptime のアカウントを持ち続け、「Require SSO to sign in」が適用されない限り、そのアカウントのメール受信箱にまだアクセスできる人なら誰でもパスワードを設定してサインインできます。先にそれらのユーザーを削除してください。

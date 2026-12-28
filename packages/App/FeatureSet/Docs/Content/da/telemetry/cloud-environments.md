@@ -126,7 +126,7 @@ En apps side har en **Oversigt** med dens anmodninger, fejl, latens, instanser o
 
 Et tal, appen aldrig har sendt, vises ikke som 0. Felterne for anmodninger, fejlrate og latens for en app, der ikke har sendt spor, viser **Ingen spor modtaget**, og feltet **Instanser** for en kørende app, hvis telemetri ikke nævner nogen instans, viser **Ikke rapporteret**. Indtil appen sender spor, logs, en instans og en version, åbner dens **Oversigt** med et **Opsætningstjek**: en række for hver slags telemetri, **Modtaget**, **Ikke modtaget** eller **Kræver opsætning**, og hvad der skal tilføjes.
 
-En app, der ikke sender noget i 30 dage, fjernes med sine revisioner, og det samme gør en revision, som ingen instans rapporterer i 30 dage, medmindre appen stadig kører den. På en selvhostet OneUptime sætter `CLOUD_APP_RETENTION_DAYS` de 30.
+En app, der ikke sender noget i 30 dage, fjernes med sine revisioner, og det samme gør en revision, som ingen instans rapporterer i 30 dage, medmindre appen stadig kører den. Dagene tælles tilbage fra miljøets seneste telemetri, så et miljø, der er blevet tavst, beholder sine apps. På en selvhostet OneUptime sætter `CLOUD_APP_RETENTION_DAYS` de 30.
 
 ## Hvad der ikke er et cloud-miljø
 
@@ -148,7 +148,7 @@ Hver platformside har disse trin med den clouds egne kommandoer og konsolskærme
 ### Sæt cloud-attributterne på din telemetri
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 En ekstra container i opgaven, instansen eller replikaen. Applikationen eksporterer til `localhost:4318`, og collectorens processor `resourcedetection` stempler `cloud.*` på alt, der passerer igennem. Collectoren har tokenet, og på ECS sender den også CPU og hukommelse pr. opgave:
 
 ```yaml title="collector.yaml"
@@ -164,27 +164,31 @@ Applikationens SDK eksporterer direkte til OneUptime. Slå platformens ressource
 ### Eksportér OTLP til OneUptime
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
 ```
 

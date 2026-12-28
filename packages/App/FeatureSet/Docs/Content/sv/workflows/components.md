@@ -94,19 +94,22 @@ Generera ett textsvar utifrån en prompt och valfri JSON-kontext. Blocket använ
 | **Kontext**               | Valfri JSON som du medvetet skickar med. Den läggs till efter en tydlig markering för meddelandets slut och behandlas som opålitliga data.                         |
 | **Temperatur**           | Under **Fler fält**. Variation från `0` till `1`; standardvärdet är `0.2`, för förutsägbar automatisering. Aktuella Claude-modeller, Opus 4.7 och senare och alla Claude 5-modeller, väljer själva sin sampling: OneUptime utelämnar **Temperatur** från deras förfrågningar, så den har ingen effekt på dem. |
 | **Högsta antal utdatatokens** | Under **Fler fält**. Från `1` till `4096`; standardvärdet är `1024`.                                                                                             |
+| **Använd observerbarhetsverktyg** | Under **Fler fält**. Av som standard. När den är på kan modellen köra begränsade skrivskyddade frågor mot det här projektets loggar, mätvärden, spår, undantag, incidenter, SLOs och senaste ändringar. |
+| **Högsta antal steg** | Under **Fler fält** när **Använd observerbarhetsverktyg** är på. Från `1` till `15`; standardvärdet är `5`. |
+| **Utdata-JSON-schema** | Under **Fler fält**. Valfritt JSON-schema. När det anges tolkas och valideras svaret mot schemat och returneras i **Strukturerad utdata**. |
 
 System Instructions, Prompt och den serialiserade Context är tillsammans begränsade till 50 000 tecken. En bild som är inbäddad i dem som base64, som en skärmbild från en syntetisk monitor i en incidents beskrivning, ersätts med en kort anteckning som `[image omitted: PNG, 340 KB]` innan de mäts, eftersom modellen läser text, inte bilder. Körningens logg säger vad som utelämnades. Förfrågan till leverantören varar högst 60 sekunder och görs en gång. Högst tre AI-förfrågningar från arbetsflöden kan köras samtidigt per projekt.
 
-Det returnerar **Svar** (den genererade texten), **Leverantör** och **Modell** (det som svarade), **Totalt antal tokens** och **Slutförandetokens** (förbrukningen som leverantören rapporterade), **LLM-logg-ID** (anropets post i AI-loggarna) och **Fel**.
+Det returnerar **Svar** (den genererade texten), **Strukturerad utdata** (validerad JSON när **Utdata-JSON-schema** anges), **Leverantör** och **Modell** (det som svarade), **Totalt antal tokens** och **Slutförandetokens** (förbrukningen som leverantören rapporterade), **Verktygsanrop** och **Använda steg** (skrivskyddad verktygsanvändning och modellrundor), **LLM-logg-ID** (anropets post i AI-loggarna) och **Fel**.
 
-Koppla **Framgång** till de block som använder svaret och **Fel** till en reservlösning: fel i validering, åtkomst, leverantör, budget, fakturering och tidsgräns tar alla den vägen. Blocket skickar inga verktyg, så modellen kan inte själv fråga OneUptime, anropa API:er eller ändra data.
+Koppla **Framgång** till de block som använder svaret och **Fel** till en reservlösning: fel i validering, åtkomst, leverantör, budget, fakturering och tidsgräns tar alla den vägen. Som standard skickar blocket inga verktyg; när **Använd observerbarhetsverktyg** är på finns bara skrivskyddade OneUptime-frågor tillgängliga, så modellen kan aldrig ändra data eller anropa externa API:er på egen hand.
 
 > [!WARNING]
 > Modellens utdata är opålitlig text. Granska den innan den når kunder, och låt aldrig fri AI-text ensam avgöra en destruktiv åtgärd. Se [AI-komponenter](/docs/workflows/configuration#ai-komponenter) för vad som skickas till leverantören, vad som loggas och vad det kostar.
 
 ## Slack
 
-Posta ett meddelande i en Slack-kanal via en inkommande webhook.
+Posta ett meddelande i en Slack-kanal via ditt projekts Slack-koppling eller en inkommande webhook.
 
 | Inställning                    | Vad den gör                                                                                                                                                                                                  |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -116,7 +119,7 @@ Posta ett meddelande i en Slack-kanal via en inkommande webhook.
 | **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
 | **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
-**Framgång** aktiveras när Slack tog emot meddelandet och **Fel** när Slack avvisade det, med Slacks orsak i **Fel**. De här blocken postar via webhooken i sina inställningar, inte via ditt projekts Slack-koppling.
+**Framgång** aktiveras när Slack tog emot meddelandet och **Fel** när Slack avvisade det, med Slacks orsak i **Fel**. Är **Ansluten Slack-kanal** angiven postar blocket via ditt projekts Slack-koppling, annars via webhooken i sina inställningar.
 
 ## Microsoft Teams
 
@@ -126,7 +129,7 @@ Posta ett meddelande i en Microsoft Teams-kanal. Blocket heter **Skicka meddelan
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Anslutet Teams-team** | Valfritt. Ett team från din anslutna Microsoft Teams-arbetsyta, eller ett team-ID, som används tillsammans med en ansluten Teams-kanal. |
 | **Ansluten Teams-kanal** | Valfritt. En kanal från din anslutna Microsoft Teams-arbetsyta, eller ett kanalnamn eller ID. Lämna tomt för att använda en Teams Incoming Webhook URL nedan. |
-| **Teams-webhook-URL för inkommande meddelanden** | Webhooken för kanalen som det ska postas till, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com`. Microsofts guide visar hur du [skapar en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **Teams-webhook-URL för inkommande meddelanden** | Webhooken för kanalen som det ska postas till, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` eller `environment.api.powerplatform.com`. Microsofts guide visar hur du [skapar en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Meddelandetext**               | Texten som ska skickas. Ett meddelande som är större än vad en inkommande webhook tar emot (ungefär 12 000 tecken, mätt som det skickas) kapas och slutar med "… (truncated — see OneUptime for the full text)".                               |
 | **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
 | **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
@@ -170,7 +173,7 @@ Under **Fler fält**:
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Smeknamn**                             | Vem meddelandet kommer från. Standard är `OneUptime`. Är smeknamnet upptaget provar blocket det med ett understreck eller en siffra tillagd, och sedan med ett sådant tecken i stället för de sista tecknen, för en server som inte tar ett längre smeknamn. |
 | **Port**                                 | Serverns port. Standard är `6697`, eller `6667` med **Inaktivera TLS** påslaget.                                                                                                                                      |
-| **Inaktivera TLS**                          | Blocket ansluter över TLS och kontrollerar serverns certifikat. Slå på det här bara för en server som inte erbjuder TLS; ett eventuellt lösenord skickas då okrypterat. För att lita på ett certifikat från din egen certifikatutfärdare sätter en självhostad installation i stället `NODE_EXTRA_CA_CERTS`. |
+| **Inaktivera TLS**                          | Blocket ansluter över TLS och kontrollerar serverns certifikat. Slå på det här bara för en server som inte erbjuder TLS; ett eventuellt lösenord skickas då okrypterat. För att lita på ett certifikat från din egen certifikatutfärdare sätter en självhostad installation i stället `TRUSTED_CA_CERTIFICATES_FILE` på Docker Compose, eller `ssl.trustedCaBundle` på Kubernetes. Var och en av dem sätter `NODE_EXTRA_CA_CERTS` för OneUptime. |
 | **Kanalnyckel**                          | Nyckeln till en kanal som har en (läge `+k`).                                                                                                                                                                      |
 | **Skicka utan att gå med**                 | Postar utan att gå in i kanalen, så att kanalen inte ser blocket komma och gå. Fungerar bara där kanalen tar emot meddelanden utifrån (inget läge `+n`).                                                           |
 | **Serverlösenord**                      | Ett lösenord som servern eller din bouncer ber om vid anslutning.                                                                                                                                                  |
@@ -292,7 +295,7 @@ return {
 
 Ett senare block läser den korta titeln som `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Koden körs i en sandlåda med `args`, `console.log` (skrivs till körningens logg), `axios` för HTTP-förfrågningar, `crypto` och `sleep`. Den har inget filsystem och ingen process, och dess förfrågningar följer samma adressregler som API-blocket. Den har 5 sekunder som standard; en självhostad installation ändrar det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Koden körs i en sandlåda med `args`, `console.log` (skrivs till körningens logg), `axios` för HTTP-förfrågningar, `crypto` och `sleep`. Den har inget filsystem och ingen process, och dess förfrågningar följer samma adressregler som API-blocket. Den har 5 sekunder som standard; en självhostad installation ändrar det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Själva språket är komplett, bortsett från [det som är utelämnat med avsikt](/docs/monitor/custom-code-monitor#moduler-som-är-tillgängliga-i-skriptet).
 
 **Framgång** aktiveras med det returnerade **Värde**, och **Fel** när koden kastar ett fel eller får slut på tid, med meddelandet i **Fel**. För tyngre skript använder du i stället en [Runbook](/docs/runbooks/index).
 
@@ -722,7 +725,7 @@ En fråga är alltid begränsad till projektet som arbetsflödet körs i. Du kan
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-En nyckel som inte är en kolumn ignoreras i stället för att avvisas — körningens logg nämner de som släpptes, så titta där när ett fält inte landar. **Fält att skicka vidare**, på Find-komponenterna och utlösarna, väljs från en lista; dess **Redigera som JSON** visar samma kolumnnycklar med värdet `true`: `{"_id": true, "name": true}`. Fälten i en relaterad post står under dess nyckel, som i `{"monitor": {"name": true}}`: `{"monitor": true}` skickar bara vidare dess id.
+I Create-komponenterna utelämnas en nyckel som inte är en kolumn, och körningens logg nämner den, så titta där när ett fält inte landar. En Update med en sådan nyckel avvisas, och körningens logg nämner nyckeln. **Fält att skicka vidare**, på Find-komponenterna och utlösarna, väljs från en lista; dess **Redigera som JSON** visar samma kolumnnycklar med värdet `true`: `{"_id": true, "name": true}`. Fälten i en relaterad post står under dess nyckel, som i `{"monitor": {"name": true}}`: `{"monitor": true}` skickar bara vidare dess id.
 
 **Anpassade fält** är en kolumn, `customFields`, som rymmer varje anpassat fälts värde under fältets namn. Update-komponenterna ändrar bara de anpassade fält du nämner, och alla andra behåller sitt värde:
 

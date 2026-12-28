@@ -97,11 +97,11 @@ Una traza grande carga 500 spans cada vez. Haga clic en el botón al final de la
 
 El gráfico de encima de la lista muestra el número de spans a lo largo del tiempo, dividido por estado. Elija otra medida en la cabecera del gráfico para mostrar en su lugar su tiempo de respuesta medio, mediano (P50) o P95.
 
-Para más, cambie la lista de **Spans** a **Analítica**. Elija una serie temporal, una lista de los primeros o una tabla; mida recuentos de solicitudes, recuentos de errores o tiempos de respuesta (media, P50, P90, P95, P99, mínimo o máximo); y agrupe por nombre de span, servicio, estado, tipo de span o cualquier atributo, y luego por un segundo campo. Una lista de los primeros o una tabla muestra de 5 a 100 grupos.
+Para más, cambie la lista de **Spans** a **Analítica**. Elija una serie temporal, una lista de los primeros o una tabla; mida recuentos de solicitudes, recuentos de errores o tiempos de respuesta (media, P50, P90, P95, P99, mínimo o máximo); y agrupe por nombre de span, servicio, estado, tipo de span o cualquier atributo. Una serie temporal o una tabla se puede agrupar además por un segundo campo. Una lista de los primeros o una tabla muestra de 5 a 100 grupos.
 
 ## Seguir, guardar y compartir
 
-- Haga clic en **Pausado** encima de la lista para activar las actualizaciones en vivo. El botón pasa a mostrar **En vivo**, y la lista busca spans nuevos cada 10 segundos. Haga clic de nuevo para pausar.
+- Haga clic en **En vivo** encima de la lista para activar las actualizaciones en vivo. La lista busca spans nuevos cada 10 segundos, se pausa automáticamente (mostrando **Pausado**) mientras inspecciona un span o se desplaza hacia abajo, y se desactiva al hacer clic de nuevo en el botón.
 - **Vistas guardadas** conserva una búsqueda, sus filtros y el intervalo de tiempo con un nombre, para todos en el proyecto. Las vistas guardadas funcionan como en el [Explorador de registros](/docs/telemetry/logs-explorer#guardar-una-vista).
 - Los botones **Registros** y **Métricas** abren esos exploradores para la misma ventana de tiempo, con tanto de su filtrado como puedan usar. Apunte a un botón para ver lo que no puede trasladar.
 
@@ -113,11 +113,11 @@ La pestaña **Análisis** resume las solicitudes de un intervalo de tiempo:
 - una tabla de salud de sus servicios, ordenada por tasa de errores, para que los servicios que necesitan atención aparezcan primero;
 - las solicitudes fallidas más recientes y las más lentas.
 
-Limítela a algunos servicios con la lista desplegable junto al selector de tiempo.
+Limítela a algunos servicios con la lista desplegable junto al selector de tiempo. Cuando un intervalo de tiempo contiene demasiados datos para contarlos de una vez, la pestaña describe su parte más reciente e indica desde cuándo.
 
 ## Encontrar y corregir operaciones lentas o que fallan con IA
 
-Cada hora OneUptime revisa las trazas de la última hora de cada servicio en busca de operaciones lentas, que fallan o cuyas trazas no dicen por qué, y registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request para corregirlo. Nunca se fusiona nada: su equipo revisa cada pull request.
+Cada hora OneUptime revisa las trazas de la última hora de cada servicio en busca de operaciones lentas, que fallan o cuyas trazas no dicen por qué, y registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno que persiste y abre una pull request para corregirlo cuando la corrección está activada. Nunca se fusiona nada: su equipo revisa cada pull request.
 
 Una operación son los spans de un mismo nombre en un servicio, como `GET /orders`. OneUptime lee un servicio en cuanto envió al menos 100 spans en la última hora, y registra tres tipos de hallazgo:
 
@@ -127,17 +127,19 @@ Una operación son los spans de un mismo nombre en un servicio, como `GET /order
 | **Operación que falla** | Al menos 20 spans de la operación fallaron, el 5 % o más de ellos, y los fallos más recientes dicen por qué, con una excepción o un mensaje de error. | Corrige por qué falla. |
 | **Trazado faltante** | Las trazas no dicen por qué: cada uno de los 500 spans o más de un servicio fue la raíz de su traza, sin ningún span del servicio debajo, una solicitud lenta pasó el 60 % o más de su tiempo (y 500 ms o más) en un span sin nada trazado debajo, o los fallos de una operación no registraron ningún mensaje de error ni ninguna excepción. | Añade el trazado que falta. |
 
+Cada hora, OneUptime lee a fondo hasta tres servicios por cada tipo de problema: tres con operaciones lentas, tres con operaciones que fallan y tres sin spans dentro de sus solicitudes. En cada uno mira las dos operaciones más lentas y las dos que más fallan. Si más servicios tienen un problema, las horas siguientes continúan con los que llevan más tiempo sin leerse, y un servicio que aún no se ha leído va primero.
+
 La IA de OneUptime abre por su cuenta la pull request de una operación que falla solo cuando encuentra el código culpable. Un fallo que viene de otra parte, como una dependencia caída, no recibe ninguna pull request a menos que alguien la pida con **Corregir con IA**.
 
 ### Activarlo
 
-**Trazas → IA → Ajustes** contiene el interruptor **Encontrar y corregir operaciones lentas o que fallan**, activado en los proyectos nuevos. Con **Habilitar IA** desactivado, las operaciones lentas o que fallan se siguen encontrando, pero la IA de OneUptime no hace nada con ellas. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
+**Trazas → IA → Ajustes** contiene dos interruptores: **Encontrar operaciones lentas o que fallan**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Corregir operaciones lentas o que fallan con pull requests**, desactivado hasta que lo actives. Con **Habilitar IA** desactivado, las operaciones lentas o que fallan se siguen encontrando, pero la IA de OneUptime no hace nada con ellas. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
-La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
+La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), para toda la telemetría que corrige, una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
 
 ### Reglas de IA
 
-Sin reglas, la IA de OneUptime analiza de inmediato cada problema que encuentra en sus trazas y abre una pull request para cada uno que pueda corregir. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
+Sin reglas, la IA de OneUptime analiza cada problema en tus trazas y abre una pull request para cada uno que pueda corregir mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
 
 | Paso | Qué decide |
 | --- | --- |
@@ -145,7 +147,7 @@ Sin reglas, la IA de OneUptime analiza de inmediato cada problema que encuentra 
 | **Investigar** | **De inmediato**, o **Solo si sigue encontrándose tras una espera**: un problema que desaparece durante la espera no se analiza. |
 | **Corrección** | **No corregir**, **Preguntar antes de corregir** o **Corregir sin preguntar**. Preguntar primero deja la pull request en manos de una persona: el hallazgo ofrece **Corregir con IA**. |
 
-En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que la IA de OneUptime puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto.
+En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que la IA de OneUptime puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto. Su **Contexto de IA** contiene [notas sobre lo que coincide con ella](/docs/ai/ai-context#las-notas-propias-de-una-regla-de-ia), que OneUptime AI lee después de las del proyecto.
 
 ### Ver lo que hizo
 

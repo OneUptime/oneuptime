@@ -746,6 +746,7 @@ describe("Create a Slack notification rule for incidents", () => {
     expect(summary()).toEqual([
       "Creates a channel like #inc-42 for each incident.",
       "Invites on-call responders as they are paged, the Incident Commander and other incident roles as they are assigned and owners as they are added.",
+      "Keeps the channel topic up to date.",
     ]);
 
     await user.click(box(OWNERS_BOX));
@@ -765,6 +766,7 @@ describe("Create a Slack notification rule for incidents", () => {
     expect(summary()).toEqual([
       "Creates a channel like #inc-42 for each incident.",
       "Invites on-call responders as they are paged and the Incident Commander and other incident roles as they are assigned.",
+      "Keeps the channel topic up to date.",
       "Archives the channel when the incident is resolved.",
       "Posts updates in #ops.",
     ]);
@@ -783,6 +785,7 @@ describe("Create a Slack notification rule for incidents", () => {
     expect(rule["shouldInviteOwnersToNewChannel"]).toBe(false);
     expect(rule["shouldInviteIncidentRolesToNewChannel"]).toBe(true);
     expect(rule["archiveChannelAutomatically"]).toBe(true);
+    expect(rule["keepChannelTopicUpToDate"]).toBe(true);
     expect(rule["existingChannelNames"]).toBe("#ops");
   });
 
@@ -1652,6 +1655,8 @@ describe("the rules list", () => {
     ).toEqual([
       "Rule Name",
       "Rule Description",
+      // On the card of a rule whose channel refuses its posts (#12939).
+      "Status",
       "Which incidents",
       "Then",
       // On the card of a rule that leaves some updates out.

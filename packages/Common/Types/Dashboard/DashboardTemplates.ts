@@ -4,6 +4,8 @@ import DashboardSize from "./DashboardSize";
 import DashboardComponentType from "./DashboardComponentType";
 import DashboardChartType from "./Chart/ChartType";
 import ObjectID from "../ObjectID";
+import GreaterThanOrEqual from "../BaseDatabase/GreaterThanOrEqual";
+import Wildcard from "../BaseDatabase/Wildcard";
 import DashboardBaseComponent from "./DashboardComponents/DashboardBaseComponent";
 import DashboardVariable, { DashboardVariableType } from "./DashboardVariable";
 import { DashboardResourceScope } from "./DashboardResourceScope";
@@ -15,6 +17,10 @@ import MonitorMetricType from "../Monitor/MonitorMetricType";
 import MonitorType from "../Monitor/MonitorType";
 import MetricDashboardMetricType from "../Metrics/MetricDashboardMetricType";
 import { DashboardValueTrendDirection } from "./DashboardComponents/DashboardValueComponent";
+import DashboardTableComponent, {
+  TableColumnKind,
+  TableThresholdDirection,
+} from "./DashboardComponents/DashboardTableComponent";
 import {
   SloWidgetDisplayType,
   SloWidgetMetric,
@@ -47,6 +53,7 @@ export enum DashboardTemplateType {
   Kubernetes = "Kubernetes",
   KubernetesCost = "KubernetesCost",
   Host = "Host",
+  ActiveDirectory = "ActiveDirectory",
   Proxmox = "Proxmox",
   VMware = "VMware",
   XcpNg = "XcpNg",
@@ -55,6 +62,8 @@ export enum DashboardTemplateType {
   StorageArray = "StorageArray",
   DockerSwarm = "DockerSwarm",
   Metrics = "Metrics",
+  // OneUptime's own metrics, as it sends them to the project that watches it (#12833).
+  OneUptime = "OneUptime",
   Logs = "Logs",
   Traces = "Traces",
   Exceptions = "Exceptions",
@@ -123,6 +132,15 @@ export const DashboardTemplates: Array<DashboardTemplate> = [
     icon: IconProp.ChartBar,
     category: DashboardTemplateCategory.Monitoring,
     keywords: ["opentelemetry", "otel", "services"],
+  },
+  {
+    type: DashboardTemplateType.OneUptime,
+    name: "OneUptime Dashboard",
+    description:
+      "OneUptime's own requests and server errors by route, queues and jobs, scheduled jobs, databases, ingestion, event loop, memory and notifications.",
+    icon: IconProp.Activity,
+    category: DashboardTemplateCategory.Monitoring,
+    keywords: ["self-hosted", "instance", "health"],
   },
   {
     type: DashboardTemplateType.Logs,
@@ -212,6 +230,15 @@ export const DashboardTemplates: Array<DashboardTemplate> = [
     icon: IconProp.Server,
     category: DashboardTemplateCategory.Infrastructure,
     keywords: ["servers", "machines"],
+  },
+  {
+    type: DashboardTemplateType.ActiveDirectory,
+    name: "Active Directory Dashboard",
+    description:
+      "Your domain controllers side by side: LDAP sessions, binds and searches, pending replication, the state of their services, the errors they log, and the latest changes to accounts, groups and policies.",
+    icon: IconProp.Identification,
+    category: DashboardTemplateCategory.Infrastructure,
+    keywords: ["ntds", "kerberos", "sysvol", "windows"],
   },
   {
     type: DashboardTemplateType.Proxmox,
@@ -387,7 +414,8 @@ interface MetricConfig {
    * Plot the per-second rate of change instead of the raw cumulative
    * counter. Required for OTel cumulative counters such as
    * `system.disk.io` and `system.network.io` so the chart shows I/O rate
-   * rather than bytes-since-boot.
+   * rather than bytes-since-boot. The Count of a histogram becomes how many
+   * there were in a second. Chart and Value widgets convert.
    */
   transformAsRate?: boolean;
   /*
@@ -398,7 +426,7 @@ interface MetricConfig {
    * than averaging a 200µs read with a 4ms queue figure. Left out, the
    * query matches every series of the metric, as before.
    */
-  attributes?: Record<string, string>;
+  attributes?: Record<string, string | GreaterThanOrEqual<number>>;
   /*
    * Chart widgets only: the query drawn instead when this one has no data
    * in the window, with the hint the chart shows while it does
@@ -474,12 +502,26 @@ function buildMetricQueryConfig(
   };
 }
 
+/*
+ * The query of a widget that draws no legend. Its unit is the metric's own,
+ * unless the number is a rate: how many requests there were in a second has
+ * another unit than how long they took.
+ */
 function buildMetricQueryData(config: MetricConfig): Record<string, unknown> {
   return {
+    ...(config.transformAsRate
+      ? {
+          metricAliasData: {
+            metricVariable: getMetricVariable(0),
+            legendUnit: config.legendUnit,
+          },
+        }
+      : {}),
     metricQueryData: {
       filterData: buildMetricFilterData(config),
       groupBy: undefined,
     },
+    ...(config.transformAsRate ? { transformAsRate: true } : {}),
   };
 }
 
@@ -622,6 +664,8 @@ function createLogStreamComponent(data: {
   width: number;
   height: number;
   severityFilter?: LogSeverity | undefined;
+  // The attributes a line must have, as the logs explorer's search writes them.
+  attributeFilterQuery?: string | undefined;
   maxRows?: number | undefined;
 }): DashboardBaseComponent {
   return {
@@ -638,6 +682,9 @@ function createLogStreamComponent(data: {
       title: data.title,
       maxRows: data.maxRows ?? 50,
       ...(data.severityFilter ? { severityFilter: data.severityFilter } : {}),
+      ...(data.attributeFilterQuery
+        ? { attributeFilterQuery: data.attributeFilterQuery }
+        : {}),
     },
   };
 }
@@ -818,6 +865,71 @@ function createTableComponent(data: {
               groupBy: undefined,
             },
           },
+    },
+  };
+}
+
+/*
+ * A table with a row for each combination of the attributes it groups by,
+ * in the shape its settings store: the columns, what they group by and what
+ * narrows them.
+ */
+function createGroupedTableComponent(data: {
+  title: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  maxRows: number;
+  sort: string;
+  columns: DashboardTableComponent["arguments"]["columns"];
+  groupByAttributes: DashboardTableComponent["arguments"]["groupByAttributes"];
+  attributeFilters: DashboardTableComponent["arguments"]["attributeFilters"];
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.Table,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 6,
+    arguments: {
+      tableTitle: data.title,
+      maxRows: data.maxRows,
+      sort: data.sort,
+      columns: data.columns,
+      groupByAttributes: data.groupByAttributes,
+      attributeFilters: data.attributeFilters,
+    },
+  };
+}
+
+function createSecurityEventsListComponent(data: {
+  title: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  // OCSF's names of the event classes it lists.
+  classNames: Array<string>;
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.SecurityEventsList,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 6,
+    arguments: {
+      title: data.title,
+      classNameFilters: data.classNames,
+      limit: 25,
     },
   };
 }
@@ -2736,7 +2848,17 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
    *   where they duplicated the stored MetricType unit — ValueFormatter
    *   already auto-scales bytes/seconds/ms and renders ratio metrics as
    *   percent. Keeping overrides only when they add useful aliasing.
+   *
+   * - OpenTelemetry has no metric of its own for how many requests there
+   *   were, nor for how many failed: both are the Count of the histogram
+   *   `http.server.request.duration`, of all requests and of those answered
+   *   with a status of 500 or more. Failures are drawn as bars, since a step
+   *   without any has no reading, which a line would be drawn across.
    */
+  const failedRequests: Record<string, GreaterThanOrEqual<number>> = {
+    "http.response.status_code": new GreaterThanOrEqual<number>(500),
+  };
+
   const components: Array<DashboardBaseComponent> = [
     // Row 0: Title
     createTextComponent({
@@ -2759,9 +2881,10 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
       left: 0,
       width: 3,
       metricConfig: {
-        metricName: MetricDashboardMetricType.HttpRequestCount,
-        aggregationType: MetricsAggregationType.Sum,
+        metricName: MetricDashboardMetricType.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.Count,
         legendUnit: "req/s",
+        transformAsRate: true,
       },
       trendDirection: DashboardValueTrendDirection.HigherIsBetter,
     }),
@@ -2783,9 +2906,11 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
       left: 6,
       width: 3,
       metricConfig: {
-        metricName: MetricDashboardMetricType.HttpRequestErrorRate,
-        aggregationType: MetricsAggregationType.Avg,
-        legendUnit: "%",
+        metricName: MetricDashboardMetricType.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.Count,
+        attributes: failedRequests,
+        legendUnit: "req/s",
+        transformAsRate: true,
       },
       trendDirection: DashboardValueTrendDirection.HigherIsWorse,
     }),
@@ -2810,10 +2935,11 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
       width: 6,
       height: 3,
       metricConfig: {
-        metricName: MetricDashboardMetricType.HttpRequestCount,
-        aggregationType: MetricsAggregationType.Sum,
+        metricName: MetricDashboardMetricType.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.Count,
         legend: "Requests",
         legendUnit: "req/s",
+        transformAsRate: true,
       },
     }),
     createChartComponent({
@@ -2844,16 +2970,18 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
     // Row 6-8: Error charts and response sizes
     createChartComponent({
       title: "Error Rate Over Time",
-      chartType: DashboardChartType.Area,
+      chartType: DashboardChartType.Bar,
       top: 6,
       left: 0,
       width: 6,
       height: 3,
       metricConfig: {
-        metricName: MetricDashboardMetricType.HttpRequestErrorRate,
-        aggregationType: MetricsAggregationType.Avg,
+        metricName: MetricDashboardMetricType.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.Count,
+        attributes: failedRequests,
         legend: "Error Rate",
-        legendUnit: "%",
+        legendUnit: "req/s",
+        transformAsRate: true,
       },
     }),
     createChartComponent({
@@ -3048,6 +3176,441 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
     components,
     variables,
     heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 24),
+  };
+}
+
+/*
+ * The metrics OneUptime records about itself that the OneUptime template
+ * reads, by the names it stores them under (docs: self-hosted/
+ * monitor-oneuptime, The metrics). Tests/Types/Dashboard/
+ * OneUptimeDashboardTemplate holds each to an instrument OneUptime's code
+ * makes, so a metric renamed there fails with the widget that reads it.
+ */
+enum OneUptimeDashboardMetric {
+  HttpRequestCount = "http.server.request.count",
+  HttpRequestDuration = "http.server.request.duration",
+  HttpActiveRequests = "http.server.active_requests",
+  QueueSize = "queue.size",
+  WorkerJobCount = "worker.job.count",
+  WorkerJobWaitDuration = "worker.job.wait.duration",
+  CronRunCount = "oneuptime.cron.run.count",
+  DbConnectionCount = "db.client.connection.count",
+  DbSlowQueryCount = "db.client.slow_query.count",
+  IngestRequestCount = "telemetry.ingest.request.count",
+  IngestRejectedCount = "telemetry.ingest.rejected.count",
+  EventLoopLag = "process.runtime.nodejs.eventloop.lag",
+  MemoryRss = "process.runtime.nodejs.memory.rss",
+  NotificationSendCount = "notification.send.count",
+}
+
+/*
+ * OneUptime's own dashboard (#12833): what the project that watches this
+ * OneUptime is made with, for the telemetry its services send about
+ * themselves - and for any project they send it to (OPENTELEMETRY_EXPORTER_
+ * OTLP_ENDPOINT). The same measures the Helm chart's Grafana dashboard and
+ * the alerts to start from read: requests and 5xx answers by route, the
+ * jobs waiting in each queue and how jobs and scheduled jobs end, the
+ * database's connections and slow queries, what ingestion took and refused,
+ * and each service's event loop and memory, then the notifications sent.
+ *
+ * Counters are sent as deltas, so a Sum is what happened in each step.
+ */
+function createOneUptimeDashboardConfig(): DashboardViewConfig {
+  const components: Array<DashboardBaseComponent> = [
+    // Row 0: Title
+    createTextComponent({
+      text: "OneUptime Dashboard",
+      top: 0,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 1: the four numbers to read first.
+    createValueComponent({
+      title: "Requests",
+      top: 1,
+      left: 0,
+      width: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsBetter,
+    }),
+    createValueComponent({
+      title: "Server Errors",
+      top: 1,
+      left: 3,
+      width: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+        attributes: { status_class: "5xx" },
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsWorse,
+    }),
+    createValueComponent({
+      title: "Jobs Waiting",
+      top: 1,
+      left: 6,
+      width: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.QueueSize,
+        aggregationType: MetricsAggregationType.Max,
+        attributes: { state: "waiting" },
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsWorse,
+    }),
+    createValueComponent({
+      title: "Event Loop Lag (p99)",
+      top: 1,
+      left: 9,
+      width: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.EventLoopLag,
+        aggregationType: MetricsAggregationType.Max,
+        attributes: { quantile: "p99" },
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsWorse,
+    }),
+
+    // Row 2: Section header
+    createTextComponent({
+      text: "Requests",
+      top: 2,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 3-5: requests and how long they took, by route.
+    createChartComponent({
+      title: "Requests by Route",
+      chartType: DashboardChartType.Bar,
+      top: 3,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Requests",
+        groupByAttributeKeys: ["http.route"],
+      },
+    }),
+    createChartComponent({
+      title: "Request Duration (p95) by Route",
+      chartType: DashboardChartType.Line,
+      top: 3,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.P95,
+        legend: "p95",
+        groupByAttributeKeys: ["http.route"],
+      },
+    }),
+
+    // Row 6-8: the 5xx answers, and the requests being answered now.
+    createChartComponent({
+      title: "Server Errors by Route",
+      chartType: DashboardChartType.Bar,
+      top: 6,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "5xx",
+        attributes: { status_class: "5xx" },
+        groupByAttributeKeys: ["http.route"],
+      },
+    }),
+    createChartComponent({
+      title: "Requests Being Answered",
+      chartType: DashboardChartType.Line,
+      top: 6,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpActiveRequests,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Active",
+        groupByAttributeKeys: ["resource.service.name"],
+      },
+    }),
+
+    // Row 9: Section header
+    createTextComponent({
+      text: "Queues and Jobs",
+      top: 9,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 10-12: the backlog of each queue, and how jobs end.
+    createChartComponent({
+      title: "Jobs Waiting by Queue",
+      chartType: DashboardChartType.Line,
+      top: 10,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.QueueSize,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Waiting",
+        attributes: { state: "waiting" },
+        groupByAttributeKeys: ["messaging.destination.name"],
+      },
+    }),
+    createChartComponent({
+      title: "Jobs Run by Outcome",
+      chartType: DashboardChartType.StackedArea,
+      top: 10,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.WorkerJobCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Jobs",
+        groupByAttributeKeys: ["outcome"],
+      },
+    }),
+
+    // Row 13-15: scheduled jobs that failed, and how long jobs wait to start.
+    createChartComponent({
+      title: "Failed Scheduled Runs by Job",
+      chartType: DashboardChartType.Bar,
+      top: 13,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.CronRunCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Errors",
+        attributes: { outcome: "error" },
+        groupByAttributeKeys: ["cron.job"],
+      },
+    }),
+    createChartComponent({
+      title: "Wait Before a Job Starts (p95)",
+      chartType: DashboardChartType.Line,
+      top: 13,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.WorkerJobWaitDuration,
+        aggregationType: MetricsAggregationType.P95,
+        legend: "p95",
+        groupByAttributeKeys: ["messaging.destination.name"],
+      },
+    }),
+
+    // Row 16: Section header
+    createTextComponent({
+      text: "Databases",
+      top: 16,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 17-19: the connection pool, and the slow queries.
+    createChartComponent({
+      title: "Database Connections by State",
+      chartType: DashboardChartType.StackedArea,
+      top: 17,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.DbConnectionCount,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Connections",
+        groupByAttributeKeys: ["state"],
+      },
+    }),
+    createChartComponent({
+      title: "Slow Queries by Cause",
+      chartType: DashboardChartType.Bar,
+      top: 17,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.DbSlowQueryCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Slow queries",
+        groupByAttributeKeys: ["cause"],
+      },
+    }),
+
+    // Row 20: Section header
+    createTextComponent({
+      text: "Telemetry Ingestion",
+      top: 20,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 21-23: what ingestion took, and what it refused or dropped.
+    createChartComponent({
+      title: "Ingestion Requests by Outcome",
+      chartType: DashboardChartType.StackedArea,
+      top: 21,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.IngestRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Requests",
+        groupByAttributeKeys: ["outcome"],
+      },
+    }),
+    createChartComponent({
+      title: "Refused or Dropped by Reason",
+      chartType: DashboardChartType.Bar,
+      top: 21,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.IngestRejectedCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Refused",
+        groupByAttributeKeys: ["reason"],
+      },
+    }),
+
+    // Row 24: Section header
+    createTextComponent({
+      text: "Processes",
+      top: 24,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 25-27: each service's event loop and memory.
+    createChartComponent({
+      title: "Event Loop Lag (p99) by Service",
+      chartType: DashboardChartType.Line,
+      top: 25,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.EventLoopLag,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Lag",
+        attributes: { quantile: "p99" },
+        groupByAttributeKeys: ["resource.service.name"],
+      },
+    }),
+    createChartComponent({
+      title: "Memory by Service",
+      chartType: DashboardChartType.Line,
+      top: 25,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.MemoryRss,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Memory",
+        groupByAttributeKeys: ["resource.service.name"],
+      },
+    }),
+
+    // Row 28: Section header
+    createTextComponent({
+      text: "Notifications",
+      top: 28,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 29-31: notifications handed to a provider, and those that failed.
+    createChartComponent({
+      title: "Notifications Sent by Channel",
+      chartType: DashboardChartType.StackedArea,
+      top: 29,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.NotificationSendCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Sent",
+        attributes: { outcome: "success" },
+        groupByAttributeKeys: ["notification.channel"],
+      },
+    }),
+    createChartComponent({
+      title: "Failed Notifications by Channel",
+      chartType: DashboardChartType.Bar,
+      top: 29,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.NotificationSendCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Failed",
+        attributes: { outcome: "failure" },
+        groupByAttributeKeys: ["notification.channel"],
+      },
+    }),
+
+    // Row 32-34: what OneUptime logged as errors.
+    createLogStreamComponent({
+      title: "Recent Errors",
+      top: 32,
+      left: 0,
+      width: 12,
+      height: 3,
+      severityFilter: LogSeverity.Error,
+    }),
+  ];
+
+  /*
+   * Each OneUptime service sends under its own service.name (api, probe,
+   * and the rest), so the board can be read for one of them.
+   */
+  const variables: Array<DashboardVariable> = [
+    createTelemetryAttributeVariable({
+      name: "service",
+      label: "Service",
+      attributeKey: "resource.service.name",
+      isMultiSelect: true,
+    }),
+  ];
+
+  return {
+    _type: ObjectType.DashboardViewConfig,
+    components,
+    variables,
+    heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 35),
   };
 }
 
@@ -4102,6 +4665,267 @@ function createHostDashboardConfig(): DashboardViewConfig {
     components,
     variables,
     heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 22),
+  };
+}
+
+/*
+ * The services a domain controller cannot do without that only it runs, or a
+ * server with the DNS or DFS role: the directory, its DNS, the copying of
+ * SYSVOL, Kerberos and the web services that PowerShell asks. Netlogon and
+ * W32Time matter as much but run on every Windows host, so a table of them
+ * would list the whole fleet: Windows Service Stopped tells of those.
+ */
+const DOMAIN_CONTROLLER_SERVICES: Array<string> = [
+  "NTDS",
+  "DNS",
+  "DFSR",
+  "Kdc",
+  "ADWS",
+];
+
+function createActiveDirectoryDashboardConfig(): DashboardViewConfig {
+  /*
+   * Layout notes:
+   *
+   * - The numbers are those that the default collector config of a Windows
+   *   host reads from the counters of its directory service
+   *   (WINDOWS_DIRECTORY_COUNTERS): a host without a directory has none, so
+   *   the board shows domain controllers alone without asking which hosts
+   *   are.
+   *
+   * - A service's state is Windows' own number: 4 is running and 1 is
+   *   stopped, so what is not running stands on top, in red.
+   *
+   * - The log lines are those of the three logs that only the directory, the
+   *   copying of SYSVOL and the DNS server write, which the default sends
+   *   from warnings up.
+   *
+   * - A security event is of the project, not of a host: the Host variable
+   *   does not narrow the last list.
+   */
+  const byController: Array<string> = ["resource.host.name"];
+
+  const components: Array<DashboardBaseComponent> = [
+    // Row 0: Title
+    createTextComponent({
+      text: "Active Directory Dashboard",
+      top: 0,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 1: The directory at a glance
+    createValueComponent({
+      title: "Avg LDAP Sessions",
+      top: 1,
+      left: 0,
+      width: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.client.session.count",
+        aggregationType: MetricsAggregationType.Avg,
+      },
+    }),
+    createValueComponent({
+      title: "Avg LDAP Binds",
+      top: 1,
+      left: 3,
+      width: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.bind.rate",
+        aggregationType: MetricsAggregationType.Avg,
+      },
+    }),
+    createValueComponent({
+      title: "Avg LDAP Searches",
+      top: 1,
+      left: 6,
+      width: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.search.rate",
+        aggregationType: MetricsAggregationType.Avg,
+      },
+    }),
+    createValueComponent({
+      title: "Max Pending Replication",
+      top: 1,
+      left: 9,
+      width: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.replication.operation.pending",
+        aggregationType: MetricsAggregationType.Max,
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsWorse,
+    }),
+
+    // Row 2: Section header
+    createTextComponent({
+      text: "Services & Replication",
+      top: 2,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 3-6: The state of each service, and what waits to be copied
+    createGroupedTableComponent({
+      title: "Domain Controller Services",
+      top: 3,
+      left: 0,
+      width: 6,
+      height: 4,
+      maxRows: 100,
+      sort: "col:state:asc",
+      columns: [
+        {
+          id: "state",
+          variable: "a",
+          header: "State (4 is running)",
+          kind: TableColumnKind.Metric,
+          metricName: "windows.service.status",
+          aggregation: MetricsAggregationType.Max,
+          decimals: 0,
+          thresholds: {
+            critical: 3,
+            direction: TableThresholdDirection.LowerIsWorse,
+          },
+        },
+      ],
+      groupByAttributes: [
+        { key: "resource.host.name", header: "Host" },
+        { key: "name", header: "Service" },
+      ],
+      // Patterns, as Windows does not tell cases apart in a service's name.
+      attributeFilters: { name: new Wildcard(DOMAIN_CONTROLLER_SERVICES) },
+    }),
+    createChartComponent({
+      title: "Pending Replication Operations by Host",
+      chartType: DashboardChartType.Line,
+      top: 3,
+      left: 6,
+      width: 6,
+      height: 4,
+      metricConfig: {
+        metricName: "active_directory.ds.replication.operation.pending",
+        aggregationType: MetricsAggregationType.Max,
+        groupByAttributeKeys: byController,
+      },
+    }),
+
+    // Row 7: Section header
+    createTextComponent({
+      text: "LDAP",
+      top: 7,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 8-10: Who is connected, and how long a sign-in takes
+    createChartComponent({
+      title: "LDAP Sessions by Host",
+      chartType: DashboardChartType.Line,
+      top: 8,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.client.session.count",
+        aggregationType: MetricsAggregationType.Avg,
+        groupByAttributeKeys: byController,
+      },
+    }),
+    createChartComponent({
+      title: "LDAP Bind Time by Host",
+      chartType: DashboardChartType.Line,
+      top: 8,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.bind.last_successful.time",
+        aggregationType: MetricsAggregationType.Avg,
+        groupByAttributeKeys: byController,
+      },
+    }),
+
+    // Row 11-13: What the directory is asked
+    createChartComponent({
+      title: "LDAP Binds by Host",
+      chartType: DashboardChartType.Line,
+      top: 11,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.bind.rate",
+        aggregationType: MetricsAggregationType.Avg,
+        groupByAttributeKeys: byController,
+      },
+    }),
+    createChartComponent({
+      title: "LDAP Searches by Host",
+      chartType: DashboardChartType.Line,
+      top: 11,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.search.rate",
+        aggregationType: MetricsAggregationType.Avg,
+        groupByAttributeKeys: byController,
+      },
+    }),
+
+    // Row 14: Section header
+    createTextComponent({
+      text: "Logs & Security Events",
+      top: 14,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 15-18: What the controllers report, and who changed what
+    createLogStreamComponent({
+      title: "Directory, Replication and DNS Warnings and Errors",
+      top: 15,
+      left: 0,
+      width: 6,
+      height: 4,
+      attributeFilterQuery:
+        '@winlog.channel:("Directory Service" OR "DFS Replication" OR "DNS Server")',
+    }),
+    createSecurityEventsListComponent({
+      title: "Account, Group and Policy Changes",
+      top: 15,
+      left: 6,
+      width: 6,
+      height: 4,
+      classNames: ["Account Change", "Group Management", "Entity Management"],
+    }),
+  ];
+
+  // Hosts' own telemetry alone, as on the Hosts template.
+  const variables: Array<DashboardVariable> = [
+    createTelemetryAttributeVariable({
+      name: "host",
+      label: "Host",
+      attributeKey: "resource.host.name",
+      isMultiSelect: true,
+      resourceScope: DashboardResourceScope.Host,
+    }),
+  ];
+
+  return {
+    _type: ObjectType.DashboardViewConfig,
+    components,
+    variables,
+    heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 19),
   };
 }
 
@@ -6230,6 +7054,8 @@ export function getTemplateConfig(
       return createKubernetesCostDashboardConfig();
     case DashboardTemplateType.Host:
       return createHostDashboardConfig();
+    case DashboardTemplateType.ActiveDirectory:
+      return createActiveDirectoryDashboardConfig();
     case DashboardTemplateType.Proxmox:
       return createProxmoxDashboardConfig();
     case DashboardTemplateType.VMware:
@@ -6246,6 +7072,8 @@ export function getTemplateConfig(
       return createDockerSwarmDashboardConfig();
     case DashboardTemplateType.Metrics:
       return createMetricsDashboardConfig();
+    case DashboardTemplateType.OneUptime:
+      return createOneUptimeDashboardConfig();
     case DashboardTemplateType.Logs:
       return createLogsOverviewDashboardConfig();
     case DashboardTemplateType.Traces:

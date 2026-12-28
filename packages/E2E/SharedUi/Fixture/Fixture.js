@@ -8,8 +8,8 @@
  *
  * Only the ModelAPI/API data boundary and the synthetic user's permission
  * snapshot are replaced; every component is the production one from this
- * branch, and the network device's Connectivity tools are the real
- * DeviceDiagnostics.
+ * branch, and the network device's Connectivity section is the real
+ * DeviceDiagnostics the topology drawer draws.
  *
  * One page, /dashboard/<project>/shared-ui, steered by the query string:
  *   - section=buttons|dialogs|sections|pills|avatars|choices|rules|charts|states|skeletons|keyboard|popups|layered-popups|a11y
@@ -139,6 +139,7 @@ import PermissionModePicker from "../../../App/FeatureSet/Dashboard/src/Componen
 import ProviderPicker from "../../../App/FeatureSet/Dashboard/src/Components/AIChat/ProviderPicker";
 import CodePicker from "../../../App/FeatureSet/Dashboard/src/Components/Code/CodePicker";
 import ReplayUserSessionsMenu from "../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUserSessionsMenu";
+import WorkflowDuplicatePlan from "../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/WorkflowDuplicatePlan";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import TimeRange from "Common/Types/Time/TimeRange";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
@@ -605,7 +606,7 @@ function Buttons() {
       </Card>
 
       <Card
-        title="Connectivity tools"
+        title="Connectivity"
         description="Ping or traceroute this device from its probe, and see its recent round-trip time."
       >
         <DeviceDiagnostics networkDeviceId={new ObjectID(DEVICE_ID)} />
@@ -689,19 +690,9 @@ function Dialogs() {
        * workflows list's route once it is made (navigateToOnSuccess).
        */}
       <DuplicateModel
-        modelType={Workflow}
+        plan={WorkflowDuplicatePlan}
         modelId={new ObjectID(WORKFLOW_ID)}
         navigateToOnSuccess={new Route(`/dashboard/${PROJECT_ID}/workflows`)}
-        fieldsToDuplicate={{ name: true }}
-        fieldsToChange={[
-          {
-            field: { name: true },
-            title: "New Workflow Name",
-            fieldType: FormFieldSchemaType.Text,
-            required: true,
-            placeholder: "Workflow name",
-          },
-        ]}
       />
 
       <ResetObjectID

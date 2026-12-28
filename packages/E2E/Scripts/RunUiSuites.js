@@ -31,17 +31,22 @@
  * A suite waits while a running one holds any of its resources. A config
  * this cannot read runs alone, never beside another suite.
  *
- * Order. The slowest suites start first (their minutes in
- * Tests/Ops/DashboardOfflineUiMinutes.json, the part a <NAME>_SHARD variable
- * names for a suite run in parts), so the group does not end on one long
- * suite running by itself. A suite with no minutes there starts first of all.
+ * Order. The suites start in the order SUITES names them. App Test lists a
+ * group's slowest first, so the group does not end on one long suite running
+ * by itself.
+ *
+ * Time. The step a group runs in stops at a limit, which
+ * UI_SUITE_LIMIT_MINUTES gives. A group that took more than 80% of it gets a
+ * warning with its slowest suites, before a slower runner or one more test
+ * takes it past the limit.
  *
  * Output. Each suite's lines are printed as they come, after its name in
  * brackets, and written whole to <UI_SUITE_LOG_DIR>/<suite>.log (by default
  * output/playwright/ui-suite-logs, which App Test uploads). Each suite's start
  * and end are printed with its minutes, and the step summary gets a table of
- * every suite's result and minutes, in the group's order. Every suite runs
- * even if another failed, and the exit code is 1 if any failed.
+ * every suite's result and minutes, in the group's order, and what the group
+ * took of its limit. Every suite runs even if another failed, and the exit
+ * code is 1 if any failed.
  *
  * Tests/Ops/RunUiSuites.test.js runs it against stub suites.
  */
@@ -53,6 +58,8 @@ const Module = require("module");
 const { spawn } = require("child_process");
 
 const EXCLUSIVE = "exclusive";
+// The share of its limit past which a group is warned about.
+const WARN_AT = 0.8;
 
 /**
  * The config file a suite's script runs, or null when its script is not
@@ -214,49 +221,6 @@ function resourcesBySuite(
 }
 
 /**
- * The key a suite's minutes have in DashboardOfflineUiMinutes.json: the suite,
- * or "<suite> <part>" when its <NAME>_SHARD variable names a part
- * (test-event-overview-ui and EVENT_OVERVIEW_SHARD=1/2:
- * "test-event-overview-ui 1/2").
- * @param {string} suite
- * @param {object} env
- * @returns {string}
- */
-function minutesKeyOf(suite, env) {
-  const name = /^test-(.+)-ui$/.exec(suite);
-  if (!name) {
-    return suite;
-  }
-  const part = env[`${name[1].toUpperCase().replace(/-/g, "_")}_SHARD`];
-  return part ? `${suite} ${part}` : suite;
-}
-
-/**
- * The suites, slowest first; one with no minutes first of all. Suites of
- * equal minutes keep their order.
- * @param {string[]} suites
- * @param {object} minutes - Minutes by key (minutesKeyOf)
- * @param {object} env
- * @returns {string[]}
- */
-function slowestFirst(suites, minutes, env) {
-  const minutesOf = (suite) => {
-    const value = minutes[minutesKeyOf(suite, env)];
-    return typeof value === "number" ? value : Number.POSITIVE_INFINITY;
-  };
-  return suites
-    .map((suite, index) => {
-      return { suite, index, minutes: minutesOf(suite) };
-    })
-    .sort((a, b) => {
-      return b.minutes - a.minutes || a.index - b.index;
-    })
-    .map(({ suite }) => {
-      return suite;
-    });
-}
-
-/**
  * The first waiting suite that can start beside the running ones, or null.
  * @param {string[]} waiting - In the order they should start
  * @param {string[]} running
@@ -293,6 +257,40 @@ function nextToStart(waiting, running, resources) {
     }
   }
   return null;
+}
+
+/**
+ * What a group took, in a sentence.
+ * @param {number} minutes - What the group took
+ * @param {number} limit - The minutes its step may take, NaN when not given
+ * @returns {string}
+ */
+function groupTook(minutes, limit) {
+  return limit > 0
+    ? `This group took ${minutes.toFixed(1)} of the ${limit} minutes its step may take.`
+    : `This group took ${minutes.toFixed(1)} minutes.`;
+}
+
+/**
+ * What to say of a group that took more than WARN_AT of its limit, or null.
+ * @param {number} minutes - What the group took
+ * @param {number} limit - The minutes its step may take, NaN when not given
+ * @param {{suite: string, minutes: number}[]} results
+ * @returns {string|null}
+ */
+function nearLimit(minutes, limit, results) {
+  if (!(minutes > limit * WARN_AT)) {
+    return null;
+  }
+  const slowest = [...results]
+    .sort((a, b) => {
+      return b.minutes - a.minutes;
+    })
+    .slice(0, 3)
+    .map((result) => {
+      return `${result.suite} ${result.minutes.toFixed(1)}`;
+    });
+  return `${groupTook(minutes, limit)} Its slowest suites: ${slowest.join(", ")}. Move one to a group with more room (each group's summary says what it took), or add a group, in .github/workflows/test.app.yaml.`;
 }
 
 function minutesSince(start) {
@@ -399,22 +397,13 @@ async function main() {
     },
   );
 
-  let minutes = {};
-  const minutesFile =
-    env.UI_SUITE_MINUTES ||
-    path.join(repositoryRoot, "Tests", "Ops", "DashboardOfflineUiMinutes.json");
-  try {
-    minutes = JSON.parse(fs.readFileSync(minutesFile, "utf8")).minutes || {};
-  } catch {
-    minutes = {};
-  }
-
   const logDirectory =
     env.UI_SUITE_LOG_DIR ||
     path.join(repositoryRoot, "output", "playwright", "ui-suite-logs");
   fs.mkdirSync(logDirectory, { recursive: true });
 
-  const waiting = slowestFirst(suites, minutes, env);
+  const start = Date.now();
+  const waiting = [...suites];
   const running = new Map();
   const results = new Map();
 
@@ -471,6 +460,13 @@ async function main() {
   const failed = suites.filter((suite) => {
     return results.get(suite).code !== 0;
   });
+  const minutes = minutesSince(start);
+  const limit = Number.parseFloat(env.UI_SUITE_LIMIT_MINUTES);
+  const warning = nearLimit(minutes, limit, [...results.values()]);
+
+  if (warning) {
+    print(`::warning title=UI group near its limit::${warning}`);
+  }
 
   if (env.GITHUB_STEP_SUMMARY) {
     const rows = suites.map((suite) => {
@@ -479,9 +475,14 @@ async function main() {
     });
     fs.appendFileSync(
       env.GITHUB_STEP_SUMMARY,
-      ["| Suite | Result | Minutes |", "| --- | --- | --- |", ...rows, ""].join(
-        "\n",
-      ),
+      [
+        "| Suite | Result | Minutes |",
+        "| --- | --- | --- |",
+        ...rows,
+        "",
+        groupTook(minutes, limit),
+        "",
+      ].join("\n"),
     );
   }
 
@@ -496,12 +497,11 @@ module.exports = {
   EXCLUSIVE,
   configFileOf,
   loadConfig,
-  minutesKeyOf,
+  nearLimit,
   nextToStart,
   portOf,
   resourcesBySuite,
   resourcesOf,
-  slowestFirst,
 };
 
 if (require.main === module) {

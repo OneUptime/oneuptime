@@ -6,7 +6,7 @@ import path from "path";
  * reused outside CI, so a second run picks a port of its own:
  * EVENT_NOTES_FIXTURE_PORT=4719 CI=1 npm run test-event-notes-ui.
  */
-const port: string = process.env["EVENT_NOTES_FIXTURE_PORT"] || "4223";
+const port: string = process.env["EVENT_NOTES_FIXTURE_PORT"] || "4229";
 
 export default defineConfig({
   testDir: "./EventNotes",

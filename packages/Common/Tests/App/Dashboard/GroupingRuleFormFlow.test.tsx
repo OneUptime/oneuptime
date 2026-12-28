@@ -1090,10 +1090,10 @@ describe("creating a grouping rule", () => {
     expect(foldedItems()).toEqual([
       "On-Call Policies",
       "Episode Owners",
+      "Notify on episode instead of each alert",
       "Wait for more alerts",
-      "Reopen recently resolved episodes",
     ]);
-    expect(foldedMore()).toBe("6 more");
+    expect(foldedMore()).toBe("8 more");
 
     await openMoreFields();
     expect(moreFieldsHeadings()).toEqual([

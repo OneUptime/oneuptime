@@ -68,6 +68,7 @@ export const TAG_PICKS: string = translationKey("Tagged {{tag}}");
 export const RUNNING_UNTIL: string = translationKey("Running until {{time}}");
 export const STOPPED_UNTIL: string = translationKey("Stopped until {{time}}");
 export const NOT_RUN_YET: string = translationKey("Not run yet");
+export const TURNED_OFF: string = translationKey("Turned off");
 export const RUNNING: string = translationKey("Running");
 export const STOPPED: string = translationKey("Stopped");
 export const HOURS_SAVED: PluralTemplate = {
@@ -77,6 +78,10 @@ export const HOURS_SAVED: PluralTemplate = {
 export const LEFT_RUNNING: PluralTemplate = {
   one: "{{count}} left running",
   other: "{{count}} left running",
+};
+export const NOT_STARTED: PluralTemplate = {
+  one: "{{count}} did not start",
+  other: "{{count}} did not start",
 };
 export const CLOCK_PROBLEM: string = translationKey(
   "Write the time on a 24-hour clock, such as 08:00 or 19:00.",
@@ -119,6 +124,37 @@ export function getWorkingDaysText(
   }
 
   return ordered.map(short).join(", ");
+}
+
+/*
+ * Whether all that is left to say of a schedule is that it is turned off. What
+ * it stopped before that stays stopped until its working hours begin, and until
+ * then its row goes on saying so.
+ */
+function isOnlyTurnedOff(schedule: CloudOffHoursSchedule, now: Date): boolean {
+  if (schedule.isEnabled !== false) {
+    return false;
+  }
+
+  const summary: JSONObject = schedule.lastRunSummary || {};
+  const isStillStopped: boolean =
+    Boolean(schedule.lastRunAt) &&
+    summary["runningNow"] === false &&
+    new Date(String(summary["nextChangeAt"])).getTime() > now.getTime();
+
+  return !isStillStopped;
+}
+
+/*
+ * How many of what the schedule stopped could not be started yet, as its last
+ * run counted them. They are tried again while its working hours run.
+ */
+export function getNotStartedCount(summary: JSONObject): number {
+  if (summary["runningNow"] !== true) {
+    return 0;
+  }
+
+  return Number(summary["failed"]) || 0;
 }
 
 // A time field's problem as the form shows it, or null when it reads.
@@ -294,6 +330,14 @@ const CloudSchedules: FunctionComponent<
               const summary: JSONObject = (item.lastRunSummary ||
                 {}) as JSONObject;
 
+              if (isOnlyTurnedOff(item, OneUptimeDate.getCurrentDate())) {
+                return (
+                  <span className="text-sm text-gray-500">
+                    {translator.translateText(TURNED_OFF)}
+                  </span>
+                );
+              }
+
               if (!item.lastRunAt) {
                 return (
                   <span className="text-sm text-gray-500">
@@ -313,6 +357,7 @@ const CloudSchedules: FunctionComponent<
                   })
                 : "";
               const state: string = isRunning ? RUNNING : STOPPED;
+              const notStarted: number = getNotStartedCount(summary);
               // Translated here, every branch, so the pill draws it as written.
               const words: string = next
                 ? translator.translateTemplate(
@@ -328,6 +373,13 @@ const CloudSchedules: FunctionComponent<
                     isUserContent={true}
                     tone={isRunning ? PillTone.Success : PillTone.Paused}
                   />
+                  {notStarted > 0 ? (
+                    <div className="mt-1 text-xs text-amber-700">
+                      {translator.translatePlural(NOT_STARTED, notStarted)}
+                    </div>
+                  ) : (
+                    <></>
+                  )}
                 </div>
               );
             },

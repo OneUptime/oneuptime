@@ -33,7 +33,7 @@ flowchart LR
 | Seksjon | Sider | Hvor du leser mer |
 | --- | --- | --- |
 | **Grunnleggende** | **Prosjekt**, **Produkter**, **Etiketter**, **Koble til datakilder**, **Onboarding av medlemmer** | [Prosjektets detaljer](#prosjektets-detaljer), [Unike navn](#unike-navn), [Produkter](#produkter), [Etiketter](#etiketter) |
-| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost**, **Varsling Regler**, **Videosamtaler** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Videosamtaler](/docs/workspace-connections/video-calls) |
+| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost**, **Matrix**, **Varsling Regler**, **Videosamtaler** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Matrix](/docs/workspace-connections/matrix), [Videosamtaler](/docs/workspace-connections/video-calls) |
 | **Telemetri og APM** | **Inntaksnøkler**, **Dataoppbevaring**, **Personvern og vasking**, **Forbruk** | [Inntaksnøkler](/docs/telemetry/ingestion-keys), [Dataoppbevaring](/docs/telemetry/data-retention), [Drop-filtre og scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetriforbruk](/docs/telemetry/usage) |
 | **Varslinger** | **Varslingskanaler**, **Varslingslogger**, **Mobilapper** | [Varslinger](#varslinger) |
 | **KI** | **AI-funksjoner**, **LLM-leverandører**, **AI-kreditter**, **MCP-server**, **Eksterne MCP-servere**, **AI-resultater**, **KI-aktivitet** | [LLM-leverandører](/docs/ai/llm-provider), [Eksterne MCP-servere](/docs/ai/external-mcp-servers), [MCP-server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#kostnadskontroll) |
@@ -62,7 +62,7 @@ flowchart LR
 
 Den er slått på i et nytt prosjekt. Et prosjekt som fantes fra før, beholder den slått av, fordi prosjektets API-klienter og Terraform-konfigurasjoner kan regne med navn som gjentar seg: slå den på når du er klar.
 
-Under bryteren viser kortet hvert navn prosjektet allerede har mer enn én gang, slag for slag, med en lenke til hver post og dagen den ble laget. Et OpenStack-budsjett åpnes på skyens **Forbruk**-side, og et sammendrag for et arbeidsområde på fanen **Sammendrag** på Slack-, Microsoft Teams- eller Mattermost-siden det hører til. AI-agenter har ingen side i dashbordet, så kortet nevner dem uten lenke og sier det. Å slå bryteren på avviser ingenting som finnes: de postene fortsetter å virke til noen gir dem nytt navn, og bare en ny post eller en navneendring trenger et eget navn. Å lagre en post med sitt eget navn igjen, uansett store og små bokstaver, er ingen navneendring.
+Under bryteren viser kortet hvert navn prosjektet allerede har mer enn én gang, slag for slag, med en lenke til hver post og dagen den ble laget. Et OpenStack-budsjett åpnes på skyens **Forbruk**-side, og et sammendrag for et arbeidsområde på fanen **Sammendrag** på Slack-, Microsoft Teams-, Mattermost- eller Matrix-siden det hører til. AI-agenter har ingen side i dashbordet, så kortet nevner dem uten lenke og sier det. Å slå bryteren på avviser ingenting som finnes: de postene fortsetter å virke til noen gir dem nytt navn, og bare en ny post eller en navneendring trenger et eget navn. Å lagre en post med sitt eget navn igjen, uansett store og små bokstaver, er ingen navneendring.
 
 Listen til hvert slag merker også de postene, med **Samme navn som en annen post av typen monitor** (eller mal, nøkkel og så videre) og dagen hver ble laget, og sier over listen hvor mange det er. En liste merker bare postene du kan åpne.
 
@@ -74,7 +74,7 @@ Når OneUptime gir en post navn for deg, som en monitor laget fra en anbefaling 
 
 ## Produkter
 
-**Prosjektinnstillinger → Grunnleggende → Produkter** velger produktene dette prosjektet viser i Produkter-menyen, på Hjem og i Søks liste. Hvert produkt har en bryter som lagrer når du slår den om: på viser produktet. Brukere, Team og Prosjektinnstillinger vises alltid, og **Vis alle produkter** viser alle igjen.
+**Prosjektinnstillinger → Grunnleggende → Produkter** velger produktene dette prosjektet viser i menyen **Produkter**, på Hjem og i Søks liste. Hvert produkt har en bryter som lagrer når du slår den om: på viser produktet. Brukere, Team og Prosjektinnstillinger vises alltid, og **Vis alle produkter** viser alle igjen.
 
 Et skjult produkt er ikke slått av. Det flyttes til **Flere produkter**, den siste raden i menyen **Produkter**: Søk finner det fortsatt, sidene og API-et virker fortsatt, og dataene fortsetter å komme. Den som har festet det, beholder festet.
 
@@ -118,13 +118,13 @@ En etikett som har samme navn som en annen etikett fra før navn måtte være fo
 
 **Prosjektinnstillinger → Varslinger** inneholder hvordan prosjektet sender varslinger:
 
-- **Varslingskanaler**: kortet **Varslingskanaler** slår SMS, telefonsamtaler, WhatsApp og Telegram på eller av for prosjektet. Alle fire er av fra start. En Prosjekteier, en **Faktureringsadministrator** eller noen med **Manage Billing** slår dem på. Siden har også, sammenfoldet under **Flere innstillinger**, hvordan medlemmer tilkalles som standard, i **Standardrekkefølge for nye medlemmer** og **Telefon for folk på vakt** (se [Standardrekkefølgen](/docs/notifications/on-call-rules#standardrekkefølgen)), om vaktanrop skiller taleposten fra en person, i **Talepost ved vaktanrop** (se [Talepost ved vaktanrop](/docs/self-hosted/twilio-integration#talepost-ved-vaktanrop)), prosjektets egne e-postservere i **Egendefinerte SMTP-konfigurasjoner** (se [SMTP](/docs/emails/smtp)) og dets egen Twilio-konto (se [Twilio-integrasjon](/docs/self-hosted/twilio-integration)). I OneUptime Cloud har den saldoen som disse meldingene betales fra: se [Forhåndsbetalte saldoer](/docs/configuration/billing#forhåndsbetalte-saldoer).
+- **Varslingskanaler**: kortet **Varslingskanaler** slår SMS, telefonsamtaler, WhatsApp og Telegram på eller av for prosjektet. Alle fire er av fra start. En Prosjekteier, en **Faktureringsadministrator** eller noen med **Manage Billing** slår dem på. Siden har også, sammenfoldet under **Flere innstillinger**, hvordan medlemmer tilkalles som standard, i **Standardrekkefølge for nye medlemmer** og **Telefon for folk på vakt** (se [Standardrekkefølgen](/docs/notifications/on-call-rules#standardrekkefølgen)), om vaktanrop skiller taleposten fra en person, i **Talepost ved vaktanrop** (se [Talepost ved vaktanrop](/docs/self-hosted/twilio-integration#talepost-ved-vaktanrop)), hva vaktanrop sier i stedet for tittelen, i **Melding for anrop** (se [Hva et anrop sier](/docs/notifications/on-call-rules#hva-et-anrop-sier)), prosjektets egne e-postservere i **Egendefinerte SMTP-konfigurasjoner** (se [SMTP](/docs/emails/smtp)) og dets egen Twilio-konto (se [Twilio-integrasjon](/docs/self-hosted/twilio-integration)). I OneUptime Cloud har den saldoen som disse meldingene betales fra: se [Forhåndsbetalte saldoer](/docs/configuration/billing#forhåndsbetalte-saldoer).
 - **Varslingslogger**: hver varsling prosjektet har sendt, med én fane per kanal: **E-post**, **SMS**, **WhatsApp**, **Telegram**, **Webhook**, **Anrop**, **Push** og **Arbeidsområde**. Fanen **Webhook** beholder bare skjemaet og verten i hver adresse: resten er webhookens hemmelighet. Hva hver status betyr: [Varslingslogger](/docs/notifications/notification-logs).
 - **Mobilapper**: hvor du får appene for iOS og Android. Se [Apper – Oversikt](/docs/mobile-desktop-apps/index).
 
 ## Slett prosjektet
 
-Å slette et prosjekt sletter alt i det, for alle medlemmer: monitorer, hendelser, statussider, vaktoppsett og telemetri. Ingenting bringer det tilbake.
+Å slette et prosjekt sletter alt i det, for alle medlemmer: monitorer, hendelser, statussider og vaktoppsett med en gang, telemetrien innen et døgn. Ingenting bringer det tilbake.
 
 :::steps
 ### Åpne faresonen

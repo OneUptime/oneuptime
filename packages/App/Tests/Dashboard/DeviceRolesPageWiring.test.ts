@@ -260,6 +260,53 @@ describe("the roles page is the place people add and remove roles", () => {
   test("the shape picker reads the shared option list", () => {
     expect(page).toContain("TOPOLOGY_SHAPE_OPTIONS");
   });
+
+  /*
+   * A role's icon (#12555) is drawn inside its shape, so the icon is picked
+   * on the same step as the shape, from the icons the map can draw, beside
+   * a preview of the node.
+   */
+  describe("the icon a role is drawn with", () => {
+    const iconField: string = between(
+      formFields,
+      "field: { topologyIcon: true }",
+      "},\n          },",
+    );
+
+    test("is an editable field, picked on the shape's step with the icon picker", () => {
+      expect(formFields).toContain("topologyIcon: true");
+      expect(iconField).toContain('stepId: "topology"');
+      expect(iconField).toContain("FormFieldSchemaType.CustomComponent");
+      expect(iconField).toContain("<RoleIconPicker");
+      expect(iconField).toContain("required: false");
+      expect(page).toMatch(
+        /import RoleIconPicker[^;]*from "\.\.\/\.\.\/\.\.\/Components\/NetworkDevice\/RoleIconPicker"/,
+      );
+    });
+
+    test("the picker previews the shape being picked and the name being typed", () => {
+      expect(iconField).toContain("shape={values.topologyShape}");
+      expect(iconField).toContain("roleName={values.name");
+    });
+
+    // Editing a role keeps what somebody chose, or chose not to have.
+    test("only a new role starts on the icon its name suggests", () => {
+      expect(iconField).toMatch(
+        /suggestsFromName=\{!\(values as [^)]*\)\._id\}/,
+      );
+    });
+
+    test("the picker is named and described by the field's own label and help", () => {
+      expect(iconField).toContain("ariaLabelledby={props.ariaLabelledby}");
+      expect(iconField).toContain("ariaDescribedby={props.ariaDescribedby}");
+    });
+
+    test("the list shows each role as the map draws it, shape and icon", () => {
+      expect(columns).toContain('title: "On the Map"');
+      expect(columns).toContain("<RoleNodePreview");
+      expect(page).toMatch(/selectMoreFields=\{\{[^}]*topologyIcon: true/);
+    });
+  });
 });
 
 describe("every device form picks a role the same way", () => {

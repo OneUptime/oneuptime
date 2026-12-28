@@ -953,7 +953,7 @@ const ProjectResources: FunctionComponent<ComponentProps> = (
                       ) : count === null ? (
                         <span
                           data-testid={`home-resource-${resource.key}-loading`}
-                          className="h-4 w-6 flex-none animate-pulse rounded bg-gray-100"
+                          className="h-4 w-6 flex-none motion-safe:animate-pulse rounded bg-gray-100"
                         ></span>
                       ) : isEmpty ? (
                         <span

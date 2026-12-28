@@ -1,0 +1,223 @@
+# What the commands of a Mac with Apple silicon print, as the agent asks for it (host/mac_bsd_tests.rs).
+# The answers are published ones, of three machines. Where nothing is said, names, pids and dates are made up in the
+# form Apple's sources print.
+#   orca    github.com/weixijia/orca-remote-activity-monitor, commit c1281c0d415a19026f080003180e520032db726b,
+#           tests/fixtures (MIT)
+#   nerve   github.com/daggerhashimoto/openclaw-nerve, commit 275428686d9c21a4acf1feb19b21307add601f55,
+#           server/lib/system-resources/__fixtures__/darwin (MIT)
+#   drover  github.com/coletebou/drover, commit 8bca056b9337fa699dae86cb00eef9d967bf8a9c,
+#           web/test/fixtures/vitals (Apache-2.0)
+
+# The load is that of top below, the swap space that of orca, the memory that of drover.
+
+$ sysctl hw.machine hw.memsize hw.ncpu kern.boottime kern.hostname kern.osrelease vm.loadavg vm.swapusage
+hw.machine: arm64
+hw.memsize: 17179869184
+hw.ncpu: 10
+kern.boottime: { sec = 1793791007, usec = 512345 } Wed Nov  4 11:16:47 2026
+kern.hostname: orders-mac.example.com
+kern.osrelease: 25.1.0
+vm.loadavg: { 10.95 16.49 23.18 }
+vm.swapusage: total = 8192.00M  used = 7439.81M  free = 752.19M  (encrypted)
+= 0
+
+# orca, which asked for three more columns and kept four rows of the processes.
+
+$ top -l 2 -s 1 -F -R -stats pid,th
+Processes: 1204 total, 4 running, 1200 sleeping, 5295 threads 
+2026/11/06 08:45:52
+Load Avg: 10.95, 16.49, 23.18 
+CPU usage: 31.12% user, 29.8% sys, 39.79% idle 
+SharedLibs: 410M resident, 68M data, 53M linkedit.
+MemRegions: 319089 total, 2387M resident, 65M private, 1709M shared.
+PhysMem: 15G used (5816M wired, 5728M compressor), 192M unused.
+VM: 548T vsize, 57G framework vsize, 23804409(0) swapins, 27429404(0) swapouts.
+Networks: packets: 246302245/247G in, 111238855/47G out.
+Disks: 231446092/4035G read, 156325962/3184G written.
+
+PID    #TH #PORTS IDLEW POWER
+99867  2   68     0     0.0  
+99852  2   44     0     0.0  
+99850  2   34     0     0.0  
+99847  2   45     0     0.0  
+Processes: 1204 total, 4 running, 1200 sleeping, 5294 threads 
+2026/11/06 08:45:53
+Load Avg: 10.95, 16.49, 23.18 
+CPU usage: 34.37% user, 26.71% sys, 38.91% idle 
+SharedLibs: 410M resident, 68M data, 53M linkedit.
+MemRegions: 24319 total, 45M resident, 65M private, 1716M shared.
+PhysMem: 15G used (5592M wired, 5433M compressor), 210M unused.
+VM: 548T vsize, 57G framework vsize, 23806198(1789) swapins, 27429404(0) swapouts.
+Networks: packets: 246302398/247G in, 111238990/47G out.
+Disks: 231452618/4035G read, 156326235/3184G written.
+
+PID    #TH    #PORTS IDLEW    POWER
+32361  9/2    34     3942+    103.8
+0      803/10 2      40833182 0.0  
+53768  9/2    34     29       75.8 
+420    23     16759- 8818567  33.2 
+= 0
+
+# orca
+
+$ vm_stat
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                     6823.
+Pages active:                                 160368.
+Pages inactive:                               149399.
+Pages speculative:                             10683.
+Pages throttled:                                   0.
+Pages wired down:                             226281.
+Pages purgeable:                                   0.
+"Translation faults":                     5187702796.
+Pages copy-on-write:                       325985122.
+Pages zero filled:                        1836119462.
+Pages reactivated:                        1085827746.
+Pages purged:                               45836187.
+File-backed pages:                            117129.
+Anonymous pages:                              203321.
+Pages stored in compressor:                   887647.
+Pages occupied by compressor:                 453654.
+Decompressions:                           1046212493.
+Compressions:                             1168962857.
+Pageins:                                   183201346.
+Pageouts:                                    2192537.
+Swapins:                                    20846119.
+Swapouts:                                   23968808.
+Pages tagged:                                 147388.
+Pages tagged resident:                         89628.
+Pages tagged compressed:                       57760.
+Pages tag-storage:                             32768.
+Pages tag-storage holding tags:                 3411.
+Pages tag-storage free:                           41.
+Pages tag-storage non-tag pageable:            29109.
+Pages tag-storage non-tag wired:                  85.
+Bytes of compressed tags:                    9275136.
+Tagged compressions:                        39077266.
+Tagged decompressions:                      38365454.
+= 0
+
+# Sizes and dates of orca, times of nerve, the applications of nerve.
+
+$ ps -axww -o pid= -o rss= -o time= -o state= -o lstart= -o user=
+    1  18224   11:18.87 Ss   Wed Nov  4 11:16:47 2026     root
+  420  57280    6:20.94 Ss   Wed Nov  4 11:17:12 2026     _windowserver
+  564   1616    0:01.25 Ss   Wed Nov  4 11:17:30 2026     _coreaudiod
+  901      0    0:00.00 Z    Wed Nov  4 11:18:02 2026     root
+  960    848 2:03:04.05 S    Wed Nov  4 11:20:01 2026     _redis
+ 2309 327296   12:00.50 U    Thu Nov  5 09:02:44 2026     orders
+32361 812544 1234:56.78 R    Thu Nov  5 21:40:03 2026     orders
+53768 201232   12:00.50 I    Thu Nov  5 21:40:09 2026     orders
+= 0
+
+$ ps -axww -o pid= -o ucomm=
+    1 launchd         
+  420 WindowServer    
+  564 Core Audio Drive
+  901 zombied         
+  960 redis-server    
+ 2309 node            
+32361 Example App     
+53768 Example Helper (
+= 0
+
+$ ps -axww -o pid= -o args=
+    1 /sbin/launchd
+  420 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon
+  564 Core Audio Driver (MSTeamsAudioDevice.driver)
+  901 <defunct>
+  960 redis-server 127.0.0.1:6379 
+ 2309 node /opt/orders/server.js --port 3000
+32361 /Applications/Example App.app/Contents/MacOS/Example App
+53768 /Applications/Example App.app/Contents/Frameworks/Example Helper (Renderer).app/Contents/MacOS/Example Helper (Renderer) --type=renderer --lang=en
+= 0
+
+$ ps -axww -o pid= -o comm=
+    1 /sbin/launchd
+  420 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  564 Core Audio Driver (MSTeamsAudioDevice.driver)
+  901 <defunct>
+  960 redis-server 127.0.0.1:6379
+ 2309 node
+32361 /Applications/Example App.app/Contents/MacOS/Example App
+53768 /Applications/Example App.app/Contents/Frameworks/Example Helper (Renderer).app/Contents/MacOS/Example Helper (Renderer)
+= 0
+
+# drover
+
+$ mount
+/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
+devfs on /dev (devfs, local, nobrowse)
+/dev/disk3s6 on /System/Volumes/VM (apfs, local, noexec, journaled, noatime, nobrowse)
+/dev/disk3s2 on /System/Volumes/Preboot (apfs, local, journaled, nobrowse)
+/dev/disk3s4 on /System/Volumes/Update (apfs, local, journaled, nobrowse)
+/dev/disk1s2 on /System/Volumes/xarts (apfs, local, noexec, journaled, noatime, nobrowse)
+/dev/disk1s1 on /System/Volumes/iSCPreboot (apfs, local, journaled, nobrowse)
+/dev/disk1s3 on /System/Volumes/Hardware (apfs, local, journaled, nobrowse)
+/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)
+map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
+/dev/disk7s1 on /Volumes/Archive Disk (apfs, local, nodev, nosuid, journaled, noowners)
+/dev/disk9s1 on /Volumes/Scratch (apfs, local, nodev, nosuid, journaled, noowners)
+/dev/disk12s1 on /Volumes/Installer (hfs, local, nodev, nosuid, read-only, noowners, quarantine, mounted by someone)
+//guest@nas.local/share on /Volumes/share (smbfs, nodev, nosuid, mounted by someone)
+/dev/disk5s1 on /private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.1.434.0.SIMiyp (apfs, sealed, local, read-only, journaled, nobrowse)
+= 0
+
+# orca
+
+$ netstat -ibdnW
+Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
+lo0        16384 <Link#1>                      87757037     0 41606610162 87757037     0 41606610162     0
+lo0        16384 127           127.0.0.1       87757037     - 41606610162 87757037     - 41606610162     -
+en0        1500  <Link#14>   00:00:00:00:00:01 91131998     0 130153845750 11267791     0 4889256010     0
+en0        1500  fe80::1%en0 fe80:e::1         91131998     - 130153845750 11267791     - 4889256010     -
+en0        1500  192.168.1     192.168.1.2     91131998     - 130153845750 11267791     - 4889256010     -
+utun0      1280  <Link#19>                      2745934     0 2262960759  2461917     0  456317460     0
+en4        1500  <Link#20>   00:00:00:00:00:02        0     0          0        0     0          0     0
+= 0
+
+$ netstat -an
+Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp4       0      0  192.168.1.2.51234      203.0.113.9.443        ESTABLISHED
+tcp4       0      0  192.168.1.2.51230      203.0.113.9.443        TIME_WAIT
+tcp6       0      0  *.8080                 *.*                    LISTEN
+tcp4       0      0  127.0.0.1.6379         *.*                    LISTEN
+udp4       0      0  *.5353                 *.*
+Active LOCAL (UNIX) domain sockets
+Address          Type   Recv-Q Send-Q            Inode             Conn             Refs          Nextref Addr
+5d1c4a9f2b7e1c03 stream      0      0                0 5d1c4a9f2b7e1ccb                0                0 /var/run/mDNSResponder
+= 0
+
+$ sw_vers -productVersion
+26.1
+= 0
+
+$ ioreg -rd1 -c IOPlatformExpertDevice
++-o J516sAP  <class IOPlatformExpertDevice, id 0x100000110, registered, matched, active, busy 0 (0 ms), retain 43>
+    {
+      "IOPlatformSerialNumber" = "C02XYZ123456"
+      "IOPlatformUUID" = "A1B2C3D4-E5F6-4789-ABCD-EF0123456789"
+      "model" = <"Mac15,6">
+    }
+= 0
+
+# What statfs(2) says of each path: block size, blocks, free blocks and blocks left for programs. The sizes are those
+# of `df` in nerve and, below /Volumes, in drover. nerve's `df -kl` has for the first and the last volume of one disk
+#   Filesystem     1024-blocks      Used Available Capacity iused    ifree %iused  Mounted on
+#   /dev/disk3s1s1   239362496  17559804   6290324    74%  453127 62903240    1%   /
+#   /dev/disk3s5     239362496 191263988   6290324    97% 4143812 62903240    6%   /System/Volumes/Data
+
+$ statfs
+4096 59840624 1572581 1572581 /
+4096 59840624 1572581 1572581 /System/Volumes/VM
+4096 59840624 1572581 1572581 /System/Volumes/Preboot
+4096 59840624 1572581 1572581 /System/Volumes/Update
+4096 128000 123354 123354 /System/Volumes/xarts
+4096 128000 123354 123354 /System/Volumes/iSCPreboot
+4096 128000 123354 123354 /System/Volumes/Hardware
+4096 59840624 1572581 1572581 /System/Volumes/Data
+4096 62617590 3052264 3052264 /Volumes/Archive Disk
+4096 125122550 8202643 8202643 /Volumes/Scratch
+4096 976562500 781250000 781250000 /Volumes/share
+= 0

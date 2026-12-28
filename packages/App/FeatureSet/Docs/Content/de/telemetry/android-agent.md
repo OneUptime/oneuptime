@@ -30,7 +30,7 @@ flowchart TB
 | Wo es erscheint | **Real User Monitoring**, **Traces** und **Ausnahmen** | **Hosts**, **Inventar**, **Protokolle** und **Ausnahmen** |
 | Wie Sie es installieren | Im Code Ihrer App | Als App, über Ihre Geräteverwaltung |
 
-Setzen Sie auf Geräten, die Ihnen gehören, beides ein, und geben Sie dem Gerät in beiden denselben Namen: in der Einstellung `device_name` des Agenten und im `host.name`, den Ihre App setzt. Das Gerät ist dann ein einziges Element im **Inventar**, das die Telemetrie der App und die des Geräts zusammenführt.
+Setzen Sie auf Geräten, die Ihnen gehören, beides ein, und geben Sie dem Gerät in beiden denselben Namen: in der Einstellung `device_name` des Agenten und im `host.name`, den Ihre App setzt. Das Gerät ist dann ein einziges Element im **Inventar**, das die Telemetrie der App und die des Geräts zusammenführt. Dafür sendet die App mit einem **Server**-Schlüssel: siehe [Jedes Gerät benennen](/docs/rum/android-setup#jedes-gerät-benennen).
 
 ## Bevor Sie beginnen
 

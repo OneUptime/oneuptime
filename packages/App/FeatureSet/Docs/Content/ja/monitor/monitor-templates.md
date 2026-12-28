@@ -201,7 +201,7 @@ flowchart TB
 | ウェブサイト、API、Ping、IP、ポート、SSL 証明書、NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | API のみ | `requestHeaders`, `requestType`, `requestBody` |
 | ウェブサイトと API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication`（クライアント証明書、鍵、パスフレーズをまとめて） |
-| ポート、NTP | `monitorDestinationPort` |
+| ポート、NTP | `monitorDestinationPort`（ポートモニターのポートとその LDAP チェックをまとめて） |
 | シンセティックモニター、カスタム JavaScript コード | `customCode` |
 | シンセティックモニター | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver`（DNS サーバーとポートをまとめて）, `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ flowchart TB
 | ログ、セキュリティイベント、トレース、AI / LLM、メトリクス、例外、プロファイル | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor`（モニターの構成全体） |
 | プローブステータス | `probeStatusMonitor.probeIds` |
 
-インフラストラクチャのモニター（Kubernetes、Docker コンテナ、ホスト、Podman コンテナ、Proxmox、Docker Swarm、Ceph、ストレージアレイ、IoT デバイス）では、リソースセレクター、フィルター（ホストを除く）、メトリクスのクエリ、クエリの時間枠を保護できます。その名前は、その種類のテンプレートの **テンプレートの同期設定** に一覧表示されます。
+インフラストラクチャのモニター（Kubernetes、Docker コンテナ、ホスト、Podman コンテナ、Proxmox、OpenStack、VMware、XCP-ng、Docker Swarm、Ceph、ストレージアレイ、IoT デバイス）では、リソースセレクター、フィルター（ホストを除く）、メトリクスのクエリ、クエリの時間枠を保護できます。その名前は、その種類のテンプレートの **テンプレートの同期設定** に一覧表示されます。
 :::
 
 ## トラブルシューティング

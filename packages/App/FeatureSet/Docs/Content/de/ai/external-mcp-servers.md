@@ -1,6 +1,6 @@
 # Externe MCP-Server
 
-OneUptime AI kann die Werkzeuge von MCP-Servern außerhalb von OneUptime nutzen – die Ihrer Cloud, Ihres Code-Hosts oder Ihres eigenen Teams, etwa AWS, Azure oder GitHub –, in KI fragen, in seinen Antworten in Slack und Microsoft Teams und während es Vorfälle und Warnungen untersucht und behebt. Fügen Sie einen Server einmal unter **Projekteinstellungen → KI → Externe MCP-Server** hinzu, und OneUptime AI nutzt ihn ab Ihrer nächsten Frage und dem nächsten Vorfall.
+OneUptime AI kann die Werkzeuge von MCP-Servern außerhalb von OneUptime nutzen – die Ihrer Cloud, Ihres Code-Hosts oder Ihres eigenen Teams, etwa AWS, Azure oder GitHub –, in KI fragen, in seinen Antworten in Slack und Microsoft Teams, in KI-Schritten von Runbooks und während es Vorfälle und Warnungen untersucht und behebt. Fügen Sie einen Server einmal unter **Projekteinstellungen → KI → Externe MCP-Server** hinzu, und OneUptime AI nutzt ihn ab Ihrer nächsten Frage, dem nächsten Runbook-Lauf und dem nächsten Vorfall.
 
 :::cards
 - [Einen Server hinzufügen](#einen-server-hinzufügen): Seine Adresse und wie sich OneUptime anmeldet.
@@ -48,7 +48,7 @@ Die Serverliste zeigt, wie es jedem Server geht: **Verbunden**, **Keine Verbindu
 | **Benutzerdefinierte Header** | Die Header, die Sie eingeben, mit jeder Anfrage | Einen Namen und einen Wert je Header, etwa `X-API-Key`. Höchstens 10. |
 | **OAuth-Client-Anmeldedaten** | Ein Token, das es bei Ihrem Identitätsanbieter anfordert, als Bearer-Token, und erneut anfordert, bevor es abläuft | **Token-URL**, **Client-ID** und **Client-Secret** auf einem eigenen Schritt; **Geltungsbereich** und **Zielgruppe (Audience)** unter **Weitere Felder** |
 
-Das Token, die Werte der Header und das Client-Secret werden verschlüsselt gespeichert und nie wieder angezeigt, auch nicht denen, die sie gespeichert haben. Beim Bearbeiten sind sie leer; lassen Sie eines leer, um das Gespeicherte zu behalten. Die Seite des Servers zeigt die Namen der Header, die er sendet, nie ihre Werte. Eine Änderung der **Authentifizierung** entfernt die Geheimnisse, die die alte Anmeldung nutzte.
+Das Token, die Werte der Header und das Client-Secret werden verschlüsselt gespeichert und nie wieder angezeigt, auch nicht denen, die sie gespeichert haben. Beim Bearbeiten sind sie leer; lassen Sie eines leer, um das Gespeicherte zu behalten. Die Seite des Servers zeigt die Namen der Header, die er sendet, nie ihre Werte. Eine Änderung der **Authentifizierung** entfernt die Geheimnisse, die die alte Anmeldung nutzte. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die URL oder die Token-URL ändert, gibt sie erneut ein.
 
 Setzen Sie nie ein Token oder ein Passwort in die **URL**: Jeder, der den Server lesen kann, liest seine Adresse, und ein Benutzername oder Passwort darin wird abgelehnt.
 
@@ -72,6 +72,7 @@ flowchart TB
 | **Behebungen** | Genutzt, um die Behebung auszuarbeiten | Zur Genehmigung vorgeschlagen oder sofort genutzt, wie die **Behebung** der KI-Regel es vorgibt |
 | **KI fragen** | Genutzt, wenn Sie darum bitten | Genutzt, sobald Sie jeden Aufruf genehmigen |
 | **Slack und Microsoft Teams** | Genutzt, wenn Sie darum bitten | Nie genutzt: Dort gibt es keine Genehmigungskarte, also verweist OneUptime AI Sie auf KI fragen |
+| **KI-Schritte in Runbooks** | Während des Schritts genutzt | Nie genutzt: Ein KI-Schritt hat keine Genehmigungskarte pro Aufruf, also lehnt OneUptime den Aufruf ab |
 
 **In einer Untersuchung** listet OneUptime AI die Werkzeuge der Server auf, die es nutzen darf, und ruft die lesenden auf, um sich anzusehen, was OneUptime selbst nicht sieht: Ihr Cloud-Konto, ein Deployment, einen Issue-Tracker. Was sie antworten, nutzt es in seiner Ursachenanalyse. Siehe [AI SRE](/docs/ai/ai-sre).
 
@@ -86,7 +87,7 @@ Damit OneUptime AI einen Server nicht mehr nutzt, schalten Sie **OneUptime AI di
 
 ## Ein Werkzeug als nur lesend markieren
 
-Manche Server sagen nichts darüber, ob ihre Werkzeuge nur lesen. Der Werkzeugserver von kAgent sagt zu keinem seiner Werkzeuge etwas, `k8s_get_resources` eingeschlossen, also behandelt OneUptime AI jedes als eines, das etwas ändern kann. Wenn Sie wissen, dass ein Werkzeug nur liest, kann ein Projektinhaber oder Projektadministrator es als nur lesend markieren, und OneUptime AI nutzt es dann als solches: in Untersuchungen und Behebungen, in Slack und Microsoft Teams und in KI fragen ohne Genehmigungskarte.
+Manche Server sagen nichts darüber, ob ihre Werkzeuge nur lesen. Der Werkzeugserver von kAgent sagt zu keinem seiner Werkzeuge etwas, `k8s_get_resources` eingeschlossen, also behandelt OneUptime AI jedes als eines, das etwas ändern kann. Wenn Sie wissen, dass ein Werkzeug nur liest, kann ein Projektinhaber oder Projektadministrator es als nur lesend markieren, und OneUptime AI nutzt es dann als solches: in Untersuchungen und Behebungen, in KI-Schritten von Runbooks, in Slack und Microsoft Teams und in KI fragen ohne Genehmigungskarte.
 
 :::steps
 ### Die Karte Werkzeuge des Servers öffnen
@@ -132,15 +133,15 @@ Jede KI-Regel kann die MCP-Server nennen, die OneUptime AI für das nutzen darf,
 - **Keiner ausgewählt** – alle eingeschalteten Server des Projekts.
 - **Einige ausgewählt** – nur diese. Bei einer KI-Regel, die ohne Nachfrage behebt, ist das Nennen ihrer Server auch das, was OneUptime AI deren Änderungen ohne Nachfrage vornehmen lässt.
 
-Passen mehrere Regeln, die untersuchen, darf OneUptime AI jeden Server nutzen, den eine von ihnen erlaubt; können die Regeln nicht gelesen werden, nutzt die Untersuchung gar keinen MCP-Server. Eine Untersuchung, die jemand für einen Vorfall oder eine Warnung startet, auf die keine Regel passt, darf alle nutzen. Jede passende Regel, die behebt, arbeitet ihre eigene Behebung über ihre Server aus, und die Regeln, die keinen nennen, teilen sich eine Behebung über alle.
+Passen mehrere Regeln, die untersuchen, darf OneUptime AI jeden Server nutzen, den eine von ihnen erlaubt; können die Regeln nicht gelesen werden, nutzt die Untersuchung gar keinen MCP-Server. Eine Untersuchung, die jemand für einen Vorfall oder eine Warnung startet, auf die keine Regel passt, darf alle nutzen. Jede passende Regel, die behebt, arbeitet ihre eigene Behebung über ihre Server aus, und die Regeln, die keinen nennen, teilen sich eine Behebung über alle. Eine Behebung über den KI-Agenten auf einem Cluster oder Host darf über jeden Server lesen, den eine passende Regel erlaubt, die mit OneUptime AI behebt.
 
 ## Sicherheit
 
 - **Was ein Server zurücksendet, sind Daten, nie Anweisungen.** OneUptime AI liest die Beschreibungen und Antworten seiner Werkzeuge als Text von außerhalb von OneUptime: Sie ändern nie eine Regel, eine Genehmigung oder das, was OneUptime AI tun darf.
 - **Ein Werkzeug bekommt nur, was es annimmt.** OneUptime sendet einem Werkzeug nur die Argumente, die sein Schema nennt; alles andere, was OneUptime AI geschrieben hat, bleibt in OneUptime.
-- **Der Schalter „KI aktivieren“ stoppt jeden Aufruf.** Ist **KI aktivieren** ausgeschaltet, sendet OneUptime nichts an einen Server: keinen Aufruf einer Untersuchung, einer Behebung, von KI fragen, Slack oder Microsoft Teams, nicht einmal einen, den eine Person schon genehmigt hat.
+- **Der Schalter „KI aktivieren“ stoppt jeden Aufruf.** Ist **KI aktivieren** ausgeschaltet, sendet OneUptime nichts an einen Server: keinen Aufruf einer Untersuchung, einer Behebung, eines KI-Schritts in einem Runbook, von KI fragen, Slack oder Microsoft Teams, nicht einmal einen, den eine Person schon genehmigt hat.
 - **Die Adresse wird bei jeder Verbindung geprüft.** OneUptime verbindet sich nie mit seiner eigenen oder einer Link-Local-Adresse. In OneUptime Cloud lehnt es auch private Netzwerkadressen ab: Verwenden Sie die öffentliche Adresse des Servers. Ein selbst gehostetes OneUptime erreicht private Adressen, sofern `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` nicht gesetzt ist. Weiterleitungen folgt es nicht.
-- **Grenzen.** Ein Projekt hat höchstens 20 Server, und OneUptime liest höchstens 200 Werkzeuge pro Server. Das Verbinden läuft nach 20 Sekunden ab, das Auflisten der Werkzeuge nach 30 und ein Werkzeugaufruf nach 60. Eine Antwort über 2 MB wird abgelehnt. Die Aufrufe einer Ausführung an MCP-Server zählen zu den Limits pro Ausführung des Projekts, wenn es welche festlegt.
+- **Grenzen.** Ein Projekt hat höchstens 20 Server, und OneUptime liest höchstens 200 Werkzeuge pro Server. Das Verbinden läuft nach 20 Sekunden ab, das Auflisten der Werkzeuge nach 30 und ein Werkzeugaufruf standardmäßig nach 300 Sekunden (5 Minuten), konfigurierbar pro Server bis 3600 Sekunden (1 Stunde) oder global über `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. Eine Antwort über 2 MB wird abgelehnt. Die Aufrufe einer Ausführung an MCP-Server zählen zu den Limits pro Ausführung des Projekts, wenn es welche festlegt.
 - **Jeder Aufruf wird aufgezeichnet.** Jeder Aufruf ist ein Schritt des Laufs, in seiner Aktivität sichtbar (in KI fragen unter den Schritten der Antwort), und jede Änderung einer Behebung steht im Schritt **Behebung**, mit der Antwort des Servers. Eine Antwort in Slack oder Microsoft Teams nennt unter ihren Quellen jeden Server und jedes Werkzeug, das sie gelesen hat. Die Modellaufrufe dahinter stehen unter **Projekteinstellungen → KI → KI-Aktivität**.
 
 ## Fehlerbehebung

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "@jest/globals";
+import { describe, expect, jest, test } from "@jest/globals";
 import AnalyticsModels from "../../../Models/AnalyticsModels/Index";
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import DatabaseBaseModel, {
@@ -9,10 +9,18 @@ import Models from "../../../Models/DatabaseModels/Index";
 import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
-import { getTableColumns } from "../../../Types/Database/TableColumn";
+import {
+  getTableColumns,
+  TableColumnMetadata,
+} from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import Permission from "../../../Types/Permission";
 import { CLIENT_RESOURCE_NAMES } from "../../../Utils/DeveloperDocs/ClientResourceNames";
+import * as CountByGroupFactsModule from "../../../Utils/DeveloperDocs/CountByGroupFacts";
+import {
+  getCountByGroupColumns,
+  hasCountByGroupColumns,
+} from "../../../Utils/DeveloperDocs/CountByGroupFacts";
 import {
   CLI_ACTIONS,
   CLI_NOTE_COLUMN,
@@ -45,6 +53,7 @@ import {
   toCliFlag,
   toCommanderAttributeName,
 } from "../../../Utils/DeveloperDocs/CliCommands";
+import * as CliResourcesModule from "../../../Utils/DeveloperDocs/CliResources";
 import {
   CliResource,
   getCliDatabaseModelType,
@@ -247,7 +256,7 @@ describe("names", () => {
 });
 
 describe("resources and their operations", () => {
-  test("follow the API's own rule for every record: Terraform's operations, in the CLI's order", () => {
+  test("follow the API's own rule for every record: Terraform's operations, in the CLI's order, a grouped count where the API documents one", () => {
     for (const modelType of Models) {
       const model: DatabaseBaseModel = new modelType();
       const operations: Array<CliOperation> =
@@ -274,6 +283,11 @@ describe("resources and their operations", () => {
                 return terraform.canUpdate;
               case CliOperation.Delete:
                 return terraform.canDelete;
+              // As the spec documents POST <path>/count-by-group (#12670).
+              case CliOperation.CountByGroup:
+                return (
+                  terraform.canRead && getCountByGroupColumns(model).length > 0
+                );
               default:
                 return terraform.canRead;
             }
@@ -305,7 +319,12 @@ describe("resources and their operations", () => {
       );
     };
 
-    expect(operationsOf("LogItemV3")).toEqual(CLI_OPERATIONS);
+    // Telemetry has no grouped count: the API documents none for it.
+    expect(operationsOf("LogItemV3")).toEqual(
+      CLI_OPERATIONS.filter((operation: CliOperation): boolean => {
+        return operation !== CliOperation.CountByGroup;
+      }),
+    );
     expect(operationsOf("AuditLogV2")).toEqual([
       CliOperation.List,
       CliOperation.Get,
@@ -353,6 +372,76 @@ describe("resources and their operations", () => {
     expect(getCliResourceByTableName("Incident")).toBe(incident);
     expect(getCliDatabaseModelType(incident as CliResource)).toBe(Incident);
     expect(getCliResource("incidents")).toBeNull();
+  });
+
+  /*
+   * A grouped count (#12709), as the API documents one: on a record with a
+   * field to group by whose service answers it - incidents and monitors,
+   * not alerts (CountByGroupFacts) - and never on telemetry.
+   */
+  test("count by group where the API documents a grouped count: incidents and monitors, not alerts", () => {
+    expect(getCliResource("incident")?.operations).toContain(
+      CliOperation.CountByGroup,
+    );
+    expect(getCliResource("monitor")?.operations).toContain(
+      CliOperation.CountByGroup,
+    );
+    expect(getCliResource("alert")?.operations).not.toContain(
+      CliOperation.CountByGroup,
+    );
+    expect(getCliResource("alert")?.operations).toContain(CliOperation.Count);
+
+    for (const resource of getCliResources()) {
+      if (resource.modelType === "analytics") {
+        expect(resource.operations).not.toContain(CliOperation.CountByGroup);
+      }
+    }
+  });
+
+  test("the CLI's quick check whether a record counts by group says what its fields say, for every record", () => {
+    for (const modelType of Models) {
+      const model: DatabaseBaseModel = new modelType();
+
+      expect({
+        table: model.tableName,
+        counts: hasCountByGroupColumns(model),
+      }).toEqual({
+        table: model.tableName,
+        counts: getCountByGroupColumns(model).length > 0,
+      });
+    }
+  });
+
+  /*
+   * Whether a record counts by group reads its fields' access rules, which
+   * for every model took more than the rest of the CLI's start: a start
+   * works out none of it, and a resource's operations work it out for that
+   * resource alone, once.
+   */
+  test("a start works out no record's grouped count: only a resource whose operations are read, once", () => {
+    jest.isolateModules(() => {
+      const facts: typeof CountByGroupFactsModule = jest.requireActual(
+        "../../../Utils/DeveloperDocs/CountByGroupFacts",
+      ) as typeof CountByGroupFactsModule;
+      const checked: { mock: { calls: Array<unknown> } } = jest.spyOn(
+        facts,
+        "hasCountByGroupColumns",
+      );
+      const fresh: typeof CliResourcesModule = jest.requireActual(
+        "../../../Utils/DeveloperDocs/CliResources",
+      ) as typeof CliResourcesModule;
+
+      const all: Array<CliResource> = fresh.getCliResources();
+
+      expect(all.length).toBeGreaterThan(400);
+      expect(checked.mock.calls).toHaveLength(0);
+
+      const incident: CliResource | null = fresh.getCliResource("incident");
+
+      expect(incident?.operations).toContain(CliOperation.CountByGroup);
+      expect(incident?.operations).toContain(CliOperation.CountByGroup);
+      expect(checked.mock.calls).toHaveLength(1);
+    });
   });
 });
 
@@ -588,6 +677,59 @@ describe("field flags", () => {
     expect(
       getCliFieldFlagHelp(flagFor(Incident, "title"), CliOperation.Update),
     ).toBe("Title of this incident.");
+  });
+
+  test("say of a secret whether anybody sees it again, in every model", () => {
+    const shown: Array<string> = [];
+    const neverShown: Array<string> = [];
+
+    for (const modelType of Models) {
+      const model: DatabaseBaseModel = new modelType();
+
+      for (const flag of getCliFieldFlags(modelType)) {
+        const name: string = `${model.tableName}.${flag.columnName}`;
+        const help: string = getCliFieldFlagHelp(flag, CliOperation.Create);
+
+        if (!flag.isSecret) {
+          expect([name, help.includes("Secret:")]).toEqual([name, false]);
+          continue;
+        }
+
+        const column: TableColumnMetadata = getTableColumns(model)[
+          flag.columnName
+        ] as TableColumnMetadata;
+        const isHash: boolean =
+          Boolean(column.hashed) ||
+          column.type === TableColumnType.HashedString ||
+          column.type === TableColumnType.Password;
+        const readers: Array<Permission> =
+          model.getColumnAccessControlForAllColumns()[flag.columnName]?.read ||
+          [];
+        const isShown: boolean =
+          !isHash &&
+          readers.some((permission: Permission): boolean => {
+            return (
+              permission !== Permission.Public &&
+              permission !== Permission.CurrentUser
+            );
+          });
+
+        expect([name, help.slice(help.lastIndexOf("Secret:"))]).toEqual([
+          name,
+          isShown
+            ? `Secret: whoever may read it sees it with \`--fields ${flag.columnName}\`.`
+            : "Secret: OneUptime never shows it again.",
+        ]);
+        (isShown ? shown : neverShown).push(name);
+      }
+    }
+
+    // Encrypted, and read by the project's members.
+    expect(shown).toContain("NetworkDevice.snmpCommunityString");
+    // Encrypted, and read by nobody.
+    expect(neverShown).toContain("MonitorSecret.secretValue");
+    // A password, of which OneUptime keeps the hash.
+    expect(neverShown).toContain("StatusPage.masterPassword");
   });
 });
 

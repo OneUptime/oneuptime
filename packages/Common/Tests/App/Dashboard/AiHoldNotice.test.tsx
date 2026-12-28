@@ -63,6 +63,12 @@ import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import User from "../../../UI/Utils/User";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 const INCIDENT_ID: ObjectID = new ObjectID(
   "a1a00000-0000-4000-8000-000000000001",
@@ -102,12 +108,38 @@ function heldUntil(...moments: Array<Date>): Array<Date> {
   return moments;
 }
 
+// What the server answers a read of the held runs: one run for each moment.
+function heldRuns(moments: Array<Date>): {
+  data: Array<OnCallDutyPolicyExecutionLog>;
+  count: number;
+  skip: number;
+  limit: number;
+} {
+  return {
+    data: moments.map((pagingStartsAt: Date) => {
+      const run: OnCallDutyPolicyExecutionLog =
+        new OnCallDutyPolicyExecutionLog();
+      run.id = ObjectID.generate();
+      run.pagingStartsAt = pagingStartsAt;
+      return run;
+    }),
+    count: moments.length,
+    skip: 0,
+    limit: 1,
+  };
+}
+
 beforeEach(() => {
   reads = [];
   posts = [];
   holds = [];
   lastHold = [];
   pageNowAnswer = new HTTPResponse<JSONObject>(200, { startedRuns: 1 }, {});
+  /*
+   * The read every 15 seconds is spread by up to 10% either way; pinned at
+   * the middle, it comes exactly on its interval, as these tests expect.
+   */
+  tickOnTheInterval();
 
   jest.spyOn(ModelAPI, "getCommonHeaders").mockReturnValue(COMMON_HEADERS);
 
@@ -121,18 +153,7 @@ beforeEach(() => {
       throw answer;
     }
 
-    return {
-      data: answer.map((pagingStartsAt: Date) => {
-        const run: OnCallDutyPolicyExecutionLog =
-          new OnCallDutyPolicyExecutionLog();
-        run.id = ObjectID.generate();
-        run.pagingStartsAt = pagingStartsAt;
-        return run;
-      }),
-      count: answer.length,
-      skip: 0,
-      limit: 1,
-    };
+    return heldRuns(answer);
   }) as never);
 
   jest.spyOn(API, "post").mockImplementation((async (args: PostArgs) => {
@@ -145,6 +166,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 function shownTime(at: Date): string {
@@ -339,13 +361,89 @@ describe("while OneUptime AI holds the page", () => {
     render(<AiHoldNotice subjectType="incident" subjectId={INCIDENT_ID} />);
     await settle();
 
-    await act(async () => {
-      jest.advanceTimersByTime(AI_HOLD_NOTICE_REFRESH_MS * 2);
-    });
-    await settle();
+    /*
+     * One interval at a time, each read answered before the next is due: a
+     * read still on its way when the next comes round is left to land.
+     */
+    await advance(AI_HOLD_NOTICE_REFRESH_MS);
+    await advance(AI_HOLD_NOTICE_REFRESH_MS);
 
     expect(reads.length).toBeGreaterThanOrEqual(3);
     expect(screen.getByTestId(AI_HOLD_NOTICE_TEST_ID)).toBeInTheDocument();
+  });
+});
+
+/*
+ * #12692: THE HOLD IS READ AGAIN ONLY WHILE ITS TAB IS SHOWN. The read every
+ * 15 seconds ran on a setInterval of its own, on and on in a tab left hidden
+ * - an incident's page is one people leave open - for as long as AI held
+ * the page. It runs on useVisibilityAwareInterval now: nothing while the tab
+ * is hidden, once when it is shown again, and nothing more while a read
+ * outlasts the 15 seconds.
+ */
+describe("while its tab is hidden", () => {
+  const MINUTE: number = 60_000;
+
+  test("hidden for an hour it reads nothing; shown again, once at once, and again 15 seconds later", async () => {
+    jest.useFakeTimers();
+    lastHold = heldUntil(new Date(Date.now() + 8 * MINUTE));
+
+    render(<AiHoldNotice subjectType="incident" subjectId={INCIDENT_ID} />);
+    await settle();
+    expect(screen.getByTestId(AI_HOLD_NOTICE_TEST_ID)).toBeInTheDocument();
+    expect(reads).toHaveLength(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(reads).toHaveLength(1);
+
+    await setTabVisibility("visible");
+    expect(reads).toHaveLength(2);
+
+    await advance(AI_HOLD_NOTICE_REFRESH_MS - 1_000);
+    expect(reads).toHaveLength(2);
+    await advance(1_000);
+    expect(reads).toHaveLength(3);
+    expect(screen.getByTestId(AI_HOLD_NOTICE_TEST_ID)).toBeInTheDocument();
+  });
+
+  test("a read that outlasts the 15 seconds is left to land: no read starts on top of it", async () => {
+    jest.useFakeTimers();
+    const held: Array<Date> = heldUntil(new Date(Date.now() + 8 * MINUTE));
+    lastHold = held;
+
+    render(<AiHoldNotice subjectType="incident" subjectId={INCIDENT_ID} />);
+    await settle();
+    expect(reads).toHaveLength(1);
+
+    // From now on a read answers only when the test says: still held.
+    const answers: Array<() => void> = [];
+    jest.spyOn(ModelAPI, "getList").mockImplementation(((args: ListArgs) => {
+      reads.push(args);
+
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push((): void => {
+          resolve(heldRuns(held));
+        });
+      });
+    }) as never);
+
+    await advance(AI_HOLD_NOTICE_REFRESH_MS);
+    expect(reads).toHaveLength(2);
+
+    // A minute goes by while it runs: not a read among them.
+    await advance(4 * AI_HOLD_NOTICE_REFRESH_MS);
+    expect(reads).toHaveLength(2);
+
+    await act(async () => {
+      answers.shift()!();
+    });
+    await settle();
+    expect(screen.getByTestId(AI_HOLD_NOTICE_TEST_ID)).toBeInTheDocument();
+
+    // The next 15 seconds read once more, not the four it skipped.
+    await advance(AI_HOLD_NOTICE_REFRESH_MS);
+    expect(reads).toHaveLength(3);
   });
 });
 

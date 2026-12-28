@@ -21,7 +21,7 @@ TAIL="${3:-20000}"
 
 # app serves /api/*; ingress fronts it; probe/postgres/clickhouse/valkey are
 # where an infrastructure failure would show up first.
-SERVICES="app ingress probe-1 postgres clickhouse valkey"
+SERVICES="app ingress probe-1 global-runner postgres clickhouse valkey"
 
 mkdir -p "$OUT_DIR"
 

@@ -166,7 +166,7 @@ Everything in the snippet ships to your visitors, so anyone can copy the token f
 | --- | --- |
 | **Allowed Origins** | Requests are accepted only from these origins, each with its scheme and any port. A host may start with one `*.` wildcard: `https://*.example.com` covers every subdomain of `example.com`, but not `example.com` itself. |
 | **Requests Per Minute Limit** | One ceiling for every visitor using the key: 6000 requests per minute unless you set your own. |
-| **Pinned Service Name** | Forces `service.name` on everything the key writes, so a copy can write only into that one application. |
+| **Pinned Service Name** | Forces `service.name` on everything the key writes, so a copy can write only into that one application. Session replays and product analytics events are taken only when the recorder's `appIdentifier` is this name. |
 | **Expires At** | The key stops being accepted after this date. |
 | **Enabled** | Switch it off to stop a leaked key at once. |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-Build them with the same `resource` object, so their logs and metrics are filed under the same application.
+Build them with the same `resource` object, so their logs and metrics are filed under the same application. With `temporalityPreference`, each export holds what was measured since the one before it, so each measurement is sent once.
 
 A log pipeline sends only the records your code writes, so write one wherever something worth knowing happens:
 

@@ -18,6 +18,7 @@ import MetricQueryConfigData, {
 import MetricAliasData from "Common/Types/Metrics/MetricAliasData";
 import MetricQueryData from "Common/Types/Metrics/MetricQueryData";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -29,10 +30,8 @@ import Dropdown, {
 import Dictionary from "Common/Types/Dictionary";
 import {
   DictionaryEntryValue,
-  DictionaryFilterOperator,
-  DictionaryFilterOperatorOption,
-  detectOperatorFromValue,
-  getOperatorOption,
+  DictionaryEntryValues,
+  getAppliedDictionaryFilterValue,
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import DictionaryFilterSentence, {
   formatDictionaryFilterSentence,
@@ -129,9 +128,7 @@ function getDrawnUnit(
 
   return (
     queryConfig?.metricAliasData?.legendUnit ||
-    metricTypes.find((metricType: MetricType): boolean => {
-      return metricType.name === metricName;
-    })?.unit ||
+    findMetricType(metricTypes, metricName)?.unit ||
     ""
   );
 }
@@ -254,24 +251,20 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
     }
     const filtered: Dictionary<DictionaryEntryValue> = {};
     for (const [key, value] of Object.entries(rawAttributes)) {
-      if (key.trim() === "" || value === undefined || value === null) {
+      if (key.trim() === "") {
         continue;
       }
-      const detected: {
-        operator: DictionaryFilterOperator;
-        rawValue: string;
-      } = detectOperatorFromValue(value);
-      const option: DictionaryFilterOperatorOption = getOperatorOption(
-        detected.operator,
-      );
       /*
        * IsEmpty/IsNotEmpty are valid without a value; everything else
-       * must have a non-empty raw value to count.
+       * must have a non-empty raw value to count. A same-key AND (#12631)
+       * counts once, as the filters of it that apply.
        */
-      if (!option.hidesValueInput && detected.rawValue.trim() === "") {
+      const applied: DictionaryEntryValue | DictionaryEntryValues | undefined =
+        getAppliedDictionaryFilterValue(value);
+      if (applied === undefined) {
         continue;
       }
-      filtered[key] = value;
+      filtered[key] = applied as DictionaryEntryValue;
     }
     return filtered;
   })();
@@ -289,13 +282,9 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
    * can show a dropdown of compatible units (e.g. ms/sec/min when the
    * metric is in seconds) rather than a free-text input.
    */
-  const selectedMetricType: MetricType | undefined = props.metricTypes.find(
-    (m: MetricType) => {
-      return (
-        m.name ===
-        props.data?.metricQueryData?.filterData?.metricName?.toString()
-      );
-    },
+  const selectedMetricType: MetricType | undefined = findMetricType(
+    props.metricTypes,
+    props.data?.metricQueryData?.filterData?.metricName?.toString(),
   );
   const selectedMetricNativeUnit: string | undefined =
     selectedMetricType?.unit || undefined;

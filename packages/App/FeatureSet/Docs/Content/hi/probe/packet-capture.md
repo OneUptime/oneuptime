@@ -51,22 +51,24 @@ sequenceDiagram
 | होस्ट नेटवर्किंग | प्रोब को होस्ट के अपने इंटरफ़ेस और मिरर किया गया पोर्ट देखने देता है। इसके बिना प्रोब केवल अपने कंटेनर का नेटवर्क देखता है। |
 | `NET_RAW` क्षमता | tcpdump को कैप्चर करने देती है। Docker इसे डिफ़ॉल्ट रूप से देता है। Kubernetes का Pod Security restricted मानक इसे हटा देता है, इसलिए इसे जोड़ें। |
 
+आधिकारिक प्रोब इमेज root के अलावा किसी उपयोगकर्ता (`65532`) के रूप में चलती है और `NET_RAW` को `tcpdump` को सौंपती है, इसलिए कंटेनर को root की ज़रूरत नहीं होती। 26 से पहले की Docker रिलीज़ के साथ `no-new-privileges` हटा दें: यह root के अलावा हर उपयोगकर्ता से क्षमता को दूर रखता है।
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ spec:
 
 ### सीमाएँ जाँचें
 
-**और फ़ील्ड** में **अवधि**, **पैकेट सीमा** और **फ़ाइल आकार की सीमा (MB)** हैं। इसका सारांश बताता है कि कैप्चर कब रुकेगा: `1 मिनट, 1,00,000 पैकेट या 10 MB, जो भी पहले हो, उसके बाद रुकता है।`
+**और फ़ील्ड** में **अवधि**, **पैकेट सीमा** और **फ़ाइल आकार की सीमा (MB)** हैं। इसका सारांश बताता है कि कैप्चर कब रुकेगा: “1 मिनट, 1,00,000 पैकेट या 10 MB, जो भी पहले हो, उसके बाद रुकता है।”
 
 ### कैप्चर शुरू करें पर क्लिक करें
 
@@ -188,10 +190,10 @@ spec:
 
 | अनुमति | किसी को यह करने देती है | डिफ़ॉल्ट रूप से किसके पास है |
 | --- | --- | --- |
-| **Start Packet Capture** | कैप्चर शुरू करना, और उन्हें रोकना | प्रोजेक्ट स्वामी, प्रोजेक्ट एडमिन |
-| **Download Packet Capture** | कैप्चर फ़ाइलें डाउनलोड करना | प्रोजेक्ट स्वामी, प्रोजेक्ट एडमिन |
-| **Delete Packet Capture** | कैप्चर और उनकी फ़ाइलें हटाना | प्रोजेक्ट स्वामी, प्रोजेक्ट एडमिन |
-| **Read Packet Capture** | कैप्चर देखना: वे कब चले, किस प्रोब पर और किस फ़िल्टर के साथ | प्रोजेक्ट स्वामी, प्रोजेक्ट एडमिन, प्रोजेक्ट सदस्य, दर्शक |
+| **Start Packet Capture** | कैप्चर शुरू करना, और उन्हें रोकना | प्रोजेक्ट स्वामी, प्रोजेक्ट एडमिन, नेटवर्क एडमिन |
+| **Download Packet Capture** | कैप्चर फ़ाइलें डाउनलोड करना | प्रोजेक्ट स्वामी, प्रोजेक्ट एडमिन, नेटवर्क एडमिन |
+| **Delete Packet Capture** | कैप्चर और उनकी फ़ाइलें हटाना | प्रोजेक्ट स्वामी, प्रोजेक्ट एडमिन, नेटवर्क एडमिन |
+| **Read Packet Capture** | कैप्चर देखना: वे कब चले, किस प्रोब पर और किस फ़िल्टर के साथ | प्रोजेक्ट स्वामी, प्रोजेक्ट एडमिन, प्रोजेक्ट सदस्य, दर्शक, नेटवर्क एडमिन, नेटवर्क सदस्य, नेटवर्क दर्शक |
 
 किसी टीम को **Start Packet Capture** या **Download Packet Capture** देने के लिए, उसे **सेटिंग्स → टीमें** में खोलें और उसके **अनुमतियाँ** पेज पर अनुमति जोड़ें। [अनुमतियाँ](/docs/permissions/index) देखें।
 
@@ -209,6 +211,8 @@ spec:
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump इंटरफ़ेस नहीं खोल सका। प्रोब के कंटेनर को `NET_RAW` क्षमता दें: Docker में `--cap-add NET_RAW`, Docker Compose में `cap_add`, Kubernetes में `securityContext.capabilities.add`।
+
+अगर कंटेनर के पास क्षमता है और कैप्चर फिर भी विफल होता है, तो क्षमता प्रोब तक नहीं पहुँचती: उसकी इमेज रिलीज़ 18.8 से पुरानी है, या 26 से पहले की Docker रिलीज़ में `no-new-privileges` उसे रोकता है। इमेज अपडेट करें और `no-new-privileges` हटा दें, या कंटेनर को भी root के रूप में चलाएँ (Docker में `--user root`, Docker Compose में `user: root`, Kubernetes में `securityContext.runAsUser: 0`)।
 :::
 
 :::details "The interface does not exist on the probe"

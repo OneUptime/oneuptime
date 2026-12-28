@@ -337,7 +337,7 @@ describe("FlamegraphView", () => {
 
     const note: HTMLElement = screen.getByTestId("flamegraph-truncated-note");
     expect(note).toHaveTextContent(
-      "This window has more call stacks than one graph can hold, so it draws the busiest, and shares are of those.",
+      "There are more call stacks than one graph can hold, so it draws the busiest. The empty part stands for the others, and shares are of all samples.",
     );
     expect(note.className).not.toMatch(/amber/);
   });

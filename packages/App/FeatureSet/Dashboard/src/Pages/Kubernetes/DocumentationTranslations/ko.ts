@@ -17,15 +17,15 @@ const TRANSLATION: SetupGuideTranslation = {
     "클러스터가 다른가요? `kubectl config use-context <context-name>`으로 전환하세요.",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "`my-cluster`를 이 클러스터의 이름(예: `prod-us-east-1`)으로 바꾸세요. OneUptime에서 클러스터가 이 이름으로 표시되므로 바꾸지 마세요. 새 이름은 새 클러스터로 등록됩니다.",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "`--set aiAgent.enabled=true`는 chart의 기본값대로 **AI 조사**를 켭니다. OneUptime AI는 Kubernetes AI 에이전트를 통해 읽기 전용 kubectl로 이 클러스터의 인시던트와 경고를 조사합니다.",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "`--set aiAgent.enabled=true`는 **AI 조사**를 켭니다. OneUptime AI는 Kubernetes AI 에이전트를 통해 읽기 전용 kubectl로 이 클러스터의 인시던트와 경고를 조사합니다. 이 설정이 없으면 chart는 이 에이전트를 꺼 둡니다.",
   "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
     "1단계에서 수집 키를 선택하면 `<YOUR_INGESTION_KEY>`가 채워집니다.",
   "You should see:": "다음과 같이 보여야 합니다:",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "컬렉터와 Kubernetes AI 에이전트, 그리고 노드마다 `-logs` Pod와 `-ebpf` Pod가 하나씩 있습니다. 모두 `Running` 상태가 되면 클러스터가 **Kubernetes** 섹션에 자동으로 나타나며, 보통 1~2분 걸립니다.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI 에이전트(기본적으로 켜짐, 읽기 전용).** `kubernetes-agent-ai-agent` Pod는 같은 수집 키를 사용해 읽기 전용 kubectl(`get`, `describe`, `logs`, `events`, `top`)로 OneUptime AI가 이 클러스터의 인시던트와 경고를 조사할 수 있게 하며, 나중에 쓰기 권한을 주지 않는 한 아무것도 바꿀 수 없습니다. 클러스터를 열고 **AI → 에이전트** 로 이동하면 볼 수 있습니다. 필요 없나요? `--set aiAgent.enabled=true` 대신 `--set aiAgent.enabled=false`로 설치하세요.",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "컬렉터와 Kubernetes AI 에이전트, 그리고 노드마다 `-logs` Pod가 하나씩 있습니다. 모두 `Running` 상태가 되면 클러스터가 **Kubernetes** 섹션에 자동으로 나타나며, 보통 1~2분 걸립니다.",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI 에이전트(읽기 전용).** `kubernetes-agent-ai-agent` Pod는 같은 수집 키를 사용해 읽기 전용 kubectl(`get`, `describe`, `logs`, `events`, `top`)로 OneUptime AI가 이 클러스터의 인시던트와 경고를 조사할 수 있게 하며, 나중에 쓰기 권한을 주지 않는 한 아무것도 바꿀 수 없습니다. 클러스터를 열고 **AI → 에이전트** 로 이동하면 볼 수 있습니다. 필요 없나요? `--set aiAgent.enabled=true` 대신 `--set aiAgent.enabled=false`로 설치하세요.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "네임스페이스 규칙은 에이전트가 각 네임스페이스에서 무엇을 수집할지 정합니다. `default`, `production`, `staging`에서만 Pod 로그와 eBPF 데이터를 수집하려면:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -44,8 +44,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**중요한 줄만 보내기.** 클러스터를 떠나기 전에 일정 심각도 미만의 Pod 로그 줄을 버립니다:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     '`TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`을 받습니다. `WARN`은 경고, 오류, 치명적인 줄을 남깁니다. 심각도는 로그 줄 자체(`[ERROR]`, `level=warn`, `"level":"info"`)에서 읽습니다. 이 설정으로 Kubernetes 이벤트가 버려지는 일은 없습니다.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**Pod 로그 끄기.** 메트릭은 영향을 받지 않습니다. 노드 컬렉터는 kubelet과 cAdvisor 메트릭을 위해 계속 실행되고, Pod 로그 읽기만 멈춥니다:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**Pod 로그 끄기.** 메트릭은 영향을 받지 않습니다. 노드 컬렉터는 kubelet 메트릭을 위해 계속 실행되고, Pod 로그 읽기만 멈춥니다:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**로그를 읽는 방식 바꾸기.** 프리셋이 알아서 고르지만, 명시한 `logs.mode`가 항상 우선합니다:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
@@ -62,12 +62,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** 는 위와 같이 kubeadm의 `--listen-metrics-urls`(포트 2381, 노드의 주소를 추가하기 전까지 `127.0.0.1`에 바인딩)에서 일반 HTTP로 메트릭을 제공합니다. 또는 요구하는 클라이언트 인증서로 HTTPS 클라이언트 포트 2379를 수집하세요. `ca.crt`, `tls.crt`, `tls.key`를 `oneuptime-agent`의 Secret에 넣고 `controlPlane.etcd.clientCertSecret`에 그 이름을 지정합니다.",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "자체 관리형 클러스터만 해당: 관리형 서비스(EKS, GKE, AKS)는 컨트롤 플레인 메트릭을 노출하지 않습니다.",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "비용 모니터링은 기본적으로 켜져 있습니다. 에이전트에는 오픈 소스 OpenCost 엔진(과 그에 필요한 작은 Prometheus)이 포함되어 있으며, 클라우드 제공업체의 공개 정가로 노드와 볼륨의 가격을 매기고(자격 증명은 필요 없습니다) 각 네임스페이스와 워크로드의 비용을 보냅니다. 첫 한 시간이 지나면 클러스터의 개요와 비용 페이지에 첫 데이터가 나타납니다.",
-  "On an agent installed before it was on by default, upgrade it:":
-    "기본으로 켜지기 전에 설치한 에이전트라면 업그레이드하세요:",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **끄기:** 같은 업그레이드에 `--set cost.enabled=false`를 추가하세요.",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "비용 모니터링은 기본적으로 꺼져 있습니다. 업그레이드 한 번으로 켜세요:",
   "Cost monitoring is off by default on this platform: it bills every pod by what it requests, so the three cost pods would add to your bill, and OpenCost prices nodes rather than pods. To turn it on anyway:":
     "이 플랫폼에서는 비용 모니터링이 기본적으로 꺼져 있습니다. 이 플랫폼은 모든 Pod에 요청한 리소스만큼 요금을 매기므로 비용 Pod 세 개가 청구액을 늘리게 되고, OpenCost는 Pod가 아니라 노드의 가격을 매깁니다. 그래도 켜려면:",
   "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
@@ -78,12 +74,12 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **온프레미스나 베어 메탈인가요?** `--set cost.opencost.customPricing.enabled=true`로 요금표를 설정하세요(리소스 시간당 USD, chart의 `values.yaml` 참조).",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "전체 가이드: [Kubernetes 비용 관측성](/docs/telemetry/kubernetes-cost).",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "에이전트는 모든 노드에서 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)을 실행합니다. Go, .NET, Java, Node.js, Python, Ruby, Rust 서비스의 HTTP/HTTPS, gRPC, SQL/Redis 트래픽을 SDK나 사이드카 없이 캡처하고, 트레이스, 요청(RED) 메트릭, 서비스 그래프 데이터를 컬렉터를 통해 보냅니다.",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "eBPF를 켜면 에이전트는 모든 노드에서 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)을 실행합니다. Go, .NET, Java, Node.js, Python, Ruby, Rust 서비스의 HTTP/HTTPS, gRPC, SQL/Redis 트래픽을 SDK나 사이드카 없이 캡처하고, 트레이스, 요청(RED) 메트릭, 서비스 그래프 데이터를 컬렉터를 통해 보냅니다.",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**요구 사항:** BTF가 있는 Linux 커널 **5.8+**(Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+에서 기본). eBPF Pod는 eBPF 프로그램을 로드하기 위해 **특권** 모드로 실행됩니다.",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "노드의 커널이 오래되었거나, 특권 Pod가 허용되지 않거나, 서비스가 이미 OpenTelemetry SDK로 트레이스를 보내고 있어 중복을 원하지 않는다면 **끄세요**:",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "노드의 커널이 오래되었거나, 특권 Pod가 허용되지 않거나, 서비스가 이미 OpenTelemetry SDK로 트레이스를 보내고 있어 중복을 원하지 않는 경우가 아니라면 **켜세요**:",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**신호 고르기.** 각 패밀리는 `--set ebpf.features.<name>=false`(또는 `=true`)로 켜고 끕니다:",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -123,16 +119,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **Kubernetes 이벤트** | 경고, 오류, 스케줄링 이벤트 |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **Pod 로그** | 각 노드에서 읽는 모든 컨테이너의 stdout/stderr |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **애플리케이션 트레이스** *(eBPF)* | 모든 Pod의 HTTP, gRPC, SQL/Redis 스팬. SDK나 코드 변경 불필요 |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **요청 메트릭과 서비스 그래프** *(eBPF)* | 서비스별 요청률, 오류, 지연 시간과 서비스 맵을 위한 호출자 → 피호출자 간선 |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **네트워크 플로우** *(eBPF)* | Pod 간 TCP/UDP 바이트와 패킷 카운터 |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **애플리케이션 트레이스** *(옵트인, `ebpf.enabled=true`)* | 모든 Pod의 HTTP, gRPC, SQL/Redis 스팬. SDK나 코드 변경 불필요 |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **요청 메트릭과 서비스 그래프** *(옵트인, `ebpf.enabled=true`)* | 서비스별 요청률, 오류, 지연 시간과 서비스 맵을 위한 호출자 → 피호출자 간선 |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **네트워크 플로우** *(옵트인, `ebpf.enabled=true`)* | Pod 간 TCP/UDP 바이트와 패킷 카운터 |",
   "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency |":
     "| **워크로드 비용** *(옵트인, `cost.enabled=true`)* | 네임스페이스, 워크로드, Pod별 지출과 유휴 용량 및 효율 |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **워크로드 비용** *(기본적으로 켜짐)* | 네임스페이스, 워크로드, Pod별 지출과 유휴 용량 및 효율. 경고를 설정할 수 있는 메트릭으로도 제공 |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **워크로드 비용** *(옵트인, `cost.enabled=true`)* | 네임스페이스, 워크로드, Pod별 지출과 유휴 용량 및 효율. 경고를 설정할 수 있는 메트릭으로도 제공 |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "클러스터가 `hostPath` 볼륨이나 특권 Pod를 막고 있습니다. **GKE Autopilot** 과 **EKS Fargate** 에서는 정상입니다. 이 가이드 상단에서 해당 플랫폼을 고르고 그 단계를 따르세요. 반면 **OpenShift** 에서는 설치가 성공하지만 에이전트의 노드 Pod가 시작되지 않습니다. **Red Hat OpenShift** 를 고르세요.",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":
@@ -183,16 +179,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "OpenShift 4.11 이상, 그리고 cluster-admin 권한으로 로그인한 OpenShift CLI(`oc`). 설치 과정에서 보안 컨텍스트 제약이 만들어집니다",
   "The web console gives the exact command, token included: **Copy login command**, under your user name. Log in as a cluster admin: the install creates security context constraints.":
     "웹 콘솔은 토큰이 포함된 정확한 명령을 제공합니다. 사용자 이름 아래의 **Copy login command** 입니다. 클러스터 관리자로 로그인하세요. 설치 과정에서 보안 컨텍스트 제약이 만들어집니다.",
-  "`preset=openshift` creates two security context constraints (SCCs), one for the node collector and one for the eBPF pods, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.":
-    "`preset=openshift`는 노드 컬렉터용과 eBPF Pod용으로 보안 컨텍스트 제약(SCC) 두 개를 만들며, 각각 자체 서비스 계정만 사용합니다. 다른 모든 Pod는 OpenShift 기본값인 `restricted-v2` 아래에서, OpenShift가 할당하는 사용자 ID로 실행됩니다.",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. The `-logs` and `-ebpf` pods run under the SCCs the chart created for them: `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf` lists both. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "컬렉터와 Kubernetes AI 에이전트, 그리고 노드마다 `-logs` Pod와 `-ebpf` Pod가 하나씩 있습니다. `-logs`와 `-ebpf` Pod는 chart가 이들을 위해 만든 SCC 아래에서 실행되며, `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf`로 둘 다 볼 수 있습니다. 모두 `Running` 상태가 되면 클러스터가 **Kubernetes** 섹션에 자동으로 나타나며, 보통 1~2분 걸립니다.",
+  "`preset=openshift` creates a security context constraint (SCC) for the node collector, and one for the eBPF pods once eBPF is on, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.":
+    "`preset=openshift`는 노드 컬렉터용 보안 컨텍스트 제약(SCC)을 만들고, eBPF를 켜면 eBPF Pod용으로 하나를 더 만들며, 각각 자체 서비스 계정만 사용합니다. 다른 모든 Pod는 OpenShift 기본값인 `restricted-v2` 아래에서, OpenShift가 할당하는 사용자 ID로 실행됩니다.",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. The `-logs` pods run under the SCC the chart created for them: `kubectl get scc kubernetes-agent-node-collector` lists it. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "컬렉터와 Kubernetes AI 에이전트, 그리고 노드마다 `-logs` Pod가 하나씩 있습니다. `-logs` Pod는 chart가 이들을 위해 만든 SCC 아래에서 실행되며, `kubectl get scc kubernetes-agent-node-collector`로 볼 수 있습니다. 모두 `Running` 상태가 되면 클러스터가 **Kubernetes** 섹션에 자동으로 나타나며, 보통 1~2분 걸립니다.",
   "OpenShift admits a pod only under a security context constraint (SCC) its service account may use, and the release installs either way, so a refused pod simply never appears. Look for the refusal:":
     "OpenShift는 서비스 계정이 사용할 수 있는 보안 컨텍스트 제약(SCC) 아래에서만 Pod를 받아들이고, 릴리스는 어느 쪽이든 설치되므로 거부된 Pod는 그냥 나타나지 않습니다. 거부 기록을 찾으세요:",
   "- **`unable to validate against any security context constraint`:** the release was installed without the openshift preset, so the chart created no SCCs. `helm get values kubernetes-agent --namespace oneuptime-agent` shows the values it was given. Add the preset:":
     "- **`unable to validate against any security context constraint`:** 릴리스가 openshift 프리셋 없이 설치되어 chart가 SCC를 만들지 않았습니다. `helm get values kubernetes-agent --namespace oneuptime-agent`로 릴리스에 주어진 값을 볼 수 있습니다. 프리셋을 추가하세요:",
-  "- **The SCCs are missing:** check with `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf`. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.":
-    "- **SCC가 없음:** `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf`로 확인하세요. SCC를 만들려면 cluster-admin 권한이 필요하므로, 다른 사람이 한 설치는 그 단계에서 실패합니다.",
+  "- **The SCCs are missing:** check with `kubectl get scc kubernetes-agent-node-collector`, and `kubectl get scc kubernetes-agent-ebpf` once eBPF is on. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.":
+    "- **SCC가 없음:** `kubectl get scc kubernetes-agent-node-collector`로 확인하고, eBPF를 켰다면 `kubectl get scc kubernetes-agent-ebpf`로도 확인하세요. SCC를 만들려면 cluster-admin 권한이 필요하므로, 다른 사람이 한 설치는 그 단계에서 실패합니다.",
   "- **`violates PodSecurity`:** the namespace's Pod Security level is stricter than the eBPF pods, which run privileged, need. Label it `pod-security.kubernetes.io/enforce=privileged`, or turn eBPF off with `--set ebpf.enabled=false`.":
     "- **`violates PodSecurity`:** 네임스페이스의 Pod Security 수준이 특권 모드로 실행되는 eBPF Pod에 필요한 수준보다 엄격합니다. 네임스페이스에 `pod-security.kubernetes.io/enforce=privileged` 레이블을 붙이거나 `--set ebpf.enabled=false`로 eBPF를 끄세요.",
   "- **Your cluster admin will not add SCCs:** use the `openshift-restricted` preset. The chart then creates no SCC and every pod runs under `restricted-v2`, so pod logs come through the Kubernetes API, and there are no host metrics, eBPF traces or profiles:":
@@ -201,14 +197,14 @@ const TRANSLATION: SetupGuideTranslation = {
     "`preset=gke-autopilot`은 각 노드에서 읽는 대신 Kubernetes API로 Pod 로그를 수집하고, GKE Autopilot이 허용하지 않는 특권 Pod가 필요한 eBPF 트레이싱과 프로파일링을 빼 둡니다.",
   "The collector, the Kubernetes AI agent and the pod log reader, plus one node collector per node for kubelet metrics. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "컬렉터, Kubernetes AI 에이전트, Pod 로그 리더, 그리고 kubelet 메트릭을 위한 노드마다 하나의 노드 컬렉터가 있습니다. 모두 `Running` 상태가 되면 클러스터가 **Kubernetes** 섹션에 자동으로 나타나며, 보통 1~2분 걸립니다.",
-  "On other clusters the agent runs [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.":
-    "다른 클러스터에서는 에이전트가 모든 노드에서 [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/)을 실행해 코드 변경 없이 HTTP, gRPC, SQL 트레이스를 캡처합니다. eBPF 프로그램을 로드하려면 특권 Pod가 필요한데 이 플랫폼은 이를 허용하지 않으므로, 플랫폼의 프리셋은 이를 빼고 연속 프로파일러도 함께 뺍니다.",
+  "On other clusters the agent can run [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.":
+    "다른 클러스터에서는 에이전트가 모든 노드에서 [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/)을 실행해 코드 변경 없이 HTTP, gRPC, SQL 트레이스를 캡처할 수 있습니다. eBPF 프로그램을 로드하려면 특권 Pod가 필요한데 이 플랫폼은 이를 허용하지 않으므로, 플랫폼의 프리셋은 이를 빼고 연속 프로파일러도 함께 뺍니다.",
   "To get traces here, instrument your services with an [OpenTelemetry SDK](/docs/telemetry/open-telemetry) and send them to OneUptime directly.":
     "여기에서 트레이스를 얻으려면 [OpenTelemetry SDK](/docs/telemetry/open-telemetry)로 서비스를 계측하고 OneUptime으로 직접 보내세요.",
   "| **Pod logs** | stdout/stderr of every container, read through the Kubernetes API |":
     "| **Pod 로그** | Kubernetes API로 읽는 모든 컨테이너의 stdout/stderr |",
-  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet and cAdvisor metrics are.":
-    "Autopilot은 hostPath를 막으므로, 호스트의 `/proc`와 `/sys`를 읽는 노드 메트릭(디스크 I/O, inode, NIC 오류)은 수집되지 않습니다. kubelet과 cAdvisor 메트릭은 수집됩니다.",
+  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet metrics are.":
+    "Autopilot은 hostPath를 막으므로, 호스트의 `/proc`와 `/sys`를 읽는 노드 메트릭(디스크 I/O, inode, NIC 오류)은 수집되지 않습니다. kubelet 메트릭은 수집됩니다.",
   "Pod logs are read through the Kubernetes API on this platform.":
     "이 플랫폼에서는 Pod 로그를 Kubernetes API로 읽습니다.",
   "1. Check that the log reader is ready: `kubectl get pods -n oneuptime-agent -l component=log-collector`":

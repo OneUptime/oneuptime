@@ -23,6 +23,8 @@ const IncidentElement: FunctionComponent<ComponentProps> = (
           RouteMap[PageMap.INCIDENT_VIEW] as Route,
           {
             modelId: new ObjectID(props.incident._id as string),
+            // In the incident's own project: a list may be of several.
+            projectId: props.incident.projectId || undefined,
           },
         )}
       >

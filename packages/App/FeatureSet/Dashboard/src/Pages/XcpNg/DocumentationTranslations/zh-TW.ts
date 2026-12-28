@@ -80,6 +80,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| `ONEUPTIME_AI_WRITE_TARGETS` | 否 | 修正可以觸及的 `vm/<uuid>`、`host/<uuid>`、`pbd/<uuid>` 或 `schedule/<uuid>`，以逗號分隔（預設：全部） |",
   "| `ONEUPTIME_AI_PROTECTED_TARGETS` | No | The same, for what OneUptime AI must never change: the VM the AI agent runs in, and Xen Orchestra's own |":
     "| `ONEUPTIME_AI_PROTECTED_TARGETS` | 否 | 同上，用於 OneUptime AI 絕不能變更的內容：AI 代理程式所在的虛擬機器，以及 Xen Orchestra 自己的虛擬機器 |",
+  "| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | No | The AI agent's image tag: the release this OneUptime runs, which the install script writes, so the AI agent never runs ahead of it (default: `release`, the newest release) |":
+    "| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | 否 | AI 代理程式的映像檔標籤：此 OneUptime 執行的版本，由安裝指令碼寫入，使 AI 代理程式永遠不會領先於它（預設：`release`，即最新版本） |",
   "| `LOG_LEVEL` | No | The AI agent's log level: `debug`, `info` (default), `warn` or `error` |":
     "| `LOG_LEVEL` | 否 | AI 代理程式的日誌層級：`debug`、`info`（預設）、`warn` 或 `error` |",
   "| `COMPOSE_PROFILES` | No | `xcp-ng-ai-agent` starts the AI agent; the install script writes it when the read token is set |":

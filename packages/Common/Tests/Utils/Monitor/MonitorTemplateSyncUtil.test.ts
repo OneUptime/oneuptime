@@ -233,6 +233,49 @@ describe("MonitorTemplateSyncUtil", () => {
     },
   );
 
+  test.each([
+    [true, false],
+    [false, true],
+    [true, undefined],
+    [undefined, true],
+  ])(
+    "a kept port keeps whether its directory has to answer: the template says %s, the monitor %s (#14359)",
+    (ofTemplate: boolean | undefined, ofMonitor: boolean | undefined): void => {
+      const template: MonitorStep = step("template", [
+        "monitorDestinationPort",
+      ]);
+      template.data!.monitorDestinationPort = new Port(389);
+      template.data!.requireLdapAnswer = ofTemplate;
+
+      const current: MonitorStep = step("current");
+      current.data!.monitorDestinationPort = new Port(636);
+      current.data!.requireLdapAnswer = ofMonitor;
+
+      const result: MonitorStep = MonitorStep.fromJSON(
+        sync(template, current, MonitorType.Port).toJSON(),
+      );
+
+      expect(result.data!.monitorDestinationPort!.toNumber()).toBe(636);
+      expect(result.data!.requireLdapAnswer).toBe(ofMonitor);
+    },
+  );
+
+  test("a port that follows the template follows its LDAP check too (#14359)", (): void => {
+    const template: MonitorStep = step("template", ["monitorDestination"]);
+    template.data!.monitorDestinationPort = new Port(389);
+    template.data!.requireLdapAnswer = true;
+
+    const current: MonitorStep = step("current");
+    current.data!.monitorDestinationPort = new Port(443);
+    current.data!.requireLdapAnswer = false;
+
+    const result: MonitorStep = sync(template, current, MonitorType.Port);
+
+    expect(result.data!.monitorDestination!.toString()).toContain("current");
+    expect(result.data!.monitorDestinationPort!.toNumber()).toBe(389);
+    expect(result.data!.requireLdapAnswer).toBe(true);
+  });
+
   test("matches protected steps by stable ID even when current steps are reordered", (): void => {
     const templateA: MonitorStep = step("a", ["requestHeaders"]);
     const templateB: MonitorStep = step("b", ["monitorDestination"]);

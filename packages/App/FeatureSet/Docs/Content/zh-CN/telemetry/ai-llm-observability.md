@@ -280,7 +280,7 @@ token 或成本指标是计数器。delta 计数器的数据点会相加；累�
 
 span 报告为从提供商的提示缓存读取或写入其中的 token，按提供商的缓存费率计价，写入按 5 分钟的费率计价；对长提示收取更高费用的模型（例如超过 100,000 token 的 Claude Haiku 5.5）按提示的长度计价。估算使用标价：不计批处理折扣、快速模式和区域加价。
 
-若要自行为模型定价（协商费率、微调模型或你自托管的模型），请在 **定价** 标签页的 **自定义 LLM 定价** 中添加： **模型前缀** 、 **输入价格（每 100 万 token 美元）** 和 **输出价格（每 100 万 token 美元）** 。在你的价格和内置价目表之间，匹配最长前缀的胜出；长度相同时，你的价格胜出。你的价格适用于每个输入 token，无论是否来自缓存。价格适用于保存后大约一分钟起到达的调用；已存储的调用保留原有成本。
+若要自行为模型定价（协商费率、微调模型或你自托管的模型），请在 **定价** 标签页的 **自定义 LLM 定价** 中添加： **模型前缀** 、 **输入价格（每 100 万 token 美元）** 和 **输出价格（每 100 万 token 美元）** 。在你的价格和内置价目表之间，匹配最长前缀的胜出；长度相同时，你的价格胜出。你的价格适用于每个输入 token，无论是否来自缓存。价格适用于保存后几秒钟起到达的调用；已存储的调用保留原有成本。
 
 ## 每日成本预算
 
@@ -347,7 +347,7 @@ OneUptime 读取 OpenTelemetry GenAI 约定，以及 OpenLLMetry、OpenInference
 | 结束原因 | `gen_ai.response.finish_reasons`、`gen_ai.response.finish_reason`、`llm.response.finish_reason`、`ai.response.finishReason` |
 | 错误 | `error.type` |
 
-当 span 带有其中任意一个值，或任何以 `gen_ai.`、`llm.` 或 `traceloop.` 开头的属性时，它就算作一次 AI 调用。没有报告总数时，总 token 为输入加输出。`gen_ai.usage.total_tokens` 和 `gen_ai.usage.cost` 这两个键不属于约定，约定对两者都没有定义；OneUptime 读取它们是因为常见的插桩会发送它们。
+当 span 用其中一个键写明了提供商、模型、操作、代理或工具，或带有任何以 `gen_ai.`、`llm.`、`openinference.` 或 `traceloop.` 开头的属性时，它就算作一次 AI 调用。只有 `session.id` 或 `error.type` 并不算，因为普通的 span 也带有它们。没有报告总数时，总 token 为输入加输出。`gen_ai.usage.total_tokens` 和 `gen_ai.usage.cost` 这两个键不属于约定，约定对两者都没有定义；OneUptime 读取它们是因为常见的插桩会发送它们。
 
 提供商会以约定中的名称保存，无论传来的是哪种写法：`az.ai.openai` 和 `azure_openai` 存为 `azure.ai.openai`，`az.ai.inference` 存为 `azure.ai.inference`，`OpenAI` 存为 `openai`。OpenAI SDK 命名为 `openai`、但发往 Azure OpenAI 或 Microsoft Foundry 端点的调用，会根据其 `server.address` 或 OpenLLMetry 的 `gen_ai.openai.api_base` 存为 `azure.ai.openai`。 **调用** 按名称显示提供商，Azure 部署的调用会显示它请求的部署，并在下方显示处理该调用并为其定价的模型。
 
@@ -366,6 +366,8 @@ OneUptime 读取 OpenTelemetry GenAI 约定，以及 OpenLLMetry、OpenInference
 - `gen_ai.prompt`、`gen_ai.completion`、`ai.prompt.messages`、`ai.response.text`、`input.value` 和 `output.value` 中的消息数组。
 
 当调用的 span 中没有提示词或没有回答时，会从带有该调用的追踪 ID 和 span ID 的日志记录中读取：同样的事件，通过日志信号发送，名称位于记录的 `event.name` 属性或其事件名称字段中。带有追踪 ID 但没有 span ID 的记录归入该追踪唯一的模型调用，或归入发送它时正在进行的调用；如果这不是唯一一次调用，则不予采用。span 记录的内容优先，因此两种方式都记录了的调用，每条消息只显示一次。
+
+`gen_ai.output.messages` 中没有说明为何结束的模型消息，是同一条回答的片段，会显示为一条回答。当客户端截断了提示词或回答时（例如 Gemini CLI 会在 10,000 个字符之后截断），对话会显示截断之前的消息，并说明其余内容缺失。
 
 ## 故障排除
 

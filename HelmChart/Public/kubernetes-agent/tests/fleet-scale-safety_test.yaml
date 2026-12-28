@@ -13,6 +13,10 @@ set:
 tests:
   - it: scopes DaemonSet k8s_attributes to NODE_NAME, sets 1s memory_limiter, caps batch size, and compresses exports
     template: templates/configmap-daemonset.yaml
+    # Both off by default (#12452): on, for the guardrails they carry.
+    set:
+      cadvisor.enabled: true
+      hostMetrics.enabled: true
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
@@ -20,18 +24,25 @@ tests:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: "\\n  memory_limiter:\\n    check_interval: 1s\\n"
-      - matchRegex:
+      - notMatchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n  batch:\\n    send_batch_size: 1024\\n    send_batch_max_size: 4096\\n"
+          pattern: "\\n  batch:\\n"
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n        - batch\\n"
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: "\\n  otlp_http:\\n    endpoint: \"https://oneuptime\\.example\\.com/otlp\"\\n    compression: gzip\\n"
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "source_labels: \\[container\\]\\n\\s+regex: \"\\^\\$\"\\n\\s+action: drop\\n"
+          pattern: "sending_queue:\\n\\s+enabled: true\\n\\s+num_consumers: 5\\n\\s+sizer: bytes\\n\\s+queue_size: 67108864\\n(?:\\s+#[^\\n]*\\n)*\\s+batch:\\n\\s+sizer: bytes\\n\\s+flush_timeout: 10s\\n\\s+min_size: 524288\\n\\s+max_size: 33554432\\n"
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "network:\\n\\s+exclude:\\n\\s+interfaces:\\n\\s+- \"\\^veth\\.\\*\""
+          pattern: "source_labels: \\[container\\]\\n\\s+regex: \"\\^\\$\"\\n\\s+action: drop\\n"
+      # The pods' interfaces stay out (host-metrics-exclusions_test.yaml has the whole list).
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "network:\\n\\s+exclude:\\n\\s+interfaces:\\n\\s+- \"\\^\\(lo\\[0-9\\]\\*\\|cbr0\\|\\[0-9a-f\\]\\{15\\}\\)\\$\"\\n\\s+- \"\\^\\(veth\\|"
 
   - it: configures livenessProbe and readinessProbe on port 13133 on the DaemonSet collector
     template: templates/daemonset.yaml
@@ -55,12 +66,15 @@ tests:
           path: spec.template.spec.containers[0].readinessProbe.httpGet.port
           value: health
 
-  - it: uses proto+gzip, larger batches, bounded sending_queue, and 1s memory_limiter on the Deployment collector
+  - it: uses proto+gzip, exporter batching, byte-bounded sending_queue, and 1s memory_limiter on the Deployment collector
     template: templates/configmap-deployment.yaml
     asserts:
-      - matchRegex:
+      - notMatchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n  batch:\\n    send_batch_size: 2048\\n    send_batch_max_size: 4096\\n"
+          pattern: "\\n  batch:\\n"
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n        - batch\\n"
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: "\\n  memory_limiter:\\n    check_interval: 1s\\n"
@@ -72,7 +86,39 @@ tests:
           pattern: "encoding: json"
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "sending_queue:\\n\\s+enabled: true\\n\\s+num_consumers: 10\\n\\s+queue_size: 512\\n"
+          pattern: "sending_queue:\\n\\s+enabled: true\\n\\s+num_consumers: 10\\n\\s+sizer: bytes\\n\\s+queue_size: 134217728\\n\\s+batch:\\n\\s+sizer: items\\n\\s+flush_timeout: 10s\\n\\s+min_size: 2048\\n\\s+max_size: 4096\\n"
+
+  - it: keeps the batch processor and request-sized queue when upgrading with --reuse-values on collector 0.96.0
+    templates:
+      - templates/configmap-daemonset.yaml
+      - templates/configmap-deployment.yaml
+    set:
+      image.tag: 0.96.0
+    asserts:
+      - template: templates/configmap-daemonset.yaml
+        matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  batch:\\n    send_batch_size: 1024\\n    send_batch_max_size: 4096\\n"
+      - template: templates/configmap-daemonset.yaml
+        matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n        - batch\\n"
+      - template: templates/configmap-daemonset.yaml
+        matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "sending_queue:\\n\\s+enabled: true\\n\\s+num_consumers: 5\\n\\s+queue_size: 256\\n\\s+retry_on_failure:\\n"
+      - template: templates/configmap-deployment.yaml
+        matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n  batch:\\n    send_batch_size: 2048\\n    send_batch_max_size: 4096\\n"
+      - template: templates/configmap-deployment.yaml
+        matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n        - batch\\n"
+      - template: templates/configmap-deployment.yaml
+        matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "sending_queue:\\n\\s+enabled: true\\n\\s+num_consumers: 10\\n\\s+queue_size: 512\\n\\s+retry_on_failure:\\n"
 
   - it: avoids blanket pod labelmap on Istio and CSI scrape jobs
     template: templates/configmap-deployment.yaml

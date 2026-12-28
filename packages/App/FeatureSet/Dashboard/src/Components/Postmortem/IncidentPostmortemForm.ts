@@ -7,8 +7,10 @@ import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 
 /*
  * The incident postmortem's form: what the postmortem says, then whether it
- * goes on the status page. The card's Edit Postmortem Note and the editor a
- * template or an AI draft opens in are this one form.
+ * goes on the status page. What it says is written on the postmortem's page
+ * now, together (#12072): the Publishing card edits the rest of it, the
+ * same fields without the note (INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS,
+ * below), and writing the postmortem takes what this whole form takes.
  */
 export const INCIDENT_POSTMORTEM_FORM_STEPS: Array<FormStep<Incident>> = [
   { title: "Postmortem", id: "postmortem" },
@@ -177,3 +179,20 @@ export const INCIDENT_POSTMORTEM_FORM_FIELDS: Fields<Incident> = [
     showIf: isPublishing,
   },
 ];
+
+/*
+ * The postmortem's publishing, now that what it says is written on its page,
+ * together (#12072): its attachments and whether the status page shows it -
+ * the form above without the note, on one page: two fields, and the two
+ * publishing asks only while it is switched on.
+ */
+export const INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS: Fields<Incident> =
+  INCIDENT_POSTMORTEM_FORM_FIELDS.filter(
+    (field: Fields<Incident>[number]): boolean => {
+      return !(field.field && "postmortemNote" in field.field);
+    },
+  ).map((field: Fields<Incident>[number]): Fields<Incident>[number] => {
+    const withoutStep: Fields<Incident>[number] = { ...field };
+    delete withoutStep.stepId;
+    return withoutStep;
+  });

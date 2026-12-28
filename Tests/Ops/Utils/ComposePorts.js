@@ -10,6 +10,9 @@ const fs = require("fs");
 const path = require("path");
 const yaml = require("js-yaml");
 const { spawnSync } = require("child_process");
+const {
+  withoutRegistryPrefix,
+} = require("../../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 
@@ -80,7 +83,8 @@ function imageName(image) {
     return "";
   }
 
-  const withoutDigest = image.split("@")[0];
+  // Without the ${IMAGE_REGISTRY:+...} the compose files write in front (#12978).
+  const withoutDigest = withoutRegistryPrefix(image).split("@")[0];
   const lastSegment = withoutDigest.split("/").pop();
 
   return lastSegment.split(":")[0].toLowerCase();

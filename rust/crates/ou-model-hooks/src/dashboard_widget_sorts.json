@@ -1,0 +1,388 @@
+{
+  "sortedByOwnColumns": ["Table","DataSourceTable"],
+  "widgets": {
+    "MonitorList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"disableActiveMonitoring","whenDescending":"ASC","bothWays":true},{"path":"currentMonitorStatus.priority","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"type","fields":[{"path":"monitorType","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "IncidentList": {
+      "defaultSort": "declared:desc",
+      "thenBy": [{"path":"createdAt","order":"DESC"}],
+      "columns": [
+        {"key":"title","fields":[{"path":"title","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"state","fields":[{"path":"currentIncidentState.order","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"severity","fields":[{"path":"incidentSeverity.order","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"declared","fields":[{"path":"createdAt","whenDescending":"DESC"}]}
+      ]
+    },
+    "AlertList": {
+      "defaultSort": "created:desc",
+      "thenBy": [{"path":"createdAt","order":"DESC"}],
+      "columns": [
+        {"key":"title","fields":[{"path":"title","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"state","fields":[{"path":"currentAlertState.order","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"severity","fields":[{"path":"alertSeverity.order","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"created","fields":[{"path":"createdAt","whenDescending":"DESC"}]}
+      ]
+    },
+    "SloList": {
+      "defaultSort": "errorBudget:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"isEnabled","whenDescending":"DESC","bothWays":true},{"path":"errorBudgetRemainingPercentage","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"sli","fields":[{"path":"isEnabled","whenDescending":"DESC","bothWays":true},{"path":"currentSliPercentage","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"errorBudget","fields":[{"path":"isEnabled","whenDescending":"DESC","bothWays":true},{"path":"errorBudgetRemainingPercentage","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"burnRate","fields":[{"path":"isEnabled","whenDescending":"DESC","bothWays":true},{"path":"currentBurnRate","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "HostList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"otelCollectorStatus","whenDescending":"DESC"}]},
+        {"key":"os","fields":[{"path":"osType","whenDescending":"DESC","nullsLast":true},{"path":"osVersion","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"lastSeen","fields":[{"path":"lastSeenAt","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "KubernetesPodList": {
+      "defaultSort": "namespace:asc",
+      "thenBy": [{"path":"namespaceKey","order":"ASC","nullsLast":true},{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"namespace","fields":[{"path":"namespaceKey","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"phase","ranks":{"ranks":[{"phase":{"_type":"Includes","value":["Failed"]}},{"phase":{"_type":"Includes","value":["Unknown"]}},{"phase":{"_type":"Includes","value":["Pending"]}},{"phase":{"_type":"Includes","value":["Running","Succeeded"]}}],"unranked":[{"phase":{"_type":"IncludesNone","value":["Failed","Unknown","Pending","Running","Succeeded"]}},{"phase":{"_type":"IsNull"}}]}},
+        {"key":"cluster","fields":[{"path":"kubernetesCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "KubernetesNodeList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"namespaceKey","order":"ASC","nullsLast":true},{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"isReady","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"kubernetesCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "KubernetesNamespaceList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"namespaceKey","order":"ASC","nullsLast":true},{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"kubernetesCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "KubernetesDeploymentList": {
+      "defaultSort": "namespace:asc",
+      "thenBy": [{"path":"namespaceKey","order":"ASC","nullsLast":true},{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"namespace","fields":[{"path":"namespaceKey","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"kubernetesCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "KubernetesStatefulSetList": {
+      "defaultSort": "namespace:asc",
+      "thenBy": [{"path":"namespaceKey","order":"ASC","nullsLast":true},{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"namespace","fields":[{"path":"namespaceKey","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"kubernetesCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "KubernetesDaemonSetList": {
+      "defaultSort": "namespace:asc",
+      "thenBy": [{"path":"namespaceKey","order":"ASC","nullsLast":true},{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"namespace","fields":[{"path":"namespaceKey","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"kubernetesCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "KubernetesJobList": {
+      "defaultSort": "namespace:asc",
+      "thenBy": [{"path":"namespaceKey","order":"ASC","nullsLast":true},{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"namespace","fields":[{"path":"namespaceKey","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"kubernetesCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "KubernetesCronJobList": {
+      "defaultSort": "namespace:asc",
+      "thenBy": [{"path":"namespaceKey","order":"ASC","nullsLast":true},{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"namespace","fields":[{"path":"namespaceKey","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"kubernetesCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "DockerHostList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"otelCollectorStatus","whenDescending":"DESC"}]},
+        {"key":"containers","fields":[{"path":"containersRunning","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"os","fields":[{"path":"osType","whenDescending":"DESC","nullsLast":true},{"path":"osVersion","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "PodmanHostList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"otelCollectorStatus","whenDescending":"DESC"}]},
+        {"key":"containers","fields":[{"path":"containersRunning","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"os","fields":[{"path":"osType","whenDescending":"DESC","nullsLast":true},{"path":"osVersion","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "DockerContainerList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"image","fields":[{"path":"imageName","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cpu","fields":[{"path":"latestCpuPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"memory","fields":[{"path":"latestMemoryBytes","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"dockerHost.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "PodmanContainerList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"image","fields":[{"path":"imageName","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cpu","fields":[{"path":"latestCpuPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"memory","fields":[{"path":"latestMemoryBytes","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"podmanHost.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "DockerImageList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"dockerHost.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "PodmanImageList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"podmanHost.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "DockerNetworkList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"driver","fields":[{"path":"state","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"dockerHost.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "PodmanNetworkList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"driver","fields":[{"path":"state","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"podmanHost.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "DockerVolumeList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"driver","fields":[{"path":"state","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"dockerHost.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "PodmanVolumeList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"driver","fields":[{"path":"state","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"podmanHost.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "ProxmoxNodeList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"isUp","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"cpu","fields":[{"path":"latestCpuPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"memory","fields":[{"path":"latestMemoryPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"proxmoxCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "ProxmoxGuestList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"vmid","fields":[{"path":"vmid","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"type","fields":[{"path":"guestType","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"isUp","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"node","fields":[{"path":"parentNodeName","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"proxmoxCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "VMwareHostList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cpu","fields":[{"path":"latestCpuPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"memory","fields":[{"path":"latestMemoryPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"clusterName","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"vcenter","fields":[{"path":"vmwareVCenter.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "VMwareVirtualMachineList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"power","fields":[{"path":"isPoweredOn","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"cpu","fields":[{"path":"latestCpuPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"memory","fields":[{"path":"latestMemoryPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"hostName","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"vcenter","fields":[{"path":"vmwareVCenter.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "XcpNgHostList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","ranks":{"ranks":[{"isUp":false},{"isUp":true,"isEnabled":false},{"isUp":true,"isEnabled":true}],"unranked":[{"isUp":{"_type":"IsNull"}},{"isUp":true,"isEnabled":{"_type":"IsNull"}}]}},
+        {"key":"cpu","fields":[{"path":"latestCpuPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"memory","fields":[{"path":"latestMemoryPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"pool","fields":[{"path":"xcpNgPool.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "XcpNgVmList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"isUp","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"cpu","fields":[{"path":"latestCpuPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"memory","fields":[{"path":"latestMemoryPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"parentHostName","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"pool","fields":[{"path":"xcpNgPool.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "DockerSwarmNodeList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"role","fields":[{"path":"role","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"isReady","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"cpu","fields":[{"path":"latestCpuPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"memory","fields":[{"path":"latestMemoryPercent","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"dockerSwarmCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "DockerSwarmServiceList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"mode","fields":[{"path":"serviceMode","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"replicas","fields":[{"path":"runningReplicas","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","fields":[{"path":"isReady","whenDescending":"ASC","nullsLast":true}]},
+        {"key":"image","fields":[{"path":"image","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "CephOsdList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"externalId","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"externalId","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"host","fields":[{"path":"hostname","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"state","ranks":{"ranks":[{"isUp":false,"isIn":true},{"isUp":true,"isIn":false},{"isUp":false,"isIn":false},{"isUp":true,"isIn":true}],"unranked":[{"isUp":{"_type":"IsNull"}},{"isUp":{"_type":"NotNull"},"isIn":{"_type":"IsNull"}}]}},
+        {"key":"cluster","fields":[{"path":"cephCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "CephPoolList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"stored","fields":[{"path":"storedBytes","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"objects","fields":[{"path":"objects","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"cluster","fields":[{"path":"cephCluster.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "StorageArrayVolumeList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"used","fields":[{"path":"usedBytes","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"array","fields":[{"path":"storageArray.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "StorageArrayHardwareList": {
+      "defaultSort": "name:asc",
+      "thenBy": [{"path":"name","order":"ASC","nullsLast":true}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"type","fields":[{"path":"kind","whenDescending":"DESC","nullsLast":true},{"path":"componentType","whenDescending":"DESC","nullsLast":true}]},
+        {"key":"status","ranks":{"ranks":[{"status":{"_type":"Includes","value":["critical","failed","missing","unhealthy"]}},{"status":{"_type":"Includes","value":["degraded","unknown","unrecognized","not ready"]}},{"status":{"_type":"IncludesNone","value":["critical","failed","missing","unhealthy","degraded","unknown","unrecognized","not ready"]}}],"unranked":[{"status":{"_type":"IsNull"}}]}},
+        {"key":"array","fields":[{"path":"storageArray.name","whenDescending":"DESC","nullsLast":true}]}
+      ]
+    },
+    "TraceList": {
+      "defaultSort": "time:desc",
+      "thenBy": [{"path":"startTime","order":"DESC"}],
+      "columns": [
+        {"key":"name","fields":[{"path":"name","whenDescending":"DESC"}]},
+        {"key":"duration","fields":[{"path":"durationUnixNano","whenDescending":"DESC"}]},
+        {"key":"status","fields":[{"path":"statusCode","whenDescending":"DESC"}]},
+        {"key":"time","fields":[{"path":"startTime","whenDescending":"DESC"}]}
+      ]
+    },
+    "SecurityEventsList": {
+      "defaultSort": "time:desc",
+      "thenBy": [{"path":"time","order":"DESC"}],
+      "columns": [
+        {"key":"time","fields":[{"path":"time","whenDescending":"DESC"}]},
+        {"key":"severity","fields":[{"path":"severityId","whenDescending":"DESC"}]},
+        {"key":"class","fields":[{"path":"className","whenDescending":"DESC"}]},
+        {"key":"host","fields":[{"path":"principalHost","whenDescending":"DESC"}]}
+      ]
+    },
+    "TraceTable": {
+      "defaultSort": "count:desc",
+      "thenBy": [],
+      "columns": [
+        {"key":"group"},
+        {"key":"count"},
+        {"key":"errorCount"},
+        {"key":"avg"},
+        {"key":"p50"},
+        {"key":"p90"},
+        {"key":"p95"},
+        {"key":"p99"},
+        {"key":"min"},
+        {"key":"max"}
+      ]
+    }
+  }
+}

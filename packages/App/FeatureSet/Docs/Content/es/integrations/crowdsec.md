@@ -147,7 +147,7 @@ Cómo se crea un baneo, y cómo termina:
 
 - Cada bloqueo es una decisión de baneo, creada como la crea `cscli decisions add`, con el escenario `oneuptime/blocklist`. CrowdSec la guarda como una decisión manual, así que nunca se comparte con la Central API de CrowdSec, salvo que compartas las decisiones manuales. OneUptime solo lee y elimina sus propios baneos, nunca uno que creó una persona o CrowdSec.
 - Un bloqueo con final es un baneo hasta exactamente ese final, y CrowdSec lo levanta entonces por sí solo, pueda OneUptime llegar a él o no. Un bloqueo hasta que se levante es un baneo de 7 días, que se renueva cuando quedan 3 días o menos, así que un baneo que OneUptime ya no mantiene termina en una semana.
-- **Levantar** elimina el baneo en la siguiente pasada, en menos de un minuto. Un baneo eliminado en CrowdSec, con `cscli decisions delete` o un vaciado, se vuelve a crear en la siguiente pasada mientras dure el bloqueo.
+- **Levantar** elimina el baneo en menos de un minuto. Un baneo eliminado en CrowdSec, con `cscli decisions delete` o un vaciado, se vuelve a crear en pocos minutos mientras dure el bloqueo.
 - Una dirección o un rango de una de las listas de permitidos de CrowdSec nunca se banea: el bloqueo lo muestra como no aplicado allí, nombrando la lista de permitidos, y un baneo ya creado se elimina en cuanto una lista de permitidos contiene la dirección.
 - Las direcciones propias de tu proyecto, como tus **Proxies de confianza**, balanceadores de carga y redes perimetrales, nunca se bloquean en ningún sitio, tampoco en CrowdSec. Cuando el propio CrowdSec banea una, OneUptime lo avisa (consulta [Cuando CrowdSec banea una de tus propias direcciones](#cuando-crowdsec-banea-una-de-tus-propias-direcciones)).
 - No se envía a CrowdSec un dominio, una URL ni un archivo.
@@ -276,7 +276,7 @@ Las listas son de CrowdSec: puedes usarlas en tus propias herramientas, pero no 
 | **Sign in to the Local API** | `POST /v1/watchers/login` acepta la máquina y su contraseña, o su certificado de cliente, y nombra la máquina con la que inició sesión. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` responde, y cuántas direcciones y rangos contienen. Una Local API anterior a la 1.6.8, que no las tiene, pasa. |
 | **Block with CrowdSec** | Solo con **Bloquear direcciones con CrowdSec** activado: la máquina puede volver a leer las decisiones de OneUptime, y cuántas están en vigor. La comprobación no cambia nada. |
-| **Background workers**, **Security event storage** | El lado del propio OneUptime: un proceso toma los trabajos de la cola Worker, que guardan lo que envía CrowdSec, y el almacén de eventos de seguridad responde. |
+| **Background workers**, **Security event storage** | El lado del propio OneUptime: un proceso toma los trabajos de la cola Worker, que ponen tus bloqueos en CrowdSec, y el almacén de eventos de seguridad, donde se guardan las alertas de CrowdSec, responde. |
 | **Alerts received** | Para una conexión guardada: cuándo llegó la última alerta. Ninguna todavía es un aviso, que explica cómo enviar una alerta de prueba. |
 
 Una prueba nunca banea ni elimina nada. **Copiar informe** copia la lista de comprobaciones como JSON, sin la contraseña ni tokens.
@@ -317,7 +317,7 @@ Pasa el cursor sobre su **Aplicado en**: nombra una lista de permitidos que cont
 :::
 
 :::details CrowdSec envía sus alertas, pero no se guarda ninguna
-Lo que envía CrowdSec lo guardan los workers en segundo plano: en una instalación autoalojada con `DISABLE_QUEUE_WORKERS=true` en la aplicación y sin un despliegue de workers aparte, las alertas se reciben y nunca se guardan. **Probar conexión** lo muestra como una comprobación **Background workers** fallida. Ponlo en `false`, o ejecuta el despliegue de workers (Helm: `worker.enabled: true`).
+OneUptime guarda lo que envía CrowdSec dentro de la misma solicitud que lo trae, haya o no workers en segundo plano: nada se guarda después. Cuando no puede guardar una alerta, responde `503` con `Retry-After`, y **Probar conexión** muestra una comprobación **Security event storage** fallida. En una instalación autoalojada, comprueba que ClickHouse está en marcha y que la aplicación puede llegar a él.
 :::
 
 ## Próximos pasos

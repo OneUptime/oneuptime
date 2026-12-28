@@ -102,6 +102,8 @@ Incoming Webhook や Teams のワークフロー URL は、このボットのメ
 > [!IMPORTANT]
 > コピーするのはシークレットの **Value** で、**Secret ID** ではありません。値のほうが長い文字列です。
 
+シークレットの有効期限を書き留めておき、期限が切れる前に次のシークレットを作成してください。期限切れのシークレットでは、すべてのプロジェクトでボットが投稿できなくなります。OneUptime のヘルスは 1 日以内にそれを表示します。 [OneUptime のヘルスに Microsoft Teams アプリが動作しないと表示されるとき](#oneuptime-のヘルスに-microsoft-teams-アプリが動作しないと表示されるとき) を参照してください。
+
 ### ステップ 4: Bot Service を作成する
 
 Azure ポータルで **Azure Bot** リソースを作成します。
@@ -390,6 +392,26 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 `MICROSOFT_TEAMS_APP_CLIENT_ID` が GUID でない場合、**アプリマニフェストの Zip をダウンロード** はパッケージの作成を拒否します。Teams はアプリとボットの ID に GUID を求めるためです。アプリ登録の概要ページから **Application (client) ID** をコピーし直して設定し、構成を反映してください。
+
+### OneUptime のヘルスに Microsoft Teams アプリが動作しないと表示されるとき
+
+ボットは、どのプロジェクトのために投稿する前にも、`MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET`、`MICROSOFT_TEAMS_APP_TENANT_ID` で Microsoft Entra ID にサインインします。Entra がこのサインインを拒否すると、すべてのプロジェクトの Teams への投稿が一斉に失敗します。OneUptime は最初に失敗した投稿で気づき、さらにアプリ自体を 1 日に 1 回（失敗している間は 1 時間に 1 回）確認するため、何も投稿されていなくても、Admin Dashboard の **OneUptime のヘルス** と **サーバーの設定** に 1 日以内に表示されます。`npm run doctor` も Entra のコード付きで同じ検出事項を表示します。
+
+| Entra のコード | 意味 | 対処法 |
+| --- | --- | --- |
+| `AADSTS7000222` | クライアントシークレットの有効期限が切れています。 | アプリ登録で **Certificates & secrets** を開き、 [ステップ 3](#ステップ-3-クライアントシークレットを作成する) のように新しいクライアントシークレットを作成します。`MICROSOFT_TEAMS_APP_CLIENT_SECRET` をその **Value** に設定し、 [ステップ 6](#ステップ-6-oneuptime-の環境変数を設定する) のように設定を適用します。 |
+| `AADSTS7000215` | シークレットがアプリのものではありません。よくあるのは、 **Value** ではなく **Secret ID** をコピーした場合です。 | `MICROSOFT_TEAMS_APP_CLIENT_SECRET` をシークレットの **Value** に設定します。 |
+| `AADSTS700016` | テナントに、このクライアント ID のアプリがありません。 | `MICROSOFT_TEAMS_APP_CLIENT_ID` を **Application (client) ID** に、`MICROSOFT_TEAMS_APP_TENANT_ID` を **Directory (tenant) ID** に設定します。どちらもアプリの **Overview** にあります。 |
+| `AADSTS90002` または `AADSTS900023` | Entra はその ID のテナントを知りません。 | `MICROSOFT_TEAMS_APP_TENANT_ID` を、アプリの **Overview** にある **Directory (tenant) ID** に設定します。 |
+| `AADSTS7000112` | アプリが無効になっています。 | **Enterprise applications** でアプリの **Properties** を開き、 **Enabled for users to sign-in?** を Yes にします。 |
+
+そのほかのコードは、Entra 自身の説明の最初の文とともに表示されます。この検出事項は、次にサインインが成功したとき（次の投稿か、次の 1 時間ごとの確認）に消えます。
+
+Bot Framework が Microsoft Teams ボットを拒否していると OneUptime のヘルスに表示された場合、Entra はボットをサインインさせていますが、Bot Framework がその投稿を `401` または `BotNotRegistered` で拒否しています。Azure Bot が、これらの設定で指定したアプリを受け付けていません。Azure Portal で Azure Bot を開いてください。その **Configuration** には **Microsoft App ID** として `MICROSOFT_TEAMS_APP_CLIENT_ID`、**App Tenant ID** として `MICROSOFT_TEAMS_APP_TENANT_ID` が表示され、アプリの種類は [ステップ 4](#ステップ-4-bot-service-を作成する) のとおり **Single Tenant** である必要があります。また、[ステップ 5](#ステップ-5-ボットに-microsoft-teams-チャネルを追加する) のとおり **Channels** に **Microsoft Teams** が含まれている必要があります。どのプロジェクトもこの 1 つのボットとして投稿するため、このことでプロジェクトの Microsoft Teams カードに印は付きません。接続し直しても解決しません。この検出事項は、次に投稿が届いた時点で消えます。
+
+Microsoft Teams がこのサーバーに別のアプリ ID 宛てのメッセージ、または別の Azure クラウドの Bot Framework からのメッセージを送っていると OneUptime のヘルスに表示された場合、ボットは Teams から届くすべて（カードのボタンの操作、ボットへのメッセージ、ボットのチャットへの追加）を `401` で拒否しています。Entra は引き続きボットをサインインさせるため、アプリの確認だけではこのことはわかりません。OneUptime が数えるのは、Bot Framework が署名し、ここのプロジェクトが接続している Microsoft 365 組織から届いたメッセージだけで、3 件が拒否され、それ以降 1 件も受け付けられていない場合に表示します。別のアプリ ID の場合は、**Messaging endpoint** がこのサーバーになっている Azure Bot を開いてください。その **Configuration** に、メッセージの宛先の **Microsoft App ID** が表示されます。検出事項が示すのもこの ID です。`MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET`、`MICROSOFT_TEAMS_APP_TENANT_ID` をそのアプリの登録の値に設定し、 [ステップ 6](#ステップ-6-oneuptime-の環境変数を設定する) のように設定を適用します。別のクラウドの場合は、 [米国政府向けクラウド](#米国政府向けクラウド) のように、`MICROSOFT_TEAMS_CLOUD` を Azure Bot があるクラウドに設定します。この検出事項は、ボットが Teams からの次のメッセージを受け付けた時点で消えます。ボットにメッセージを 1 件送ってください。
+
+OneUptime が Microsoft Teams アプリを確認できなかったとサーバーの設定に表示される場合は、Entra から応答がありませんでした。送信プロキシやネットワークがリクエストを拒否したか、Entra が利用できなかったということで、認証情報については何もわかりません。サーバーが `login.microsoftonline.com`（米国政府向けクラウドでは `login.microsoftonline.us`）に、送信プロキシがある場合はそれを経由して到達できることを確認してください。ボットはプロキシの経路でトークンを要求します。
 
 ### 接続が完了しなかった
 

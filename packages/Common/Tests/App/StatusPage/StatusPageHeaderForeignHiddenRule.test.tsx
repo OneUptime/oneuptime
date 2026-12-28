@@ -207,7 +207,7 @@ describe("status page header links with a foreign .hidden rule on the page", () 
           WITH_FOREIGN_HIDDEN_RULE,
         ),
       ).toBe(
-        'hidden at 1917px with a foreign .hidden rule on the page by <div class="hidden md:flex md:items-center md:gap-5">',
+        'hidden at 1917px with a foreign .hidden rule on the page by <div class="hidden md:flex md:items-center md:gap-1">',
       );
 
       // On a clean page the old row was fine, which is why nobody saw it.

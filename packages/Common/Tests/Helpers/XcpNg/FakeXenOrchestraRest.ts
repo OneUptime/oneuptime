@@ -36,7 +36,7 @@ import path from "path";
 
 export const XO_REST_FIXTURES_DIR: string = path.resolve(
   __dirname,
-  "../../Server/Utils/Telemetry/Fixtures/XcpNg/XenOrchestraRest",
+  "../../Fixtures/XcpNg/XenOrchestraRest",
 );
 
 export const LAB_POOL_PRODUCTION: string =

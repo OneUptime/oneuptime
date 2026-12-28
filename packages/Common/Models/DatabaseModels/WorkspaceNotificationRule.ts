@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -13,10 +11,10 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import BaseNotificationRule from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
 import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
+import { NotificationRuleConditionCheckOn } from "../../Types/Workspace/NotificationRules/NotificationRuleConditionCheckOn";
 import Permission from "../../Types/Permission";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
@@ -69,9 +67,6 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
   readableBelowPlan: true,
 })
 @CrudApiEndpoint(new Route("/workspace-notification-rule"))
-@Entity({
-  name: "WorkspaceNotificationRule",
-})
 @TableMetadata({
   tableName: "WorkspaceNotificationRule",
   singularName: "Workspace Notification Rule",
@@ -108,18 +103,6 @@ class WorkspaceNotificationRule extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -143,18 +126,12 @@ class WorkspaceNotificationRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -194,12 +171,6 @@ class WorkspaceNotificationRule extends BaseModel {
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -237,12 +208,6 @@ class WorkspaceNotificationRule extends BaseModel {
     unique: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -283,19 +248,23 @@ class WorkspaceNotificationRule extends BaseModel {
      * one its kind of rule cannot choose (NotificationRuleUpdates
      * .getValidationError). An on-call policy rule's
      * shouldMentionWhoIsOnCall is true or false, and true on no other kind
-     * of rule (getMentionValidationError, issue #7968). The last sentence is
-     * the conditions': the API refuses people, teams and policies of another
-     * project (NotificationRuleConditionIds). No Dashboard form shows this
-     * text: the rule form's steps draw their own words
-     * (hideColumnDescription).
+     * of rule (getMentionValidationError, issue #7968). The last sentences are
+     * the conditions': what the form offers (NotificationRuleConditionUtil
+     * .getCheckOnByEventType, .getConditionTypeByCheckOn), and what the API
+     * takes (workspace_conditions.rs, #20598). An on-call policy rule's names
+     * for the API hold one that OneUptime retired (RetiredNames), so they
+     * are read from their enums. No Dashboard form shows this text: the
+     * rule form's steps draw their own words (hideColumnDescription).
      *
      * A new on-call policy rule that leaves updatesToPost out starts on the
      * key updates, as the Dashboard's does, and an edit that leaves it out
      * keeps the rule's (NotificationRuleUpdates.withNewRuleUpdates,
      * withKeptUpdates, issue #7971): null asks for every update.
+     *
+     * keepChannelTopicUpToDate left out keeps the topic up to date, as the
+     * Dashboard's switch starts (WorkspaceChannelTopicSetting, #13788).
      */
-    description:
-      "The rule, as JSON: the events it is for (filters, filterCondition), where it posts, and for incident, alert, incident episode, alert episode, scheduled maintenance, on-call policy and security case rules, updatesToPost: the updates it posts after the record's first message, any of ResolvedAndReopened, StateChanges, SeverityChanges, PublicNotes, PrivateNotes, Owners, Paging, EpisodeMembers, Postmortem, AI, Edits, CustomFields, Reminders and Other - for an on-call policy rule, any of OnCallNow, OnCallNext, NobodyOnCall, Overrides, PolicyChanges and Owners; for a security case rule, any of PriorityReached, Assigned, ApprovalRequested and ResponseTargets - as its kind of rule allows. null posts every update, and so does leaving it out, except on an on-call policy rule: a new one that leaves it out posts the key updates, OnCallNow and NobodyOnCall, as one made in the Dashboard does, and an edit that leaves it out keeps the updates the rule posts. The first message, and a video call's Join button, are posted whatever it lists. An on-call policy rule that posts OnCallNow can set shouldMentionWhoIsOnCall to true: its hand-off line then mentions the person who comes on call, where they connected their chat account. Owner and On-Call Policy conditions in filters name people, teams and policies of this project by ID.",
+    description: `The rule, as JSON: the events it is for (filters, filterCondition), where it posts (shouldCreateNewChannel, shouldPostToExistingChannel with existingChannelNames, or in Microsoft Teams shouldPostToExistingChat with existingChatIds: at least one), and for incident, alert, incident episode, alert episode, scheduled maintenance, on-call policy and security case rules, updatesToPost: the updates it posts after the record's first message, any of ResolvedAndReopened, StateChanges, SeverityChanges, PublicNotes, PrivateNotes, Owners, Paging, EpisodeMembers, Postmortem, AI, Edits, CustomFields, Reminders and Other - for an on-call policy rule, any of OnCallNow, OnCallNext, NobodyOnCall, Overrides, PolicyChanges and Owners; for a security case rule, any of PriorityReached, Assigned, ApprovalRequested and ResponseTargets - as its kind of rule allows. null posts every update, and so does leaving it out, except on an on-call policy rule: a new one that leaves it out posts the key updates, OnCallNow and NobodyOnCall, as one made in the Dashboard does, and an edit that leaves it out keeps the updates the rule posts. The first message, and a video call's Join button, are posted whatever it lists. An on-call policy rule that posts OnCallNow can set shouldMentionWhoIsOnCall to true: its hand-off line then mentions the person who comes on call, where they connected their chat account. A rule that creates a channel for an incident, alert, episode or scheduled maintenance event in Slack, Mattermost or Matrix keeps the channel's topic (a Mattermost channel's header) up to date with the record's severity, state, Incident Commander and title, unless keepChannelTopicUpToDate is false. A condition in filters has checkOn, the field it checks, conditionType, how it compares, and value, what with. A rule with conditions sets filterCondition to All or Any, for whether all of them have to match or any one; a rule without conditions is for every record. The fields by kind of rule: Incident (Incident Title, Incident Description, Incident Severity, Incident State, Incident Labels, Incident Owner, Monitor Labels, Monitors), Monitor (Monitor Name, Monitor Status, Monitor Type, Monitors, Monitor Labels, Monitor Owner), Alert (Alert Title, Alert Description, Alert Severity, Alert State, Alert Labels, Alert Owner, Monitor Labels, Monitors), Alert Episode (Alert Episode Title, Alert Episode Description, Alert Episode Severity, Alert Episode State, Alert Episode Labels, Alert Episode Owner), Incident Episode (Incident Episode Title, Incident Episode Description, Incident Episode Severity, Incident Episode State, Incident Episode Labels, Incident Episode Owner), Scheduled Maintenance (Scheduled Maintenance Title, Scheduled Maintenance Description, Scheduled Maintenance State, Scheduled Maintenance Labels, Scheduled Maintenance Owner, Monitor Labels, Monitors), ${NotificationRuleEventType.OnCallDutyPolicy} (${NotificationRuleConditionCheckOn.OnCallDutyPolicies}, ${NotificationRuleConditionCheckOn.OnCallDutyPolicyName}, ${NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription}, ${NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels}, ${NotificationRuleConditionCheckOn.OnCallDutyPolicyOwners}), Security Case (Security Case Priority, Security Case Title, Security Case Description, Security Case Status, Security Case Source, Security Case Labels), Security Hunt (Security Hunt Name) and Service Level Objective (SLOs, SLO Labels, SLO Name, Error Budget Policy Change, SLO Status Change, SLO Owner). Titles, descriptions and names compare with a text, by Equal To, Not Equal To, Contains, Not Contains, Starts With or Ends With. Every other field compares with a list, by Contains Any or Not Contains, and labels and monitors also by Contains All. The list holds IDs of this project's records, of people and teams for an owner; for Monitor Type it holds types of monitors, for Security Case Source sources of cases, for Error Budget Policy Change any of Entered a more severe tier, Recovered to a less severe tier, Left every tier, Deployments frozen and Deployments allowed again, and for SLO Status Change any of Became At Risk, Budget exhausted and Healthy again.`,
     required: true,
     unique: false,
     type: TableColumnType.JSON,
@@ -326,11 +295,6 @@ class WorkspaceNotificationRule extends BaseModel {
         "Postmortem",
       ],
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    unique: false,
-    nullable: false,
   })
   public notificationRule?: BaseNotificationRule = undefined;
 
@@ -372,11 +336,6 @@ class WorkspaceNotificationRule extends BaseModel {
     allowedValues: Object.values(NotificationRuleEventType),
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    unique: false,
-    nullable: false,
-  })
   public eventType?: NotificationRuleEventType = undefined;
 
   @ColumnAccessControl({
@@ -416,13 +375,63 @@ class WorkspaceNotificationRule extends BaseModel {
     allowedValues: Object.values(WorkspaceType),
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: false,
-  })
   public workspaceType?: WorkspaceType = undefined;
+
+  /*
+   * Since when a channel the rule posts in has refused its posts (#12939):
+   * archived (is_archived), deleted (channel_not_found), or with the bot
+   * taken out of it (not_in_channel). The connection still works - its own
+   * state is on WorkspaceProjectAuthToken. Written by OneUptime as it
+   * posts; the rule's next post that goes out clears it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectAdmin,
+      Permission.ProjectOwner,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadWorkspaceNotificationRule,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.Date,
+    title: "Broken Since",
+    description:
+      "Since when a channel this rule posts in has refused its posts, for example because it was archived or deleted. Empty while the rule's posts go out. Written by OneUptime; the rule's next post that goes out clears it.",
+  })
+  public brokenSince?: Date = undefined;
+
+  // Which channel, and what the workspace said: "#incidents: is_archived".
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectAdmin,
+      Permission.ProjectOwner,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadWorkspaceNotificationRule,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Broken Reason",
+    description:
+      "The channel that refused this rule's posts and what the workspace answered, in its own words, for example #incidents: is_archived. Empty while the rule's posts go out.",
+  })
+  public brokenReason?: string = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -460,18 +469,6 @@ class WorkspaceNotificationRule extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -507,11 +504,6 @@ class WorkspaceNotificationRule extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

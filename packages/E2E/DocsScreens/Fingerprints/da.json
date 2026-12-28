@@ -274,6 +274,8 @@
   "website-down-summary": {
     "text": [
       "acme-commerce.example er sat op",
+      "Opsætning fuldført",
+      "Alt, hvad du har konfigureret nedenfor, er aktivt og klar til brug.",
       "Tjekket",
       "Hvert 5. minut, fra 2 placeringer.",
       "Når den går ned",
@@ -291,6 +293,7 @@
     ],
     "outline": [
       "heading: acme-commerce.example er sat op",
+      "button: Skjul",
       "heading: Næste trin",
       "link: Vis den på en statusside",
       "link: Få kald via SMS eller telefonopkald",
@@ -299,7 +302,7 @@
       "link: Tilbage til opsætningen"
     ],
     "width": 784,
-    "height": 586
+    "height": 674
   },
   "paging-reach-you": {
     "text": [
@@ -437,6 +440,8 @@
   "paging-summary": {
     "text": [
       "Tilkaldelse er sat op",
+      "Opsætning fuldført",
+      "Alt, hvad du har konfigureret nedenfor, er aktivt og klar til brug.",
       "Hvem der tilkaldes",
       "Hver ny hændelse og advarsel kører \"Standardvagtpolitik\", som tilkalder Ada Lovelace (e-mail, SMS og telefonopkald med det samme).",
       "Hvis ingen svarer",
@@ -454,6 +459,7 @@
     ],
     "outline": [
       "heading: Tilkaldelse er sat op",
+      "button: Skjul",
       "heading: Næste trin",
       "link: Skiftes med en vagtplan",
       "link: Forbind Slack eller Microsoft Teams",
@@ -464,7 +470,7 @@
       "link: Tilbage til opsætningen"
     ],
     "width": 784,
-    "height": 551
+    "height": 639
   },
   "status-page-pick": {
     "text": [
@@ -519,6 +525,8 @@
   "status-page-summary": {
     "text": [
       "\"Status for Acme Commerce\" er live",
+      "Opsætning fuldført",
+      "Alt, hvad du har konfigureret nedenfor, er aktivt og klar til brug.",
       "Adresse",
       "https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-000000000020",
       "Viser",
@@ -542,6 +550,7 @@
     ],
     "outline": [
       "heading: \"Status for Acme Commerce\" er live",
+      "button: Skjul",
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "heading: Gør den til din egen (valgfrit)",
       "link: Dit eget domæne",
@@ -557,7 +566,7 @@
       "link: Tilbage til opsætningen"
     ],
     "width": 784,
-    "height": 724
+    "height": 812
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -771,6 +780,7 @@
       "Orders DB connection pool"
     ],
     "outline": [
+      "button: Skift alvorlighedsgrad: SEV-2",
       "heading: Checkout API p95 latency above 2s",
       "button: Løs",
       "button: Udgiv opdatering",

@@ -34,6 +34,8 @@ export interface ComponentProps {
   errorBudgetRemainingPercentage: number | undefined | null;
   atRiskThresholdPercentage?: number | undefined | null;
   className?: string | undefined;
+  // Compact variant for inline table cells (slightly slimmer track & tick).
+  isCompact?: boolean | undefined;
 }
 
 /*
@@ -116,7 +118,7 @@ const SloBudgetBar: FunctionComponent<ComponentProps> = (
         }
         aria-valuetext={valueText}
         data-testid="slo-budget-bar-track"
-        className={`h-2 w-full overflow-hidden rounded-full ${trackClassName}`}
+        className={`${props.isCompact ? "h-1.5" : "h-2"} w-full overflow-hidden rounded-full ${trackClassName}`}
       >
         {geometry.isEvaluated && geometry.fillPercent > 0 ? (
           <div
@@ -143,7 +145,9 @@ const SloBudgetBar: FunctionComponent<ComponentProps> = (
            * it stays visible on green, amber and red alike (Theme.css maps
            * ring-white to the card surface in dark mode).
            */
-          className="pointer-events-auto absolute top-1/2 h-3.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-gray-500 ring-2 ring-white"
+          className={`pointer-events-auto absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-gray-500 ring-white ${
+            props.isCompact ? "h-3 w-0.5 ring-1" : "h-3.5 w-1 ring-2"
+          }`}
           style={{ left: `${geometry.markerPercent}%` }}
         ></span>
       ) : (

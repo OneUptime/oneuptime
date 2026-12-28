@@ -14,9 +14,11 @@
 #      name, a name of spaces, a key name alone, or values from before the
 #      option existed (helm upgrade --reuse-values) render byte for byte as the
 #      plain vapid.privateKey does.
-#   2. With vapid.privateKey, every workload that gets VAPID_PRIVATE_KEY gets it
-#      as that value, and the value is written nowhere else: no Secret,
-#      ConfigMap or annotation of the chart holds a copy.
+#   2. With vapid.privateKey, every workload that gets VAPID_PRIVATE_KEY reads
+#      it from the Secret oneuptime-integrations (#12865), and the value is
+#      written nowhere else: no pod spec, other Secret, ConfigMap or
+#      annotation of the chart holds a copy. The nginx gateway, which sends no
+#      web push, gets no VAPID_PRIVATE_KEY at all.
 #   3. With vapid.existingSecret, exactly the same workloads get it, each from
 #      the Secret and none as a plain value; no workload gains or loses it.
 #   4. Both set is refused by helm template itself, saying which to clear.
@@ -37,13 +39,14 @@ SECRET_NAME="oneuptime-vapid"
 SENTINEL="vapid-private-key-sentinel-6e1d0c"
 REFUSAL="vapid.privateKey and vapid.existingSecret.name are both set. Set one of them: to read the VAPID private key from the Secret ${SECRET_NAME}, clear privateKey (--set vapid.privateKey=\"\")."
 
-# The workloads that run the server's env helper (oneuptime.env.runtime) today.
-# A workload in neither this list nor the render fails below, so a new one is
-# looked at rather than quietly given -- or quietly denied -- the key.
+# The workloads that run the server's env helper (oneuptime.env.runtime) today,
+# but the nginx gateway, which sends no web push and is given no private key
+# (#12865). A workload in neither this list nor the render fails below, so a
+# new one is looked at rather than quietly given -- or quietly denied -- the
+# key.
 EXPECTED_WORKLOADS=(
     Deployment@oneuptime-app
     Deployment@oneuptime-home
-    Deployment@oneuptime-nginx
     Deployment@oneuptime-telemetry-writer
     Deployment@oneuptime-test-server
     Deployment@oneuptime-worker
@@ -217,6 +220,34 @@ entries_other_than() {
     done
 }
 
+# The documents of a render that hold <text>, one "<kind>@<metadata.name>" per
+# line: where a credential set in the values ends up (#12865).
+documents_holding() {
+    # documents_holding <manifest> <text>
+    awk -v want="$2" '
+        /^---[[:space:]]*$/ { flush(); next }
+        { doc = doc $0 "\n" }
+        END { flush() }
+        function flush(   kind, name, n, i, lines, line) {
+            if (doc == "" || index(doc, want) == 0) { doc = ""; return }
+            kind = ""; name = ""
+            n = split(doc, lines, "\n")
+            for (i = 1; i <= n; i++) {
+                line = lines[i]
+                if (kind == "" && line ~ /^kind:[[:space:]]/) {
+                    sub(/^kind:[[:space:]]*/, "", line); kind = line
+                }
+                else if (name == "" && line ~ /^  name:[[:space:]]/) {
+                    sub(/^  name:[[:space:]]*/, "", line); name = line
+                }
+            }
+            gsub(/["\047]/, "", name)
+            print kind "@" name
+            doc = ""
+        }
+    ' "$1"
+}
+
 # ---------------------------------------------------------------------------
 # 1. Nothing changes for an install that names no Secret.
 # ---------------------------------------------------------------------------
@@ -250,7 +281,7 @@ check_layout() {
     local label="$1"
     shift
     local plain_dir="${WORK_DIR}/${label}-plain.d" secret_dir="${WORK_DIR}/${label}-secret.d"
-    local plain_with secret_with secret_entries expected missing workload copies entries
+    local plain_with secret_with secret_entries expected missing workload copies
 
     render "${WORK_DIR}/${label}-plain.yaml" "$@" --set "vapid.privateKey=${SENTINEL}"
     render "${WORK_DIR}/${label}-secret.yaml" "$@" --set "vapid.existingSecret.name=${SECRET_NAME}" --set "vapid.publicKey=public-key-for-${label}"
@@ -271,20 +302,25 @@ check_layout() {
     expected="$(printf '%s\n' "${EXPECTED_WORKLOADS[@]}" | sort)"
     assert_eq "[${label}] no other workload gets VAPID_PRIVATE_KEY (a new one must be added to EXPECTED_WORKLOADS on purpose)" "$expected" "$plain_with"
 
-    assert_eq "[${label}] with vapid.privateKey, every entry is that plain value" "" "$(entries_other_than "$plain_dir" "value=${SENTINEL}")"
+    assert_absent "[${label}] the nginx gateway, which sends no web push, gets no VAPID_PRIVATE_KEY" "$plain_with" "Deployment@oneuptime-nginx"
 
-    # The value appears once per entry, and nowhere else in the whole render.
-    entries="$(grep -c -- "- name: VAPID_PRIVATE_KEY" "${WORK_DIR}/${label}-plain.yaml" || true)"
+    assert_eq "[${label}] with vapid.privateKey, every entry reads it from oneuptime-integrations" "" "$(entries_other_than "$plain_dir" "secret=oneuptime-integrations/VAPID_PRIVATE_KEY")"
+
+    # The value is in that Secret once, and nowhere else in the whole render.
     copies="$(grep -c -F -- "$SENTINEL" "${WORK_DIR}/${label}-plain.yaml" || true)"
-    assert_eq "[${label}] the private key is written only into VAPID_PRIVATE_KEY entries, never copied into a Secret, ConfigMap or annotation" "$entries" "$copies"
+    assert_eq "[${label}] the private key is written once" "1" "$copies"
+    assert_eq "[${label}] the private key is written only into the Secret oneuptime-integrations, never into a pod spec, ConfigMap or annotation" "Secret@oneuptime-integrations" "$(documents_holding "${WORK_DIR}/${label}-plain.yaml" "$SENTINEL")"
 
     assert_eq "[${label}] with vapid.existingSecret, exactly the same workloads get VAPID_PRIVATE_KEY" "$plain_with" "$secret_with"
     assert_eq "[${label}] with vapid.existingSecret, every entry reads the operator's Secret, under privateKey" "" "$(entries_other_than "$secret_dir" "secret=${SECRET_NAME}/privateKey")"
     secret_entries="$(entries_other_than "$secret_dir" "every-entry-is-listed")"
     assert_absent "[${label}] with vapid.existingSecret, no workload renders VAPID_PRIVATE_KEY as a plain value" "$secret_entries" ":value="
     assert_absent "[${label}] with vapid.existingSecret, no workload renders a plain value beside the Secret" "$secret_entries" ":both"
-    # Sanity for the two lines above: the entry reader does see plain values.
-    assert_present "[${label}] (the entry reader sees the plain values it is meant to refuse)" "$(entries_other_than "$plain_dir" "every-entry-is-listed")" ":value=${SENTINEL}"
+    # Sanity for the two lines above: the entry reader does see plain values,
+    # as the empty one a render with neither has.
+    render "${WORK_DIR}/${label}-none.yaml" "$@"
+    split_workloads "${WORK_DIR}/${label}-none.yaml" "${WORK_DIR}/${label}-none.d"
+    assert_present "[${label}] (the entry reader sees the plain values it is meant to refuse)" "$(entries_other_than "${WORK_DIR}/${label}-none.d" "every-entry-is-listed")" ":value="
 
     # The public key is no secret: it stays a plain value beside the Secret,
     # written as a quoted YAML string like every env value of the chart.

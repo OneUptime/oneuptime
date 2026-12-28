@@ -144,8 +144,8 @@ function otlpEndpoint(context: GuideContext): string {
 }
 
 /*
- * The exporter and the batch processor every guide's collector shares. The
- * token is read from ONEUPTIME_TOKEN, which `docker run -e` sets, so it is
+ * The exporter every guide's collector shares, with exporter-level batching.
+ * The token is read from ONEUPTIME_TOKEN, which `docker run -e` sets, so it is
  * never written into the configuration file.
  */
 function exporterLines(context: GuideContext): Array<string> {
@@ -155,6 +155,10 @@ function exporterLines(context: GuideContext): Array<string> {
     `    endpoint: ${otlpEndpoint(context)}`,
     "    headers:",
     "      x-oneuptime-token: ${env:ONEUPTIME_TOKEN}",
+    "    sending_queue:",
+    "      sizer: items",
+    "      queue_size: 100000",
+    "      batch: {}",
   ];
 }
 
@@ -285,9 +289,6 @@ export function getAzureMonitorCollectorConfig(context: GuideContext): string {
       "    # Series Azure returns per metric and resource (default 10).",
       "    maximum_number_of_records_per_resource: 50",
       "",
-      "processors:",
-      "  batch: {}",
-      "",
       ...exporterLines(context),
       "",
       "service:",
@@ -295,7 +296,6 @@ export function getAzureMonitorCollectorConfig(context: GuideContext): string {
       "  pipelines:",
       "    metrics:",
       "      receivers: [azure_monitor]",
-      "      processors: [batch]",
       "      exporters: [otlphttp/oneuptime]",
     ].join("\n"),
   );
@@ -425,16 +425,12 @@ export function getAwsCloudWatchCollectorConfig(context: GuideContext): string {
       "receivers:",
       ...receivers,
       "",
-      "processors:",
-      "  batch: {}",
-      "",
       ...exporterLines(context),
       "",
       "service:",
       "  pipelines:",
       "    metrics:",
       `      receivers: [${AWS_POLLING_EXAMPLE_NAMESPACES.map(awsReceiverName).join(", ")}]`,
-      "      processors: [batch]",
       "      exporters: [otlphttp/oneuptime]",
     ].join("\n"),
   );
@@ -565,9 +561,6 @@ export function getAwsMetricStreamsCollectorConfig(
       "      cert_file: /etc/otelcol-contrib/tls/server.crt",
       "      key_file: /etc/otelcol-contrib/tls/server.key",
       "",
-      "processors:",
-      "  batch: {}",
-      "",
       ...exporterLines(context),
       "",
       "service:",
@@ -575,7 +568,6 @@ export function getAwsMetricStreamsCollectorConfig(
       "  pipelines:",
       "    metrics:",
       "      receivers: [awsfirehose]",
-      "      processors: [batch]",
       "      exporters: [otlphttp/oneuptime]",
     ].join("\n"),
   );
@@ -678,16 +670,12 @@ export function getGoogleCloudMonitoringCollectorConfig(
         return `      - metric_descriptor_filter: 'metric.type = starts_with("${prefix}")'`;
       }),
       "",
-      "processors:",
-      "  batch: {}",
-      "",
       ...exporterLines(context),
       "",
       "service:",
       "  pipelines:",
       "    metrics:",
       "      receivers: [googlecloudmonitoring]",
-      "      processors: [batch]",
       "      exporters: [otlphttp/oneuptime]",
     ].join("\n"),
   );

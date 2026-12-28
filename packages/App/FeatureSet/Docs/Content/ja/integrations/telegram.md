@@ -106,6 +106,7 @@ Telegram は 1 つのボットが送る速度を、特にグループに対し�
 ## 次のステップ
 
 :::cards
+- [Telegram 統合](/docs/self-hosted/telegram-integration): セルフホストサーバーに Telegram ボットを接続して個人向けのオンコール通知を受け取ります。
 - [ワークフロー コンポーネント](/docs/workflows/components#telegram): ステップの各設定と、出力の意味。
 - [Discord](/docs/integrations/discord): 同じことを Discord のチャンネルで。
 - [ワークフロー 実行履歴](/docs/workflows/runs-and-logs): ワークフローの各実行で何が起きたかを確認します。

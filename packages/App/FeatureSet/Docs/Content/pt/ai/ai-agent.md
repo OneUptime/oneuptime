@@ -73,7 +73,7 @@ Para continuar, escreva na caixa embaixo, que fica à vista enquanto a conversa 
 
 Quem pode ler um repositório lê as tarefas dele. Pedir à IA, responder e parar uma tarefa exigem permissão para editar o repositório, assim como ver o diff de uma alteração: os demais veem quais arquivos mudaram. As tarefas que o OneUptime inicia por conta própria (abaixo) também ficam no repositório delas, como conversas em que você pode responder.
 
-Uma tarefa sobre um incidente ou alerta privado, iniciada a partir da investigação dele ou de uma das correções dele, só é lida, com as respostas e o pull request dela, por quem pode ler o registro e, depois que o registro é excluído, só pelos Proprietários do projeto e Administradores do projeto. Para os demais, as listas, filtros, buscas e contagens do repositório a deixam de fora. Veja [Incidentes, alertas e episódios privados](/docs/permissions/index#incidentes-alertas-e-episódios-privados).
+Uma tarefa sobre um incidente ou alerta privado, iniciada a partir da investigação dele ou de uma das correções dele, só é lida, com as respostas e o pull request dela, por quem pode ler o registro e, depois que o registro é excluído, só pelos Proprietários do projeto e Administradores do projeto. Uma tarefa sobre uma exceção, um insight de IA ou os registros, os traces ou o desempenho de um serviço é lida por quem pode ler o serviço ou outro recurso de que ela trata e, depois que a exceção ou o insight é excluído, só pelos Proprietários do projeto e Administradores do projeto. O mesmo vale para uma tarefa cujo pedido ou cujas respostas levam uma exceção, um monitor ou os registros ou um perfil de desempenho de um serviço. O que a OneUptime AI faz depois no pull request de uma dessas tarefas, como uma avaliação ou uma revisão, é lido pelas mesmas pessoas. Para os demais, as listas, filtros, buscas e contagens do repositório a deixam de fora. Veja [Incidentes, alertas e episódios privados](/docs/permissions/index#incidentes-alertas-e-episódios-privados).
 
 O mesmo vale para uma tarefa que contém um incidente ou alerta privado: uma pedida com ele como contexto, uma à qual uma resposta o adicionou e a tarefa de uma ação de acompanhamento de um post-mortem. Uma tarefa que contém vários só é lida por quem pode ler todos eles. A caixa de diálogo que adiciona um incidente ou alerta a um pedido diz isso.
 
@@ -100,7 +100,7 @@ flowchart TB
 6. Em um Runner próprio, o agente de código compila e testa a alteração como diz o `AGENTS.md` do repositório antes de qualquer commit, e corrige o que falha (veja [Verificação antes do pull request](#verificação-antes-do-pull-request)).
 7. O Runner faz o commit, envia o branch, abre o pull request (para um pedido, só quando alterou código) e apaga o espaço de trabalho.
 
-A página de onde a tarefa foi iniciada mostra o status dela ao vivo. Toda tarefa aparece no repositório dela, em **Produtos → Código**: a página dela é a conversa, e o **Registro** de cada turno tem uma linha para cada arquivo que o Runner leu ou escreveu e cada comando que executou.
+A página de onde a tarefa foi iniciada mostra o status dela ao vivo. Toda tarefa aparece no repositório dela, em **Produtos → Código**: a página dela é a conversa, e o **Registro** de cada turno tem uma linha para cada chamada ao LLM, cada arquivo que o Runner leu ou escreveu e cada comando que executou.
 
 Uma execução faz quantas chamadas ao LLM e consultas de telemetria de produção o seu trabalho precisar, dentro do seu tempo limite: 120 minutos, a menos que o projeto defina outro. O projeto pode limitar mais cada execução em **Limites por execução**, em **Mais configurações** de **Configurações do projeto → IA → Recursos de IA**; uma execução que atinge um limite termina com um resumo do trabalho feito até ali. Um Runner anterior a esta versão ainda interrompe uma execução em 40 chamadas ao LLM e 100.000 tokens de saída: atualize-o para remover esses limites. As execuções de correção também contam para os limites diários de IA do projeto, quando o projeto os define.
 
@@ -322,7 +322,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=<your-oneuptime-url> \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 ### Escolha-o para o repositório
@@ -382,7 +382,11 @@ A tarefa falha e diz qual servidor recusou as credenciais com que o OneUptime en
 
 ## Privacidade
 
-O clone do seu repositório fica em um espaço de trabalho dentro do contêiner do Runner e é apagado quando a execução termina, com sucesso ou não. O Runner nunca tem a chave de API do seu provedor de LLM: o servidor do OneUptime faz as chamadas ao LLM por ele, e também executa as consultas de telemetria de produção. O OneUptime não guarda o seu repositório e não treina com o seu código. O log da tarefa guarda os primeiros 300 caracteres da saída de cada passo, para você poder verificar o que o Runner fez, e isso pode incluir trechos de código. Execute um Runner auto-hospedado com o seu próprio provedor de LLM (Ollama local incluído), e o seu código nunca sai da sua infraestrutura.
+O clone do seu repositório fica em um espaço de trabalho dentro do contêiner do Runner e é apagado quando a execução termina, com sucesso ou não. O Runner nunca tem a chave de API do seu provedor de LLM: o servidor do OneUptime faz as chamadas ao LLM por ele, e também executa as consultas de telemetria de produção. O OneUptime não guarda o seu repositório e não treina com o seu código.
+
+Para você poder verificar o que a IA fez, o **Registro** de cada turno guarda trechos do seu código: cada mensagem enviada ao modelo, o que o modelo respondeu e o que cada ferramenta recebeu e devolveu. Ele guarda até 20.000 caracteres de cada um, e até 10.000 do que uma ferramenta recebeu. Só Project Owners e Project Admins podem ler esse texto. Todos os outros que podem abrir a tarefa veem cada passo sem ele, e os registros de IA nunca o contêm. O registro é apagado com a tarefa dele: 90 dias após a última mensagem da tarefa, a menos que o administrador de uma instalação de hospedagem própria defina outro prazo. [Retenção de dados](/docs/telemetry/data-retention) diz o que é mantido por mais tempo.
+
+Hospede você mesmo o OneUptime, o Runner e o modelo (com o Ollama, por exemplo), e o seu código nunca sai da sua infraestrutura.
 
 ## Próximos passos
 

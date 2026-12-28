@@ -24,7 +24,7 @@ flowchart TB
 Open **Gepland onderhoud → Onderhoudsagenda**, in het onderdeel **Overzicht** van het zijmenu. **Alle onderhoudsgebeurtenissen** toont dezelfde gebeurtenissen als lijst.
 
 - De agenda opent op deze maand, met vandaag gemarkeerd. **Maand**, **Week** en **Dag** bepalen hoeveel hij toont; blader met de pijlen en ga terug met **Vandaag**. De tijden staan in je eigen tijdzone.
-- Elke gebeurtenis is een blok in de kleur van haar status, en de kleuren van de statussen staan onder de agenda. Klik op een gebeurtenis om haar te openen.
+- Elke gebeurtenis is een blok in de kleur van haar status, en de kleuren van de statussen staan onder de agenda. Klik op een gebeurtenis om er een overzicht van te zien en haar van daaruit te openen. Als je haar status kunt wijzigen, kun je haar daar ook als **Lopend** of **Beëindigd** markeren.
 - De filters boven de agenda werken zoals in de lijst: kies een status, een label of een eigenaar om alleen die gebeurtenissen te zien.
 - Een dag die nog moet komen toont een **+** als je naar zijn week wijst. Die opent **Onderhoudsgebeurtenis aanmaken** met **Begint op** op die dag, op het uur dat het formulier vandaag zou kiezen. Je ziet hem alleen als je gebeurtenissen mag aanmaken.
 - Eén weergave toont tot 500 gebeurtenissen. Een drukkere maand meldt dat: beperk hem met de filters, of kijk naar een week.
@@ -38,7 +38,7 @@ De agendapagina kan ook de gebeurtenissen tonen van agenda's van buiten het proj
 :::steps
 ### De agenda toevoegen
 
-Kies **Externe agenda toevoegen** in het menu **⋯** van de agenda, of open **Gepland onderhoud → Agenda-instellingen**, in het onderdeel **Instellingen** van het zijmenu, en klik op **Externe agenda toevoegen**. Vul **Naam** in en plak de link in **Agendalink**. **Meer velden** bevat haar **Kleur** en **Vernieuwen**, hoe vaak ze wordt gelezen: **Elk uur**, tenzij je iets anders kiest.
+Kies **Externe agenda toevoegen** in het menu **⋯** van de agenda, of open **Gepland onderhoud → Instellingen → Agenda-instellingen**, in het onderdeel **Instellingen** van het zijmenu, en klik op **Externe agenda toevoegen**. Vul **Naam** in en plak de link in **Agendalink**. **Meer velden** bevat haar **Kleur** en **Vernieuwen**, hoe vaak ze wordt gelezen: **Elk uur**, tenzij je iets anders kiest.
 
 ### Controleren dat ze is gelezen
 

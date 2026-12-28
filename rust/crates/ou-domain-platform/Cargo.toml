@@ -1,0 +1,136 @@
+[package]
+name = "ou-domain-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# In-memory store, provider, and recording notifier test doubles excluded from production binaries.
+testkit = []
+# The runs of a test over each store, in memory and on PostgreSQL
+# (`ou_domain_platform::testing`).
+testing = ["testkit", "ou-db-pg/testing", "ou-db-ch/testing", "ou-workers/testkit", "dep:ou-testkit"]
+
+[dependencies]
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+hex.workspace = true
+hickory-resolver.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+md-5.workspace = true
+moka.workspace = true
+mongodb.workspace = true
+ou-ai = { version = "18.8.0", path = "../ou-ai" }
+ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
+ou-base-api.workspace = true
+ou-cache.workspace = true
+ou-code-host.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-data-classifier = { version = "18.8.0", path = "../ou-data-classifier" }
+ou-data-source-reader.workspace = true
+ou-database-agent = { workspace = true, features = ["openssl"] }
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
+# The direct page of the project's security owners at automatic response's hourly limit, and
+# the shift materializer the on-call calendar feeds are rendered from.
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
+ou-i18n.workspace = true
+ou-jobs.workspace = true
+ou-kubernetes.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-markdown.workspace = true
+ou-message-queues.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-mongodb-relay.workspace = true
+ou-monitor.workspace = true
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-oracle-reader.workspace = true
+ou-postgres-relay = { workspace = true, features = ["openssl"] }
+ou-runtime.workspace = true
+ou-sandbox.workspace = true
+ou-schema-ir.workspace = true
+ou-security.workspace = true
+ou-security-connectors.workspace = true
+ou-security-rules.workspace = true
+ou-telemetry.workspace = true
+ou-testkit = { workspace = true, optional = true }
+ou-tz.workspace = true
+ou-wire.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
+ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
+parking_lot.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+regex-automata.workspace = true
+reqwest.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx = { workspace = true, features = ["mysql"] }
+subtle.workspace = true
+thiserror.workspace = true
+tiberius.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tower.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+uuid.workspace = true
+yaml-rust2.workspace = true
+
+[dev-dependencies]
+# What OneUptime AI stores, kept in memory by a test's stand-in.
+ou-ai = { version = "18.8.0", path = "../ou-ai", features = ["testkit"] }
+hmac.workspace = true
+# What OneUptime AI reads a project with, as the server's app gives it to it.
+ou-db-pg = { workspace = true, features = ["testkit"] }
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core", features = ["testkit"] }
+ou-mcp.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+# Runs the notices that are owed to people.
+ou-security = { workspace = true, features = ["testkit"] }
+ou-security-rules = { workspace = true, features = ["testkit"] }
+ou-telemetry = { workspace = true, features = ["testkit"] }
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-cache = { workspace = true, features = ["testing"] }
+ou-domain-platform = { path = ".", features = ["testing"] }
+# A certificate authority of a test's own, trusted by a child process of the test.
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-mongodb-relay = { workspace = true, features = ["testing"] }
+ou-postgres-relay = { workspace = true, features = ["testing"] }
+ou-tls = { workspace = true, features = ["testing"] }
+ou-security-connectors = { workspace = true, features = ["testing"] }
+# The clean-up that archives cloud resources, whose stores and addresses a test looks at after it.
+ou-telemetry-jobs = { version = "18.8.0", path = "../ou-telemetry-jobs" }
+# What a request is answered with, and what the log says of it.
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-testkit = { workspace = true, features = ["mysql"] }
+# The engine that runs the workflow a form started, in a test.
+ou-workflow = { version = "18.8.0", path = "../ou-workflow", features = ["testing"] }
+rcgen.workspace = true
+rustls.workspace = true
+# The write-ahead log of a test's own ingest.
+sqlx = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+tower.workspace = true
+tracing-subscriber.workspace = true

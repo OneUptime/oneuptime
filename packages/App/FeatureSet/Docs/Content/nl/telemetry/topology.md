@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Alleen wat actief was, wordt getekend.** Een weergave toont de services en resources die in het tijdsbereik gegevens stuurden, en de verbindingen die daarin werden gezien. Zet **Inactieve tonen** aan om ook de stille te tekenen.
-- **Aanroepen worden geteld over een recent venster.** OneUptime zoekt elke 10 minuten naar aanroepen tussen services, en de verkeerscijfers beslaan de laatste 15 minuten, niet het hele tijdsbereik.
+- **Aanroepen worden geteld over een recent venster.** OneUptime zoekt elke 10 minuten naar aanroepen tussen services, en de verkeerscijfers beslaan de laatste 15 minuten, niet het hele tijdsbereik. Een verbinding zonder aanroepen daarin blijft grijs op de kaart staan en zegt dat erbij.
 - **De netwerkweergave is live.** Ze toont uw apparaten zoals ze nu verbonden zijn, dus ze heeft geen tijdsbereik.
 
 ## Voordat u begint
@@ -84,7 +84,7 @@ Klik op een pijl voor het aantal verzoeken, het foutpercentage en de gemiddelde 
 
 ## De eigen kaart van een resource openen
 
-Een vCenter, een XCP-ng-pool, een Kubernetes-cluster, een host, een Docker- of Podman-host, een Docker Swarm-, Proxmox- of Ceph-cluster en een storage-array hebben elk een eigen pagina **Topologie**. Die tekent die ene resource in detail, uit haar eigen inventaris: wat waarin zit, elk onderdeel gekleurd naar hoe het ervoor staat, en elk open incident en elke open waarschuwing bij het onderdeel waar die over gaat.
+Een vCenter, een XCP-ng-pool, een Kubernetes-cluster, een host, een Docker- of Podman-host, een Docker Swarm-, Proxmox- of Ceph-cluster, een OpenStack-cloud en een storage-array hebben elk een eigen pagina **Topologie**. Die tekent die ene resource in detail, uit haar eigen inventaris: wat waarin zit, elk onderdeel gekleurd naar hoe het ervoor staat, en elk open incident en elke open waarschuwing bij het onderdeel waar die over gaat.
 
 - **Lees het als een boom.** De resource staat bovenaan, en de onderdelen van elk onderdeel staan rechts ervan, ermee verbonden door een lijn die rood of oranje wordt waar iets aandacht vraagt. Onderdelen met een probleem erin gaan vanzelf open, de ronde knop op een onderdeel opent of sluit het, en de pijltjestoetsen bewegen door de kaart.
 - **Vind wat aandacht vraagt.** **Vraagt aandacht** houdt alleen de onderdelen met problemen over en de weg naar elk ervan, en de zoekfunctie vindt een onderdeel overal in de resource.

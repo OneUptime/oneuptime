@@ -39,7 +39,8 @@ display_directory() {
 	fi
 }
 
-while IFS= read -r -d '' package_json; do
+while IFS= read -r -d '' relative_package_json; do
+	package_json="${AUDIT_ROOT}/${relative_package_json#./}"
 	project_directory="$(dirname "$package_json")"
 	display_directory="$(display_directory "$project_directory")"
 
@@ -71,7 +72,12 @@ while IFS= read -r -d '' package_json; do
 		FAILED+=("$display_directory")
 	fi
 done < <(
-	find "$AUDIT_ROOT" \
+	# -path matches the whole path find prints, so find starts from inside the
+	# audit root and prints ./packages/App/package.json: the exclusions are for
+	# directories inside the root, never for the path the root is at, which may
+	# be a Claude Code worktree (<repo>/.claude/worktrees/<name>) or under a
+	# directory named build. The loop above puts each path back under the root.
+	cd "$AUDIT_ROOT" && find . \
 		-name package.json \
 		-not -path '*/node_modules/*' \
 		-not -path '*/.git/*' \

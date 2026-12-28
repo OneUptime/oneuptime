@@ -117,7 +117,7 @@ Download the collector, the config and the unit, and install them to `/opt/oneup
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime also writes the swap rates it judges each VM and resource pool by, `on
 
 ### VM power state
 
-The receiver sends no power-state metric for a VM. It sends `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is **Powered on**; one that reported only memory and disk usage is **Powered off** (or suspended: vSphere does not tell the two apart here). VM templates have no power state. This reads a **whole collection at a time**, which is why the shipped `batch` processor has a large `send_batch_size` and on purpose no `send_batch_max_size`: a collection split across two exports would zero the inventory counts and turn VMs "off". Keep the batch settings as shipped.
+The receiver sends no power-state metric for a VM. It sends `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is **Powered on**; one that reported only memory and disk usage is **Powered off** (or suspended: vSphere does not tell the two apart here). VM templates have no power state. This reads a **whole collection at a time**, which is why the exporter's shipped `sending_queue.batch` has a large `min_size` and on purpose `max_size: 0` (no cap): a collection split across two exports would zero the inventory counts and turn VMs "off". Keep the batch settings as shipped.
 
 ## The vCenter in OneUptime
 
@@ -447,7 +447,7 @@ Run the install commands again: they download the release this OneUptime pins wi
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ Then remove the `oneuptime` user's permission in vCenter if you no longer need i
 
 ## AI agent
 
-The agent's `docker-compose.yml` also runs the **VMware AI agent**, `oneuptime-vmware-ai-agent` (image `oneuptime/resource-ai-agent:release`). While OneUptime AI investigates an incident or alert on this vCenter it runs read-only `govc` commands through it — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — and, only if you allow it, applies fixes such as powering a VM back on. It registers as the vCenter named `VMWARE_VCENTER_NAME`, like the collector, and shows up on the vCenter's **AI → AI agent** page in OneUptime.
+The agent's `docker-compose.yml` also runs the **VMware AI agent**, `oneuptime-vmware-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). While OneUptime AI investigates an incident or alert on this vCenter it runs read-only `govc` commands through it — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — and, only if you allow it, applies fixes such as powering a VM back on. It registers as the vCenter named `VMWARE_VCENTER_NAME`, like the collector, and shows up on the vCenter's **AI → AI agent** page in OneUptime.
 
 - **AI investigations are on by default.** Once the agent connects, OneUptime AI investigates incidents and alerts on this vCenter with it, and the vCenter's **Overview** shows the agent's status. To stop, set `ONEUPTIME_AI_INVESTIGATION=false` where the agent runs (**Change** under **What AI may do** on the AI agent page shows how), or leave the agent out.
 - **The vSphere role is the hard limit.** Investigations log in as the collector's **Read-Only** user (`VCENTER_USERNAME` / `VCENTER_PASSWORD`), which can read and nothing else. Fixes need a user of the AI agent's own whose role may power VMs on, off and reset them (`VirtualMachine.Interact.PowerOn`, `PowerOff` and `Reset`), granted only on the folders AI may fix and set as `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`.
@@ -531,7 +531,7 @@ The log reads like the container's, so the entries below apply. A service that k
 :::
 
 :::details The vCenter shows as Disconnected
-A vCenter turns Disconnected when OneUptime has received nothing from it for 15 minutes; OneUptime checks every 5 minutes, and time it was not receiving data itself does not count. Check that the collector runs, that its logs show no export errors, and that a collection completes within `VCENTER_COLLECTION_INTERVAL` (see the large inventories entry below). The vCenter turns Connected again with its next data.
+A vCenter turns Disconnected when OneUptime has received nothing from it for 15 minutes; OneUptime checks every 5 minutes, and time it was not receiving data itself does not count. Check that the collector runs, that its logs show no export errors, and that a collection completes within `VCENTER_COLLECTION_INTERVAL` (see the large inventories entry below). The vCenter turns Connected again with its next data. One that a [probe collects](/docs/telemetry/vmware-agentless) less often than every 5 minutes turns Disconnected only once two collections in a row are missing.
 :::
 
 :::details x509 or TLS errors
@@ -547,7 +547,7 @@ The Read-Only role was granted on the vCenter object without **Propagate to chil
 :::
 
 :::details Every VM shows as powered off
-A VM's power state is inferred from `vcenter.vm.cpu.*` datapoints arriving in the same collection as its memory and disk datapoints (see [VM power state](#vm-power-state)). If you changed the `batch` processor and added a `send_batch_max_size`, a large inventory is split across exports and the CPU datapoints land in another request than the rest: put the shipped batch settings back.
+A VM's power state is inferred from `vcenter.vm.cpu.*` datapoints arriving in the same collection as its memory and disk datapoints (see [VM power state](#vm-power-state)). If you changed `sending_queue.batch` and set a non-zero `max_size`, a large inventory is split across exports and the CPU datapoints land in another request than the rest: put the shipped batch settings back.
 :::
 
 :::details A host shows Not responding or No usage reported

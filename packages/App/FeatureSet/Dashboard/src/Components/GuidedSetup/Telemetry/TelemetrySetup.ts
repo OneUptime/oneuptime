@@ -7,7 +7,7 @@ import {
   TELEMETRY_RECOMMENDED_TEMPLATE_IDS,
   TelemetryRecommendedTemplate,
   getTelemetryRecommendedTemplateIds,
-} from "Common/Utils/GuidedSetup/ServiceMonitorRecords";
+} from "Common/Utils/GuidedSetup/TelemetryRecommendedTemplates";
 
 /*
  * GUIDED SETUP: SEND LOGS, METRICS AND TRACES, THEN GET ALERTED ON THEM
@@ -36,7 +36,7 @@ import {
  * TelemetrySetupApi.ts reads and writes the records.
  */
 
-export const TELEMETRY_SETUP: string = "telemetry";
+export { TELEMETRY_SETUP } from "../GuidedSetupIds";
 
 export enum TelemetrySetupStep {
   Send = "send",

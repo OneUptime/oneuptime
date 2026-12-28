@@ -350,7 +350,7 @@ function pickerRow(): HTMLElement {
 function pickPreset(range: TimeRange): void {
   fireEvent.click(pickerButton());
   fireEvent.click(
-    screen.getByRole("button", {
+    screen.getByRole("radio", {
       name: getTimeRangeButtonLabel({ range: range }),
     }),
   );

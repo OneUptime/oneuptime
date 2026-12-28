@@ -1,0 +1,92 @@
+[package]
+name = "ou-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aes.workspace = true
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+futures.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+indexmap = { workspace = true, features = ["serde"] }
+md-5.workspace = true
+mongodb.workspace = true
+native-tls = { workspace = true, features = ["openssl"] }
+ou-config.workspace = true
+ou-data-classifier.workspace = true
+ou-data-source-reader.workspace = true
+ou-database-agent = { workspace = true, features = ["openssl"] }
+ou-http-kit = { workspace = true, features = ["openssl"] }
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-mongodb-relay.workspace = true
+ou-network-events.workspace = true
+ou-openstack.workspace = true
+ou-oracle-reader.workspace = true
+ou-postgres-relay = { workspace = true, features = ["openssl"] }
+ou-runtime.workspace = true
+ou-sandbox.workspace = true
+ou-security.workspace = true
+ou-security-connectors.workspace = true
+ou-tls.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+quick-xml.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+russh.workspace = true
+rustix = { workspace = true, features = ["net", "thread"] }
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+sqlx = { workspace = true, features = ["mysql"] }
+subtle.workspace = true
+thiserror.workspace = true
+tiberius.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tower.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+# Windows Integrated Authentication for SQL Server links Kerberos's GSSAPI library, which needs
+# libkrb5-dev and libclang-dev to build, and libgssapi-krb5-2 to run. The probe's image has them
+# (`rust/Dockerfile.probe` builds with `--cfg ou_mssql_integrated_auth`); the other images, whose
+# binary holds the probe too, do not.
+[target.'cfg(ou_mssql_integrated_auth)'.dependencies]
+tiberius = { workspace = true, features = ["integrated-auth-gssapi"] }
+
+[dev-dependencies]
+data-encoding.workspace = true
+ou-mongodb-relay = { workspace = true, features = ["testing"] }
+ou-postgres-relay = { workspace = true, features = ["testing"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+# A certificate authority of a test's own.
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-security-connectors = { workspace = true, features = ["testing"] }
+ou-testkit = { workspace = true, features = ["mysql"] }
+ou-tls = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+x509-parser.workspace = true

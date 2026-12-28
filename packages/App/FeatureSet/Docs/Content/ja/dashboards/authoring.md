@@ -37,13 +37,13 @@
 
 | カテゴリ | テンプレート |
 | --- | --- |
-| 監視と APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 監視と APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | インシデント対応 | Incident Dashboard, Alert Dashboard |
-| インフラストラクチャ | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| インフラストラクチャ | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **おすすめ** には Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard、Metrics Dashboard が入っています。テンプレートは出発点であり、つながりではありません。ダッシュボードを作成したら、自由に変更してください。あとからテンプレートがダッシュボードを更新することはありません。
 
-各インフラストラクチャテンプレートは、変数の [リソースタイプ](/docs/dashboards/variables#telemetry-attribute) によって、自分の種類のリソースだけを表示します。swarm のないプロジェクトの Docker Swarm Dashboard は、ほかのすべてのコンテナやログを表示するのではなく、空のままになり、その旨を表示します。
+各インフラストラクチャテンプレートは、変数の [リソースタイプ](/docs/dashboards/variables#telemetry-attribute) によって、自分の種類のリソースだけを表示します。swarm のないプロジェクトの Docker Swarm Dashboard は、ほかのすべてのコンテナやログを表示するのではなく、空のままになり、その旨を表示します。例外は Active Directory Dashboard のアカウント、グループ、ポリシーの変更の一覧で、プロジェクト全体のセキュリティイベントを表示します。
 
 ## 編集と保存
 
@@ -108,7 +108,7 @@ flowchart TB
 
 インシデント、アラート、モニター、リソースの一覧は、時間範囲にかかわらず現在の状態を表示します。
 
-時間範囲の隣にある自動更新メニューは、5 秒、10 秒、30 秒、1 分、5 分、15 分ごとにすべてのウィジェットを読み直し、次の更新までのカウントダウンを表示します。調査中は表示が動かないよう、オフにしておいてください。ダッシュボードはデフォルトの自動更新で開きます。編集する人が別の間隔を設定しない限り、オフです。
+時間範囲の隣にある自動更新メニューは、5 秒、10 秒、30 秒、1 分、5 分、15 分ごとにすべてのウィジェットを読み直し、次の更新までのカウントダウンを表示します。スクロールして見えなくなったウィジェットは、そこまでスクロールして戻ったときに読み直されます。次の更新の時点で前回の更新の読み込みがすべて戻っていない場合（サーバーが遅いときなど）、ダッシュボードはすべてを二重に要求せず、その更新をスキップします。調査中は表示が動かないよう、オフにしておいてください。ダッシュボードはデフォルトの自動更新で開きます。編集する人が別の間隔を設定しない限り、オフです。
 
 時間範囲ピッカー、変数、自動更新は、ダッシュボードにウィジェットが 1 つでもあれば表示されます。
 

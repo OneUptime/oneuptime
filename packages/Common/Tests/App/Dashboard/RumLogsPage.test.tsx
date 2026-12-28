@@ -310,7 +310,7 @@ describe("a RUM application's empty Logs page", () => {
     expect(
       screen.getByTestId("rum-logs-empty-description").textContent,
     ).toMatch(
-      /^No logs have arrived from this app since \w{3} \d{2}, \d{4}\. The OpenTelemetry browser SDK sends page loads and requests on its own/,
+      /^No logs have arrived from this app since \w{3} \d{1,2}, \d{4}\. The OpenTelemetry browser SDK sends page loads and requests on its own/,
     );
 
     fireEvent.click(screen.getByTestId("rum-logs-empty-action"));

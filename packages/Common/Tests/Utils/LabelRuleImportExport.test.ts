@@ -407,6 +407,35 @@ describe("portable label rule files", () => {
     );
   });
 
+  test("leaves out the settings beside the conditions, which decide", () => {
+    const criteria: JSONObject = {
+      schemaVersion: RULE_CRITERIA_SCHEMA_VERSION,
+      filterCondition: FilterCondition.All,
+      filters: [
+        {
+          field: "monitorNamePattern",
+          operator: RuleCriteriaOperator.Contains,
+          value: "api",
+        },
+      ],
+    };
+    const settings: JSONObject = {
+      monitorNamePattern: "^web-",
+      monitorLabels: ["Existing"],
+    };
+    const json: JSONObject = parse([{ ...base, ...settings, criteria }])
+      .items[0]!.json;
+
+    expect(json["criteria"]).toEqual(criteria);
+    expect(json["monitorNamePattern"]).toBeUndefined();
+    expect(json["monitorLabels"]).toEqual([]);
+    expect(json["labelsToAdd"]).toEqual(["Production"]);
+    // Without conditions they are what the rule goes by.
+    expect(
+      parse([{ ...base, ...settings, criteria: null }]).items[0]!.json,
+    ).toMatchObject(settings);
+  });
+
   test("validates regex syntax only for configured pattern operators", () => {
     expect(
       parse([

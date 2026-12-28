@@ -7,7 +7,7 @@
  */
 import serviceLogs from "openstack-service-logs";
 import SortOrder from "../../../Common/Types/BaseDatabase/SortOrder";
-import { buildOpenStackChangeEntry } from "../../../Common/Server/Utils/OpenStack/OpenStackEventEntries";
+import { buildOpenStackChangeEntry } from "../../Helpers/OpenStackEventEntries";
 import { OpenStackEventImportance } from "../../../Common/Utils/OpenStack/OpenStackNotifications";
 import { OpenStackLogAttribute } from "../../../Common/Utils/OpenStack/OpenStackLogs";
 import {
@@ -27,7 +27,8 @@ function isDropped(stamp) {
     stamp.attributes[OpenStackLogAttribute.Level] === "DEBUG" ||
     Boolean(stamp.attributes[OpenStackLogAttribute.Noise]) ||
     Boolean(
-      stamp.event && stamp.event.importance === OpenStackEventImportance.Routine,
+      stamp.event &&
+        stamp.event.importance === OpenStackEventImportance.Routine,
     )
   );
 }
@@ -119,7 +120,8 @@ export function answerRows(rows, options) {
   const found = rows.filter((row) => {
     return holds(row, options.query || {});
   });
-  const newestFirst = Object.values(options.sort || {})[0] === SortOrder.Descending;
+  const newestFirst =
+    Object.values(options.sort || {})[0] === SortOrder.Descending;
 
   found.sort((a, b) => {
     const order = a.time.getTime() - b.time.getTime();

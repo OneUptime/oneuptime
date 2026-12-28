@@ -1,0 +1,12 @@
+[package]
+name = "ou-ical"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+ou-tz.workspace = true

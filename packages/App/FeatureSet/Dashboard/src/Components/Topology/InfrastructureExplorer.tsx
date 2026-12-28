@@ -2196,11 +2196,13 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                 )}
               </div>
 
-              <div className="relative mb-4">
-                <Icon
-                  icon={IconProp.Search}
-                  className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-gray-400"
-                />
+              <div className="group relative mb-4">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+                >
+                  <Icon icon={IconProp.Search} className="h-4 w-4" />
+                </span>
                 <input
                   type="search"
                   data-testid="topology-search"
@@ -2212,7 +2214,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                   onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                     setSearch(event.target.value);
                   }}
-                  className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder-gray-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  className="w-full rounded-lg border border-gray-200 bg-white py-2.5 ps-9 pe-3 text-sm text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 />
               </div>
 

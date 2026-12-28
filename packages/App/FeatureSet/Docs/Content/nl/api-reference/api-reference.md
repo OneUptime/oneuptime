@@ -93,7 +93,9 @@ Een veld van een record dat de resource noemt, filter je onder de relatie ervan:
 
 Een resource met eigenaren - een monitor, een incident, een piketbeleid en elke andere met gebruikers- en teameigenaren - filter je ook op wie hem bezit, onder `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` vindt de records waarvan een of meer van die personen en teams eigenaar zijn. `match` is `AnyOf` tenzij je het instelt: `NoneOf` vindt de records waarvan geen van hen eigenaar is, records zonder eigenaren inbegrepen, en `AnyOwner` en `NoOwner` vinden de records met een eigenaar of zonder, zonder iemand te noemen. De leden van een team zijn geen eigenaar van wat het team bezit. Eén filter noemt samen hoogstens 1.000 personen en teams, een resource zonder eigenaren weigert het met een `400`, en filteren op eigenaren zonder toestemming om ze te lezen, wordt geweigerd met een `422`.
 
-`select` noemt de velden die terugkomen, en `_id` komt altijd terug. `sort` ordent ze, `ASC` of `DESC`; zonder sortering komen de nieuwste eerst. Een lijst geeft 10 records terug tenzij je `limit` instelt, tot 10.000, en `skip` slaat er eerst zoveel over: blijf `skip` met `limit` verhogen tot je er `count` hebt. Op een lange lijst kost het tijd om elke treffer te tellen: voeg `countUpTo` toe, bijvoorbeeld `10000`, en de telling stopt daar, of aan het eind van de pagina als dat verder is. Als er meer records overeenkomen, is `count` waar de telling stopte en bevat het antwoord ook `"isCountCapped": true`: met `"countUpTo": 1` zegt dat of er na de pagina nog records volgen. Voeg `?output-type=csv` toe aan een lijstverzoek voor CSV in plaats van JSON.
+Een filter kan in plaats van ID's ook de persoon noemen die het verstuurt, en diens teams: `"me": true` staat voor jou, en `"myTeams": true` voor de teams waarvan je lid bent in het project, zodat `"owners": { "_type": "OwnedBy", "me": true, "myTeams": true }` de records vindt waarvan jij of een van je teams eigenaar is. Ze worden bij elk verzoek opnieuw gelezen, dus een bewaarde query die iemand anders opnieuw verstuurt, vindt diens records, en `myTeams` volgt je als je bij teams komt en ze verlaat. Ze gaan samen met `userIds`, `teamIds` en `NoneOf` zoals ID's. Een API-sleutel is geen persoon en heeft geen teams: een filter met een van beide, verstuurd met een API-sleutel, wordt geweigerd met een `400`.
+
+`select` noemt de velden die terugkomen, en `_id` komt altijd terug. `sort` ordent ze, `ASC` of `DESC`; zonder sortering komen de nieuwste eerst. Een lijst geeft 10 records terug tenzij je `limit` instelt, tot 10.000, en `skip` slaat er eerst zoveel over: blijf `skip` met `limit` verhogen tot je er `count` hebt. Op een lange lijst kost het tijd om elke treffer te tellen: voeg `countUpTo` toe, bijvoorbeeld `10000`, en de telling stopt daar, of aan het eind van de pagina als dat verder is. Als er meer records overeenkomen, is `count` waar de telling stopte en bevat het antwoord ook `"isCountCapped": true`: met `"countUpTo": 1` zegt dat of er na de pagina nog records volgen. Voeg `?output-type=csv` toe aan een lijstverzoek voor CSV in plaats van JSON. Een `select` die een veld noemt dat je rechten je niet laten lezen, wordt geweigerd met een `422` die het veld noemt; voeg `"readableColumnsOnly": true` toe aan een lijst- of `get-item`-verzoek, en die velden worden in plaats daarvan uit het antwoord weggelaten.
 
 De volgorde van een veld kan ook zeggen waar de records zonder waarde erin komen: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` zet de nieuwste vooraan en die zonder waarde achteraan, en `FIRST` zet ze vooraan. Een relatie met één record sorteert op een veld van het record dat ze noemt: `{ "incidentSeverity": { "order": "ASC" } }` toont incidenten in de volgorde van hun ernstniveaus. Een relatie die alleen een richting krijgt, zoals in `{ "incidentSeverity": "DESC" }`, wordt geweigerd met een `400` die in plaats daarvan een veld noemt om op te sorteren, en net zo een relatie met veel records, zoals de `labels` van een incident: elk incident heeft er een lijst van, en een lijst heeft niet één waarde om incidenten op te ordenen. Sorteren op een veld vereist ook toestemming om het te lezen, via een relatie net als op de resource zelf: sorteren op een veld dat je niet mag lezen, wordt geweigerd met een `422`.
 
@@ -121,6 +123,21 @@ Elke ID waarop een verzoek filtert of die het schrijft - `_id`, een veld zoals `
 ```text
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
+
+### Tellen per groep
+
+`POST /api/<resource>/count-by-group` vertelt in één verzoek hoeveel van de records waarmee een `query` overeenkomt elke waarde van één tot drie velden hebben: de monitors van elke status bijvoorbeeld, en hoeveel daarvan gepauzeerd zijn. Noem de velden in `groupBy`, elk één keer:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+Het antwoord is `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: de waarde van elke groep in elk veld, en hoeveel records die hebben. Een waarde is JSON: een ID als tekst, een datum als ISO-tekst, `null` voor geen. De grootste groepen komen eerst, hooguit 1.000, en `hasMore` is `true` als er meer waren.
+
+Een veld met weinig waarden kan worden gegroepeerd: het ID van een ander record, een schakelaar, korte tekst zoals een status of een soort, of een getal. Het eigen `_id` van het record, een veld dat voor elk record uniek is, een geheim en een datum niet, en een `groupBy` die er een noemt, wordt geweigerd met een `400`, net als een die geen veld, meer dan drie of een veld twee keer noemt. Een veld dat je niet mag lezen, wordt geweigerd met een `422`, zoals een lijst die het selecteert zou worden. Net als `/count` telt het alleen de records die je mag lezen: een privé-incident alleen voor wie het mag zien. Sommige resources weigeren een telling per groep met een `400`, waaronder waarschuwingen: hun leesacties houden records voor sommige lezers verborgen op een manier die een telling per groep niet kan volgen. Tel ze met `/count`, één waarde tegelijk. De [volledige API-referentie](/reference) noemt de velden waarop elke resource kan worden gegroepeerd.
 
 ### Statuscodes
 

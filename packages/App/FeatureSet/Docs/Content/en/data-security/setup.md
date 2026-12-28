@@ -171,7 +171,7 @@ So the order most teams go in is: the configuration level everywhere, then conte
 
 A scan reads a little of a store, within the project's limits, and stops after 8 minutes whatever is left. The next one goes on from there: it skips an object that has not changed since it was read, unless that was 7 or more days ago.
 
-- **Buckets and containers** are sampled by kind, not by count. Object names are listed first, at most ten times as many as the scan may read and never more than 200,000. Each name becomes its pattern, with dates, UUIDs, long hex runs and numbers made `*`, so `exports/2026-10-27/users-0001.csv` is `exports/*/users-*.csv`. The newest objects of each pattern are read, one of each before a second of any, and at most 5 of one pattern. Each object is read from its start: at most **Bytes Per Object** of it, and **Bytes Per Scan** in all. A scan samples at most 10 containers of an Azure storage account.
+- **Buckets and containers** are sampled by kind, not by count. Object names are listed first, at most ten times as many as the scan may read and never more than 200,000. Each name becomes its pattern, with dates, UUIDs, long hex runs and numbers made `*`, so `exports/2026-10-27/users-0001.csv` is `exports/*/users-*.csv`. The newest objects of each pattern are read, one of each before a second of any, and at most 5 of one pattern. The next scan starts with the patterns this one did not come to. A bucket or container with more objects than one scan lists takes several scans, each going on after the last name of the one before: with the default limits, 1,000,000 objects take at most 70 scans, and more only where a scan cannot read an object of each pattern. Such a scan also looks into the folders, with a quarter of its list requests, so that a folder seldom waits until all names before it are listed. Of folders that differ only by a date, a number or an ID, it looks into the last by name. Each object is read from its start: at most **Bytes Per Object** of it, and **Bytes Per Scan** in all. A scan samples at most 10 containers of an Azure storage account, all of them within the same limits, and the next one starts with those it left. To leave a container out, add its name with a slash, such as `backups/`, to the store's **Scan Exclusions**.
 - **Files are read as what they are.** CSV and TSV by column, JSON and JSON lines by path, `.env`, `.ini`, `.properties`, TOML and YAML by key, XML and HTML as their text, Word, Excel and PowerPoint files by their text and cells, and anything else as free text. A gzip file is inflated first. Images, Parquet, Avro, PDF and other binary formats are not read, and the scan says so.
 - **Datasets and databases** are read table by table: at most **Tables Per Scan** tables, and **Rows Per Table** rows of each.
 - **Search clusters** are read index by index, as a database is read table by table: at most **Tables Per Scan** indices, and **Rows Per Table** documents of each, the newest first where the index has a `@timestamp`. A data stream is read as one index, and indices whose names differ only by dates or numbers, such as `logs-2026.11.26` and `logs-2026.11.27`, as one, at the newest that holds documents. The cluster's own indices, whose names start with a dot, are not read. Every request is a GET, so the scan cannot write to the cluster, whatever its user may do.
@@ -186,6 +186,8 @@ Data Security samples PostgreSQL, MySQL and SQL Server databases, and Elasticsea
 
 - **From OneUptime's workers.** In the store's **Settings**, set **Connection String** to one that can only read, such as `postgresql://reader:password@db.internal:5432/app`, or `https://reader:password@search.internal:9200` for a search cluster. It is encrypted at rest and never returned by the API. Give it a user that can read and do nothing else. On OneUptime Cloud, the workers reach only addresses on the internet.
 - **From a probe in your network.** Pick the probe under **Scan From Probe**, and enter in **Probe Connection Variable** the name of the environment variable on that probe that holds the connection string. The probe reads the store from inside your network and sends back only what it found: the connection string never reaches OneUptime. See [Custom Probes](/docs/probe/custom-probe) to run a probe. A probe of an earlier release is handed databases only: update it to scan a search cluster.
+
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
 
 ### A search cluster's connection string
 
@@ -266,11 +268,11 @@ It never keeps a raw value. Each kind of value is masked so that a person can re
 | A document marking | The marking as written, such as "Confidential": it says what the document is |
 | Anything else | Its last two to four characters, with separators kept, such as `***-**-6789` |
 
-Turn **Keep Masked Samples** off in the project's settings to keep counts only: from the next scan of each store, the findings it writes keep no samples.
+Turn **Keep Masked Samples** off in the project's settings to keep counts only. The samples of all the project's findings are then deleted, also those in stores that are no longer scanned, and a scan that is running keeps none. Turn it on again, and a finding gets samples from the next scan of its store.
 
 Copies of data between stores are found by fingerprints, not values: 128 numbers of 16 bits for each data type, hashed with a key of the project's own (see [How fingerprints stay private](/docs/data-security/flows-access-residency#how-fingerprints-stay-private)).
 
-A finding counts toward its store for 30 days after a scan last saw it, since a sample can miss what is still there. One unseen for 90 days is deleted. A store keeps at most 2,000 findings.
+A finding counts toward its store for 30 days after a scan last saw it, since a sample can miss what is still there. Where a store is scanned less often than every 15 days, what its last two scans saw counts too. A store that takes several scans to read whole keeps its findings until it was read whole twice more without them. One unseen for 90 days is deleted, once it no longer counts. A store keeps at most 2,000 findings.
 
 ## Settings
 
@@ -284,10 +286,10 @@ Data Security's settings are one set per project, in the **Settings** section of
 | **Find Names And Street Addresses** | On | Reads free text for people's names and street addresses with a small model inside the scanner. It is not OneUptime AI, and the text never leaves the scanner. See [Names and street addresses in free text](/docs/data-security/data-types#names-and-street-addresses-in-free-text). |
 | **Find Names And Street Addresses In Telemetry** | Off | The hourly telemetry scan reads log bodies, exception messages and AI conversations with the model too, up to a minute each hour. Only while the setting above is on. |
 | **Keep Masked Samples** | On | Keeps up to three masked samples with each finding. Off keeps counts only. |
-| **Open Security Cases** | On | Opens a security case, grouped by store, when a Critical issue opens. |
-| **Raise Alerts** | Off | Raises an alert, which pages whoever is on call, when a Critical issue opens. |
+| **Open Security Cases** | On | Opens a security case, grouped by store, when an issue opens as Critical or becomes Critical. |
+| **Raise Alerts** | Off | Raises an alert, which pages whoever is on call, when an issue opens as Critical or becomes Critical. |
 | **Alert Severity** | Empty | The severity of those alerts. Empty is the project's most severe. |
-| **Declare Incidents** | Off | Declares an incident, which your incident process runs, when a Critical issue opens. |
+| **Declare Incidents** | Off | Declares an incident, which your incident process runs, when an issue opens as Critical or becomes Critical. |
 | **Incident Severity** | Empty | The severity of those incidents. Empty is the project's most severe. |
 | **Notify Owners** | On | Emails a store's owners when an issue opens on it. |
 | **Objects Per Scan** | 2,000 | The most objects one scan of a bucket reads, from 10 to 50,000. |
@@ -307,7 +309,7 @@ The scan says why: "Content scanning needs the connection's content permission, 
 :::
 
 :::details A check says it cannot tell
-A fact the reader could not read - a permission the role does not have, an API that is not turned on - is unknown, never guessed. Its check reports that it cannot tell, and an issue it opened stays open: nobody may conclude a problem is fixed because OneUptime could not look. The configuration read's warnings say what it could not read. Run the connection's command again to grant what is missing.
+A fact the reader could not read - a permission the role does not have, an API that is not turned on - is unknown, never guessed. Its check reports that it cannot tell, and an issue it opened stays open: nobody may conclude a problem is fixed because OneUptime could not look. The configuration read's warnings say what it could not read, and so does the issue's **Timeline**. Run the connection's command again to grant what is missing.
 :::
 
 :::details A store's exposure says Can't be checked

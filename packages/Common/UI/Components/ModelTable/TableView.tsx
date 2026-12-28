@@ -2,8 +2,8 @@ import {
   getDeleteWhatFailed,
   getDialogWhatFailed,
 } from "../../Utils/DialogWhatFailed";
-import React, { ReactElement, useEffect, useRef, useState } from "react";
-import { Translator } from "../../Utils/TranslateTemplate";
+import React, { ReactElement, useEffect, useId, useRef, useState } from "react";
+import { Translator, translationKey } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import TableView from "../../../Models/DatabaseModels/TableView";
 import ObjectID from "../../../Types/ObjectID";
@@ -41,11 +41,20 @@ import { JSONObject } from "../../../Types/JSON";
 import { getReaderNumberLocale } from "../../../Types/DateLanguage";
 import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
 import {
+  VALUELESS_FACET_OPERATORS,
   buildTableViewFacets,
-  getTableViewFacetSelections,
   isTableViewSharedWithProject,
+  isValuelessFacetOperator,
   setTableViewSharedInFacets,
 } from "../../../Types/TableView/TableViewState";
+import {
+  DEFAULT_TABLE_VIEW_ITEMS_ON_PAGE,
+  TableViewChange,
+  TableViewShownState,
+  getActiveFacetFilters,
+  getSavedTableViewState,
+  getTableViewChanges,
+} from "../../../Types/TableView/TableViewChanges";
 
 export interface ComponentProps<T extends GenericObject> {
   tableId: string;
@@ -70,24 +79,47 @@ export interface ComponentProps<T extends GenericObject> {
    * no value at all.
    */
   currentColumns?: JSONObject | undefined;
+  /*
+   * What the table shows once a view is put on it, where the table shows
+   * some of it its own way (BaseModelTable): the columns it draws for the
+   * layout the view keeps, a sort the reader may not order the list by.
+   * Read to tell whether the table still shows the view; left out, the
+   * view is compared as it is kept.
+   */
+  resolveViewState?:
+    | ((state: TableViewShownState) => TableViewShownState)
+    | undefined;
+  /*
+   * The saved view the table's address names - Back from a row, a reload,
+   * a link - still to be found among the views read. Found, it is the view
+   * the button names, as the view the table started from; it is never
+   * applied over the filters the address carries itself.
+   */
+  initialViewId?: string | undefined;
+  /*
+   * What became of initialViewId once the views are read: the view, or
+   * null when it is gone (deleted, or not one this reader may open).
+   */
+  onViewRestored?: ((tableView: TableView | null) => void) | undefined;
   tableView: TableView | null;
 }
 
-/*
- * The chip operators that filter with no value picked - "is empty" and "is
- * not empty" (useResourceOwners' operator strings): on their own they are a
- * filter, and a view worth saving.
- */
-export const VALUELESS_FACET_OPERATORS: ReadonlyArray<string> = [
-  "is_empty",
-  "is_not_empty",
-];
+// Where they were first written; they live with the view's state now.
+export { VALUELESS_FACET_OPERATORS, isValuelessFacetOperator };
 
-export const isValuelessFacetOperator: (value: string) => boolean = (
-  value: string,
-): boolean => {
-  return VALUELESS_FACET_OPERATORS.includes(value);
-};
+/*
+ * The button's tooltip while the table no longer shows the view as it is
+ * kept: the dot it draws, in words.
+ */
+export const SAVED_VIEW_WITH_UNSAVED_CHANGES: string = translationKey(
+  "Saved view: {{name}} (unsaved changes)",
+);
+
+// What a screen reader hears after the button's name, and what the dot means.
+export const UNSAVED_CHANGES: string = translationKey("Unsaved changes");
+
+// The menu's way back to the view as it is kept.
+export const DISCARD_CHANGES: string = translationKey("Discard Changes");
 
 const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
   props: ComponentProps<T>,
@@ -108,6 +140,9 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
   const [loadError, setLoadError] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [allTableViews, setAllTableViews] = useState<Array<TableView>>([]);
+  // The views have been read once: a view the address names can be found.
+  const [hasLoadedViews, setHasLoadedViews] = useState<boolean>(false);
+  const unsavedChangesId: string = `${useId()}-unsaved-changes`;
   const [tableViewToDelete, setTableViewToDelete] = useState<
     TableView | undefined
   >(undefined);
@@ -212,6 +247,7 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
       );
 
       setAllTableViews(visibleViews);
+      setHasLoadedViews(true);
     } catch (err) {
       setAllTableViews([]);
       setLoadError(API.getFriendlyErrorMessage(err as Error));
@@ -219,6 +255,47 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
 
     setIsLoading(false);
   };
+
+  /*
+   * The view the address names, once the views are read: named on the
+   * button again, as it was before the reader opened a row and came Back,
+   * or reloaded. Its filters are not applied - the address carries the
+   * table's own, which may have changed since the view was picked, and the
+   * button says so if they have. A view that is gone is let go, and a view
+   * picked in the meantime is kept.
+   */
+  const settledInitialViewIdRef: React.MutableRefObject<string | undefined> =
+    useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const initialViewId: string | undefined = props.initialViewId;
+
+    if (
+      !initialViewId ||
+      !hasLoadedViews ||
+      settledInitialViewIdRef.current === initialViewId
+    ) {
+      return;
+    }
+
+    settledInitialViewIdRef.current = initialViewId;
+
+    if (currentlySelectedView) {
+      props.onViewRestored?.(null);
+      return;
+    }
+
+    const namedView: TableView | null =
+      allTableViews.find((view: TableView): boolean => {
+        return view.id?.toString() === initialViewId;
+      }) || null;
+
+    if (namedView) {
+      setCurrentlySelectedView(namedView);
+    }
+
+    props.onViewRestored?.(namedView);
+  }, [props.initialViewId, hasLoadedViews, allTableViews]);
 
   type DeleteTableViewFunction = (tableView: TableView) => Promise<void>;
 
@@ -283,7 +360,8 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
       const nextQuery: Query<DatabaseBaseModel | AnalyticsBaseModel> =
         (props.currentQuery as Query<DatabaseBaseModel | AnalyticsBaseModel>) ||
         {};
-      const nextItemsOnPage: number = props.currentItemsOnPage || 10;
+      const nextItemsOnPage: number =
+        props.currentItemsOnPage || DEFAULT_TABLE_VIEW_ITEMS_ON_PAGE;
 
       await ModelAPI.updateById<TableView>({
         modelType: TableView,
@@ -306,6 +384,18 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
       });
 
       setCurrentlySelectedView(updatedView);
+      /*
+       * The list's copy is the one the button reads, so it is the updated
+       * view at once: the button stops saying "unsaved changes" as the
+       * changes are saved, not when the list has been read again.
+       */
+      setAllTableViews((views: Array<TableView>): Array<TableView> => {
+        return views.map((view: TableView): TableView => {
+          return view.id?.toString() === updatedView.id?.toString()
+            ? updatedView
+            : view;
+        });
+      });
       await fetchTableViews();
       Toast.success(translator.translateText(CHANGES_SAVED) || CHANGES_SAVED);
     } catch (err) {
@@ -394,45 +484,16 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
     Boolean(props.currentQuery) &&
     Object.keys(props.currentQuery as Record<string, unknown>).length > 0;
 
-  const cleanedFacetState: JSONObject | null = getTableViewFacetSelections(
-    props.currentFacetState,
-  );
-
   /*
-   * A facet snapshot is "active" only when it contains real selections —
-   * a non-empty array, or an object whose nested values are non-empty.
-   * Primitive top-level values (e.g. operator strings like "is") are
-   * default settings emitted by useResourceOwners even with zero
-   * selections, and must not count as active state — otherwise the
-   * Saved Views trigger would always show on tables that wire up
-   * useResourceOwners, even with no views and no user-applied filters.
-   *
-   * Except "is empty" and "is not empty", which filter with no value
-   * picked: "Owner is empty" - the schedules nobody owns - is a view worth
-   * saving, and Saved Views stayed hidden for it.
+   * The chips filter the list when one has a value picked, or filters with
+   * none: "Owner is empty" - the schedules nobody owns - is a view worth
+   * saving. An operator left on a chip with nothing picked filters nothing,
+   * so it is nothing to save, and Saved Views stays hidden on a table whose
+   * chips were never touched (useResourceOwners hands its operators over
+   * even then).
    */
-  const hasFacetState: boolean = Boolean(
-    cleanedFacetState &&
-      Object.values(cleanedFacetState).some((v: unknown) => {
-        if (v === null || v === undefined) {
-          return false;
-        }
-        if (Array.isArray(v)) {
-          return v.length > 0;
-        }
-        if (typeof v === "string") {
-          return isValuelessFacetOperator(v);
-        }
-        if (typeof v === "object") {
-          return Object.values(v as Record<string, unknown>).some(
-            (inner: unknown) => {
-              return Array.isArray(inner) ? inner.length > 0 : Boolean(inner);
-            },
-          );
-        }
-        return false;
-      }),
-  );
+  const hasFacetState: boolean =
+    Object.keys(getActiveFacetFilters(props.currentFacetState)).length > 0;
 
   const hasSearchState: boolean = Boolean(
     (props.currentSearchText && props.currentSearchText.trim().length > 0) ||
@@ -460,6 +521,37 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
 
   const hasSavableState: boolean =
     hasActiveFilters || hasColumnLayout || hasCustomSort;
+
+  /*
+   * What the table shows that the view in use does not keep (#12703): a
+   * chip cleared, Clear all, a filter edited, a column sorted. The view
+   * stays picked through all of it, so Update Current View can keep the
+   * change - and the button says the table has moved on from the view,
+   * where it used to name the view as if nothing had.
+   */
+  const keptViewState: TableViewShownState | null = viewInUse
+    ? getSavedTableViewState(viewInUse)
+    : null;
+
+  const unsavedChanges: Array<TableViewChange> = keptViewState
+    ? getTableViewChanges(
+        props.resolveViewState
+          ? props.resolveViewState(keptViewState)
+          : keptViewState,
+        {
+          query: props.currentQuery,
+          facets: props.currentFacetState,
+          searchText: props.currentSearchText,
+          searchLabelIds: props.currentSearchLabelIds,
+          sortBy: props.currentSortBy ? String(props.currentSortBy) : null,
+          sortOrder: props.currentSortOrder,
+          itemsOnPage: props.currentItemsOnPage,
+          columns: props.currentColumns,
+        },
+      )
+    : [];
+
+  const hasUnsavedChanges: boolean = unsavedChanges.length > 0;
 
   const personalViews: Array<TableView> = allTableViews.filter(
     (view: TableView): boolean => {
@@ -520,43 +612,71 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
         personalViews.length > 0 ||
         sharedViews.length > 0;
 
+      type ViewAction = {
+        key: string;
+        text: string;
+        icon: IconProp;
+        dataTestId?: string | undefined;
+        onClick: () => void;
+      };
+
+      const actions: Array<ViewAction> = [];
+
+      /*
+       * Back to the view as it is kept, for a table that has moved on from
+       * it: the view is applied again, as when it was picked.
+       */
+      if (viewInUse && hasUnsavedChanges) {
+        actions.push({
+          key: "discard-changes",
+          text: DISCARD_CHANGES,
+          icon: IconProp.ArrowUturnLeft,
+          dataTestId: "table-view-discard-changes",
+          onClick: () => {
+            props.onViewChange?.(viewInUse);
+            setCurrentlySelectedView(viewInUse);
+          },
+        });
+      }
+
       if (viewInUse && canEditView(viewInUse)) {
-        elements.push(
-          <MoreMenuItem
-            key={"update-current-view"}
-            text="Update Current View"
-            className={`bg-gray-50 hover:bg-gray-100 text-gray-700 hover:text-gray-900 font-medium ${
-              hasSectionsAbove ? "-mt-2" : ""
-            }`}
-            icon={IconProp.Check}
-            iconClassName=""
-            onClick={() => {
-              void updateCurrentView();
-            }}
-          />,
-        );
+        actions.push({
+          key: "update-current-view",
+          text: "Update Current View",
+          icon: IconProp.Check,
+          onClick: () => {
+            void updateCurrentView();
+          },
+        });
       }
 
       if (hasSavableState) {
+        actions.push({
+          key: "save-new-view",
+          text: "Save as New View",
+          icon: IconProp.Add,
+          onClick: () => {
+            setShowCreateNewViewModel(true);
+          },
+        });
+      }
+
+      // The first action sits up against the views above it.
+      actions.forEach((action: ViewAction, index: number) => {
         elements.push(
           <MoreMenuItem
-            key={"save-new-view"}
-            text="Save as New View"
+            key={action.key}
+            text={action.text}
             className={`bg-gray-50 hover:bg-gray-100 text-gray-700 hover:text-gray-900 font-medium ${
-              viewInUse && canEditView(viewInUse)
-                ? ""
-                : hasSectionsAbove
-                  ? "-mt-2"
-                  : ""
+              index === 0 && hasSectionsAbove ? "-mt-2" : ""
             }`}
-            icon={IconProp.Add}
+            icon={action.icon}
             iconClassName=""
-            onClick={() => {
-              setShowCreateNewViewModel(true);
-            }}
-          ></MoreMenuItem>,
+            dataTestId={action.dataTestId}
+            onClick={action.onClick}
+          />,
         );
-      }
+      });
 
       return elements;
     };
@@ -763,7 +883,8 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
               (props.currentQuery as Query<
                 DatabaseBaseModel | AnalyticsBaseModel
               >) || {};
-            tableView.itemsOnPage = props?.currentItemsOnPage || 10;
+            tableView.itemsOnPage =
+              props?.currentItemsOnPage || DEFAULT_TABLE_VIEW_ITEMS_ON_PAGE;
             tableView.sort = sort || {};
 
             const facetsPayload: JSONObject | undefined = buildTableViewFacets({
@@ -830,12 +951,26 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
         },
       );
 
+      /*
+       * A table that has moved on from the view says so on the button: a
+       * dot after the view's name, "(unsaved changes)" in its tooltip, and
+       * "Unsaved changes" read after its name. The name stays the view's -
+       * the view is still the one Update Current View saves to.
+       */
+      const triggerTitle: string = hasUnsavedChanges
+        ? translator.translateTemplate(SAVED_VIEW_WITH_UNSAVED_CHANGES, {
+            name: viewInUse.name || "",
+          })
+        : savedViewName;
+
       return (
         <button
           type="button"
           className={`${triggerBase} rounded-r-none border-indigo-200 bg-indigo-50 text-indigo-700 hover:border-indigo-300 hover:bg-indigo-100`}
-          title={savedViewName}
+          title={triggerTitle}
           aria-label={savedViewName}
+          aria-describedby={hasUnsavedChanges ? unsavedChangesId : undefined}
+          data-unsaved-changes={hasUnsavedChanges ? "true" : "false"}
         >
           <Icon
             icon={
@@ -853,6 +988,18 @@ const TableViewElement: <T extends DatabaseBaseModel | AnalyticsBaseModel>(
               {viewInUse.name}
             </span>
           </span>
+          {hasUnsavedChanges && (
+            <>
+              <span
+                className="h-2 w-2 flex-none rounded-full bg-amber-500"
+                data-testid="table-view-unsaved-changes"
+                aria-hidden="true"
+              />
+              <span id={unsavedChangesId} className="sr-only">
+                {translator.translateText(UNSAVED_CHANGES) || UNSAVED_CHANGES}
+              </span>
+            </>
+          )}
           <Icon
             icon={IconProp.ChevronDown}
             className="h-3.5 w-3.5 flex-none text-indigo-400"

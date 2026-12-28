@@ -72,7 +72,7 @@ Abre cualquier ejecución para ver su lista de comprobación. La parte superior 
 - **Aprobado por** en un paso que esperó una aprobación, una vez que se ha ejecutado.
 - Mientras la ejecución está en pausa, **Omitir** en los pasos automatizados posteriores que no requieren aprobación.
 
-Mientras la ejecución está en curso, la página se actualiza sola cada 30 segundos. Haz clic en **Actualizar** para ver el estado más reciente al instante.
+Mientras la ejecución está en curso, la página se actualiza sola cada 2 segundos mientras se ejecutan pasos y cada 15 segundos mientras espera un paso manual o una aprobación. Haz clic en **Actualizar** para ver el estado más reciente al instante.
 
 ## Completar, aprobar y omitir pasos
 

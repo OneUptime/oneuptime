@@ -1,0 +1,2258 @@
+{
+  "lengths": {
+    "eight hours": {
+      "standard": {
+        "lengthInMinutes": 480,
+        "idleTimeoutInMinutes": null
+      },
+      "sso": {
+        "lengthInMinutes": 480,
+        "idleTimeoutInMinutes": null
+      }
+    },
+    "an hour idle": {
+      "standard": {
+        "lengthInMinutes": null,
+        "idleTimeoutInMinutes": 60
+      },
+      "sso": {
+        "lengthInMinutes": 720,
+        "idleTimeoutInMinutes": 60
+      }
+    },
+    "none": {
+      "standard": {
+        "lengthInMinutes": null,
+        "idleTimeoutInMinutes": null
+      },
+      "sso": {
+        "lengthInMinutes": null,
+        "idleTimeoutInMinutes": null
+      }
+    }
+  },
+  "start": 1793613600000,
+  "cacheTtlInMs": 30000,
+  "retryAfterFailureInMs": 5000,
+  "store": [
+    {
+      "name": "as a new installation has it",
+      "set": {},
+      "softDeleted": false,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        },
+        "sso": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        }
+      }
+    },
+    {
+      "name": "a length and an idle timeout for every sign-in",
+      "set": {
+        "sessionLengthInMinutes": 480,
+        "sessionIdleTimeoutInMinutes": 60
+      },
+      "softDeleted": false,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": 480,
+          "idleTimeoutInMinutes": 60
+        },
+        "sso": {
+          "lengthInMinutes": 480,
+          "idleTimeoutInMinutes": 60
+        }
+      }
+    },
+    {
+      "name": "SSO sign-ins' own lengths, kept but not used",
+      "set": {
+        "sessionLengthInMinutes": 480,
+        "sessionIdleTimeoutInMinutes": 60,
+        "useSeparateSsoSessionLengths": false,
+        "ssoSessionLengthInMinutes": 120,
+        "ssoSessionIdleTimeoutInMinutes": 30
+      },
+      "softDeleted": false,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": 480,
+          "idleTimeoutInMinutes": 60
+        },
+        "sso": {
+          "lengthInMinutes": 480,
+          "idleTimeoutInMinutes": 60
+        }
+      }
+    },
+    {
+      "name": "SSO sign-ins' own lengths, used",
+      "set": {
+        "sessionLengthInMinutes": 480,
+        "sessionIdleTimeoutInMinutes": 60,
+        "useSeparateSsoSessionLengths": true,
+        "ssoSessionLengthInMinutes": 120,
+        "ssoSessionIdleTimeoutInMinutes": 30
+      },
+      "softDeleted": false,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": 480,
+          "idleTimeoutInMinutes": 60
+        },
+        "sso": {
+          "lengthInMinutes": 120,
+          "idleTimeoutInMinutes": 30
+        }
+      }
+    },
+    {
+      "name": "SSO sign-ins with none of their own",
+      "set": {
+        "sessionLengthInMinutes": 480,
+        "useSeparateSsoSessionLengths": true
+      },
+      "softDeleted": false,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": 480,
+          "idleTimeoutInMinutes": null
+        },
+        "sso": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        }
+      }
+    },
+    {
+      "name": "separate lengths not said",
+      "set": {
+        "sessionIdleTimeoutInMinutes": 90,
+        "useSeparateSsoSessionLengths": null,
+        "ssoSessionLengthInMinutes": 120
+      },
+      "softDeleted": false,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": 90
+        },
+        "sso": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": 90
+        }
+      }
+    },
+    {
+      "name": "the shortest and the longest each may be",
+      "set": {
+        "sessionLengthInMinutes": 15,
+        "sessionIdleTimeoutInMinutes": 43200,
+        "useSeparateSsoSessionLengths": true,
+        "ssoSessionLengthInMinutes": 525600,
+        "ssoSessionIdleTimeoutInMinutes": 15
+      },
+      "softDeleted": false,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": 15,
+          "idleTimeoutInMinutes": 43200
+        },
+        "sso": {
+          "lengthInMinutes": 525600,
+          "idleTimeoutInMinutes": 15
+        }
+      }
+    },
+    {
+      "name": "just outside what each may be",
+      "set": {
+        "sessionLengthInMinutes": 14,
+        "sessionIdleTimeoutInMinutes": 43201,
+        "useSeparateSsoSessionLengths": true,
+        "ssoSessionLengthInMinutes": 525601,
+        "ssoSessionIdleTimeoutInMinutes": 14
+      },
+      "softDeleted": false,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        },
+        "sso": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        }
+      }
+    },
+    {
+      "name": "nothing, below nothing, and as far as a column goes",
+      "set": {
+        "sessionLengthInMinutes": 0,
+        "sessionIdleTimeoutInMinutes": -60,
+        "useSeparateSsoSessionLengths": true,
+        "ssoSessionLengthInMinutes": 2147483647,
+        "ssoSessionIdleTimeoutInMinutes": -2147483648
+      },
+      "softDeleted": false,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        },
+        "sso": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        }
+      }
+    },
+    {
+      "name": "a row that was deleted",
+      "set": {
+        "sessionLengthInMinutes": 480,
+        "sessionIdleTimeoutInMinutes": 60
+      },
+      "softDeleted": true,
+      "absent": false,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        },
+        "sso": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        }
+      }
+    },
+    {
+      "name": "no row",
+      "set": {},
+      "softDeleted": false,
+      "absent": true,
+      "lengths": {
+        "standard": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        },
+        "sso": {
+          "lengthInMinutes": null,
+          "idleTimeoutInMinutes": null
+        }
+      }
+    }
+  ],
+  "provider": [
+    {
+      "name": "the first ask waits for the first read",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "lengths read within the TTL are answered without a read",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "at",
+          "ms": 1793613629999
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "lengths older than the TTL are answered at once, and read again in the background",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "at",
+          "ms": 1793613630000
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a3"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "an hour idle"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a4"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a4": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "asks made together share one read",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "refresh",
+          "id": "r1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending",
+            "a2": "pending",
+            "r1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "r1": {
+              "refreshed": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "with nothing read, a failed read refuses, and none is tried again for five seconds",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "fail",
+          "because": "the database did not answer"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "at",
+          "ms": 1793613604999
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "at",
+          "ms": 1793613605000
+        },
+        {
+          "do": "ask",
+          "id": "a3"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            }
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a2": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a2": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a3": "pending"
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a2": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a failed read keeps what was read before",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "at",
+          "ms": 1793613631000
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "fail",
+          "because": "the database did not answer"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "at",
+          "ms": 1793613635999
+        },
+        {
+          "do": "ask",
+          "id": "a3"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "at",
+          "ms": 1793613636000
+        },
+        {
+          "do": "ask",
+          "id": "a4"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "an hour idle"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a5"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 3,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a4": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 3,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a4": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 3,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a4": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a5": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a change is never answered from what was read before it",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "forget"
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "an hour idle"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a3"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": "pending"
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a read on its way when the change came answers its asks, and the read after it replaces it",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "forget"
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "an hour idle"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a3"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 2,
+          "answers": {
+            "a1": "pending",
+            "a2": "pending"
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": "pending"
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a read on its way when the change came never replaces the one after it",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "forget"
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "an hour idle",
+          "newest": true
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a3"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 2,
+          "answers": {
+            "a1": "pending",
+            "a2": "pending"
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending",
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "every change waits for a read made after it",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "at",
+          "ms": 1793613601000
+        },
+        {
+          "do": "forget"
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "forget"
+        },
+        {
+          "do": "ask",
+          "id": "a3"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "none"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a4"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "an hour idle"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a5"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": "pending"
+          }
+        },
+        {
+          "reads": 3,
+          "readsOnTheirWay": 2,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": "pending",
+            "a3": "pending"
+          }
+        },
+        {
+          "reads": 3,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": "pending"
+          }
+        },
+        {
+          "reads": 3,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": "pending",
+            "a4": "pending"
+          }
+        },
+        {
+          "reads": 3,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            },
+            "a4": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 3,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            },
+            "a4": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            },
+            "a5": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a change ends the pause after a failed read",
+      "steps": [
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "fail",
+          "because": "the database did not answer"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "forget"
+        },
+        {
+          "do": "ask",
+          "id": "a3"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "eight hours"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            }
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a2": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a2": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a3": "pending"
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a2": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "a3": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                },
+                "sso": {
+                  "lengthInMinutes": 480,
+                  "idleTimeoutInMinutes": null
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the read at boot never fails",
+      "steps": [
+        {
+          "do": "refresh",
+          "id": "r1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "fail",
+          "because": "the database did not answer"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a1"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "at",
+          "ms": 1793613605000
+        },
+        {
+          "do": "refresh",
+          "id": "r2"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "release",
+          "with": "an hour idle"
+        },
+        {
+          "do": "settle"
+        },
+        {
+          "do": "ask",
+          "id": "a2"
+        },
+        {
+          "do": "settle"
+        }
+      ],
+      "settles": [
+        {
+          "reads": 1,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "r1": "pending"
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "r1": {
+              "refreshed": null
+            }
+          }
+        },
+        {
+          "reads": 1,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "r1": {
+              "refreshed": null
+            },
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 1,
+          "answers": {
+            "r1": {
+              "refreshed": null
+            },
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "r2": "pending"
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "r1": {
+              "refreshed": null
+            },
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "r2": {
+              "refreshed": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        },
+        {
+          "reads": 2,
+          "readsOnTheirWay": 0,
+          "answers": {
+            "r1": {
+              "refreshed": null
+            },
+            "a1": {
+              "error": "The server's session lengths could not be read yet, so no session can be checked against them. Try again in a moment."
+            },
+            "r2": {
+              "refreshed": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            },
+            "a2": {
+              "lengths": {
+                "standard": {
+                  "lengthInMinutes": null,
+                  "idleTimeoutInMinutes": 60
+                },
+                "sso": {
+                  "lengthInMinutes": 720,
+                  "idleTimeoutInMinutes": 60
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

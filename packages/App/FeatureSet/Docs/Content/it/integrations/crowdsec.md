@@ -147,7 +147,7 @@ Come nasce un ban, e come finisce:
 
 - Ogni blocco è una decisione di ban, creata come la crea `cscli decisions add`, con lo scenario `oneuptime/blocklist`. CrowdSec la conserva come decisione manuale, quindi non viene mai condivisa con la Central API di CrowdSec, a meno che tu non condivida le decisioni manuali. OneUptime legge e rimuove solo i propri ban, mai uno creato da una persona o da CrowdSec.
 - Un blocco con una scadenza è un ban fino esattamente a quella scadenza, e CrowdSec lo revoca allora da solo, che OneUptime possa raggiungerlo o no. Un blocco fino alla revoca è un ban di 7 giorni, rinnovato quando restano 3 giorni o meno, così un ban che OneUptime non mantiene più finisce entro una settimana.
-- **Revoca** rimuove il ban al passaggio successivo, entro un minuto. Un ban rimosso in CrowdSec, con `cscli decisions delete` o un flush, viene ricreato al passaggio successivo finché il blocco dura.
+- **Revoca** rimuove il ban entro un minuto. Un ban rimosso in CrowdSec, con `cscli decisions delete` o un flush, viene ricreato entro pochi minuti finché il blocco dura.
 - Un indirizzo o un intervallo su una delle allowlist di CrowdSec non viene mai bannato: il blocco lo mostra lì come non applicato, nominando l'allowlist, e un ban già creato viene rimosso appena un'allowlist contiene l'indirizzo.
 - Gli indirizzi del tuo progetto, come i tuoi **Proxy attendibili**, i bilanciatori di carico e le reti perimetrali, non vengono mai bloccati da nessuna parte, CrowdSec compreso. Quando CrowdSec stesso ne banna uno, OneUptime lo segnala (vedi [Quando CrowdSec banna uno dei tuoi indirizzi](#quando-crowdsec-banna-uno-dei-tuoi-indirizzi)).
 - Un dominio, un URL o un file non vengono inviati a CrowdSec.
@@ -276,7 +276,7 @@ Le liste sono di CrowdSec: puoi usarle nei tuoi strumenti, ma non ridistribuirle
 | **Sign in to the Local API** | `POST /v1/watchers/login` accetta la macchina e la sua password, o il suo certificato client, e indica la macchina con cui ha effettuato l'accesso. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` risponde, e quanti indirizzi e intervalli contengono. Una Local API precedente alla 1.6.8, che non ne ha, supera il controllo. |
 | **Block with CrowdSec** | Solo con **Blocca indirizzi con CrowdSec** attivo: la macchina può rileggere le decisioni di OneUptime, e quante sono in vigore. Il controllo non cambia nulla. |
-| **Background workers**, **Security event storage** | Il lato di OneUptime stesso: un processo prende i job della coda Worker, che salvano ciò che CrowdSec invia, e l'archivio degli eventi di sicurezza risponde. |
+| **Background workers**, **Security event storage** | Il lato di OneUptime stesso: un processo prende i job della coda Worker, che mettono i tuoi blocchi in CrowdSec, e l'archivio degli eventi di sicurezza, dove finiscono gli avvisi di CrowdSec, risponde. |
 | **Alerts received** | Per una connessione salvata: quando è arrivato l'ultimo avviso. Nessuno finora è un avvertimento, con le istruzioni per inviare un avviso di test. |
 
 Un test non banna né rimuove mai nulla. **Copia il rapporto** copia l'elenco dei controlli come JSON, senza la password né i token.
@@ -317,7 +317,7 @@ Passa il mouse sul suo **Applicato su**: nomina un'allowlist che contiene l'indi
 :::
 
 :::details CrowdSec invia i suoi avvisi, ma nessuno viene salvato
-Ciò che CrowdSec invia viene salvato dai worker in background: su un'installazione self-hosted con `DISABLE_QUEUE_WORKERS=true` sull'app e senza un deployment separato dei worker, gli avvisi vengono accolti e mai salvati. **Testa la connessione** lo mostra come un controllo **Background workers** fallito. Impostalo su `false`, oppure esegui il deployment dei worker (Helm: `worker.enabled: true`).
+OneUptime salva ciò che CrowdSec invia all'interno della stessa richiesta che lo porta, che ci siano o no worker in background: nulla viene salvato dopo. Quando non riesce a salvare un avviso, risponde `503` con `Retry-After`, e **Testa la connessione** mostra un controllo **Security event storage** fallito. Su un'installazione self-hosted, controlla che ClickHouse sia in esecuzione e che l'app possa raggiungerlo.
 :::
 
 ## Prossimi passi

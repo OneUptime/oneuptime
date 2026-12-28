@@ -22,7 +22,7 @@ const BackupsPlugins: Pick<AdminDashboardEnterprisePlugins, BackupsPluginKeys> =
         path: BACKUPS_SETTINGS_PAGE_PATH,
         title: "Backups",
         section: "Server",
-        icon: IconProp.Archive,
+        icon: IconProp.Database,
         keywords: [
           "backup",
           "restore",

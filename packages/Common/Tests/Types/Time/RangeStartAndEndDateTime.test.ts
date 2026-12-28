@@ -96,3 +96,52 @@ describe("RangeStartAndEndDateTimeUtil.getStartAndEndDate - custom", () => {
     ).toBeLessThan(2000);
   });
 });
+
+describe("RangeStartAndEndDateTimeUtil.getStartAndEndDate - as of a given now", () => {
+  const NOW: Date = new Date("2026-12-08T12:00:00.000Z");
+
+  test("a preset reads back from the `now` it is given, not the clock", () => {
+    const between: InBetween<Date> =
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(
+        { range: TimeRange.PAST_ONE_WEEK },
+        NOW,
+      );
+
+    expect(between.endValue.toISOString()).toBe(NOW.toISOString());
+    expect(between.startValue.toISOString()).toBe("2026-12-01T12:00:00.000Z");
+  });
+
+  test("months are calendar months back from it", () => {
+    const between: InBetween<Date> =
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(
+        { range: TimeRange.PAST_THREE_MONTHS },
+        NOW,
+      );
+
+    expect(between.startValue.toISOString()).toBe("2026-09-08T12:00:00.000Z");
+  });
+
+  test("the `now` given is left as it was", () => {
+    const now: Date = new Date(NOW.getTime());
+    RangeStartAndEndDateTimeUtil.getStartAndEndDate(
+      { range: TimeRange.PAST_ONE_DAY },
+      now,
+    ).endValue.setTime(0);
+
+    expect(now.toISOString()).toBe(NOW.toISOString());
+  });
+
+  test("a Custom range keeps its own dates", () => {
+    const window: InBetween<Date> = new InBetween<Date>(
+      new Date("2026-01-01T00:00:00.000Z"),
+      new Date("2026-01-02T00:00:00.000Z"),
+    );
+
+    expect(
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(
+        { range: TimeRange.CUSTOM, startAndEndDate: window },
+        NOW,
+      ),
+    ).toBe(window);
+  });
+});

@@ -143,7 +143,8 @@ import ProjectNotificationChannelsCopy, {
 import Project from "../../../Models/DatabaseModels/Project";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { announceModelSwitchSaved } from "../../../UI/Components/ModelSwitch/ModelSwitchEvents";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import { getProjectPermissionsStorageKey } from "../../../UI/Utils/Permission";

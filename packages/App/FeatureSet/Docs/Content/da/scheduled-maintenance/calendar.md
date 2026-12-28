@@ -24,7 +24,7 @@ flowchart TB
 Åbn **Planlagt vedligeholdelse → Vedligeholdelseskalender** i sektionen **Oversigt** i sidemenuen. **Alle vedligeholdelseshændelser** viser de samme begivenheder som en liste.
 
 - Kalenderen åbner på denne måned, med dagen i dag markeret. **Måned**, **Uge** og **Dag** ændrer, hvor meget den viser; flyt med pilene, og vend tilbage med **I dag**. Tidspunkterne står i din egen tidszone.
-- Hver begivenhed er en blok i farven på dens tilstand, og tilstandenes farver er navngivet under kalenderen. Klik på en begivenhed for at åbne den.
+- Hver begivenhed er en blok i farven på dens tilstand, og tilstandenes farver er navngivet under kalenderen. Klik på en begivenhed for at se et overblik over den og åbne den derfra. Hvis du kan ændre dens tilstand, kan du også markere den som **Igangværende** eller **Afsluttet** der.
 - Filtrene over kalenderen virker som på listen: vælg en tilstand, en etiket eller en ejer for kun at se de begivenheder.
 - En dag, der endnu ikke er kommet, viser et **+**, når du peger på dens uge. Det åbner **Opret vedligeholdelseshændelse** med **Begynder den** på den dag, i den time, formularen ville vælge i dag. Du ser det kun, hvis du må oprette begivenheder.
 - En visning viser op til 500 begivenheder. En travlere måned siger det: indsnævr den med filtrene, eller se på en uge.
@@ -38,7 +38,7 @@ Kalendersiden kan også vise begivenhederne fra kalendere uden for projektet: he
 :::steps
 ### Tilføj kalenderen
 
-Vælg **Tilføj ekstern kalender** i kalenderens **⋯**-menu, eller åbn **Planlagt vedligeholdelse → Kalenderindstillinger** i sektionen **Indstillinger** i sidemenuen, og klik på **Tilføj ekstern kalender**. Udfyld **Navn**, og indsæt linket i **Kalenderlink**. **Flere felter** rummer dens **Farve** og **Opdater**, hvor ofte den læses: **Hver time**, medmindre du vælger andet.
+Vælg **Tilføj ekstern kalender** i kalenderens **⋯**-menu, eller åbn **Planlagt vedligeholdelse → Indstillinger → Kalenderindstillinger** i sektionen **Indstillinger** i sidemenuen, og klik på **Tilføj ekstern kalender**. Udfyld **Navn**, og indsæt linket i **Kalenderlink**. **Flere felter** rummer dens **Farve** og **Opdater**, hvor ofte den læses: **Hver time**, medmindre du vælger andet.
 
 ### Tjek, at den blev læst
 

@@ -43,6 +43,8 @@ runs:
         mkdir -p "${RUNNER_TEMP}/vulnerability-gate-sbom"
         "${SYFT:-syft}" "docker:${IMAGE}" --quiet \
           --output "cyclonedx-json=${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
+        node Scripts/Security/AddBundledOpenSsl.js \
+          "${NAME}" "${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
 
     - name: Keep it for the vulnerability gate
       uses: actions/upload-artifact@v4

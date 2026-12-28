@@ -426,15 +426,31 @@ export function readEntraRisk(
         : "Risky user"
       : ENTRA_RISK_EVENT_TITLES.get(type) || type || "Risk detected";
   const id: string = text(risk["id"]);
+  const occurredAt: JSONValue =
+    risk["detectedDateTime"] ?? risk["activityDateTime"] ?? null;
+  /*
+   * A risky user has only riskLastUpdatedDateTime, which Azure moves each
+   * time the user's risk changes, exporting the record again under the
+   * same id (the user's). Each change is an event of its own (#12484): its
+   * id says when the risk changed, so a later change is not taken for a
+   * copy of an earlier one, and the same export read twice is still one.
+   */
+  const changedAt: Date | null =
+    occurredAt === null
+      ? parseEventTime(risk["riskLastUpdatedDateTime"] ?? null)
+      : null;
 
   return {
-    time: parseEventTime(
-      risk["detectedDateTime"] ??
-        risk["activityDateTime"] ??
-        risk["riskLastUpdatedDateTime"] ??
-        null,
-    ),
-    eventUid: id ? `entra:risk:${id}` : "",
+    time: parseEventTime(occurredAt ?? risk["riskLastUpdatedDateTime"] ?? null),
+    eventUid: id
+      ? `entra:risk:${id}${changedAt ? `:${changedAt.toISOString()}` : ""}`
+      : "",
+    /*
+     * Each change was stored under the user's id alone before #12484: a
+     * copy stored then, at this change's time, is this change's
+     * (SecurityEventStoreOnce.isStoredAlready).
+     */
+    ...(id && changedAt ? { eventUidAliases: [`entra:risk:${id}`] } : {}),
     classUid: DETECTION_FINDING,
     activityName: "Create",
     statusName: state === "confirmedcompromised" ? "Confirmed" : "Detected",

@@ -25,6 +25,8 @@ const MonitorElement: FunctionComponent<ComponentProps> = (
           RouteMap[PageMap.MONITOR_VIEW] as Route,
           {
             modelId: new ObjectID(props.monitor._id as string),
+            // In the monitor's own project: a list may be of several.
+            projectId: props.monitor.projectId || undefined,
           },
         )}
         onNavigateComplete={props.onNavigateComplete}

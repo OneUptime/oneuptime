@@ -102,7 +102,7 @@ Voeg een `<match>`-sectie toe die records naar OneUptime stuurt. Vervang `YOUR_S
 </label>
 ```
 
-`json_array true` stuurt elke chunk van de buffer als één JSON-array, en `flush_interval 10s` stuurt de buffer elke 10 seconden. `chunk_limit_size 900k` houdt elk request onder 1 MB, het meeste dat OneUptime op dit endpoint aanneemt.
+`json_array true` stuurt elke chunk van de buffer als één JSON-array, en `flush_interval 10s` stuurt de buffer elke 10 seconden. `chunk_limit_size 900k` houdt elk request ruim onder 50 MB, het meeste dat OneUptime op dit endpoint aanneemt.
 
 De standaard van Fluentd werkt ook: zonder `content_type` en `json_array true` stuurt Fluentd JSON gescheiden door regeleinden, één record per regel, en OneUptime leest elke regel als het record dat het is, met `compress gzip` of zonder.
 
@@ -272,7 +272,7 @@ De ingestiesleutel ontbreekt, is onbekend of verlopen. Controleer de waarde van 
 :::
 
 :::details Fluentd logt `413`
-Het request is groter dan 1 MB, het meeste dat OneUptime op dit endpoint aanneemt. Zet `chunk_limit_size 900k` in de sectie `<buffer>`, zoals in de configuratie hierboven.
+Het request is groter dan 50 MB, het meeste dat OneUptime op dit endpoint aanneemt. Zet `chunk_limit_size 900k` in de sectie `<buffer>`, zoals in de configuratie hierboven.
 :::
 
 :::details Fluentd logt `429`, `502`, `503` of `504`

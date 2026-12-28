@@ -4,7 +4,7 @@ Installieren Sie **OneUptime On-Call** aus dem App Store auf einem iPhone oder i
 
 :::cards
 - [Die App installieren](#die-app-installieren): Aus dem App Store.
-- [Anmelden](#anmelden): Die Adresse Ihres OneUptime, dann Ihr Konto.
+- [Anmelden](#anmelden): OneUptime Cloud oder Ihr eigenes OneUptime, dann Ihr Konto.
 - [Prüfen, dass Alarme das Gerät erreichen](#prüfen-dass-alarme-das-gerät-erreichen): Das Gerät im Dashboard finden und testen.
 - [Den Stummmodus durchbrechen](#den-stummmodus-durchbrechen): Kritische Warnungen, der Alarmton und seine Lautstärke.
 - [Fehlerbehebung](#fehlerbehebung): Probleme mit Anmeldung, Benachrichtigungen und kritischen Warnungen.
@@ -28,24 +28,25 @@ Der App Store hält die App aktuell, solange **App-Updates** unter **Einstellung
 
 ```mermaid title="Was die App tut, wenn Sie sich anmelden"
 flowchart TB
-    Address["Sie geben die Adresse<br/>Ihres OneUptime ein"]
-    Check["Die App prüft, ob Ihr<br/>OneUptime antwortet"]
-    SignIn["Sie melden sich an:<br/>Passwort, Passkey<br/>oder SSO"]
+    Cloud["Die App öffnet den<br/>Anmeldebildschirm<br/>von OneUptime Cloud"]
+    Server["Selbst gehostet: Sie<br/>wechseln den Server,<br/>und die App prüft, ob<br/>Ihr OneUptime antwortet"]
+    SignIn["Sie melden sich an:<br/>Passwort, Google,<br/>Microsoft, Passkey<br/>oder SSO"]
     Allow["Sie erlauben Mitteilungen"]
     Register["Die App registriert<br/>das Gerät in jedem<br/>Ihrer Projekte"]
     Rules["Jedes Projekt führt<br/>das Gerät, mit den<br/>Standard-<br/>Bereitschaftsregeln"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Die Adresse Ihres OneUptime eingeben
-Öffnen Sie die App. Behalten Sie auf **Connect your workspace** `https://oneuptime.com` für OneUptime Cloud, oder geben Sie die Adresse Ihres eigenen OneUptime ein, und tippen Sie auf **Connect**. Die App geht weiter, sobald `https://<your-oneuptime>/api/status` antwortet.
+### Mit Ihrem OneUptime verbinden
+Öffnen Sie die App. Sie öffnet sich auf **Welcome back**, dem Anmeldebildschirm von OneUptime Cloud, `https://oneuptime.com`: Bei OneUptime Cloud müssen Sie nichts ändern. Tippen Sie bei einem selbst gehosteten OneUptime unten auf **Using self-hosted? Change server**, geben Sie auf **Connect your workspace** die Adresse Ihres OneUptime ein, und tippen Sie auf **Connect**. Die App geht weiter, sobald `https://<your-oneuptime>/api/status` antwortet. Der Anmeldebildschirm zeigt Ihr OneUptime dann unter **Connected server**.
 
 ### Bei Ihrem Konto anmelden
 Nutzen Sie den Weg, auf dem sich Ihr Konto anmeldet:
 
 - Ihre E-Mail-Adresse und Ihr Passwort, dann **Sign In**. **Forgot password?** schickt Ihnen per E-Mail einen Link, mit dem Sie ein neues festlegen.
 - **Sign in with SSO**, wenn Ihre Organisation Single Sign-On nutzt. Wählen Sie Ihren Anbieter, oder geben Sie Ihre geschäftliche E-Mail-Adresse ein und tippen Sie auf **Continue**. Ein sicherer Browser öffnet sich, und Sie sind zurück in der App, sobald Sie sich angemeldet haben.
+- **Continue with Google** oder **Sign in with Microsoft**, wenn Ihr OneUptime sie anbietet, wie OneUptime Cloud. Ein sicherer Browser öffnet sich, und Sie sind zurück in der App, sobald Sie sich angemeldet haben.
 - **Sign in with a passkey**, sobald Sie im Dashboard einen hinzugefügt haben: siehe [Einen Passkey hinzufügen](/docs/introduction/your-account#einen-passkey-hinzufügen). Ein Browserfenster öffnet sich, um ihn zu bestätigen, und bringt Sie dann zurück.
 
 Ist die Zwei-Faktor-Authentifizierung eingeschaltet, geben Sie den sechsstelligen Code aus Ihrer Authenticator-App ein, oder einen Ihrer Backup-Codes. Ein Sicherheitsschlüssel lässt sich in der App nicht verwenden. Verlangt Ihr Administrator die Zwei-Faktor-Authentifizierung und Sie haben sie noch nicht eingerichtet, richtet die App zuerst mit Ihnen eine Authenticator-App ein.
@@ -98,10 +99,10 @@ flowchart TB
 Wenn iOS fragt, ob OneUptime On-Call kritische Hinweise senden darf, tippen Sie auf **Erlauben**. iOS fügt dann unter **Einstellungen → Mitteilungen → OneUptime On-Call** einen Schalter **Kritische Hinweise** für die App hinzu, mit dem Sie es sich später anders überlegen können. Die Zeile unter dem Schalter der App sagt, ob Warnungen durchklingeln.
 
 ### Einen Alarmton und seine Lautstärke wählen
-Tippen Sie unter dem Schalter auf **Alarm sound**. Neben dem eigenen Ton des Geräts für kritische Hinweise bietet die App Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Tippen Sie neben einem Ton auf Wiedergabe, um ihn anzuhören. Wählen Sie dann die Lautstärke, mit der ein Alarm spielt: 25 %, 50 %, 75 % oder 100 %, die Voreinstellung.
+Tippen Sie unter dem Schalter auf **Alarm Sound**. Neben dem eigenen Ton des Geräts für kritische Hinweise bietet die App Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Tippen Sie neben einem Ton auf Wiedergabe, um ihn anzuhören. Wählen Sie dann die Lautstärke, mit der ein Alarm spielt: 25 %, 50 %, 75 % oder 100 %, die Voreinstellung.
 :::
 
-Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Geräts, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie bei stummgeschaltetem Gerät eine **Testbenachrichtigung**, um zu hören, was ein Alarm tun wird. Die Vorschau auf dem Bildschirm **Alarm sound** spielt mit der Klingeltonlautstärke und im Stummmodus gar nicht; ein echter Alarm klingelt trotz Stummmodus in der Lautstärke, die Sie gewählt haben.
+Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Geräts, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie bei stummgeschaltetem Gerät eine **Testbenachrichtigung**, um zu hören, was ein Alarm tun wird. Die Vorschau auf dem Bildschirm **Alarm Sound** spielt mit der Klingeltonlautstärke und im Stummmodus gar nicht; ein echter Alarm klingelt trotz Stummmodus in der Lautstärke, die Sie gewählt haben.
 
 > [!NOTE]
 > Kritische Warnungen brauchen OneUptime On-Call 1.5.0 oder neuer aus dem App Store. Frühere Versionen wurden ohne Apples Erlaubnis für kritische Hinweise gebaut, daher hat iOS ihnen den Schalter nie angeboten.
@@ -143,7 +144,7 @@ Schalten Sie zuerst in der App **Critical On-Call Alerts** ein: iOS fügt seinen
 :::
 
 :::details Kritische Warnungen bleiben still
-Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was fehlt. Prüfen Sie, dass **Kritische Hinweise** unter **Einstellungen → Mitteilungen → OneUptime On-Call** eingeschaltet ist und die Lautstärke auf dem Bildschirm **Alarm sound** der App nicht niedrig steht.
+Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was fehlt. Prüfen Sie, dass **Kritische Hinweise** unter **Einstellungen → Mitteilungen → OneUptime On-Call** eingeschaltet ist und die Lautstärke auf dem Bildschirm **Alarm Sound** der App nicht niedrig steht.
 :::
 
 :::details Kein Schalter Biometric Unlock

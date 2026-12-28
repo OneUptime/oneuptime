@@ -153,6 +153,13 @@ const LIST_COMPONENT_TYPES: Array<DashboardComponentType> = Object.values(
   return componentType.endsWith("List");
 });
 
+// The setting that caps a list's rows: `maxRows`, but for one of them.
+function rowCapOf(componentType: DashboardComponentType): string {
+  return componentType === DashboardComponentType.SecurityEventsList
+    ? "limit"
+    : "maxRows";
+}
+
 /*
  * DashboardTextComponent renders non-markdown text as ONE centred flex
  * line at `fontSize = min(componentHeightInPx * 0.35, 64)`, inside a card
@@ -457,11 +464,11 @@ describe("DashboardTemplates editorial invariants (all templates)", () => {
      * Inventory widgets render whatever the API hands back. Without a cap a
      * template dropped into a project with 4,000 monitors paints 4,000 rows
      * into a four-row widget — the fetch, the DOM and the scroll position
-     * all pay for rows nobody can see. Every list factory defaults
-     * `maxRows`, so a missing one means a new family shipped without the
-     * default rather than a template opting out.
+     * all pay for rows nobody can see. Every list factory defaults its row
+     * cap, so a missing one means a new family shipped without the default
+     * rather than a template opting out.
      */
-    test("every list widget caps its rows with a positive integer maxRows", (): void => {
+    test("every list widget caps its rows with a positive integer", (): void => {
       const loadedTemplates: Array<LoadedTemplate> = loadAllTemplates();
 
       expect(LIST_COMPONENT_TYPES.length).toBeGreaterThan(0);
@@ -478,18 +485,19 @@ describe("DashboardTemplates editorial invariants (all templates)", () => {
           listWidgetsChecked++;
 
           const label: string = describeComponent(loaded.type, component);
-          const maxRows: unknown = getArguments(component)["maxRows"];
+          const rowCap: unknown =
+            getArguments(component)[rowCapOf(component.componentType)];
 
-          expect(`${label} maxRows is a ${typeof maxRows}`).toBe(
-            `${label} maxRows is a number`,
+          expect(`${label} row cap is a ${typeof rowCap}`).toBe(
+            `${label} row cap is a number`,
           );
           expect(
-            `${label} maxRows=${String(maxRows)} usable=${
-              typeof maxRows === "number" &&
-              Number.isInteger(maxRows) &&
-              maxRows > 0
+            `${label} row cap=${String(rowCap)} usable=${
+              typeof rowCap === "number" &&
+              Number.isInteger(rowCap) &&
+              rowCap > 0
             }`,
-          ).toBe(`${label} maxRows=${String(maxRows)} usable=true`);
+          ).toBe(`${label} row cap=${String(rowCap)} usable=true`);
         }
       }
 

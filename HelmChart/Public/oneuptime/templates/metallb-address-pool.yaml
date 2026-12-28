@@ -1,16 +1,21 @@
-{{- $pool := (.Values.metalLb | default dict).ipAddressPool | default dict }}
-{{- $legacyPool := (.Values.metalLb | default dict).ipAdddressPool | default dict }}
-{{- $enabled := or $pool.enabled $legacyPool.enabled }}
-{{- $addresses := $pool.addresses | default $legacyPool.addresses }}
-{{- if $enabled }}
+{{- /*
+  The MetalLB address pool the gateway Service takes its address from
+  (metalLb.ipAddressPool): oneuptime.metalLb.pool, in _metallb.tpl, says
+  whether there is one and stops the render when it has no addresses.
+  metallb-advertisement.yaml announces it.
+*/}}
+{{- with include "oneuptime.metalLb.pool" $ | fromYaml }}
 apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
 metadata:
-  name: {{ printf "%s-%s" $.Release.Name "metallb-address-pool" }}
-  namespace: metallb-system
+  name: {{ .name }}
+  namespace: {{ .namespace }}
+  labels:
+    app: {{ .name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
 spec:
   addresses:
-  {{- range $addresses }}
-    - {{ . }}
-  {{- end }}
+    {{- toYaml .addresses | nindent 4 }}
 {{- end }}

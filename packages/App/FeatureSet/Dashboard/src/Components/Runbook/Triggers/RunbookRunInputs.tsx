@@ -36,6 +36,10 @@ export function getRunInputsDescription(
     return TriggerDetailCopy.workflowInputsCardDescription;
   }
 
+  if (triggerType === RunbookTriggerType.Manual) {
+    return TriggerDetailCopy.manualInputsCardDescription;
+  }
+
   return TriggerDetailCopy.inputsCardDescription;
 }
 

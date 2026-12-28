@@ -182,9 +182,8 @@ const CephRateChart: FunctionComponent<ComponentProps> = (
                 endTimestamp: endDate,
                 limit: LIMIT_PER_PROJECT,
                 skip: 0,
-                groupBy: {
-                  attributes: true,
-                },
+                // Grouped by the attributes each counter's rate is taken per (makeSeriesKeyFromAttributes below) (#12507).
+                groupByAttributeKeys: props.seriesKeyAttributes,
               },
             });
           }),

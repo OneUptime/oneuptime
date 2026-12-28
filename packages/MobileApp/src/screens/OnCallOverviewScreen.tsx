@@ -299,7 +299,6 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
       <View style={{ marginTop: spacing.md }}>
         <SectionHeader
           title="Your shifts"
-          iconName="calendar-outline"
           count={shiftCount > 0 ? shiftCount : undefined}
         />
 
@@ -406,7 +405,6 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
         <View style={{ marginTop: spacing.md }}>
           <SectionHeader
             title="Standing assignments"
-            iconName="person-outline"
             count={duty.summary.standingAssignmentCount}
           />
           <Card
@@ -451,7 +449,7 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
       ) : null}
 
       <View style={{ marginTop: spacing.md }}>
-        <SectionHeader title="Manage on-call" iconName="options-outline" />
+        <SectionHeader title="Manage on-call" />
         <ListGroup testID="manage-oncall-group">
           <ListItem
             testID="row-policies"

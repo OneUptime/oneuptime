@@ -6,8 +6,6 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -16,7 +14,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import { DiscoveryImportStatus } from "../../Types/NetworkDevice/DiscoveryImport";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE IMPORT OF A DISCOVERY SCAN'S HOSTS AS NETWORK DEVICES (Network >
@@ -49,8 +46,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Index(["projectId", "status"])
-@Index(["networkDeviceDiscoveryScanId", "createdAt"])
+/*
+ * The imports still going (ACTIVE_DISCOVERY_IMPORT_STATUSES), oldest first:
+ * every minute the sweep for the ones a dead worker left
+ * (DiscoveryImportRunner.sweep) reads them across every project (#12214).
+ * Partial: an import leaves it when it ends, so the sweep reads a few
+ * entries however many imports the table keeps. Keyed on what no write
+ * moves, so an import's progress writes stay HOT.
+ */
 @TableMetadata({
   tableName: "NetworkDeviceDiscoveryImport",
   singularName: "Network Device Discovery Import",
@@ -58,9 +61,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Download,
   tableDescription:
     "An import of a discovery scan's hosts as network devices, with the monitor each device gets, and what happened to every host. Managed by the server; not user-writable.",
-})
-@Entity({
-  name: "NetworkDeviceDiscoveryImport",
 })
 export default class NetworkDeviceDiscoveryImport extends BaseModel {
   @ColumnAccessControl({
@@ -75,18 +75,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -94,18 +82,12 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -122,18 +104,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     description:
       "The scan whose hosts are imported, on an import from a scan. Deleting the scan deletes its imports; the devices and monitors they created stay. Empty on an import from the Discovered Devices list.",
   })
-  @ManyToOne(
-    () => {
-      return NetworkDeviceDiscoveryScan;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "networkDeviceDiscoveryScanId" })
   public networkDeviceDiscoveryScan?: NetworkDeviceDiscoveryScan = undefined;
 
   @ColumnAccessControl({
@@ -152,11 +122,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     description:
       "ID of the scan whose hosts are imported. Empty on an import from the Discovered Devices list.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public networkDeviceDiscoveryScanId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -172,11 +137,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     description:
       "Where the import is: Queued, Running, Completed, Stopped or Failed.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public status?: DiscoveryImportStatus = undefined;
 
   @ColumnAccessControl({
@@ -190,10 +150,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     title: "Settings",
     description:
       "How the imported devices are monitored: the polling interval, whether vendor templates are applied, and the monitor template each device gets (DiscoveryImportSettings).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
   })
   public settings?: JSONObject = undefined;
 
@@ -209,10 +165,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     description:
       "The hosts the person ticked, as the scan described them when the import was asked for. Written once; never holds a credential.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
-  })
   public hosts?: Array<DiscoveredNetworkDevice> = undefined;
 
   @ColumnAccessControl({
@@ -226,10 +178,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     title: "Results",
     description:
       "What happened to each host's device and monitor, in the order of `hosts` (DiscoveryImportHostResult).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
   })
   public results?: Array<JSONObject> = undefined;
 
@@ -245,10 +193,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     description:
       "The counts the progress bars are drawn from, worked out from `results` each time they are written (DiscoveryImportProgress).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
-  })
   public progress?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -263,11 +207,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     description:
       "The monitor template's name when the import was asked for, so the summary can say which template the monitors came from.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public monitorTemplateName?: string = undefined;
 
   @ColumnAccessControl({
@@ -280,10 +219,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     type: TableColumnType.VeryLongText,
     title: "Error",
     description: "Why the import as a whole failed, when it did.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public error?: string = undefined;
 
@@ -298,10 +233,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     title: "Stop Requested At",
     description:
       "When someone asked the import to stop. The worker stops before its next host.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public stopRequestedAt?: Date = undefined;
 
@@ -319,11 +250,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public resumeCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -337,11 +263,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     title: "Retry Of Import ID",
     description:
       "The import whose failed hosts this one tries again, when it is a retry.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public retryOfImportId?: ObjectID = undefined;
 
@@ -358,18 +279,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     description:
       "The person who asked for the import. It acts as them, with their permissions at the time each host is imported.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -381,11 +290,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the person who asked for the import.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -400,10 +304,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     title: "Started At",
     description: "When a worker started creating the import's devices.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public startedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -416,10 +316,6 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     type: TableColumnType.Date,
     title: "Completed At",
     description: "When the import completed, stopped or failed.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public completedAt?: Date = undefined;
 }

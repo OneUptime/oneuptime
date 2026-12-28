@@ -76,7 +76,6 @@ import type { AlertItem, AlertState, NoteItem } from "../api/types";
 import AddNoteModal from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
-import GradientButton from "../components/GradientButton";
 import MarkdownEditorSheet from "../components/MarkdownEditorSheet";
 import StatePickerSheet from "../components/StatePickerSheet";
 import {
@@ -86,6 +85,7 @@ import {
   SeverityPickerSheet,
 } from "../components/CommanderActionSheets";
 import {
+  CommanderActionGrid,
   DetailHeaderIconButton,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
@@ -98,6 +98,7 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
+  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -831,93 +832,83 @@ export default function AlertDetailScreen({
           />
         ) : null}
       </ResponseGuidance>
-      <View
+      <CommanderActionGrid
         testID="alert-commander-actions"
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: spacing.sm,
-          marginBottom: spacing.xl,
-        }}
-      >
-        {states && states.length > 1 ? (
-          <GradientButton
-            testID="alert-change-state-button"
-            label={isResolved ? "Reopen" : "State"}
-            accessibilityLabel={
-              isResolved ? "Reopen alert" : "Change alert state"
-            }
-            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
-            variant="secondary"
-            size="sm"
-            disabled={changingState}
-            onPress={() => {
-              setStateSheetVisible(true);
-            }}
-          />
-        ) : null}
-        <GradientButton
-          testID="alert-change-severity-button"
-          label="Severity"
-          accessibilityLabel="Change alert severity"
-          icon="flame-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setSeveritySheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="alert-manage-owners-button"
-          label="Owners"
-          accessibilityLabel="Manage alert owners"
-          icon="people-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setOwnersSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="alert-manage-labels-button"
-          label="Labels"
-          accessibilityLabel="Manage alert labels"
-          icon="pricetags-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setLabelsSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="alert-page-oncall-button"
-          label="Page On-Call"
-          accessibilityLabel="Page on-call policy"
-          icon="megaphone-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setPageOnCallSheetVisible(true);
-          }}
-        />
-        {canDeclareIncident ? (
-          <GradientButton
-            testID="alert-declare-incident-button"
-            label="Declare Incident"
-            accessibilityLabel="Declare incident from alert"
-            icon="warning-outline"
-            variant="tonal"
-            size="sm"
-            onPress={handleDeclareIncidentFromAlert}
-          />
-        ) : null}
-      </View>
+        items={[
+          ...(states && states.length > 1
+            ? [
+                {
+                  testID: "alert-change-state-button",
+                  label: isResolved ? "Reopen" : "State",
+                  accessibilityLabel: isResolved
+                    ? "Reopen alert"
+                    : "Change alert state",
+                  icon: (isResolved
+                    ? "refresh-outline"
+                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  disabled: changingState,
+                  onPress: () => {
+                    setStateSheetVisible(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            testID: "alert-change-severity-button",
+            label: "Severity",
+            accessibilityLabel: "Change alert severity",
+            icon: "flame-outline",
+            onPress: () => {
+              setSeveritySheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-manage-owners-button",
+            label: "Owners",
+            accessibilityLabel: "Manage alert owners",
+            icon: "people-outline",
+            onPress: () => {
+              setOwnersSheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-manage-labels-button",
+            label: "Labels",
+            accessibilityLabel: "Manage alert labels",
+            icon: "pricetags-outline",
+            onPress: () => {
+              setLabelsSheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-page-oncall-button",
+            label: "Page On-Call",
+            accessibilityLabel: "Page on-call policy",
+            icon: "megaphone-outline",
+            onPress: () => {
+              setPageOnCallSheetVisible(true);
+            },
+          },
+          ...(canDeclareIncident
+            ? [
+                {
+                  testID: "alert-declare-incident-button",
+                  label: "Declare Incident",
+                  accessibilityLabel: "Declare incident from alert",
+                  icon: "warning-outline" as CommanderActionItem["icon"],
+                  emphasized: true,
+                  onPress: handleDeclareIncidentFromAlert,
+                },
+              ]
+            : []),
+        ]}
+      />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
       ) : null}
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         {alert.monitor ? (
           <ResponseMonitorsRow
             label="Monitor"
@@ -1007,7 +998,6 @@ export default function AlertDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Root Cause"
-        iconName="bulb-outline"
         actionLabel={rootCauseText ? "Edit" : undefined}
         onAction={
           rootCauseText
@@ -1027,7 +1017,6 @@ export default function AlertDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Remediation Notes"
-        iconName="medkit-outline"
         actionLabel={remediationNotesText ? "Edit" : undefined}
         onAction={
           remediationNotesText
@@ -1080,11 +1069,7 @@ export default function AlertDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection
-          title="Activity Feed"
-          iconName="pulse-outline"
-          count={feed.length}
-        >
+        <ResponseSection title="Activity Feed" count={feed.length}>
           <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}

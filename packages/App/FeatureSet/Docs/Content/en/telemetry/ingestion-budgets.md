@@ -27,8 +27,8 @@ flowchart TB
 - **Five signals.** Logs, traces, metrics, profiles and security events each have a budget of their own. Session replays have limits of their own: see [Session Replay](/docs/telemetry/session-replay).
 - **Optional combined total budget.** An instance admin can set one daily budget and rate limit across all signals together on **Default Total Budget** or **Total Budget for This Project** (shown as the **All Signals** row and published under `signal` `total`).
 - **Project-admin signal splits.** Project Owners and Project Admins can cap individual signals inside their project's daily budget under **Signal Budgets** on the Usage page, so one noisy signal cannot use up the whole project budget.
-- **Bytes are counted decompressed.** A request counts the size of its body once decompressed, so compressing it does not change what it counts. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What arrives is counted, not what is stored.** Telemetry a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes later still counts, so a budget can read more than the [Telemetry Usage](/docs/telemetry/usage) page, which counts what was stored.
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **The last request is stored whole.** A request that arrives while a budget still has room is stored in full, so a used-up budget can read a little over 100%.
 - **Nothing is limited until a budget is set.** Every installation starts with no budgets, and a project without one is not counted at all.
 - **Changes reach every server within a minute.**
@@ -51,6 +51,8 @@ In the Admin Dashboard, go to **Settings → Server → Ingestion Budgets**. **S
 ### Set the daily budgets
 
 On the **Default Daily Budgets** card, click **Edit Default Daily Budgets**, enter a number of GB for each signal to limit, such as **Logs (GB per day)**, and click **Save Changes**. Leave a signal empty for no limit.
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### Set the rate limits, if you need them
 
@@ -201,7 +203,7 @@ To be told at 90% of the project's logs budget, create a Metrics Monitor on `one
 ## Troubleshooting
 
 :::details A collector logs 403 for its exports
-The project's or the key's daily budget for that signal is used up, and the collector drops what it cannot send until the budget resets. See **Used Today** on the Usage page. Ask the instance admin to raise the project's budget, or send less: a drop filter does not help here, as it removes telemetry after it is counted.
+The project's or the key's daily budget for that signal is used up, and the collector drops what it cannot send until the budget resets. See **Used Today** on the Usage page. Ask the instance admin to raise the project's budget, send less, or add a drop filter so noisy records are not stored.
 :::
 
 :::details A team's telemetry stopped arriving, and no sender logs an error
@@ -213,7 +215,7 @@ It sends faster than a rate limit allows. It retries after the `Retry-After` del
 :::
 
 :::details Used Today is more than the Telemetry Usage page shows
-A budget counts telemetry as it arrives, decompressed, including what drop filters remove later. The Usage page counts what was stored, the day after.
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details The budgets say today's counts could not be read

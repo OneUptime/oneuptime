@@ -1,12 +1,10 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * When this OneUptime instance was receiving data (issue #2825).
@@ -40,9 +38,6 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "Internal record of the stretches of time this instance was up and receiving data.",
 })
-@Entity({
-  name: "InstanceReceivingPeriod",
-})
 export default class InstanceReceivingPeriod extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -55,11 +50,6 @@ export default class InstanceReceivingPeriod extends BaseModel {
     title: "Started At",
     description:
       "The first receiving heartbeat of this stretch: when the instance started receiving again.",
-  })
-  @Index()
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public startedAt?: Date = undefined;
 
@@ -74,11 +64,6 @@ export default class InstanceReceivingPeriod extends BaseModel {
     title: "Last Receiving At",
     description:
       "The latest receiving heartbeat of this stretch: the instance was receiving at least until then.",
-  })
-  @Index()
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public lastReceivingAt?: Date = undefined;
 }

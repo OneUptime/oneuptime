@@ -126,7 +126,7 @@ La page d'une application a une **Vue d'ensemble** avec ses requêtes, ses erreu
 
 Un nombre que l'application n'a jamais envoyé ne s'affiche pas comme 0. Les tuiles de requêtes, de taux d'erreur et de latence d'une application qui n'a envoyé aucune trace indiquent **Aucune trace reçue**, et la tuile **Instances** d'une application en cours d'exécution dont la télémétrie ne nomme aucune instance indique **Non signalé**. Tant que l'application n'envoie pas de traces, de journaux, d'instance et de version, sa **Vue d'ensemble** commence par une **Vérification de la configuration** : une ligne par type de télémétrie, **Reçu**, **Non reçu** ou **À configurer**, et ce qu'il faut ajouter.
 
-Une application qui n'envoie rien pendant 30 jours est supprimée avec ses révisions, de même qu'une révision qu'aucune instance ne signale pendant 30 jours, sauf si l'application l'exécute encore. Sur un OneUptime auto-hébergé, `CLOUD_APP_RETENTION_DAYS` fixe ces 30.
+Une application qui n'envoie rien pendant 30 jours est supprimée avec ses révisions, de même qu'une révision qu'aucune instance ne signale pendant 30 jours, sauf si l'application l'exécute encore. Les jours se comptent à rebours depuis la dernière télémétrie de l'environnement : un environnement devenu silencieux garde donc ses applications. Sur un OneUptime auto-hébergé, `CLOUD_APP_RETENTION_DAYS` fixe ces 30.
 
 ## Ce qui n'est pas un environnement cloud
 
@@ -148,7 +148,7 @@ Chaque page de plateforme reprend ces étapes avec les commandes et les écrans 
 ### Placer les attributs cloud sur votre télémétrie
 
 :::tabs
-@tab Sidecar collector
+@tab Collecteur sidecar
 Un second conteneur dans la tâche, l'instance ou le réplica. L'application exporte vers `localhost:4318`, et le processeur `resourcedetection` du collecteur place `cloud.*` sur tout ce qui le traverse. Le collecteur détient le jeton et, sur ECS, il envoie aussi le CPU et la mémoire de chaque tâche :
 
 ```yaml title="collector.yaml"
@@ -164,27 +164,31 @@ Le SDK de l'application exporte directement vers OneUptime. Activez dans le SDK 
 ### Exporter en OTLP vers OneUptime
 
 :::tabs
-@tab Sidecar collector
+@tab Collecteur sidecar
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
 ```
 

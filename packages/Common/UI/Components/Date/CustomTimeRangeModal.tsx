@@ -211,7 +211,11 @@ const CustomTimeRangeModal: FunctionComponent<ComponentProps> = (
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        {/*
+         * Stack From and To one above the other so datetime-local inputs with
+         * seconds never crowd or overflow the modal's edge in any locale.
+         */}
+        <div className="grid grid-cols-1 gap-4">
           <div className="rounded-lg border border-gray-200 bg-gray-50/60 p-3">
             <label
               htmlFor={startFieldId}

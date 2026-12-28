@@ -299,6 +299,7 @@ export const AI_READ_TELEMETRY_TABLE_TITLES: {
   rumWebVitals: string;
   whereTheTimeGoes: string;
   whatGotSlower: string;
+  featureFlagImpact: string;
   containersOfHost: string;
   securityEvents: string;
   securityEventsByClass: string;
@@ -310,6 +311,8 @@ export const AI_READ_TELEMETRY_TABLE_TITLES: {
   rumWebVitals: translationKey("RUM web vitals"),
   whereTheTimeGoes: translationKey("Where the time goes"),
   whatGotSlower: translationKey("What got slower"),
+  // The flags whose cohorts were compared (FeatureFlagTools).
+  featureFlagImpact: translationKey("Feature flag impact ({{count}})"),
   // {{host}} is the host's name, as it reports it.
   containersOfHost: translationKey("Containers of {{host}}"),
   securityEvents: translationKey("Security Events ({{count}})"),
@@ -437,6 +440,8 @@ export const AI_READ_CITATIONS: {
   onCallPagesInHoursPaged: string;
   onCallPagesInDays: string;
   onCallPagesInDaysPaged: string;
+  onCallPagesBetween: string;
+  onCallPagesBetweenPaged: string;
   statusPages: string;
   statusPage: string;
   statusPageAnnouncements: string;
@@ -552,6 +557,12 @@ export const AI_READ_CITATIONS: {
   ),
   onCallPagesInDaysPaged: translationKey(
     "On-call pages, last {{days}}d ({{count}} of {{total}})",
+  ),
+  onCallPagesBetween: translationKey(
+    "On-call pages, {{start}} – {{end}} ({{count}} found)",
+  ),
+  onCallPagesBetweenPaged: translationKey(
+    "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})",
   ),
   statusPages: translationKey("Status pages ({{count}} total)"),
   // {{name}} is the status page's name, or its ID.
@@ -819,7 +830,7 @@ export const AI_READ_AI_RUN_STATUSES: Record<AIRunStatus, string> = {
  * InsightPresentation reads these): "ActionRequired" is "Needs Attention".
  */
 export const AI_INSIGHT_STATUS_LABELS: Record<AIInsightStatus, string> = {
-  [AIInsightStatus.Detected]: translationKey("Detected"),
+  [AIInsightStatus.Detected]: translationKey("Noted"),
   [AIInsightStatus.ActionRequired]: translationKey("Needs Attention"),
   /*
    * A fix task is attached. Where it stands - in progress, its pull request
@@ -918,6 +929,7 @@ export const AI_READ_RUNBOOK_STEP_TYPES: Record<RunbookStepType, string> = {
   [RunbookStepType.Kubernetes]: translationKey("kubectl script"),
   [RunbookStepType.Kubectl]: translationKey("kubectl command"),
   [RunbookStepType.ResourceCommand]: translationKey("Resource command"),
+  [RunbookStepType.McpProxy]: translationKey("External MCP Server"),
 };
 
 /*
@@ -1025,6 +1037,8 @@ export const AI_TOOL_CITATIONS: {
   profileHotspots: string;
   profileComparison: string;
   profileOfFunction: string;
+  // Feature flags (FeatureFlagTools)
+  featureFlagImpact: string;
   // Data observability, changes and health
   dataTable: string;
   dataTables: string;
@@ -1211,6 +1225,14 @@ export const AI_TOOL_CITATIONS: {
   // {{function}} is the function's name, as the profile names it.
   profileOfFunction: translationKey(
     "Profile of {{function}}, {{start}} to {{end}}",
+  ),
+  /*
+   * {{flags}} is how many flag cohorts were compared, and {{regressions}}
+   * how many of them regressed, each in words of its own ("2 flags", "1
+   * regression": AI_TOOL_CITATION_PLURALS).
+   */
+  featureFlagImpact: translationKey(
+    "Feature flag impact ({{flags}}, {{regressions}})",
   ),
   // {{table}}, {{name}} and {{reference}} are a data table's names, as given.
   dataTable: translationKey("Data table {{table}}"),
@@ -1425,6 +1447,8 @@ export const AI_TOOL_CITATION_PLURALS: {
   detections: PluralTemplate;
   values: PluralTemplate;
   hours: PluralTemplate;
+  flags: PluralTemplate;
+  regressions: PluralTemplate;
 } = {
   runs: {
     one: translationKey("{{count}} run"),
@@ -1449,6 +1473,15 @@ export const AI_TOOL_CITATION_PLURALS: {
   hours: {
     one: translationKey("{{count}} hour"),
     other: translationKey("{{count}} hours"),
+  },
+  // A feature flag's cohorts compared, and those that regressed.
+  flags: {
+    one: translationKey("{{count}} flag"),
+    other: translationKey("{{count}} flags"),
+  },
+  regressions: {
+    one: translationKey("{{count}} regression"),
+    other: translationKey("{{count}} regressions"),
   },
 };
 
@@ -1597,6 +1630,8 @@ export const AI_READ_TABLE_TERMS: ReadonlyArray<string> = [
   ...AI_READ_NOTIFICATION_STATUSES,
   ...Object.values(AI_READ_AI_RUN_STATUSES),
   ...Object.values(AI_INSIGHT_STATUS_LABELS),
+  // What a noted insight was called in the tables of answers stored before.
+  translationKey("Detected"),
   ...Object.values(AI_INSIGHT_SEVERITY_LABELS),
   ...Object.values(AI_READ_TRIAGE_LABELS),
   ...AI_READ_DATA_SECURITY_TERMS,

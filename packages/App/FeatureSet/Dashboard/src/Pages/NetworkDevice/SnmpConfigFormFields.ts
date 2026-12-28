@@ -8,6 +8,7 @@ import SnmpSecurityLevel from "Common/Types/Monitor/SnmpMonitor/SnmpSecurityLeve
 import SnmpAuthProtocol from "Common/Types/Monitor/SnmpMonitor/SnmpAuthProtocol";
 import SnmpPrivProtocol from "Common/Types/Monitor/SnmpMonitor/SnmpPrivProtocol";
 import { SnmpVersionUtil } from "Common/Types/Monitor/SnmpMonitor/SnmpVersion";
+import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * SNMP connection + credential form fields, shared by every SNMP form so they
@@ -56,6 +57,9 @@ export interface SnmpConfigFormFieldOptions {
    * a discovery scan tries the community against every host in the subnet.
    */
   communityStringDescription?: string | undefined;
+
+  // What an SNMP port is good for differs in the same way.
+  portDescription?: string | undefined;
 
   /*
    * Form step these fields belong to. Every SNMP field lands on the same step
@@ -249,6 +253,11 @@ export interface SnmpDeviceConfigModelFields extends SnmpConfigModelFields {
 
 export const SNMP_V3_CONTEXT_FIELD_TITLE: string = "SNMP v3 Context";
 
+// The port is the device's too, but the forms of its credentials ask it as well.
+export const DEVICE_SNMP_PORT_DESCRIPTION: string = translationKey(
+  "UDP port the agent listens on. Left at 161, the device is read on the port of the credential profile it uses, if any.",
+);
+
 /*
  * The device forms' SNMP fields: the shared ones, with the v3 context after
  * the v3 keys and before the port. Only shown for v3, and optional: nearly
@@ -257,8 +266,10 @@ export const SNMP_V3_CONTEXT_FIELD_TITLE: string = "SNMP v3 Context";
 export function getNetworkDeviceSnmpFormFields(
   options?: SnmpConfigFormFieldOptions,
 ): Fields<SnmpDeviceConfigModelFields> {
-  const shared: Fields<SnmpDeviceConfigModelFields> =
-    getSnmpConfigFormFields(options);
+  const shared: Fields<SnmpDeviceConfigModelFields> = getSnmpConfigFormFields({
+    portDescription: DEVICE_SNMP_PORT_DESCRIPTION,
+    ...options,
+  });
 
   const contextField: Field<SnmpDeviceConfigModelFields> = {
     field: {
@@ -428,7 +439,9 @@ export function getSnmpConfigFormFields(
       fieldType: FormFieldSchemaType.Number,
       required: false,
       placeholder: "161",
-      description: "UDP port the agent listens on. Defaults to 161.",
+      description:
+        options?.portDescription ||
+        "UDP port the agent listens on. Defaults to 161.",
       customValidation: validateSnmpPort,
     },
   ];

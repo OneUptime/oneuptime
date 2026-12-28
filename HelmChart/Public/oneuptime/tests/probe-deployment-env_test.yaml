@@ -1,0 +1,137 @@
+suite: each probe says how the chart runs it, for OneUptime Health's advice
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # OneUptime Health's advice for a probe that is behind names the setting
+  # that gives it more room (#12962). With KEDA or the HPA on, the chart sets
+  # no replicas on the probe's Deployment, so replicaCount does nothing: the
+  # probe says which autoscaler runs it, and its maximum, so the advice names
+  # keda.maxReplicas or autoscaling.maxReplicas instead. Its values path names
+  # its own values, probes.<name>.
+  - it: says it is the chart's, where its values are, and that nothing scales it
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_DEPLOYED_BY
+            value: helm
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HELM_VALUES_PATH
+            value: probes.one
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_AUTOSCALER
+            value: none
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_AUTOSCALER_MAX_REPLICAS
+          any: true
+
+  - it: names each probe's own values
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      # Only this probe, so its Deployment is the one there is.
+      probes.one.enabled: false
+      probes.eu-west:
+        name: eu-west
+        monitoringWorkers: 3
+        monitorFetchLimit: 10
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HELM_VALUES_PATH
+            value: probes.eu-west
+
+  - it: says KEDA runs it, and the most replicas KEDA may run
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      keda.enabled: true
+      probes.one.keda.enabled: true
+      probes.one.keda.maxReplicas: 7
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_AUTOSCALER
+            value: keda
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_AUTOSCALER_MAX_REPLICAS
+            value: "7"
+      # The chart drops replicas, which is why replicaCount is not the advice.
+      - notExists:
+          path: spec.replicas
+
+  - it: says the HPA runs it, with the HPA's own maximum
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.autoscaling:
+        enabled: true
+        maxReplicas: 12
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_AUTOSCALER
+            value: hpa
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_AUTOSCALER_MAX_REPLICAS
+            value: "12"
+
+  - it: tells the probe the maximum the HPA itself is rendered with
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: HorizontalPodAutoscaler
+    set:
+      probes.one.autoscaling:
+        enabled: true
+        maxReplicas: 12
+    asserts:
+      - equal:
+          path: spec.maxReplicas
+          value: 12
+
+  - it: says nothing scales it when its autoscaler is turned off
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      keda.enabled: true
+      probes.one.keda.enabled: true
+      probes.one.disableAutoscaler: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_AUTOSCALER
+            value: none

@@ -126,7 +126,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 
 जो संख्या ऐप ने कभी भेजी ही नहीं, वह 0 के रूप में नहीं दिखाई जाती। जिस ऐप ने कोई ट्रेस नहीं भेजा, उसकी अनुरोध, त्रुटि दर और लेटेंसी वाली टाइलें **कोई ट्रेस प्राप्त नहीं हुआ** दिखाती हैं, और जिस चल रहे ऐप की टेलीमेट्री किसी इंस्टेंस का नाम नहीं बताती, उसकी **इंस्टेंस** टाइल **रिपोर्ट नहीं किया गया** दिखाती है। जब तक ऐप ट्रेस, लॉग, इंस्टेंस और वर्शन नहीं भेजता, उसका **अवलोकन** एक **सेटअप जाँच** से शुरू होता है: हर तरह की टेलीमेट्री की एक पंक्ति, **प्राप्त**, **प्राप्त नहीं हुआ** या **सेटअप ज़रूरी**, और क्या जोड़ना है।
 
-जो ऐप 30 दिन तक कुछ नहीं भेजता, उसे उसके रिविज़न के साथ हटा दिया जाता है, और वह रिविज़न भी हटता है जिसे 30 दिन तक कोई इंस्टेंस रिपोर्ट नहीं करता, जब तक ऐप उसे अब भी न चला रहा हो। स्व-होस्टेड OneUptime पर `CLOUD_APP_RETENTION_DAYS` ये 30 तय करता है।
+जो ऐप 30 दिन तक कुछ नहीं भेजता, उसे उसके रिविज़न के साथ हटा दिया जाता है, और वह रिविज़न भी हटता है जिसे 30 दिन तक कोई इंस्टेंस रिपोर्ट नहीं करता, जब तक ऐप उसे अब भी न चला रहा हो। ये दिन परिवेश की आख़िरी टेलीमेट्री से पीछे की ओर गिने जाते हैं, इसलिए जिस परिवेश ने भेजना बंद कर दिया है, उसके ऐप बने रहते हैं। स्व-होस्टेड OneUptime पर `CLOUD_APP_RETENTION_DAYS` ये 30 तय करता है।
 
 ## क्या क्लाउड परिवेश नहीं है
 
@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### अपनी टेलीमेट्री पर क्लाउड एट्रिब्यूट लगाएं
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 टास्क, इंस्टेंस या रेप्लिका में एक दूसरा कंटेनर। एप्लिकेशन `localhost:4318` पर एक्सपोर्ट करता है, और कलेक्टर का `resourcedetection` प्रोसेसर उससे गुज़रने वाली हर चीज़ पर `cloud.*` लगाता है। टोकन कलेक्टर के पास रहता है, और ECS पर यह हर टास्क का CPU और मेमोरी भी भेजता है:
 
 ```yaml title="collector.yaml"
@@ -164,27 +164,31 @@ processors:
 ### OneUptime पर OTLP एक्सपोर्ट करें
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
 ```
 

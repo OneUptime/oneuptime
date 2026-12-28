@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Hva det får med seg"]
         direction LR
-        label["Etikettregler"] --> oncall["Vaktregler"]
+        label["Etikettregler"] --> oncall["Vaktregler"] --> grouping["Grupperingsregler"]
     end
     subgraph page["Hva det starter"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Etterpå"]
         direction LR
-        grouping["Grupperingsregler"] --> reminder["Påminnelsesregler"]
+        reminder["Påminnelsesregler"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ Reglene skiller seg i hvordan flere samsvar avgjøres:
 
 **Vaktregler**, **Eierregler**, **Etikettregler** og **Personvernregler** har to faner: **Varselsregler** for varsler og **Episoderegler**, som virker på samme måte på hver ny varselepisode. En ny regel starter aktivert; slå av **Aktivert** i redigeringsskjemaet for å sette den på pause, og listen viser en grønn **Aktivert** eller en grå **Deaktivert** for hver regel.
 
-De fleste regler virker på varsler og episoder som opprettes etter at du har lagret dem. For å bruke en eier-, etikett- eller personvernregel på dem du allerede har, bruker du **Kjør nå**: se [Kjøre regler på eksisterende ressurser](/docs/configuration/run-rules-now). Påminnelsesregler er unntaket: Når du lagrer en, samsvares hvert åpent varsel på nytt.
+De fleste regler virker på varsler og episoder som opprettes etter at du har lagret dem. For å bruke en eier-, etikett- eller personvernregel på dem du allerede har, bruker du **Kjør nå**: se [Kjøre regler på eksisterende ressurser](/docs/configuration/run-rules-now). Påminnelsesregler er unntaket: Når du lagrer en, samsvares hvert åpent varsel på nytt. Endrer du bare navnet eller beskrivelsen, blir de neste påminnelsene som de er.
 
 ### Betingelser
 
@@ -92,6 +92,8 @@ En alvorlighetsgrad tilkaller ingen på egen hånd: En vaktregel som samsvarer p
 En vaktregel kan også se på hvem som eier varselet. **Eier av varsel** med **Er en av** gjelder når en av personene og teamene du velger, er blant varselets eiere, og med **Er ingen av** når ingen av dem er det. Bare personene og teamene som er lagt til som eiere, teller: å være medlem av et eierteam teller ikke. Eiere legges ofte til etter at et varsel er opprettet, for hånd, av en arbeidsflyt eller fra Slack. Når en eier legges til eller fjernes fra et varsel som ikke er løst, sjekkes reglene med en **Eier av varsel**-betingelse på nytt: en regel som varselet nå passer til, varsler policyene sine én gang, og varselets feed sier hvorfor. **Når den går ned** sammenligner disse reglene med eierne et varsel fra en monitor får: personene og teamene kriteriene oppgir, eierne av nettverksenheten den overvåker, og dem eierregler legger til.
 
 En regel tilkaller så snart et varsel samsvarer med den. For å la den vente på arbeidstiden i stedet, svarer du **Bare i arbeidstiden** på **Når skal denne regelen tilkalle?** under **Flere felt**. **Arbeidstid** starter som mandag til fredag, 09:00 til 17:00, i din egen tidssone: velg andre dager, et annet **Starttidspunkt** eller **Sluttidspunkt** eller en annen **Tidssone**, og en setning under valget forteller hva som skjer. I listen viser regelen arbeidstiden under navnet. Et varsel som samsvarer utenfor disse tidene, får en kjøring som venter og ikke tilkaller noen; når arbeidstiden begynner, tilkaller policyen sin første eskaleringsregel og eskalerer som vanlig. Blir varselet bekreftet eller løst først, blir ingen tilkalt. Endrer varselet seg mens det venter, slik at det nå samsvarer med en regel som tilkaller med en gang, for eksempel fordi alvorlighetsgraden heves, begynner kjøringen å tilkalle straks, og feeden til varselet forteller hvorfor. To regler som tilkaller den samme policyen, tilkaller den så snart en av dem tillater det: en regel for de høyeste alvorlighetsgradene som tilkaller med en gang, ved siden av en regel for resten som venter på arbeidstiden, holder nettene rolige.
+
+Arbeidstiden kan også utelate helligdagene til et team: velg en helligdagskalender under **Helligdager**, nedenfor arbeidstiden (se [Vaktplaner](/docs/on-call/schedules)), så venter et varsel som samsvarer på en av helligdagene, til neste arbeidsdag. Med arbeidstid mandag til fredag, 08:00 til 16:00, i Europe/Copenhagen og en kalender med 25. desember starter tilkallingen for et varsel klokken 17:00 torsdag 24. desember først klokken 08:00 mandag 28. desember. I listen sier regelen under navnet at den ikke tilkaller på helligdager. Via API-et er kalenderen regelens `workingHoursHolidayCalendarId`.
 
 Arbeidstid som skrives med API-et, Terraform eller MCP-serveren, ligger på dagene den nevner: `startTime` og `endTime` i hvert ukentlige tidsrom må falle på `startDay` og `endDay` i regelens `workingHoursTimezone`, ellers avvises skrivingen med en `400` som nevner tidsrommet og gir et tidspunkt på den nevnte dagen som kan sendes. En dag som utelates, fylles ut fra tiden, og en ny `workingHoursTimezone` som skrives uten arbeidstiden, beholder arbeidstiden på sin klokke, slik skjemaet gjør. En oppgradering av OneUptime flyttet hvert lagret tidsrom der tidene falt på en annen dag enn den det nevnte, og ikke på den dagen i noen tidssone, over til dagen det nevner, på samme klokkeslett, og sa det i feeden til hver vaktpolicy som regelen tilkaller. Et tidsrom som en tidssone kunne forklare, ble stående uendret, så det tilkaller som før: regelen viser **Arbeidstid å sjekke** under navnet, og skjemaet forteller hva tidsrommet ble lagret som. Velg dagene du mener, og lagre deretter regelen.
 
@@ -151,21 +153,21 @@ Eiere får hver påminnelse som **Påminnelse om varsel**, som er slått på via
 
 ### Notatmaler
 
-**Varsler → Innstillinger → Notatmaler** inneholder ferdig tekst for private notater. Kortet **Maler for private notater for varsler** viser dem; **Opprett Notatmal for varsler** ber om **Malnavn**, **Malbeskrivelse** og **Notat**. En mal tilbys når noen skriver et privat notat på et varsel eller en episode, og når de bekrefter eller løser en, og teksten kan redigeres før den publiseres. Notatmaler for varsler er ren tekst: I motsetning til notatmaler for hendelser fyller de ikke ut noen variabler.
+**Varsler → Innstillinger → Maler og felt → Notatmaler** inneholder ferdig tekst for private notater. Kortet **Maler for private notater for varsler** viser dem; **Opprett Notatmal for varsler** ber om **Malnavn**, **Malbeskrivelse** og **Notat**. En mal tilbys når noen skriver et privat notat på et varsel eller en episode, og når de bekrefter eller løser en, og teksten kan redigeres før den publiseres. Notatmaler for varsler er ren tekst: I motsetning til notatmaler for hendelser fyller de ikke ut noen variabler.
 
 ### Egendefinerte felt
 
-**Varsler → Innstillinger → Egendefinerte felt** legger til dine egne felt på hvert varsel, for eksempel et kundenivå eller en sakshenvisning. Fyll dem ut på varselets side **Egendefinerte felt**, eller via API-et som `customFields`. Et felt kan kopiere verdien sin fra et egendefinert felt på en monitor i stedet for å skrives inn: se [Felt som kopieres fra en monitor](/docs/incidents/settings#felt-som-kopieres-fra-en-monitor), som fungerer på samme måte for varsler.
+**Varsler → Innstillinger → Maler og felt → Egendefinerte felt** legger til dine egne felt på hvert varsel, for eksempel et kundenivå eller en sakshenvisning. Fyll dem ut på varselets side **Egendefinerte felt**, eller via API-et som `customFields`. Et felt kan kopiere verdien sin fra et egendefinert felt på en monitor i stedet for å skrives inn: se [Felt som kopieres fra en monitor](/docs/incidents/settings#felt-som-kopieres-fra-en-monitor), som fungerer på samme måte for varsler.
 
 ### Målinger
 
-**Varsler → Innstillinger → Målinger** måler hvor lang tid ting tar for hvert varsel. Velg **Tid til bekreftelse** eller **Tid til løsning**, eller to egne tidspunkter, for eksempel når **Varselet blir opprettet**, og når det går inn i en tilstand du velger. Hver måling vises på varselets side og i diagrammer som `oneuptime.alert.measurement.<key>`. Se [Målinger](/docs/incidents/settings#målinger), som fungerer på samme måte for varsler.
+**Varsler → Innstillinger → Maler og felt → Målinger** måler hvor lang tid ting tar for hvert varsel. Velg **Tid til bekreftelse** eller **Tid til løsning**, eller to egne tidspunkter, for eksempel når **Varselet blir opprettet**, og når det går inn i en tilstand du velger. Hver måling vises på varselets side og i diagrammer som `oneuptime.alert.measurement.<key>`. Se [Målinger](/docs/incidents/settings#målinger), som fungerer på samme måte for varsler.
 
 **Tid til bekreftelse etter tilkalling** teller fra **Noen blir tilkalt for første gang**, når en vaktpolicy eller en direkte tilkalling første gang ga noen beskjed om varselet, i stedet for fra tidspunktet det ble opprettet: et varsel som oppstår om natten, men først fører til en tilkalling om morgenen, får ikke natten regnet med. Et varsel der ingen ble tilkalt, har ingen verdi. Se [Tid til bekreftelse etter tilkalling](/docs/incidents/settings#tid-til-bekreftelse-etter-tilkalling).
 
 ### Medlemskap i episoder
 
-**Varsler → Innstillinger → Medlemskap i episoder** avgjør om et varsel kan være i mer enn én episode. Slå på **Et varsel kan bare være i én episode**, så blir et varsel som er i en episode, ikke lagt til i noen annen, verken fra dashbordet eller via API-et, en arbeidsflyt eller en grupperingsregel, før det er tatt ut av den episoden. Bryteren er slått av til du slår den på, og bare Prosjekteiere og Prosjektadministratorer kan endre den. Å slå den på tar ikke noe varsel ut av en episode. Se [Én episode per hendelse](/docs/incidents/episodes#én-episode-per-hendelse), som fungerer på samme måte for varsler.
+**Varsler → Innstillinger → Maler og felt → Medlemskap i episoder** avgjør om et varsel kan være i mer enn én episode. Slå på **Et varsel kan bare være i én episode**, så blir et varsel som er i en episode, ikke lagt til i noen annen, verken fra dashbordet eller via API-et, en arbeidsflyt eller en grupperingsregel, før det er tatt ut av den episoden. Bryteren er slått av til du slår den på, og bare Prosjekteiere og Prosjektadministratorer kan endre den. Å slå den på tar ikke noe varsel ut av en episode. Se [Én episode per hendelse](/docs/incidents/episodes#én-episode-per-hendelse), som fungerer på samme måte for varsler.
 
 ### Nummerering
 

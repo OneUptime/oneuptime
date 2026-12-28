@@ -11,7 +11,7 @@ En syntetisk monitor styr din webbapp i en riktig webbläsare, enligt ett schema
 
 ## Så fungerar det
 
-Vid varje kontroll kör en sond ditt skript en gång för varje webbläsare och skärmstorlek du har valt, en i taget. Varje körning startar en ny webbläsare utan cookies eller lagring från tidigare körningar; skriptet styr sin sida, tar skärmbilder och returnerar ett resultat eller kastar ett fel. Sonden rapporterar varje körning, och OneUptime utvärderar dina kriterier mot dem.
+Vid varje kontroll kör en sond ditt skript en gång för varje webbläsare och skärmstorlek du har valt, en i taget. Varje körning öppnar en ny webbläsarkontext utan cookies eller lagring från tidigare körningar; skriptet styr sin sida, tar skärmbilder och returnerar ett resultat eller kastar ett fel. Sonden rapporterar varje körning, och OneUptime utvärderar dina kriterier mot dem.
 
 ```mermaid title="En kontroll av en syntetisk monitor"
 sequenceDiagram
@@ -40,7 +40,7 @@ Webbläsarna är Chromium och Firefox.
 
 ## Innan du börjar
 
-- En **sond** som når din webbapp. Använd en [anpassad sond](/docs/probe/custom-probe) för en app i ditt nätverk. Sondens Docker-avbildning innehåller Chromium och Firefox; en sond som körs utanför Docker måste ha dem installerade.
+- En **sond** som når din webbapp. Använd en [anpassad sond](/docs/probe/custom-probe) för en app i ditt nätverk, med dess inställning för privata nätverk påslagen: en syntetisk monitors webbläsare och dess HTTP-begäranden når privata adresser bara på en sond vars operatör har tillåtit dem, och aldrig loopback-, link-local- eller molnmetadataadresser. Sondens Docker-avbildning innehåller Chromium och Firefox; en sond som körs utanför Docker måste ha dem installerade.
 - Alla lösenord och token som resan behöver, sparade som [övervakningshemligheter](/docs/monitor/monitor-secrets).
 
 ## Skapa en syntetisk monitor
@@ -158,6 +158,8 @@ En körning sparar upp till 20 skärmbilder, var och en upp till 10 MB och 50 MB
 
 När en körning får timeout tar sonden också en skärmbild av varje sida som skriptet fortfarande har öppen, så att du kan se var det stannade. Skärmbilden av den första sidan heter `timed-out-page`, och de andras `timed-out-page-2`, `timed-out-page-3` och så vidare, i den ordning sidorna öppnades. Monitorns sammanfattning visar dem som ”Sida när skriptet fick timeout” och ”Sida 2 när skriptet fick timeout”, och beskrivningen av en incident eller ett larm kan visa dem som vilken annan skärmbild som helst. De räknas in i gränserna ovan, efter skriptets egna skärmbilder.
 
+En kontroll sparar högst 8 MiB skärmbilder sammanlagt för alla sina körningar, så att dess resultat når fram till OneUptime: varje körning får en lika stor del av det som körningarna före den lämnade kvar, och sparar de senaste av sina skärmbilder som får plats. En körning som utelämnar skärmbilder nämner dem i sin logg.
+
 En kontrolls skärmbilder sparas i monitorns egna loggar, inte i en incidents eller ett larms loggar och inte i en monitors statusändringar: de sparar resten av kontrollen, och varje körning vars skärmbilder utelämnades säger det (`areScreenshotsOmitted`). Skärmbilder som redan har sparats där rensas efter uppgraderingen av ett jobb som körs varje timme, lite i taget, tills inga finns kvar.
 
 > [!NOTE]
@@ -267,21 +269,27 @@ I incident- och larmmallar finns varje körning i `{{syntheticResponses}}`: se [
 | `https` | HTTPS-motsvarigheten till fasaden `http`, som bara är för klienter. |
 | `Buffer`, `setTimeout`, `setInterval` | Och deras `clear`-funktioner. |
 
-Skriptet körs i en webbläsar-worker, inte i Node.js, och kan inte öppna egna nätverksanslutningar: `fetch`, `XMLHttpRequest` och `WebSocket` är blockerade. Använd `axios` för HTTP-begäranden.
+Skriptet körs i en webbläsar-worker, inte i Node.js, och kan inte öppna egna nätverksanslutningar: `fetch`, `XMLHttpRequest` och `WebSocket` är blockerade. Använd `axios` för HTTP-begäranden. Allt som webbläsaren läser in och varje HTTP-begäran från skriptet går genom sonden, som håller dem till sin policy för privata nätverk, samma policy som monitorer av typen API och Webbplats hålls till. En navigering som sonden nekar misslyckas med orsaken som skriptets fel, och nekandet nämns i körningens logg.
 
 ## Gränser
 
 | Gräns | Standard | Sondinställning |
 | --- | --- | --- |
 | Tidsgräns för skriptet | 60 sekunder. Workers som når tidsgränsen och alla webbläsarens underprocesser avslutas. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| En hel kontroll med alla sina körningar och nya försök | 15 minuter. En kontroll som tar längre tid har misslyckats. En misslyckad körning görs bara om så länge det finns tid för de körningar som återstår. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Minne för en körnings hela processträd | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Skrivbar webbläsarlagring | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Skärmbilder som en kontroll sparar, över alla sina webbläsare och skärmstorlekar | 8 MiB, högst 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Samtidiga körningar på en sond | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Sidor per körning | 8 | — |
 
 Om gränsen för minne eller lagring överskrids avslutas den körningen och dess tillfälliga profil tas bort. Sondinställningarna gäller självhostade sonder; Helm-diagrammet anger samma värden per sond (till exempel `syntheticMonitorScriptTimeoutInMs`).
 
-Webbläsarna följer med i sondens Docker-avbildning, så en självhostad sond får nyare webbläsare när du uppdaterar dess avbildning.
+Webbläsarna körs i en container bredvid sonden, `browser-runner`. Har den en minnesgräns, anpassar den minnet för en körning och de samtidiga körningarna till gränsen, var och en när dess inställning är tom: den behåller 384 MiB för sig själv, en körning får använda resten upp till 1,5 GiB, och så många körningar som får plats körs samtidigt, upp till 4. Med en gräns på 2 GiB kör den en i taget, och med 7 GiB fyra. Den loggar vad den valde när den startar, och varnar när en körning får mindre än 1 GiB, eftersom en webbläsare oftast använder 600 till 900 MiB, eller när värdena du har satt behöver mer minne än gränsen lämnar.
+
+Webbläsarna följer med i Docker-avbildningen `oneuptime/browser-runner`, så en självhostad sond får nyare webbläsare när du uppdaterar den avbildningen.
+
+Docker Compose, Helm-chartet och sondens installationsskript startar en `browser-runner` bredvid sonden. En sond som du kör på något annat sätt behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#kör-syntetiska-monitorer). På en sond som du kör själv sätter du gränserna ovan på båda containrarna.
 
 ## Felsökning
 
@@ -297,8 +305,8 @@ Händelselyssnare kan inte korsa isoleringsgränsen. Använd `page.waitForEvent(
 **Visa fler detaljer** i monitorns sammanfattning visar ”Sida när skriptet fick timeout”: sidan som skriptet var på när tiden tog slut. Vänta på specifika element med `page.waitForSelector(...)` och en `timeout` som är kortare än skriptets egen gräns, så att körningen misslyckas på det steg som är långsamt, med ett tydligt fel.
 :::
 
-:::details En självhostad sond säger att webbläsarens körbara fil inte hittades
-Sonden körs utanför sin Docker-avbildning, utan Chromium eller Firefox installerade. Kör sondens avbildning eller installera webbläsarna på den datorn.
+:::details Ingen sond kan kontrollera den här monitorn
+Ingen av dess sonder har en `browser-runner` som svarar, så kontrollerna körs inte. Sondens sida säger varför, under **Självkontroller**. Med Docker Compose startar `npm start` den som hör till `probe-1`. En sond som du kör själv behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#kör-syntetiska-monitorer).
 :::
 
 ## Nästa steg

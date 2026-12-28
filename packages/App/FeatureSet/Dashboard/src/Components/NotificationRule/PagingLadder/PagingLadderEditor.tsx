@@ -20,6 +20,7 @@ import {
   MethodIcon,
   MethodLabel,
   UNKNOWN_METHOD_LABEL,
+  UnverifiedMark,
 } from "./PagingLadderParts";
 import {
   PAGING_LADDER_COPY,
@@ -30,6 +31,7 @@ import {
   NotSentNowMark,
   StepsNotSentNowNotice,
   getChannelsNotSentNowInSteps,
+  getChannelsTurnedOffInSteps,
   isStepNotSentNow,
 } from "./StepsNotSentNow";
 import Route from "Common/Types/API/Route";
@@ -456,7 +458,13 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
       step,
     );
     const isPush: boolean = step.methodColumn === "userPushId";
-    const isNotSentNow: boolean = isStepNotSentNow(step, channelsNotSentNow);
+    const isNotSentNow: boolean = isStepNotSentNow(
+      step,
+      channelsNotSentNow,
+      choice,
+    );
+    // A number not verified yet says so in its step, sent or not (#12627).
+    const isUnverified: boolean = Boolean(choice && !choice.isVerified);
 
     return (
       <li
@@ -466,11 +474,19 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
       >
         <MethodIcon step={step} />
         <div className="flex min-h-7 min-w-0 flex-1 flex-col justify-center gap-1.5">
-          {isNotSentNow ? (
-            // Why it is not sent is said once, above the steps (#9446).
+          {isNotSentNow || isUnverified ? (
+            /*
+             * Why a channel is not sent right now is said once, above the
+             * steps (#9446); an unverified number's mark says its own why.
+             */
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <MethodLabel choice={choice} />
-              <NotSentNowMark />
+              {isUnverified ? (
+                <UnverifiedMark choice={choice} isReasonShown={true} />
+              ) : (
+                <></>
+              )}
+              {isNotSentNow ? <NotSentNowMark /> : <></>}
             </div>
           ) : (
             <MethodLabel choice={choice} />
@@ -897,6 +913,16 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
       <></>
     );
 
+  // What a card that differs sends besides the steps is marked too.
+  const markedSteps: Array<PagingLadderStep> = [
+    ...draft,
+    ...props.differences.flatMap(
+      (difference: PagingLadderDifference): Array<PagingLadderStep> => {
+        return difference.extra;
+      },
+    ),
+  ];
+
   return (
     <div data-testid="paging-ladder">
       <Card
@@ -908,18 +934,12 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
         <div className="flex flex-col gap-5">
           <StepsNotSentNowNotice
             channels={getChannelsNotSentNowInSteps(
-              [
-                ...draft,
-                // What a card that differs sends besides the steps is marked too.
-                ...props.differences.flatMap(
-                  (
-                    difference: PagingLadderDifference,
-                  ): Array<PagingLadderStep> => {
-                    return difference.extra;
-                  },
-                ),
-              ],
+              markedSteps,
               channelsNotSentNow,
+            )}
+            channelsTurnedOff={getChannelsTurnedOffInSteps(
+              markedSteps,
+              props.methods,
             )}
             isDefaultLadder={props.isDefaultLadder}
           />

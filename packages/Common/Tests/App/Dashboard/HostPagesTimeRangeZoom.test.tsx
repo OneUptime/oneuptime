@@ -278,6 +278,11 @@ function insideWindow(rows: Array<Row>, call: AggregateCall): Array<Row> {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  /*
+   * The auto-refresh (useAutoRefresh, #12426) spreads each tick by up to 10%
+   * either way; pinned at the middle, every tick comes on its interval.
+   */
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.clear();
   getItemMock.mockReset();
   getListMock.mockReset();

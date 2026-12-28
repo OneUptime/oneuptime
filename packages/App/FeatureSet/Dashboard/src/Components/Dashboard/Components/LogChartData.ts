@@ -10,10 +10,14 @@ import {
   queryStringToFilter,
 } from "Common/Types/Log/LogQueryToFilter";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
+import { getAppliedDictionaryFilterValue } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import DashboardChartType from "Common/Types/Dashboard/Chart/ChartType";
 import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 
 export type LogChartArguments = DashboardLogChartComponent["arguments"];
+
+// One value or operator, or a list of them, as the histogram endpoint takes it.
+type LogChartAttributeFilter = string | JSONObject | Array<string | JSONObject>;
 
 export interface LogHistogramBucket {
   time: string;
@@ -96,13 +100,14 @@ export function resolveLogChartType(chartType: unknown): DashboardChartType {
  * compiles into the same predicate the logs list uses. They used to be
  * DROPPED here — only scalars and Includes survived — so a widget whose
  * filter was `@platform.team:a*`, or any "contains" / "is not" row, rendered
- * completely unfiltered while its editor showed the filter applied.
+ * completely unfiltered while its editor showed the filter applied. So do two
+ * filters on one attribute, such as a range: as a list, which the endpoint ANDs.
  */
 export function getExactAttributeFilters(data: {
   attributeFilters?: LogChartArguments["attributeFilters"] | undefined;
   attributeFilterQuery?: string | undefined;
   variables?: Array<DashboardVariable> | undefined;
-}): Record<string, string | Array<string> | JSONObject> {
+}): Record<string, LogChartAttributeFilter> {
   let parsedAttributes: Record<string, unknown> = {};
 
   if (data.attributeFilters !== undefined) {
@@ -120,8 +125,7 @@ export function getExactAttributeFilters(data: {
       data.variables,
     );
 
-  const exactAttributes: Record<string, string | Array<string> | JSONObject> =
-    {};
+  const exactAttributes: Record<string, LogChartAttributeFilter> = {};
   for (const [key, value] of Object.entries(interpolatedAttributes)) {
     if (
       typeof value === "string" ||
@@ -145,6 +149,23 @@ export function getExactAttributeFilters(data: {
        * them; refusing them here was the only reason they did not work.
        */
       exactAttributes[key] = value.toJSON();
+    } else if (Array.isArray(value)) {
+      // A row that is still being filled in is none of an attribute's filters.
+      const entries: Array<unknown> = value.filter(
+        (entry: unknown): boolean => {
+          return getAppliedDictionaryFilterValue(entry) !== undefined;
+        },
+      );
+
+      if (entries.length > 0) {
+        exactAttributes[key] = entries.map(
+          (entry: unknown): string | JSONObject => {
+            return entry instanceof QueryOperator
+              ? entry.toJSON()
+              : String(entry);
+          },
+        );
+      }
     }
   }
 
@@ -179,7 +200,7 @@ export function buildLogHistogramRequest(data: {
     request["bodySearchText"] = bodyContains;
   }
 
-  const attributes: Record<string, string | Array<string> | JSONObject> =
+  const attributes: Record<string, LogChartAttributeFilter> =
     getExactAttributeFilters({
       attributeFilters: data.arguments.attributeFilters,
       attributeFilterQuery: data.arguments.attributeFilterQuery,

@@ -1,0 +1,101 @@
+{{- /*
+OneUptime's own metrics for a Prometheus to scrape (#12831): a ClusterIP
+Service per workload that serves them, a Prometheus Operator ServiceMonitor
+that scrapes those Services, alert rules (files/prometheus-rules.yaml) and a
+Grafana dashboard (files/grafana-dashboard.json). Each is off by default, and
+the ServiceMonitor and PrometheusRule render only where the cluster has their
+CRDs, so that an install without Prometheus Operator still succeeds
+(NOTES.txt says what was left out). Helpers: _metrics.tpl.
+*/}}
+{{- $metricsWorkloads := include "oneuptime.metrics.workloads" $ | fromYamlArray }}
+{{- $metricsPort := include "oneuptime.metrics.port" $ }}
+{{- range $workload := $metricsWorkloads }}
+---
+# OneUptime {{ $workload }}'s own metrics, at /metrics. ClusterIP only: no
+# ingress, Gateway route or LoadBalancer serves them.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "%s-%s-metrics" $.Release.Name $workload }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ printf "%s-%s-metrics" $.Release.Name $workload }}
+    {{- include "oneuptime.metrics.labels" (dict "Release" $.Release) | nindent 4 }}
+    oneuptime.com/workload: {{ $workload }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: {{ $metricsPort }}
+      targetPort: metrics
+      protocol: TCP
+  selector:
+    app: {{ printf "%s-%s" $.Release.Name $workload }}
+{{- end }}
+{{- $serviceMonitor := ($.Values.metrics).serviceMonitor | default dict }}
+{{- if and $serviceMonitor.enabled $metricsWorkloads ($.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor") }}
+---
+# Scrapes every metrics Service above. Prometheus Operator names each
+# target's job after its Service, <release>-<workload>-metrics, which the
+# alert rules read.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ printf "%s-metrics" $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "oneuptime.metrics.labels" (dict "Release" $.Release "Labels" $serviceMonitor.labels) | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: oneuptime
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: metrics
+  namespaceSelector:
+    matchNames:
+      - {{ $.Release.Namespace }}
+  endpoints:
+    - port: metrics
+      path: /metrics
+      {{- with $serviceMonitor.interval }}
+      interval: {{ . }}
+      {{- end }}
+      {{- with $serviceMonitor.scrapeTimeout }}
+      scrapeTimeout: {{ . }}
+      {{- end }}
+{{- end }}
+{{- $prometheusRule := ($.Values.metrics).prometheusRule | default dict }}
+{{- if and $prometheusRule.enabled ($.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+---
+# Alert rules on this release's metrics: files/prometheus-rules.yaml, each
+# selector narrowed to the release's namespace and metrics Services.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ printf "%s-metrics" $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "oneuptime.metrics.labels" (dict "Release" $.Release "Labels" $prometheusRule.labels) | nindent 4 }}
+spec:
+  {{- $.Files.Get "files/prometheus-rules.yaml" | replace "ONEUPTIME_METRICS_SELECTOR" (include "oneuptime.metrics.ruleSelector" $) | nindent 2 }}
+{{- end }}
+{{- $grafanaDashboard := ($.Values.metrics).grafanaDashboard | default dict }}
+{{- if $grafanaDashboard.enabled }}
+---
+# A Grafana dashboard of these metrics, for the Grafana sidecar that loads
+# every ConfigMap labelled grafana_dashboard: "1".
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-grafana-dashboard" $.Release.Name }}
+  namespace: {{ $grafanaDashboard.namespace | default $.Release.Namespace }}
+  labels:
+    {{- include "oneuptime.metrics.labels" (dict "Release" $.Release "Labels" (mergeOverwrite (dict "grafana_dashboard" "1") ($grafanaDashboard.labels | default dict))) | nindent 4 }}
+  {{- with $grafanaDashboard.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  oneuptime.json: |-
+    {{- $.Files.Get "files/grafana-dashboard.json" | nindent 4 }}
+{{- end }}

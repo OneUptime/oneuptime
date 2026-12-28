@@ -223,6 +223,7 @@ export const PRODUCT_NAMES: ReadonlyArray<string> = [
   "Kubernetes Cost Dashboard",
   "Kubernetes Dashboard",
   "Hosts Dashboard",
+  "Active Directory Dashboard",
   "Proxmox Dashboard",
   "VMware Dashboard",
   "Ceph Dashboard",

@@ -37,13 +37,13 @@ I modelli, in base alla categoria sotto cui li elenca il selettore:
 
 | Categoria | Modelli |
 | --- | --- |
-| Monitoraggio e APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoraggio e APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Risposta agli incidenti | Incident Dashboard, Alert Dashboard |
-| Infrastruttura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastruttura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Consigliati** contiene Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard e Metrics Dashboard. Un modello è un punto di partenza, non un collegamento: una volta creata la dashboard, modificala come vuoi. Il modello non la aggiorna più in seguito.
 
-Ogni modello di infrastruttura mostra solo il proprio genere di risorsa, tramite il [Tipo di risorsa](/docs/dashboards/variables#telemetry-attribute) della sua variabile: una Docker Swarm Dashboard in un progetto senza swarm resta vuota, e lo dice, invece di mostrare i container e i log di tutto il resto.
+Ogni modello di infrastruttura mostra solo il proprio genere di risorsa, tramite il [Tipo di risorsa](/docs/dashboards/variables#telemetry-attribute) della sua variabile: una Docker Swarm Dashboard in un progetto senza swarm resta vuota, e lo dice, invece di mostrare i container e i log di tutto il resto. Fa eccezione, nella Active Directory Dashboard, l'elenco delle modifiche ad account, gruppi e criteri: mostra gli eventi di sicurezza di tutto il tuo progetto.
 
 ## Modificare e salvare
 
@@ -108,7 +108,7 @@ In modalità di lettura, il selettore dell'intervallo di tempo nella barra degli
 
 Gli elenchi di incidenti, avvisi, monitor e risorse mostrano il loro stato attuale, qualunque sia l'intervallo di tempo.
 
-Accanto all'intervallo di tempo, il menu dell'aggiornamento automatico rilegge ogni widget ogni 5 secondi, 10 secondi, 30 secondi, 1 minuto, 5 minuti o 15 minuti, con un conto alla rovescia fino al prossimo aggiornamento. Lascialo disattivato mentre indaghi, così la vista resta ferma. La dashboard si apre con il suo aggiornamento automatico predefinito: disattivato, a meno che chi la modifica non ne imposti un altro.
+Accanto all'intervallo di tempo, il menu dell'aggiornamento automatico rilegge ogni widget ogni 5 secondi, 10 secondi, 30 secondi, 1 minuto, 5 minuti o 15 minuti, con un conto alla rovescia fino al prossimo aggiornamento. Un widget uscito dalla vista scorrendo la pagina viene riletto quando torni fino a lui. Se le letture dell'ultimo aggiornamento non sono ancora tornate tutte quando è il momento del successivo, come quando il server è lento, la dashboard salta quell'aggiornamento invece di richiedere tutto due volte. Lascialo disattivato mentre indaghi, così la vista resta ferma. La dashboard si apre con il suo aggiornamento automatico predefinito: disattivato, a meno che chi la modifica non ne imposti un altro.
 
 Il selettore dell'intervallo di tempo, le variabili e l'aggiornamento automatico compaiono non appena la dashboard ha un widget.
 

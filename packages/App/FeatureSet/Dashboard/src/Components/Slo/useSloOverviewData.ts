@@ -13,6 +13,7 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import { subscribeToModelSwitchSaved } from "Common/UI/Components/ModelSwitch/ModelSwitchEvents";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -191,7 +192,8 @@ interface PolicyTiersResult {
  *
  * A background refresh never replaces the page with a loader or an error: a
  * failure keeps the last good numbers and reports itself in the hero. The
- * poll skips hidden tabs and catches up when the tab is shown again.
+ * poll waits while the tab is hidden and catches up once when it is shown
+ * again, if a minute has passed.
  */
 const useSloOverviewData: (options: {
   sloId: ObjectID;
@@ -415,32 +417,6 @@ const useSloOverviewData: (options: {
       // fetchData records its own errors.
     });
 
-    const isTabHidden: () => boolean = (): boolean => {
-      return (
-        typeof document !== "undefined" && document.visibilityState === "hidden"
-      );
-    };
-
-    const intervalId: ReturnType<typeof setInterval> = setInterval(() => {
-      if (isTabHidden()) {
-        return;
-      }
-
-      fetchData(true).catch(() => {
-        // fetchData records its own errors.
-      });
-    }, SLO_OVERVIEW_REFRESH_INTERVAL_MS);
-
-    const onVisibilityChange: () => void = (): void => {
-      if (!isTabHidden()) {
-        fetchData(true).catch(() => {
-          // fetchData records its own errors.
-        });
-      }
-    };
-
-    document.addEventListener("visibilitychange", onVisibilityChange);
-
     /*
      * Evaluation switched on or off on this page - the banner's "Turn
      * evaluation on" - changes what the hero says about the SLO: read it
@@ -458,13 +434,23 @@ const useSloOverviewData: (options: {
     });
 
     return () => {
-      clearInterval(intervalId);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
       unsubscribeEvaluation();
       // Orphan any load still in flight for this SLO.
       generationRef.current += 1;
     };
   }, [sloIdString]);
+
+  /*
+   * The poll: the whole overview again, in the background, every minute
+   * while the tab is shown, paused while it is hidden (#12692) - one read
+   * on coming back once a minute has passed, and none while the last one
+   * is still out.
+   */
+  useVisibilityAwareInterval((): Promise<void> => {
+    return fetchData(true).catch(() => {
+      // fetchData records its own errors.
+    });
+  }, SLO_OVERVIEW_REFRESH_INTERVAL_MS);
 
   /*
    * Owners change rarely and are not part of the budget story, so they load

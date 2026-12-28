@@ -1509,6 +1509,54 @@ describe("the docs' Node.js tab says what the Setup Guide's says", () => {
   });
 });
 
+/*
+ * A web page sends each measurement once: what an exporter sends unless asked
+ * otherwise is everything since the page was loaded, again with each export.
+ */
+describe("a web page's metrics are sent as deltas", () => {
+  const asksForDeltas: (code: string) => void = (code: string): void => {
+    const [, names] = code.match(
+      /import \{ ([^}]+) \} from ["']@opentelemetry\/sdk-metrics["'];/,
+    )!;
+    const [, options] = code.match(
+      /new OTLPMetricExporter\(\{([\s\S]*?)\n\s*\}\)/,
+    )!;
+
+    expect(names!.split(", ")).toContain("AggregationTemporality");
+    expect(options).toContain(
+      "temporalityPreference: AggregationTemporality.DELTA,",
+    );
+  };
+
+  test.each(["react", "angular"] as Array<Language>)(
+    "%s: the Setup Guide's snippet",
+    (language: Language) => {
+      asksForDeltas(configOf(language, ["metrics"]));
+      asksForDeltas(configOf(language, OTEL_SIGNALS));
+    },
+  );
+
+  test("the docs' Browser Setup, in every language", () => {
+    const content: string = path.resolve(
+      __dirname,
+      "../../FeatureSet/Docs/Content",
+    );
+    const pages: Array<string> = fs
+      .readdirSync(content)
+      .map((locale: string): string => {
+        return path.join(content, locale, "rum/browser-setup.md");
+      })
+      .filter((page: string): boolean => {
+        return fs.existsSync(page);
+      });
+
+    expect(pages.length).toBeGreaterThan(1);
+    for (const page of pages) {
+      asksForDeltas(fs.readFileSync(page, "utf8"));
+    }
+  });
+});
+
 describe("the addresses are the ones a server serves", () => {
   const read: (relativePath: string) => string = (
     relativePath: string,
@@ -1517,11 +1565,11 @@ describe("the addresses are the ones a server serves", () => {
   };
 
   test.each([...OTEL_SIGNALS])(
-    "the App serves %s at /otlp/v1/<signal>, which the ingress sends it as it is",
+    "the Rust telemetry server serves %s at /otlp/v1/<signal>, which the ingress sends it as it is",
     (signal: OtelSignal) => {
-      expect(read("../../FeatureSet/Telemetry/API/OTelIngest.ts")).toContain(
-        `"/otlp/v1/${signal}"`,
-      );
+      expect(
+        read("../../../../rust/crates/ou-telemetry/src/otlp_http.rs"),
+      ).toContain(`"/otlp/v1/${signal}"`);
       expect(read("../../../Nginx/default.conf.template")).toContain(
         "location /otlp {",
       );

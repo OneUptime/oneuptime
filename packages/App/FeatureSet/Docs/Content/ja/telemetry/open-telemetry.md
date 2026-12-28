@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -373,9 +371,9 @@ HTTP では、シグナルごとにエンドポイントの下に専用のパス
 
 OneUptime は Web アプリと同じホストのポート 443 で、TLS 経由の OTLP/gRPC を提供しています。`OTEL_EXPORTER_OTLP_PROTOCOL` を `grpc` に、`OTEL_EXPORTER_OTLP_ENDPOINT` を `https://oneuptime.com:443` に設定し、同じ `x-oneuptime-token` ヘッダーを送ります。Collector では、`endpoint: oneuptime.com:443` と同じ `headers` を指定した `otlp` エクスポーターを使います。
 
-セルフホストの環境では、gRPC が OneUptime に届くのは HTTPS 経由の場合だけです。平文 HTTP (h2c) の接続は拒否されます。インスタンスを平文 HTTP で提供している場合は OTLP/HTTP を使ってください。
+セルフホストのインストールは、自身で HTTPS を提供している場合はポート 443 で TLS 上の OTLP/gRPC を受け付け、OpenTelemetry の既定であるポート 4317 では TLS なしで受け付けます: `OTEL_EXPORTER_OTLP_ENDPOINT` を `http://your-oneuptime-host:4317` に設定する (`http://` で TLS がオフになります) か、コレクターの `otlp` エクスポーターで `tls.insecure: true` を設定します。ポート 443 では、平文 HTTP (h2c) の接続は拒否されます。Docker Compose では `ONEUPTIME_OTLP_GRPC_PORT` がポート 4317 を公開し ([gRPC で OTLP を送る](/docs/installation/docker-compose#grpc-で-otlp-を送る) を参照)、Kubernetes では Helm チャートの `nginx.ports.otlpGrpc` が公開します。
 
-キーの設定のうち 2 つは OTLP/HTTP にのみ適用されます。**1 分あたりのリクエスト数の上限** と **固定されたサービス名** です。gRPC で送られたデータは、送信時の `service.name` のままで、上限にもカウントされません。
+キーの設定のうち 1 つは OTLP/HTTP にのみ適用されます。**固定されたサービス名** です。gRPC で送られたデータは、送信時の `service.name` のままです。
 
 ### レスポンス
 
@@ -390,7 +388,7 @@ OneUptime はデータをキューに入れた時点でエクスポートに応�
 | `415` | — | サポートされていない `Content-Encoding` です。 | `gzip`、`deflate`、`zstd` のいずれかを使うか、圧縮しないで送ります。 |
 | `422` | `PERMISSION_DENIED` | キーが無効化されているか、許可されたオリジンの外で使われたブラウザーキーです。 | キーを再び有効にするか、サーバーキーで送ります。 |
 | `429` | `RESOURCE_EXHAUSTED` | キーの **1 分あたりのリクエスト数の上限** に達しました。 | まずは何もしません。エクスポーターは `Retry-After` の時間が過ぎると再試行します。繰り返し起きる場合は上限を引き上げます。 |
-| `503` | `UNAVAILABLE` | OneUptime の起動中か、取り込みキューを利用できません。 | 不要です。OTLP エクスポーターは `503` を自動で再試行します。 |
+| `503` | `UNAVAILABLE` | OneUptime の起動中か、取り込みキューを利用できません。 | 不要です。OTLP エクスポーターは `Retry-After` の時間（5 秒）が経過した後、`503` を自動で再試行します。 |
 
 `401`、`402`、`413`、`415`、`422` は OTLP エクスポーターにとって恒久的なエラーです。エクスポーターは再試行せず、バッチを破棄してエラーをログに記録します。
 
@@ -409,7 +407,7 @@ OneUptime の再起動中やアップグレード中は、準備ができるま�
 | **固定されたサービス名** | 設定すると、このキーで OTLP/HTTP 経由で送られたすべてのデータの `service.name` を置き換えます。 |
 | **有効** | オフにすると、キーを削除せずに、そのキーで送られたデータの受け付けをただちに停止します。 |
 | **有効期限** | この日付を過ぎるとキーは拒否されます。空欄なら期限はありません。 |
-| **1 分あたりのリクエスト数の上限** | このキーを使うすべてのクライアントを合わせて、1 分あたりに受け付ける OTLP/HTTP リクエストの最大数です。空欄の場合、サーバーキーでは上限なし、ブラウザーキーでは 6,000 です。 |
+| **1 分あたりのリクエスト数の上限** | このキーを使うすべてのクライアントを合わせて、1 分あたりに受け付ける OTLP リクエストの最大数です。空欄の場合、サーバーキーでは上限なし、ブラウザーキーでは 6,000 です。 |
 | **最終使用日時** | このキーで最後にデータを受け付けた日時です。安全にローテーションや削除ができるキーを見つけるのに使います。 |
 
 キーのページにある **シークレットキーをリセット** は、シークレットを置き換えます。古いシークレットで送信しているアプリケーションと Collector は、更新するまですべて拒否されます。ブラウザーキー、キーの安全な切り替え、それぞれの拒否の意味については、 [取り込みキー](/docs/telemetry/ingestion-keys) を参照してください。
@@ -437,6 +435,23 @@ OneUptime は **ログ** の中から例外を見つけ、トレースのエラ�
 
 検出は既定で有効です。セルフホストの環境では、`app` サービスに `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` を設定するとオフになります。Helm チャートの専用ワーカーを動かしている場合は `worker` にも設定してください。
 
+## 累計とデルタ
+
+OpenTelemetry の SDK は、指定しない限りカウンターとヒストグラムを累計として送信します。各エクスポートには、プロセスの起動以降のすべてが入ります。次の変数を設定すると、各エクスポートには前回のエクスポート以降に起きたこと、つまりデルタが入ります。
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime はどちらも読み取ります。違いは、チャートと [メトリクス モニター](/docs/monitor/metrics-monitor) から分かることです。
+
+| メトリクス | 累計の場合 | デルタの場合 |
+| --- | --- | --- |
+| リクエストの所要時間のようなヒストグラム | ある期間の平均、件数、パーセンタイルは、その期間に計測されたものから求められます。最小値と最大値はバケットから読み取られます。 | 同じで、最小値と最大値も正確です。 |
+| 注文数のようなカウンター | チャートは起動以降の累計を表示します。[メトリクスエクスプローラー](/docs/telemetry/metrics-explorer) の **1 秒あたりのレートに変換** で、増える速さを表示できます。 | **Sum** は、チャートの各ステップで何件あったかを示します。 |
+
+Web ページは、[ブラウザーのセットアップ](/docs/rum/browser-setup#ログとメトリクスを追加する) のようにデルタを送ってください。タブは 2 回のエクスポートの間に何時間もスリープすることがあるためです。Collector が、累計を前提とする Prometheus にもメトリクスを送る場合は、累計のままにしてください。
+
 ## トラブルシューティング
 
 :::details データが表示されず、エクスポーターが `401` を記録する
@@ -460,7 +475,7 @@ SDK が HTTP のエンドポイント、または `localhost` に gRPC でエク
 :::
 
 :::details Collector が `413` 付きで `Exporting failed` を記録する
-バッチがサイズ制限を超えています。`batch` プロセッサーに `send_batch_max_size: 1000` を設定するなどして、バッチサイズを下げてください。独自のプロキシの背後でセルフホストしている場合は、そのプロキシのボディサイズの上限も確認してください。
+バッチがサイズ制限を超えています。エクスポーターの `sending_queue.batch` に `max_size: 1000` を設定するなどして、バッチサイズを下げてください。独自のプロキシの背後でセルフホストしている場合は、そのプロキシのボディサイズの上限も確認してください。
 :::
 
 :::details データが間違ったサービスや「不明なサービス」に届く

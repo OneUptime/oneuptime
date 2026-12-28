@@ -3,22 +3,21 @@
 /**
  * One process applies the schema migrations of a Docker Compose install.
  *
- * Two of the stack's processes connect to Postgres: the App and the
- * ingress's Node sidecar (packages/Nginx). PostgresAppInstance.connect()
- * applies the pending schema migrations unless RUN_DATABASE_MIGRATIONS_ON_BOOT
- * is "false", and Compose set it for neither, so on a first boot the two
+ * Two of the stack's processes connected to Postgres through Common: the App
+ * and the ingress's Node sidecar. PostgresAppInstance.connect() applies the
+ * pending schema migrations unless RUN_DATABASE_MIGRATIONS_ON_BOOT is
+ * "false", and Compose set it for neither, so on a first boot the two
  * migrated the same database at once: "deadlock detected", "relation ...
  * already exists" and "index ... does not exist" failures that only the
- * runner's retries got past (#8417). The ingress now leaves the migrations
- * to the App and waits until they are applied (SchemaMigrationWait), as the
- * Helm chart's runtime pods wait for its migrate Job.
+ * runner's retries got past (#8417). The ingress then left the migrations to
+ * the App. Its sidecar is Rust now (rust/bins/oneuptime-ingress), which reads
+ * the certificates' tables and applies no migration.
  *
- * These tests hold the list of the services that connect to Postgres, and,
- * with docker's compose plugin on PATH (no daemon needed), render each stack
- * OneUptime starts and expect the App to apply the migrations and the
- * ingress to wait for them. Ops Config Test sets
- * RUN_COMPOSE_DATABASE_RUNTIME_TESTS, so there the rendering fails rather
- * than skips when docker is missing.
+ * These tests hold the list of the packages whose entry connects to
+ * Postgres, and, with docker's compose plugin on PATH (no daemon needed),
+ * render each stack OneUptime starts and expect the App to apply the
+ * migrations. Ops Config Test sets RUN_COMPOSE_DATABASE_RUNTIME_TESTS, so
+ * there the rendering fails rather than skips when docker is missing.
  */
 
 const fs = require("fs");
@@ -29,11 +28,11 @@ const {
   renderCompose,
 } = require("./Utils/ComposePorts");
 
-// The call that applies the schema migrations, unless they are off.
-const CONNECTS_TO_POSTGRES = "PostgresAppInstance.connect(";
+// The setting check that runs database migrations on boot in a Rust binary.
+const RUNS_BOOT_MIGRATIONS = "run_database_migrations_on_boot";
 
-// The package each Compose service that connects to Postgres runs.
-const SERVICES_THAT_CONNECT = { App: "app", Nginx: "ingress" };
+// The Rust binary each Compose service that applies Postgres migrations runs.
+const SERVICES_THAT_CONNECT = { oneuptime: "app" };
 
 // The one service that applies the migrations.
 const MIGRATING_SERVICE = "app";
@@ -52,21 +51,30 @@ const STACKS = [
   },
 ];
 
-describe("the services that connect to Postgres", () => {
-  test("are the App and the ingress: every package whose entry connects is listed", () => {
-    const connecting = fs
-      .readdirSync(path.join(REPO_ROOT, "packages"))
+describe("the services that apply Postgres migrations on boot", () => {
+  test("are the App's: every Rust binary that runs boot migrations is listed", () => {
+    const binsRoot = path.join(REPO_ROOT, "rust", "bins");
+    const migrating = fs
+      .readdirSync(binsRoot)
       .filter((name) => {
-        const entry = path.join(REPO_ROOT, "packages", name, "Index.ts");
+        const srcDir = path.join(binsRoot, name, "src");
 
-        return (
-          fs.existsSync(entry) &&
-          fs.readFileSync(entry, "utf8").includes(CONNECTS_TO_POSTGRES)
-        );
+        if (!fs.existsSync(srcDir)) {
+          return false;
+        }
+
+        return fs.readdirSync(srcDir).some((file) => {
+          return (
+            file.endsWith(".rs") &&
+            fs
+              .readFileSync(path.join(srcDir, file), "utf8")
+              .includes(RUNS_BOOT_MIGRATIONS)
+          );
+        });
       })
       .sort();
 
-    expect(connecting).toEqual(Object.keys(SERVICES_THAT_CONNECT).sort());
+    expect(migrating).toEqual(Object.keys(SERVICES_THAT_CONNECT).sort());
   });
 });
 
@@ -86,22 +94,19 @@ describeWithCompose("as Compose renders the stacks", () => {
     };
   }
 
-  test.each(STACKS)(
-    "$name: the App applies the migrations, and the ingress waits for them",
-    (stack) => {
-      for (const service of Object.values(SERVICES_THAT_CONNECT)) {
-        const settings = migrationSettingsOf(stack, service);
+  test.each(STACKS)("$name: the App applies the migrations", (stack) => {
+    for (const service of Object.values(SERVICES_THAT_CONNECT)) {
+      const settings = migrationSettingsOf(stack, service);
 
-        expect({ service, runsMigrations: settings.runsMigrations }).toEqual({
-          service,
-          runsMigrations: service === MIGRATING_SERVICE,
-        });
+      expect({ service, runsMigrations: settings.runsMigrations }).toEqual({
+        service,
+        runsMigrations: service === MIGRATING_SERVICE,
+      });
 
-        // A process that does not migrate waits for them: "0" would not.
-        if (service !== MIGRATING_SERVICE) {
-          expect(settings.waitTimeoutMs).not.toBe("0");
-        }
+      // A process that does not migrate waits for them: "0" would not.
+      if (service !== MIGRATING_SERVICE) {
+        expect(settings.waitTimeoutMs).not.toBe("0");
       }
-    },
-  );
+    }
+  });
 });

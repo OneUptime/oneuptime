@@ -1,0 +1,731 @@
+# MetalLB for the gateway Service on bare metal (metalLb.*, #12871):
+#   - metalLb.ipAddressPool.enabled with addresses renders an IPAddressPool in
+#     metalLb.ipAddressPool.namespace, an advertisement that selects only that
+#     pool (L2 by default, BGP, or none), and has the gateway Service ask for
+#     the pool under both of MetalLB's annotation names;
+#   - metalLb.enabled, deprecated, turns the pool on too, rather than have the
+#     Service ask for a pool the chart does not create;
+#   - a pool without addresses stops the render, naming
+#     metalLb.ipAddressPool.addresses;
+#   - internal Services rendered by oneuptime.service never carry MetalLB
+#     annotations or an empty metadata.annotations key (#13021), leaving the
+#     gateway Service (templates/nginx.yaml) the only Service that asks for
+#     the pool, and the gateway Service omits metadata.annotations too when
+#     it has none to render.
+#
+# Tests/Ops/HelmServiceMetalLbAnnotations.test.js renders the whole chart
+# with every optional component on and holds every Service to this.
+suite: metallb
+tests:
+  - it: renders no pool by default
+    templates:
+      - templates/metallb-address-pool.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no advertisement by default
+    templates:
+      - templates/metallb-advertisement.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: has the gateway Service ask for no pool and emit no empty annotations key by default
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-nginx
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: emits no empty annotations key on the gateway Service when nginx.service.annotations is empty
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      nginx.service.annotations: {}
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-nginx
+      - notExists:
+          path: metadata.annotations
+
+  - it: renders custom nginx.service.annotations on the gateway Service when MetalLB is off
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      nginx.service.annotations:
+        example.com/owner: platform
+    asserts:
+      - equal:
+          path: metadata.annotations["example.com/owner"]
+          value: platform
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: renders the pool of metalLb.ipAddressPool.addresses in metallb-system
+    templates:
+      - templates/metallb-address-pool.yaml
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+        - 192.0.2.20-192.0.2.25
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: IPAddressPool
+      - isAPIVersion:
+          of: metallb.io/v1beta1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-metallb-address-pool
+      - equal:
+          path: metadata.namespace
+          value: metallb-system
+      - equal:
+          path: spec.addresses
+          value:
+            - 192.0.2.10/32
+            - 192.0.2.20-192.0.2.25
+
+  - it: renders an L2Advertisement that selects only the pool
+    templates:
+      - templates/metallb-advertisement.yaml
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: L2Advertisement
+      - isAPIVersion:
+          of: metallb.io/v1beta1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-metallb-advertisement
+      - equal:
+          path: metadata.namespace
+          value: metallb-system
+      - equal:
+          path: spec.ipAddressPools
+          value:
+            - RELEASE-NAME-metallb-address-pool
+
+  - it: has the gateway Service ask for the pool under both annotation names
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.annotations["metallb.io/address-pool"]
+          value: RELEASE-NAME-metallb-address-pool
+      - equal:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+          value: RELEASE-NAME-metallb-address-pool
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+
+  - it: leaves the pool's name to a values file that names one in nginx.service.annotations
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+      nginx.service.annotations:
+        metallb.io/address-pool: my-pool
+    asserts:
+      - equal:
+          path: metadata.annotations["metallb.io/address-pool"]
+          value: my-pool
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: keeps custom nginx.service.annotations alongside the MetalLB pool annotations
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+      nginx.service.annotations:
+        example.com/owner: platform
+    asserts:
+      - equal:
+          path: metadata.annotations["metallb.io/address-pool"]
+          value: RELEASE-NAME-metallb-address-pool
+      - equal:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+          value: RELEASE-NAME-metallb-address-pool
+      - equal:
+          path: metadata.annotations["example.com/owner"]
+          value: platform
+
+  - it: puts the pool and its advertisement in metalLb.ipAddressPool.namespace
+    templates:
+      - templates/metallb-address-pool.yaml
+      - templates/metallb-advertisement.yaml
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+      metalLb.ipAddressPool.namespace: metallb
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: metallb
+
+  - it: renders a BGPAdvertisement with advertisement bgp
+    templates:
+      - templates/metallb-advertisement.yaml
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+      metalLb.ipAddressPool.advertisement: bgp
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: BGPAdvertisement
+      - equal:
+          path: spec.ipAddressPools
+          value:
+            - RELEASE-NAME-metallb-address-pool
+
+  - it: renders no advertisement with advertisement none
+    templates:
+      - templates/metallb-advertisement.yaml
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+      metalLb.ipAddressPool.advertisement: none
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: keeps the pool with advertisement none
+    templates:
+      - templates/metallb-address-pool.yaml
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+      metalLb.ipAddressPool.advertisement: none
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: IPAddressPool
+
+  # ---------------------------------------------------------------------------
+  # metalLb.enabled, deprecated
+  # ---------------------------------------------------------------------------
+  - it: turns the pool on with metalLb.enabled and addresses
+    templates:
+      - templates/metallb-address-pool.yaml
+    set:
+      metalLb.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: IPAddressPool
+      - equal:
+          path: spec.addresses
+          value:
+            - 192.0.2.10/32
+
+  - it: announces the pool metalLb.enabled turns on
+    templates:
+      - templates/metallb-advertisement.yaml
+    set:
+      metalLb.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - isKind:
+          of: L2Advertisement
+      - equal:
+          path: spec.ipAddressPools
+          value:
+            - RELEASE-NAME-metallb-address-pool
+
+  - it: has the gateway Service ask for the pool metalLb.enabled turns on
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      metalLb.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.annotations["metallb.io/address-pool"]
+          value: RELEASE-NAME-metallb-address-pool
+
+  - it: says metalLb.enabled is deprecated
+    templates:
+      - templates/NOTES.txt
+    set:
+      metalLb.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - matchRegexRaw:
+          pattern: 'DEPRECATED VALUE: metalLb\.enabled'
+      - matchRegexRaw:
+          pattern: 'Set\s+metalLb\.ipAddressPool\.enabled: true in its place when\s+convenient'
+
+  - it: says nothing of metalLb.enabled with metalLb.ipAddressPool.enabled
+    templates:
+      - templates/NOTES.txt
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'DEPRECATED VALUE: metalLb'
+
+  # ---------------------------------------------------------------------------
+  # A pool without addresses stops the render. Helm renders templates in reverse
+  # alphabetical order, so it stops at the gateway Service, which asks for the
+  # pool, or without one at the advertisement.
+  # ---------------------------------------------------------------------------
+  - it: stops metalLb.enabled without addresses, naming metalLb.ipAddressPool.addresses
+    templates:
+      - templates/nginx.yaml
+    set:
+      metalLb.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: 'metalLb.enabled is true, and metalLb.ipAddressPool.addresses lists no addresses, so MetalLB would have none to give the gateway Service, which would wait for one without end. Set metalLb.ipAddressPool.addresses to addresses on your network that nothing else uses, such as 192.0.2.10/32 or 192.0.2.10-192.0.2.20. To have the Service take its address from a pool of your own instead, turn it off and name your pool in nginx.service.annotations, as metallb.io/address-pool. See "MetalLB" in the chart''s docs/configuration.md.'
+
+  - it: stops metalLb.ipAddressPool.enabled without addresses
+    templates:
+      - templates/nginx.yaml
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses: []
+    asserts:
+      - failedTemplate:
+          errorMessage: 'metalLb.ipAddressPool.enabled is true, and metalLb.ipAddressPool.addresses lists no addresses, so MetalLB would have none to give the gateway Service, which would wait for one without end. Set metalLb.ipAddressPool.addresses to addresses on your network that nothing else uses, such as 192.0.2.10/32 or 192.0.2.10-192.0.2.20. To have the Service take its address from a pool of your own instead, turn it off and name your pool in nginx.service.annotations, as metallb.io/address-pool. See "MetalLB" in the chart''s docs/configuration.md.'
+
+  - it: names both switches when both are on without addresses
+    templates:
+      - templates/nginx.yaml
+    set:
+      metalLb.enabled: true
+      metalLb.ipAddressPool.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: 'metalLb.ipAddressPool.enabled and metalLb.enabled are true, and metalLb.ipAddressPool.addresses lists no addresses, so MetalLB would have none to give the gateway Service, which would wait for one without end. Set metalLb.ipAddressPool.addresses to addresses on your network that nothing else uses, such as 192.0.2.10/32 or 192.0.2.10-192.0.2.20. To have the Service take its address from a pool of your own instead, turn them off and name your pool in nginx.service.annotations, as metallb.io/address-pool. See "MetalLB" in the chart''s docs/configuration.md.'
+
+  - it: stops the misspelt metalLb.ipAdddressPool without addresses
+    templates:
+      - templates/nginx.yaml
+    set:
+      metalLb.ipAdddressPool.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: 'metalLb.ipAdddressPool.enabled is true, and metalLb.ipAddressPool.addresses lists no addresses, so MetalLB would have none to give the gateway Service, which would wait for one without end. Set metalLb.ipAddressPool.addresses to addresses on your network that nothing else uses, such as 192.0.2.10/32 or 192.0.2.10-192.0.2.20. To have the Service take its address from a pool of your own instead, turn it off and name your pool in nginx.service.annotations, as metallb.io/address-pool. See "MetalLB" in the chart''s docs/configuration.md.'
+
+  - it: stops the render without addresses when the chart has no gateway
+    templates:
+      - templates/metallb-advertisement.yaml
+    set:
+      nginx.enabled: false
+      metalLb.ipAddressPool.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: 'metalLb.ipAddressPool.enabled is true, and metalLb.ipAddressPool.addresses lists no addresses, so MetalLB would have none to give the gateway Service, which would wait for one without end. Set metalLb.ipAddressPool.addresses to addresses on your network that nothing else uses, such as 192.0.2.10/32 or 192.0.2.10-192.0.2.20. To have the Service take its address from a pool of your own instead, turn it off and name your pool in nginx.service.annotations, as metallb.io/address-pool. See "MetalLB" in the chart''s docs/configuration.md.'
+
+  # ---------------------------------------------------------------------------
+  # Internal Services rendered by oneuptime.service (#13021):
+  # none carries a MetalLB annotation or an empty metadata.annotations key,
+  # by default, with metalLb.ipAddressPool.enabled, or with deprecated
+  # metalLb.enabled. Only the gateway Service (templates/nginx.yaml) asks for
+  # the MetalLB pool.
+  # ---------------------------------------------------------------------------
+  - it: gives the app Service no MetalLB annotation and no empty annotations key with MetalLB on
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-app
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives the worker Service no MetalLB annotation and no empty annotations key with MetalLB on
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      worker.enabled: true
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-worker
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives the critical-worker Service no MetalLB annotation and no empty annotations key with MetalLB on
+    templates:
+      - templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      criticalWorker.enabled: true
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-critical-worker
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives the telemetry-writer Service no MetalLB annotation and no empty annotations key with MetalLB on
+    templates:
+      - templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      telemetryWriter.enabled: true
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-telemetry-writer
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives the ingest Service no MetalLB annotation and no empty annotations key with MetalLB on
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingest.enabled: true
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-ingest
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives the ingest Service no MetalLB annotation or empty annotations key even when ingest.service.type is LoadBalancer
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingest.enabled: true
+      ingest.service.type: LoadBalancer
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-ingest
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives the home Service no MetalLB annotation and no empty annotations key with MetalLB on
+    templates:
+      - templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      home.enabled: true
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-home
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives the probe Service no MetalLB annotation and no empty annotations key with MetalLB on
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-probe-one
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives the global-runner Service no MetalLB annotation and no empty annotations key with MetalLB on
+    templates:
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      keda.enabled: true
+      globalRunner.keda.enabled: true
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-global-runner
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives the test-server Service no MetalLB annotation and no empty annotations key with MetalLB on
+    templates:
+      - templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      testServer.enabled: true
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-test-server
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives none of the oneuptime.service Services a MetalLB annotation or empty annotations key with deprecated metalLb.enabled
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/home.yaml
+      - templates/probe.yaml
+      - templates/global-runner.yaml
+      - templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Service
+      matchMany: true
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      home.enabled: true
+      keda.enabled: true
+      globalRunner.keda.enabled: true
+      testServer.enabled: true
+      metalLb.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - isKind:
+          of: Service
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]
+
+  - it: gives none of the oneuptime.service Services an empty annotations key by default
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/home.yaml
+      - templates/probe.yaml
+      - templates/global-runner.yaml
+      - templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Service
+      matchMany: true
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      home.enabled: true
+      keda.enabled: true
+      globalRunner.keda.enabled: true
+      testServer.enabled: true
+    asserts:
+      - isKind:
+          of: Service
+      - notExists:
+          path: metadata.annotations
+
+  - it: gives every probe Service no MetalLB annotation and no empty annotations key when multiple probes are configured
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Service
+      matchMany: true
+    set:
+      probes.two.name: Probe Two
+      metalLb.ipAddressPool.enabled: true
+      metalLb.ipAddressPool.addresses:
+        - 192.0.2.10/32
+    asserts:
+      - isKind:
+          of: Service
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: metadata.annotations
+      - notExists:
+          path: metadata.annotations["metallb.io/address-pool"]
+      - notExists:
+          path: metadata.annotations["metallb.universe.tf/address-pool"]

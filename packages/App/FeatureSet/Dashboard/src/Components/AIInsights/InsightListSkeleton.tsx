@@ -28,6 +28,7 @@ const InsightListSkeleton: FunctionComponent<ComponentProps> = (
         return (
           <li key={row}>
             <div className="flex animate-pulse items-center gap-4 px-4 py-3.5">
+              <div className="h-4 w-4 flex-shrink-0 rounded bg-gray-100" />
               <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-gray-100" />
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="h-3.5 w-2/5 rounded bg-gray-100" />

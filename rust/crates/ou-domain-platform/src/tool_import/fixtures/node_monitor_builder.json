@@ -1,0 +1,3233 @@
+{
+ "about": "What Node's buildToolImportMonitor (packages/Common/Types/ToolImport/ToolImportMonitorBuilder.ts at 9d77202ce4e) built for each monitor, as MonitorSteps.toDatabase stores it. Every generated id is written <id>.",
+ "defaults": {
+  "onlineMonitorStatusId": "11111111-1111-4111-8111-111111111111",
+  "offlineMonitorStatusId": "22222222-2222-4222-8222-222222222222",
+  "defaultIncidentSeverityId": "33333333-3333-4333-8333-333333333333",
+  "defaultAlertSeverityId": "44444444-4444-4444-8444-444444444444",
+  "warningAlertSeverityId": "55555555-5555-4555-8555-555555555555"
+ },
+ "cases": {
+  "api": {
+   "sourceId": "2",
+   "name": "Api",
+   "sourceType": "http",
+   "monitorType": "API",
+   "destination": "https://api.example.com/health",
+   "httpMethod": "POST",
+   "requestHeaders": {
+    "X-A": "1"
+   },
+   "requestBody": "{\"a\":1}",
+   "isPaused": false,
+   "notes": [],
+   "intervalSeconds": 60,
+   "timeoutSeconds": 20,
+   "followRedirects": false
+  },
+  "apiText": {
+   "sourceId": "2b",
+   "name": "ApiText",
+   "sourceType": "http",
+   "monitorType": "API",
+   "destination": "https://api.example.com/x",
+   "httpMethod": "PUT",
+   "requestBody": "a=1&b=2",
+   "requestBodyFormat": "text",
+   "isPaused": false,
+   "notes": []
+  },
+  "ping": {
+   "sourceId": "3",
+   "name": "Pinger",
+   "sourceType": "ping",
+   "monitorType": "Ping",
+   "destination": "example.com",
+   "isPaused": false,
+   "notes": [],
+   "intervalSeconds": 600
+  },
+  "pingIp": {
+   "sourceId": "3b",
+   "name": "PingIp",
+   "sourceType": "ping",
+   "monitorType": "Ping",
+   "destination": "10.0.0.1",
+   "isPaused": false,
+   "notes": []
+  },
+  "port": {
+   "sourceId": "4",
+   "name": "Porter",
+   "sourceType": "port",
+   "monitorType": "Port",
+   "destination": "db.example.com",
+   "port": 5432,
+   "isPaused": false,
+   "notes": []
+  },
+  "ssl": {
+   "sourceId": "5",
+   "name": "Cert",
+   "sourceType": "certificate",
+   "monitorType": "SSL Certificate",
+   "destination": "https://example.com",
+   "certificateExpiryWarningDays": 14,
+   "isPaused": false,
+   "notes": [],
+   "intervalSeconds": 3600
+  },
+  "sslDefault": {
+   "sourceId": "5b",
+   "name": "CertD",
+   "sourceType": "certificate",
+   "monitorType": "SSL Certificate",
+   "destination": "https://example.com",
+   "isPaused": false,
+   "notes": []
+  },
+  "dns": {
+   "sourceId": "6",
+   "name": "Dns",
+   "sourceType": "dns",
+   "monitorType": "DNS",
+   "destination": "example.com.",
+   "dnsRecordType": "MX",
+   "dnsServer": "1.1.1.1",
+   "isPaused": false,
+   "notes": []
+  },
+  "dnsDefault": {
+   "sourceId": "6b",
+   "name": "DnsD",
+   "sourceType": "dns",
+   "monitorType": "DNS",
+   "destination": "example.org",
+   "isPaused": false,
+   "notes": []
+  },
+  "heartbeat": {
+   "sourceId": "7",
+   "name": "Beat",
+   "sourceType": "heartbeat",
+   "monitorType": "Incoming Request",
+   "heartbeatTimeoutSeconds": 90,
+   "isPaused": false,
+   "notes": []
+  },
+  "heartbeatInterval": {
+   "sourceId": "7b",
+   "name": "Beat2",
+   "sourceType": "heartbeat",
+   "monitorType": "Incoming Request",
+   "intervalSeconds": 300,
+   "isPaused": false,
+   "notes": []
+  },
+  "manual": {
+   "sourceId": "8",
+   "name": "Hand",
+   "sourceType": "manual",
+   "monitorType": "Manual",
+   "isPaused": false,
+   "notes": []
+  },
+  "keyword": {
+   "sourceId": "9",
+   "name": "Kw",
+   "sourceType": "keyword",
+   "monitorType": "Website",
+   "destination": "https://example.com",
+   "keyword": {
+    "value": "OK",
+    "isPresent": true,
+    "isCaseSensitive": false
+   },
+   "isPaused": false,
+   "notes": []
+  },
+  "keywordAbsent": {
+   "sourceId": "9b",
+   "name": "Kw2",
+   "sourceType": "keyword",
+   "monitorType": "Website",
+   "destination": "https://example.com",
+   "keyword": {
+    "value": "Error",
+    "isPresent": false,
+    "isCaseSensitive": false
+   },
+   "acceptedStatusCodes": [
+    {
+     "from": 200,
+     "to": 299
+    }
+   ],
+   "isPaused": false,
+   "notes": []
+  },
+  "ranges": {
+   "sourceId": "10",
+   "name": "Rng",
+   "sourceType": "http",
+   "monitorType": "Website",
+   "destination": "https://example.com",
+   "acceptedStatusCodes": [
+    {
+     "from": 200,
+     "to": 299
+    },
+    {
+     "from": 401,
+     "to": 401
+    }
+   ],
+   "isPaused": false,
+   "notes": [],
+   "httpMethod": "HEAD"
+  },
+  "badAddress": {
+   "sourceId": "11",
+   "name": "Bad",
+   "sourceType": "http",
+   "monitorType": "Website",
+   "destination": "ftp://example.com",
+   "isPaused": false,
+   "notes": []
+  },
+  "noType": {
+   "sourceId": "12",
+   "name": "NoType",
+   "sourceType": "weird",
+   "monitorType": null,
+   "isPaused": false,
+   "notes": []
+  },
+  "websiteIpv6": {
+   "sourceId": "13",
+   "name": "V6",
+   "sourceType": "http",
+   "monitorType": "Website",
+   "destination": "http://[::1]:8080/x",
+   "isPaused": false,
+   "notes": []
+  },
+  "pingUrl": {
+   "sourceId": "14",
+   "name": "PingUrl",
+   "sourceType": "ping",
+   "monitorType": "Ping",
+   "destination": "https://example.com/path",
+   "isPaused": false,
+   "notes": []
+  },
+  "portIpv4": {
+   "sourceId": "15",
+   "name": "P4",
+   "sourceType": "port",
+   "monitorType": "Port",
+   "destination": "192.168.1.10",
+   "port": 22,
+   "isPaused": false,
+   "notes": []
+  },
+  "longTimeout": {
+   "sourceId": "16",
+   "name": "Slow",
+   "sourceType": "http",
+   "monitorType": "Website",
+   "destination": "https://example.com",
+   "timeoutSeconds": 600,
+   "isPaused": true,
+   "notes": []
+  },
+  "apiNotJson": {
+   "sourceId": "17",
+   "name": "ApiNotJson",
+   "sourceType": "http",
+   "monitorType": "API",
+   "destination": "https://api.example.com/x",
+   "httpMethod": "POST",
+   "requestBody": "a=1",
+   "isPaused": false,
+   "notes": []
+  },
+  "portIpv6": {
+   "sourceId": "18",
+   "name": "P6",
+   "sourceType": "port",
+   "monitorType": "Port",
+   "destination": "[::1]",
+   "port": 22,
+   "isPaused": false,
+   "notes": []
+  },
+  "pingHostPort": {
+   "sourceId": "19",
+   "name": "PingHostPort",
+   "sourceType": "ping",
+   "monitorType": "Ping",
+   "destination": "example.com:8080",
+   "isPaused": false,
+   "notes": []
+  },
+  "websiteNoScheme": {
+   "sourceId": "20",
+   "name": "NoScheme",
+   "sourceType": "http",
+   "monitorType": "Website",
+   "destination": "example.com",
+   "isPaused": false,
+   "notes": []
+  },
+  "heartbeatDefault": {
+   "sourceId": "21",
+   "name": "Beat3",
+   "sourceType": "heartbeat",
+   "monitorType": "Incoming Request",
+   "isPaused": false,
+   "notes": []
+  },
+  "portNoPort": {
+   "sourceId": "22",
+   "name": "PortNoPort",
+   "sourceType": "port",
+   "monitorType": "Port",
+   "destination": "db.example.com",
+   "isPaused": false,
+   "notes": []
+  },
+  "dnsBad": {
+   "sourceId": "23",
+   "name": "DnsBad",
+   "sourceType": "dns",
+   "monitorType": "DNS",
+   "destination": "not a name",
+   "isPaused": false,
+   "notes": []
+  },
+  "sslNoWarnSeverity": {
+   "sourceId": "24",
+   "name": "CertW",
+   "sourceType": "certificate",
+   "monitorType": "SSL Certificate",
+   "destination": "https://example.com:8443/a?b=c",
+   "certificateExpiryWarningDays": 7.6,
+   "isPaused": false,
+   "notes": []
+  },
+  "websiteUpperCase": {
+   "sourceId": "25",
+   "name": "Upper",
+   "sourceType": "http",
+   "monitorType": "Website",
+   "destination": "HTTPS://Example.COM/Path",
+   "isPaused": false,
+   "notes": [],
+   "intervalSeconds": 90
+  },
+  "apiHeadersEmpty": {
+   "sourceId": "26",
+   "name": "ApiH",
+   "sourceType": "http",
+   "monitorType": "API",
+   "destination": "https://api.example.com/y",
+   "httpMethod": "DELETE",
+   "requestHeaders": {},
+   "isPaused": false,
+   "notes": [],
+   "followRedirects": true,
+   "timeoutSeconds": 2.5
+  },
+  "singleRangeKeywordAbsentNoRange": {
+   "sourceId": "27",
+   "name": "Kw3",
+   "sourceType": "keyword",
+   "monitorType": "API",
+   "destination": "https://example.com",
+   "keyword": {
+    "value": "down",
+    "isPresent": false,
+    "isCaseSensitive": true
+   },
+   "acceptedStatusCodes": [
+    {
+     "from": 200,
+     "to": 200
+    }
+   ],
+   "isPaused": false,
+   "notes": []
+  },
+  "mergedDefault": {
+   "sourceId": "28",
+   "name": "Merged",
+   "sourceType": "http",
+   "monitorType": "Website",
+   "destination": "https://example.com",
+   "acceptedStatusCodes": [
+    {
+     "from": 300,
+     "to": 399
+    },
+    {
+     "from": 200,
+     "to": 299
+    }
+   ],
+   "isPaused": false,
+   "notes": []
+  },
+  "unknownType": {
+   "sourceId": "29",
+   "name": "Unknown",
+   "sourceType": "udp",
+   "monitorType": "UDP",
+   "destination": "x",
+   "isPaused": false,
+   "notes": []
+  }
+ },
+ "built": {
+  "api": {
+   "monitorType": "API",
+   "monitoringInterval": "* * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://api.example.com/health"
+        },
+        "doNotFollowRedirects": true,
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 400
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Api is offline",
+               "description": "Api is not responding, or is responding with an error status code.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Api is offline",
+               "description": "Api is not responding, or is responding with an error status code.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Api is offline",
+             "description": "This criteria checks if the Api is offline or responds with an error status code"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 400
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Api is online",
+             "description": "This criteria checks if the Api is online and responds with a 2xx or 3xx status code"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "POST",
+        "requestHeaders": {
+         "X-A": "1"
+        },
+        "requestBody": "{\"a\":1}",
+        "requestTimeoutInMs": 20000
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "apiText": {
+   "monitorType": "API",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://api.example.com/x"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 400
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              }
+             ],
+             "incidents": [
+              {
+               "title": "ApiText is offline",
+               "description": "ApiText is not responding, or is responding with an error status code.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "ApiText is offline",
+               "description": "ApiText is not responding, or is responding with an error status code.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if ApiText is offline",
+             "description": "This criteria checks if the ApiText is offline or responds with an error status code"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 400
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if ApiText is online",
+             "description": "This criteria checks if the ApiText is online and responds with a 2xx or 3xx status code"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "PUT",
+        "requestBody": "a=1&b=2",
+        "requestBodyFormat": "text"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "ping": {
+   "monitorType": "Ping",
+   "monitoringInterval": "*/10 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "Hostname",
+         "value": "example.com"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Pinger is offline",
+               "description": "Pinger is currently offline.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Pinger is offline",
+               "description": "Pinger is currently offline.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Pinger is offline",
+             "description": "This criteria checks if the Pinger is offline"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Pinger is online",
+             "description": "This criteria checks if the Pinger is online"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "pingIp": {
+   "monitorType": "Ping",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "value": "10.0.0.1",
+         "_type": "IP"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "PingIp is offline",
+               "description": "PingIp is currently offline.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "PingIp is offline",
+               "description": "PingIp is currently offline.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if PingIp is offline",
+             "description": "This criteria checks if the PingIp is offline"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if PingIp is online",
+             "description": "This criteria checks if the PingIp is online"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "port": {
+   "monitorType": "Port",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "Hostname",
+         "value": "db.example.com"
+        },
+        "monitorDestinationPort": {
+         "_type": "Port",
+         "value": 5432
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Porter is offline",
+               "description": "Porter is currently offline.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Porter is offline",
+               "description": "Porter is currently offline.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Porter is offline",
+             "description": "This criteria checks if the Porter is offline"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Porter is online",
+             "description": "This criteria checks if the Porter is online"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "ssl": {
+   "monitorType": "SSL Certificate",
+   "monitoringInterval": "0 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://example.com/"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Not A Valid Certificate",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Cert certificate is not valid",
+               "description": "The SSL certificate of Cert is not valid, or could not be checked.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Cert certificate is not valid",
+               "description": "The SSL certificate of Cert is not valid, or could not be checked.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Cert certificate is not valid",
+             "description": "This criteria checks if the Cert SSL certificate is not valid or could not be checked"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Valid Certificate",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Expires In Days",
+               "filterType": "Less Than Or Equal To",
+               "value": 14
+              }
+             ],
+             "incidents": [],
+             "alerts": [
+              {
+               "title": "Cert certificate expires soon",
+               "description": "The SSL certificate of Cert expires soon. Renew it before it expires, so visitors do not see a certificate error.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "55555555-5555-4555-8555-555555555555"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": true,
+             "changeMonitorStatus": false,
+             "createIncidents": false,
+             "name": "Check if Cert certificate expires soon",
+             "description": "This criteria checks if the Cert SSL certificate is valid but expires in 14 days or less"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Valid Certificate",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Cert certificate is valid",
+             "description": "This criteria checks if the Cert SSL certificate is valid"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "sslDefault": {
+   "monitorType": "SSL Certificate",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://example.com/"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Not A Valid Certificate",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "CertD certificate is not valid",
+               "description": "The SSL certificate of CertD is not valid, or could not be checked.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "CertD certificate is not valid",
+               "description": "The SSL certificate of CertD is not valid, or could not be checked.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if CertD certificate is not valid",
+             "description": "This criteria checks if the CertD SSL certificate is not valid or could not be checked"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Valid Certificate",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Expires In Days",
+               "filterType": "Less Than Or Equal To",
+               "value": 14
+              }
+             ],
+             "incidents": [],
+             "alerts": [
+              {
+               "title": "CertD certificate expires soon",
+               "description": "The SSL certificate of CertD expires soon. Renew it before it expires, so visitors do not see a certificate error.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "55555555-5555-4555-8555-555555555555"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": true,
+             "changeMonitorStatus": false,
+             "createIncidents": false,
+             "name": "Check if CertD certificate expires soon",
+             "description": "This criteria checks if the CertD SSL certificate is valid but expires in 14 days or less"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Valid Certificate",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if CertD certificate is valid",
+             "description": "This criteria checks if the CertD SSL certificate is valid"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "dns": {
+   "monitorType": "DNS",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "DNS Is Online",
+               "filterType": "False"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Dns is offline",
+               "description": "Dns DNS resolution is currently failing.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Dns is offline",
+               "description": "Dns DNS resolution is currently failing.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Dns is offline",
+             "description": "This criteria checks if the Dns DNS resolution is failing"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "DNS Is Online",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Dns is online",
+             "description": "This criteria checks if the Dns DNS resolution is online"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET",
+        "dnsMonitor": {
+         "queryName": "example.com",
+         "recordType": "MX",
+         "hostname": "1.1.1.1",
+         "port": 53,
+         "timeout": 5000,
+         "retries": 3
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "dnsDefault": {
+   "monitorType": "DNS",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "DNS Is Online",
+               "filterType": "False"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "DnsD is offline",
+               "description": "DnsD DNS resolution is currently failing.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "DnsD is offline",
+               "description": "DnsD DNS resolution is currently failing.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if DnsD is offline",
+             "description": "This criteria checks if the DnsD DNS resolution is failing"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "DNS Is Online",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if DnsD is online",
+             "description": "This criteria checks if the DnsD DNS resolution is online"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET",
+        "dnsMonitor": {
+         "queryName": "example.org",
+         "recordType": "A",
+         "hostname": "",
+         "port": 53,
+         "timeout": 5000,
+         "retries": 3
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "heartbeat": {
+   "monitorType": "Incoming Request",
+   "monitoringInterval": null,
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 2
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Beat is offline",
+               "description": "No heartbeat from Beat has arrived for 2 minutes.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Beat is offline",
+               "description": "No heartbeat from Beat has arrived for 2 minutes.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Beat is offline",
+             "description": "Beat is offline when no heartbeat has arrived for 2 minutes"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 2
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Beat is online",
+             "description": "Beat is online while a heartbeat arrives at least every 2 minutes"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "heartbeatInterval": {
+   "monitorType": "Incoming Request",
+   "monitoringInterval": null,
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 5
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Beat2 is offline",
+               "description": "No heartbeat from Beat2 has arrived for 5 minutes.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Beat2 is offline",
+               "description": "No heartbeat from Beat2 has arrived for 5 minutes.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Beat2 is offline",
+             "description": "Beat2 is offline when no heartbeat has arrived for 5 minutes"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 5
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Beat2 is online",
+             "description": "Beat2 is online while a heartbeat arrives at least every 5 minutes"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "manual": {
+   "monitorType": "Manual",
+   "monitoringInterval": null,
+   "monitorSteps": null
+  },
+  "keyword": {
+   "monitorType": "Website",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://example.com/"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than",
+               "value": 399
+              },
+              {
+               "checkOn": "Response Body",
+               "filterType": "Not Contains",
+               "value": "OK"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Kw is offline",
+               "description": "Kw is not responding, or is not responding the way it should.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Kw is offline",
+               "description": "Kw is not responding, or is not responding the way it should.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Kw is offline",
+             "description": "Kw is offline when it does not answer, answers with a status code outside 200 to 399, or the page does not contain \"OK\""
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 400
+              },
+              {
+               "checkOn": "Response Body",
+               "filterType": "Contains",
+               "value": "OK"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Kw is online",
+             "description": "Kw is online when it answers with a status code from 200 to 399, and the page contains \"OK\""
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "keywordAbsent": {
+   "monitorType": "Website",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://example.com/"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than",
+               "value": 299
+              },
+              {
+               "checkOn": "Response Body",
+               "filterType": "Contains",
+               "value": "Error"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Kw2 is offline",
+               "description": "Kw2 is not responding, or is not responding the way it should.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Kw2 is offline",
+               "description": "Kw2 is not responding, or is not responding the way it should.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Kw2 is offline",
+             "description": "Kw2 is offline when it does not answer, answers with a status code outside 200 to 299, or the page contains \"Error\""
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 300
+              },
+              {
+               "checkOn": "Response Body",
+               "filterType": "Not Contains",
+               "value": "Error"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Kw2 is online",
+             "description": "Kw2 is online when it answers with a status code from 200 to 299, and the page does not contain \"Error\""
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "ranges": {
+   "monitorType": "Website",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://example.com/"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 300
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Rng is online (200 to 299)",
+             "description": "Rng is online when it answers with a status code from 200 to 299"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 401
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 402
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Rng is online (401)",
+             "description": "Rng is online when it answers with a status code from 401"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 100
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Rng is offline",
+               "description": "Rng is not responding, or is not responding the way it should.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Rng is offline",
+               "description": "Rng is not responding, or is not responding the way it should.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Rng is offline",
+             "description": "Rng is offline when it does not answer, or answers in a way the criteria above do not count as online"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "HEAD"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "badAddress": {
+   "error": "OneUptime cannot read the address ftp://example.com."
+  },
+  "noType": {
+   "error": "OneUptime has no monitor for weird checks."
+  },
+  "websiteIpv6": {
+   "monitorType": "Website",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "http://[::1]:8080/x"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 400
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              }
+             ],
+             "incidents": [
+              {
+               "title": "V6 is offline",
+               "description": "V6 is not responding, or is responding with an error status code.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "V6 is offline",
+               "description": "V6 is not responding, or is responding with an error status code.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if V6 is offline",
+             "description": "This criteria checks if the V6 is offline or responds with an error status code"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 400
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if V6 is online",
+             "description": "This criteria checks if the V6 is online and responds with a 2xx or 3xx status code"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "pingUrl": {
+   "error": "OneUptime cannot read the address https://example.com/path."
+  },
+  "portIpv4": {
+   "monitorType": "Port",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "value": "192.168.1.10",
+         "_type": "IP"
+        },
+        "monitorDestinationPort": {
+         "_type": "Port",
+         "value": 22
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "P4 is offline",
+               "description": "P4 is currently offline.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "P4 is offline",
+               "description": "P4 is currently offline.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if P4 is offline",
+             "description": "This criteria checks if the P4 is offline"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if P4 is online",
+             "description": "This criteria checks if the P4 is online"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "longTimeout": {
+   "monitorType": "Website",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://example.com/"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 400
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Slow is offline",
+               "description": "Slow is not responding, or is responding with an error status code.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Slow is offline",
+               "description": "Slow is not responding, or is responding with an error status code.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Slow is offline",
+             "description": "This criteria checks if the Slow is offline or responds with an error status code"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 400
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Slow is online",
+             "description": "This criteria checks if the Slow is online and responds with a 2xx or 3xx status code"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET",
+        "requestTimeoutInMs": 60000
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "apiNotJson": {
+   "error": "This API monitor's request body is not valid JSON. Use an object, an array or a single value such as a string or a number, or leave the body empty."
+  },
+  "portIpv6": {
+   "monitorType": "Port",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "value": "::1",
+         "_type": "IP"
+        },
+        "monitorDestinationPort": {
+         "_type": "Port",
+         "value": 22
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "P6 is offline",
+               "description": "P6 is currently offline.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "P6 is offline",
+               "description": "P6 is currently offline.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if P6 is offline",
+             "description": "This criteria checks if the P6 is offline"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if P6 is online",
+             "description": "This criteria checks if the P6 is online"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "pingHostPort": {
+   "monitorType": "Ping",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "Hostname",
+         "value": "example.com:8080"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "PingHostPort is offline",
+               "description": "PingHostPort is currently offline.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "PingHostPort is offline",
+               "description": "PingHostPort is currently offline.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if PingHostPort is offline",
+             "description": "This criteria checks if the PingHostPort is offline"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if PingHostPort is online",
+             "description": "This criteria checks if the PingHostPort is online"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "websiteNoScheme": {
+   "error": "OneUptime cannot read the address example.com."
+  },
+  "heartbeatDefault": {
+   "monitorType": "Incoming Request",
+   "monitoringInterval": null,
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 60
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Beat3 is offline",
+               "description": "No heartbeat from Beat3 has arrived for 60 minutes.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Beat3 is offline",
+               "description": "No heartbeat from Beat3 has arrived for 60 minutes.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Beat3 is offline",
+             "description": "Beat3 is offline when no heartbeat has arrived for 60 minutes"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 60
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Beat3 is online",
+             "description": "Beat3 is online while a heartbeat arrives at least every 60 minutes"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "portNoPort": {
+   "error": "OneUptime cannot read the address db.example.com."
+  },
+  "dnsBad": {
+   "error": "OneUptime cannot read the address not a name."
+  },
+  "sslNoWarnSeverity": {
+   "monitorType": "SSL Certificate",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://example.com:8443/a?b=c"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Not A Valid Certificate",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "CertW certificate is not valid",
+               "description": "The SSL certificate of CertW is not valid, or could not be checked.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "CertW certificate is not valid",
+               "description": "The SSL certificate of CertW is not valid, or could not be checked.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if CertW certificate is not valid",
+             "description": "This criteria checks if the CertW SSL certificate is not valid or could not be checked"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Valid Certificate",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Expires In Days",
+               "filterType": "Less Than Or Equal To",
+               "value": 8
+              }
+             ],
+             "incidents": [],
+             "alerts": [
+              {
+               "title": "CertW certificate expires soon",
+               "description": "The SSL certificate of CertW expires soon. Renew it before it expires, so visitors do not see a certificate error.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "55555555-5555-4555-8555-555555555555"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": true,
+             "changeMonitorStatus": false,
+             "createIncidents": false,
+             "name": "Check if CertW certificate expires soon",
+             "description": "This criteria checks if the CertW SSL certificate is valid but expires in 8 days or less"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Valid Certificate",
+               "filterType": "True"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if CertW certificate is valid",
+             "description": "This criteria checks if the CertW SSL certificate is valid"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "websiteUpperCase": {
+   "monitorType": "Website",
+   "monitoringInterval": "* * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://Example.COM/Path"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 400
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Upper is offline",
+               "description": "Upper is not responding, or is responding with an error status code.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Upper is offline",
+               "description": "Upper is not responding, or is responding with an error status code.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Upper is offline",
+             "description": "This criteria checks if the Upper is offline or responds with an error status code"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 400
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Upper is online",
+             "description": "This criteria checks if the Upper is online and responds with a 2xx or 3xx status code"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "apiHeadersEmpty": {
+   "monitorType": "API",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://api.example.com/y"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 400
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              }
+             ],
+             "incidents": [
+              {
+               "title": "ApiH is offline",
+               "description": "ApiH is not responding, or is responding with an error status code.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "ApiH is offline",
+               "description": "ApiH is not responding, or is responding with an error status code.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if ApiH is offline",
+             "description": "This criteria checks if the ApiH is offline or responds with an error status code"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 400
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if ApiH is online",
+             "description": "This criteria checks if the ApiH is online and responds with a 2xx or 3xx status code"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "DELETE",
+        "requestTimeoutInMs": 2500
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "singleRangeKeywordAbsentNoRange": {
+   "monitorType": "API",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://example.com/"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Body",
+               "filterType": "Contains",
+               "value": "down"
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Kw3 is offline",
+               "description": "Kw3 is not responding, or is not responding the way it should.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Kw3 is offline",
+               "description": "Kw3 is not responding, or is not responding the way it should.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Kw3 is offline",
+             "description": "Kw3 is offline when it does not answer, answers with a status code outside 200, or the page contains \"down\""
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 201
+              },
+              {
+               "checkOn": "Response Body",
+               "filterType": "Not Contains",
+               "value": "down"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Kw3 is online",
+             "description": "Kw3 is online when it answers with a status code from 200, and the page does not contain \"down\""
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "mergedDefault": {
+   "monitorType": "Website",
+   "monitoringInterval": "*/5 * * * *",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "<id>",
+        "monitorDestination": {
+         "_type": "URL",
+         "value": "https://example.com/"
+        },
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "False"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 400
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 200
+              }
+             ],
+             "incidents": [
+              {
+               "title": "Merged is offline",
+               "description": "Merged is not responding, or is responding with an error status code.",
+               "incidentSeverityId": {
+                "_type": "ObjectID",
+                "value": "33333333-3333-4333-8333-333333333333"
+               },
+               "autoResolveIncident": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "alerts": [
+              {
+               "title": "Merged is offline",
+               "description": "Merged is not responding, or is responding with an error status code.",
+               "alertSeverityId": {
+                "_type": "ObjectID",
+                "value": "44444444-4444-4444-8444-444444444444"
+               },
+               "autoResolveAlert": true,
+               "id": "<id>",
+               "onCallPolicyIds": []
+              }
+             ],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": true,
+             "name": "Check if Merged is offline",
+             "description": "This criteria checks if the Merged is offline or responds with an error status code"
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "<id>",
+             "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Is Online",
+               "filterType": "True"
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Greater Than Or Equal To",
+               "value": 200
+              },
+              {
+               "checkOn": "Response Status Code",
+               "filterType": "Less Than",
+               "value": 400
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "createAlerts": false,
+             "changeMonitorStatus": true,
+             "createIncidents": false,
+             "name": "Check if Merged is online",
+             "description": "This criteria checks if the Merged is online and responds with a 2xx or 3xx status code"
+            }
+           }
+          ]
+         }
+        },
+        "requestType": "GET"
+       }
+      }
+     ],
+     "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+   }
+  },
+  "unknownType": {
+   "error": "OneUptime has no monitor for udp checks."
+  }
+ }
+}

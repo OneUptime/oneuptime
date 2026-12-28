@@ -812,10 +812,11 @@ test("on a phone, the menu lists the pins first and the hidden products last", a
     exact: true,
   });
   await expect(more).toHaveAttribute("aria-expanded", "false");
-  const settings: Box = await boxOf(
+  const [settings, moreBox] = (await boxesInOneFrame([
     navbar.getByRole("button", { name: "Settings", exact: true }),
-  );
-  expect((await boxOf(more)).y).toBeGreaterThan(settings.y);
+    more,
+  ])) as [FrameBox, FrameBox];
+  expect(moreBox.y).toBeGreaterThan(settings.y);
   await more.click();
   await expect(
     navbar.getByRole("link", { name: /^Kubernetes(?:\s|$)/ }),

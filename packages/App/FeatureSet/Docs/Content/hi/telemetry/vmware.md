@@ -117,7 +117,7 @@ docker compose up -d
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime वे स्वैप दरें भी लिखता है ज�
 
 ### VM की पावर स्थिति
 
-रिसीवर किसी VM की पावर स्थिति का कोई मेट्रिक नहीं भेजता। वह `vcenter.vm.cpu.*` **सिर्फ़ चालू VM के लिए** भेजता है, इसलिए OneUptime हर संग्रह में आई चीज़ों से स्थिति का अनुमान लगाता है: जिस VM ने CPU मेट्रिक्स भेजे, वह **Powered on** है; जिसने सिर्फ़ मेमोरी और डिस्क उपयोग भेजा, वह **बंद** है (या निलंबित: vSphere यहाँ दोनों में फ़र्क़ नहीं करता)। VM टेम्पलेट की कोई पावर स्थिति नहीं होती। यह **एक बार में पूरा संग्रह** पढ़ता है, इसीलिए साथ आने वाले `batch` प्रोसेसर में बड़ा `send_batch_size` है और जानबूझकर कोई `send_batch_max_size` नहीं है: दो एक्सपोर्ट में बँटा संग्रह इन्वेंटरी की गिनतियों को शून्य कर देगा और VM को "बंद" कर देगा। batch सेटिंग्स को वैसे ही रखें जैसी वे आती हैं।
+रिसीवर किसी VM की पावर स्थिति का कोई मेट्रिक नहीं भेजता। वह `vcenter.vm.cpu.*` **सिर्फ़ चालू VM के लिए** भेजता है, इसलिए OneUptime हर संग्रह में आई चीज़ों से स्थिति का अनुमान लगाता है: जिस VM ने CPU मेट्रिक्स भेजे, वह **Powered on** है; जिसने सिर्फ़ मेमोरी और डिस्क उपयोग भेजा, वह **बंद** है (या निलंबित: vSphere यहाँ दोनों में फ़र्क़ नहीं करता)। VM टेम्पलेट की कोई पावर स्थिति नहीं होती। यह **एक बार में पूरा संग्रह** पढ़ता है, इसीलिए एक्सपोर्टर के साथ आने वाले `sending_queue.batch` में बड़ा `min_size` है और जानबूझकर `max_size: 0` (कोई सीमा नहीं) है: दो एक्सपोर्ट में बँटा संग्रह इन्वेंटरी की गिनतियों को शून्य कर देगा और VM को "बंद" कर देगा। batch सेटिंग्स को वैसे ही रखें जैसी वे आती हैं।
 
 ## OneUptime में vCenter
 
@@ -447,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ sudo rm -r /opt/oneuptime-vmware-agent
 
 ## AI एजेंट
 
-एजेंट की `docker-compose.yml` **VMware AI एजेंट** भी चलाती है, `oneuptime-vmware-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`)। जब OneUptime AI इस vCenter पर किसी घटना या अलर्ट की जाँच करता है, तो वह इसके ज़रिए केवल-पढ़ने वाले `govc` कमांड चलाता है — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — और, सिर्फ़ आपकी अनुमति होने पर, सुधार लागू करता है, जैसे किसी VM को फिर से चालू करना। यह कलेक्टर की तरह `VMWARE_VCENTER_NAME` नाम वाले vCenter के रूप में रजिस्टर होता है, और OneUptime में vCenter के **एआई → AI एजेंट** पेज पर दिखता है।
+एजेंट की `docker-compose.yml` **VMware AI एजेंट** भी चलाती है, `oneuptime-vmware-ai-agent` (इमेज `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)। जब OneUptime AI इस vCenter पर किसी घटना या अलर्ट की जाँच करता है, तो वह इसके ज़रिए केवल-पढ़ने वाले `govc` कमांड चलाता है — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — और, सिर्फ़ आपकी अनुमति होने पर, सुधार लागू करता है, जैसे किसी VM को फिर से चालू करना। यह कलेक्टर की तरह `VMWARE_VCENTER_NAME` नाम वाले vCenter के रूप में रजिस्टर होता है, और OneUptime में vCenter के **एआई → AI एजेंट** पेज पर दिखता है।
 
 - **AI जाँच डिफ़ॉल्ट रूप से चालू है।** एजेंट के कनेक्ट होते ही OneUptime AI इस vCenter की घटनाओं और अलर्ट की जाँच इसके साथ करता है, और vCenter का **अवलोकन** पेज एजेंट की स्थिति दिखाता है। रोकने के लिए, जहाँ एजेंट चलता है वहाँ `ONEUPTIME_AI_INVESTIGATION=false` सेट करें (AI एजेंट पेज पर **AI क्या कर सकता है** के अंतर्गत **बदलें** तरीका दिखाता है), या एजेंट को छोड़ दें।
 - **vSphere भूमिका ही पक्की सीमा है।** जाँच कलेक्टर के **Read-Only** उपयोगकर्ता (`VCENTER_USERNAME` / `VCENTER_PASSWORD`) से लॉग इन करती है, जो पढ़ सकता है और कुछ नहीं। सुधारों के लिए AI एजेंट का अपना एक उपयोगकर्ता चाहिए, जिसकी भूमिका VM को चालू, बंद और रीसेट कर सके (`VirtualMachine.Interact.PowerOn`, `PowerOff` और `Reset`), जो सिर्फ़ उन फ़ोल्डरों पर दी गई हो जिन्हें AI सुधार सकता है, और `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD` के रूप में सेट हो।
@@ -531,7 +531,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details vCenter डिस्कनेक्टेड दिखता है
-जब OneUptime को किसी vCenter से 15 मिनट तक कुछ नहीं मिलता, तो वह डिस्कनेक्टेड हो जाता है; OneUptime हर 5 मिनट में जाँच करता है, और जिस समय वह खुद डेटा नहीं पा रहा था, वह गिना नहीं जाता। जाँचें कि कलेक्टर चल रहा है, उसके लॉग में कोई एक्सपोर्ट त्रुटि नहीं है, और कोई संग्रह `VCENTER_COLLECTION_INTERVAL` के भीतर पूरा हो जाता है (नीचे बड़ी इन्वेंटरी वाली प्रविष्टि देखें)। अगला डेटा आते ही vCenter फिर से कनेक्टेड हो जाता है।
+जब OneUptime को किसी vCenter से 15 मिनट तक कुछ नहीं मिलता, तो वह डिस्कनेक्टेड हो जाता है; OneUptime हर 5 मिनट में जाँच करता है, और जिस समय वह खुद डेटा नहीं पा रहा था, वह गिना नहीं जाता। जाँचें कि कलेक्टर चल रहा है, उसके लॉग में कोई एक्सपोर्ट त्रुटि नहीं है, और कोई संग्रह `VCENTER_COLLECTION_INTERVAL` के भीतर पूरा हो जाता है (नीचे बड़ी इन्वेंटरी वाली प्रविष्टि देखें)। अगला डेटा आते ही vCenter फिर से कनेक्टेड हो जाता है। जिस vCenter को कोई [प्रोब](/docs/telemetry/vmware-agentless) हर 5 मिनट से कम बार इकट्ठा करता है, वह लगातार दो संग्रह न आने पर ही डिस्कनेक्टेड होता है।
 :::
 
 :::details x509 या TLS त्रुटियाँ
@@ -547,7 +547,7 @@ Read-Only भूमिका vCenter ऑब्जेक्ट पर **Propagate
 :::
 
 :::details हर VM बंद दिखता है
-किसी VM की पावर स्थिति का अनुमान उन `vcenter.vm.cpu.*` डेटापॉइंट से लगाया जाता है जो उसी संग्रह में आते हैं जिसमें उसके मेमोरी और डिस्क डेटापॉइंट ([VM की पावर स्थिति](#vm-की-पावर-स्थिति) देखें)। अगर आपने `batch` प्रोसेसर बदला और `send_batch_max_size` जोड़ा, तो बड़ी इन्वेंटरी कई एक्सपोर्ट में बँट जाती है और CPU डेटापॉइंट बाकी से अलग अनुरोध में पहुँचते हैं: साथ आने वाली batch सेटिंग्स वापस रखें।
+किसी VM की पावर स्थिति का अनुमान उन `vcenter.vm.cpu.*` डेटापॉइंट से लगाया जाता है जो उसी संग्रह में आते हैं जिसमें उसके मेमोरी और डिस्क डेटापॉइंट ([VM की पावर स्थिति](#vm-की-पावर-स्थिति) देखें)। अगर आपने `sending_queue.batch` बदला और गैर-शून्य `max_size` सेट किया, तो बड़ी इन्वेंटरी कई एक्सपोर्ट में बँट जाती है और CPU डेटापॉइंट बाकी से अलग अनुरोध में पहुँचते हैं: साथ आने वाली batch सेटिंग्स वापस रखें।
 :::
 
 :::details कोई होस्ट जवाब नहीं दे रहा या उपयोग की कोई रिपोर्ट नहीं दिखाता है

@@ -15,7 +15,7 @@ import {
 import {
   LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
   RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
-} from "Common/Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
+} from "Common/Types/AI/ResourceAccessToolNames";
 import {
   CALL_MCP_TOOL_TOOL_NAME,
   CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
@@ -513,6 +513,14 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
       description: "Checked web vitals",
       icon: IconProp.Globe,
       category: "RUM",
+    },
+  ],
+  [
+    "query_feature_flag_impact",
+    {
+      description: "Checked feature flag impact",
+      icon: IconProp.Flag,
+      category: "Traces",
     },
   ],
   [

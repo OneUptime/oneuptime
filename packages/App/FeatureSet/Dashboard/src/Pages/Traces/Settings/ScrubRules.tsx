@@ -35,6 +35,7 @@ import {
   TRACE_SCRUB_RULE_FORM_OPTIONS,
   getTraceScrubRuleFormFields,
   withAttributeKeysOneALine,
+  withDeletedServiceKept,
 } from "../../../Components/Telemetry/ScrubRuleForm";
 import HashInsteadNotice, {
   HashInsteadFormNote,
@@ -45,6 +46,7 @@ import {
 } from "../../../Components/Telemetry/HashInstead/UseScrubRulesHidingAddresses";
 import { ScrubRuleHidingAddresses } from "Common/Types/Telemetry/ScrubRuleAddresses";
 import ScrubRulePatternPill from "../../../Components/Telemetry/ScrubRulePatternPill";
+import ScrubRuleScopeCell from "../../../Components/Telemetry/ScrubRuleScopeCell";
 import ScrubRuleReadersPreview, {
   ScrubRuleReadersPreviewRule,
 } from "../../../Components/Telemetry/FieldReaders/ScrubRuleReadersPreview";
@@ -54,6 +56,7 @@ import NamedSentence from "Common/UI/Components/DeleteConfirmation/NamedSentence
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { RowActionConfirmation } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { translatableTerm } from "Common/Types/Translator";
+import NAMED_ATTRIBUTE_GUIDE from "../../../Components/Telemetry/NamedAttributeGuide";
 import ScrubRuleProofBadge from "../../../Components/Telemetry/ScrubRuleCounts/ScrubRuleProofBadge";
 import ScrubRuleValueCountCell from "../../../Components/Telemetry/ScrubRuleCounts/ScrubRuleValueCountCell";
 import {
@@ -189,7 +192,7 @@ A scrub rule finds sensitive data, such as email addresses, card numbers or toke
 
 Email addresses, card numbers, US Social Security numbers, phone numbers, public IP addresses, **Sensitive Attribute Keys** (the whole value of every attribute whose key looks sensitive, such as a password or a token), **Named Attributes** (the whole value of the attributes you name, whatever it holds), or your own **Custom Regex**.
 
-A **Custom Regex** is written without slashes or flags (\`\\bSECRET-[A-Z0-9]+\\b\`, not \`/secret/i\`), and matches case-sensitively. A pattern that is empty, does not compile, or matches empty text is refused when you save, since it would scrub nothing. A rule saved before that check without a usable pattern shows **Scrubs nothing** in the table: edit it to give it one.
+A **Custom Regex** is written without slashes or flags (\`\\bSECRET-[A-Z0-9]+\\b\`, not \`/secret/i\`), and matches case-sensitively. A pattern that is empty, does not compile, or matches empty text is refused when you save. A rule saved before that check says so in the table: **Scrubs nothing** when its pattern is empty, and **Hides whole values** when OneUptime cannot run it, since the rule then hides every value it reads whole. Edit it to give it a pattern that runs.
 
 ## What It Does with What It Finds
 
@@ -208,9 +211,13 @@ A **Custom Regex** is written without slashes or flags (\`\\bSECRET-[A-Z0-9]+\\b
 
 A **Sensitive Attribute Keys** rule always scrubs attribute and event attribute values, since it matches their keys. The action and the fields are under **More fields** in the form.
 
+${NAMED_ATTRIBUTE_GUIDE}
+
 ## Whose Spans
 
 A new rule scrubs the spans of every service. Under **More fields**, pick one service in **Only for one service**: the rule scrubs that service's spans, and other services' spans stay as they are. The **Scope** column says which a rule does. A rule Data Security's **Scrub It** makes is for the service the data was found in.
+
+When that service is deleted, the rule stays, and **Scope** says that the service is deleted. When spans arrive under its name again, OneUptime adds the service back, and they are scrubbed as before. Delete the rule when you no longer need it.
 
 ## What It Changes for Others
 
@@ -366,12 +373,14 @@ const TraceScrubRules: FunctionComponent<
       formFields={formFields}
       /*
        * The attributes a rule names, one a line, as its form's fields take
-       * them (#10751).
+       * them (#10751), and the service it is for, which may be deleted
+       * (#20395).
        */
+      editFormAlsoReads={["serviceId"]}
       onEditFormItemFetched={async (
         item: TraceScrubRule,
       ): Promise<TraceScrubRule> => {
-        return withAttributeKeysOneALine(item);
+        return withDeletedServiceKept(withAttributeKeysOneALine(item));
       }}
       onFetchSuccess={(rules: Array<TraceScrubRule>) => {
         valueCounts.setRuleIds(
@@ -537,28 +546,20 @@ const TraceScrubRules: FunctionComponent<
         },
         /*
          * Whose spans the rule scrubs (#10433): one service's, or every
-         * service's, as the metric pipeline rules say it.
+         * service's.
          */
         {
           field: { service: { name: true } },
           title: "Scope",
           type: FieldType.Element,
           getElement: (item: TraceScrubRule): ReactElement => {
-            if (item.service?.name) {
-              return (
-                <span className="inline-flex items-center text-sm font-medium text-gray-900">
-                  <span className="text-gray-500 me-1">
-                    {translator.translateText("Service:")}
-                  </span>
-                  {item.service.name}
-                </span>
-              );
-            }
-
             return (
-              <span className="text-sm text-gray-500">
-                {translator.translateText("Project-wide")}
-              </span>
+              <ScrubRuleScopeCell
+                rule={item}
+                deletedServiceName={valueCounts.deletedServiceNameOf(
+                  item._id?.toString() || "",
+                )}
+              />
             );
           },
         },

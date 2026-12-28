@@ -58,6 +58,8 @@ const ANSWER_OPERATIONS: ReadonlySet<string> = new Set<string>([
   "generation",
   "responses",
   "response",
+  // Gemini CLI, which names a tool's run tool_call and an agent's agent_call.
+  "llm_call",
 ]);
 
 const AGENT_OPERATIONS: ReadonlySet<string> = new Set<string>([
@@ -71,6 +73,8 @@ const AGENT_OPERATIONS: ReadonlySet<string> = new Set<string>([
   // OpenLLMetry span kinds (traceloop.span.kind).
   "workflow",
   "task",
+  // Gemini CLI.
+  "agent_call",
 ]);
 
 const TOOL_OPERATIONS: ReadonlySet<string> = new Set<string>([

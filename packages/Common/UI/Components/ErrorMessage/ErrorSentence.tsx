@@ -102,7 +102,10 @@ export const ErrorWhereToLook: FunctionComponent<ErrorWhereToLookProps> = (
   if (!isServerFailureKind(words.kind) || isOnOneUptimeHealth()) {
     return (
       <span className="mt-1 block" data-testid="error-where-to-look">
-        <WhereToLookWords text={words.whereToLook} />
+        <WhereToLookWords
+          text={words.whereToLook}
+          reference={words.reference}
+        />
       </span>
     );
   }
@@ -110,7 +113,10 @@ export const ErrorWhereToLook: FunctionComponent<ErrorWhereToLookProps> = (
   return (
     <span className="mt-1 block" data-testid="error-where-to-look">
       {/* The command in it drawn as a command, with a copy button (#7539). */}
-      <WhereToLookWords text={words.whereToLook} />{" "}
+      <WhereToLookWords
+        text={words.whereToLook}
+        reference={words.reference}
+      />{" "}
       <Link
         className="underline"
         to={getOneUptimeHealthUrl()}

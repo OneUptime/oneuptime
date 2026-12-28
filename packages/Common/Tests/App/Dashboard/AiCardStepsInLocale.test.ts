@@ -39,6 +39,7 @@ import {
   RemediationTryAgainResult,
   RemediationTryAgainSignal,
 } from "../../../Types/AutoRemediation/RemediationTryAgain";
+import { AutomaticCodeFixBlocker } from "../../../Utils/Suggestions/InvestigationCodeFixSuggestion";
 import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 /*
@@ -241,6 +242,17 @@ describe.each(LANGUAGES)("the %s locale", (language: string) => {
         '"Fix new alerts automatically" was off when OneUptime AI checked this alert. It is on now.'
       ],
     ).toContain(words["Fix new alerts automatically"]!);
+  });
+
+  // And the quoted level is AI Insights > Autonomy's own, where it is changed.
+  test("a kind of fix that is held quotes its level as its page names it", () => {
+    expect(
+      words[
+        REMEDIATION_CODE_FIX_AUTOMATIC_REASONS[
+          AutomaticCodeFixBlocker.HeldAtManual
+        ]!.incident
+      ],
+    ).toContain(words["Level 0: Manual"]!);
   });
 });
 

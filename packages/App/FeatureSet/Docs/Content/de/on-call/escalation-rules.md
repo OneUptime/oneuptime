@@ -88,6 +88,15 @@ Ein Vorfall, eine Warnung oder eine Episode, die bereits bestätigt oder behoben
 
 Eine Stufe, die beim Erreichen niemanden zu alarmieren hat, wird sofort übersprungen: Die nächste Stufe wird gleich alarmiert, ohne die Wartezeit abzuwarten. Das ist eine Stufe ohne Empfänger und eine, bei der über ihre Empfänger in diesem Moment niemand zu alarmieren ist: ein Team ohne Mitglieder, ein Plan, in dem niemand Bereitschaft hat, oder Personen, die abwesend sind, ohne dass jemand sie vertritt, die das Projekt verlassen haben oder gar nicht erreichbar sind. Hat keine Stufe jemanden zu alarmieren, hört die Richtlinie sofort auf und wird nicht wiederholt.
 
+Eine Stufe, von deren Alarmierungen keine zugestellt wurde, wird ebenfalls sofort übersprungen. Meldet der Netzbetreiber, der Push-Dienst oder der Maildienst, dass jede Alarmierung einer Stufe fehlgeschlagen ist (eine nicht zugestellte SMS, ein fehlgeschlagener Anruf, eine Push-Benachrichtigung, die das Telefon nie bekam, eine unzustellbar zurückgekommene E-Mail), und haben die alarmierten Personen nichts mehr zu senden, wird die nächste Stufe gleich alarmiert, ohne die Wartezeit der Stufe abzuwarten. Der Feed des Vorfalls oder der Warnung vermerkt das. Die Stufe wartet wie bisher, solange eine ihrer Alarmierungen noch jemanden erreichen kann:
+
+- eine Alarmierung, die noch nicht gemeldet ist oder noch gesendet wird;
+- eine E-Mail, die der Mailserver angenommen hat, es sei denn, der eigene Maildienst des Servers meldet sie als unzustellbar, was er tut, sobald er dafür eingerichtet ist: siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#unzustellbarkeitsmeldungen-und-spam-beschwerden-lesen). Über eine E-Mail, die über den eigenen SMTP-Server eines Projekts gesendet wurde, kommt nie eine Meldung, daher zählt sie als zugestellt;
+- ein Anruf, bei dem es klingelte, der aber nicht angenommen wurde: Er hat das Telefon erreicht;
+- eine Person, deren Regeln noch etwas zu senden haben, etwa einen Anruf nach 5 Minuten oder eine Benachrichtigung, die sich bis zur Bestätigung wiederholt.
+
+Auch eine Nachricht, die nicht hinausgeht, weil ihr Anbieter nicht antwortet, gilt als fehlgeschlagen: Die Richtlinie geht weiter, und OneUptime versucht weiterhin, sie zu senden, bis die Alarmierung beantwortet ist, höchstens einen Tag lang. Die letzte Stufe der Richtlinie wartet immer ihre Wartezeit ab, bevor die Richtlinie wieder beginnt oder aufhört, damit ein ausgeschaltetes Telefon nicht innerhalb einer Minute erneut alarmiert wird. Die Alarmierung endet wie gewohnt, sobald der Vorfall oder die Warnung bestätigt oder behoben ist.
+
 Um eine Richtlinie zu wiederholen, klicken Sie auf der Karte **Wiederholungsrichtlinie** auf **Bearbeiten**, wählen **Erneut bei Level 1 beginnen** und legen **Wie oft noch?** fest.
 
 ### Die Eskalationsübersicht
@@ -171,7 +180,7 @@ Eine nicht gesendete Alarmierung sagt unter **Bereitschaftsprotokolle** in den B
 
 Die Projektinhaber erhalten dazu einmal eine E-Mail, bis das Guthaben aufgeladen oder der Kanal wieder eingeschaltet ist.
 
-Eine Alarmierung, die den Benachrichtigungsdienst von OneUptime nicht erreichen konnte, sagt `Could not reach the Notification service to send this (ECONNREFUSED).`, mit dem Code des Netzwerkfehlers in den Klammern. Eine Alarmierung, deren Versand nie fertig wurde, etwa weil ein Server während des Versands neu gestartet ist, sagt `Sending did not finish within 15 minutes, so this notification may not have been sent.` Wird der Versand doch noch fertig, ersetzt sein Ergebnis diese Meldung.
+Eine Alarmierung, deren Versand nie fertig wurde, etwa weil ein Server während des Versands neu gestartet ist, sagt `Sending did not finish within 15 minutes, so this notification may not have been sent.` Wird der Versand doch noch fertig, ersetzt sein Ergebnis diese Meldung.
 
 In OneUptime Cloud wird jede SMS, jeder Anruf, jede WhatsApp- und Telegram-Nachricht vom Guthaben des Projekts unter **Projekteinstellungen > Benachrichtigungen > Benachrichtigungskanäle** bezahlt: Ihre genauen Kosten werden abgebucht, wenn der Anbieter sie annimmt, egal wie viele Nachrichten gleichzeitig hinausgehen.
 
@@ -263,7 +272,7 @@ Die Karte jeder Regel hat **Regel bearbeiten** und ein **⋯**-Menü mit den üb
 
 Eskalationsregeln sind die Ressource `/api/on-call-duty-policy-escalation-rule`; die Personen, Teams und Pläne, die eine Regel alarmiert, sind die Ressourcen `/api/on-call-duty-policy-escalation-rule-user`, `-team` und `-schedule`.
 
-- Eine ohne `name` angelegte Regel heißt wie im Dashboard nach ihrer Stufe: **Level 3** für eine Regel, die die dritte Stufe ihrer Richtlinie wird. Die Terraform-Ressource für Eskalationsregeln verlangt weiterhin einen Namen.
+- Eine ohne `name` angelegte Regel heißt wie im Dashboard nach ihrer Stufe: **Level 3** für eine Regel, die die dritte Stufe ihrer Richtlinie wird.
 - `escalateAfterInMinutes` hat außerhalb des Dashboards keinen Standardwert. Eine ohne diesen Wert angelegte Regel wartet nicht: Die nächste Stufe wird alarmiert, sobald diese gelaufen ist. Setzen Sie ihn ausdrücklich — 30 ist der Vorschlag des Dashboards.
 - Eine Regel, die mit `onCallSchedules`, `teams` oder `users` (Listen von IDs) in ihren `miscDataProps` angelegt wird, bekommt diese Empfänger; so sendet sie auch die Auswahl **Benachrichtigen** des Dashboards. Eine Regel ohne diese Angaben alarmiert niemanden, bis Sie über die obigen Ressourcen Empfänger hinzufügen.
 - Eine Regel, die mit `nextInRotationSchedules` (einer Liste von Plan-IDs) in ihren `miscDataProps` angelegt wird, alarmiert die nächste Person in der Rotation jedes dieser Pläne. In der Ressource `-schedule` bewirkt eine Zeile, deren `pageNextInRotation` auf `true` steht, dasselbe; der Wert wird beim Anlegen der Zeile gesetzt.

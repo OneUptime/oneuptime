@@ -1,5 +1,5 @@
 import { ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME } from "../OnCallLabelClasses";
-import Pill from "Common/UI/Components/Pill/Pill";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
@@ -40,11 +40,18 @@ import {
   getSelfAddressedConsequence,
   getStatusConsequence,
   getStatusShortLabel,
-  getVerifiedMethods,
+  getDeliveredMethods,
+  isPagedUnverifiedMethod,
+  isNotDeliveredOnly,
 } from "./ReadinessTypes";
+import {
+  UNVERIFIED,
+  UNVERIFIED_BUT_PAGED_REASON,
+} from "../../NotificationRule/PagingLadder/PagingLadderParts";
 import useOnCallReadiness, { OnCallReadinessState } from "./useOnCallReadiness";
 import {
   translateTemplate,
+  translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -97,6 +104,17 @@ const getFix: (
     return {
       page: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
       actionTitle: "Add a notification method",
+    };
+  }
+
+  /*
+   * A rule for every severity, but the last pages sent to one of their
+   * methods were not delivered (#12946): the fix is that method, not a rule.
+   */
+  if (isNotDeliveredOnly(user)) {
+    return {
+      page: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+      actionTitle: "Check your methods",
     };
   }
 
@@ -192,6 +210,10 @@ const statusSortWeight: Record<ReadinessStatusValue, number> = {
   Ready: 2,
 };
 
+// What the severities are listed under: no rule at all, or none that can page the person now (#18293).
+const NO_RULE_FOR: string = translationKey("No rule for");
+const NO_WORKING_RULE_FOR: string = translationKey("No rule that works for");
+
 // How many coverage-gap chips a row prints before it summarises the rest.
 const MAX_GAP_CHIPS: number = 6;
 
@@ -250,10 +272,16 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
   };
 
   const getGapChips: (
+    label: string,
     gaps: Array<ReadinessCoverageCellWire>,
   ) => ReactElement = (
+    label: string,
     gaps: Array<ReadinessCoverageCellWire>,
   ): ReactElement => {
+    if (gaps.length === 0) {
+      return <></>;
+    }
+
     const shown: Array<ReadinessCoverageCellWire> = gaps.slice(
       0,
       MAX_GAP_CHIPS,
@@ -263,7 +291,7 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
     return (
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
         <span className="text-xs text-gray-500">
-          {translator.translateText("No rule for")}
+          {translator.translateText(label)}
         </span>
         {shown.map(
           (cell: ReadinessCoverageCellWire, index: number): ReactElement => {
@@ -339,6 +367,30 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
                     dataTestId="readiness-method-identifier"
                   />
                 )}
+                {/*
+                 * A number an administrator added that this server pages
+                 * before it is verified (#11265) reaches them too, so it
+                 * is listed, marked Unverified as How to Reach Me marks it
+                 * (#12627).
+                 */}
+                {isPagedUnverifiedMethod(method) ? (
+                  <span
+                    className="inline-flex"
+                    data-testid="readiness-method-paged-unverified"
+                  >
+                    <Pill
+                      text={UNVERIFIED}
+                      tone={PillTone.Info}
+                      size={PillSize.Small}
+                      tooltip={UNVERIFIED_BUT_PAGED_REASON}
+                    />
+                    <span className="sr-only">
+                      {translator.translateText(UNVERIFIED_BUT_PAGED_REASON)}
+                    </span>
+                  </span>
+                ) : (
+                  <></>
+                )}
               </span>
             );
           },
@@ -357,8 +409,13 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
     const isNotReachable: boolean =
       user.status === READINESS_STATUS_NOT_REACHABLE;
     const gaps: Array<ReadinessCoverageCellWire> = getCoverageGaps(user);
-    const verifiedMethods: Array<ReadinessMethodWire> =
-      getVerifiedMethods(user);
+    /*
+     * What a page reaches: verified, or paged before it is verified (#12627),
+     * and not a method whose last pages were not delivered (#12946), which a
+     * reason above names.
+     */
+    const reachedMethods: Array<ReadinessMethodWire> =
+      getDeliveredMethods(user);
     const fix: ReadinessFix = getFix(user, gaps);
     const isCurrentUser: boolean =
       Boolean(currentUserId) && currentUserId === user.userId;
@@ -415,8 +472,19 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
-        {gaps.length > 0 ? getGapChips(gaps) : <></>}
-        {getMethodChips(verifiedMethods)}
+        {getGapChips(
+          NO_RULE_FOR,
+          gaps.filter((cell: ReadinessCoverageCellWire): boolean => {
+            return !cell.hasUnusableRule;
+          }),
+        )}
+        {getGapChips(
+          NO_WORKING_RULE_FOR,
+          gaps.filter((cell: ReadinessCoverageCellWire): boolean => {
+            return Boolean(cell.hasUnusableRule);
+          }),
+        )}
+        {getMethodChips(reachedMethods)}
 
         {user.reachedVia.length > 0 ? (
           <p className="mt-2 text-xs text-gray-500">

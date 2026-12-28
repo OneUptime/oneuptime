@@ -3,6 +3,8 @@ import {
   WhoIsToldDeclaration,
   WhoIsToldEvent,
   WhoIsToldResult,
+  getWhoIsToldEpisodePolicies,
+  isWhoIsToldLeftToEpisode,
 } from "../Monitor/WhoIsTold";
 import {
   OnCallTestPageCost,
@@ -26,6 +28,11 @@ import {
  *     failure pages (WhoIsToldService): the policies the criteria names and
  *     the ones the project's on-call rules add, matched by the rule engines'
  *     own matching (getMatchingRules) - the code a real failure is paged by.
+ *     Then those of the episode its grouping rule opens with it (#19182),
+ *     each policy once. An alert whose grouping rule notifies on its episode
+ *     instead runs none of its own: only its episode's are tested (#18921).
+ *     A policy only the episode pages is tested as the page of an episode,
+ *     by each person's On-Call Rules for those (#20121).
  *     Read afresh as the drill starts, never from the dialog's copy.
  *   - A TEST, AND NOTHING ELSE. Each policy's first level is paged as a test
  *     of the policy pages it: every message says TEST first, on every
@@ -88,6 +95,12 @@ export interface OnCallFireDrillPolicy {
   // Empty while the caller may not read the policy.
   policyName: string;
   /*
+   * Which page its test stands in for: the failure's, or - for a policy only
+   * the episode pages that the failure opens - the episode's. Absent from an
+   * older server's preview, which tested both as the failure's.
+   */
+  recordKind?: OnCallTestPageRecordKind | undefined;
+  /*
    * The caller may test the policy, as editing it is asked: only then is
    * who it pages read, and only then may the drill start.
    */
@@ -124,6 +137,8 @@ export interface OnCallFireDrillPreview {
 export interface OnCallFireDrillRun {
   policyId: string;
   policyName: string;
+  // Which page the test stands in for (OnCallFireDrillPolicy.recordKind).
+  recordKind?: OnCallTestPageRecordKind | undefined;
   // The test's run: its result is read by it (OnCallTestPageResult).
   executionLogId: string;
 }
@@ -163,6 +178,7 @@ export interface OnCallFireDrillRecord {
   startedAt: string;
   // Who started it; empty when they are gone.
   startedByName: string;
+  // An incident or an alert, also when its episode's policies were tested.
   failure: {
     criteriaName: string;
     recordKind: OnCallTestPageRecordKind;
@@ -221,6 +237,22 @@ export interface OnCallFireDrillFailure {
 }
 
 /*
+ * Whether a drill of an incident or alert has a policy to test: its own -
+ * unless it leaves everybody it would tell to its episode (#18921) - or one
+ * of the episode its grouping rule opens with it (#19182). A rule that waits
+ * for more records opens no episode for one failure.
+ */
+function hasPolicyToTest(event: WhoIsToldEvent): boolean {
+  const waitsForMore: boolean =
+    (event.groupingRule?.episode?.recordsToOpen || 0) > 1;
+
+  return (
+    (!isWhoIsToldLeftToEpisode(event) && event.policies.length > 0) ||
+    (!waitsForMore && getWhoIsToldEpisodePolicies(event).length > 0)
+  );
+}
+
+/*
  * Whether a drill can rehearse an incident or alert: one the reader may see
  * (a private record that is not theirs is never offered, #7213), that pages
  * a policy and says the severity to test it at.
@@ -228,7 +260,7 @@ export interface OnCallFireDrillFailure {
 function isDrillable(event: WhoIsToldEvent): boolean {
   return (
     event.isHidden !== true &&
-    event.policies.length > 0 &&
+    hasPolicyToTest(event) &&
     Boolean(event.severityId)
   );
 }

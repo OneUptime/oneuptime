@@ -61,10 +61,10 @@ La página del feed se abre con su secreto, que se muestra una sola vez: OneUpti
 La URL de un feed es `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, y la página del feed la muestra completa para tu firewall. Con `?comments=1`, la lista queda así:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Un feed entrega los bloqueos activos cuya acción es **Bloquear**. Nunca entrega un desafío, que un firewall no puede hacer, y un feed que solo entrega IPv4 o solo IPv6 deja fuera las demás direcciones. El archivo de nftables omite una dirección que ya contiene un rango de la lista, ya que nftables rechaza las entradas que se solapan en un conjunto.
@@ -96,6 +96,8 @@ Un bloqueo cuenta como aplicado en un feed en cuanto un firewall ha obtenido una
 Tras diez minutos sin obtención, el chip indica que el firewall no ha vuelto a obtener el feed: puede que el firewall siga bloqueando la dirección, pero OneUptime no puede saberlo. Así que haz que tu firewall obtenga el feed cada cinco minutos o con más frecuencia. Un firewall que lo obtiene con menos frecuencia, como OPNsense, sigue bloqueando entre sus obtenciones, y OneUptime solo considera el bloqueo aplicado allí durante los diez minutos que siguen a cada una.
 
 Un bloqueo que caduca o se levanta desaparece de la siguiente obtención, y su chip espera a que un firewall obtenga la lista sin él. Cuando OneUptime no puede leer qué direcciones están protegidas, el feed responde `503 Service Unavailable` con `Retry-After: 60` en lugar de una lista que podría contener alguna, y el firewall conserva la lista que tiene.
+
+Un feed sirve como máximo 20.000 direcciones y rangos. Cuando hay más bloqueados, sirve primero los que bloqueó una persona y después los más recientes, y su chip en **Aplicado en** indica que está lleno en cada bloqueo para el que no hay sitio.
 
 ## Cuando un firewall deja de leer
 

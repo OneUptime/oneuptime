@@ -39,7 +39,7 @@ import {
 import UserNotificationEventType from "../../../Types/UserNotification/UserNotificationEventType";
 import { getOnCallPageStateName } from "../../../Types/OnCallDutyPolicy/OnCallPageWords";
 import { Translator } from "../../../Types/Translator";
-import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
 import { StateListType } from "../../../Utils/StateOrder";
 import UserNotificationStatus from "../../../Types/UserNotification/UserNotificationStatus";
 import {
@@ -105,7 +105,7 @@ describe("what a test page is", () => {
       StateListType.AlertSeverity,
     );
 
-    const german: Translator = getServerTranslator("de");
+    const german: Translator = dashboardTranslator("de");
 
     // An incident severity named High is the project's; an alert's is OneUptime's.
     expect(

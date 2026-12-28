@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Planen | Ett pris per användare och månad, fakturerat månadsvis eller årsvis. Varje person i projektet är en plats. |
 | Telemetri | $0.10 per inmatad GB, med 15 dagars lagring. Längre lagring kostar mer, och lagring kortare än 7 dagar faktureras som 7 dagar: se [Vad lagring kostar](/docs/telemetry/data-retention#vad-lagring-kostar). |
-| Sessionsuppspelningar | $2 per GB, med 15 dagars lagring. |
+| Sessionsuppspelningar | $2 per GB, med 15 dagars lagring. Bara på Growth-planen och högre planer: på en lägre plan spelas inget in, och inget faktureras. |
 | Aktiva monitorer | $1 per monitor och månad. Alla monitorer utom manuella är aktiva, även när de är avstängda. |
 | SMS, samtal, WhatsApp och Telegram | Betalas från projektets saldo när varje meddelande skickas. |
 | OneUptime AI | Betalas från projektets AI-krediter, om den inte körs på din egen LLM-leverantör. |
@@ -65,6 +65,8 @@ Klicka på **Spara ändringar**. En betald plan faktureras från det ögonblick 
 
 API-nycklar kräver Growth-planen eller en högre plan, och under Scale-planen tar SCIM-anslutningar bara bort personer. En plan som stoppar dem säger hur många innan du väljer den, och sidan **Fakturering** visar **Ingår inte i det här abonnemanget** så länge de är stoppade. Ingenting tas bort: de fungerar igen på en plan som innehåller dem.
 
+Åsidosättningar av lagringstid som fortfarande är angivna gäller även under Scale-planen, och telemetri faktureras för de dagar de anger. Du kan [ta bort dem](/docs/telemetry/data-retention#när-planen-eller-licensen-inte-längre-omfattar-åsidosättningar) på alla planer.
+
 > [!NOTE]
 > Köpte du OneUptime via en återförsäljare eller en molnmarknadsplats (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace eller Vercel Marketplace)? Sidan **Fakturering** säger det. En återförsäljare byter din plan åt dig, och en marknadsplats fakturerar projektets plan och användning på din molnfaktura.
 
@@ -92,7 +94,7 @@ Kortet **Företagsuppgifter / faktureringsadress** innehåller det som dina fakt
 | Steg | Fält |
 | --- | --- |
 | **Faktureringsadress** | **Företagsuppgifter / faktureringsadress**: företagets juridiska namn, adress och moms- eller skatte-ID. **Land**: ditt faktureringsland. |
-| **Fakturor** | **E-post för ekonomi/redovisning**: dit fakturor, kvitton och faktureringsmeddelanden skickas, flera adresser åtskilda med kommatecken. **Skicka fakturor via e-post**: skicka varje faktura dit så snart den utfärdas. |
+| **Fakturor** | **E-post för ekonomi/redovisning**: dit fakturor, kvitton och faktureringsmeddelanden skickas, flera adresser åtskilda med kommatecken. **Skicka fakturor via e-post**: skicka varje faktura dit så snart den utfärdas, och fakturan för en påfyllning när den är betald. |
 
 ## Fakturor
 
@@ -113,7 +115,7 @@ När din bank fortfarande behandlar en betalning säger OneUptime det: vissa ban
 | **Dag** | Dagen den skickades. |
 | **Tjänst** | Tjänsten, eller värden, klustret eller den andra resursen som skickade den. |
 | **Inmatad data (i GB)** | Hur mycket som kom in. |
-| **Datalagring (i dagar)** | Hur länge den lagras. |
+| **Datalagring (i dagar)** | Hur länge den lagras: genomsnittet, när en del av den lagras längre än resten. Varje post faktureras för de dagar den sparas. |
 | **Total kostnad** | Vad den kostade, i amerikanska dollar. |
 
 En dags användning visas när dagen är slut, senast omkring 08:00 UTC nästa dag. Filtrera efter **Produkt**, **Dag** eller **Tjänst** för att hitta det som har växt.
@@ -171,6 +173,8 @@ I OneUptime Cloud kräver de här administrationsinställningarna en plan. En si
 | Åsidosättningar av lagringstid | Scale |
 | Granskningsloggar | Enterprise |
 
+[Sessionsuppspelning](/docs/telemetry/session-replay) och [Produktanalys](/docs/rum/product-analytics) kräver också Growth-planen.
+
 ## Säg upp planen
 
 För att sluta betala för platser flyttar du projektet till gratisplanen. Klicka på **Byt till gratisplanen** på kortet **Säg upp planen**: OneUptime berättar vad gratisplanen stoppar, och flyttar projektet när du klickar på **Byt till gratisplanen** igen. Som vid varje planändring krävs en Projektägare eller **Manage Billing**, och en betalningsmetod.
@@ -179,7 +183,7 @@ För att sluta betala för platser flyttar du projektet till gratisplanen. Klick
 - **Användning faktureras fortfarande.** Betalning efter användning fortsätter på gratisplanen: telemetrin som dina tjänster skickar, och varje övervakning som inte är en manuell övervakning. Sluta skicka telemetri och ta bort de övervakningar du inte längre behöver för att stoppa även de avgifterna.
 - **Frågor om din faktura?** Klicka på **Kontakta support** på samma kort för att skriva till support@oneuptime.com.
 
-Att ta bort projektet stoppar all fakturering och tar bort allt i det för gott: se [Ta bort projektet](/docs/configuration/project-settings#ta-bort-projektet). Ett projekt som köpts via en återförsäljare sägs upp hos återförsäljaren, och ett som köpts via en molnmarknadsplats på marknadsplatsen.
+Att ta bort projektet stoppar all fakturering och tar bort allt i det för gott, telemetrin inom ett dygn: se [Ta bort projektet](/docs/configuration/project-settings#ta-bort-projektet). Ett projekt som köpts via en återförsäljare sägs upp hos återförsäljaren, och ett som köpts via en molnmarknadsplats på marknadsplatsen.
 
 ## Felsökning
 
@@ -189,6 +193,13 @@ Ett projekt på Free-planen behöver en betalningsmetod innan det skapar aktiva 
 
 :::details En röd banderoll säger att det finns obetalda fakturor
 Ett projekt med obetalda fakturor blir inaktivt och tas bort om de förblir obetalda. Öppna **Fakturor** och klicka på **Betala faktura** på varje som fortfarande är obetald.
+:::
+
+:::details En röd banderoll säger att köpet på en marknadsplats har upphört
+Köpet på AWS Marketplace, Microsoft Marketplace eller Google Cloud Marketplace som betalade för projektet har sagts upp. Projektet är inaktivt: ingenting i det övervakas, och allt i det finns kvar. En Projektägare eller någon med **Manage Billing** kan fortsätta med det på två sätt. Det fungerar igen direkt, och det som projektet har använt tidigare faktureras inte på nytt.
+
+- **Betala med kort.** Lägg till en betalningsmetod på sidan **Fakturering**, klicka på **Betala med kort** på kortet **Aktuell plan**, välj en plan och klicka på **Spara ändringar**. Planen debiteras kortet från och med då.
+- **Köp OneUptime igen** på en av dessa marknadsplatser, och välj det här projektet när du konfigurerar köpet.
 :::
 
 :::details Byt plan öppnar Add a Payment Method

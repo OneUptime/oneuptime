@@ -161,7 +161,7 @@ describe("the page's logo", () => {
     const header: string = readCode("Components", "Header", "Header.tsx");
 
     expect(header).toContain("<LogoPlate");
-    expect(header).toContain("darkLogo={ props.darkLogo ? (");
+    expect(header).toContain("darkLogo={ props.darkLogoUrl ? (");
     expect(pageLogo).toContain("<LogoPlate");
 
     for (const file of PAGES_WITH_LOGO) {
@@ -215,8 +215,17 @@ describe("the page's logo", () => {
     );
     const app: string = readCode("App.tsx");
 
-    expect(masterPage).toContain('"statusPage.darkThemeLogoFile"');
-    expect(masterPage).toContain("logo={logo} darkLogo={darkLogo}");
+    /*
+     * Each from its own route, by the file the page's settings name - never
+     * from bytes in the settings (#12390).
+     */
+    expect(masterPage).toContain(
+      'imageUrlOf( "dark-theme-logo", statusPage?.darkThemeLogoFileId, )',
+    );
+    expect(masterPage).toContain(
+      'imageUrlOf( "logo", statusPage?.logoFileId, )',
+    );
+    expect(masterPage).toContain("logoUrl={logoUrl} darkLogoUrl={darkLogoUrl}");
 
     const count: (code: string, text: string) => number = (
       code: string,

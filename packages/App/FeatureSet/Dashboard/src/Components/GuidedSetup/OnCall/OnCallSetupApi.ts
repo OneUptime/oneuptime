@@ -46,7 +46,7 @@ import {
   ReadinessMethodWire,
   ReadinessSummaryWire,
   UserReadinessWire,
-  getVerifiedMethods,
+  getPagedMethods,
   parseReadinessPage,
   parseReadinessSummary,
 } from "../../OnCallPolicy/Readiness/ReadinessTypes";
@@ -69,6 +69,7 @@ import UserSMS from "Common/Models/DatabaseModels/UserSMS";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import Search from "Common/Types/BaseDatabase/Search";
 import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -83,6 +84,8 @@ import {
   getEveryNewIncidentRuleDescription,
   getEveryNewIncidentRuleName,
 } from "Common/Types/OnCallDutyPolicy/EveryNewEventRules";
+import { ON_CALL_METHODS_UNDELIVERED_READINESS_REASON } from "Common/Types/OnCallDutyPolicy/OnCallMethodDelivery";
+import { WhoIsToldPersonProblem } from "Common/Types/Monitor/WhoIsTold";
 import {
   OnCallPolicyLevelCreate,
   OnCallPolicyLevelMembers,
@@ -215,23 +218,38 @@ const toReachMethods: (
   });
 };
 
-// A responder as the setup shows them: reachable or not, and by what.
+/*
+ * A responder as the setup shows them: reachable or not, and by what - as
+ * On-Call Readiness counts it, never worked out again here: a number whose
+ * last pages were not delivered (isUndelivered, #12946) reaches nobody, and
+ * somebody only such numbers reach is unreachable for that reason, which
+ * Readiness says first (#13085), as Setup health reads it.
+ */
 export const toResponderReach: (user: UserReadinessWire) => ResponderReach = (
   user: UserReadinessWire,
 ): ResponderReach => {
   const channels: Array<string> = [];
 
-  for (const method of getVerifiedMethods(user)) {
-    if (!channels.includes(method.methodType)) {
+  for (const method of getPagedMethods(user)) {
+    if (
+      method.isUndelivered !== true &&
+      !channels.includes(method.methodType)
+    ) {
       channels.push(method.methodType);
     }
   }
 
+  const isReachable: boolean = user.status !== READINESS_STATUS_NOT_REACHABLE;
+
   return {
     userId: user.userId,
     name: user.userName || user.userEmail || "",
-    isReachable: user.status !== READINESS_STATUS_NOT_REACHABLE,
+    isReachable: isReachable,
     channels: channels,
+    ...(!isReachable &&
+    user.reasons[0] === ON_CALL_METHODS_UNDELIVERED_READINESS_REASON
+      ? { problem: WhoIsToldPersonProblem.PagesNotDelivered }
+      : {}),
   };
 };
 
@@ -650,9 +668,13 @@ export default class OnCallSetupApi {
         select: { _id: true, order: true, escalateAfterInMinutes: true },
         sort: { order: SortOrder.Ascending },
       }),
+      /*
+       * A row saved without a person, team or schedule pages nobody, so it
+       * is no responder of its level.
+       */
       ModelAPI.getList<OnCallDutyPolicyEscalationRuleUser>({
         modelType: OnCallDutyPolicyEscalationRuleUser,
-        query: { onCallDutyPolicyId: policyId },
+        query: { onCallDutyPolicyId: policyId, userId: new NotNull() },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
         select: {
@@ -665,7 +687,7 @@ export default class OnCallSetupApi {
       }),
       ModelAPI.getList<OnCallDutyPolicyEscalationRuleTeam>({
         modelType: OnCallDutyPolicyEscalationRuleTeam,
-        query: { onCallDutyPolicyId: policyId },
+        query: { onCallDutyPolicyId: policyId, teamId: new NotNull() },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
         select: {
@@ -677,7 +699,10 @@ export default class OnCallSetupApi {
       }),
       ModelAPI.getList<OnCallDutyPolicyEscalationRuleSchedule>({
         modelType: OnCallDutyPolicyEscalationRuleSchedule,
-        query: { onCallDutyPolicyId: policyId },
+        query: {
+          onCallDutyPolicyId: policyId,
+          onCallDutyPolicyScheduleId: new NotNull(),
+        },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
         select: {

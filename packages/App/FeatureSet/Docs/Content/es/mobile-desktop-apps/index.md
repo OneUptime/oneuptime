@@ -54,7 +54,7 @@ La aplicación de escritorio es el propio panel, en su propia ventana. Muestra n
 Obténgala del [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) en un iPhone o iPad, o de [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) en Android. Para un teléfono Android sin Google Play, instale en su lugar el [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk). Los mismos enlaces están en el panel, en **Ajustes del proyecto → Notificaciones → Aplicaciones móviles**.
 
 ### Conectarla a su OneUptime
-Abra la aplicación, mantenga `https://oneuptime.com` para OneUptime Cloud o escriba la dirección de su propio OneUptime, e inicie sesión con su contraseña, una clave de acceso o inicio de sesión único.
+Abra la aplicación: se abre en la pantalla de inicio de sesión de OneUptime Cloud, `https://oneuptime.com`. En un OneUptime autoalojado, toque **Using self-hosted? Change server** y escriba la dirección de su propio OneUptime. Después inicie sesión con su contraseña, una clave de acceso o inicio de sesión único, o con Google o Microsoft cuando su OneUptime los ofrece.
 
 ### Permitir las notificaciones
 Permítalas cuando el teléfono lo pregunte. La aplicación registra el teléfono en cada uno de sus proyectos, y sus avisos de guardia empiezan a llegarle.

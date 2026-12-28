@@ -436,6 +436,8 @@ describe("TOPOLOGY_DRAWING_STYLE: how the map is painted, in one place", () => {
       attentionHaloStrokeOpacity: 0.55,
       badgeFontSize: 9,
       deviceBadgeColor: "#ffffff",
+      // A role's icon on a status fill (#12555), white as the badge it replaces.
+      iconOnFillColor: "#ffffff",
       labelColor: "var(--ou-text-secondary, #374151)",
       // The line under a name: an address, or a maker (issue #5775).
       labelSecondaryColor: "var(--ou-text-muted, #6b7280)",

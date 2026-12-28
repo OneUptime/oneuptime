@@ -63,6 +63,7 @@ const {
 } = require("./Utils/LogSeverityTable.js");
 const {
   SEVERITY_NUMBER,
+  chainReaders,
   indexOperatorsById,
   resolveSeverityNumber,
   severityKeywordsFromRegex,
@@ -97,16 +98,13 @@ function mappingAliases(severityParser) {
 /**
  * Every text the chain can hand its severity parser, by the operator that
  * produces it: the texts each regex reader's severity_text group can
- * capture, and the level each `add` writes.
+ * capture, and the level each `add` writes. The readers are the router's
+ * routes and, after its default, the readers that search the whole line.
  */
 function chainTexts(operators) {
-  const byId = indexOperatorsById(operators);
-  const router = byId.get("severity-router");
   const texts = [];
 
-  for (const route of router.routes) {
-    const operator = byId.get(route.output);
-
+  for (const operator of chainReaders(operators)) {
     if (operator.type === "regex_parser") {
       for (const text of severityKeywordsFromRegex(operator.regex)) {
         texts.push({ reader: operator.id, text });

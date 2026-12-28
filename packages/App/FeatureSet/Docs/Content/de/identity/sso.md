@@ -70,7 +70,7 @@ Sie brauchen die Berechtigung, SSO-Anbieter hinzuzufügen – **Projektinhaber**
    - Geben Sie den **Aussteller** (Entity ID) Ihres Identitätsanbieters ein
    - Fügen Sie das **Öffentliches Zertifikat** Ihres Identitätsanbieters ein
    - Im Schritt **Anmeldung** beginnt **Teams** mit dem Mitglieder-Team Ihres Projekts: Wer sich zum ersten Mal anmeldet, kommt in diese Teams. Angenommen werden nur Teams, in die Sie selbst jemanden einladen könnten: Ein Team, das mehr Zugriff gibt, als Sie haben, wird unter **Teams** genannt
-   - Alles Weitere ist unter **Weitere Felder** ausgefüllt: die **Signaturmethode** (`RSA-SHA256`), die **Digest-Methode** (`SHA256`) und eine Beschreibung ("Sign in with" und der Name). Ändern Sie sie nur, wenn Ihr Identitätsanbieter es verlangt
+   - Alles Weitere ist unter **Weitere Felder** ausgefüllt: die **Signaturmethode** (`RSA-SHA256`), die **Digest-Methode** (`SHA256`) und eine Beschreibung ("Sign in with" und der Name). Die beiden Methoden sind nur eine Notiz für Sie: Jede Antwort sagt selbst, wie sie signiert ist, und OneUptime prüft sie mit dem Zertifikat
 
 3. **SSO-Metadaten von OneUptime holen**
    - Beim Speichern öffnet sich der Dialog **SSO-Konfiguration**. Mit der Schaltfläche **SSO-Konfiguration anzeigen** öffnen Sie ihn erneut
@@ -241,7 +241,7 @@ Das SSO von OneUptime nutzt SAML 2.0 und funktioniert mit jedem konformen Identi
 1. Holen Sie die **Anmelde-URL** (seinen SSO-Endpunkt), den **Aussteller** (seine Entity ID) und das **Öffentliches Zertifikat** (sein X.509-Signaturzertifikat) Ihres Identitätsanbieters. Zeigt Ihr IdP sie erst, wenn eine Anwendung existiert, legen Sie die Anwendung mit Ihrer OneUptime-Adresse als vorläufigen URLs an.
 2. Legen Sie in OneUptime den Anbieter mit diesen Werten an und kopieren Sie die **Kennung (Entity ID)** und die **Antwort-URL (Assertion Consumer Service URL)** aus dem Dialog **SSO-Konfiguration** (oder über **SSO-Konfiguration anzeigen**).
 3. Setzen Sie in der SAML-Anwendung Ihres Identitätsanbieters die **Assertion Consumer Service URL / Reply URL** und die **Entity ID / Audience URI** auf die Werte von OneUptime und das **Name ID Format** auf die E-Mail-Adresse.
-4. **Signaturmethode** (`RSA-SHA256`) und **Digest-Methode** (`SHA256`) sind bereits unter **Weitere Felder** gesetzt; ändern Sie sie nur, wenn Ihr Identitätsanbieter anders signiert
+4. **Signaturmethode** (`RSA-SHA256`) und **Digest-Methode** (`SHA256`) sind bereits unter **Weitere Felder** gesetzt; sie sind nur eine Notiz für Sie, denn jede Antwort sagt selbst, wie sie signiert ist
 5. Schalten Sie für den Anbieter **Aktiviert** ein und testen Sie ihn mit dem Link in der Karte **SSO-Anmeldelink**.
 :::
 :::

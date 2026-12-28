@@ -36,7 +36,7 @@ import {
   MarkdownHeading,
   getMarkdownHeadingShape,
   readMarkdownHeadings,
-} from "../../packages/Common/Server/Types/MarkdownHeadings";
+} from "../../packages/Common/Utils/MarkdownHeadings";
 import * as fs from "fs";
 import * as path from "path";
 

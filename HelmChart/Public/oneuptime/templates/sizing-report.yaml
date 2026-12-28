@@ -1,0 +1,21 @@
+{{- /*
+  The sizing report as YAML comments, so it can be printed for any
+  configuration without a cluster - operators and KEDA included, whose kinds a
+  client-side dry run cannot map:
+
+    helm template oneuptime oneuptime/oneuptime -f values.yaml \
+      --set scale=large --set sizing.report=true \
+      -s templates/sizing-report.yaml
+
+  A document of comments only creates nothing. NOTES.txt prints the same report
+  after an install or upgrade with sizing.report on (oneuptime.sizingReport,
+  docs/sizing.md).
+*/}}
+{{- if (.Values.sizing).report }}
+# Sizing - what this configuration runs, from the chart's own numbers.
+# These are ceilings it is set up for, not measured throughput (docs/sizing.md).
+#
+{{- range (splitList "\n" (include "oneuptime.sizingReport" .)) }}
+#{{ . }}
+{{- end }}
+{{- end }}

@@ -12,6 +12,7 @@ import {
   getTroubleshootScriptDownloadCommand,
 } from "../../../Components/SetupGuide/AgentInstallCommands";
 import { InstallScriptName } from "Common/Types/InstallScripts/InstallScripts";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 import {
   SETUP_GUIDE_API_KEY_PLACEHOLDER,
   SETUP_GUIDE_URL_PLACEHOLDER,
@@ -919,31 +920,43 @@ export function getDatabaseAgentEnvFile(data: {
   engine: DatabaseAgentEngine;
   identity: DatabaseAgentIdentity;
   system?: string | null | undefined;
+  serverVersion?: unknown;
 }): string {
   const system: string = getDatabaseAgentSystem(data.engine, data.system);
   const endpoint: { host: string; port: string } = agentEndpointParts(
     data.identity,
     system,
   );
-  return `${ENV_FILE_ESCAPE_LINE}
-ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${data.apiKey}
-DATABASE_SYSTEM=${system}
-DATABASE_ENDPOINT=${getDatabaseAgentEndpoint(data.engine, data.identity)}
-DATABASE_ENDPOINT_HOST=${endpoint.host}
-DATABASE_ENDPOINT_PORT=${endpoint.port}
-DATABASE_ORACLE_SERVICE=${data.engine === "oracledb" ? "FREEPDB1" : ""}
-DATABASE_SERVER_ADDRESS=${data.identity.serverAddress}
-DATABASE_SERVER_PORT=${serverPortValue(data.identity)}
-DATABASE_USERNAME=${usernameFor(data.engine)}
-DATABASE_PASSWORD=${passwordLineFor(data.engine)}
-DATABASE_TLS_INSECURE=true
-DATABASE_TLS_INSECURE_SKIP_VERIFY=false
-DATABASE_TLS_SSLMODE=disable
-DATABASE_TLS_MYSQL=false
-DATABASE_COLLECTION_INTERVAL=30s
-DATABASE_QUERY_EVENTS=false
-DATABASE_SERVER_ID=${data.identity.databaseId}`;
+  const aiImageTag: string | null = getResourceAiAgentImageTagEnvAssignment(
+    data.serverVersion,
+  );
+  const lines: Array<string> = [
+    ENV_FILE_ESCAPE_LINE,
+    `ONEUPTIME_URL=${data.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${data.apiKey}`,
+    `DATABASE_SYSTEM=${system}`,
+    `DATABASE_ENDPOINT=${getDatabaseAgentEndpoint(data.engine, data.identity)}`,
+    `DATABASE_ENDPOINT_HOST=${endpoint.host}`,
+    `DATABASE_ENDPOINT_PORT=${endpoint.port}`,
+    `DATABASE_ORACLE_SERVICE=${data.engine === "oracledb" ? "FREEPDB1" : ""}`,
+    `DATABASE_SERVER_ADDRESS=${data.identity.serverAddress}`,
+    `DATABASE_SERVER_PORT=${serverPortValue(data.identity)}`,
+    `DATABASE_USERNAME=${usernameFor(data.engine)}`,
+    `DATABASE_PASSWORD=${passwordLineFor(data.engine)}`,
+    "DATABASE_TLS_INSECURE=true",
+    "DATABASE_TLS_INSECURE_SKIP_VERIFY=false",
+    "DATABASE_TLS_SSLMODE=disable",
+    "DATABASE_TLS_MYSQL=false",
+    "DATABASE_COLLECTION_INTERVAL=30s",
+    "DATABASE_QUERY_EVENTS=false",
+    `DATABASE_SERVER_ID=${data.identity.databaseId}`,
+  ];
+
+  if (aiImageTag) {
+    lines.push(aiImageTag);
+  }
+
+  return lines.join("\n");
 }
 
 /**
@@ -1387,6 +1400,7 @@ export function getDatabaseAgentInstallationMarkdown(data: {
   database?: DatabaseDocumentationTarget | null | undefined;
   databaseHealthMonitorUrl?: string | null | undefined;
   recommendationsUrl?: string | null | undefined;
+  serverVersion?: unknown;
 }): string {
   const database: DatabaseDocumentationTarget | null | undefined =
     data.database;
@@ -1467,6 +1481,7 @@ ${codeBlock(
     engine: data.engine,
     identity: identity,
     system: system,
+    serverVersion: data.serverVersion,
   }),
 )}
 
@@ -1539,6 +1554,8 @@ export interface DatabaseAgentSetupGuideOptions {
   database?: DatabaseDocumentationTarget | null | undefined;
   databaseHealthMonitorUrl?: string | null | undefined;
   recommendationsUrl?: string | null | undefined;
+  // The release this OneUptime runs (APP_VERSION): pins the AI agent's image tag (#13276).
+  serverVersion?: unknown;
 }
 
 const PICK_KEY_NOTE: string = `Pick an ingestion key in step 1 to fill in \`${SETUP_GUIDE_API_KEY_PLACEHOLDER}\`.`;
@@ -1697,6 +1714,7 @@ function getDockerComposeVariant(data: {
   engine: DatabaseAgentEngine;
   system: string;
   identity: DatabaseAgentIdentity;
+  serverVersion?: unknown;
 }): SetupGuideStepVariant {
   const notes: Array<string> = [COMPOSE_IDENTITY_NOTE];
   if (hasLogin(data.engine)) {
@@ -1725,6 +1743,7 @@ function getDockerComposeVariant(data: {
           engine: data.engine,
           identity: data.identity,
           system: data.system,
+          serverVersion: data.serverVersion,
         }),
       ),
       "Start the agent:",
@@ -2247,6 +2266,7 @@ export function getDatabaseAgentSetupGuide(
     engine: DatabaseAgentEngine;
     system: string;
     identity: DatabaseAgentIdentity;
+    serverVersion?: unknown;
   } = {
     oneuptimeUrl: options.oneuptimeUrl,
     apiKey: options.apiKey,
@@ -2254,6 +2274,7 @@ export function getDatabaseAgentSetupGuide(
     engine: engine,
     system: system,
     identity: identity,
+    serverVersion: options.serverVersion,
   };
 
   const variants: Array<SetupGuideStepVariant> = [

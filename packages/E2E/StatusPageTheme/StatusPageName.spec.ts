@@ -1,4 +1,5 @@
 import { expect, Locator, Page, test } from "@playwright/test";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -138,13 +139,11 @@ test.describe("a status page with no logo names itself (#7467)", () => {
           expect(contrast).toBeGreaterThanOrEqual(7);
 
           // The header's links stay beside it, on the same line.
-          const nameBox: { y: number; height: number } =
-            (await name.boundingBox())!;
-
           if (width >= 768) {
-            const link: { y: number; height: number } = (await page
-              .getByRole("link", { name: "Docs", exact: true })
-              .boundingBox())!;
+            const [nameBox, link] = (await boxesInOneFrame([
+              name,
+              page.getByRole("link", { name: "Docs", exact: true }),
+            ])) as [FrameBox, FrameBox];
 
             expect(
               Math.abs(

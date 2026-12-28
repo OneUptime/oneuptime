@@ -21,9 +21,10 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * one, nothing changes: the logo on its backdrop. The status page does the
  * same (StatusPage/src/Components/Logo/LogoPlate).
  *
- * The public API's /view-config sends both logos (Common/Server/API/
- * DashboardAPI), each only when it is a file of the dashboard's own
- * project; the page draws its header from that answer.
+ * The public API's /view-config names both logos by their files (Common/
+ * Server/API/DashboardAPI), each only when it is a file of the dashboard's
+ * own project; the page draws its header from that answer, each logo from
+ * its own route (#12479).
  */
 
 class FakeMediaQueryList {
@@ -68,9 +69,9 @@ jest.mock("../../../../App/FeatureSet/PublicDashboard/src/Utils/API", () => {
   };
 });
 
-import DashboardViewPage, {
-  getImageDataUrl,
-} from "../../../../App/FeatureSet/PublicDashboard/src/Pages/DashboardView/DashboardViewPage";
+import DashboardViewPage from "../../../../App/FeatureSet/PublicDashboard/src/Pages/DashboardView/DashboardViewPage";
+import { PUBLIC_DASHBOARD_API_URL } from "../../../../App/FeatureSet/PublicDashboard/src/Utils/Config";
+import { getDashboardImageUrl } from "../../../../App/FeatureSet/PublicDashboard/src/Utils/DashboardImages";
 import LogoPlate, {
   LOGO_PLATE_ATTRIBUTE,
   LOGO_VARIANT_ATTRIBUTE,
@@ -87,27 +88,18 @@ const DASHBOARD_ID: ObjectID = new ObjectID(
   "d5d5d5d5-2222-4222-8222-d5d5d5d5d5d5",
 );
 
-const base64Of: (text: string) => string = (text: string): string => {
-  return Buffer.from(text).toString("base64");
-};
+// Each logo's file, as /view-config names it.
+const LIGHT_LOGO: string = "f1f1f1f1-2222-4222-8222-f1f1f1f1f1f1";
+const DARK_LOGO: string = "f2f2f2f2-2222-4222-8222-f2f2f2f2f2f2";
 
-const LIGHT_LOGO: JSONObject = {
-  file: base64Of("<svg>light logo</svg>"),
-  fileType: "image/svg+xml",
-};
-
-const DARK_LOGO: JSONObject = {
-  file: base64Of("<svg>dark logo</svg>"),
-  fileType: "image/svg+xml",
-};
-
-const LIGHT_LOGO_URL: string = `data:image/svg+xml;base64,${LIGHT_LOGO["file"] as string}`;
-const DARK_LOGO_URL: string = `data:image/svg+xml;base64,${DARK_LOGO["file"] as string}`;
+// Where the page draws each from: its own route, at its file's address.
+const LIGHT_LOGO_URL: string = `${PUBLIC_DASHBOARD_API_URL.toString()}/logo/${DASHBOARD_ID.toString()}?v=${LIGHT_LOGO}`;
+const DARK_LOGO_URL: string = `${PUBLIC_DASHBOARD_API_URL.toString()}/dark-theme-logo/${DASHBOARD_ID.toString()}?v=${DARK_LOGO}`;
 
 // What /view-config answers: the dashboard, with the logos it is given.
 function serve(logos: {
-  logoFile: JSONObject | null;
-  darkThemeLogoFile: JSONObject | null;
+  logoFileId: string | null;
+  darkThemeLogoFileId: string | null;
 }): void {
   publicPostMock.mockImplementation((...args: Array<any>) => {
     const url: string = String(args[0]?.url || "");
@@ -128,8 +120,8 @@ function serve(logos: {
       data: {
         name: "Acme Production",
         pageTitle: "Acme Production",
-        logoFile: logos.logoFile,
-        darkThemeLogoFile: logos.darkThemeLogoFile,
+        logoFileId: logos.logoFileId,
+        darkThemeLogoFileId: logos.darkThemeLogoFileId,
         dashboardViewConfig: JSONFunctions.serialize({
           _type: "DashboardViewConfig",
           heightInDashboardUnits: 2,
@@ -263,8 +255,21 @@ describe("LogoPlate: which logo, on what", () => {
 });
 
 describe("the public dashboard's header", () => {
+  test("asks /view-config for the logos by their routes, not for their bytes", async () => {
+    serve({ logoFileId: LIGHT_LOGO, darkThemeLogoFileId: DARK_LOGO });
+
+    await openDashboard();
+
+    const viewConfigCall: Array<any> | undefined =
+      publicPostMock.mock.calls.find((args: Array<any>): boolean => {
+        return String(args[0]?.url || "").includes("/view-config/");
+      });
+
+    expect(viewConfigCall?.[0]?.data).toEqual({ images: "routes" });
+  });
+
   test("draws the logo on the light page and the dark theme logo on the dark one", async () => {
-    serve({ logoFile: LIGHT_LOGO, darkThemeLogoFile: DARK_LOGO });
+    serve({ logoFileId: LIGHT_LOGO, darkThemeLogoFileId: DARK_LOGO });
     setScheme("light");
 
     await openDashboard();
@@ -282,7 +287,7 @@ describe("the public dashboard's header", () => {
   });
 
   test("a dashboard with no dark theme logo keeps its logo, on the backdrop, on the dark page", async () => {
-    serve({ logoFile: LIGHT_LOGO, darkThemeLogoFile: null });
+    serve({ logoFileId: LIGHT_LOGO, darkThemeLogoFileId: null });
     setScheme("dark");
 
     await openDashboard();
@@ -295,7 +300,7 @@ describe("the public dashboard's header", () => {
   });
 
   test("a dashboard with only a dark theme logo shows it on the dark page, and nothing on the light one", async () => {
-    serve({ logoFile: null, darkThemeLogoFile: DARK_LOGO });
+    serve({ logoFileId: null, darkThemeLogoFileId: DARK_LOGO });
     setScheme("light");
 
     await openDashboard();
@@ -309,7 +314,7 @@ describe("the public dashboard's header", () => {
   });
 
   test("a dashboard with no logo shows none, light or dark", async () => {
-    serve({ logoFile: null, darkThemeLogoFile: null });
+    serve({ logoFileId: null, darkThemeLogoFileId: null });
     setScheme("dark");
 
     await openDashboard();
@@ -322,18 +327,43 @@ describe("the public dashboard's header", () => {
   });
 });
 
-describe("getImageDataUrl: an image the public API sends, as a data: URL", () => {
-  test("its bytes and type", () => {
-    expect(getImageDataUrl(LIGHT_LOGO)).toBe(LIGHT_LOGO_URL);
+describe("getDashboardImageUrl: where the page draws an image the public API names", () => {
+  test("its own route, on this page's own host - a custom domain's too - at its file's address", () => {
+    expect(
+      getDashboardImageUrl({
+        route: "logo",
+        dashboardId: DASHBOARD_ID.toString(),
+        fileId: LIGHT_LOGO,
+      }),
+    ).toBe(
+      `${window.location.protocol}//${window.location.host}/public-dashboard-api/logo/${DASHBOARD_ID.toString()}?v=${LIGHT_LOGO}`,
+    );
+
+    expect(
+      getDashboardImageUrl({
+        route: "favicon",
+        dashboardId: DASHBOARD_ID.toString(),
+        fileId: ` ${DARK_LOGO} `,
+      }),
+    ).toBe(
+      `${PUBLIC_DASHBOARD_API_URL.toString()}/favicon/${DASHBOARD_ID.toString()}?v=${DARK_LOGO}`,
+    );
   });
 
-  test("a PNG when the API names no type", () => {
-    expect(getImageDataUrl({ file: "AAAA" })).toBe(
-      "data:image/png;base64,AAAA",
-    );
-    expect(getImageDataUrl({ file: "AAAA", fileType: "" })).toBe(
-      "data:image/png;base64,AAAA",
-    );
+  test("a new upload is a new address, so no browser shows the old one", () => {
+    const before: string | null = getDashboardImageUrl({
+      route: "dark-theme-logo",
+      dashboardId: DASHBOARD_ID.toString(),
+      fileId: LIGHT_LOGO,
+    });
+    const after: string | null = getDashboardImageUrl({
+      route: "dark-theme-logo",
+      dashboardId: DASHBOARD_ID.toString(),
+      fileId: DARK_LOGO,
+    });
+
+    expect(before).not.toBeNull();
+    expect(after).not.toBe(before);
   });
 
   test("nothing for an image the dashboard does not have, or that the API left out", () => {
@@ -341,14 +371,18 @@ describe("getImageDataUrl: an image the public API sends, as a data: URL", () =>
       null,
       undefined,
       "",
-      "AAAA",
+      "   ",
       12,
       {},
-      { file: "" },
-      { file: 12 },
-      { fileType: "image/png" },
+      { file: "AAAA" },
     ]) {
-      expect(getImageDataUrl(value)).toBeNull();
+      expect(
+        getDashboardImageUrl({
+          route: "logo",
+          dashboardId: DASHBOARD_ID.toString(),
+          fileId: value,
+        }),
+      ).toBeNull();
     }
   });
 });

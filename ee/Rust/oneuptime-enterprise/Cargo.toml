@@ -1,0 +1,20 @@
+[package]
+name = "oneuptime-enterprise"
+version.workspace = true
+edition.workspace = true
+# The OneUptime Enterprise License, as ee/package.json declares it ("SEE
+# LICENSE IN LICENSE"): this crate is in ee/, so not Apache-2.0.
+license-file = "../../LICENSE"
+# Never published to a registry: like ee/ itself, it is not distributed.
+publish = false
+description = "The OneUptime server, Enterprise Edition: rust/bins/oneuptime's server roles, probe, migrations and command-line tools, with the Enterprise module (ou-ee)"
+
+[lints]
+workspace = true
+
+[dependencies]
+oneuptime.workspace = true
+ou-ee.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

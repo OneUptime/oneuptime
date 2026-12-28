@@ -306,6 +306,8 @@ export enum OnCallPassOnRefusal {
    * they are now.
    */
   LevelNotAvailable = "LevelNotAvailable",
+  // The person is paged as an observer: others respond to it.
+  ObserverPage = "ObserverPage",
 }
 
 // An escalation rule - a level of the policy - by its place and name.
@@ -417,7 +419,8 @@ export interface OnCallOpenPage {
    * Present (true) when the page is an observer's (OnCallObserverPage): the
    * person is kept informed while others respond, and answers it by saying
    * they have seen it (ON_CALL_OBSERVER_PAGE_SEEN_ROUTE), so the mobile app
-   * offers no Escalate for it. Absent otherwise.
+   * offers no Escalate for it. Only an earlier version of the server lists
+   * such a page here. Absent otherwise.
    */
   isObserverPage?: true | undefined;
 }
@@ -740,6 +743,8 @@ export function getOnCallPassOnRefusalSentence(
       return "This link cannot escalate the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
     case OnCallPassOnRefusal.LevelNotAvailable:
       return ON_CALL_PAGE_LEVEL_NOT_AVAILABLE_SENTENCE;
+    case OnCallPassOnRefusal.ObserverPage:
+      return "You're paged as an observer, so there is nothing to escalate.";
     case OnCallPassOnRefusal.NotPaged:
     default:
       return "You are not being paged about this right now.";

@@ -1,3 +1,7 @@
+import {
+  WorkflowCanvasActions,
+  WorkflowCanvasActionsContext,
+} from "../../../../UI/Components/Workflow/WorkflowCanvasActions";
 import Workflow, {
   ComponentProps as WorkflowProps,
   getPlaceholderTriggerNode,
@@ -58,6 +62,8 @@ const mockSetCenter: MockFunction = getJestMockFunction();
 const mockSetViewport: MockFunction = getJestMockFunction();
 const mockGetViewport: MockFunction = getJestMockFunction();
 const mockGetZoom: MockFunction = getJestMockFunction();
+const mockScreenToFlowPosition: MockFunction = getJestMockFunction();
+let mockCanvasActions: WorkflowCanvasActions | null = null;
 
 jest.mock("reactflow", () => {
   const actual: typeof import("reactflow") = jest.requireActual(
@@ -81,6 +87,7 @@ jest.mock("reactflow", () => {
     __esModule: true,
     default: (props: ReactFlowProps): ReactElement => {
       mockFlowProps = props;
+      mockCanvasActions = React.useContext(WorkflowCanvasActionsContext);
 
       React.useEffect(() => {
         props.onInit?.({
@@ -88,12 +95,14 @@ jest.mock("reactflow", () => {
           setViewport: mockSetViewport,
           getViewport: mockGetViewport,
           getZoom: mockGetZoom,
+          screenToFlowPosition: mockScreenToFlowPosition,
         } as unknown as ReactFlowInstance);
       }, []);
 
       return (
         <div
           data-testid="workflow-canvas"
+          className="react-flow__pane"
           onKeyDown={props.onKeyDown}
           onKeyUp={props.onKeyUp}
         >
@@ -508,6 +517,7 @@ beforeEach(() => {
   mockControlsProps = null;
   mockSettingsProps = null;
   mockPickerProps = [];
+  mockCanvasActions = null;
   mockSetCenter.mockReset();
   mockSetCenter.mockResolvedValue(true);
   mockSetViewport.mockReset();
@@ -515,6 +525,12 @@ beforeEach(() => {
   mockGetViewport.mockReturnValue({ x: 0, y: 0, zoom: 1 });
   mockGetZoom.mockReset();
   mockGetZoom.mockReturnValue(1);
+  mockScreenToFlowPosition.mockReset();
+  mockScreenToFlowPosition.mockImplementation(
+    (pos: { x: number; y: number }) => {
+      return pos;
+    },
+  );
 });
 
 afterEach(() => {
@@ -2026,7 +2042,7 @@ describe("Workflow builder: a view, for someone who may not change the workflow"
         nodesDraggable: true,
         nodesConnectable: true,
         edgesUpdatable: true,
-        deleteKeyCode: "Backspace",
+        deleteKeyCode: ["Backspace", "Delete"],
       }),
     );
     // The controls keep their lock, which an editor may press.
@@ -2163,7 +2179,7 @@ describe("Workflow builder: running and modal state", () => {
       expect(mockFlowProps).toEqual(
         expect.objectContaining({
           panActivationKeyCode: "Space",
-          deleteKeyCode: "Backspace",
+          deleteKeyCode: ["Backspace", "Delete"],
           selectionKeyCode: "Shift",
         }),
       );
@@ -2199,7 +2215,7 @@ describe("Workflow builder: running and modal state", () => {
       expect(mockFlowProps).toEqual(
         expect.objectContaining({
           panActivationKeyCode: "Space",
-          deleteKeyCode: "Backspace",
+          deleteKeyCode: ["Backspace", "Delete"],
           selectionKeyCode: "Shift",
         }),
       );
@@ -2214,7 +2230,7 @@ describe("Workflow builder: running and modal state", () => {
     expect(mockFlowProps).toEqual(
       expect.objectContaining({
         panActivationKeyCode: "Space",
-        deleteKeyCode: "Backspace",
+        deleteKeyCode: ["Backspace", "Delete"],
         selectionKeyCode: "Shift",
       }),
     );
@@ -2412,5 +2428,249 @@ describe("Workflow builder: a test run asked for from a step's settings", () => 
     fireEvent.click(screen.getByTestId(`workflow-node-${action.id}`));
 
     expect(getSettingsProps().onRequestTestRun).toBeUndefined();
+  });
+});
+
+describe("Workflow builder: keyboard delete, placeholder protection, splice & drag-to-drop", () => {
+  test("prevents deleting the trigger placeholder via onNodesChange and onNodesDelete", () => {
+    const placeholder: Node = getPlaceholderTriggerNode();
+    const action: Node<NodeDataProp> = makeNode(ACTION_METADATA);
+
+    const harness: BuilderHarness = renderBuilder({
+      initialNodes: [placeholder, action],
+    });
+
+    // Placeholder is rendered non-deletable for ReactFlow.
+    expect(
+      getRenderedNodes().find((n: Node) => {
+        return n.id === placeholder.id;
+      })?.deletable,
+    ).toBe(false);
+
+    act(() => {
+      mockFlowProps?.onNodesChange?.([{ id: placeholder.id, type: "remove" }]);
+      mockFlowProps?.onNodesDelete?.([placeholder]);
+    });
+
+    const stored: Array<Node<WorkflowNodeRenderData>> = getStoredNodes(harness);
+    expect(
+      stored.some((n: Node<WorkflowNodeRenderData>) => {
+        return n.data.nodeType === NodeType.PlaceholderNode;
+      }),
+    ).toBe(true);
+    expect(stored).toHaveLength(2);
+  });
+
+  test("restores a clickable placeholder trigger when deleting the last trigger via keyboard (onNodesDelete + onNodesChange)", () => {
+    const trigger: Node<NodeDataProp> = makeNode(TRIGGER_METADATA);
+    const action: Node<NodeDataProp> = makeNode(ACTION_METADATA, 2);
+    const edge: Edge = {
+      id: "edge-trigger-action",
+      source: trigger.id,
+      sourceHandle: "out",
+      target: action.id,
+      targetHandle: "in",
+    };
+
+    const harness: BuilderHarness = renderBuilder({
+      initialNodes: [trigger, action],
+      initialEdges: [edge],
+    });
+
+    // ReactFlow calls onNodesDelete right before onNodesChange(remove).
+    act(() => {
+      mockFlowProps?.onNodesDelete?.([trigger]);
+      mockFlowProps?.onNodesChange?.([{ id: trigger.id, type: "remove" }]);
+    });
+
+    const stored: Array<Node<WorkflowNodeRenderData>> = getStoredNodes(harness);
+    const placeholders: Array<Node<WorkflowNodeRenderData>> = stored.filter(
+      (n: Node<WorkflowNodeRenderData>) => {
+        return n.data.nodeType === NodeType.PlaceholderNode;
+      },
+    );
+
+    expect(placeholders).toHaveLength(1);
+    expect(
+      stored.some((n: Node<WorkflowNodeRenderData>) => {
+        return n.id === trigger.id;
+      }),
+    ).toBe(false);
+    expect(
+      stored.some((n: Node<WorkflowNodeRenderData>) => {
+        return n.id === action.id;
+      }),
+    ).toBe(true);
+    expect(mockFlowProps?.edges).toHaveLength(0);
+  });
+
+  test("restores placeholder trigger when deleting the last trigger through onNodesChange alone", () => {
+    const trigger: Node<NodeDataProp> = makeNode(TRIGGER_METADATA);
+
+    const harness: BuilderHarness = renderBuilder({
+      initialNodes: [trigger],
+    });
+
+    act(() => {
+      mockFlowProps?.onNodesChange?.([{ id: trigger.id, type: "remove" }]);
+    });
+
+    const stored: Array<Node<WorkflowNodeRenderData>> = getStoredNodes(harness);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.data.nodeType).toBe(NodeType.PlaceholderNode);
+  });
+
+  test("inline edge splice opens ComponentsModal and rewires source -> newStep -> target", () => {
+    const trigger: Node<NodeDataProp> = {
+      ...makeNode(TRIGGER_METADATA),
+      position: { x: 160, y: 100 },
+    };
+    const action: Node<NodeDataProp> = {
+      ...makeNode(ACTION_METADATA, 1),
+      position: { x: 160, y: 420 },
+    };
+    const originalEdge: Edge = {
+      id: "edge-1",
+      source: trigger.id,
+      sourceHandle: "out",
+      target: action.id,
+      targetHandle: "in",
+    };
+
+    const harness: BuilderHarness = renderBuilder({
+      initialNodes: [trigger, action],
+      initialEdges: [originalEdge],
+    });
+
+    act(() => {
+      mockCanvasActions?.onSpliceEdge?.(originalEdge.id);
+    });
+
+    expect(screen.getByTestId("picker-Component")).toBeInTheDocument();
+    chooseAction();
+
+    const storedNodes: Array<Node<WorkflowNodeRenderData>> =
+      getStoredNodes(harness);
+    const splicedNode: Node<WorkflowNodeRenderData> | undefined =
+      storedNodes.find((n: Node<WorkflowNodeRenderData>) => {
+        return n.data.id === "write-log-2";
+      });
+
+    expect(splicedNode).toBeDefined();
+    // Placed neatly at the snapped midpoint between source and target.
+    expect(splicedNode?.position).toEqual({ x: 160, y: 256 });
+
+    const calls: Array<Array<unknown>> = harness.onUpdated.mock.calls;
+    const storedEdges: Array<Edge> = calls[
+      calls.length - 1
+    ]?.[1] as Array<Edge>;
+
+    expect(
+      storedEdges.some((e: Edge) => {
+        return e.id === originalEdge.id;
+      }),
+    ).toBe(false);
+    expect(storedEdges).toHaveLength(2);
+    expect(storedEdges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: trigger.id,
+          sourceHandle: "out",
+          target: splicedNode?.id,
+          targetHandle: "in",
+        }),
+        expect.objectContaining({
+          source: splicedNode?.id,
+          sourceHandle: "out",
+          target: action.id,
+          targetHandle: "in",
+        }),
+      ]),
+    );
+  });
+
+  test("dragging from an output port onto empty canvas opens ComponentsModal, places step at drop coords, and auto-connects", () => {
+    const trigger: Node<NodeDataProp> = makeNode(TRIGGER_METADATA);
+
+    const harness: BuilderHarness = renderBuilder({
+      initialNodes: [trigger],
+    });
+
+    mockScreenToFlowPosition.mockReturnValue({ x: 528, y: 384 });
+    const pane: HTMLElement = screen.getByTestId("workflow-canvas");
+
+    act(() => {
+      mockFlowProps?.onConnectStart?.({} as React.MouseEvent, {
+        nodeId: trigger.id,
+        handleId: "out",
+        handleType: "source",
+      });
+      mockFlowProps?.onConnectEnd?.({
+        target: pane,
+        clientX: 528,
+        clientY: 384,
+      } as unknown as MouseEvent);
+    });
+
+    expect(screen.getByTestId("picker-Component")).toBeInTheDocument();
+    chooseAction();
+
+    const storedNodes: Array<Node<WorkflowNodeRenderData>> =
+      getStoredNodes(harness);
+    const createdNode: Node<WorkflowNodeRenderData> | undefined =
+      storedNodes.find((n: Node<WorkflowNodeRenderData>) => {
+        return n.data.id === "write-log-1";
+      });
+
+    expect(createdNode).toBeDefined();
+    // Centered horizontally on drop x (528 - 256/2 = 400) and snapped to 16px grid.
+    expect(createdNode?.position).toEqual({ x: 400, y: 384 });
+
+    const calls: Array<Array<unknown>> = harness.onUpdated.mock.calls;
+    const storedEdges: Array<Edge> = calls[
+      calls.length - 1
+    ]?.[1] as Array<Edge>;
+
+    expect(storedEdges).toHaveLength(1);
+    expect(storedEdges[0]).toEqual(
+      expect.objectContaining({
+        source: trigger.id,
+        sourceHandle: "out",
+        target: createdNode?.id,
+        targetHandle: "in",
+      }),
+    );
+  });
+
+  test("completing a normal connection onto a node handle does not open ComponentsModal on connectEnd", () => {
+    const trigger: Node<NodeDataProp> = makeNode(TRIGGER_METADATA);
+    const action: Node<NodeDataProp> = makeNode(ACTION_METADATA);
+
+    renderBuilder({
+      initialNodes: [trigger, action],
+    });
+
+    const pane: HTMLElement = screen.getByTestId("workflow-canvas");
+
+    act(() => {
+      mockFlowProps?.onConnectStart?.({} as React.MouseEvent, {
+        nodeId: trigger.id,
+        handleId: "out",
+        handleType: "source",
+      });
+      mockFlowProps?.onConnect?.({
+        source: trigger.id,
+        sourceHandle: "out",
+        target: action.id,
+        targetHandle: "in",
+      });
+      mockFlowProps?.onConnectEnd?.({
+        target: pane,
+        clientX: 300,
+        clientY: 300,
+      } as unknown as MouseEvent);
+    });
+
+    expect(screen.queryByTestId("picker-Component")).not.toBeInTheDocument();
   });
 });

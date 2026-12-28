@@ -4,8 +4,9 @@
  * esbuild config, in the Community Edition, and drawn with the Tailwind
  * runtime, its reading-direction config, Theme.css and the product's font.
  * Only the data boundary is replaced (Fixture/Answers.js): the server's
- * answers, in memory. No app or API server, no database, no sign-in,
- * nothing from the network.
+ * answers, in memory, and its live updates (Fixture/LiveUpdates.js), which
+ * What needs attention tests from the browser (#12776). No app or API
+ * server, no database, no sign-in, nothing from the network.
  *
  *   /admin/health   the Health landing page (Fixture/Health.js)
  *
@@ -62,6 +63,11 @@ function build() {
         repository,
         "packages/App/FeatureSet/Dashboard/node_modules/i18next-browser-languagedetector",
       ),
+      /*
+       * Live updates as a server behind proxies that pass them on answers
+       * them: every connection opens and stays open (#12776).
+       */
+      "socket.io-client": path.join(__dirname, "LiveUpdates.js"),
       react: path.join(repository, "packages/Common/node_modules/react"),
       "react-dom": path.join(
         repository,
@@ -80,7 +86,7 @@ function build() {
 
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 // What every index.ejs loads right after the runtime.
 const readingDirection = path.join(
@@ -90,7 +96,7 @@ const readingDirection = path.join(
 // The product's own font, so the page is drawn as production draws it.
 const font = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 
 /*

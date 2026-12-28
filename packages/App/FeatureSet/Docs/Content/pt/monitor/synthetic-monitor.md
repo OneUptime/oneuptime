@@ -11,7 +11,7 @@ Um monitor sintético controla seu aplicativo web em um navegador de verdade, pe
 
 ## Como funciona
 
-A cada verificação, uma sonda executa seu script uma vez para cada navegador e tamanho de tela escolhidos, um depois do outro. Cada execução inicia um navegador novo, sem cookies nem armazenamento de execuções anteriores; o script controla sua página, faz capturas de tela e retorna um resultado ou lança um erro. A sonda informa cada execução, e o OneUptime avalia seus critérios com base nelas.
+A cada verificação, uma sonda executa seu script uma vez para cada navegador e tamanho de tela escolhidos, um depois do outro. Cada execução abre um contexto de navegador novo, sem cookies nem armazenamento de execuções anteriores; o script controla sua página, faz capturas de tela e retorna um resultado ou lança um erro. A sonda informa cada execução, e o OneUptime avalia seus critérios com base nelas.
 
 ```mermaid title="Uma verificação de um monitor sintético"
 sequenceDiagram
@@ -40,7 +40,7 @@ Os navegadores são Chromium e Firefox.
 
 ## Antes de começar
 
-- Uma **sonda** que alcance seu aplicativo web. Use uma [sonda personalizada](/docs/probe/custom-probe) para um aplicativo dentro da sua rede. A imagem Docker da sonda inclui Chromium e Firefox; uma sonda executada fora do Docker precisa tê-los instalados.
+- Uma **sonda** que alcance seu aplicativo web. Use uma [sonda personalizada](/docs/probe/custom-probe) para um aplicativo dentro da sua rede, com a configuração de rede privada dela ativada: o navegador de um monitor sintético e as requisições HTTP dele alcançam endereços privados só numa sonda cujo operador os permitiu, e nunca endereços de loopback, link-local ou de metadados de nuvem. A imagem Docker da sonda inclui Chromium e Firefox; uma sonda executada fora do Docker precisa tê-los instalados.
 - Toda senha ou token de que a jornada precise, armazenado como [segredo do monitor](/docs/monitor/monitor-secrets).
 
 ## Criar um monitor sintético
@@ -158,6 +158,8 @@ Uma execução mantém até 20 capturas de tela, cada uma com até 10 MB e 50 MB
 
 Quando uma execução esgota o tempo, a sonda também tira uma captura de tela de cada página que o script ainda tem aberta, para que você veja onde ele parou. A captura da primeira página se chama `timed-out-page`, e as das outras `timed-out-page-2`, `timed-out-page-3` e assim por diante, na ordem em que as páginas foram abertas. O resumo do monitor as mostra como “Página quando o tempo limite do script esgotou” e “Página 2 quando o tempo limite do script esgotou”, e a descrição de um incidente ou alerta pode mostrá-las como qualquer outra captura. Elas contam nos limites acima, depois das capturas do próprio script.
 
+Uma verificação mantém no máximo 8 MiB de capturas de tela somando todas as suas execuções, para que seu resultado chegue ao OneUptime: cada execução recebe uma parte igual do que as execuções anteriores deixaram e mantém as mais recentes de suas capturas que cabem nela. Uma execução que deixa capturas de fora cita os nomes delas no seu log.
+
 As capturas de tela de uma verificação ficam nos registros do próprio monitor, não nos registros de um incidente ou de um alerta nem nas mudanças de status de um monitor: esses guardam o resto da verificação, e cada execução cujas capturas foram omitidas indica isso (`areScreenshotsOmitted`). Depois da atualização, uma tarefa que roda a cada hora apaga aos poucos as capturas já guardadas ali, até não restar nenhuma.
 
 > [!NOTE]
@@ -267,21 +269,27 @@ Nos modelos de incidente e de alerta, cada execução está em `{{syntheticRespo
 | `https` | O equivalente HTTPS da fachada `http` só do lado do cliente. |
 | `Buffer`, `setTimeout`, `setInterval` | E as funções `clear` correspondentes. |
 
-O script roda em um worker de navegador, não no Node.js, e não pode abrir conexões de rede próprias: `fetch`, `XMLHttpRequest` e `WebSocket` são bloqueados. Use `axios` para requisições HTTP.
+O script roda em um worker de navegador, não no Node.js, e não pode abrir conexões de rede próprias: `fetch`, `XMLHttpRequest` e `WebSocket` são bloqueados. Use `axios` para requisições HTTP. Tudo o que o navegador carrega e cada requisição HTTP do script passam pela sonda, que os submete à política de rede privada dela, a mesma a que os monitores API e Site estão sujeitos. Uma navegação que ela recusa falha com o motivo como erro do script, e a recusa é citada no registro da execução.
 
 ## Limites
 
 | Limite | Padrão | Configuração da sonda |
 | --- | --- | --- |
 | Tempo limite do script | 60 segundos. Workers que estouram o tempo e todos os descendentes do navegador são encerrados. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| Uma verificação inteira, com todas as suas execuções e novas tentativas | 15 minutos. Uma verificação que demora mais falhou. Uma execução que falhou só é repetida enquanto houver tempo para as que ainda faltam. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Memória de toda a árvore de processos de uma execução | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Armazenamento gravável do navegador | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Capturas de tela que uma verificação mantém, em todos os seus navegadores e tamanhos de tela | 8 MiB, no máximo 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Execuções simultâneas em uma sonda | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Páginas por execução | 8 | — |
 
 Ultrapassar o limite de memória ou de armazenamento encerra essa execução e remove seu perfil temporário. As configurações da sonda valem para sondas auto-hospedadas; o chart do Helm define os mesmos valores por sonda (por exemplo, `syntheticMonitorScriptTimeoutInMs`).
 
-Os navegadores vêm dentro da imagem Docker da sonda, então uma sonda auto-hospedada recebe navegadores mais novos quando você atualiza a imagem dela.
+Os navegadores rodam em um contêiner ao lado da sonda, `browser-runner`. Quando esse contêiner tem um limite de memória, ele ajusta a esse limite a memória de uma execução e as execuções simultâneas, cada uma quando sua configuração está vazia: ele reserva 384 MiB para si, uma execução pode usar o restante até 1,5 GiB, e rodam ao mesmo tempo tantas quantas couberem, até 4. Com um limite de 2 GiB ele faz uma execução por vez, e com 7 GiB faz quatro. Ao iniciar, ele registra no log o que escolheu e avisa quando uma execução recebe menos de 1 GiB, já que um navegador costuma usar de 600 a 900 MiB, ou quando os valores que você definiu precisam de mais memória do que o limite deixa.
+
+Os navegadores vêm dentro da imagem Docker `oneuptime/browser-runner`, então uma sonda auto-hospedada recebe navegadores mais novos quando você atualiza essa imagem.
+
+O Docker Compose, o chart do Helm e o script de instalação da sonda iniciam um `browser-runner` ao lado da sonda. Uma sonda que você executa de outra forma precisa de um próprio: veja [Executar monitores sintéticos](/docs/probe/custom-probe#executar-monitores-sintéticos). Em uma sonda que você mesmo executa, defina os limites acima nos dois contêineres.
 
 ## Solução de problemas
 
@@ -297,8 +305,8 @@ Listeners de eventos não conseguem atravessar a fronteira de isolamento. Use `p
 **Mostrar mais detalhes** no resumo do monitor mostra “Página quando o tempo limite do script esgotou”: a página em que o script estava quando o tempo dele acabou. Para que a execução falhe na própria etapa lenta, com um erro claro, espere elementos específicos com `page.waitForSelector(...)` e um `timeout` menor que o limite do próprio script.
 :::
 
-:::details Uma sonda auto-hospedada diz que não encontrou o executável do navegador
-A sonda está rodando fora da sua imagem Docker, sem Chromium nem Firefox instalados. Execute a imagem da sonda, ou instale os navegadores nessa máquina.
+:::details Nenhuma sonda pode verificar este monitor
+Nenhuma das sondas dele tem um `browser-runner` que responda, então as verificações não são executadas. A página da sonda diz o motivo, em **Autoverificações**. Com Docker Compose, `npm start` inicia o de `probe-1`. Uma sonda que você mesmo executa precisa de um próprio: veja [Executar monitores sintéticos](/docs/probe/custom-probe#executar-monitores-sintéticos).
 :::
 
 ## Próximos passos

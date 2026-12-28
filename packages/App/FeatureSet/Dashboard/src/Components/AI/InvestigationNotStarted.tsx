@@ -90,10 +90,9 @@ const PROJECT_ADMIN_CAN_ACT: string = translationKey(
  */
 const REASON_CODE: RegExp = /^[a-z][a-z0-9_]{0,63}$/;
 
-const FACT_NAMES: ReadonlyArray<"severityName" | "minimumSeverityName"> = [
-  "severityName",
-  "minimumSeverityName",
-];
+const FACT_NAMES: ReadonlyArray<
+  "severityName" | "minimumSeverityName" | "coveringAlertNumber"
+> = ["severityName", "minimumSeverityName", "coveringAlertNumber"];
 
 const FACT_COUNTS: ReadonlyArray<"cooldownWindowMinutes" | "dailyTokenLimit"> =
   ["cooldownWindowMinutes", "dailyTokenLimit"];
@@ -294,14 +293,15 @@ export function getSettingsAction(
 
   /*
    * No setting would have changed these, so there is no page to send anyone
-   * to - a record created already resolved among them: the reason's own next
-   * step says what to do.
+   * to - a record created already resolved, or one another's investigation
+   * covers, among them: the reason's own next step says what to do.
    */
   if (
     code === "budget_check_failed" ||
     code === "enqueue_failed" ||
     code === "eligibility_check_failed" ||
-    code === "created_resolved"
+    code === "created_resolved" ||
+    code === "covered_by_investigation"
   ) {
     return null;
   }

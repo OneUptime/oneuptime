@@ -1,0 +1,114 @@
+# The tag the SIP Voice Gateway runs at (#13443).
+#
+# An empty sipVoiceGateway.image.tag runs the chart's version, its appVersion,
+# not image.tag with image.type's enterprise- prefix as OneUptime's other
+# images do. The release publishes oneuptime/sip-voice-gateway at its version
+# before it publishes the chart, and the gateway is the same in both editions,
+# so that tag always exists. image.tag can name one that does not: stable and
+# enterprise-stable, which the stable channel moves for the App, Nginx, Probe
+# and Runner only, or a release from before the gateway had an image (18.4.0
+# and older).
+#
+# The chart here is 18.5.0, packaged as the release packages it: its version
+# and appVersion are both the release's.
+suite: sip voice gateway image tag
+release:
+  name: oneuptime
+  namespace: oneuptime
+chart:
+  version: 18.5.0
+  appVersion: 18.5.0
+templates:
+  - templates/sip-voice-gateway.yaml
+set:
+  sipVoiceGateway.enabled: true
+tests:
+  - it: runs the chart's version when its tag is empty, with image.tag stamped with that version as in the published chart
+    set:
+      image.tag: "18.5.0"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/sip-voice-gateway:18.5.0
+
+  - it: runs the chart's version when its tag is empty and image.tag is left at release
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/sip-voice-gateway:18.5.0
+
+  - it: runs the tag it is given, whatever image.tag and the chart's version say
+    set:
+      image.tag: "18.4.0"
+      sipVoiceGateway.image.tag: "18.6.1"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/sip-voice-gateway:18.6.1
+
+  - it: runs the chart's version when image.tag pins a release from before the gateway had an image
+    set:
+      image.tag: "18.4.0"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/sip-voice-gateway:18.5.0
+
+  - it: runs the chart's version when image.tag follows the stable channel, which does not tag the gateway
+    set:
+      image.tag: stable
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/sip-voice-gateway:18.5.0
+
+  - it: runs the chart's version, with no enterprise- prefix, for the Enterprise Edition
+    set:
+      image.type: enterprise-edition
+      image.tag: "18.5.0"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/sip-voice-gateway:18.5.0
+
+  - it: runs the chart's version for the Enterprise Edition on the stable channel
+    set:
+      image.type: enterprise-edition
+      image.tag: enterprise-stable
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/sip-voice-gateway:18.5.0
+
+  - it: runs the tag it is given as it is for the Enterprise Edition
+    set:
+      image.type: enterprise-edition
+      sipVoiceGateway.image.tag: "18.6.1"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/sip-voice-gateway:18.6.1

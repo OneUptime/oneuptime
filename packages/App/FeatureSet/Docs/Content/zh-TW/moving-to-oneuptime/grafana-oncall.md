@@ -22,7 +22,7 @@ flowchart TB
 - **OneUptime 只讀取，而且只從你提供的網址讀取。** 它只呼叫你貼上的 OnCall API 網址，每秒最多一次，這在 Grafana OnCall 每個權杖五分鐘 300 個請求的限制之內。當 Grafana OnCall 要求放慢速度時，它會等待後再試。
 - **每次請求前都會檢查網址。** OneUptime 絕不會呼叫它所執行的機器或雲端中繼資料服務，也絕不會跟隨重新導向。在 OneUptime Cloud 上，網址還必須是公開網址，並以 `https://` 開頭。自行託管的 OneUptime 也可以讀取你自己網路中的 Grafana OnCall，除非其管理員關閉了這項功能，請見 [Private Network Access](/docs/self-hosted/private-network-access)。
 - **在你開始匯入之前，不會建立任何內容。** 預覽會為每一項顯示：它是新的、已在 OneUptime 中（並按原樣使用）、已由先前的匯入帶入，或者無法匯入的原因。
-- **再次執行絕不會重複建立。** OneUptime 會依 Grafana OnCall ID 記住每次匯入帶入的內容。在 Grafana OnCall 中新增人員或排程後再次執行，只會建立新的內容。
+- **再次執行絕不會重複建立。** OneUptime 會依 Grafana OnCall ID 記住每次匯入帶入的內容。在 Grafana OnCall 中新增人員或排程後再次執行，只會建立新的內容。先前的匯入未能完成的內容會再次提供，匯入會補上缺少的部分。
 
 ## 開始之前
 

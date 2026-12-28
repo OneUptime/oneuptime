@@ -60,7 +60,7 @@ Use-o quando a forma da linha conta a história: latência, erros, vazão ou tam
 
 ### Valor
 
-Um número grande com um minigráfico: o valor da consulta no intervalo de tempo inteiro, somado para uma soma ou uma contagem, o maior para um máximo, o menor para um mínimo, e a média nos outros casos. Uma seta compara a segunda metade do intervalo com a primeira, cada metade calculada da mesma forma, colorida conforme **Direção da tendência**: se um valor maior é melhor ou pior, ou deduzido do nome da métrica. Aponte para a seta para ver o valor de cada metade, e para o minigráfico para ler o valor e a hora de qualquer ponto. **Limite de aviso** deixa o fundo amarelo e **Limite crítico** vermelho quando o valor os atinge.
+Um número grande com um minigráfico: o valor da consulta no intervalo de tempo inteiro, somado para uma soma ou uma contagem, o maior para um máximo, o menor para um mínimo, e a média nos outros casos. Uma seta compara a segunda metade do intervalo com a primeira, cada metade calculada da mesma forma, colorida conforme **Direção da tendência**: se um valor maior é melhor ou pior, ou deduzido do nome da métrica. Aponte para a seta para ver o valor de cada metade, e para o minigráfico para ler o valor e a hora de qualquer ponto. **Limite de aviso** deixa o fundo amarelo e **Limite crítico** vermelho quando o valor os atinge. Nas **Configurações de exibição** da consulta, **Converter em taxa por segundo** o transforma em uma taxa, como requisições por segundo para uma contagem de requisições, e **Unidade** define a unidade em que ele é escrito.
 
 Use-o quando um número responde à pergunta: a taxa de erros, a latência P95 ou as requisições atendidas hoje.
 
@@ -228,7 +228,7 @@ Quanto as suas nuvens custam, ao lado dos serviços que gastam, para o intervalo
 - **Detalhar por**: serviços, regiões, contas ou recursos. O detalhamento de uma visão de custos lista seus grupos, e o que nenhum grupo assume.
 - **Base de custo**: faturado, amortizado ou líquido. Vazia, é a do projeto, com a qual Custos abre.
 
-Os números estão na moeda em que a maioria das suas contas é faturada. Vê-lo exige o mesmo que ver Custos: cada pessoa vê o que pode ler. Um painel público mostra só o título. Veja [Custos e economias de nuvem](/docs/telemetry/cloud-costs#relatórios-e-exportações) para os relatórios e as exportações dos mesmos números.
+Os números estão na moeda em que Custos os mostra: aquela em que a maioria das suas contas é faturada, ou dólares americanos quando as nuvens delas convertem o suficiente. Vê-lo exige o mesmo que ver Custos: cada pessoa vê o que pode ler. Um painel público mostra só o título. Veja [Custos e economias de nuvem](/docs/telemetry/cloud-costs#relatórios-e-exportações) para os relatórios e as exportações dos mesmos números.
 
 ## Fontes de dados externas
 

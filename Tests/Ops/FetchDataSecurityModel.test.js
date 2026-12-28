@@ -4,13 +4,10 @@
  * Scripts/Docker/FetchDataSecurityModel.js, which puts Data Security's
  * names-and-addresses model into the App's and the probe's images while they
  * are built: it must fail the build on any byte the manifest does not pin,
- * retry a download that failed, and leave of ONNX Runtime's WebAssembly
- * package exactly what the model's thread loads - with --runtime alone, as
- * the ingress's image runs it, that and nothing else.
+ * and retry a download that failed.
  *
  * The downloads here are a fake fetcher writing chosen bytes: no test
- * reaches the network. IronBankDataSecurityModel.test.js holds the real
- * manifest to the images and to Iron Bank's manifests.
+ * reaches the network.
  */
 
 const crypto = require("crypto");
@@ -194,169 +191,49 @@ describe("FetchDataSecurityModel", () => {
     }).toThrow(/SHA-256/);
   });
 
-  test("the real manifest reads", () => {
-    const manifest = script.readManifest(
-      path.join(
-        __dirname,
-        "../../packages/Common/Server/Utils/DataSecurity/Model/NameAddressModel.json",
-      ),
-    );
+  test("refuses a run without a manifest, and a word it does not know", async () => {
+    const { fetcher, calls } = fakeFetcher({});
 
-    expect(manifest.files.length).toBeGreaterThan(0);
+    for (const argv of [
+      [],
+      ["--manifest"],
+      ["--model", "x"],
+      ["--manifest", "x", "--runtime"],
+    ]) {
+      await expect(script.main(argv, fetcher)).rejects.toThrow(/^Usage: /);
+    }
+    expect(calls).toEqual([]);
   });
 
-  test("leaves of onnxruntime-web what the model's thread loads, the package's own files and its node_modules", () => {
-    const runtime = path.join(directory, "onnxruntime-web");
-    const files = [
-      "package.json",
-      "README.md",
-      "types.d.ts",
-      "dist/ort.node.min.js",
-      "dist/ort-wasm-simd-threaded.mjs",
-      "dist/ort-wasm-simd-threaded.wasm",
-      "dist/ort.min.js",
-      "dist/ort.all.bundle.min.mjs",
-      "dist/ort-wasm-simd-threaded.jsep.wasm",
-      "dist/ort-wasm-simd-threaded.asyncify.wasm",
-      "dist/ort.node.min.js.map",
-      "lib/index.ts",
-      "lib/wasm/session-handler.ts",
-      "docs/api.md",
-      "node_modules/flatbuffers/package.json",
-    ];
-
-    for (const file of files) {
-      fs.mkdirSync(path.dirname(path.join(runtime, file)), { recursive: true });
-      fs.writeFileSync(path.join(runtime, file), file);
-    }
-
-    const removed = script.slimRuntime(runtime);
-    const left = [];
-    const walk = (folder) => {
-      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-        const entryPath = path.join(folder, entry.name);
-
-        if (entry.isDirectory()) {
-          walk(entryPath);
-        } else {
-          left.push(path.relative(runtime, entryPath));
-        }
-      }
+  test("the App's and the probe's images hold the scanner's own model where it reads it", () => {
+    const repository = path.join(__dirname, "../..");
+    const manifestPath =
+      "rust/crates/ou-data-classifier/src/ner_model/name_address_model.json";
+    const manifest = script.readManifest(path.join(repository, manifestPath));
+    const read = (file) => {
+      return fs.readFileSync(path.join(repository, file), "utf8");
     };
 
-    walk(runtime);
+    for (const dockerfile of ["rust/Dockerfile.app", "rust/Dockerfile.probe"]) {
+      const build = read(dockerfile);
 
-    expect(left.sort()).toEqual(
-      [
-        "README.md",
-        "dist/ort-wasm-simd-threaded.mjs",
-        "dist/ort-wasm-simd-threaded.wasm",
-        "dist/ort.node.min.js",
-        "node_modules/flatbuffers/package.json",
-        "package.json",
-        "types.d.ts",
-      ].sort(),
-    );
-    expect(removed.sort()).toEqual(
-      [
-        "dist/ort.min.js",
-        "dist/ort.all.bundle.min.mjs",
-        "dist/ort-wasm-simd-threaded.jsep.wasm",
-        "dist/ort-wasm-simd-threaded.asyncify.wasm",
-        "dist/ort.node.min.js.map",
-        "lib/index.ts",
-        "lib/wasm/session-handler.ts",
-        "docs/api.md",
-      ].sort(),
-    );
-    // Emptied folders go.
-    expect(fs.existsSync(path.join(runtime, "lib"))).toBe(false);
-    expect(fs.existsSync(path.join(runtime, "docs"))).toBe(false);
-  });
-
-  test("stops when the runtime lacks a file the model's thread loads", () => {
-    const runtime = path.join(directory, "onnxruntime-web");
-
-    fs.mkdirSync(path.join(runtime, "dist"), { recursive: true });
-    fs.writeFileSync(path.join(runtime, "dist", "ort.node.min.js"), "");
-
-    expect(() => {
-      script.slimRuntime(runtime);
-    }).toThrow(/has no dist\/ort-wasm-simd-threaded\.mjs/);
-  });
-
-  /*
-   * The ingress image's run: its certificate sidecar reaches the code that
-   * can start the model's thread, so its prune keeps the runtime, but the
-   * image never has the model's files.
-   */
-  test("with --runtime alone, slims the runtime and fetches nothing", async () => {
-    const runtime = path.join(directory, "onnxruntime-web");
-
-    for (const file of [
-      ...script.RUNTIME_FILES,
-      "dist/ort.min.js",
-      "lib/index.ts",
-      "package.json",
+      expect(build).toContain(
+        `COPY ./${manifestPath} /tmp/NameAddressModel.json`,
+      );
+      expect(build).toContain(
+        "RUN node /tmp/FetchDataSecurityModel.js --manifest /tmp/NameAddressModel.json",
+      );
+    }
+    for (const dockerfile of [
+      "rust/Dockerfile.app",
+      "rust/Dockerfile.probe",
+      "IronBank/Probe/Dockerfile",
     ]) {
-      fs.mkdirSync(path.dirname(path.join(runtime, file)), { recursive: true });
-      fs.writeFileSync(path.join(runtime, file), file);
+      expect(read(dockerfile)).toMatch(
+        new RegExp(
+          `COPY --from=\\w+ (--chown=\\S+ )?${manifest.directory} ${manifest.directory}\n`,
+        ),
+      );
     }
-
-    const { fetcher, calls } = fakeFetcher({});
-
-    await script.main(["--runtime", runtime], fetcher);
-
-    expect(calls).toEqual([]);
-    // Nothing but the runtime was there, and nothing else is now.
-    expect(fs.readdirSync(directory)).toEqual(["onnxruntime-web"]);
-    for (const file of [...script.RUNTIME_FILES, "package.json"]) {
-      expect({ file, kept: fs.existsSync(path.join(runtime, file)) }).toEqual({
-        file,
-        kept: true,
-      });
-    }
-    expect(fs.existsSync(path.join(runtime, "dist", "ort.min.js"))).toBe(false);
-    expect(fs.existsSync(path.join(runtime, "lib"))).toBe(false);
-  });
-
-  test("refuses a run with neither a manifest nor a runtime, and a directory without a manifest", async () => {
-    const { fetcher, calls } = fakeFetcher({});
-
-    await expect(script.main([], fetcher)).rejects.toThrow(
-      "--manifest or --runtime is required.",
-    );
-    await expect(
-      script.main(
-        [
-          "--directory",
-          path.join(directory, "model"),
-          "--runtime",
-          path.join(directory, "onnxruntime-web"),
-        ],
-        fetcher,
-      ),
-    ).rejects.toThrow("--directory needs --manifest.");
-    expect(calls).toEqual([]);
-    expect(fs.readdirSync(directory)).toEqual([]);
-  });
-
-  test("the files it keeps are the ones the model's thread loads", () => {
-    const worker = fs.readFileSync(
-      path.join(
-        __dirname,
-        "../../packages/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs",
-      ),
-      "utf8",
-    );
-
-    // The runtime by its name (its Node entry, dist/ort.node.min.js), and the binary beside it.
-    expect(worker).toContain('require("onnxruntime-web")');
-    expect(worker).toContain('"ort-wasm-simd-threaded.wasm"');
-    expect(script.RUNTIME_FILES).toEqual([
-      "dist/ort.node.min.js",
-      "dist/ort-wasm-simd-threaded.mjs",
-      "dist/ort-wasm-simd-threaded.wasm",
-    ]);
   });
 });

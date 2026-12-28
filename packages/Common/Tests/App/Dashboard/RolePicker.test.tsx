@@ -100,7 +100,8 @@ import {
   RoleReach,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/RoleCatalog";
 import TeamPermission from "../../../Models/DatabaseModels/TeamPermission";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE } from "../../../Types/Team/CustomRole";
 import { ModelField } from "../../../UI/Components/Forms/ModelForm";
 import { CustomElementProps } from "../../../UI/Components/Forms/Types/Field";

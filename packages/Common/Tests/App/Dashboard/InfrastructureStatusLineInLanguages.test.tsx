@@ -66,6 +66,9 @@ jest.mock("reactflow", () => {
     Controls: (): null => {
       return null;
     },
+    MiniMap: (): null => {
+      return null;
+    },
     Handle: (): null => {
       return null;
     },

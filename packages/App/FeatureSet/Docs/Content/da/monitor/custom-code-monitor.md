@@ -223,18 +223,20 @@ Tilføj ét filter pr. felt, du vil tjekke; hvert filter kan have sin egen betin
 
 | Navn | Hvad det er |
 | --- | --- |
-| `axios` | En promise-baseret HTTP-klient: kald `axios(...)` eller `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` og `create`. Størrelsen på anmodninger og svar er begrænset (10 MB hver), omdirigeringer følges ikke, og en sondes proxy bruges ikke. |
-| `crypto` | `createHash` og `createHmac` (kald `update()` én gang og derefter `digest()`), `randomBytes`, `randomInt` og `randomUUID`. Det er ikke Node.js' `crypto`-modul: der er ingen ciphers eller signaturer. |
+| `axios` | En promise-baseret HTTP-klient: kald `axios(...)` eller `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` og `create`. Alle anmodninger i én kørsel er tilsammen begrænset til 10 MB, og det samme er alle svarene, omdirigeringer følges ikke, og en sondes proxy bruges ikke. |
+| `crypto` | `createHash` og `createHmac` (kald `update()` med hver del og derefter `digest()`), `randomBytes`, `randomInt` og `randomUUID`. Det er ikke Node.js' `crypto`-modul: der er ingen ciphers eller signaturer. |
 | `http`, `https` | Kun deres klasse `Agent`, til at give videre til `axios` — for eksempel `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Der er ingen `request` eller `get`. |
 | `console.log` | Logger data til fejlsøgning. Kun `console.log` findes; `console.error` og de andre gør ikke. |
 | `oneuptime.captureMetric` | Indsamler en brugerdefineret metrik. Se [Brugerdefinerede metrikker](#brugerdefinerede-metrikker). |
 | `oneuptime.getTotpCode` | Genererer den aktuelle kode for en engangskodehemmelighed: `await oneuptime.getTotpCode("NAME")`. Se [Brug af monitorhemmeligheder](#brug-af-monitorhemmeligheder). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Vent inde i scriptet. En forsinkelse løber aldrig ud over scriptets timeout. |
 
+Selve sproget er komplet: alt, hvad nutidens JavaScript har, og `Intl` med alle sprog og tidszoner. Med vilje udeladt er `Temporal`, `WebAssembly`, `Atomics` og moduler (`import`). `Intl.Segmenter` deler kinesiske, japanske, thailandske, laotiske, khmer- og burmesiske tekster i ord med sin egen ordbog, så et sjældent ord kan blive delt et andet sted end i en browser.
+
 ## Ting at overveje
 
 - **Timeout.** Et script, der kører længere end 60 sekunder, stoppes, og kontrollen mislykkes med "Script execution timed out". På en selvhostet sonde ændrer `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` grænsen.
-- **Hukommelse.** Hver kørsel får sin egen sandkasse med en hukommelsesgrænse på 128 MB.
+- **Hukommelse.** Hver kørsel får sin egen sandkasse med en hukommelsesgrænse på 128 MB. En kørsel, der skal bruge mere end 2 MB, tager resten af det, sonden har til alle scripts, 512 MB. Når andre kørsler bruger det, venter den, til de er færdige, og ventetiden tæller ikke med i dens timeout.
 - **Omdirigeringer.** `axios` følger dem ikke, så en URL, der omdirigerer, får anmodningen til at mislykkes. Brug den endelige URL.
 
 ## Fejlfinding

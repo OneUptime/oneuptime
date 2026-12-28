@@ -6,7 +6,7 @@ const { createConfig } = require("../../Common/UI/esbuild-config.js");
 const esbuild = require("../../Common/node_modules/esbuild");
 const repository = path.resolve(__dirname, "../../..");
 const output = path.join(repository, "output/playwright/alerts/fixture");
-const port = 4211;
+const port = Number(process.env.ALERTS_FIXTURE_PORT || 4211);
 const config = createConfig({
   serviceName: "alerts-fixture",
   publicPath: "/dist/",
@@ -28,7 +28,7 @@ config.minify = false;
 config.logLevel = "warning";
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
 const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Shared alert component preview</title><script>window.process={env:{HOST:"localhost",HTTP_PROTOCOL:"http",BILLING_ENABLED:"false",VERSION:"1.0.0",NODE_ENV:"development"}};window.global=window;if(new URLSearchParams(location.search).get("theme")==="dark"){document.documentElement.classList.add("dark")}</script><script src="/tailwind.js"></script><style>body{margin:0;background:#f9fafb;font-family:Inter,ui-sans-serif,system-ui,sans-serif}*{box-sizing:border-box}</style><link rel="stylesheet" href="/theme.css"></head><body><div id="root"></div><script type="module" src="/dist/Fixture.js"></script></body></html>`;

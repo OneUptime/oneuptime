@@ -45,6 +45,17 @@ export const getPageScrollbarSide: ScrollbarSideFunction = (
 
 export type PageScrollLockFunction = () => void;
 
+/*
+ * Real classic OS scrollbars are ~12-17px wide (at most ~48px even with
+ * extreme accessibility sizing). Larger gaps between window.innerWidth and
+ * document.documentElement.clientWidth are NOT scrollbars: on mobile they
+ * happen when the layout viewport momentarily expands (e.g. a portaled dialog
+ * appended before runtime CSS applies, or pinch-zoom), and in jsdom when
+ * clientWidth defaults to 0. Padding body by hundreds of pixels permanently
+ * widens the mobile viewport for the life of the open modal.
+ */
+export const MAX_SCROLLBAR_WIDTH_PX: number = 48;
+
 export const lockPageScroll: PageScrollLockFunction = (): void => {
   openDialogCount++;
 
@@ -62,10 +73,11 @@ export const lockPageScroll: PageScrollLockFunction = (): void => {
    * on the side the scrollbar was on (getPageScrollbarSide): padded on the
    * right, a page whose scrollbar is on the left moved left by its width.
    */
+  const clientWidth: number = document.documentElement.clientWidth;
   const scrollbarWidth: number =
-    window.innerWidth - document.documentElement.clientWidth;
+    clientWidth > 0 ? window.innerWidth - clientWidth : 0;
 
-  if (scrollbarWidth > 0) {
+  if (scrollbarWidth > 0 && scrollbarWidth <= MAX_SCROLLBAR_WIDTH_PX) {
     if (getPageScrollbarSide(scrollbarWidth) === "left") {
       document.body.style.paddingLeft = `${scrollbarWidth}px`;
     } else {

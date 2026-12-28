@@ -1,7 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { PRODUCT_LEVEL_PERMISSION_VALUES } from "Common/Types/Product/ProductLevels";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 import { PRODUCT_LEVEL_NAMES } from "../../FeatureSet/Dashboard/src/Components/Permission/ProductLevelNames";

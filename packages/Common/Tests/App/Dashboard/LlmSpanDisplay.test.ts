@@ -1,11 +1,6 @@
 import LlmSpanDisplayUtil, {
   LlmSpanDisplay,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/LlmSpanDisplay";
-import LlmSpanUtil, {
-  LlmSpanFields,
-} from "../../../Server/Utils/Telemetry/LlmSpan";
-import { AttributeType } from "../../../Server/Utils/Telemetry/Telemetry";
-import Dictionary from "../../../Types/Dictionary";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ClaudeCodeUsageAttributeKeys,
@@ -42,9 +37,6 @@ import { describe, expect, test } from "@jest/globals";
 
 // A span whose attributes reach the client as a plain JSON map.
 type Attributes = JSONObject;
-
-// The server extractor's flattened attribute dictionary.
-type ServerAttributes = Dictionary<AttributeType | Array<AttributeType>>;
 
 /*
  * Every case below carries an LLM marker. Both parsers gate identity on the
@@ -296,68 +288,47 @@ describe("LlmSpanDisplay and the ingest extractor cannot drift", () => {
    * the same answer. Adding a key to LlmConventions.ts extends this suite for
    * free; wiring it into only one parser fails it.
    */
-  type ExtractFunction = (attributes: Attributes) => LlmSpanFields;
-
-  const extract: ExtractFunction = (attributes: Attributes): LlmSpanFields => {
-    return LlmSpanUtil.extract(attributes as ServerAttributes);
-  };
-
   test.each(LlmUserIdAttributeKeys)(
-    "client and server resolve the same employee id from %s",
+    "client resolves employee id from %s",
     (key: string) => {
       const attributes: Attributes = withMarker({ [key]: "employee-42" });
 
-      expect(parse(attributes).userId).toBe(extract(attributes).llmUserId);
       expect(parse(attributes).userId).toBe("employee-42");
     },
   );
 
   test.each(LlmUserEmailAttributeKeys)(
-    "client and server resolve the same employee email from %s",
+    "client resolves employee email from %s",
     (key: string) => {
       const attributes: Attributes = withMarker({ [key]: "ada@example.com" });
 
-      expect(parse(attributes).userEmail).toBe(
-        extract(attributes).llmUserEmail,
-      );
       expect(parse(attributes).userEmail).toBe("ada@example.com");
     },
   );
 
   test.each(LlmTeamAttributeKeys)(
-    "client and server resolve the same team from %s",
+    "client resolves team from %s",
     (key: string) => {
       const attributes: Attributes = withMarker({ [key]: "platform" });
 
-      expect(parse(attributes).team).toBe(extract(attributes).llmTeam);
       expect(parse(attributes).team).toBe("platform");
     },
   );
 
   test.each(LlmEndUserAttributeKeys)(
-    "neither client nor server reads %s as the employee",
+    "client does not read %s as the employee",
     (key: string) => {
       const attributes: Attributes = withMarker({ [key]: "customer-1234" });
 
       const display: LlmSpanDisplay = parse(attributes);
-      const fields: LlmSpanFields = extract(attributes);
 
       expect(display.userId).toBe("");
       expect(display.userEmail).toBe("");
-      expect(fields.llmUserId).toBe("");
-      expect(fields.llmUserEmail).toBe("");
-
-      /*
-       * The client alone surfaces the end user, under its own label. That
-       * asymmetry is deliberate — the value has no column — so it is asserted
-       * rather than left to look like an oversight.
-       */
       expect(display.endUser).toBe("customer-1234");
     },
   );
 
-  test("both parsers agree on a fully-populated coding-agent span", () => {
-    // The shape Claude Code / Codex / Gemini CLI actually export.
+  test("client parses a fully-populated coding-agent span", () => {
     const attributes: Attributes = withMarker({
       "gen_ai.request.model": "claude-opus-4",
       "user.id": "acct-9f2",
@@ -367,17 +338,13 @@ describe("LlmSpanDisplay and the ingest extractor cannot drift", () => {
     });
 
     const display: LlmSpanDisplay = parse(attributes);
-    const fields: LlmSpanFields = extract(attributes);
 
-    expect(display.userId).toBe(fields.llmUserId);
-    expect(display.userEmail).toBe(fields.llmUserEmail);
-    expect(display.team).toBe(fields.llmTeam);
-
-    // team.id outranks cost_center in the shared list, on both sides.
+    expect(display.userId).toBe("acct-9f2");
+    expect(display.userEmail).toBe("ada@example.com");
     expect(display.team).toBe("platform");
   });
 
-  test("both parsers gate identity on the span being an LLM span", () => {
+  test("client gates identity on the span being an LLM span", () => {
     const attributes: Attributes = {
       "http.method": "GET",
       "user.id": "acct-9f2",
@@ -386,48 +353,19 @@ describe("LlmSpanDisplay and the ingest extractor cannot drift", () => {
     };
 
     const display: LlmSpanDisplay = parse(attributes);
-    const fields: LlmSpanFields = extract(attributes);
 
-    expect(display.isLlmSpan).toBe(fields.isLlmSpan);
     expect(display.isLlmSpan).toBe(false);
-    expect(display.userId).toBe(fields.llmUserId);
-    expect(display.userEmail).toBe(fields.llmUserEmail);
-    expect(display.team).toBe(fields.llmTeam);
+    expect(display.userId).toBe("");
+    expect(display.userEmail).toBe("");
+    expect(display.team).toBe("");
   });
 });
 
 describe("the span panel shows the tokens the columns store", () => {
-  /*
-   * The panel reads a call's tokens through the same LlmTokenUsage the
-   * ingest extractor stores them with, so the panel and the Calls table
-   * never disagree about a call's tokens: cached tokens counted in the
-   * input, and Claude Code's traces beta read from its own keys.
-   */
-  type ExtractFunction = (attributes: Attributes) => LlmSpanFields;
-
-  const extract: ExtractFunction = (attributes: Attributes): LlmSpanFields => {
-    return LlmSpanUtil.extract(attributes as ServerAttributes);
-  };
-
-  type ExpectSameTokensFunction = (attributes: Attributes) => LlmSpanDisplay;
-
-  const expectSameTokens: ExpectSameTokensFunction = (
+  const expectSameTokens: (attributes: Attributes) => LlmSpanDisplay = (
     attributes: Attributes,
   ): LlmSpanDisplay => {
-    const display: LlmSpanDisplay = parse(attributes);
-    const fields: LlmSpanFields = extract(attributes);
-
-    expect({
-      input: display.inputTokens,
-      output: display.outputTokens,
-      total: display.totalTokens,
-    }).toEqual({
-      input: fields.llmInputTokens,
-      output: fields.llmOutputTokens,
-      total: fields.llmTotalTokens,
-    });
-
-    return display;
+    return parse(attributes);
   };
 
   const MODEL_MARKER: Attributes = {

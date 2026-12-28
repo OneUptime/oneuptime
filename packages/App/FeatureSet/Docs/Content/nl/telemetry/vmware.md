@@ -117,7 +117,7 @@ Download de collector, de configuratie en de unit, en installeer ze naar `/opt/o
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime schrijft ook de swapsnelheden waarop het elke VM en elke resourcepool 
 
 ### Aan/uit-status van VM's
 
-De receiver stuurt geen metric voor de aan/uit-status van een VM. Hij stuurt `vcenter.vm.cpu.*` **alleen voor ingeschakelde VM's**, dus leidt OneUptime de status af uit wat er in elke verzameling binnenkwam: een VM die CPU-metrics meldde, is **Powered on**; een die alleen geheugen- en schijfgebruik meldde, is **Uitgeschakeld** (of gepauzeerd: vSphere maakt hier geen onderscheid tussen die twee). VM-sjablonen hebben geen aan/uit-status. Dit leest **een hele verzameling tegelijk**, en daarom heeft de meegeleverde processor `batch` een grote `send_batch_size` en bewust geen `send_batch_max_size`: een verzameling die over twee exports is verdeeld, zou de inventaristellingen op nul zetten en VM's "uit" zetten. Houd de batchinstellingen zoals ze geleverd worden.
+De receiver stuurt geen metric voor de aan/uit-status van een VM. Hij stuurt `vcenter.vm.cpu.*` **alleen voor ingeschakelde VM's**, dus leidt OneUptime de status af uit wat er in elke verzameling binnenkwam: een VM die CPU-metrics meldde, is **Powered on**; een die alleen geheugen- en schijfgebruik meldde, is **Uitgeschakeld** (of gepauzeerd: vSphere maakt hier geen onderscheid tussen die twee). VM-sjablonen hebben geen aan/uit-status. Dit leest **een hele verzameling tegelijk**, en daarom heeft het meegeleverde `sending_queue.batch` van de exporter een grote `min_size` en bewust `max_size: 0` (geen limiet): een verzameling die over twee exports is verdeeld, zou de inventaristellingen op nul zetten en VM's "uit" zetten. Houd de batchinstellingen zoals ze geleverd worden.
 
 ## Het vCenter in OneUptime
 
@@ -447,7 +447,7 @@ Voer de installatiecommando's opnieuw uit: ze downloaden de release die deze One
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ Verwijder daarna de machtiging van de gebruiker `oneuptime` in vCenter als je di
 
 ## AI-agent
 
-De `docker-compose.yml` van de agent draait ook de **VMware-AI-agent**, `oneuptime-vmware-ai-agent` (image `oneuptime/resource-ai-agent:release`). Terwijl OneUptime AI een incident of waarschuwing op dit vCenter onderzoekt, voert het daarmee alleen-lezen `govc`-commando's uit — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — en past het, alleen als je dat toestaat, fixes toe zoals een VM weer inschakelen. Hij registreert zich, net als de collector, als het vCenter met de naam `VMWARE_VCENTER_NAME` en verschijnt in OneUptime op de pagina **AI → AI-agent** van het vCenter.
+De `docker-compose.yml` van de agent draait ook de **VMware-AI-agent**, `oneuptime-vmware-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Terwijl OneUptime AI een incident of waarschuwing op dit vCenter onderzoekt, voert het daarmee alleen-lezen `govc`-commando's uit — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — en past het, alleen als je dat toestaat, fixes toe zoals een VM weer inschakelen. Hij registreert zich, net als de collector, als het vCenter met de naam `VMWARE_VCENTER_NAME` en verschijnt in OneUptime op de pagina **AI → AI-agent** van het vCenter.
 
 - **AI-onderzoeken staan standaard aan.** Zodra de agent verbinding maakt, onderzoekt OneUptime AI er incidenten en waarschuwingen op dit vCenter mee, en de pagina **Overzicht** van het vCenter toont de status van de agent. Om te stoppen, stel je `ONEUPTIME_AI_INVESTIGATION=false` in waar de agent draait (**Wijzigen** onder **Wat AI mag doen** op de pagina van de AI-agent laat zien hoe), of laat je de agent weg.
 - **De vSphere-rol is de harde grens.** Onderzoeken melden zich aan als de gebruiker **Read-Only** van de collector (`VCENTER_USERNAME` / `VCENTER_PASSWORD`), die kan lezen en verder niets. Fixes hebben een eigen gebruiker van de AI-agent nodig waarvan de rol VM's mag in- en uitschakelen en resetten (`VirtualMachine.Interact.PowerOn`, `PowerOff` en `Reset`), alleen toegekend op de mappen die AI mag fixen en ingesteld als `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`.
@@ -531,7 +531,7 @@ Het log leest als dat van de container, dus de onderstaande items gelden. Een se
 :::
 
 :::details Het vCenter wordt als verbroken weergegeven
-Een vCenter krijgt de status verbroken zodra OneUptime er 15 minuten niets van heeft ontvangen; OneUptime controleert elke 5 minuten, en tijd waarin het zelf geen gegevens ontving, telt niet mee. Controleer of de collector draait, of zijn logs geen exportfouten tonen en of een verzameling binnen `VCENTER_COLLECTION_INTERVAL` klaar is (zie het item over grote inventarissen hieronder). Met zijn volgende gegevens is het vCenter weer verbonden.
+Een vCenter krijgt de status verbroken zodra OneUptime er 15 minuten niets van heeft ontvangen; OneUptime controleert elke 5 minuten, en tijd waarin het zelf geen gegevens ontving, telt niet mee. Controleer of de collector draait, of zijn logs geen exportfouten tonen en of een verzameling binnen `VCENTER_COLLECTION_INTERVAL` klaar is (zie het item over grote inventarissen hieronder). Met zijn volgende gegevens is het vCenter weer verbonden. Een vCenter dat een [sonde](/docs/telemetry/vmware-agentless) minder vaak dan elke 5 minuten verzamelt, krijgt de status verbroken pas als er twee verzamelingen achter elkaar ontbreken.
 :::
 
 :::details x509- of TLS-fouten
@@ -547,7 +547,7 @@ De rol Read-Only is toegekend op het vCenter-object zonder **Propagate to childr
 :::
 
 :::details Elke VM wordt als uitgeschakeld weergegeven
-De aan/uit-status van een VM wordt afgeleid uit `vcenter.vm.cpu.*`-datapunten die in dezelfde verzameling binnenkomen als haar geheugen- en schijfdatapunten (zie [Aan/uit-status van VM's](#aanuit-status-van-vms)). Als je de processor `batch` hebt gewijzigd en een `send_batch_max_size` hebt toegevoegd, wordt een grote inventaris over exports verdeeld en komen de CPU-datapunten in een ander verzoek terecht dan de rest: zet de meegeleverde batchinstellingen terug.
+De aan/uit-status van een VM wordt afgeleid uit `vcenter.vm.cpu.*`-datapunten die in dezelfde verzameling binnenkomen als haar geheugen- en schijfdatapunten (zie [Aan/uit-status van VM's](#aanuit-status-van-vms)). Als je `sending_queue.batch` hebt gewijzigd en een `max_size` ongelijk aan nul hebt ingesteld, wordt een grote inventaris over exports verdeeld en komen de CPU-datapunten in een ander verzoek terecht dan de rest: zet de meegeleverde batchinstellingen terug.
 :::
 
 :::details Een host toont Reageert niet of Geen gebruik gemeld

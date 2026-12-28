@@ -57,7 +57,7 @@ A **Origem** decide de onde vêm os valores de uma variável, e quais widgets a 
 
 ### Telemetry Attribute
 
-Defina a **Chave do atributo**, como `service.name`, `host.name` ou `k8s.namespace.name`; o campo sugere as chaves que a sua telemetria traz. O seletor oferece até 100 valores dessa chave, lidos das suas métricas do último dia, então um serviço novo aparece nele sem que você edite o painel.
+Defina a **Chave do atributo**, como `service.name`, `host.name` ou `k8s.namespace.name`; o campo sugere as chaves que a sua telemetria traz. O seletor oferece os valores dessa chave, lidos das suas métricas do último dia, então um serviço novo aparece nele sem que você edite o painel. Ele mostra os 100 primeiros por nome; digite parte de um nome para encontrar os outros.
 
 É a origem mais comum, porque não precisa de uma lista própria: os valores são os que você já envia.
 

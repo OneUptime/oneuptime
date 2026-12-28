@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <restriction
+        android:key="broker_url"
+        android:title="@string/restriction_broker_url_title"
+        android:description="@string/restriction_broker_url_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+    <restriction
+        android:key="mqtt_topic"
+        android:title="@string/restriction_mqtt_topic_title"
+        android:description="@string/restriction_mqtt_topic_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+    <restriction
+        android:key="mqtt_qos"
+        android:title="@string/restriction_mqtt_qos_title"
+        android:description="@string/restriction_mqtt_qos_desc"
+        android:restrictionType="integer"
+        android:defaultValue="1" />
+
+    <restriction
+        android:key="mqtt_client_id"
+        android:title="@string/restriction_mqtt_client_id_title"
+        android:description="@string/restriction_mqtt_client_id_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+    <restriction
+        android:key="mqtt_username"
+        android:title="@string/restriction_mqtt_username_title"
+        android:description="@string/restriction_mqtt_username_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+    <restriction
+        android:key="mqtt_password"
+        android:title="@string/restriction_mqtt_password_title"
+        android:description="@string/restriction_mqtt_password_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+    <restriction
+        android:key="mqtt_keep_alive_seconds"
+        android:title="@string/restriction_mqtt_keep_alive_title"
+        android:description="@string/restriction_mqtt_keep_alive_desc"
+        android:restrictionType="integer"
+        android:defaultValue="45" />
+
+    <restriction
+        android:key="oneuptime_base_url"
+        android:title="@string/restriction_oneuptime_base_url_title"
+        android:description="@string/restriction_oneuptime_base_url_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+    <restriction
+        android:key="hmac_secret"
+        android:title="@string/restriction_hmac_secret_title"
+        android:description="@string/restriction_hmac_secret_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+    <restriction
+        android:key="custom_ca_pem"
+        android:title="@string/restriction_custom_ca_pem_title"
+        android:description="@string/restriction_custom_ca_pem_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+    <restriction
+        android:key="client_cert_pem"
+        android:title="@string/restriction_client_cert_pem_title"
+        android:description="@string/restriction_client_cert_pem_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+    <restriction
+        android:key="client_key_pem"
+        android:title="@string/restriction_client_key_pem_title"
+        android:description="@string/restriction_client_key_pem_desc"
+        android:restrictionType="string"
+        android:defaultValue="" />
+
+</restrictions>

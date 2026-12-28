@@ -72,8 +72,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| `ghcr.io/oneuptime/podman-agent:release` | Тот же образ, зеркало на GHCR |",
   "Use one in place of `oneuptime/podman-agent:release` at the end of the `podman run` command.":
     "Используйте один из них вместо `oneuptime/podman-agent:release` в конце команды `podman run`.",
-  "**Upgrade** — pull the latest image and remove the running agent:":
-    "**Обновление** — скачайте последний образ и удалите работающий агент:",
+  "**Upgrade** — pull the collector's latest image and the AI agent for the release this OneUptime runs, then remove the running containers:":
+    "**Обновление** — скачайте последний образ коллектора и ИИ-агент для выпуска, на котором работает этот OneUptime, затем удалите работающие контейнеры:",
   "Then run both `podman run` commands from step 2 again.":
     "Затем снова выполните обе команды `podman run` из шага 2.",
   "**Uninstall:**": "**Удаление:**",
@@ -137,8 +137,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Исправления включаются явно.** Добавьте `- ONEUPTIME_AI_ALLOW_WRITES=true` в его список `environment:`, чтобы разрешить ему перезапускать, запускать, останавливать, приостанавливать, принудительно завершать именованный контейнер или менять его лимиты. `ONEUPTIME_AI_FIXES` рядом задаёт, нужно ли каждому исправлению одобрение (`ask-for-approval`, `automatic` или `bypass-approval`), и страница хоста **ИИ → ИИ-агент** это показывает. `ONEUPTIME_AI_WRITE_TARGETS` (glob-шаблоны через запятую, например `web-*,api-*`) ограничивает, какие контейнеры; `ONEUPTIME_AI_PROTECTED_TARGETS` добавляет контейнеры, которые он никогда не должен менять. Он никогда не меняет ни себя, ни коллектор.",
   "Use one in place of `oneuptime/podman-agent:release` on the agent's `image:` line.":
     "Используйте один из них вместо `oneuptime/podman-agent:release` в строке `image:` агента.",
-  "**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:":
-    "**Обновление** — в папке с docker-compose.yml скачайте последние образы и пересоздайте контейнеры:",
+  "**Upgrade** — in the folder that holds docker-compose.yml, update the AI agent to the release this OneUptime runs, pull the images and recreate the containers:":
+    "**Обновление** — в папке с docker-compose.yml обновите ИИ-агент до выпуска, на котором работает этот OneUptime, скачайте образы и пересоздайте контейнеры:",
   "**Uninstall** — stop and remove everything the file started:":
     "**Удаление** — остановите и удалите всё, что запустил файл:",
   'The agent must run as root to read `/run/podman/podman.sock`. Make sure the agent\'s service has `user: "0:0"` in docker-compose.yml, and that the socket is on:':

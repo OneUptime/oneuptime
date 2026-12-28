@@ -309,9 +309,17 @@ describe("rule view pages", () => {
           )
           .replace(/\.tsx$/, "");
 
-        expect(routed[0]!.file.source).toContain(
-          `import${routed[0]!.component}from"${pageImport}";`,
-        );
+        const component: string = routed[0]!.component;
+
+        // Imported, or loaded when it is first opened, as the monitors' pages are (#12616).
+        expect(
+          [
+            `import${component}from"${pageImport}";`,
+            `const${component}:React.LazyExoticComponent<typeofimport("${pageImport}").default>=lazy(()=>{returnimport("${pageImport}");});`,
+          ].filter((declaration: string): boolean => {
+            return routed[0]!.file.source.includes(declaration);
+          }),
+        ).toHaveLength(1);
         expect(routed[0]!.file.source).toContain(
           `import${ruleType}from"Common/Models/DatabaseModels/${ruleType}";`,
         );

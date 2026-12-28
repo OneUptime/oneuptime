@@ -91,7 +91,7 @@ Mantenete le **Sonde** selezionate o sceglietene altre. Un monitor senza sonde n
 
 ### Scegliere la frequenza dei controlli
 
-Scegliete un **Intervallo di monitoraggio**, da **Ogni minuto** a **Ogni settimana**. Ai monitor Monitor sintetico, Codice JavaScript personalizzato e Certificato SSL vengono offerti intervalli di 5 minuti o più.
+Scegliete un **Intervallo di monitoraggio**, da **Ogni minuto** a **Ogni settimana**. Ai monitor Monitor sintetico, Codice JavaScript personalizzato e Certificato SSL vengono offerti intervalli di 5 minuti o più. Una sonda concede a ogni controllo il 90% dell'intervallo: un tentativo fallito viene ripetuto solo se resta il tempo per un altro altrettanto lungo, e un tentativo di un controllo Sito web, API, Ping, IP, Porta o Certificato SSL riceve solo il tempo rimasto quando il suo timeout è più lungo. Una sonda non controlla mai un monitor due volte contemporaneamente: quando un controllo va oltre l'intervallo, il successivo parte appena finisce.
 
 ### Creare il monitor
 
@@ -103,6 +103,8 @@ Tutti gli altri tipi, tranne Manual, vengono creati dal passaggio **Criteri**.
 ## Partire da un modello o da un link
 
 Un modello di monitor, e i link che creano un monitor in altre parti di OneUptime (su un grafico di metriche, un dispositivo di rete o una regola di rilevamento), aprono **Crea monitor** con il tipo scelto e il resto compilato. Fate clic su **Cambia** per scegliere un tipo diverso. Il modulo di un modello usa lo stesso selettore di tipo: vedete [Modelli di monitor](/docs/monitor/monitor-templates).
+
+Per creare un altro monitor come uno che avete già, fate clic su **Duplica** nel menu della sua riga in **Monitor**, oppure su **Duplica: Monitor** nella sua pagina **Impostazioni**. La copia ha le impostazioni, le dipendenze e le sonde dell'originale, ciascuna attiva o disattivata come lì. Parte con il monitoraggio disattivato, così non avvisa due volte per lo stesso problema. I proprietari e il collegamento a un modello restano nell'originale, e così il suo accesso ai [segreti del monitor](/docs/monitor/monitor-secrets): scegliete anche la copia in ogni segreto usato dai suoi controlli.
 
 Ogni tipo di monitor ha una propria pagina con le sue impostazioni, i suoi criteri predefiniti ed esempi. Buoni posti da cui proseguire:
 

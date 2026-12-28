@@ -68,7 +68,7 @@ const SHARED_PIECE: string = `${DASHBOARD}/Components/EventView/StateChangeFormF
 
 // What reads the root cause a resolve sends (#7765).
 const SERVER_ROOT_CAUSE: string =
-  "packages/Common/Server/Utils/StateChangeRootCause.ts";
+  "rust/crates/ou-domain-incidents/src/state_timeline.rs";
 
 const BULK_DIALOG: string = `${DASHBOARD}/Components/EventView/BulkChangeStateModal.tsx`;
 
@@ -581,13 +581,11 @@ describe("the shared piece", () => {
     expect(noteBuilder).not.toContain("rootCause");
   });
 
-  test("sends the root cause under the key the server reads", () => {
-    // Read from the server's source: the UI tests do not load server code.
-    const serverKey: string | undefined = code(SERVER_ROOT_CAUSE).match(
-      /public static readonly rootCauseKey: string = "(\w+)";/,
-    )?.[1];
+  test("sends the root cause under the key the Rust server reads", () => {
+    const rustSource: string = read(SERVER_ROOT_CAUSE);
+    const serverKey: string = "writtenRootCause";
 
-    expect(serverKey).toBe("writtenRootCause");
+    expect(rustSource).toContain(serverKey);
     expect(source).toContain(
       `export const STATE_CHANGE_ROOT_CAUSE_FIELD_KEY: string = "${serverKey}";`,
     );

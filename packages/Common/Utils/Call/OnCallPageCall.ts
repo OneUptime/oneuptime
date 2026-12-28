@@ -41,6 +41,10 @@ import {
 import { StateListType } from "../StateOrder";
 import { OnCallPageSmsKind, describeWhatHappened } from "../Sms/OnCallPageSms";
 import { cutForSpeech } from "./CallSpeech";
+import {
+  CallMessageVariable,
+  renderCallMessage,
+} from "./OnCallPageCallMessage";
 
 /*
  * WHAT AN ON-CALL PAGE'S CALL SAYS (#10762).
@@ -79,6 +83,9 @@ import { cutForSpeech } from "./CallSpeech";
  *     "Alice Kim paged you about an incident: Critical Incident I N C 42."
  *   - The title, after the prompt, cut at a word boundary to about 100
  *     characters: a title of 500 characters kept the keys 30 seconds away.
+ *     A project that wrote a call message of its own says that there
+ *     instead, filled in from the record (#12547, OnCallPageCallMessage):
+ *     only that part is the project's, so the keys are never moved or lost.
  *   - The details and the prompt said again, after a pause: a person who
  *     missed them the first time hears them once more.
  *
@@ -385,12 +392,26 @@ export interface OnCallPageCallRecord {
   // Its severity's name, or none.
   severityName?: string | null | undefined;
   title?: string | null | undefined;
+  /*
+   * What only the project's call message says (#12547,
+   * OnCallPageCallMessage): its state's name, the names of the resources it
+   * affects, joined ("Checkout API, payments-db"), and its description as
+   * text - Markdown already turned into words.
+   */
+  stateName?: string | null | undefined;
+  resourcesAffected?: string | null | undefined;
+  description?: string | null | undefined;
 }
 
 export interface OnCallPageCallInput {
   record: OnCallPageCallRecord;
   // The project the page is from: who the call says it is from.
   projectName?: string | null | undefined;
+  /*
+   * The project's own call message (#12547, Project.callMessageTemplate):
+   * said in place of the title. None, as every project starts: the title.
+   */
+  messageTemplate?: string | null | undefined;
   // A page again (OnCallAcknowledgementTimeout): still not resolved.
   pageAgain?: OnCallPageAgainNotice | undefined;
   // A page a person asked for (OnCallPersonPage): who paged, and why.
@@ -817,20 +838,58 @@ const getHeadlineSentences: (
 };
 
 /*
+ * The project's own call message (#12547, OnCallPageCallMessage), filled
+ * in from the record: nothing for a project with none, and for a message
+ * with nothing left to say once the sentences that name a missing value
+ * are skipped.
+ */
+export function getOnCallPageCallMessage(
+  input: Pick<OnCallPageCallInput, "record" | "messageTemplate">,
+): string {
+  const record: OnCallPageCallRecord = input.record;
+
+  return renderCallMessage(input.messageTemplate, {
+    [CallMessageVariable.Title]: record.title,
+    [CallMessageVariable.Severity]: record.severityName,
+    [CallMessageVariable.ResourcesAffected]: record.resourcesAffected,
+    [CallMessageVariable.State]: record.stateName,
+    [CallMessageVariable.Number]: record.number,
+    [CallMessageVariable.Description]: record.description,
+  });
+}
+
+/*
+ * What a page's call says about its record after the keys, and again with
+ * them: the project's call message - or the title, cut for speech, for a
+ * project with none and for a message with nothing to say. The same words
+ * in every language a call is spoken in: both are the project's own.
+ */
+export function getOnCallPageCallDetails(
+  input: Pick<OnCallPageCallInput, "record" | "messageTemplate">,
+): string {
+  return (
+    getOnCallPageCallMessage(input) || cutForSpeech(valueOf(input.record.title))
+  );
+}
+
+/*
  * Everything an on-call page's call says, and its prompt for a key, as a
  * call request carries them - in `translator`'s language, English without
  * one. In this order, so a Notification service of the release before -
  * which says each sentence in order, then the prompt - still says all of
  * it: who calls; the headline, said again with the prompt; an observer's
- * notice; the title and a person's message, said after the prompt the
- * first time, and the title again with it.
+ * notice; the title - or the project's call message (#12547) - and a
+ * person's message, said after the prompt the first time, and the title or
+ * message again with it.
  */
 export function buildOnCallPageCallData(
   input: OnCallPageCallInput,
   translator: Translator = getEnglishPageTranslator(),
 ): CallRequestMessage["data"] {
   const record: OnCallPageCallRecord = input.record;
-  const title: string = cutForSpeech(valueOf(record.title));
+  const message: string = getOnCallPageCallMessage(input);
+  const details: string = message || cutForSpeech(valueOf(record.title));
+  const number: string = valueOf(record.number);
   const personMessage: string = input.personPage
     ? getOnCallPersonPageCallMessage(input.personPage, translator)
     : "";
@@ -846,8 +905,19 @@ export function buildOnCallPageCallData(
     });
   }
 
-  if (title) {
-    sentences.push({ sayMessage: title, afterPrompt: true, repeated: true });
+  if (details) {
+    sentences.push({
+      sayMessage: details,
+      /*
+       * A call message that names the record's number has its prefix
+       * spelled there too, as the headline does: "I N C 42".
+       */
+      ...(message && number && message.includes(number)
+        ? { recordNumber: number }
+        : {}),
+      afterPrompt: true,
+      repeated: true,
+    });
   }
 
   if (personMessage) {

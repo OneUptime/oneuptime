@@ -147,7 +147,7 @@ Como um banimento é criado, e como ele termina:
 
 - Cada bloqueio é uma decisão de banimento, criada como o `cscli decisions add` cria uma, sob o cenário `oneuptime/blocklist`. O CrowdSec a guarda como uma decisão manual, então ela nunca é compartilhada com a Central API do CrowdSec, a menos que você compartilhe decisões manuais. O OneUptime só lê e remove os próprios banimentos, nunca um que uma pessoa ou o CrowdSec criou.
 - Um bloqueio com fim é um banimento até exatamente esse fim, e o CrowdSec o revoga sozinho nesse momento, consiga o OneUptime alcançá-lo ou não. Um bloqueio até ser revogado é um banimento de 7 dias, renovado quando restam 3 dias ou menos, então um banimento que o OneUptime não mantém mais termina em até uma semana.
-- **Revogar** remove o banimento na próxima passagem, em até um minuto. Um banimento removido no CrowdSec, pelo `cscli decisions delete` ou por um flush, é criado de novo na próxima passagem enquanto o bloqueio durar.
+- **Revogar** remove o banimento em até um minuto. Um banimento removido no CrowdSec, pelo `cscli decisions delete` ou por um flush, é criado de novo em poucos minutos enquanto o bloqueio durar.
 - Um endereço ou um intervalo em uma das listas de permissão do CrowdSec nunca é banido: o bloqueio o mostra como não aplicado ali, nomeando a lista de permissão, e um banimento já criado é removido assim que uma lista de permissão contém o endereço.
 - Os endereços do seu próprio projeto, como os seus **Proxies confiáveis**, balanceadores de carga e redes de borda, nunca são bloqueados em lugar nenhum, inclusive no CrowdSec. Quando o próprio CrowdSec bane um deles, o OneUptime avisa (veja [Quando o CrowdSec bane um dos seus próprios endereços](#quando-o-crowdsec-bane-um-dos-seus-próprios-endereços)).
 - Um domínio, uma URL ou um arquivo não é enviado ao CrowdSec.
@@ -276,7 +276,7 @@ As listas são do CrowdSec: você pode usá-las nas suas próprias ferramentas, 
 | **Sign in to the Local API** | `POST /v1/watchers/login` aceita a máquina e a senha dela, ou o certificado do cliente dela, e nomeia a máquina com que fez login. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` responde, e quantos endereços e intervalos elas contêm. Uma Local API anterior à 1.6.8, que não tem nenhuma, passa. |
 | **Block with CrowdSec** | Só com **Bloquear endereços com o CrowdSec** ativada: a máquina consegue ler de volta as decisões do OneUptime, e quantas estão em vigor. A verificação não altera nada. |
-| **Background workers**, **Security event storage** | O lado do próprio OneUptime: um processo pega os jobs da fila Worker, que salvam o que o CrowdSec envia, e o armazenamento de eventos de segurança responde. |
+| **Background workers**, **Security event storage** | O lado do próprio OneUptime: um processo pega os jobs da fila Worker, que colocam seus bloqueios no CrowdSec, e o armazenamento de eventos de segurança, onde os alertas do CrowdSec são salvos, responde. |
 | **Alerts received** | Para uma conexão salva: quando chegou o último alerta. Nenhum ainda é um aviso, que explica como enviar um alerta de teste. |
 
 Um teste nunca bane nem remove nada. **Copiar relatório** copia a lista de verificações como JSON, sem a senha nem tokens.
@@ -317,7 +317,7 @@ Passe o mouse sobre o **Aplicado por** dele: ele nomeia uma lista de permissão 
 :::
 
 :::details O CrowdSec envia os alertas, mas nenhum é salvo
-O que o CrowdSec envia é salvo pelos workers em segundo plano: em uma instalação auto-hospedada com `DISABLE_QUEUE_WORKERS=true` no aplicativo e sem um deployment separado de workers, os alertas são recebidos e nunca salvos. **Testar conexão** mostra isso como uma verificação **Background workers** que falhou. Defina como `false`, ou rode o deployment de workers (Helm: `worker.enabled: true`).
+O OneUptime salva o que o CrowdSec envia dentro da própria requisição que o traz, com ou sem workers em segundo plano: nada é salvo depois. Quando não consegue salvar um alerta, ele responde `503` com `Retry-After`, e **Testar conexão** mostra uma verificação **Security event storage** que falhou. Em uma instalação auto-hospedada, verifique se o ClickHouse está rodando e se o aplicativo consegue alcançá-lo.
 :::
 
 ## Próximos passos

@@ -1,5 +1,18 @@
+import {
+  AiRemediationCommandGitOps,
+  AiRemediationGitOpsLastingFixTriggerReason,
+  AiRemediationRevertWatch,
+  AiRemediationWatchedField,
+  GitOpsController,
+} from "../../Types/AutoRemediation/AiRemediationGitOps";
 import ObjectID from "../../Types/ObjectID";
+import RunbookStepType from "../../Types/Runbook/RunbookStepType";
 import { describeCloudChange, CloudChangeWords } from "./CloudChangeWords";
+import { describeGitOpsOwner, describeLastingFix } from "./GitOpsOwnership";
+import KubectlPolicy, {
+  KubectlNamedObject,
+  KubectlPolicyResult,
+} from "./KubectlPolicy";
 import {
   CloudCatalogProvider,
   CloudCommandParse,
@@ -55,6 +68,8 @@ export enum DeclaredCodeKind {
   Bicep = "bicep",
   Pulumi = "pulumi",
   Crossplane = "crossplane",
+  // Kubernetes GitOps declarations: Argo CD, Flux, Helm charts, Kustomize overlays, manifests.
+  GitOps = "gitops",
 }
 
 export const DECLARED_CODE_KINDS: ReadonlyArray<DeclaredCodeKind> = [
@@ -63,6 +78,7 @@ export const DECLARED_CODE_KINDS: ReadonlyArray<DeclaredCodeKind> = [
   DeclaredCodeKind.Bicep,
   DeclaredCodeKind.Pulumi,
   DeclaredCodeKind.Crossplane,
+  DeclaredCodeKind.GitOps,
 ];
 
 export const DECLARED_CODE_KIND_NAMES: Readonly<
@@ -73,6 +89,7 @@ export const DECLARED_CODE_KIND_NAMES: Readonly<
   [DeclaredCodeKind.Bicep]: "Bicep",
   [DeclaredCodeKind.Pulumi]: "Pulumi",
   [DeclaredCodeKind.Crossplane]: "Crossplane",
+  [DeclaredCodeKind.GitOps]: "GitOps",
 };
 
 export interface DeclaredCode {
@@ -118,11 +135,21 @@ export function readDeclaredCode(
     { word: "bicep", kind: DeclaredCodeKind.Bicep },
     { word: "pulumi", kind: DeclaredCodeKind.Pulumi },
     { word: "crossplane", kind: DeclaredCodeKind.Crossplane },
+    { word: "argo cd", kind: DeclaredCodeKind.GitOps },
+    { word: "argocd", kind: DeclaredCodeKind.GitOps },
+    { word: "flux", kind: DeclaredCodeKind.GitOps },
+    { word: "helm", kind: DeclaredCodeKind.GitOps },
+    { word: "kustomize", kind: DeclaredCodeKind.GitOps },
+    { word: "gitops", kind: DeclaredCodeKind.GitOps },
   ];
 
   for (const entry of byWord) {
     if (lowered.includes(entry.word)) {
-      return { kind: entry.kind, name: text, stackName: null };
+      const quotedMatch: RegExpMatchArray | null =
+        entry.kind === DeclaredCodeKind.GitOps ? text.match(/"([^"]+)"/) : null;
+      const quotedName: string | null = quotedMatch?.[1]?.trim() || null;
+
+      return { kind: entry.kind, name: text, stackName: quotedName };
     }
   }
 
@@ -417,6 +444,130 @@ const CLOUDFORMATION_FOLDERS: ReadonlyArray<string> = [
   "stacks",
 ];
 
+// Folders unambiguously holding Kubernetes / GitOps / Helm / Kustomize declarations.
+const GITOPS_FOLDERS: ReadonlyArray<string> = [
+  "argocd",
+  "argo-cd",
+  "argo",
+  "flux",
+  "fluxcd",
+  "flux-system",
+  "gitops",
+  "k8s",
+  "kube",
+  "kubernetes",
+  "manifests",
+  "charts",
+  "helm",
+  "helm-charts",
+  "helmreleases",
+  "kustomize",
+  "overlays",
+  "clusters",
+];
+
+// CI/tooling folders whose YAML files are never Kubernetes GitOps manifests.
+const NON_GITOPS_FOLDERS: ReadonlyArray<string> = [
+  ".github",
+  ".gitlab",
+  ".circleci",
+  ".buildkite",
+  ".azure-pipelines",
+  "node_modules",
+];
+
+// Common non-Kubernetes YAML filenames to exclude from GitOps matching.
+const NON_GITOPS_YAML_NAMES: ReadonlyArray<string> = [
+  "pnpm-lock.yaml",
+  "pubspec.yaml",
+  "swagger.yaml",
+  "swagger.yml",
+  "openapi.yaml",
+  "openapi.yml",
+  "mkdocs.yml",
+  "mkdocs.yaml",
+  "dependabot.yml",
+  "dependabot.yaml",
+  "codecov.yml",
+  "codecov.yaml",
+  ".pre-commit-config.yaml",
+  ".pre-commit-config.yml",
+];
+
+function isGitOpsManifestPath(path: string, name: string): boolean {
+  const folders: Array<string> = path.split("/").slice(0, -1);
+
+  if (
+    folders.some((folder: string): boolean => {
+      return NON_GITOPS_FOLDERS.includes(folder);
+    })
+  ) {
+    return false;
+  }
+
+  if (name === "kustomization") {
+    return true;
+  }
+
+  if (!endsWithAny(path, [".yaml", ".yml"])) {
+    return false;
+  }
+
+  if (
+    NON_GITOPS_YAML_NAMES.includes(name) ||
+    name.startsWith("docker-compose") ||
+    name.startsWith("compose.") ||
+    name.startsWith("compose-")
+  ) {
+    return false;
+  }
+
+  // Helm & Kustomize anchor files anywhere in the repo.
+  if (
+    name === "chart.yaml" ||
+    name === "chart.yml" ||
+    name === "values.yaml" ||
+    name === "values.yml" ||
+    name.startsWith("values-") ||
+    name.startsWith("values.") ||
+    name === "kustomization.yaml" ||
+    name === "kustomization.yml" ||
+    name === "helmfile.yaml" ||
+    name === "helmfile.yml" ||
+    name === "helmrelease.yaml" ||
+    name === "helmrelease.yml" ||
+    name.startsWith("helmrelease-") ||
+    name.includes("-helmrelease.")
+  ) {
+    return true;
+  }
+
+  // Kubernetes workload manifest filenames.
+  if (
+    name === "deployment.yaml" ||
+    name === "deployment.yml" ||
+    name.startsWith("deployment-") ||
+    name.includes("-deployment.") ||
+    name === "statefulset.yaml" ||
+    name === "statefulset.yml" ||
+    name.startsWith("statefulset-") ||
+    name.includes("-statefulset.") ||
+    name === "daemonset.yaml" ||
+    name === "daemonset.yml" ||
+    name === "cronjob.yaml" ||
+    name === "cronjob.yml" ||
+    name === "rollout.yaml" ||
+    name === "rollout.yml"
+  ) {
+    return true;
+  }
+
+  // Any YAML file inside an explicit GitOps / Kubernetes / Helm / Kustomize folder.
+  return folders.some((folder: string): boolean => {
+    return GITOPS_FOLDERS.includes(folder);
+  });
+}
+
 /*
  * Whether a file of a repository is code of this kind, by its path alone
  * (repositories are read by their trees, not their files' contents).
@@ -468,6 +619,8 @@ export function isDeclaredCodePath(
       return (
         path.includes("crossplane") && endsWithAny(path, [".yaml", ".yml"])
       );
+    case DeclaredCodeKind.GitOps:
+      return isGitOpsManifestPath(path, name);
     default:
       return false;
   }
@@ -746,6 +899,293 @@ export function getDeclaredCodeChangeRequest(data: {
   lines.push(
     "Find the resource by its name, id or tags. Change that one value and nothing else. If the code takes the value from a variable, change the value for this resource's environment only. If the value is not the code's to set - it comes from autoscaling, the code ignores changes to it, or another resource sets it - change nothing, and say where it comes from instead.",
   );
+
+  return lines.join("\n");
+}
+
+// ---- Kubernetes GitOps lasting changes (Argo CD / Flux / Helm) --------------
+
+export interface LastingGitOpsChange {
+  objectKind: string;
+  objectName: string;
+  objectNamespace: string;
+  command: string;
+  controller?: GitOpsController | undefined;
+  ownerKind?: string | undefined;
+  ownerName?: string | undefined;
+  ownerNamespace?: string | undefined;
+  // Plain-English sentence describing the change.
+  sentence: string;
+  // Target hint for the UI dialog, when known.
+  target: DeclaredCodeTarget | null;
+}
+
+/*
+ * Whether a kubectl step is eligible for a lasting GitOps PR: its GitOps owner
+ * puts this declared-field mutation back (Argo CD / Flux / Helm), OR
+ * KubectlRevertWatch observed controller drift (putBackAt).
+ */
+export function isLastingGitOpsKubectlCommand(data: {
+  stepType?: unknown;
+  gitOps?: AiRemediationCommandGitOps | undefined;
+  revertWatch?: AiRemediationRevertWatch | undefined;
+}): boolean {
+  if (data.stepType !== RunbookStepType.Kubectl) {
+    return false;
+  }
+
+  return data.gitOps?.putsBack === true || Boolean(data.revertWatch?.putBackAt);
+}
+
+function inferKubectlFieldAttribute(
+  command: string,
+  revertWatch?: AiRemediationRevertWatch | undefined,
+): string | null {
+  const watchedPath: string | undefined =
+    revertWatch?.putBackFields?.[0] || revertWatch?.fields?.[0]?.path;
+
+  if (watchedPath) {
+    return watchedPath;
+  }
+
+  const evaluated: KubectlPolicyResult = KubectlPolicy.evaluateCommand(command);
+  const named: KubectlNamedObject | null = KubectlPolicy.getNamedObject(
+    evaluated.args,
+  );
+
+  if (!named) {
+    return null;
+  }
+
+  if (named.verb === "scale") {
+    return "spec.replicas";
+  }
+
+  if (named.verb === "set") {
+    if (named.subcommand === "image") {
+      return "spec.template.spec.containers[].image";
+    }
+
+    if (named.subcommand === "resources") {
+      return "spec.template.spec.containers[].resources";
+    }
+
+    if (named.subcommand === "env") {
+      return "spec.template.spec.containers[].env";
+    }
+  }
+
+  if (named.verb === "rollout" && named.subcommand === "undo") {
+    return "spec.template";
+  }
+
+  return null;
+}
+
+/*
+ * Extracts the Kubernetes workload and lasting GitOps change facts from a
+ * kubectl step carrying GitOps ownership or a revert watch.
+ */
+export function getLastingGitOpsChange(data: {
+  command: string;
+  gitOps?: AiRemediationCommandGitOps | undefined;
+  revertWatch?: AiRemediationRevertWatch | undefined;
+}): LastingGitOpsChange | null {
+  const evaluated: KubectlPolicyResult = KubectlPolicy.evaluateCommand(
+    data.command,
+  );
+  const named: KubectlNamedObject | null = KubectlPolicy.getNamedObject(
+    evaluated.args,
+  );
+
+  const objectKind: string =
+    data.gitOps?.objectKind || data.revertWatch?.kind || named?.kind || "";
+  const objectName: string =
+    data.gitOps?.objectName || data.revertWatch?.name || named?.name || "";
+  const objectNamespace: string =
+    data.gitOps?.objectNamespace ||
+    data.revertWatch?.namespace ||
+    evaluated.namespace ||
+    "";
+
+  if (!objectKind || !objectName) {
+    return null;
+  }
+
+  const objectRef: string = `${objectKind}/${objectName}`;
+  const namespaceSuffix: string = objectNamespace
+    ? ` in namespace ${objectNamespace}`
+    : "";
+  const firstField: AiRemediationWatchedField | undefined =
+    data.revertWatch?.fields?.[0];
+  const attribute: string | null = inferKubectlFieldAttribute(
+    data.command,
+    data.revertWatch,
+  );
+
+  let sentence: string = `Apply the kubectl change to ${objectRef}${namespaceSuffix}`;
+
+  if (firstField?.path && firstField.after !== undefined) {
+    sentence = `Set ${firstField.path} to ${capped(firstField.after, 80)} on ${objectRef}${namespaceSuffix}`;
+  } else if (named?.verb === "scale") {
+    const replicasFlag: string | undefined = evaluated.args.find(
+      (arg: string): boolean => {
+        return arg.startsWith("--replicas=");
+      },
+    );
+    const replicas: string | undefined = replicasFlag?.split("=")[1];
+    sentence = replicas
+      ? `Scale ${objectRef}${namespaceSuffix} to ${replicas} replicas`
+      : `Scale ${objectRef}${namespaceSuffix}`;
+  } else if (named?.verb === "rollout" && named.subcommand === "undo") {
+    sentence = `Roll back ${objectRef}${namespaceSuffix} to the previous revision`;
+  } else if (named?.verb === "set" && named.subcommand === "image") {
+    sentence = `Update container image on ${objectRef}${namespaceSuffix}`;
+  } else if (named?.verb === "set" && named.subcommand === "resources") {
+    sentence = `Update container resources on ${objectRef}${namespaceSuffix}`;
+  } else if (named?.verb === "set" && named.subcommand === "env") {
+    sentence = `Update container environment on ${objectRef}${namespaceSuffix}`;
+  }
+
+  return {
+    objectKind,
+    objectName,
+    objectNamespace,
+    command: data.command,
+    ...(data.gitOps
+      ? {
+          controller: data.gitOps.controller,
+          ownerKind: data.gitOps.ownerKind,
+          ownerName: data.gitOps.ownerName,
+          ...(data.gitOps.ownerNamespace
+            ? { ownerNamespace: data.gitOps.ownerNamespace }
+            : {}),
+        }
+      : {}),
+    sentence,
+    target: attribute
+      ? { resourceType: `${objectKind}/${objectName}`, attribute }
+      : null,
+  };
+}
+
+const MAX_GITOPS_REQUEST_FIELDS: number = 10;
+const MAX_GITOPS_REQUEST_PATHS: number = 5;
+
+/*
+ * The request a Code task is started with for a lasting GitOps fix (manifest,
+ * Helm chart values, or Kustomize overlay).
+ *
+ * Privacy invariant: takes ONLY technical Kubernetes/GitOps facts (never
+ * incident/alert titles, descriptions, root causes, or AI rationale derived
+ * from private records). When `isPrivateRecord` is true, explicitly instructs
+ * the agent not to reference any private incident/alert context.
+ */
+export function getGitOpsDeclaredCodeChangeRequest(data: {
+  change: LastingGitOpsChange;
+  gitOps?: AiRemediationCommandGitOps | undefined;
+  revertWatch?: AiRemediationRevertWatch | undefined;
+  triggerReason: AiRemediationGitOpsLastingFixTriggerReason | "manual";
+  hasLiveChangeRun: boolean;
+  matchedPaths?: Array<string> | undefined;
+  isPrivateRecord: boolean;
+}): string {
+  const ownerDescription: string = data.gitOps
+    ? describeGitOpsOwner(data.gitOps)
+    : "a GitOps controller";
+  const lastingFixPlace: string = data.gitOps
+    ? describeLastingFix(data.gitOps)
+    : "the lasting fix is the same change in git (the Kubernetes manifest, Helm values, or Kustomize overlay that declares it)";
+  const objectRef: string = `${data.change.objectKind}/${data.change.objectName}`;
+
+  const lines: Array<string> = [
+    `${data.change.sentence}, in the GitOps configuration (${ownerDescription}) that declares it, and open a pull request with that change.`,
+    "",
+  ];
+
+  if (
+    data.triggerReason ===
+    AiRemediationGitOpsLastingFixTriggerReason.ControllerPutBack
+  ) {
+    lines.push(
+      `OneUptime AI ran \`${capped(data.change.command, 400)}\` on the live cluster, and verification observed that ${ownerDescription} put the changed field(s) back to what git declares. Because live kubectl changes do not last under controller reconciliation, ${lastingFixPlace}.`,
+    );
+  } else {
+    lines.push(
+      `OneUptime AI ${
+        data.hasLiveChangeRun ? "ran" : "proposed"
+      } \`${capped(data.change.command, 400)}\` on the live cluster, but ${ownerDescription} declares ${objectRef} and reconciles declared fields back to git. Treat any live change as temporary — ${lastingFixPlace}.`,
+    );
+  }
+
+  lines.push("", "Kubernetes workload:");
+  lines.push(`- object: ${objectRef}`);
+
+  if (data.change.objectNamespace) {
+    lines.push(`- namespace: ${data.change.objectNamespace}`);
+  }
+
+  if (data.gitOps) {
+    lines.push(`- GitOps controller: ${ownerDescription}`);
+
+    if (data.gitOps.evidence) {
+      lines.push(`- ownership marker: ${capped(data.gitOps.evidence, 200)}`);
+    }
+  }
+
+  const watchedFields: Array<AiRemediationWatchedField> =
+    data.revertWatch?.fields?.slice(0, MAX_GITOPS_REQUEST_FIELDS) || [];
+
+  if (watchedFields.length > 0) {
+    lines.push("", "Observed field change(s) from the kubectl fix:");
+
+    for (const field of watchedFields) {
+      const wasReverted: boolean = Boolean(
+        data.revertWatch?.putBackFields?.includes(field.path),
+      );
+      lines.push(
+        `- \`${capped(field.path, 200)}\`: ${capped(
+          field.before ?? "(not set)",
+          160,
+        )} -> ${capped(field.after ?? "(removed)", 160)}${
+          wasReverted ? " (reverted by controller)" : ""
+        }`,
+      );
+    }
+  } else if (data.revertWatch?.deleted) {
+    lines.push(
+      "",
+      `Observed drift: ${objectRef} was deleted by the kubectl fix and recreated by the controller.`,
+    );
+  }
+
+  const candidatePaths: Array<string> = (data.matchedPaths || [])
+    .filter((item: string): boolean => {
+      return item.trim().length > 0;
+    })
+    .slice(0, MAX_GITOPS_REQUEST_PATHS);
+
+  if (candidatePaths.length > 0) {
+    lines.push("", "Likely files in this repository:");
+
+    for (const candidatePath of candidatePaths) {
+      lines.push(`- \`${capped(candidatePath, 240)}\``);
+    }
+  }
+
+  lines.push(
+    "",
+    "Instructions:",
+    "- Locate the Kubernetes manifest, Helm chart values file (`values*.yaml`), Flux `HelmRelease`/`Kustomization`, Argo CD `Application`, or Kustomize overlay declaring this workload and environment.",
+    "- Apply only the declared-field change corresponding to the kubectl command above, scoped to this workload and environment. Do not modify unrelated services or environments.",
+    "- If the field is intentionally managed by an autoscaler (HPA/VPA) or ignored by the GitOps controller rather than declared in git, change nothing and explain why.",
+  );
+
+  if (data.isPrivateRecord) {
+    lines.push(
+      "- Keep the pull request title and description strictly focused on the technical Kubernetes/GitOps configuration change; do not include private incident or alert details.",
+    );
+  }
 
   return lines.join("\n");
 }

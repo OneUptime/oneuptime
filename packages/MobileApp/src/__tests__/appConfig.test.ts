@@ -33,6 +33,11 @@ const appConfig: {
     config: Record<string, unknown>,
     env: unknown,
   ) => Record<string, unknown>;
+  isDeGoogledAndroidEnabled: (env: unknown) => boolean;
+  withAndroidDeGoogledVariant: (
+    config: Record<string, unknown>,
+    env: unknown,
+  ) => Record<string, unknown>;
 } = require("../../app.config.js");
 
 const ENTITLEMENT: string = appConfig.IOS_CRITICAL_ALERTS_ENTITLEMENT;
@@ -325,5 +330,47 @@ describe("The native launch screen matches the app", () => {
       "./assets/sounds/oneuptime_smoke_alarm.wav",
       "./assets/sounds/oneuptime_rising.wav",
     ]);
+  });
+});
+
+describe("De-Googled Android MDM build variant", () => {
+  test("is off by default and returns config untouched", () => {
+    const config: Record<string, unknown> = {
+      android: {
+        package: "com.oneuptime.oncall",
+        googleServicesFile: "./google-services.json",
+      },
+    };
+    expect(appConfig.isDeGoogledAndroidEnabled({})).toBe(false);
+    expect(appConfig.withAndroidDeGoogledVariant(config, {})).toBe(config);
+  });
+
+  test("strips googleServicesFile and marks unifiedPushPreferred without mutating input when enabled", () => {
+    const config: Record<string, unknown> = {
+      android: {
+        package: "com.oneuptime.oncall",
+        googleServicesFile: "./google-services.json",
+      },
+      extra: { existing: true },
+    };
+
+    const result: Record<string, unknown> =
+      appConfig.withAndroidDeGoogledVariant(config, {
+        EXPO_ANDROID_DEGOOGLED: "true",
+      });
+
+    expect(
+      (result["android"] as Record<string, unknown>)["googleServicesFile"],
+    ).toBeUndefined();
+    expect((result["android"] as Record<string, unknown>)["package"]).toBe(
+      "com.oneuptime.oncall",
+    );
+    expect(result["extra"]).toEqual({
+      existing: true,
+      unifiedPushPreferred: true,
+    });
+    expect(
+      (config["android"] as Record<string, unknown>)["googleServicesFile"],
+    ).toBe("./google-services.json");
   });
 });

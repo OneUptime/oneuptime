@@ -117,7 +117,7 @@ Scarica il collector, la configurazione e l'unità, e installali in `/opt/oneupt
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime scrive anche le velocità di swap con cui valuta ogni VM e ogni resour
 
 ### Stato di alimentazione delle VM
 
-Il receiver non invia alcuna metrica sullo stato di alimentazione di una VM. Invia `vcenter.vm.cpu.*` **solo per le VM accese**, quindi OneUptime ricava lo stato da ciò che è arrivato in ogni raccolta: una VM che ha riportato metriche della CPU è **Powered on**; una che ha riportato solo l'uso di memoria e disco è nello stato **Alimentazione spenta** (o sospesa: qui vSphere non distingue i due casi). I template di VM non hanno uno stato di alimentazione. Questo legge **un'intera raccolta alla volta**, ed è per questo che il processor `batch` fornito ha un `send_batch_size` grande e, di proposito, nessun `send_batch_max_size`: una raccolta divisa tra due esportazioni azzererebbe i conteggi dell'inventario e "spegnerebbe" le VM. Mantieni le impostazioni del batch come fornite.
+Il receiver non invia alcuna metrica sullo stato di alimentazione di una VM. Invia `vcenter.vm.cpu.*` **solo per le VM accese**, quindi OneUptime ricava lo stato da ciò che è arrivato in ogni raccolta: una VM che ha riportato metriche della CPU è **Powered on**; una che ha riportato solo l'uso di memoria e disco è nello stato **Alimentazione spenta** (o sospesa: qui vSphere non distingue i due casi). I template di VM non hanno uno stato di alimentazione. Questo legge **un'intera raccolta alla volta**, ed è per questo che `sending_queue.batch` fornito sull'esportatore ha un `min_size` grande e, di proposito, `max_size: 0` (nessun limite): una raccolta divisa tra due esportazioni azzererebbe i conteggi dell'inventario e "spegnerebbe" le VM. Mantieni le impostazioni del batch come fornite.
 
 ## Il vCenter in OneUptime
 
@@ -447,7 +447,7 @@ Esegui di nuovo i comandi di installazione: scaricano la release fissata da ques
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ Poi rimuovi il permesso dell'utente `oneuptime` in vCenter se non ti serve più,
 
 ## Agente IA
 
-Il `docker-compose.yml` dell'agent esegue anche l'**Agente IA VMware**, `oneuptime-vmware-ai-agent` (immagine `oneuptime/resource-ai-agent:release`). Mentre OneUptime AI indaga su un incidente o un avviso in questo vCenter, esegue tramite esso comandi `govc` in sola lettura — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — e, solo se lo consenti, applica correzioni come la riaccensione di una VM. Si registra come il vCenter chiamato `VMWARE_VCENTER_NAME`, come il collector, e compare nella pagina **IA → Agente IA** del vCenter in OneUptime.
+Il `docker-compose.yml` dell'agent esegue anche l'**Agente IA VMware**, `oneuptime-vmware-ai-agent` (immagine `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Mentre OneUptime AI indaga su un incidente o un avviso in questo vCenter, esegue tramite esso comandi `govc` in sola lettura — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — e, solo se lo consenti, applica correzioni come la riaccensione di una VM. Si registra come il vCenter chiamato `VMWARE_VCENTER_NAME`, come il collector, e compare nella pagina **IA → Agente IA** del vCenter in OneUptime.
 
 - **Le indagini IA sono attive per impostazione predefinita.** Appena l'agent si connette, OneUptime AI lo usa per indagare sugli incidenti e sugli avvisi di questo vCenter, e la pagina **Panoramica** del vCenter mostra lo stato dell'agent. Per fermarlo, imposta `ONEUPTIME_AI_INVESTIGATION=false` dove viene eseguito l'agent (**Cambia** sotto **Cosa può fare l'IA**, nella pagina dell'agente IA, mostra come), oppure ometti l'agent.
 - **Il ruolo vSphere è il limite invalicabile.** Le indagini accedono come l'utente **Read-Only** del collector (`VCENTER_USERNAME` / `VCENTER_PASSWORD`), che può leggere e nient'altro. Le correzioni richiedono un utente dell'agente IA il cui ruolo possa accendere, spegnere e reimpostare le VM (`VirtualMachine.Interact.PowerOn`, `PowerOff` e `Reset`), assegnato solo sulle cartelle che l'IA può correggere e impostato come `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`.
@@ -531,7 +531,7 @@ Il log si legge come quello del container, quindi valgono le voci qui sotto. Un 
 :::
 
 :::details Il vCenter risulta disconnesso
-Un vCenter risulta disconnesso quando OneUptime non ha ricevuto nulla da esso per 15 minuti; OneUptime controlla ogni 5 minuti, e il tempo in cui era OneUptime stesso a non ricevere dati non conta. Verifica che il collector sia in esecuzione, che i suoi log non mostrino errori di esportazione e che una raccolta termini entro `VCENTER_COLLECTION_INTERVAL` (vedi la voce sui grandi inventari più sotto). Il vCenter torna connesso con i dati successivi.
+Un vCenter risulta disconnesso quando OneUptime non ha ricevuto nulla da esso per 15 minuti; OneUptime controlla ogni 5 minuti, e il tempo in cui era OneUptime stesso a non ricevere dati non conta. Verifica che il collector sia in esecuzione, che i suoi log non mostrino errori di esportazione e che una raccolta termini entro `VCENTER_COLLECTION_INTERVAL` (vedi la voce sui grandi inventari più sotto). Il vCenter torna connesso con i dati successivi. Un vCenter che una [sonda raccoglie](/docs/telemetry/vmware-agentless) meno spesso di ogni 5 minuti risulta disconnesso solo quando mancano due raccolte di seguito.
 :::
 
 :::details Errori x509 o TLS
@@ -547,7 +547,7 @@ Il ruolo Read-Only è stato assegnato sull'oggetto vCenter senza **Propagate to 
 :::
 
 :::details Ogni VM risulta spenta
-Lo stato di alimentazione di una VM viene ricavato dai datapoint `vcenter.vm.cpu.*` che arrivano nella stessa raccolta dei suoi datapoint di memoria e disco (vedi [Stato di alimentazione delle VM](#stato-di-alimentazione-delle-vm)). Se hai modificato il processor `batch` e aggiunto un `send_batch_max_size`, un inventario grande viene diviso tra più esportazioni e i datapoint della CPU finiscono in una richiesta diversa dal resto: ripristina le impostazioni del batch fornite.
+Lo stato di alimentazione di una VM viene ricavato dai datapoint `vcenter.vm.cpu.*` che arrivano nella stessa raccolta dei suoi datapoint di memoria e disco (vedi [Stato di alimentazione delle VM](#stato-di-alimentazione-delle-vm)). Se hai modificato `sending_queue.batch` e impostato un `max_size` diverso da zero, un inventario grande viene diviso tra più esportazioni e i datapoint della CPU finiscono in una richiesta diversa dal resto: ripristina le impostazioni del batch fornite.
 :::
 
 :::details Un host mostra Non risponde o Nessun uso segnalato

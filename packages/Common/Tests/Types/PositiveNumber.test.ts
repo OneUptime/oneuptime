@@ -38,6 +38,36 @@ describe("PositiveNumber constructor", () => {
       }).toThrowError(BadDataException);
     },
   );
+
+  /*
+   * #12961: the text it could not read, not the NaN it read it as. A
+   * Kubernetes service-link value in REDIS_PORT stopped a probe with
+   * "Invalid number: NaN", which said nothing of what or where (#1720).
+   */
+  test("names the text it could not read as a number", () => {
+    expect(() => {
+      new PositiveNumber("tcp://10.0.0.1:6379");
+    }).toThrow('Invalid number: "tcp://10.0.0.1:6379".');
+
+    expect(() => {
+      new PositiveNumber(" hello ");
+    }).toThrow('Invalid number: "hello".');
+  });
+
+  test("repeats no more than the start of a long text", () => {
+    let message: string = "";
+
+    try {
+      new PositiveNumber("x".repeat(500));
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message.startsWith(`Invalid number: "${"x".repeat(80)}…".`)).toBe(
+      true,
+    );
+    expect(message.length).toBeLessThan(120);
+  });
 });
 
 interface TestCase {

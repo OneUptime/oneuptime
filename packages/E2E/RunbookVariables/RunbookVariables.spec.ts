@@ -541,7 +541,7 @@ test.describe("an SSH step", () => {
     const variables: Locator = page.getByTestId(
       "runbook-step-0-ssh-script-variables",
     );
-    await expect(variables).toContainText("Variables — click to copy");
+    await expect(variables).toContainText("Variables — click to insert");
     await expect(variables.locator("..")).toContainText(
       "Examples — click to insert",
     );
@@ -559,6 +559,18 @@ test.describe("an SSH step", () => {
       page.getByTestId("runbook-step-0-ssh-passphrase"),
     ).toContainText("No passphrase");
     await screenshot(page, "ssh-step-more-fields");
+
+    // Clicking a variable chip inserts its reference straight into the script.
+    const dbHostChip: Locator = variables.getByRole("button", {
+      name: "Insert {{global.variables.DB_HOST}}",
+    });
+    await dbHostChip.click();
+    await expect(dbHostChip).toHaveAttribute("data-insert-state", "inserted");
+    await expect(
+      page.getByRole("textbox", { name: /^Bash script/ }),
+    ).toHaveValue(
+      "sudo systemctl restart pgbouncer\nsystemctl status pgbouncer --no-pager {{global.variables.DB_HOST}}",
+    );
   });
 
   test("signs in with secret variables only, picked by keyboard or mouse", async ({

@@ -394,10 +394,17 @@ export const getPagingLadderDefaultStepsForChannel: (data: {
   );
 };
 
-// One of a member's verified methods, as a ladder names it.
+// One of a member's methods a page reaches, as a ladder names it.
 export interface PagingLadderMethodReference {
   methodColumn: PagingMethodColumn;
   methodId: string;
+  /*
+   * Not verified yet: an SMS or call number an administrator added, which
+   * this self-hosted server pages before its owner verifies it (#11265).
+   * A ladder may name it all the same (#12627); whoever says what a ladder
+   * does says that too.
+   */
+  isUsableUnverified?: boolean | undefined;
 }
 
 // A member's ladder from the project's default, and what it took and left.

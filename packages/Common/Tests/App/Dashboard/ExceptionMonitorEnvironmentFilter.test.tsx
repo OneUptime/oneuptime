@@ -47,7 +47,7 @@ jest.mock(
   },
 );
 
-// The resolved/archived fingerprint lookup the preview runs on mount.
+// Any list of the project's records the form reads: none answered with rows.
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,

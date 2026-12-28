@@ -152,6 +152,64 @@ async function box(locator: Locator): Promise<Box> {
   return found;
 }
 
+// Every field of a card and its grid container, read in one frame.
+async function measureFieldsAndGrid(
+  card: Locator,
+  gridSelector?: string,
+): Promise<{ fields: Array<FieldMeasure>; grid: Box }> {
+  return await card.evaluate(
+    (
+      element: Element,
+      selector?: string,
+    ): { fields: Array<FieldMeasure>; grid: Box } => {
+      const boxOf: (part: Element) => {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      } = (
+        part: Element,
+      ): { x: number; y: number; width: number; height: number } => {
+        const rect: DOMRect = part.getBoundingClientRect();
+        return {
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+        };
+      };
+      const cells: Array<Element> = Array.from(
+        element.querySelectorAll("[data-testid='detail-field']"),
+      );
+      const gridElement: Element = selector
+        ? (element.querySelector(selector) as Element)
+        : (cells[0]!.parentElement as Element);
+
+      return {
+        grid: boxOf(gridElement),
+        fields: cells.map((cell: Element) => {
+          const label: Element | null = cell.querySelector(
+            "[data-testid='detail-label']",
+          );
+          const value: Element = cell.querySelector(
+            "[data-testid='detail-value']",
+          ) as Element;
+          return {
+            cell: boxOf(cell),
+            label: label ? boxOf(label) : null,
+            value: boxOf(value),
+            hasDescription:
+              cell.querySelector("[data-testid='detail-description']") !== null,
+            borderTop: parseFloat(getComputedStyle(cell).borderTopWidth),
+            overflows: (cell as HTMLElement).scrollWidth > cell.clientWidth + 1,
+          };
+        }),
+      };
+    },
+    gridSelector,
+  );
+}
+
 // Every field of a card, measured as drawn.
 async function measureFields(card: Locator): Promise<Array<FieldMeasure>> {
   return await card
@@ -230,10 +288,7 @@ async function expectAlignedRows(card: Locator, where: string): Promise<void> {
     card.getByTestId("detail-field").first(),
     `${where}: fields`,
   ).toBeVisible();
-  const fields: Array<FieldMeasure> = await measureFields(card);
-  const grid: Box = await box(
-    card.getByTestId("detail-field").first().locator("xpath=.."),
-  );
+  const { fields, grid } = await measureFieldsAndGrid(card);
   const rows: Array<Array<FieldMeasure>> = rowsOf(fields);
 
   expect(fields.length, `${where}: fields`).toBeGreaterThan(0);
@@ -424,7 +479,8 @@ test.describe("the maintainer's screenshot: User Settings > Profile", () => {
     await open(page, PROFILE, 1280);
     const card: Locator = cardTitled(page, "Basic Info");
 
-    const [name, email, timezone, language] = (await measureFields(card)) as [
+    const { fields, grid } = await measureFieldsAndGrid(card, "#user-profile");
+    const [name, email, timezone, language] = fields as [
       FieldMeasure,
       FieldMeasure,
       FieldMeasure,
@@ -441,7 +497,6 @@ test.describe("the maintainer's screenshot: User Settings > Profile", () => {
      * Timezone and Language are the second row, side by side, each under the
      * rule that runs the grid's whole width (fu-i18n-larger added Language).
      */
-    const grid: Box = await box(card.locator("#user-profile"));
     expect(timezone.cell.y).toBeGreaterThan(name.cell.y + name.cell.height - 1);
     expect(Math.abs(timezone.label!.y - language.label!.y)).toBeLessThanOrEqual(
       0.5,
@@ -722,12 +777,11 @@ test.describe("columns", () => {
     await open(page, GALLERY, 1440);
 
     // Seven fields in three columns: the seventh fills the third row.
-    const rows: Array<Array<FieldMeasure>> = rowsOf(
-      await measureFields(galleryCard(page, "three")),
+    const { fields, grid } = await measureFieldsAndGrid(
+      galleryCard(page, "three"),
+      "#detail-three",
     );
-    const grid: Box = await box(
-      galleryCard(page, "three").locator("#detail-three"),
-    );
+    const rows: Array<Array<FieldMeasure>> = rowsOf(fields);
 
     expect(
       rows.map((row: Array<FieldMeasure>): number => {

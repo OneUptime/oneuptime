@@ -90,7 +90,7 @@ Os dois primeiros estão na lista de **Criar alerta**; para o terceiro, abra um 
 
 ### Traps
 
-Toda notificação da Sophos é o mesmo trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), com o evento como texto em `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Para alertar sobre um tipo de evento, combine **Trap SNMP recebido (OID do trap)** Igual a `1.3.6.1.4.1.2604.5.1.8.1.1` com **Valor do varbind do trap SNMP** sobre esse varbind, Contém `IPSec` por exemplo. Defina o destino de traps do firewall como SNMP v2c: o receptor de traps da sonda aceita traps v1 e v2c.
+Toda notificação da Sophos é o mesmo trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), com o evento como texto em `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Para alertar sobre um tipo de evento, combine **Trap SNMP recebido (OID do trap)** Igual a `1.3.6.1.4.1.2604.5.1.8.1.1` com **Valor do varbind do trap SNMP** sobre esse varbind, Contém `IPSec` por exemplo. Defina o destino de traps do firewall como SNMP v2c, ou como SNMPv3 com o usuário com que o OneUptime consulta o firewall: o receptor de traps da sonda aceita traps v1, v2c e v3.
 
 ## Extreme Networks (EXOS / Switch Engine e Fabric Engine / VOSS)
 

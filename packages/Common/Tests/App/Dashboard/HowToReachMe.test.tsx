@@ -320,6 +320,11 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/ServerCannotSendPanel";
 import { PAGING_LADDER_DEFAULT_START_COPY } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/PagingLadderWords";
 import {
+  UNVERIFIED,
+  UNVERIFIED_BUT_PAGED_REASON,
+  UNVERIFIED_NOT_SENT_REASONS,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/PagingLadderParts";
+import {
   NOT_SENT_RIGHT_NOW,
   SMS_AND_CALLS_NOT_SENT_COPY,
   STEPS_NOT_SENT_NOW_TEST_ID,
@@ -2750,5 +2755,325 @@ describe("steps this server can't send right now (#9446)", () => {
       await screen.findByTestId("paging-ladder-phone-form"),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("paging-ladder-sms-not-sent")).toBeNull();
+  });
+});
+
+/*
+ * A NUMBER AN ADMINISTRATOR ADDED, NOT VERIFIED YET (#12627): on a
+ * self-hosted server that pages such numbers before they are verified
+ * (#11265), How to Reach Me offers it for a step, marked Unverified where
+ * it is picked and in its step, and saves it. On a server that does not,
+ * it is never offered, and a step already on it says it is not sent.
+ */
+describe("a number an administrator added, not verified yet (#12627)", () => {
+  const ADMIN_CALL: string = "c0000000-0000-4000-8000-000000000031";
+  const MASKED_ADMIN_CALL: string = "+1 ••• ••• 0199";
+
+  // Ana's methods as On-Call Readiness gives them: her email, and the number.
+  const anaMethods: (isUsableUnverified: boolean) => Array<{
+    methodType: string;
+    methodId: string;
+    maskedIdentifier: string;
+    isVerified: boolean;
+    isUsableUnverified?: boolean;
+  }> = (
+    isUsableUnverified: boolean,
+  ): Array<{
+    methodType: string;
+    methodId: string;
+    maskedIdentifier: string;
+    isVerified: boolean;
+    isUsableUnverified?: boolean;
+  }> => {
+    return [
+      {
+        methodType: "Email",
+        methodId: EMAIL,
+        maskedIdentifier: "a•••@example.com",
+        isVerified: true,
+      },
+      {
+        methodType: "Call",
+        methodId: ADMIN_CALL,
+        maskedIdentifier: MASKED_ADMIN_CALL,
+        isVerified: false,
+        ...(isUsableUnverified ? { isUsableUnverified: true } : {}),
+      },
+    ];
+  };
+
+  const renderAna: (isUsableUnverified: boolean) => void = (
+    isUsableUnverified: boolean,
+  ): void => {
+    renderPage({
+      userId: new ObjectID(ANA),
+      person: { displayName: "Ana Lopez", firstName: "Ana" },
+      notificationMethods: anaMethods(isUsableUnverified),
+      isEditable: true,
+    });
+  };
+
+  // The step row that names the number.
+  const adminCallStepRow: () => HTMLElement = (): HTMLElement => {
+    const row: HTMLElement | undefined = screen
+      .getAllByTestId("paging-ladder-step")
+      .find((candidate: HTMLElement): boolean => {
+        return (
+          within(candidate).getByTestId("paging-ladder-method").textContent ===
+          `Phone call: ${MASKED_ADMIN_CALL}`
+        );
+      });
+
+    if (!row) {
+      throw new Error("no step names the number");
+    }
+
+    return row;
+  };
+
+  const EMAIL_AT_ONCE: Array<PagingLadderRule> = rulesFor(CELLS, [
+    step("userEmailId", EMAIL, 0),
+  ]);
+
+  const EMAIL_THEN_ADMIN_CALL: Array<PagingLadderRule> = rulesFor(CELLS, [
+    step("userEmailId", EMAIL, 0),
+    step("userCallId", ADMIN_CALL, 5),
+  ]);
+
+  test("with the server paging it, an admin puts Ana's number on her ladder: offered and drawn marked Unverified, and saved", async () => {
+    givenRules(EMAIL_AT_ONCE);
+    renderAna(true);
+
+    await screen.findByTestId("paging-ladder");
+    fireEvent.click(screen.getByTestId("paging-ladder-add-step-button"));
+
+    const option: HTMLElement = screen.getByTestId(
+      `paging-ladder-add-option-userCallId:${ADMIN_CALL}`,
+    );
+    expect(option).toHaveTextContent(`Phone call: ${MASKED_ADMIN_CALL}`);
+
+    // Said where it is picked: Unverified, in the tone of a number that is paged.
+    const menuMark: HTMLElement = within(option).getByTestId(
+      "paging-ladder-unverified-mark",
+    );
+    expect(menuMark).toHaveTextContent(UNVERIFIED);
+    expect(menuMark).toHaveAttribute("data-paged", "true");
+
+    fireEvent.click(option);
+
+    expect(drawnSteps()).toEqual([
+      { wait: "At once", methods: ["Email: a•••@example.com"] },
+      {
+        wait: "After 5 minutes",
+        methods: [`Phone call: ${MASKED_ADMIN_CALL}`],
+      },
+    ]);
+
+    // And in its step, with why it is paged all the same.
+    const stepMark: HTMLElement = within(adminCallStepRow()).getByTestId(
+      "paging-ladder-unverified-mark",
+    );
+    expect(stepMark).toHaveAttribute("data-paged", "true");
+    expect(stepMark).toHaveTextContent(UNVERIFIED);
+    expect(stepMark).toHaveTextContent(UNVERIFIED_BUT_PAGED_REASON);
+    // Only the number is marked: her email is verified.
+    expect(screen.getAllByTestId("paging-ladder-unverified-mark")).toHaveLength(
+      1,
+    );
+
+    givenRules(EMAIL_THEN_ADMIN_CALL);
+    fireEvent.click(screen.getByTestId("paging-ladder-save"));
+
+    await waitFor(() => {
+      expect(saveMock).toHaveBeenCalledTimes(1);
+    });
+    expect(saveMock).toHaveBeenCalledWith({
+      userId: new ObjectID(ANA),
+      steps: [step("userEmailId", EMAIL, 0), step("userCallId", ADMIN_CALL, 5)],
+    });
+    await screen.findByTestId("paging-ladder-saved");
+
+    // Read back, the step still says it.
+    expect(
+      within(adminCallStepRow()).getByTestId("paging-ladder-unverified-mark"),
+    ).toHaveAttribute("data-paged", "true");
+  });
+
+  test("a step's Add offers it too, beside the ways already in that step", async () => {
+    givenRules(EMAIL_AT_ONCE);
+    renderAna(true);
+
+    await screen.findByTestId("paging-ladder");
+    fireEvent.click(
+      within(stepGroup(0)).getByTestId("paging-ladder-add-to-step"),
+    );
+
+    expect(
+      screen.getByTestId(`paging-ladder-add-option-userCallId:${ADMIN_CALL}`),
+    ).toBeInTheDocument();
+  });
+
+  test("with the server not paging it, Ana's number is never offered, and a step already on it is marked as not sent, with why", async () => {
+    givenRules(EMAIL_THEN_ADMIN_CALL);
+    renderAna(false);
+
+    await screen.findByTestId("paging-ladder");
+
+    const stepMark: HTMLElement = within(adminCallStepRow()).getByTestId(
+      "paging-ladder-unverified-mark",
+    );
+    expect(stepMark).toHaveAttribute("data-paged", "false");
+    expect(stepMark).toHaveTextContent(UNVERIFIED);
+    expect(stepMark).toHaveTextContent(
+      UNVERIFIED_NOT_SENT_REASONS["userCallId"]!,
+    );
+
+    fireEvent.click(screen.getByTestId("paging-ladder-add-step-button"));
+    expect(
+      screen.queryByTestId(`paging-ladder-add-option-userCallId:${ADMIN_CALL}`),
+    ).not.toBeInTheDocument();
+    expect(offeredMethods()).toEqual(["Email: a•••@example.com"]);
+  });
+
+  test("the project's default ladder uses Ana's number while the server pages it", async () => {
+    givenRules(EMAIL_AT_ONCE, [
+      { channel: OnCallPageChannel.Email, notifyAfterMinutes: 0 },
+      { channel: OnCallPageChannel.Call, notifyAfterMinutes: 5 },
+    ]);
+    renderAna(true);
+
+    await screen.findByTestId("paging-ladder");
+    fireEvent.click(screen.getByTestId("paging-ladder-start-from-default"));
+
+    expect(drawnSteps()).toEqual([
+      { wait: "At once", methods: ["Email: a•••@example.com"] },
+      {
+        wait: "After 5 minutes",
+        methods: [`Phone call: ${MASKED_ADMIN_CALL}`],
+      },
+    ]);
+    // Nothing of the default is left out.
+    expect(
+      screen.queryByTestId("paging-ladder-default-left-out"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("the project's default ladder leaves Ana's number out while the server does not page it, and says so", async () => {
+    givenRules(
+      [],
+      [
+        { channel: OnCallPageChannel.Email, notifyAfterMinutes: 0 },
+        { channel: OnCallPageChannel.Call, notifyAfterMinutes: 5 },
+      ],
+    );
+    renderAna(false);
+
+    await screen.findByTestId("paging-ladder");
+    fireEvent.click(screen.getByTestId("paging-ladder-start-from-default"));
+
+    expect(drawnSteps()).toEqual([
+      { wait: "At once", methods: ["Email: a•••@example.com"] },
+    ]);
+    expect(
+      screen.getByTestId("paging-ladder-default-left-out"),
+    ).toHaveTextContent("Ana has not verified");
+  });
+
+  describe("on your own page", () => {
+    // Your email, and a number an administrator added for you.
+    const myMethods: (
+      isUsableUnverified: boolean,
+    ) => Array<PagingMethodChoice> = (
+      isUsableUnverified: boolean,
+    ): Array<PagingMethodChoice> => {
+      return [
+        choice("userEmailId", EMAIL, "Email", "me@example.com"),
+        {
+          ...choice("userCallId", ADMIN_CALL, "Call", "+15550199", false),
+          ...(isUsableUnverified ? { isUsableUnverified: true } : {}),
+        },
+      ];
+    };
+
+    test("while the server pages it, it can be a step, marked Unverified, and is still offered to verify", async () => {
+      loadMethodsMock.mockResolvedValue(myMethods(true));
+      givenRules(EMAIL_AT_ONCE);
+      renderPage();
+
+      await screen.findByTestId("paging-ladder");
+      fireEvent.click(screen.getByTestId("paging-ladder-add-step-button"));
+
+      const option: HTMLElement = screen.getByTestId(
+        `paging-ladder-add-option-userCallId:${ADMIN_CALL}`,
+      );
+      expect(
+        within(option).getByTestId("paging-ladder-unverified-mark"),
+      ).toHaveTextContent(UNVERIFIED);
+
+      fireEvent.click(option);
+      expect(drawnSteps()[1]).toEqual({
+        wait: "After 5 minutes",
+        methods: ["Phone call: +15550199"],
+      });
+
+      // Verifying it is still the way to stop being told it is unverified.
+      const notVerified: HTMLElement = screen.getByTestId(
+        "paging-ladder-not-verified",
+      );
+      expect(
+        within(notVerified).getByTestId("paging-ladder-verify"),
+      ).toBeInTheDocument();
+    });
+
+    test("as your only way to be reached, an empty ladder offers to start with it, not to set something up first", async () => {
+      loadMethodsMock.mockResolvedValue([
+        {
+          ...choice("userCallId", ADMIN_CALL, "Call", "+15550199", false),
+          isUsableUnverified: true,
+        },
+      ]);
+      givenRules([]);
+      renderPage();
+
+      expect(
+        await screen.findByTestId("paging-ladder-add-first"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("paging-ladder-no-methods"),
+      ).not.toBeInTheDocument();
+    });
+
+    test("while the server does not page it, it is not offered, as any number waiting for its code", async () => {
+      loadMethodsMock.mockResolvedValue(myMethods(false));
+      givenRules(EMAIL_AT_ONCE);
+      renderPage();
+
+      await screen.findByTestId("paging-ladder");
+      fireEvent.click(screen.getByTestId("paging-ladder-add-step-button"));
+
+      expect(
+        screen.queryByTestId(
+          `paging-ladder-add-option-userCallId:${ADMIN_CALL}`,
+        ),
+      ).not.toBeInTheDocument();
+    });
+
+    test("a project that asks for a phone does not ask again while the server pages the number", () => {
+      const base: Parameters<typeof getWaysToOffer>[0] = {
+        methods: myMethods(true),
+        isPushTurnedOff: false,
+        isPhoneMethodRequired: true,
+        browserPushProblem: null,
+        thisBrowserDeviceId: null,
+      };
+
+      expect(getWaysToOffer(base).isPhoneAsked).toBe(false);
+      // Not paged: the project's ask still stands, and Verify answers it.
+      expect(
+        getWaysToOffer({ ...base, methods: myMethods(false) }).isPhoneAsked,
+      ).toBe(true);
+      // A number at all: no phone to add, either way.
+      expect(getWaysToOffer(base).isPhoneOffered).toBe(false);
+    });
   });
 });

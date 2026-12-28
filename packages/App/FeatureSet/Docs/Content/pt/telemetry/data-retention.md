@@ -86,7 +86,7 @@ Serviços, hosts, clusters Kubernetes, hosts Docker e Podman, clusters Docker Sw
 ### Quando o plano ou a licença não inclui mais as substituições
 
 - **Em uma instalação de hospedagem própria**, as substituições deixam de valer quando o teste Enterprise ou o período de carência termina sem uma licença. A telemetria nova é mantida pelo padrão do projeto, os cartões ficam somente leitura e nada do que você definiu é excluído: ative uma licença e elas voltam a valer. Veja [Edição Enterprise](/docs/self-hosted/enterprise#quando-uma-licença-expira-ou-está-ausente).
-- **No OneUptime Cloud**, uma substituição que um teste deixou definida continua valendo abaixo do plano Scale. A página dela a mostra sob o cartão de upgrade, com um botão **Remover substituição** que funciona em todos os planos. Definir uma substituição de novo exige o plano Scale.
+- **No OneUptime Cloud**, uma substituição que um teste ou um plano superior deixou definida continua valendo abaixo do plano Scale, e a telemetria é cobrada pelos dias que ela define. Você pode removê-la em todos os planos: clique em **Remover substituição** sob o cartão de upgrade. A do projeto fica em **Mais configurações** de **Retenção de dados**, e a de um serviço ou recurso, em **Mais configurações** na sua página **Configurações**. Pela API, defina `telemetryRetentionConfig` como `null` e, em um serviço ou recurso, também `retainTelemetryDataForDays`. Definir uma substituição de novo, mesmo com menos dias, exige o plano Scale.
 
 ## Outros dados com retenção própria
 
@@ -97,10 +97,24 @@ Serviços, hosts, clusters Kubernetes, hosts Docker e Podman, clusters Docker Sw
 | Métricas de monitores, e as métricas que os SLOs registram | 30 dias, salvo alteração | Em uma instalação de hospedagem própria, **Retenção de Métricas do Monitor (Dias)** no Admin Dashboard |
 | [Uso de telemetria](/docs/telemetry/usage), uma contagem por recurso, sinal e dia | 120 dias, salvo alteração | Em uma instalação de hospedagem própria, **Retenção do Uso de Telemetria (Dias)** no Admin Dashboard |
 | Incidentes e alertas resolvidos, com suas linhas do tempo, notas e arquivos | Até o projeto escolher um período | **Incidentes → Configurações → Retenção de dados** e **Alertas → Configurações → Retenção de dados**: veja [Retenção de dados](/docs/incidents/settings#retenção-de-dados). Em uma instalação de hospedagem própria, **Manter por no máximo** no Admin Dashboard sujeita todos os projetos a um limite |
+| Logs de notificação: e-mails, SMS, chamadas, notificações push, webhooks e mensagens de WhatsApp, Telegram e do espaço de trabalho | 30 dias, salvo alteração; 3 dias no OneUptime Cloud | Em uma instalação de hospedagem própria, **Logs de notificação** no Admin Dashboard |
+| Logs de execução: execuções de fluxos de trabalho, execuções de políticas de plantão e os chamados que enviaram, execuções de pipelines de dados e registros de IA | 90 dias, salvo alteração; no OneUptime Cloud, 30 dias, e 90 para execuções de pipelines de dados | Em uma instalação de hospedagem própria, **Logs de execução** no Admin Dashboard |
+| A verificação por trás de cada incidente, alerta e mudança de status de um monitor, como **Ver registros** a mostra | Na íntegra por 90 dias, salvo alteração, 90 dias no OneUptime Cloud; depois, apenas seu resumo: código de status, tempo de resposta e os critérios que atendeu | Em uma instalação de hospedagem própria, **Verificações completas** no Admin Dashboard |
+| As tarefas de código, as investigações de incidentes e alertas e os chats do OneUptime AI, com cada passo que a IA deu | 90 dias, salvo alteração, 90 dias no OneUptime Cloud, contados a partir da última mensagem de uma tarefa ou chat; o que ainda está em andamento é mantido, assim como uma tarefa cujo pedido de pull está aberto ou cuja correção mesclada ainda está sendo verificada em produção | Em uma instalação de hospedagem própria, **Tarefas, investigações e chats** no Admin Dashboard |
+| As mudanças de status de cada monitor, com a verificação por trás de cada uma, e seu feed | Todas, salvo alteração; no OneUptime Cloud, os itens do feed por 3 anos | Em uma instalação de hospedagem própria, **Mudanças de status** no Admin Dashboard |
+
+### Histórico de status dos monitores
+
+O tempo de atividade, as páginas de status e os SLOs são calculados a partir das mudanças de status de cada monitor, por isso todas são mantidas até que um administrador escolha uma duração em **Histórico de status dos monitores** no Admin Dashboard: 400 dias, ou 2, 3 ou 5 anos. Depois, todos os dias:
+
+- Cada mudança de status que terminou há mais tempo que isso é excluída, com a verificação por trás dela, assim como cada item mais antigo do feed de um monitor.
+- O status atual de um monitor, e cada mudança que cobre parte dos últimos 90 dias, sempre permanecem, para que as páginas de status, as visões gerais dos monitores e os grupos de monitores nunca percam um dia que mostram.
+- Cada duração é maior que os 366 dias que um SLO pode olhar para trás, então um SLO mede o mesmo.
+- O tempo de atividade de um intervalo que começa antes da mudança mais antiga mantida conta só o tempo que as mudanças mantidas cobrem, e a linha do tempo de status de um monitor começa nessa mudança.
 
 ## Quanto custa a retenção
 
-- **No OneUptime Cloud**, a telemetria é cobrada por GB ingerido, e o preço por GB inclui 15 dias de retenção. Uma retenção mais longa custa proporcionalmente mais: 30 dias custam o dobro por GB que 15. Uma retenção mais curta custa proporcionalmente menos, mas uma retenção de menos de 7 dias é cobrada como 7 dias. **Configurações do projeto → Telemetria e APM → Uso** mostra, dia a dia, quanto cada serviço enviou e por quanto tempo isso é mantido.
+- **No OneUptime Cloud**, a telemetria é cobrada por GB ingerido, e o preço por GB inclui 15 dias de retenção. Uma retenção mais longa custa proporcionalmente mais: 30 dias custam o dobro por GB que 15. Uma retenção mais curta custa proporcionalmente menos, mas uma retenção de menos de 7 dias é cobrada como 7 dias. Cada entrada é cobrada pelos dias em que é mantida: um tipo de telemetria, uma gravidade de registro, um status de span ou um serviço que você mantém por mais tempo custa mais que o restante, e o que você mantém por menos tempo custa menos. Uma exceção não custa mais quando é mantida por mais tempo com o registro ou o span de onde veio. Uma substituição que um teste ou um plano superior deixou definida também conta, até que você [a remova](#quando-o-plano-ou-a-licença-não-inclui-mais-as-substituições). **Configurações do projeto → Telemetria e APM → Uso** mostra, dia a dia, quanto cada serviço enviou e por quanto tempo isso é mantido.
 - **Na hospedagem própria**, a telemetria fica no ClickHouse, e a retenção multiplica o disco dele. Veja [Dimensionamento](/docs/installation/sizing#a-retenção-e-como-ela-afeta-o-armazenamento).
 
 A telemetria de que você não precisa não custa nada se nunca for armazenada: os [Filtros de descarte e regras de mascaramento](/docs/telemetry/drop-filters-and-scrub-rules) a descartam quando ela chega.
@@ -116,7 +130,7 @@ As substituições de retenção exigem a Edição Enterprise em uma instalaçã
 :::
 
 :::details O espaço em disco volta um dia depois que os dados expiram
-As entradas expiradas deixam de aparecer em pesquisas, gráficos e listas assim que expiram. No disco, os registros e as métricas são excluídos na primeira meia-noite depois disso, então o espaço deles volta até um dia depois.
+As entradas expiradas deixam de aparecer em pesquisas, gráficos e listas assim que expiram. No disco, os registros, as métricas, os traços, as exceções e os perfis são excluídos na primeira meia-noite depois disso, então o espaço deles volta até um dia depois.
 :::
 
 ## Próximos passos

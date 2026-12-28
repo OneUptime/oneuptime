@@ -24,6 +24,7 @@ import TableEmptyState, {
 } from "Common/UI/Components/Table/TableEmptyState";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import API from "Common/UI/Utils/API/API";
+import { AppVersion } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -73,7 +74,7 @@ export const KUBERNETES_COST_DOCS_ROUTE: string =
   "/docs/en/telemetry/kubernetes-cost";
 
 export const KUBERNETES_COST_ENABLE_COMMAND: string =
-  getKubernetesAgentUpgradeCommand(["--set cost.enabled=true"]);
+  getKubernetesAgentUpgradeCommand(["--set cost.enabled=true"], AppVersion);
 
 // How long a load stands before a page refresh reads the cost again.
 export const COST_OVERVIEW_RELOAD_AFTER_MS: number = 5 * 60 * 1000;

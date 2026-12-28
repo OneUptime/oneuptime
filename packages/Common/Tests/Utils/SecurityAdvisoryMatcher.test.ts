@@ -15,6 +15,7 @@ import {
   UpdateStatus,
 } from "../../Types/UpdateCheck/UpdateStatus";
 import { JSONObject } from "../../Types/JSON";
+import { ReleaseChannel } from "../../Types/UpdateCheck/ReleaseChannel";
 import { SeededRandom, seededRandom } from "../Helpers/SeededRandom";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -642,6 +643,11 @@ describe("what an installation is told", () => {
       latestVersionPublishedAt: "2026-10-20T00:00:00.000Z",
       isUpdateAvailable: true,
       isMajorUpgrade: false,
+      // Nothing read yet of the releases in between.
+      breakingChanges: [],
+      breakingChangeCount: 0,
+      areBreakingChangesKnown: false,
+      newerReleaseSince: null,
       recommendedVersion: "14.0.80",
       advisories: [
         {
@@ -809,5 +815,209 @@ describe("what an installation is told", () => {
     expect(status.lastCheckFailure).toBeNull();
     expect(status.latestVersionCheckedAt).toBeNull();
     expect(status.latestVersionPublishedAt).toBeNull();
+  });
+});
+
+/*
+ * #12895: on the stable channel, the latest release is the newest stable
+ * one, and the status says so; one read for the other channel is none.
+ */
+describe("the release channel the installation follows", () => {
+  test("the stable channel's release is offered, and the status names the channel", () => {
+    const status: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      latestVersion: "14.0.70",
+      channel: ReleaseChannel.Stable,
+      latestVersionChannel: "stable",
+    });
+
+    expect(status.state).toBe(UpdateState.UpdateAvailable);
+    expect(status.latestVersion).toBe("14.0.70");
+    expect(status.channel).toBe(ReleaseChannel.Stable);
+  });
+
+  test("a release read for the other channel - before the channel changed - is none", () => {
+    const toStable: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      channel: ReleaseChannel.Stable,
+      latestVersionChannel: null,
+    });
+
+    expect(toStable.latestVersion).toBeNull();
+    expect(toStable.isUpdateAvailable).toBe(false);
+    expect(toStable.state).toBe(UpdateState.Unknown);
+
+    const toRelease: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      channel: ReleaseChannel.Release,
+      latestVersionChannel: "stable",
+    });
+
+    expect(toRelease.latestVersion).toBeNull();
+  });
+
+  test("the release channel's status names no channel, as before there were channels", () => {
+    expect(
+      SecurityAdvisoryMatcher.buildUpdateStatus(baseStatusData()),
+    ).not.toHaveProperty("channel");
+    expect(
+      SecurityAdvisoryMatcher.buildUpdateStatus({
+        ...baseStatusData(),
+        channel: ReleaseChannel.Release,
+        latestVersionChannel: "release",
+      }),
+    ).not.toHaveProperty("channel");
+  });
+
+  test("a security fix newer than the stable release is still the one to upgrade to", () => {
+    const status: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      currentVersion: "14.0.60",
+      latestVersion: "14.0.62",
+      channel: ReleaseChannel.Stable,
+      latestVersionChannel: "stable",
+      advisories: [
+        SecurityAdvisoryUtil.toJSON(
+          advisory([
+            {
+              vulnerableVersionRange: "<= 14.0.66",
+              patchedVersions: "14.0.67",
+            },
+          ]),
+        ),
+      ],
+    });
+
+    expect(status.state).toBe(UpdateState.SecurityUpdate);
+    expect(status.recommendedVersion).toBe("14.0.67");
+  });
+});
+
+/*
+ * The breaking changes between the version that runs and the latest
+ * (#12885), from the releases the update check read above it.
+ */
+describe("the breaking changes in between", () => {
+  // Read with 14.0.60 running, when 14.0.80 was the latest.
+  const READ: JSONObject = {
+    readAbove: "14.0.60",
+    newestRead: "14.0.80",
+    isComplete: true,
+    releases: [
+      {
+        version: "14.0.80",
+        publishedAt: "2026-10-20T00:00:00.000Z",
+        breakingChanges: [],
+      },
+      {
+        version: "14.0.70",
+        publishedAt: "2026-10-05T00:00:00.000Z",
+        breakingChanges: [
+          "Helm: The chart needs Kubernetes 1.29 (#12001)",
+          "Retention: Run logs are deleted after 90 days (b278bcf)",
+        ],
+      },
+      {
+        version: "14.0.65",
+        publishedAt: "2026-09-20T00:00:00.000Z",
+        breakingChanges: ["SSO: Sign-in needs the IdP's certificate (#11900)"],
+      },
+      {
+        version: "14.0.61",
+        publishedAt: "2026-09-10T00:00:00.000Z",
+        breakingChanges: [],
+      },
+    ],
+  };
+
+  test("lists each release's, newest first, and counts them", () => {
+    const status: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      newerReleases: READ,
+    });
+
+    expect(status.state).toBe(UpdateState.UpdateAvailable);
+    expect(status.breakingChanges).toEqual([
+      {
+        version: "14.0.70",
+        breakingChanges: [
+          "Helm: The chart needs Kubernetes 1.29 (#12001)",
+          "Retention: Run logs are deleted after 90 days (b278bcf)",
+        ],
+      },
+      {
+        version: "14.0.65",
+        breakingChanges: ["SSO: Sign-in needs the IdP's certificate (#11900)"],
+      },
+    ]);
+    expect(status.breakingChangeCount).toBe(3);
+    expect(status.areBreakingChangesKnown).toBe(true);
+    // The first release above 14.0.60 came out then.
+    expect(status.newerReleaseSince).toBe("2026-09-10T00:00:00.000Z");
+  });
+
+  test("only those above the version that runs: after an upgrade the read still serves", () => {
+    const status: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+      ...baseStatusData(),
+      currentVersion: "14.0.65",
+      newerReleases: READ,
+    });
+
+    expect(status.breakingChangeCount).toBe(2);
+    expect(
+      status.breakingChanges.map((release: { version: string }) => {
+        return release.version;
+      }),
+    ).toEqual(["14.0.70"]);
+    expect(status.areBreakingChangesKnown).toBe(true);
+    expect(status.newerReleaseSince).toBe("2026-10-05T00:00:00.000Z");
+  });
+
+  test("a read that is not the whole range says it does not know, never that there are none", () => {
+    for (const stored of [
+      undefined,
+      null,
+      "nonsense",
+      // Read before 14.0.80 came out.
+      { ...READ, newestRead: "14.0.70" },
+      // Read above a newer version, before a rollback.
+      { ...READ, readAbove: "14.0.65" },
+      // Cut short.
+      { ...READ, isComplete: false },
+    ]) {
+      const status: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+        ...baseStatusData(),
+        newerReleases: stored,
+      });
+
+      expect(status.areBreakingChangesKnown).toBe(false);
+      expect(status.newerReleaseSince).toBeNull();
+    }
+  });
+
+  test("none with no update to take, the check off, or on OneUptime Cloud", () => {
+    for (const data of [
+      { currentVersion: "14.0.80" },
+      { isUpdateCheckDisabled: true },
+      { isSelfHosted: false },
+    ] as Array<Partial<BuildUpdateStatusData>>) {
+      const status: UpdateStatus = SecurityAdvisoryMatcher.buildUpdateStatus({
+        ...baseStatusData(),
+        newerReleases: READ,
+        ...data,
+      });
+
+      expect({
+        breakingChanges: status.breakingChanges,
+        breakingChangeCount: status.breakingChangeCount,
+        areBreakingChangesKnown: status.areBreakingChangesKnown,
+        newerReleaseSince: status.newerReleaseSince,
+      }).toEqual({
+        breakingChanges: [],
+        breakingChangeCount: 0,
+        areBreakingChangesKnown: false,
+        newerReleaseSince: null,
+      });
+    }
   });
 });

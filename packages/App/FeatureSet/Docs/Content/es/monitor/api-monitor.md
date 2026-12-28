@@ -14,7 +14,7 @@ Un monitor de API llama a un endpoint HTTP según una programación, con el mét
 
 ## Cómo funciona
 
-En cada comprobación, una sonda envía la solicitud, sigue las redirecciones y registra el código de estado, el tiempo de respuesta, los encabezados y el cuerpo. Una solicitud que falla, agota el tiempo de espera, responde con un estado `4xx` o `5xx`, o tarda más de 10 segundos se vuelve a intentar, hasta el número de reintentos que permita. Después, OneUptime pasa el resultado por los criterios del monitor.
+En cada comprobación, una sonda envía la solicitud, sigue las redirecciones y registra el código de estado, el tiempo de respuesta, los encabezados y el cuerpo. Una solicitud que falla, agota el tiempo de espera, responde con un estado `4xx` o `5xx`, o tarda más de 10 segundos se vuelve a intentar, hasta el número de reintentos que permita. No ocurre si los criterios del monitor aceptan esa respuesta tal como es. Después, OneUptime pasa el resultado por los criterios del monitor.
 
 ```mermaid title="Una comprobación de una API"
 sequenceDiagram
@@ -35,7 +35,7 @@ Una sonda que ha perdido su propia conexión de red no informa de ningún result
 ## Antes de empezar
 
 - **Un rol que pueda crear monitores**: Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de monitores o Miembro de monitores, o un rol personalizado con el permiso Create Monitor.
-- **Una sonda que pueda llegar a la API.** Las sondas predeterminadas de su proyecto se eligen para cada monitor nuevo. Si un cortafuegos protege la API, permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Una API en una red privada necesita una [sonda personalizada](/docs/probe/custom-probe) dentro de esa red, con permiso para llegar a direcciones privadas: consulte [Acceso a red privada](/docs/self-hosted/private-network-access).
+- **Una sonda que pueda llegar a la API.** Las sondas predeterminadas de su proyecto se eligen para cada monitor nuevo. Si un cortafuegos protege la API, permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Las comprobaciones llevan el `User-Agent` `OneUptime-Probe/<version>`, salvo que el monitor defina uno propio, así que un filtro de bots puede dejarlas pasar por el nombre `OneUptime-Probe`. Cualquier cliente puede enviar ese nombre, así que guíate por las direcciones donde las conozcas. Una API en una red privada necesita una [sonda personalizada](/docs/probe/custom-probe) dentro de esa red, con permiso para llegar a direcciones privadas: consulte [Acceso a red privada](/docs/self-hosted/private-network-access).
 - **Credenciales como secretos de monitor.** Si la API necesita una clave o un token, guárdelo primero como [secreto de monitor](/docs/monitor/monitor-secrets), para que el monitor solo contenga una referencia a él.
 
 ## Crear un monitor de API
@@ -98,7 +98,7 @@ Use `{{random}}` de la misma manera: `https://api.example.com/health?nocache={{r
 
 ### Tipo de solicitud de API
 
-El método HTTP que se envía. **GET** es el predeterminado; los otros son **POST**, **PUT**, **PATCH**, **DELETE** y **HEAD**. Si una solicitud **HEAD** recibe un estado `4xx` o `5xx`, la sonda la repite como `GET`.
+El método HTTP que se envía. **GET** es el predeterminado; los otros son **POST**, **PUT**, **PATCH**, **DELETE** y **HEAD**. Si una solicitud **HEAD** recibe un estado `4xx` o `5xx`, la sonda la repite como `GET`. Cuando un servidor responde a `HEAD` con `405` o `501`, ese monitor envía `GET` directamente durante la hora siguiente.
 
 ### Más campos
 
@@ -150,9 +150,9 @@ El certificado de cliente solo se presenta mientras la solicitud se mantiene en 
 
 #### Reintentos y tiempos de espera
 
-**Reintentos en caso de fallo** cuenta los reintentos _después_ del primer intento, así que `0` ejecuta la comprobación una vez y `2` hasta tres veces. Si se deja en blanco, usa el valor predeterminado de la sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` de la sonda indique otra cosa. La sonda espera un segundo entre intentos, y cada intento recibe el **Tiempo de espera de la solicitud (segundos)** completo.
+**Reintentos en caso de fallo** cuenta los reintentos _después_ del primer intento, así que `0` ejecuta la comprobación una vez y `2` hasta tres veces. Si se deja en blanco, usa el valor predeterminado de la sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` de la sonda indique otra cosa. La sonda espera un segundo entre intentos. Una comprobación debe caber en el 90 % del intervalo de monitoreo: cada intento recibe el **Tiempo de espera de la solicitud (segundos)** completo, o el tiempo que queda cuando es menor, y un intento fallido solo se reintenta cuando queda tiempo para otro igual de largo. Un monitor que se comprueba cada minuto, con el valor predeterminado de 60 segundos, recibe un solo intento de 54 segundos cuando nada responde.
 
-Estos fallos se reintentan: errores de conexión, tiempos de espera agotados, respuestas `4xx` y `5xx`, y respuestas más lentas que 10 segundos. Estos no, porque reintentar no los cambia: una URL no válida o bloqueada, más de 10 redirecciones y una respuesta de más de 512 KiB.
+Estos fallos se reintentan: errores de conexión, tiempos de espera agotados, respuestas `4xx` y `5xx`, y respuestas más lentas que 10 segundos. Estos no, porque reintentar no los cambia: una URL no válida o bloqueada, más de 10 redirecciones y una respuesta de más de 512 KiB. Tampoco un estado `4xx` o `5xx` que sus criterios cuentan como en línea, como el `401` de una página tras un inicio de sesión o el `404` de una dirección que debe seguir sin existir. Una respuesta más lenta que 10 segundos solo se reintenta cuando un criterio lee el tiempo de respuesta.
 
 ## Criterios de monitoreo
 
@@ -232,7 +232,7 @@ Para superar un reinicio, active **Evaluar estos criterios durante un periodo de
 ## Solución de problemas
 
 :::details La API responde a mis solicitudes, pero el monitor está sin conexión
-La sonda recibió una respuesta distinta a la suya. La causa raíz del incidente, y **Registros de monitoreo** en el monitor, muestran lo que vio la sonda. Compruebe que la sonda envía lo que la API espera: el método, el encabezado `Authorization`, el cuerpo. Un cortafuegos o un limitador de tasa delante de la API también puede bloquear las sondas: permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses).
+La sonda recibió una respuesta distinta a la suya. La causa raíz del incidente, y **Registros de monitoreo** en el monitor, muestran lo que vio la sonda. Compruebe que la sonda envía lo que la API espera: el método, el encabezado `Authorization`, el cuerpo. Un cortafuegos o un limitador de tasa delante de la API también puede bloquear las sondas: permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Un filtro de bots también puede dejar pasar las comprobaciones por el `User-Agent` que llevan, `OneUptime-Probe/<version>`.
 :::
 
 :::details El monitor envía `{{monitorSecrets.NAME}}` literalmente

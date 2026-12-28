@@ -144,13 +144,23 @@ production header and nav bar, as App.tsx does (`HeaderFixture.js`): the
 Glossary (`/docs/glossary/<lang>.json`), the docs search and the project's
 people (`POST /team-member/search-members`) are answered in the page,
 nothing is sent, and a new tab's and Ask AI's openings are counted on
-`window.__headerFixture`. `?as=admin` (a Project Admin, the default) or
-`?as=reader` (who reads services alone) is who is searching. On a phone the
-menu has Search at the top and Help folded at the bottom, which opens How
-OneUptime works; on a laptop the header's Help does, and the keys open
-Search. Search finds a Glossary term by its name in the reader's language
-and opens it on the Glossary page in a new tab, offers Ask AI a question
-nothing answers, offers a Project Admin Create Status Page (its list with
+`window.__headerFixture`, as are the searches Search reports found nothing
+(`SearchFoundNothing`). `?as=admin` (a Project Admin, the default) or
+`?as=reader` (who reads services alone) is who is searching, `?docs=held`
+holds every docs search's answer until the spec gives it
+(`window.__answerHeldDocsSearches()`), and `?members=held` holds every
+teammate search's answer until the spec gives it
+(`window.__answerHeldMemberSearches()`). On a phone the menu has Search at
+the top and Help folded at the bottom, which opens How OneUptime works; on
+a laptop the header's Help does, and the keys open Search. Search finds a
+Glossary term by its name in the reader's language and opens it on the
+Glossary page in a new tab, offers Ask AI a question nothing answers (taken
+once Search has searched for it and reported that it found nothing, while
+the docs are still searched, #13528, and after typing a question over words
+that already found a teammate while the new teammate and docs searches are
+still held: the stale row is dropped at once so Enter asks AI instead of
+opening the stale row, #13537), offers a Project Admin Create Status Page
+(its list with
 `?create=1`, #7035) and finds a teammate under Users with their email
 (#7036), and offers someone who reads services alone neither, never asking
 for the people. Every panel stays inside the window with nothing scrolling

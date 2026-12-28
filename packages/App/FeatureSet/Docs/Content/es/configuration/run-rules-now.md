@@ -17,6 +17,7 @@ flowchart TB
 - **Reglas de etiquetas** y **Reglas del propietario**, para cada recurso que las tiene: monitores, incidentes, episodios de incidentes, alertas, episodios de alertas, eventos de mantenimiento, páginas de estado, servicios, hosts, clústeres de Kubernetes, hosts de Docker, clústeres de Docker Swarm, hosts de Podman, clústeres de Proxmox, nubes de OpenStack, vCenters de VMware, pools de XCP-ng, clústeres de Ceph, cabinas de almacenamiento, bases de datos, almacenes de datos, tablas, canalizaciones, colas, flotas de IoT, funciones serverless, recursos en la nube, aplicaciones RUM, paneles, políticas de guardia, horarios de guardia, políticas de llamadas entrantes, workflows, runbooks, dispositivos de red y SLO.
 - **Reglas de privacidad**, para incidentes, alertas, episodios de incidentes y episodios de alertas.
 - **Reglas de monitores** en una página de estado. Ya resincronizan la página cada vez que se guarda una regla; ejecutar una la resincroniza al momento.
+- **Reglas de grupos de monitores** en una página de estado, cuando el proyecto tiene activados los grupos de monitores. Como las reglas de monitores, resincronizan la página cada vez que se guarda una regla; ejecutar una la resincroniza al momento.
 - **Reglas de monitores** en un SLO. Ya resincronizan el SLO cada vez que se guarda una regla; ejecutar una resincroniza al momento los monitores del SLO. Consulta [Monitores y reglas de monitores](/docs/slo/monitor-rules).
 
 Las reglas que realizan una acción en lugar de describir un recurso (**Reglas de guardia**, **Reglas de runbook**, **Reglas de IA** y **Reglas de agrupación**) no se pueden ejecutar sobre registros existentes. Ejecutarlas avisaría a personas, ejecutaría runbooks, iniciaría correcciones o reorganizaría episodios de incidentes que ya terminaron.
@@ -70,7 +71,7 @@ Selecciona reglas en la tabla, abre el menú de acciones masivas y elige **Ejecu
 - **La regla se aplica igual que al crear el recurso**, incluidas las etiquetas y los propietarios heredados de los monitores, hosts y servicios de un incidente. Si el recurso tiene un historial de actividad, el historial registra qué regla lo cambió.
 - **Las reglas deshabilitadas no se ejecutan.** Habilita antes la regla.
 - **Las reglas de monitores de las páginas de estado** añaden los monitores con los que coinciden y quitan los que añadieron antes y con los que ya no coinciden. Los monitores añadidos a mano a la página nunca se tocan.
-- **Una sola ejecución abarca hasta 100.000 recursos.** En un proyecto más grande la ejecución se detiene y lo indica; vuelve a ejecutar la regla para continuar.
+- **Una sola ejecución abarca hasta 100.000 recursos.** En un proyecto más grande la ejecución se detiene ahí y lo indica: elige **Continuar** en el cuadro de diálogo para seguir con el resto. Las reglas que se ejecutan desde el menú de acciones masivas recorren todo el proyecto.
 
 ## Próximos pasos
 

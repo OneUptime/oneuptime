@@ -1,6 +1,6 @@
 # Verter
 
-Legg til en Linux-, Windows- eller macOS-maskin i OneUptime med én kommando. Kommandoen installerer OpenTelemetry Collector på verten, og OneUptime sender innsamleren konfigurasjonen og holder den oppdatert: Det finnes ingen `config.yaml` å skrive, kopiere til hver vert eller holde i takt. For å endre hva vertene dine samler inn, redigerer du en innsamlerkonfigurasjon én gang, og hver vert den gjelder for, får endringen innen et minutt.
+Legg til en Linux-, Windows- eller macOS-maskin i OneUptime med én kommando. Kommandoen installerer OpenTelemetry Collector på verten, og OneUptime sender innsamleren konfigurasjonen og holder den oppdatert: Det finnes ingen `config.yaml` å skrive, kopiere til hver vert eller holde i takt. For å endre hva vertene dine samler inn, redigerer du en innsamlerkonfigurasjon én gang, og hver vert den gjelder for, får endringen innen to minutter.
 
 :::cards
 - [Legg til en vert](#legg-til-en-vert): Én kommando på Linux, Windows eller macOS.
@@ -17,13 +17,13 @@ Kommandoen installerer to programmer fra utgivelsene til OpenTelemetry Collector
 ```mermaid title="Én kommando, så holder OneUptime verten konfigurert"
 flowchart TB
     command["Installasjonskommandoen<br/>på verten"] --> supervisor["opampsupervisor"]
-    supervisor -->|"ber om konfigurasjonen sin<br/>hvert 30. sekund"| oneuptime["OneUptime"]
+    supervisor -->|"ber om konfigurasjonen sin<br/>hvert 2. minutt"| oneuptime["OneUptime"]
     oneuptime -->|"konfigurasjonen<br/>verten kjører"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP over HTTPS"| oneuptime
 ```
 
-Supervisoren ber OneUptime om vertens konfigurasjon omtrent hvert 30. sekund, med inntaksnøkkelen din, og rapporterer hvilken konfigurasjon verten kjører og om den startet. Verten registreres under **Verter** når supervisoren kobler til første gang, med maskinens navn, og sidene fylles ut etter hvert som målingene og loggene kommer.
+Supervisoren ber OneUptime om vertens konfigurasjon omtrent hvert 2. minutt, med inntaksnøkkelen din, og rapporterer hvilken konfigurasjon verten kjører og om den startet. Verten registreres under **Verter** når supervisoren kobler til første gang, med maskinens navn, og sidene fylles ut etter hvert som målingene og loggene kommer.
 
 Hver vert kjører én konfigurasjon, valgt i denne rekkefølgen:
 
@@ -33,7 +33,7 @@ Hver vert kjører én konfigurasjon, valgt i denne rekkefølgen:
 | Den første av **Innsamlerkonfigurasjoner** som gjelder for den | En konfigurasjon gjelder når den er for vertens system og, hvis den nevner etiketter, verten har en av dem. |
 | OneUptimes standard for systemet | Ingen konfigurasjon gjelder. |
 
-OneUptimes standard leser CPU, minne, disker, filsystemer, nettverk og prosesser på alle systemer; journalen og systemd-enheter på Linux, der verten har dem; hendelsesloggene System, Application og Security, loggene fra Sysmon, Microsoft Defender og PowerShell der verten har dem, og Windows-tjenester på Windows; og installasjons- og Wi-Fi-loggene i `/var/log` på macOS. Den utelater filsystemene som er fulle med vilje, som snap-pakker og `/dev` på macOS, så de aldri får malen High Filesystem Usage til å fortsette å utløses. Den følger OneUptimes utgivelser, så en vert på standarden får OneUptimes forbedringer av den.
+OneUptimes standard leser CPU, minne, disker, filsystemer, nettverk og prosesser på alle systemer; journalen og systemd-enheter på Linux, der verten har dem; hendelsesloggene System, Application og Security, loggene fra Sysmon, Microsoft Defender og PowerShell der verten har dem, og Windows-tjenester på Windows; og installasjons- og Wi-Fi-loggene i `/var/log` på macOS. På en domenekontroller leser den også katalogens hendelseslogger og tall. Den utelater filsystemene som er fulle med vilje, som snap-pakker og `/dev` på macOS, så de aldri får malen High Filesystem Usage til å fortsette å utløses. Den følger OneUptimes utgivelser, så en vert på standarden får OneUptimes forbedringer av den.
 
 ## Før du begynner
 
@@ -47,7 +47,7 @@ OneUptimes standard leser CPU, minne, disker, filsystemer, nettverk og prosesser
 :::steps
 ### Åpne Legg til vert
 
-Åpne **Produkter → Infrastruktur → Verter** og velg **Legg til vert**. Velg hva verten kjører: Linux, Windows eller macOS. Nodene i en Kubernetes-klynge overvåkes i stedet av [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Åpne **Produkter → Infrastruktur → Verter** og velg **Legg til vert**. Velg hva verten kjører: Linux, Windows eller macOS. Nodene i en Kubernetes-klynge overvåkes i stedet av [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Android-kiosker, POS-terminaler og håndholdte enheter bruker [Android-agent](/docs/telemetry/android-agent).
 
 ### Velg en inntaksnøkkel
 
@@ -76,7 +76,7 @@ Hver OneUptime leverer sine egne installasjonsprogrammer, så en selvdriftet One
 
 ### Vent på verten
 
-Det siste trinnet i dialogen viser når verten kobler til, med en lenke til den. I listen vises den som **Starter** til de første målingene kommer, vanligvis innen et minutt, og deretter med tilstanden sin, **Feilfri** når ingenting på den bør sjekkes, og innsamleren **Kjører**. Vertens side **Topologi** tegner på ett kart hva som kjører på den, hva som kaller den og hva den kaller: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
+Det siste trinnet i dialogen følger verten: det viser når verten kobler til og når de første dataene kommer, vanligvis innen et minutt, med en lenke til verten. Hvis innsamleren på verten melder om et problem, for eksempel en konfigurasjon som ikke startet, sier trinnet hva det er, med en lenke til vertens side **Innsamler**. Hvis verten ikke har koblet til eller sendt data etter noen minutter, sier trinnet hva du bør sjekke, med kommandoen som leser innsamlerens logg på verten. I listen vises den som **Starter** til de første målingene kommer, og deretter med tilstanden sin, **Feilfri** når ingenting på den bør sjekkes, og innsamleren **Kjører**. Vertens side **Topologi** tegner på ett kart hva som kjører på den, hva som kaller den og hva den kaller: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
 :::
 
 ## Hva som teller som en vert
@@ -100,7 +100,7 @@ Under det sier hver verts **Status** med ett ord hvordan den har det, med årsak
 | **Feilfri** | Den rapporterer, og ingenting på den bør sjekkes. |
 | **Redusert** | Noe bør sjekkes: et filsystem eller inodene dets mer enn 85 % fullt, minne mer enn 90 % brukt, swap mer enn 80 % brukt, et lastgjennomsnitt over 15 minutter over det dobbelte av kjernene dens, en mislykket systemd-enhet eller en innsamlerkonfigurasjon som ikke startet. |
 | **Ikke feilfri** | Noe er kritisk: et filsystem eller inodene dets mer enn 95 % fullt, eller minne mer enn 95 % brukt. |
-| **Rapporterer ikke** | Ingenting har kommet fra den på 15 minutter. De siste målingene stemmer ikke lenger, så raden viser ingen tall og sier når den sist rapporterte. |
+| **Rapporterer ikke** | Ingenting har kommet fra den på 15 minutter, eller to målinger på rad mangler hvis en sonde leser den sjeldnere enn hvert 5. minutt. De siste målingene stemmer ikke lenger, så raden viser ingen tall og sier når den sist rapporterte. |
 | **Starter** | Innsamleren registrerte seg i løpet av de siste ti minuttene, og de første målingene er på vei. En vert som ikke har sendt noe etter det, viser **Ingen data ennå**. |
 | **Rapporterer** | Den rapporterer, men sender ingen av målingene disse reglene vurderer, for eksempel en vert der innsamleren er konfigurert uten `hostmetrics`. |
 
@@ -144,10 +144,14 @@ Velg **Rediger konfigurasjon** på konfigurasjonens side, endre YAML-koden og la
 
 ### Se den nå vertene
 
-Hver lagrede endring er en ny versjon, og vertene den gjelder for, får den innen et minutt. Konfigurasjonens fane **Verter** viser hver vert, tilstanden til innsamleren og versjonen den kjører.
+Hver lagrede endring er en ny versjon, og vertene den gjelder for, får den innen to minutter. Konfigurasjonens fane **Verter** viser hver vert, tilstanden til innsamleren og versjonen den kjører.
 :::
 
 En vert kjører den første konfigurasjonen i listen som gjelder for den: Dra radene under **Innsamlerkonfigurasjoner** for å endre rekkefølgen. Legg de smaleste konfigurasjonene først, for eksempel en for webservere med `env:production`, og de brede, for eksempel en for alle Linux-verter, etter dem. Hver rad viser hvor mange verter som kjører konfigurasjonen, og på hvor mange den mislyktes. Kortet **OneUptime-standarder** under listen viser hva en vert kjører når ingen konfigurasjon gjelder, og hvor mange verter som kjører det. For å endre det for et system velger du **Vis konfigurasjon** på standarden og deretter **Opprett en konfigurasjon fra den**.
+
+OneUptimes standard for Windows leser bare de hendelsene fra hendelsesloggen Security som [Sikkerhetshendelser](/docs/telemetry/security-events) leser: pålogginger og avlogginger, startede prosesser, endringer i kontoer, grupper, tjenester, planlagte oppgaver og overvåkingspolicyen, og tømming av loggen. Fra en domenekontroller leser den også endringer i gruppepolicyer, klareringer og passordpolicyen, kopier av domenets passordhasher og Kerberos-billetter i RC4, som kan knekkes. Nettverks- og tjenestepålogginger og alle andre Kerberos-billetter, det meste av loggen til en domenekontroller eller en filserver, blir værende på verten. For å sende hele loggen, lag en konfigurasjon fra Windows-standarden, og i mottakeren `windows_event_log/security` setter du `channel: Security` i stedet for `query` og `operators`: mottakeren tar en kanal eller en spørring, ikke begge.
+
+Fra en domenekontroller sender OneUptimes standard for Windows også feil og advarsler fra hendelsesloggene Directory Service, DFS Replication og DNS Server, hver med loggen og hendelses-ID-en sin i attributtene `winlog.channel` og `winlog.event_id`, og fem tall fra katalogen: LDAP-økter, bindinger og søk per sekund, hvor lang tid den siste vellykkede bindingen tok, og replikeringsoperasjonene som venter. Andre Windows-verter sender det de har av de tre loggene, for eksempel loggen til en DNS-server. En vert som ikke har noen av dem, sender ikke noe mer, og loggen til innsamleren nevner de manglende når den starter. Din egen innsamlerkonfigurasjon blir som den er: for å legge dem til kopierer du de fire mottakerne fra **Vis konfigurasjon** på Windows-standarden og nevner dem i konfigurasjonens pipelines. Veiledningen [Active Directory](/docs/telemetry/active-directory) gjør dem til et dashbord, varsler og sikkerhetsregler.
 
 ### Versjoner og gjenoppretting
 
@@ -213,11 +217,13 @@ Kjør kommandoen igjen for å endre noen av disse, eller for å gå over til en 
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Hvor OneUptime er. |
 | `--key KEY` | `-Key KEY` | En inntaksnøkkel for telemetri fra prosjektet ditt. |
+| `--host-name NAME` | `-HostName NAME` | Hvilken vert i OneUptime maskinen er, angitt med vertens **Vertsnavn (host.name)**, uansett hva maskinen kaller seg selv. Kommandoen på vertens egen side **Innsamler** har dette alternativet. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Merker verten. Gjenta det for flere etiketter; på Windows lister du dem med komma. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Gir innsamleren en miljøvariabel, for konfigurasjoner som leser `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | Innsamlerutgivelsen som installeres, 0.165.0 som standard. |
+| `--version VERSION` | `-Version VERSION` | Innsamlerutgivelsen som installeres, 0.167.0 som standard. |
 | `--download-url URL` | `-DownloadUrl URL` | Laster ned utgivelsene fra et speil med samme mappestruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Sender nedlastingene og all trafikken til innsamleren gjennom en HTTP-proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | Hvor mye minne innsamleren høyst kan bruke, i MiB: 1024 som standard, minst 512, eller 0 for ingen grense. På Linux startes innsamleren på nytt hvis den bruker mer. |
 | `--replace-existing` | `-ReplaceExisting` | Stopper og deaktiverer en innsamler som ble installert manuelt. |
 | `--uninstall` | `-Uninstall` | Fjerner innsamleren og alt kommandoen installerte. |
 
@@ -254,6 +260,10 @@ HTTP `404`: Adressen der innsamleren ber om konfigurasjonen sin, OneUptime-URL-e
 Sjekk at verten når OneUptime-URL-en din over HTTPS, og les deretter innsamlerens logg med kommandoen for systemet under [Sjekk innsamleren til en vert](#sjekk-innsamleren-til-en-vert).
 :::
 
+:::details Verten kobler til, men ingen data kommer
+Innsamleren kobler til på OneUptime-URL-en din etterfulgt av `/telemetry/opamp/v1`, men sender dataene sine til OneUptime-URL-en din etterfulgt av `/otlp`. Hvis en proxy, brannmur eller lastbalanserer står mellom verten og OneUptime, må den også slippe gjennom `/otlp`. Innsamlerens logg sier hva den ikke kunne sende: se [Sjekk innsamleren til en vert](#sjekk-innsamleren-til-en-vert).
+:::
+
 :::details Verten sier at konfigurasjonen mislyktes
 Siden **Innsamler** viser hvorfor konfigurasjonen ikke startet. Verten fortsetter å kjøre den siste konfigurasjonen som fungerte, og får den mislykkede igjen når konfigurasjonen endres eller du velger **Prøv igjen**.
 :::
@@ -263,14 +273,16 @@ OneUptime har ikke hørt fra vertens supervisor på mer enn 15 minutter. Sjekk a
 :::
 
 :::details En verts CPU, minne eller disk viser en strek
-OneUptime viser heller ingen tall enn et gammelt: verten har ikke rapportert på 15 minutter, eller innsamleren sender ingen `hostmetrics`. En innsamler du har konfigurert selv, trenger mottakeren `hostmetrics` med skraperne `cpu`, `memory` og `filesystem`, som i [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
+OneUptime viser heller ingen tall enn et gammelt: verten har statusen **Rapporterer ikke**, eller innsamleren sender ingen `hostmetrics`. En innsamler du har konfigurert selv, trenger mottakeren `hostmetrics` med skraperne `cpu`, `memory` og `filesystem`, som i [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
 :::
 
 ## Neste steg
 
 :::cards
+- [Verter uten agent](/docs/telemetry/hosts-agentless): Overvåk Linux-, Windows-, SNMP- eller bare-metal BMC-verter fra en sonde uten å installere en agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installer innsamleren og skriv konfigurasjonen selv i stedet.
 - [Vertsmonitor](/docs/monitor/host-monitor): Bli varslet om det vertene dine rapporterer.
 - [Inntaksnøkler](/docs/telemetry/ingestion-keys): Opprett, avgrens og roter nøklene vertene sender med.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Overvåk nodene og arbeidsbelastningene i en klynge.
+- [Android-agent](/docs/telemetry/android-agent): Overvåk Android-kiosker, POS-terminaler og håndholdte enheter via enhetsbehandleren.
 :::

@@ -19,8 +19,8 @@ import {
   describeToolImportNote,
   describeToolImportSummary,
   formatToolImportDateTime,
+  getToolImportActionLabel,
   namesValue,
-  TOOL_IMPORT_ACTION_LABELS,
   TOOL_IMPORT_KIND_DESCRIPTIONS,
   TOOL_IMPORT_KIND_TERMS,
   TOOL_IMPORT_KIND_TITLES,
@@ -169,7 +169,7 @@ const ToolImportReviewItem: FunctionComponent<ItemProps> = (
             </span>
           )}
           <Pill
-            text={TOOL_IMPORT_ACTION_LABELS[item.action]}
+            text={getToolImportActionLabel(item)}
             color={ACTION_COLORS[item.action]}
             size={PillSize.Small}
           />

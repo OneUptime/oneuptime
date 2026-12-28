@@ -2,10 +2,12 @@ import AnalyticsBaseModel from "./AnalyticsBaseModel/AnalyticsBaseModel";
 import Route from "../../Types/API/Route";
 import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { mapKeysDefaultExpression } from "../../Types/AnalyticsDatabase/MapKeysColumn";
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import { JSONObject } from "../../Types/JSON";
@@ -177,6 +179,7 @@ export default class ChangeEvent extends AnalyticsBaseModel {
       description: "Attribute keys extracted from attributes",
       required: true,
       defaultValue: [],
+      defaultExpression: mapKeysDefaultExpression("attributes"),
       type: TableColumnType.ArrayText,
       skipIndex: {
         name: "idx_attribute_keys",
@@ -242,9 +245,19 @@ export default class ChangeEvent extends AnalyticsBaseModel {
        * always-present tenant + time pair; no hotspot risk at this rate.
        */
       shardingKey: "cityHash64(projectId, time)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts: an event about a service keeps that
+       * service's retention, and a project-wide marker a year
+       * (DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS), so with the setting one
+       * marker kept its whole day on disk for a year (#12219).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      /*
+       * Rows expire one at a time, rounded up to the midnight after their
+       * retentionDate and lined up with their partition's day. See
+       * RetentionTtl.
+       */
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
       defaultSortColumn: "time",
     });
   }

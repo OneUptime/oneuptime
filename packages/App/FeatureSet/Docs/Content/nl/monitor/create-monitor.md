@@ -91,7 +91,7 @@ Houd de geselecteerde **Sondes** of kies andere. Een monitor zonder sondes wordt
 
 ### Kiezen hoe vaak er gecontroleerd wordt
 
-Kies een **Bewakingsinterval**, van **Elke minuut** tot **Elke week**. Monitoren van het type Synthetische monitor, Aangepaste JavaScript-code en SSL-certificaat krijgen intervallen van 5 minuten of langer aangeboden.
+Kies een **Bewakingsinterval**, van **Elke minuut** tot **Elke week**. Monitoren van het type Synthetische monitor, Aangepaste JavaScript-code en SSL-certificaat krijgen intervallen van 5 minuten of langer aangeboden. Een sonde geeft elke controle 90% van het interval: een mislukte poging wordt alleen herhaald als er nog tijd is voor een even lange, en een poging van een controle van het type Website, API, Ping, IP, Poort of SSL-certificaat krijgt alleen de resterende tijd als haar time-out langer is. Een sonde controleert een monitor nooit twee keer tegelijk: loopt een controle langer dan het interval, dan begint de volgende zodra ze klaar is.
 
 ### De monitor maken
 
@@ -103,6 +103,8 @@ Alle andere types behalve Manual worden vanuit de stap **Criteria** gemaakt.
 ## Beginnen vanuit een sjabloon of een link
 
 Een monitorsjabloon, en de links die elders in OneUptime een monitor maken (op een metriekgrafiek, een netwerkapparaat of een detectieregel), openen **Monitor maken** met het type al gekozen en de rest ingevuld. Klik op **Wijzigen** om een ander type te kiezen. Het formulier van een sjabloon gebruikt dezelfde typekiezer: zie [Monitorsjablonen](/docs/monitor/monitor-templates).
+
+Om nog een monitor te maken zoals een die u al hebt, klikt u op **Dupliceren** in het menu van zijn rij onder **Monitoren**, of op **Monitor dupliceren** op zijn pagina **Instellingen**. De kopie heeft de instellingen, de afhankelijkheden en de sondes van het origineel, elk aan of uit zoals daar. Ze begint met de bewaking uitgeschakeld, zodat ze niet twee keer waarschuwt voor hetzelfde probleem. Eigenaren en de koppeling met een sjabloon blijven bij het origineel, net als de toegang tot [monitorgeheimen](/docs/monitor/monitor-secrets): kies ook de kopie bij elk geheim dat haar controles gebruiken.
 
 Elk monitortype heeft een eigen pagina met zijn instellingen, zijn standaardcriteria en voorbeelden. Goede plekken om verder te gaan:
 

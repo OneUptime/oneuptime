@@ -54,10 +54,9 @@ import useHashedAddressSearch from "../Telemetry/useHashedAddressSearch";
 import {
   FacetCountAnswer,
   FacetCountRequestPart,
-  mergeFacetCountAnswers,
   planFacetCountRequests,
-  readFacetCountAnswer,
 } from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
+import { askFacetCounts } from "Common/UI/Components/TelemetryViewer/FacetCountRequests";
 import {
   EXCEPTIONS_EXPLORER_FACET_KEYS,
   EXCEPTIONS_SERVICE_FACET_KEY,
@@ -111,6 +110,7 @@ import {
   buildExceptionQueryScope,
 } from "../../Utils/ExceptionQueryScope";
 import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRange";
+import { addToOwnList, readOwnValue } from "Common/Utils/LookupTable";
 import {
   EXCEPTION_ERROR_CLASS_COLUMN,
   EXCEPTION_FIELD_ALIASES,
@@ -132,6 +132,10 @@ import {
 } from "../../Utils/ExceptionsSearchQuery";
 import { ERROR_CLASS_DISPLAY_NAMES } from "../../Utils/ExceptionErrorClassLabels";
 import {
+  EXCEPTION_ERROR_CLASS_GROUP_BY,
+  getErrorClassFacetValues,
+} from "../../Utils/ExceptionErrorClassFacet";
+import {
   SearchQueryValue,
   SearchValuePredicate,
   predicateToQueryValue,
@@ -140,10 +144,11 @@ import Dictionary from "Common/Types/Dictionary";
 import Search from "Common/Types/BaseDatabase/Search";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
-import ErrorClass, {
+import {
   NON_ACTIONABLE_ERROR_CLASSES,
   isNonActionableErrorClass,
 } from "Common/Types/Telemetry/ErrorClass";
+import { CountByGroupResult } from "Common/Types/Database/CountByGroup";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ProjectUtil from "Common/UI/Utils/Project";
 import {
@@ -169,6 +174,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { APP_API_URL } from "Common/UI/Config";
 import { JSONObject } from "Common/Types/JSON";
 import Timezone from "Common/Types/Timezone";
+import OneUptimeDate from "Common/Types/Date";
 import {
   getExplorerBarMinutes,
   getHistogramRequestTimezone,
@@ -193,6 +199,7 @@ import {
   runExceptionAssignment,
 } from "./ExceptionRowActions";
 import ExceptionAssignModal from "./ExceptionAssignModal";
+import ExceptionsOutsideWindowEmptyState from "./ExceptionsOutsideWindowEmptyState";
 import {
   EXCEPTION_LIST_STATS_ROUTE,
   ExceptionListStatsById,
@@ -234,6 +241,12 @@ import {
 } from "../../Utils/ExceptionSplitPairs";
 import { EveryMatch } from "Common/UI/Components/BulkUpdate/BulkSelectAll";
 import { writeTelemetryViewerUrlState } from "../../Utils/TelemetryViewerUrlState";
+import {
+  asksForCoveringTimeRange,
+  getCoveringTimeRange,
+  getWindowlessExceptionsQuery,
+  readOldestLastSeenAt,
+} from "../../Utils/ExceptionsCoveringTimeRange";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
 import {
@@ -456,6 +469,11 @@ interface InitialUrlState {
   savedViewId: string | null;
   // Whether the link named a window: the list writes one on every change.
   hasRange: boolean;
+  /*
+   * `range=all`: the link asks for a window covering every exception the
+   * list matches, as a count's link does (ExceptionsCoveringTimeRange).
+   */
+  asksForCoveringRange: boolean;
 }
 
 /*
@@ -509,7 +527,8 @@ function readInitialUrlState(): InitialUrlState {
   // Whether the window above came from the link rather than the default.
   let hasRange: boolean = false;
   const rangeRaw: string | null = params.get("range");
-  if (rangeRaw) {
+  const asksForCoveringRange: boolean = asksForCoveringTimeRange(rangeRaw);
+  if (rangeRaw && !asksForCoveringRange) {
     const knownRanges: Array<string> = Object.values(TimeRange);
     if (knownRanges.includes(rangeRaw)) {
       const matched: TimeRange = rangeRaw as TimeRange;
@@ -580,6 +599,7 @@ function readInitialUrlState(): InitialUrlState {
     sort,
     savedViewId,
     hasRange,
+    asksForCoveringRange,
   };
 }
 
@@ -746,6 +766,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         sort: DEFAULT_EXCEPTION_LIST_SORT,
         savedViewId: null,
         hasRange: false,
+        asksForCoveringRange: false,
       };
     }
 
@@ -856,6 +877,15 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
    * sends the read - which is not a list that came back empty.
    */
   const [hasListAnswered, setHasListAnswered] = useState<boolean>(false);
+  /*
+   * The query the rows above were read for, set with them. A change of the
+   * list's query - a filter, the status, the window, Split by a scrub rule -
+   * is drawn a render before its read goes out (longer while the reads are
+   * held), and until its answer is in the rows are the last list's.
+   */
+  const [listQuery, setListQuery] = useState<Query<TelemetryException> | null>(
+    null,
+  );
 
   /*
    * The services the page names - its rows' and its Service facet's - read
@@ -902,6 +932,20 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   const [timeRange, setTimeRange] = useState<RangeStartAndEndDateTime>(
     initialUrlState.timeRange,
   );
+  /*
+   * Finding a window that covers every exception the list matches
+   * (ExceptionsCoveringTimeRange, #13131): asked for by a count's link
+   * (`range=all`), or by Widen Time Range in the empty state. The reads
+   * wait for it, so the list reads once, in that window.
+   */
+  const [isFindingCoveringRange, setIsFindingCoveringRange] = useState<boolean>(
+    initialUrlState.asksForCoveringRange,
+  );
+  /*
+   * How many exceptions the list matches outside its window, counted when
+   * it comes back empty: the empty state says so (#13131). Zero otherwise.
+   */
+  const [countOutsideWindow, setCountOutsideWindow] = useState<number>(0);
   const [histogramBuckets, setHistogramBuckets] = useState<
     Array<HistogramBucket>
   >([]);
@@ -934,6 +978,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
    */
   const [haveFacetsAnswered, setHaveFacetsAnswered] = useState<boolean>(false);
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -986,6 +1031,14 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
      * this mounted, and the user would land back on that URL from Back.
      */
     if (hostOwnsView) {
+      return;
+    }
+
+    /*
+     * Until the covering window is found, the address keeps `range=all`:
+     * the placeholder window is not one the list reads.
+     */
+    if (isFindingCoveringRange) {
       return;
     }
 
@@ -1046,6 +1099,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     });
   }, [
     hostOwnsView,
+    isFindingCoveringRange,
     submittedSearch,
     activeFilters,
     timeRange,
@@ -1271,10 +1325,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   const facetGroups: Record<string, Array<string>> = useMemo(() => {
     const groups: Record<string, Array<string>> = {};
     for (const filter of activeFilters) {
-      if (!groups[filter.facetKey]) {
-        groups[filter.facetKey] = [];
-      }
-      groups[filter.facetKey]!.push(filter.value);
+      addToOwnList(groups, filter.facetKey, filter.value);
     }
     return groups;
   }, [activeFilters]);
@@ -1293,11 +1344,8 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       values: Array<string>,
     ): void => {
       for (const value of values) {
-        if (!merged[column]) {
-          merged[column] = [];
-        }
-        if (!merged[column]!.includes(value)) {
-          merged[column]!.push(value);
+        if (!readOwnValue(merged, column)?.includes(value)) {
+          addToOwnList(merged, column, value);
         }
       }
     };
@@ -1463,11 +1511,15 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     const attributePredicates: Dictionary<Array<SearchQueryValue>> = {};
 
     for (const attributeKey of Object.keys(parsedSearch.attributePredicates)) {
-      attributePredicates[attributeKey] = (
-        parsedSearch.attributePredicates[attributeKey] || []
-      ).map((predicate: SearchValuePredicate): SearchQueryValue => {
-        return predicateToQueryValue(predicate);
-      });
+      addToOwnList(
+        attributePredicates,
+        attributeKey,
+        ...(parsedSearch.attributePredicates[attributeKey] || []).map(
+          (predicate: SearchValuePredicate): SearchQueryValue => {
+            return predicateToQueryValue(predicate);
+          },
+        ),
+      );
     }
 
     /*
@@ -1477,10 +1529,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     for (const [attributeKey, values] of Object.entries(
       exclusions.attributes,
     )) {
-      attributePredicates[attributeKey] = [
-        ...(attributePredicates[attributeKey] || []),
+      addToOwnList(
+        attributePredicates,
+        attributeKey,
         toExcludedExceptionValue(values),
-      ];
+      );
     }
 
     const columnPredicates: Dictionary<Array<SearchQueryValue>> = {
@@ -1810,6 +1863,59 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   ]);
 
   /*
+   * The list's query without its window (ExceptionsCoveringTimeRange): what
+   * the covering window is found for, and what the empty state counts
+   * outside the window. Keyed by value: the window changing alone leaves it.
+   */
+  const windowlessQuery: Query<TelemetryException> = useMemo(() => {
+    return getWindowlessExceptionsQuery(query);
+  }, [query]);
+  const windowlessQueryKey: string = useMemo((): string => {
+    return JSON.stringify(windowlessQuery);
+  }, [windowlessQuery]);
+  const windowlessQueryRef: React.MutableRefObject<Query<TelemetryException>> =
+    useRef<Query<TelemetryException>>(windowlessQuery);
+  windowlessQueryRef.current = windowlessQuery;
+
+  /*
+   * Find the window that covers every exception the list matches: when the
+   * oldest of them was last seen, and the shortest preset reaching back to
+   * it (getCoveringTimeRange). Failing that, the list keeps the window it
+   * has, and reads in it.
+   */
+  useEffect(() => {
+    if (!isFindingCoveringRange || isWaitingForServiceNames) {
+      return;
+    }
+
+    let isCancelled: boolean = false;
+
+    readOldestLastSeenAt(windowlessQueryRef.current)
+      .then((oldestLastSeenAt: Date | null): void => {
+        if (isCancelled) {
+          return;
+        }
+
+        setTimeRange(
+          getCoveringTimeRange({
+            oldestLastSeenAt,
+            now: OneUptimeDate.getCurrentDate(),
+          }),
+        );
+        setIsFindingCoveringRange(false);
+      })
+      .catch((): void => {
+        if (!isCancelled) {
+          setIsFindingCoveringRange(false);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [isFindingCoveringRange, isWaitingForServiceNames, windowlessQueryKey]);
+
+  /*
    * With Split by a scrub rule on, the chart and the facet counts read the
    * split exceptions' occurrences only, by their fingerprints
    * (readSplitExceptionFingerprints): read once, the first time it is on.
@@ -1924,7 +2030,10 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
    * moment later with the answer. Now each goes out once, with it.
    */
   const holdsReads: boolean =
-    isWaitingForServiceNames || isResolvingScope || isResolvingSplitScope;
+    isWaitingForServiceNames ||
+    isResolvingScope ||
+    isResolvingSplitScope ||
+    isFindingCoveringRange;
 
   /*
    * How many of the list's exceptions a scrub rule split - the list's own
@@ -1986,6 +2095,65 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   );
 
   /*
+   * An empty list whose window is all that hides what it matches: the list
+   * reads by `lastSeenAt` in the window, so the same query without it counts
+   * what lies outside (#13131). Not for a view its host scopes to a moment
+   * (an incident's), nor one an instance scope narrows: there the window
+   * picks the occurrences, not a clause the query could drop.
+   *
+   * Judged on the answer for the list's own query (listQuery). Judged on the
+   * last list's, a change of an empty list - a filter, the status, Split by
+   * a scrub rule - counted the new query before its read went out, and then
+   * again once that read came back empty.
+   */
+  const isEmptyInItsWindow: boolean =
+    !hostOwnsView &&
+    !instanceScopeKey &&
+    listQuery === query &&
+    !isLoading &&
+    !holdsReads &&
+    !error &&
+    // None at all in the window: a page past the last is empty too.
+    totalCount === 0 &&
+    exceptions.length === 0;
+
+  useEffect(() => {
+    if (!isEmptyInItsWindow) {
+      setCountOutsideWindow(0);
+      return;
+    }
+
+    let isCancelled: boolean = false;
+
+    ModelAPI.count<TelemetryException>({
+      modelType: TelemetryException,
+      query: windowlessQueryRef.current,
+    })
+      .then((count: number): void => {
+        if (!isCancelled) {
+          setCountOutsideWindow(count);
+        }
+      })
+      .catch((): void => {
+        // Best effort: the empty state then says what it always did.
+        if (!isCancelled) {
+          setCountOutsideWindow(0);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [isEmptyInItsWindow, windowlessQueryKey]);
+
+  // Widen Time Range: the window covering every exception the list matches.
+  const widenToCoveringRange: () => void = useCallback((): void => {
+    setCountOutsideWindow(0);
+    setPage(1);
+    setIsFindingCoveringRange(true);
+  }, []);
+
+  /*
    * The addresses the search also matched by the project's IP Address Hash
    * token (#10418): the texts the list compares on an exception's message,
    * and its occurrences' attributes and columns, asked about only when one
@@ -2010,8 +2178,24 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     texts: hashedAddressSearchTexts,
   });
 
+  /*
+   * Bumped by every read of the list, when the list it was sent for is no
+   * longer the one shown (below), and on unmount: a read's answer - its
+   * rows, their total, why it failed - lands only while no newer read has
+   * started (#13476). Two reads out at once, after two quick filter
+   * changes, landed in the order they came back: the older one, landing
+   * last, put its rows for a filter no longer selected over the newer
+   * list's, or its error.
+   */
+  const listReadSequenceRef: React.MutableRefObject<number> = useRef<number>(0);
+
   // Fetch exceptions
   const fetchExceptions: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++listReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return listReadSequenceRef.current === sequence;
+    };
+
     setIsLoading(true);
     setError("");
     const readWindow: InBetween<Date> =
@@ -2027,16 +2211,39 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
           select: EXCEPTION_LIST_SELECT,
           sort: getExceptionListSortOrder(sort) as never,
         });
+
+      if (!isNewest()) {
+        return;
+      }
+
       setExceptions(result.data || []);
       setListWindow(readWindow);
+      setListQuery(query);
       setTotalCount(result.count);
       setHasListAnswered(true);
     } catch (err) {
+      if (!isNewest()) {
+        return;
+      }
+
       setError(API.getFriendlyMessage(err));
     } finally {
-      setIsLoading(false);
+      // Only the newest read ends the loading: the list waits for its answer.
+      if (isNewest()) {
+        setIsLoading(false);
+      }
     }
   }, [query, page, pageSize, sort, timeRange]);
+
+  /*
+   * The read of the list as it is now. A row's Resolve, Archive or Assign
+   * to me reads the list again once its write is back, from the render it
+   * was clicked in: had a filter moved the list on meanwhile, that render's
+   * read, the newest, would put the last list's rows back.
+   */
+  const fetchExceptionsRef: React.MutableRefObject<() => Promise<void>> =
+    useRef<() => Promise<void>>(fetchExceptions);
+  fetchExceptionsRef.current = fetchExceptions;
 
   /*
    * The page's affected users and trend charts, in one request once its
@@ -2106,15 +2313,37 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   }, [exceptions]);
 
   useEffect(() => {
-    if (holdsReads) {
-      return;
+    if (!holdsReads) {
+      void fetchExceptions();
     }
 
-    void fetchExceptions();
+    /*
+     * The list changed - its query, page, size or order - or its reads are
+     * held, or the viewer is gone: a read still out is for a list no longer
+     * shown, and its answer is dropped, as the Split toggle's count and the
+     * Error Class counts drop theirs (isCancelled), even while the new
+     * list's read waits to go out.
+     */
+    return () => {
+      listReadSequenceRef.current++;
+    };
   }, [fetchExceptions, holdsReads]);
+
+  /*
+   * The chart's reads, numbered as the list's are (listReadSequenceRef):
+   * only the newest lands its bars, or says why it has none, and ends the
+   * chart's loading (#13476).
+   */
+  const histogramReadSequenceRef: React.MutableRefObject<number> =
+    useRef<number>(0);
 
   // Fetch histogram (occurrences over time, split by handled/unhandled)
   const fetchHistogram: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++histogramReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return histogramReadSequenceRef.current === sequence;
+    };
+
     setHistogramLoading(true);
 
     const dateRange: InBetween<Date> =
@@ -2200,6 +2429,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         "/telemetry/exceptions/histogram",
         payload,
       );
+
+      if (!isNewest()) {
+        return;
+      }
+
       const buckets: Array<HistogramBucket> = (response.data["buckets"] ||
         []) as unknown as Array<HistogramBucket>;
       setHistogramBuckets(buckets);
@@ -2209,13 +2443,20 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       );
       setHistogramError(undefined);
     } catch (err) {
+      if (!isNewest()) {
+        return;
+      }
+
       // Non-critical: the chart's own card says why it has no bars.
       setHistogramBuckets([]);
       setHistogramBucketIntervalMs(undefined);
       setHistogramBucketTimezone(undefined);
       setHistogramError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
-      setHistogramLoading(false);
+      // Only the newest read ends the loading: the chart waits for its answer.
+      if (isNewest()) {
+        setHistogramLoading(false);
+      }
     }
   }, [
     timeRange,
@@ -2228,16 +2469,22 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     exclusions,
   ]);
 
-  useEffect(() => {
+  /*
+   * The chart, read by one rule: by its effect below, and by every read of
+   * it again - Refresh, a row's Resolve or Archive, the end of a bulk run,
+   * Try again (#13499). A held read goes out by itself once what it waits
+   * for is in. While the split exceptions' fingerprints could not be read
+   * for this list, the chart's card says so, with Try again, rather than
+   * counting nothing as if there were nothing (#11116). Refresh, a row's
+   * action and the end of a bulk run used to read it anyway, with the
+   * no-match fingerprint, and the empty chart that came back took the
+   * error's place.
+   */
+  const readHistogram: () => void = useCallback((): void => {
     if (holdsReads) {
       return;
     }
 
-    /*
-     * The split exceptions' fingerprints could not be read for this list:
-     * the chart's card says so, with Try again, rather than counting
-     * nothing as if there were nothing (#11116).
-     */
     if (splitScopeError) {
       setHistogramBuckets([]);
       setHistogramBucketIntervalMs(undefined);
@@ -2256,6 +2503,24 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     splitScopeError,
     isRetryingSplitFingerprints,
   ]);
+
+  // The chart's read as it is now, for a row's action (fetchExceptionsRef).
+  const readHistogramRef: React.MutableRefObject<() => void> =
+    useRef<() => void>(readHistogram);
+  readHistogramRef.current = readHistogram;
+
+  useEffect(() => {
+    readHistogram();
+
+    /*
+     * As the list's: once the chart changes, its reads are held or the
+     * viewer is gone, a read still out is for a chart no longer shown, and
+     * its answer is dropped.
+     */
+    return () => {
+      histogramReadSequenceRef.current++;
+    };
+  }, [readHistogram]);
 
   // Histogram series (handled/unhandled) — colored per level
   const histogramSeries: Array<HistogramSeriesOption> = useMemo(() => {
@@ -2345,12 +2610,25 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   }, [services, translator.language]);
 
   /*
+   * The facets' reads, numbered as the list's are (listReadSequenceRef):
+   * only the newest lands its counts, or says why it has none, and ends the
+   * sidebar's loading (#13476).
+   */
+  const facetReadSequenceRef: React.MutableRefObject<number> =
+    useRef<number>(0);
+
+  /*
    * Fetch facets from the backend. Counts come from ClickHouse aggregation
    * over the current time window; resource facet values are resolved from
    * the Postgres source-of-truth so every project resource appears in the
    * sidebar (and search hits the full list, not just the loaded subset).
    */
   const fetchFacets: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++facetReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return facetReadSequenceRef.current === sequence;
+    };
+
     setFacetLoading(true);
 
     const dateRange: InBetween<Date> =
@@ -2433,32 +2711,41 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     });
 
     try {
-      const responses: Array<HTTPResponse<JSONObject>> = await Promise.all(
-        parts.map(
-          (part: FacetCountRequestPart): Promise<HTTPResponse<JSONObject>> => {
-            return postApi("/telemetry/exceptions/facets", payloadOf(part));
-          },
-        ),
-      );
-      const answer: FacetCountAnswer = mergeFacetCountAnswers(
+      const answer: FacetCountAnswer = await askFacetCounts(
         parts,
-        responses.map(
-          (response: HTTPResponse<JSONObject>): FacetCountAnswer => {
-            return readFacetCountAnswer(response.data);
-          },
-        ),
+        (part: FacetCountRequestPart): Promise<HTTPResponse<JSONObject>> => {
+          return postApi("/telemetry/exceptions/facets", payloadOf(part));
+        },
       );
+
+      if (!isNewest()) {
+        return;
+      }
+
       setFacetData(answer.facets);
       setTimedOutFacets(answer.timedOutFacets);
+      setFailedFacets(answer.failedFacets || {});
       setFacetError(undefined);
     } catch (err) {
+      if (!isNewest()) {
+        return;
+      }
+
       // Non-critical: the sidebar says why the facets are missing.
       setFacetData({});
       setTimedOutFacets([]);
+      setFailedFacets({});
       setFacetError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
-      setFacetLoading(false);
-      setHaveFacetsAnswered(true);
+      /*
+       * Only the newest read ends the loading and counts as the facets'
+       * answer, which lets the chips' names be looked up
+       * (haveFacetsAnswered): an older one's names never reach the sidebar.
+       */
+      if (isNewest()) {
+        setFacetLoading(false);
+        setHaveFacetsAnswered(true);
+      }
     }
   }, [
     timeRange,
@@ -2473,21 +2760,30 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   ]);
 
   useEffect(() => {
-    if (holdsReads) {
-      return;
+    if (!holdsReads) {
+      // As the chart: the sidebar says its counts could not load (#11116).
+      if (splitScopeError) {
+        setFacetData({});
+        setTimedOutFacets([]);
+        setFailedFacets({});
+        setFacetError(
+          isRetryingSplitFingerprints ? undefined : splitScopeError,
+        );
+        setFacetLoading(isRetryingSplitFingerprints);
+        setHaveFacetsAnswered(true);
+      } else {
+        void fetchFacets();
+      }
     }
 
-    // As the chart: the sidebar says its counts could not load (#11116).
-    if (splitScopeError) {
-      setFacetData({});
-      setTimedOutFacets([]);
-      setFacetError(isRetryingSplitFingerprints ? undefined : splitScopeError);
-      setFacetLoading(isRetryingSplitFingerprints);
-      setHaveFacetsAnswered(true);
-      return;
-    }
-
-    void fetchFacets();
+    /*
+     * As the list's: once the facets change, their reads are held or the
+     * viewer is gone, a read still out is for a sidebar no longer shown,
+     * and its answer is dropped.
+     */
+    return () => {
+      facetReadSequenceRef.current++;
+    };
   }, [fetchFacets, holdsReads, splitScopeError, isRetryingSplitFingerprints]);
 
   const [errorClassFacetValues, setErrorClassFacetValues] = useState<
@@ -2517,8 +2813,8 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
    * found" forever. Counting the same Postgres rows the list reads is also
    * the only way these numbers can agree with it.
    *
-   * One count per class — five small indexed COUNTs, issued together, on the
-   * same cadence as the list fetch beside them.
+   * One grouped count of those rows by class, on the same cadence as the
+   * list fetch beside them, where it was a count a class (#12442).
    */
   useEffect(() => {
     if (holdsReads) {
@@ -2529,44 +2825,19 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
 
     const loadErrorClassCounts: () => Promise<void> =
       async (): Promise<void> => {
-        const classes: Array<ErrorClass> = Object.values(ErrorClass);
-
         try {
-          const counts: Array<number> = await Promise.all(
-            classes.map((errorClass: ErrorClass): Promise<number> => {
-              const classQuery: Query<TelemetryException> = {
-                ...errorClassFacetQuery,
-              };
-              (classQuery as Record<string, unknown>)[
-                EXCEPTION_ERROR_CLASS_COLUMN
-              ] = errorClass;
-
-              return ModelAPI.count({
-                modelType: TelemetryException,
-                query: classQuery,
-              });
-            }),
-          );
+          const groups: CountByGroupResult =
+            await ModelAPI.countByGroup<TelemetryException>({
+              modelType: TelemetryException,
+              query: errorClassFacetQuery,
+              groupBy: EXCEPTION_ERROR_CLASS_GROUP_BY,
+            });
 
           if (isCancelled) {
             return;
           }
 
-          const values: Array<FacetValue> = [];
-
-          classes.forEach((errorClass: ErrorClass, index: number): void => {
-            const count: number = counts[index] || 0;
-            // Empty classes are left out, as the server-side facets do.
-            if (count > 0) {
-              values.push({ value: errorClass, count });
-            }
-          });
-
-          values.sort((a: FacetValue, b: FacetValue): number => {
-            return b.count - a.count;
-          });
-
-          setErrorClassFacetValues(values);
+          setErrorClassFacetValues(getErrorClassFacetValues(groups.groups));
         } catch {
           // Facets are non-critical; an empty section beats a broken page.
           if (!isCancelled) {
@@ -3113,6 +3384,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     initialUrlState.search.length > 0 ||
     initialUrlState.filters.length > 0 ||
     initialUrlState.timeRange.range !== TimeRange.PAST_ONE_DAY ||
+    initialUrlState.asksForCoveringRange ||
     initialUrlState.status !== null ||
     initialUrlState.classScope !== null ||
     initialUrlState.assignedToMe ||
@@ -3396,20 +3668,20 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   /*
    * Resolve or Reopen, Archive or Unarchive in each row's ⋯ menu, as the
    * exception's page offers them; the list and its chart are read again
-   * after each.
+   * after each, as they are by then (fetchExceptionsRef, readHistogramRef).
    */
   const exceptionRowActions: Array<ActionButtonSchema<TelemetryException>> = [
     ...getExceptionRowActions({
       onChanged: (): void => {
-        void fetchExceptions();
-        void fetchHistogram();
+        void fetchExceptionsRef.current();
+        readHistogramRef.current();
       },
     }),
     // Assign to me, when it is not the reader's already.
     ...getExceptionAssignmentRowActions({
       currentUserId: UserUtil.getUserId(),
       onChanged: (): void => {
-        void fetchExceptions();
+        void fetchExceptionsRef.current();
       },
     }),
   ];
@@ -3451,7 +3723,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         }
 
         void fetchExceptions();
-        void fetchHistogram();
+        readHistogram();
       }}
       emptyMessage={props.emptyMessage || "No exceptions found"}
       emptyContent={
@@ -3459,6 +3731,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
           <TelemetryFirstStepsEmptyState
             signal={TelemetryFirstStepsSignal.Exceptions}
             timeRange={timeRange}
+          />
+        ) : countOutsideWindow > 0 ? (
+          <ExceptionsOutsideWindowEmptyState
+            countOutsideWindow={countOutsideWindow}
+            onWiden={widenToCoveringRange}
           />
         ) : undefined
       }
@@ -3473,7 +3750,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         itemToString: getExceptionName,
         onActionEnd: (): void => {
           void fetchExceptions();
-          void fetchHistogram();
+          readHistogram();
         },
         /*
          * Every exception the search, the filters and the window match, not
@@ -3523,8 +3800,8 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       // Search
       searchValue={searchValue}
       onSearchChange={setSearchValue}
-      onSearchSubmit={() => {
-        setSubmittedSearch(searchValue);
+      onSearchSubmit={(search: string = searchValue) => {
+        setSubmittedSearch(search);
         setPage(1);
       }}
       searchPlaceholder="Search exceptions — e.g. type:TypeError @http.status_code:5*"
@@ -3650,6 +3927,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       facetConfigs={facetConfigs}
       facetLoading={facetLoading || holdsReads}
       timedOutFacets={timedOutFacets}
+      failedFacets={failedFacets}
       facetError={facetError}
       onRetryFacets={() => {
         // The split exceptions' fingerprints first: the facets follow them.
@@ -3698,9 +3976,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
           return;
         }
 
-        if (!holdsReads) {
-          void fetchHistogram();
-        }
+        readHistogram();
       }}
       histogramBucketIntervalMs={histogramBucketIntervalMs}
       histogramBucketTimezone={histogramBucketTimezone}

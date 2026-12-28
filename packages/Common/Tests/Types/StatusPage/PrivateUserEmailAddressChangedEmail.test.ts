@@ -11,7 +11,7 @@ import {
 import Email from "../../../Types/Email";
 import Dictionary from "../../../Types/Dictionary";
 import { Translator } from "../../../Types/Translator";
-import { writeInLanguage } from "../../../Server/Utils/ServerTranslation";
+import { writeInLanguage } from "../../Helpers/ServerTranslationTestHelper";
 import fs from "fs";
 import Path from "path";
 import { describe, expect, test } from "@jest/globals";
@@ -147,8 +147,10 @@ describe("getPrivateUserEmailAddressChangedSubject", () => {
           "..",
           "..",
           "..",
-          "Server",
-          "Locales",
+          "..",
+          "..",
+          "rust",
+          "locales",
           "de.json",
         ),
         { encoding: "utf8" },

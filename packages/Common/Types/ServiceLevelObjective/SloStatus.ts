@@ -39,6 +39,18 @@ export const SLO_UNMEASURED_STATUSES: ReadonlyArray<SloStatus> = [
   SloStatus.Paused,
 ];
 
+/*
+ * The statuses that mean a reliability target is in trouble: the error budget
+ * is below the at-risk threshold, or spent. Misconfigured and Paused are a
+ * setup problem, not a burning budget, and stay out. Home's SLOs at risk
+ * counts the turned-on SLOs in these (DashboardHomeOverviewAPI), and opens
+ * the SLOs list showing exactly those (getSlosAtRiskSelections).
+ */
+export const SLO_STATUSES_AT_RISK: Array<SloStatus> = [
+  SloStatus.AtRisk,
+  SloStatus.BudgetExhausted,
+];
+
 export function isSloUnmeasuredStatus(
   status: SloStatus | string | undefined | null,
 ): boolean {

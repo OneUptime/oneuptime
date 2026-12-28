@@ -731,12 +731,12 @@ test.describe("a table a page draws itself", () => {
     const before: number = await widthOf(header);
 
     // The header's names line up with their values, not in the middle.
-    const nameX: number = (await box(header.locator("span").first())).x;
-    const valueX: number = (
-      await box(page.locator("tbody tr").first().locator("td").first())
-    ).x;
+    const [nameBox, valueBox] = (await boxesInOneFrame([
+      header.locator("span").first(),
+      page.locator("tbody tr").first().locator("td").first(),
+    ])) as [FrameBox, FrameBox];
 
-    expect(Math.abs(nameX - valueX)).toBeLessThanOrEqual(1);
+    expect(Math.abs(nameBox.x - valueBox.x)).toBeLessThanOrEqual(1);
 
     await expect(
       page.getByRole("button", { name: "Reset column widths" }),

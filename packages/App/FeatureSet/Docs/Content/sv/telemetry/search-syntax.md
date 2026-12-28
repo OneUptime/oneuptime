@@ -53,6 +53,8 @@ flowchart TB
 
 Ett löst `key:value` vars nyckel inte är ett känt fält behandlas som ett attribut, så `k8s.pod:api-0` och `@k8s.pod:api-0` betyder samma sak. Prefixet `@` betyder alltid "sök i attributen", med ett undantag: i utforskaren för undantag filtrerar `@type:`, `@service:`, `@env:` och `@class:` fortfarande de fälten.
 
+Ett attribut som raden inte själv har läses från dess resurs, där OpenTelemetry lägger `service.name` och `host.name`. Därför hittar både `@service.name:checkout` och `@resource.service.name:checkout` det som tjänsten `checkout` har skickat.
+
 Text som bara råkar innehålla ett kolon förblir text: `https://example.com` och `12:30` söks som ord och läses inte som filter.
 
 ## Matcha värden
@@ -197,6 +199,7 @@ Chips ingår i den sparade vyn och i sidans URL, så ett filter överlever en om
 - Numeriska jämförelser fungerar på attributvärden som lagrats som text; ett värde som inte är ett tal uppfyller aldrig en jämförelse.
 - I loggar och spår slås ett exakt värde, till exempel `@http.route:/orders`, `@k:(a OR b)` eller ett värde du klickar på i fasettsidopanelen, upp i ett index, så en sökning efter ett värde som få rader har förblir snabb även över långa tidsintervall. Jokertecken, "innehåller", uteslutningar och jämförelser läser varje loggrad eller span i intervallet: när en sådan sökning är långsam, lägg till ett exakt värde eller välj ett kortare intervall.
 - En sökning som pågår längre än 45 sekunder stoppas. Utforskaren säger det där resultaten skulle ha stått, behåller din sökning och dina filter som de var och erbjuder **Försök igen**; diagrammet och filterantalen säger det på sin egen plats när tiden tar slut för dem. Välj ett kortare intervall eller lägg till ett exakt värde för att få sökningen att gå igenom.
+- När fler än 10 000 spans matchar räknar fasettsidopanelen typer, namn och attribut i de 10 000 senaste av dem och säger det där. Tjänster och andra resurser, statusar, spantyper och undantag räknas i varje span i intervallet.
 - Så snart du skriver `@key:` och gör en paus föreslår sökrutan värden för det attributet från det visade intervallet. Förslagen kommer från ett urval av intervallet, så ett sällan använt värde kan saknas: skriv det och tryck på Enter.
 
 ## Nästa steg

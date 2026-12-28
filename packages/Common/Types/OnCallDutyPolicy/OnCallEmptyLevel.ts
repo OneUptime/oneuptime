@@ -31,7 +31,8 @@ import OnCallDutyExecutionLogTimelineStatus from "./OnCalDutyExecutionLogTimelin
  * "skipped" or "error" at once for a page that cannot go anywhere - so the
  * level is counted as empty only on what is certain. A page that is on its
  * way, or that a person's own rules send a few minutes later, counts as
- * reaching them, and the level waits as it always has.
+ * reaching them, and the level waits as it always has - until a provider
+ * reports it undelivered after all (OnCallUndeliveredLevel, #12945).
  *
  * A level that pages nobody writes one line of its own on the run's timeline
  * (after a line for each person, team or schedule it found nobody in), in

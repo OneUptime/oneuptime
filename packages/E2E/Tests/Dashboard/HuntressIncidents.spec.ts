@@ -9,7 +9,7 @@ import {
 } from "@playwright/test";
 import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
-import StandardWebhookSignature from "Common/Server/Utils/Webhook/StandardWebhookSignature";
+import StandardWebhookSignature from "../../Helpers/StandardWebhookSignature";
 import { HuntressTriggerSetting } from "Common/Types/Workflow/HuntressTrigger";
 import {
   HUNTRESS_TEMPLATE_OPTIONS,

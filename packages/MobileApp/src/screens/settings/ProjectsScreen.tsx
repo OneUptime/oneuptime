@@ -144,7 +144,7 @@ export default function ProjectsScreen({
   const gutters: ContentGutters = useContentGutters();
   const queryClient: QueryClient | undefined = useContext(QueryClientContext);
   const projectContext: ReturnType<typeof useOptionalProject> =
-    typeof useOptionalProject === "function" ? useOptionalProject() : null;
+    useOptionalProject();
   const [search, setSearch] = useState("");
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [ssoTokens, setSsoTokens] = useState<Record<string, string>>({});

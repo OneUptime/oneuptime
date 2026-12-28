@@ -23,7 +23,8 @@ import PermissionScopeNarrowing from "Common/Types/Database/AccessControl/Permis
 import BadDataException from "Common/Types/Exception/BadDataException";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   getPermissionTitleForSentence,
   PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE,
@@ -464,6 +465,7 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
             // In the Scope choice's words, with the labels that narrow it.
             return (
               <PermissionScopeCell
+                permission={item["permission"]}
                 scope={item["scope"]}
                 labels={(item["labels"] || []) as Array<Label>}
               />

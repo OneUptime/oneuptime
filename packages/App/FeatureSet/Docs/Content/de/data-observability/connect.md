@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-Die Verbindungszeichenfolge: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime liest `pg_class`, `pg_stat_user_tables` und `pg_attribute`: Eine Tabelle hat sich geändert, wenn sich ihre Zähler für Einfügen, Aktualisieren oder Löschen bewegt haben, und wurde gelesen, wenn sich ihre Scan-Zähler bewegt haben.
+Erfordert PostgreSQL 10 oder neuer. Die Verbindungszeichenfolge: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime liest `pg_class`, `pg_stat_user_tables` und `pg_attribute`: Eine Tabelle hat sich geändert, wenn sich ihre Zähler für Einfügen, Aktualisieren oder Löschen bewegt haben, und wurde gelesen, wenn sich ihre Scan-Zähler bewegt haben.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-Mit `performance_schema` sieht OneUptime Schreib- und Lesezugriffe zwischen den Erfassungen; ohne es sagt `information_schema.TABLES` trotzdem, wann sich jede Tabelle zuletzt geändert hat. Nennen Sie eine Datenbank, um nur sie zu überwachen, oder lassen Sie sie weg (und erteilen Sie Rechte auf `*.*` statt `orders.*`), um jede Datenbank zu überwachen, die das Login lesen kann, außer den eigenen des Servers.
+Erfordert MySQL 5.7 oder neuer oder MariaDB 10.1 oder neuer. Mit `performance_schema` sieht OneUptime Schreib- und Lesezugriffe zwischen den Erfassungen; ohne es sagt `information_schema.TABLES` trotzdem, wann sich jede Tabelle zuletzt geändert hat. Nennen Sie eine Datenbank, um nur sie zu überwachen, oder lassen Sie sie weg (und erteilen Sie Rechte auf `*.*` statt `orders.*`), um jede Datenbank zu überwachen, die das Login lesen kann, außer den eigenen des Servers.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle wird über sein eigenes Protokoll gelesen, ohne einen Oracle-Client zu installieren: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. Der Login sieht die Tabellen, die er lesen darf: Erteilen Sie `READ` auf jede zu überwachende Tabelle; damit kann er sie abfragen, aber nie sperren oder ändern. `SELECT_CATALOG_ROLE` lässt OneUptime die Größe jeder Tabelle lesen, und `ALL_TAB_MODIFICATIONS` liefert die Inserts, Updates und Deletes jeder Tabelle seit ihrer letzten Statistik und wann sie sich zuletzt geändert hat.
+Erfordert Oracle Database 12.1 oder neuer. Oracle wird über sein eigenes Protokoll gelesen, ohne einen Oracle-Client zu installieren: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. Der Login sieht die Tabellen, die er lesen darf: Erteilen Sie `READ` auf jede zu überwachende Tabelle; damit kann er sie abfragen, aber nie sperren oder ändern. `SELECT_CATALOG_ROLE` lässt OneUptime die Größe jeder Tabelle lesen, und `ALL_TAB_MODIFICATIONS` liefert die Inserts, Updates und Deletes jeder Tabelle seit ihrer letzten Statistik und wann sie sich zuletzt geändert hat.
 @tab Amazon Athena
 Eine Glue-Datenbank ist eine Datenbank. Ihre Tabellen und Views, deren Spalten und Statistiken sowie der letzte Commit jeder Iceberg-Tabelle kommen aus der API des Glue Data Catalog, die keine Daten liest und nichts kostet. Prüfungen laufen als Athena-Abfragen in der angegebenen Workgroup. Verbinden Sie sich mit den Schlüsseln eines IAM-Benutzers oder einer IAM-Rolle, die `glue:GetDatabase` und `glue:GetTables` aufrufen und für Prüfungen Athena-Abfragen in der Workgroup mit Lesezugriff auf die Daten der Tabellen ausführen dürfen:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB wird über seinen eigenen Treiber gelesen: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` oder `mongodb://` mit den Hosts eines Replica Sets. Eine Datenbank im Pfad ist die einzige, die überwacht wird; ohne eine wird jede Datenbank überwacht, die der Login lesen darf, und `{ role: "read", db: "orders" }` anstelle von `readAnyDatabase` beschränkt ihn auf eine. Dokumente, Größe und Schreibvorgänge jeder Collection kommen aus `$collStats`, und wann sie zuletzt ein Dokument aufgenommen hat, aus ihrer neuesten `_id`. Ihre Felder kommen aus dem JSON-Schema ihres Validators oder sonst aus den Namen und Typen der Felder ihrer 100 neuesten Dokumente, in der Datenbank ermittelt, sodass kein Wert sie verlässt. Dokumente werden auf einem Secondary gelesen, wo es einen gibt, und eine benutzerdefinierte Prüfung ist eine Aggregations-Pipeline als JSON.
+Erfordert MongoDB 4.4 oder neuer. MongoDB wird über seinen eigenen Treiber gelesen: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` oder `mongodb://` mit den Hosts eines Replica Sets. Eine Datenbank im Pfad ist die einzige, die überwacht wird; ohne eine wird jede Datenbank überwacht, die der Login lesen darf, und `{ role: "read", db: "orders" }` anstelle von `readAnyDatabase` beschränkt ihn auf eine. Dokumente, Größe und Schreibvorgänge jeder Collection kommen aus `$collStats`, und wann sie zuletzt ein Dokument aufgenommen hat, aus ihrer neuesten `_id`. Ihre Felder kommen aus dem JSON-Schema ihres Validators oder sonst aus den Namen und Typen der Felder ihrer 100 neuesten Dokumente, in der Datenbank ermittelt, sodass kein Wert sie verlässt. Dokumente werden auf einem Secondary gelesen, wo es einen gibt, und eine benutzerdefinierte Prüfung ist eine Aggregations-Pipeline als JSON.
 @tab Microsoft Dataverse
 OneUptime meldet sich bei der Umgebung als App an. Registrieren Sie eine in Microsoft Entra ID und geben Sie ihr ein Client-Secret. Fügen Sie sie dann der Umgebung als Anwendungsbenutzer hinzu: Öffnen Sie im Power Platform admin center die Umgebung und dann **Settings** > **Users + permissions** > **Application users** > **New app user**. Geben Sie ihr eine Sicherheitsrolle, die die Tabellen lesen darf, die Sie überwachen.
 
@@ -161,6 +161,20 @@ Alle fünf Minuten liefert die Web API die Definition jeder Tabelle, ihre Zeilen
 Prüfungen laufen als schreibgeschütztes SQL auf dem TDS-Endpunkt der Umgebung, auf Port 1433 oder 5558, angemeldet als dieselbe App. Der Endpunkt ist eingeschaltet, es sei denn, ein Administrator hat ihn ausgeschaltet. Wo dafür die Zugriffssteuerung auf Benutzerebene eingeschaltet ist, braucht die Rolle der App die Berechtigung **Allow user to access TDS endpoint**. Sein SQL kennt keine regulären Ausdrücke, kein `WITH` und keine Stichproben, sodass eine Prüfung dort jede Zeile liest.
 :::
 
+## TLS zu PostgreSQL, Redshift und MySQL
+
+Die Verbindungszeichenfolge sagt, ob OneUptime TLS verwendet und was es dabei prüft. Überall, wo eine Zeichenfolge für PostgreSQL oder Redshift TLS verlangt, prüft OneUptime das Zertifikat und den darin genannten Host, `sslmode=require` ist also so streng wie `sslmode=verify-full`, anders als in `psql`.
+
+| PostgreSQL und Redshift | MySQL und MariaDB | Was es bewirkt |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` oder `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Verbindet über TLS und nur mit einer Datenbank, deren Zertifikat vertrauenswürdig ist und den Host der Verbindungszeichenfolge nennt. |
+| | `ssl-mode=VERIFY_CA` mit `ssl-ca` | Verbindet über TLS und nur mit einer Datenbank, deren Zertifikat die Zertifizierungsstelle in `ssl-ca` signiert hat, gleich welchen Host es nennt. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Verbindet über TLS und nimmt jedes Zertifikat an. Jemand zwischen OneUptime und der Datenbank könnte das Passwort und die Daten lesen, verwenden Sie es also nur in einem Netzwerk, dem Sie vertrauen. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Verbindet ohne TLS. |
+| Keines davon | Keines davon | Verwendet TLS, wo die Datenbank es anbietet, mit jedem Zertifikat, und verbindet sonst ohne TLS. |
+
+Ein Zertifikat ist vertrauenswürdig, wenn eine öffentliche Zertifizierungsstelle es signiert hat. Für eines, das Ihre eigene Zertifizierungsstelle signiert hat, verbinden Sie über eine Sonde und nennen die Datei mit dem Zertifikat dieser Stelle mit ihrem Pfad auf der Sonde: Fügen Sie einer Zeichenfolge für PostgreSQL oder Redshift `sslrootcert=/path/to/ca.pem` hinzu, einer für MySQL `ssl-ca=/path/to/ca.pem`. Wenn Sie OneUptime selbst betreiben, können Sie stattdessen für alle Verbindungen auf einmal [Ihrer eigenen Zertifizierungsstelle vertrauen](/docs/self-hosted/private-network-access#ihrer-eigenen-zertifizierungsstelle-vertrauen).
+
 ## Was gelesen wird, und wie oft
 
 | Was | Wann |
@@ -177,7 +191,7 @@ Jede Datenbank hat eine Seite **Einstellungen**: Wählen Sie **Einstellungen** i
 
 - **Details bearbeiten** benennt sie um. Datensicherheit zeigt denselben Namen.
 - **Verbindung ändern** gibt ihr ein neues Login, eine andere Sonde oder einen Database Agent. Eine gespeicherte Verbindungszeichenfolge wird nie wieder angezeigt: Lassen Sie das Feld leer, um sie zu behalten. Wechselt eine Datenbank zu einem Database Agent, wird ihre gespeicherte Verbindungszeichenfolge gelöscht, es sei denn, Datensicherheit entnimmt damit Stichproben des Inhalts der Datenbank.
-- **Überwachung beenden** in ihrer **Übersicht** liest sie eine Weile nicht mehr und behält ihre Tabellen und deren Verlauf. **Wieder überwachen** startet erneut.
+- **Überwachung beenden** in ihrer **Übersicht** liest sie eine Weile nicht mehr und behält ihre Tabellen und deren Verlauf. **Wieder überwachen** startet erneut. Bis sie wieder gelesen wird, zeigen ihre Tabellen **Nicht überwacht** statt ihrer Aktualität: Keine von ihnen gilt als verspätet, und ein Datenprodukt wird nach seinen anderen Tabellen beurteilt.
 - **Aus Data Observability entfernen** liest sie nicht mehr und verwirft ihre Tabellen, deren Prüfungen und deren Verlauf. Datensicherheit behält die Datenbank, ihre Verbindung und das, was ihre Scans gefunden haben, und sie wird wieder unter **Datenbanken, die Sie verbinden könnten** angeboten.
 - **Datenbank löschen** löscht sie aus OneUptime, mitsamt dem, was Data Observability und Datensicherheit von ihr speichern. Die Bestätigung listet vorher auf, was dabei wegfällt.
 

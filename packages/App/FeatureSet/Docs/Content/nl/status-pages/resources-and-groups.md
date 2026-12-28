@@ -9,6 +9,7 @@ Een resource is één rij op uw statuspagina: een monitor of een monitorgroep, m
 - [Een monitor toevoegen](#een-monitor-toevoegen): Zet een monitor op de pagina, met de naam die bezoekers lezen.
 - [Groepen](#groepen): Verdeel de pagina in secties en nest ze.
 - [Monitorregels](#monitoren-automatisch-toevoegen-met-monitorregels): Laat een regel elke overeenkomende monitor voor u toevoegen.
+- [Monitorgroepregels](#monitorgroepen-automatisch-toevoegen-met-monitorgroepregels): Laat een regel elke overeenkomende monitorgroep voor u toevoegen.
 - [Groepen importeren uit CSV](#groepen-importeren-uit-csv): Bouw in één keer een diepe hiërarchie.
 :::
 
@@ -124,7 +125,7 @@ De sectie **Meer velden** is dezelfde in het formulier voor één monitor en in 
 
 Groepen hebben hun eigen exemplaren van deze schakelaars (zie hieronder), dus een groep kan een samengevat percentage tonen terwijl de monitoren erin stil blijven, of andersom.
 
-De kleuren van de balken in de geschiedenisgrafiek stelt u in onder **Meer instellingen** op de pagina **Huisstijl**, en welke monitorstatussen als "down" tellen bij **Telt als downtime**, op de kaart **Wat uw statuspagina toont** van **Instellingen**; beide worden behandeld in [Statuspagina – branding en domeinen](/docs/status-pages/branding-and-domains).
+De kleuren van de balken in de geschiedenisgrafiek stelt u in onder **Meer instellingen** op de pagina **Weergave**, en welke monitorstatussen als "down" tellen bij **Telt als downtime**, op de kaart **Wat uw statuspagina toont** van **Instellingen**; beide worden behandeld in [Statuspagina – branding en domeinen](/docs/status-pages/branding-and-domains).
 
 Elke balk is één dag. Wijs een balk aan of klik erop (tik erop op een telefoon, of druk op Enter met het toetsenbord) om de dag te lezen: de beschikbaarheid, hoe lang elke status duurde, de incidenten die die dag zijn gemeld en het geplande onderhoud dat erop liep, elk met een link naar de eigen pagina. Op een pagina die episoden toont maar geen incidenten, vermeldt de dag in plaats daarvan de episode waartoe elk van zijn incidenten behoort, elke episode één keer, met een link naar de pagina van de episode. Een dag met gepland onderhoud heeft boven aan de balk een blauwe band, en zolang een gebeurtenis loopt, staat bij elke resource van haar monitors "In onderhoud" naast de naam. Onderhoud verandert niets aan de kleur van een balk of aan de beschikbaarheid, die uit de statussen van de monitor komen. Een gebeurtenis met een **Monitorstatus wijzigen naar** telt haar tijd als die status: om gepland werk als beschikbaar te laten tellen, geeft u haar een status die niet bij de statussen van **Telt als downtime** van de pagina hoort. Een gebeurtenis zonder status laat haar tijd weg uit de balken en de beschikbaarheid, zoals tijd met bewaking uit wordt weggelaten: niets controleerde de monitor, dus de status waarin hij werd achtergelaten, zegt niets over het werk. Een dag die deze tijd vult, toont **Gepauzeerd voor gepland onderhoud**, geen **Niet bewaakt**. Zie [Wat een gebeurtenis beïnvloedt](/docs/scheduled-maintenance/index#wat-een-gebeurtenis-beïnvloedt).
 
@@ -241,6 +242,30 @@ De regel draait meteen tegen elke monitor die al bestaat, en de lijst toont onde
 :::
 
 Daarna draait een regel opnieuw voor een monitor telkens wanneer er een wordt aangemaakt of wanneer de labels, de naam of de beschrijving ervan veranderen. Een regel verwijdert alleen de resources die hij zelf heeft toegevoegd: hem uitzetten of verwijderen haalt die van de pagina, en een monitor die u met de hand hebt toegevoegd, wordt nooit aangeraakt. Een monitor die al op de pagina staat, wordt nooit twee keer toegevoegd.
+
+## Monitorgroepen automatisch toevoegen met monitorgroepregels
+
+Waar uw project monitorgroepen heeft ingeschakeld, doet een monitorgroepregel voor monitorgroepen wat een monitorregel voor monitoren doet: elke overeenkomende monitorgroep wordt als één rij toegevoegd aan de groep die u kiest. U vindt ze onder **Regels → Monitorgroepregels**, onder Monitorregels in het zijmenu van de pagina.
+
+:::steps
+### Monitor Group Rules openen
+
+Open de statuspagina, kies **Monitorgroepregels** in de sectie **Regels** van het zijmenu en klik op **Monitorgroepregel aanmaken**.
+
+### Zeggen met welke monitorgroepen hij overeenkomt
+
+Voeg op **Overeenkomst** minstens één voorwaarde toe op **Monitorgroeplabels** (een monitorgroep met een van die labels komt overeen) of **Naam van monitorgroep**. De naam accepteert een hoofdletterongevoelige reguliere expressie (`^team-.*`) of een jokerteken `*` (`*checkout*`); `.*` komt met elke monitorgroep overeen.
+
+### Kiezen waar de monitorgroepen komen
+
+Kies op **Groep** de groep bij **Monitorgroepen toevoegen aan**, of laat het leeg om de monitorgroepen bovenaan de pagina toe te voegen. De **Naam** van de regel wordt daaruit ingevuld, zoals "Monitorgroepen toevoegen aan Website". **Meer velden** bevat dezelfde weergaveopties als bij een monitorregel.
+
+### De monitorgroepregel opslaan
+
+De regel draait meteen tegen elke monitorgroep die al bestaat. Elke rij die hij toevoegt, krijgt de naam van zijn monitorgroep.
+:::
+
+Daarna draait een regel opnieuw voor een monitorgroep telkens wanneer er een wordt aangemaakt of wanneer de labels of de naam ervan veranderen. Net als bij monitorregels verwijdert een regel alleen de rijen die hij zelf heeft toegevoegd, en een monitorgroep die al op de pagina staat, wordt nooit twee keer toegevoegd. In Terraform is de regel de resource `oneuptime_status_page_monitor_group_rule`, en een rij die hij heeft toegevoegd, noemt hem in `status_page_monitor_group_rule_id`.
 
 ## Groepen importeren uit CSV
 

@@ -29,7 +29,7 @@ flowchart TB
 
 ## 有効にする
 
-OneUptime に OpenTelemetry エクスポーターが設定されるまで、何も記録されません。エクスポーターがなければ、メトリクスには何のコストもかからず、どこにも保存されません。エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。エクスポーターの有無にかかわらず、Admin Dashboard の OneUptime のヘルスにある配信ページは、すべてのプロジェクトの過去一日のメッセージと、それらが失敗した理由を数えます。
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime にはエンドポイントとヘッダーの両方が必要です。�
 
 ### OneUptime プロジェクトにデルタを送信する
 
-OneUptime は、OpenTelemetry の既定どおりにカウンターとヒストグラムを送信します。各ポイントは、そのサーバープロセスが起動してからの累計を持ちます。メトリクスエクスプローラーはグラフの各ステップ内のポイントを合計するため、時間範囲の件数とパーセンタイルを正確に読めるのは、デルタ、つまり前のポイント以降に起きたことを持つポイントからだけです。メトリクスを OneUptime プロジェクトに送るときは、デルタを送信してください。
+OneUptime は、OpenTelemetry の既定どおりにカウンターとヒストグラムを送信します。各ポイントは、そのサーバープロセスが起動してからの累計を持ちます。メトリクスエクスプローラーはグラフの各ステップ内のカウンターのポイントを合計するため、時間範囲に起きたことを数えられるのは、デルタ、つまり前のポイント以降に起きたことを持つポイントからだけです。メトリクスを OneUptime プロジェクトに送るときは、デルタを送信してください。
 
 :::tabs
 @tab Kubernetes
@@ -100,12 +100,12 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 | 属性 | 値 |
 | --- | --- |
-| `notification.channel` | `email`、`sms`、`call`、`whatsapp`、`telegram`、`push`、`webhook`、`slack`、`microsoft_teams`、`mattermost`、`custom_channel` |
-| `notification.provider` | `twilio`、`sms_and_call_gateway`、`smtp`、`sendgrid`、`amazon_ses`、`mailgun`、`postmark`、`resend`、`microsoft_graph`、`expo`、`push_relay`、`web_push`、`meta_whatsapp`、`telegram_bot_api`、`slack`、`microsoft_teams`、`mattermost`、`webhook`、`custom_channel`、または何も渡されなかった場合は `none` |
-| `notification.provider.config` | インストール自身のアカウントと設定には `global`。プロジェクト独自の Twilio アカウント、SMTP サーバー、Webhook、ワークスペース接続には `project` で、その失敗はプロジェクトが直すものです |
+| `notification.channel` | `email`、`sms`、`call`、`whatsapp`、`telegram`、`push`、`webhook`、`slack`、`microsoft_teams`、`mattermost`、`matrix`、`custom_channel` |
+| `notification.provider` | `twilio`、`sms_and_call_gateway`、`http_template`、`smpp`、`snpp`、`aws_end_user_messaging`、`amazon_sns`、`telnyx`、`vonage`、`plivo`、`azure_communication_services`、`sinch`、`sip_voice_gateway`、`smtp`、`sendgrid`、`amazon_ses`、`mailgun`、`postmark`、`resend`、`microsoft_graph`、`expo`、`push_relay`、`web_push`、`unified_push`、`meta_whatsapp`、`telegram_bot_api`、`slack`、`microsoft_teams`、`mattermost`、`matrix`、`webhook`、`custom_channel`、または何も渡されなかった場合は `none` |
+| `notification.provider.config` | インストール自身のアカウントと設定には `global`。プロジェクト独自の SMS と通話のプロバイダー、SMTP サーバー、Webhook、ワークスペース接続には `project` で、その失敗はプロジェクトが直すものです |
 | `notification.on_call_page` | オンコール呼び出しの通知なら `true`、それ以外は `false` |
 | `outcome` | 次のとおり、`success`、`failure`、`not_sent` |
-| `notification.destination` | Slack、Microsoft Teams、Mattermost では、一人への `direct_message`、チャネルや Teams のグループチャットへの投稿には `channel`、ステータスページ購読者のものなど受信 Webhook には `incoming_webhook`。Webhook では、ステータスページ購読者自身の Webhook には `status_page_subscriber`。人の Webhook とほかのすべてのチャネルには付きません |
+| `notification.destination` | Slack、Microsoft Teams、Mattermost、Matrix では、一人への `direct_message`、チャネル、Matrix ルーム、Teams のグループチャットへの投稿には `channel`、ステータスページ購読者のものなど受信 Webhook には `incoming_webhook`。Webhook では、ステータスページ購読者自身の Webhook には `status_page_subscriber`。人の Webhook とほかのすべてのチャネルには付きません |
 | `notification.custom_channel.id`、`notification.custom_channel.name` | カスタムチャネルのみ。チャネルの ID と、100 文字に切り詰めた名前 |
 
 - `success`: プロバイダーがメッセージを受け付けました。
@@ -121,18 +121,35 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | チャネル | プロバイダー | `outcome` | 所要時間 |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`、`undelivered`、`failed` | Twilio がステータスを報告するまで |
+| `sms` | `sms_and_call_gateway` | `delivered`、`undelivered`、`failed` | ゲートウェイがステータスを報告するまで |
+| `sms` | `smpp` | `delivered`、`undelivered`、`failed` | SMPP サーバーがステータスを報告するまで |
+| `sms` | `aws_end_user_messaging` | `delivered`、`undelivered`、`failed` | AWS がステータスを報告するまで |
+| `sms` | `telnyx` | `delivered`、`undelivered`、`failed` | Telnyx がステータスを報告するまで |
+| `sms` | `vonage` | `delivered`、`undelivered`、`failed` | Vonage がステータスを報告するまで |
+| `sms` | `plivo` | `delivered`、`undelivered`、`failed` | Plivo がステータスを報告するまで |
+| `sms` | `azure_communication_services` | `delivered`、`undelivered`、`failed` | Azure がステータスを報告するまで |
+| `sms` | `sinch` | `delivered`、`undelivered`、`failed` | Sinch がステータスを報告するまで |
 | `call` | `twilio` | `answered`、`not_answered`、`failed` | 通話に応答されるまで、そうでなければ終了するまで |
+| `call` | `sms_and_call_gateway` | `answered`、`not_answered`、`failed` | ゲートウェイがステータスを報告するまで |
+| `call` | `telnyx` | `answered`、`not_answered`、`failed` | Telnyx がステータスを報告するまで |
+| `call` | `vonage` | `answered`、`not_answered`、`failed` | Vonage がステータスを報告するまで |
+| `call` | `plivo` | `answered`、`not_answered`、`failed` | Plivo がステータスを報告するまで |
+| `call` | `azure_communication_services` | `answered`、`not_answered`、`failed` | Azure がステータスを報告するまで |
+| `call` | `sinch` | `answered`、`not_answered`、`failed` | Sinch がステータスを報告するまで |
+| `call` | `sip_voice_gateway` | `answered`、`not_answered`、`failed` | SIP Voice Gateway がステータスを報告するまで |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 測定しません。受領通知は Apple や Google がプッシュを受け取ったかどうかを示しますが、いつかは示しません |
 | `whatsapp` | `meta_whatsapp` | `delivered`、`failed` | Meta がステータスを報告するまで |
+| `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered`、`failed` | メールサービスが報告するまで |
 
-呼び出し音が鳴り終わった、話し中だった、または拒否された通話は `not_answered` です。もう存在しないアプリへのプッシュは `undelivered` で、既読になった WhatsApp メッセージは配信済みとして数えられます。`notification.provider.config` が `project` になるのは、プロジェクト独自の Twilio アカウントでの SMS と通話だけです。
+呼び出し音が鳴り終わった、話し中だった、または拒否された通話は `not_answered` です。もう存在しないアプリへのプッシュは `undelivered` で、既読になった WhatsApp メッセージは配信済みとして数えられ、恒久的にバウンスしたメールは `undelivered` です。メールサービスが送信しなかったメールや、配信の試行をやめたメールは `failed` です。迷惑メールとして報告されたメールは、苦情率にだけ数えられます: メールは届いています。`notification.provider.config` が `project` になるのは、プロジェクト独自の SMS と通話のプロバイダーでの SMS と通話だけです。
 
 ステータスが届くのは、プロバイダーが報告できる場合だけです。
 
-- SMS と通話: Twilio 経由で、Twilio がサーバーの `HOST` に到達できる場合（[Twilio 統合](/docs/self-hosted/twilio-integration#3-ネットワークアクセスを設定する)を参照）。SMS と通話のゲートウェイは何も報告しません。
+- SMS と通話: プロバイダーから、プロバイダーがサーバーの `HOST` に到達できる場合（Twilio については [Twilio 統合](/docs/self-hosted/twilio-integration#3-ネットワークアクセスを設定する)を参照）、そして SMPP サーバーからはその接続そのものを通じて届きます。HTTP テンプレート、SNPP、Amazon SNS のプロバイダーは何も報告せず、SMS と通話のゲートウェイは、その設定で `enableStatusCallback` が `true` の場合にだけ報告します。
 - WhatsApp: Meta の Webhook がインストール用に設定されている場合。
 - プッシュ: Expo の受領通知から。OneUptime はプッシュの約 15 分後にこれを読み取り、プッシュリレー経由でも同様です。プッシュを送信したインストールがそれを数えます。
-- メール、Telegram、Webhook、チャット、カスタムチャネルは最終ステータスを報告しません。
+- メール: サーバー自身の設定で送ったメールについて、サーバーがメールサービスのイベントを読み取っている場合（[バウンスと迷惑メールの報告を読み取る](/docs/emails/email-providers#バウンスと迷惑メールの報告を読み取る)を参照）。
+- Telegram、Webhook、チャット、カスタムチャネルは最終ステータスを報告しません。
 
 ## 呼び出しの時間の測り方
 
@@ -255,7 +272,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` と `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` の両方が設定されていること、Docker Compose では `DISABLE_TELEMETRY_FOR_APP` が `false` であることを確認してから、OneUptime を再起動します。OneUptime は起動時に、読み取れないヘッダーがあるときや何も送信しないときに、警告をログに出力します。メトリクスは何かが記録されて初めて現れるので、まず通知を送信してください。
 :::
 
-:::details 件数が増え続けるだけ、またはパーセンタイルがほとんど動かない
+:::details 件数が増え続けるだけ
 メトリクスが累計として届いています。デルタを送信してください。[OneUptime プロジェクトにデルタを送信する](#oneuptime-プロジェクトにデルタを送信する)を参照してください。
 :::
 

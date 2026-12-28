@@ -79,7 +79,7 @@ const ThemeChoiceRow: FunctionComponent = (): ReactElement => {
       data-theme-preference={preference}
     >
       <div className="h-5 w-5 flex-shrink-0 text-gray-400" aria-hidden="true">
-        <Icon icon={IconProp.Swatch} />
+        <Icon icon={IconProp.Swatch} className="h-5 w-5" />
       </div>
       <span id={titleId} className="min-w-0 flex-1 truncate font-medium">
         {translator.translateText(THEME_CHOICE_ROW_TITLE)}

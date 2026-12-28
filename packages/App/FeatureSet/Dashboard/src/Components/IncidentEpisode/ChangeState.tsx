@@ -30,7 +30,9 @@ import React, {
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import API from "Common/UI/Utils/API/API";
+import Toast from "Common/UI/Utils/Toast";
 import Exception from "Common/Types/Exception/Exception";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import { Black } from "Common/Types/BrandColors";
 import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -41,6 +43,9 @@ import EventStatusPanel, {
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { loadIncidentSeverityOptions } from "../EventView/EventSeverityLoader";
+import { EventSeverityOption } from "../EventView/EventSeverityPicker";
+import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
 import useNoteTemplates from "../EventView/useNoteTemplates";
 import { getStateChangeFormFields } from "../EventView/StateChangeFormFields";
 import { BulkStateChangeNoteType } from "../../Utils/BulkStateChange";
@@ -71,7 +76,21 @@ export interface ComponentProps {
    * shown beside the state actions.
    */
   secondaryActions?: Array<EventPanelAction> | undefined;
+  /*
+   * What the page does after a state action. Awaited: when the page hands
+   * the header its states and timeline, this is the page reading the
+   * timeline again, and the header holds its buttons until it has (#12706).
+   */
   onActionComplete: () => void | Promise<void>;
+  /*
+   * The project's incident states and this episode's state timeline, as the
+   * page read them (#12706, as #12443 did for an incident's header). Handed
+   * down, the header reads neither itself - not as it mounts, not when
+   * refreshToken is bumped, not after its own state actions - only the
+   * episode. Without them, as on its own, it reads all three.
+   */
+  states?: Array<IncidentState> | undefined;
+  stateTimeline?: Array<IncidentEpisodeStateTimeline> | undefined;
   /*
    * Bump to reload the header after the episode changed somewhere else on
    * the page (an edit in the details card, say). The header stays on screen
@@ -83,11 +102,18 @@ export interface ComponentProps {
    * the header's facts, beside its state and severity. The page reads them.
    */
   peopleFacts?: Array<EventStatusFact> | undefined;
+  /*
+   * Optional quick-note callback offered as an "Add note" action in the
+   * 1-click Acknowledge confirmation toast and bound to keyboard shortcut U.
+   */
+  onPostUpdate?: (() => void) | undefined;
 }
 
 // What the state buttons' gate asks about: a row of the state timeline.
 const PRIVATE_RECORD_STATE_TIMELINE: IncidentEpisodeStateTimeline =
   new IncidentEpisodeStateTimeline();
+// What the inline severity picker's gate asks about: the episode itself.
+const PRIVATE_RECORD_INCIDENT_EPISODE: IncidentEpisode = new IncidentEpisode();
 
 const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -102,21 +128,33 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
    */
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(PRIVATE_RECORD_STATE_TIMELINE);
+  const episodeUpdatePrivateOptions: PermissionGateOptions | undefined =
+    usePrivateRecordGateOptions(PRIVATE_RECORD_INCIDENT_EPISODE);
   const episodeIdString: string = props.episodeId.toString();
 
   const [showModal, setShowModal] = useState<boolean>(false);
+  const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false);
 
   const [hasLoaded, setHasLoaded] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [refreshError, setRefreshError] = useState<string>("");
 
   const [episode, setEpisode] = useState<IncidentEpisode | null>(null);
-  const [incidentStates, setIncidentStates] = useState<Array<IncidentState>>(
+  const [ownIncidentStates, setIncidentStates] = useState<Array<IncidentState>>(
     [],
   );
-  const [episodeStateTimelines, setEpisodeStateTimelines] = useState<
+  const [ownEpisodeStateTimelines, setEpisodeStateTimelines] = useState<
     Array<IncidentEpisodeStateTimeline>
   >([]);
+
+  // The page's, when it hands them down (#12706); else the header's own.
+  const isHandedDown: boolean = Boolean(props.states && props.stateTimeline);
+  const incidentStates: Array<IncidentState> =
+    props.states && props.stateTimeline ? props.states : ownIncidentStates;
+  const episodeStateTimelines: Array<IncidentEpisodeStateTimeline> =
+    props.states && props.stateTimeline
+      ? props.stateTimeline
+      : ownEpisodeStateTimelines;
 
   const [selectedIncidentState, setSelectedIncidentState] = useState<
     IncidentState | undefined
@@ -145,10 +183,15 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         throw new BadDataException("ProjectId not found.");
       }
 
+      /*
+       * Handed its states and timeline by the page, the header reads the
+       * episode alone: the page reads the timeline again itself, and hands
+       * it down (#12706).
+       */
       const [loadedEpisode, loadedStates, loadedTimelines]: [
         IncidentEpisode | null,
-        ListResult<IncidentState>,
-        ListResult<IncidentEpisodeStateTimeline>,
+        ListResult<IncidentState> | null,
+        ListResult<IncidentEpisodeStateTimeline> | null,
       ] = await Promise.all([
         ModelAPI.getItem<IncidentEpisode>({
           modelType: IncidentEpisode,
@@ -165,6 +208,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
             lastIncidentAddedAt: true,
             currentIncidentStateId: true,
             incidentSeverity: {
+              _id: true,
               name: true,
               color: true,
             },
@@ -174,45 +218,49 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
             },
           },
         }),
-        ModelAPI.getList<IncidentState>({
-          modelType: IncidentState,
-          query: {
-            projectId: projectId,
-          },
-          limit: 99,
-          skip: 0,
-          select: {
-            _id: true,
-            isResolvedState: true,
-            isAcknowledgedState: true,
-            isCreatedState: true,
-            name: true,
-            color: true,
-            order: true,
-            isArchived: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-          requestOptions: {},
-        }),
-        ModelAPI.getList<IncidentEpisodeStateTimeline>({
-          modelType: IncidentEpisodeStateTimeline,
-          query: {
-            incidentEpisodeId: props.episodeId,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            incidentStateId: true,
-            startsAt: true,
-          },
-          sort: {
-            startsAt: SortOrder.Ascending,
-          },
-          requestOptions: {},
-        }),
+        isHandedDown
+          ? Promise.resolve(null)
+          : ModelAPI.getList<IncidentState>({
+              modelType: IncidentState,
+              query: {
+                projectId: projectId,
+              },
+              limit: 99,
+              skip: 0,
+              select: {
+                _id: true,
+                isResolvedState: true,
+                isAcknowledgedState: true,
+                isCreatedState: true,
+                name: true,
+                color: true,
+                order: true,
+                isArchived: true,
+              },
+              sort: {
+                order: SortOrder.Ascending,
+              },
+              requestOptions: {},
+            }),
+        isHandedDown
+          ? Promise.resolve(null)
+          : ModelAPI.getList<IncidentEpisodeStateTimeline>({
+              modelType: IncidentEpisodeStateTimeline,
+              query: {
+                incidentEpisodeId: props.episodeId,
+              },
+              limit: LIMIT_PER_PROJECT,
+              skip: 0,
+              select: {
+                _id: true,
+                incidentStateId: true,
+                startsAt: true,
+              },
+              sort: {
+                startsAt: SortOrder.Ascending,
+              },
+              requestOptions: {},
+            }),
       ]);
 
       if (requestId !== requestIdRef.current) {
@@ -220,8 +268,14 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
       }
 
       setEpisode(loadedEpisode);
-      setIncidentStates(loadedStates.data);
-      setEpisodeStateTimelines(loadedTimelines.data);
+
+      if (loadedStates) {
+        setIncidentStates(loadedStates.data);
+      }
+
+      if (loadedTimelines) {
+        setEpisodeStateTimelines(loadedTimelines.data);
+      }
       setError("");
       setRefreshError("");
       hasLoadedRef.current = true;
@@ -284,14 +338,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
     });
   };
 
-  if (error) {
-    return <EpisodeHeaderError message={error} onRetry={retryLoad} />;
-  }
-
-  if (!hasLoaded) {
-    return <EpisodeHeaderSkeleton loadingText="Loading episode" />;
-  }
-
   const timelineDates: Array<EventStateTimelineDate> =
     episodeStateTimelines.map(
       (timeline: IncidentEpisodeStateTimeline): EventStateTimelineDate => {
@@ -347,6 +393,148 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
       states: incidentStates,
     }) || undefined;
 
+  const isResolved: boolean = ResolvedStateUtil.isResolved({
+    list: StateListType.IncidentState,
+    states: incidentStates,
+    stateId: currentStateId,
+  });
+
+  const canChangeState: boolean = PermissionGate.check(
+    PRIVATE_RECORD_STATE_TIMELINE,
+    ModelAction.Create,
+    privateRecordOptions,
+  ).isAllowed;
+
+  const canUpdateSeverity: boolean = PermissionGate.check(
+    PRIVATE_RECORD_INCIDENT_EPISODE,
+    ModelAction.Update,
+    episodeUpdatePrivateOptions,
+  ).isAllowed;
+
+  /*
+   * Instant 1-click Acknowledge: matches single Incident triage so responders
+   * stop on-call paging for an episode and its incidents without a modal.
+   */
+  const acknowledgeImmediately: (
+    targetState: IncidentState,
+  ) => Promise<void> = async (targetState: IncidentState): Promise<void> => {
+    if (isAcknowledging || !targetState.id) {
+      return;
+    }
+
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+    if (!projectId) {
+      Toast.error(
+        (translator.translateText("Could not acknowledge episode") as string) ||
+          "Could not acknowledge episode",
+        {
+          description: (
+            <ErrorLine
+              message={API.getFriendlyMessage(
+                new BadDataException("ProjectId not found."),
+              )}
+            />
+          ),
+        },
+      );
+      return;
+    }
+
+    setIsAcknowledging(true);
+
+    try {
+      const timeline: IncidentEpisodeStateTimeline =
+        new IncidentEpisodeStateTimeline();
+      timeline.projectId = projectId;
+      timeline.incidentEpisodeId = props.episodeId;
+      timeline.incidentStateId = targetState.id;
+
+      await ModelAPI.create<IncidentEpisodeStateTimeline>({
+        model: timeline,
+        modelType: IncidentEpisodeStateTimeline,
+      });
+
+      await loadHeader();
+      await props.onActionComplete();
+
+      Toast.success(
+        (translator.translateText("Episode acknowledged") as string) ||
+          "Episode acknowledged",
+        props.onPostUpdate
+          ? {
+              action: {
+                title:
+                  (translator.translateText("Add note") as string) ||
+                  "Add note",
+                onClick: props.onPostUpdate,
+              },
+            }
+          : undefined,
+      );
+    } catch (err: unknown) {
+      Toast.error(
+        (translator.translateText("Could not acknowledge episode") as string) ||
+          "Could not acknowledge episode",
+        {
+          description: (
+            <ErrorLine message={API.getFriendlyMessage(err as Exception)} />
+          ),
+        },
+      );
+    } finally {
+      setIsAcknowledging(false);
+    }
+  };
+
+  const openModalForState: (stateId: string) => void = (
+    stateId: string,
+  ): void => {
+    const incidentState: IncidentState | undefined = incidentStates.find(
+      (state: IncidentState) => {
+        return state.id?.toString() === stateId;
+      },
+    );
+
+    if (
+      incidentState &&
+      ackState?.id &&
+      incidentState.id?.toString() === ackState.id.toString() &&
+      !isAcknowledgedStateId(currentStateId)
+    ) {
+      void acknowledgeImmediately(incidentState);
+      return;
+    }
+
+    setSelectedIncidentState(incidentState);
+    setShowModal(true);
+  };
+
+  useEventTriageShortcuts({
+    isEnabled: hasLoaded && !error && !showModal && !isAcknowledging,
+    onAcknowledge:
+      canChangeState && ackState?.id && !isAcknowledgedStateId(currentStateId)
+        ? () => {
+            openModalForState(ackState.id!.toString());
+          }
+        : undefined,
+    onResolve:
+      canChangeState && resolvedState?.id && !isResolved
+        ? () => {
+            openModalForState(resolvedState.id!.toString());
+          }
+        : undefined,
+    onPostUpdate: props.onPostUpdate,
+  });
+
+  if (error) {
+    return <EpisodeHeaderError message={error} onRetry={retryLoad} />;
+  }
+
+  if (!hasLoaded) {
+    return <EpisodeHeaderSkeleton loadingText="Loading episode" />;
+  }
+
   const actions: Array<EventStateAction> = [];
 
   if (ackState && !isAcknowledgedStateId(currentStateId)) {
@@ -356,6 +544,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
       icon: IconProp.Check,
       buttonStyle: ButtonStyleType.PRIMARY,
       id: "episode-acknowledge-btn",
+      shortcutKey: "A",
     });
 
     if (resolvedState) {
@@ -365,22 +554,17 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         icon: IconProp.CheckCircle,
         buttonStyle: ButtonStyleType.OUTLINE,
         id: "episode-resolve-btn",
+        shortcutKey: "R",
       });
     }
-  } else if (
-    resolvedState &&
-    !ResolvedStateUtil.isResolved({
-      list: StateListType.IncidentState,
-      states: incidentStates,
-      stateId: currentStateId,
-    })
-  ) {
+  } else if (resolvedState && !isResolved) {
     actions.push({
       stateId: resolvedState.id?.toString() || "",
       label: "Resolve",
       icon: IconProp.CheckCircle,
       buttonStyle: ButtonStyleType.PRIMARY,
       id: "episode-resolve-btn",
+      shortcutKey: "R",
     });
   }
 
@@ -400,19 +584,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
     }),
     timelines: timelineDates,
   });
-
-  const openModalForState: (stateId: string) => void = (
-    stateId: string,
-  ): void => {
-    const incidentState: IncidentState | undefined = incidentStates.find(
-      (state: IncidentState) => {
-        return state.id?.toString() === stateId;
-      },
-    );
-
-    setSelectedIncidentState(incidentState);
-    setShowModal(true);
-  };
 
   /*
    * The modal looks its title, description and button text up; the ones
@@ -525,6 +696,33 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
               }
             : undefined
         }
+        severityPicker={
+          episode?.incidentSeverity && canUpdateSeverity
+            ? {
+                currentSeverityId: episode.incidentSeverity.id?.toString(),
+                severityList: StateListType.IncidentSeverity,
+                loadSeverities: loadIncidentSeverityOptions,
+                isDisabled: isAcknowledging,
+                onSelect: async (
+                  nextSeverity: EventSeverityOption,
+                ): Promise<void> => {
+                  await ModelAPI.updateById<IncidentEpisode>({
+                    modelType: IncidentEpisode,
+                    id: props.episodeId,
+                    data: {
+                      incidentSeverityId: new ObjectID(nextSeverity.id),
+                    },
+                  });
+                  Toast.success(
+                    (translator.translateText("Severity updated") as string) ||
+                      "Severity updated",
+                  );
+                  await loadHeader();
+                  await props.onActionComplete();
+                },
+              }
+            : undefined
+        }
         isPrivate={episode?.isPrivate === true}
         /*
          * "Lasted", not "Resolved in": the pill runs to the CURRENT
@@ -544,6 +742,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         actions={actions}
         onActionClick={openModalForState}
         onStateSelect={openModalForState}
+        isDisabled={isAcknowledging}
         secondaryActions={props.secondaryActions}
         moreMenuTitle={translationKey("Move episode to")}
         facts={[
@@ -596,7 +795,11 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
           onSuccess={async (): Promise<void> => {
             setShowModal(false);
 
-            // Reload so the state, duration and actions reflect the change.
+            /*
+             * Read again so the state, duration and actions reflect the
+             * change: the episode here and, handed down, the timeline by the
+             * page (onActionComplete, awaited below).
+             */
             await loadHeader();
 
             await props.onActionComplete();

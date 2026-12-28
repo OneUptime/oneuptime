@@ -14,11 +14,13 @@
  *   - each config's five slots: in order, after the line is put back
  *     together and its stream read, before the severity router; each, left
  *     unset, a noop;
- *   - each Compose file: the five named without a value, so an unset one is
- *     not passed (an empty one stops the collector), and a config check, the
- *     collector's own validate over the same config and settings, which the
- *     agent waits on, so a bad operator stops `docker compose up` rather than
- *     leaving a collector that restarts forever.
+ *   - each Compose file, the one OneUptime serves and the one the Docker and
+ *     the Podman guide have people save (issue #20460): the five named without
+ *     a value, so an unset one is not passed (an empty one stops the
+ *     collector), and a config check, the collector's own validate over the
+ *     same config and settings, which the agent waits on, so a bad operator
+ *     stops `docker compose up` rather than leaving a collector that restarts
+ *     forever.
  *
  * The installers' own check is ContainerAgentInstallers.test.js's, and what
  * the operators do to real lines is agent-log-severity-behaviour.sh's.
@@ -56,13 +58,38 @@ const COMPOSE = {
   },
 };
 
-function readCompose(agent) {
-  return yaml.load(
-    fs.readFileSync(
-      path.join(REPO_ROOT, "agents", agent, "docker-compose.yml"),
-      "utf8",
-    ),
+// The guides that have people save a Compose file of their own.
+const GUIDES = {
+  DockerAgent: "docker-host.md",
+  PodmanAgent: "podman-host.md",
+};
+
+const DOCS = path.join(REPO_ROOT, "packages/App/FeatureSet/Docs/Content");
+
+/** The Compose files an agent is run from, each with where it stands. */
+function readComposeFiles(agent) {
+  const served = fs.readFileSync(
+    path.join(REPO_ROOT, "agents", agent, "docker-compose.yml"),
+    "utf8",
   );
+  const files = [["the Compose file OneUptime serves", yaml.load(served)]];
+
+  if (GUIDES[agent]) {
+    for (const language of fs.readdirSync(DOCS)) {
+      const page = path.join(DOCS, language, "telemetry", GUIDES[agent]);
+      const shown =
+        /^```yaml title="docker-compose\.yml"\n([\s\S]*?)^```$/m.exec(
+          fs.readFileSync(page, "utf8"),
+        )[1];
+
+      files.push([
+        `the guide's Compose file, in ${language}`,
+        yaml.load(shown),
+      ]);
+    }
+  }
+
+  return files;
 }
 
 describe.each(AGENTS)("%s's log operators of your own", (agent) => {
@@ -124,8 +151,7 @@ describe.each(AGENTS)("%s's log operators of your own", (agent) => {
     }
   });
 
-  describe("its Compose file", () => {
-    const compose = readCompose(agent);
+  describe.each(readComposeFiles(agent))("%s", (where, compose) => {
     const { collector, check, aiAgent } = COMPOSE[agent];
     const service = (name) => {
       return compose.services[name];

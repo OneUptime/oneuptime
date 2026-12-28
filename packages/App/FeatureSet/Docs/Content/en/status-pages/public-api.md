@@ -54,29 +54,31 @@ Wherever a path below says `{statusPageIdOrDomain}`, you can send the page's ID 
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | The page in brief: its overall status, each resource's status and whether maintenance in progress affects it, the active incidents, and the maintenance in progress and to come. |
 | `/uptime/{statusPageId}` | `POST` | Uptime percentages per resource and per group, for a date range. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | The incidents the page lists, with their public notes and state changes. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | One incident. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | The incident episodes the page lists. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | One episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | One incident. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | The incident episodes the page lists. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | One episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | The maintenance events the page lists, with their public notes and state changes. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | One maintenance event. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | One maintenance event. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | The announcements the page lists. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | One announcement. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | One announcement. |
 
 The endpoints follow the page's own settings, in the **What your status page shows** card (see [Choosing what shows on the page](/docs/status-pages/index#choosing-what-shows-on-the-page)):
 
 - A list that is switched off refuses its endpoint, for example `Incidents are not enabled on this status page.`
-- Each list reaches back as far as its **Show the last … days** setting (14 by default). The incidents list also includes every incident that is not resolved yet, and the scheduled maintenance list every event that is still to come or in progress.
-- By its ID, an incident, episode, event or announcement is returned however old it is, so a link to an older one keeps working. One the page does not show at all, such as an incident on a monitor that is not on the page, comes back as an empty list, and an episode as `404`.
+- Each list reaches back as far as its **Show the last … days** setting (14 by default). The incidents list also includes every incident that is not resolved yet, the episodes list every episode that is not resolved yet, and the scheduled maintenance list every event that is still to come or in progress.
+- By its ID, an incident, episode, event or announcement is returned however old it is, so a link to an older one keeps working. One the page does not show at all, such as an incident on a monitor that is not on the page, comes back as an empty list, and so does an episode that is private or hidden from status pages. An episode none of whose incidents is on the page answers `404`.
 
 **Which incidents a page returns.** The incidents endpoint returns the incidents on the page's monitors, less the ones limited to other status pages, and less every incident not limited to this page if the page only shows incidents scoped to it (see [One Status Page per Audience](/docs/status-pages/one-status-page-per-audience)). Which pages an incident is limited to is never part of the response.
 
-**How a page lays its incidents out.** The overview and the incident and episode lists name the page's mode in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, or `None` on the overview of a page that shows neither. While the page shows both incidents and episodes, each episode in `episodes` and `activeEpisodes` carries `incidents`: the incidents of it the page shows, newest first, each with its `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` and `monitors`. An incident read by its ID then carries `partOfEpisodes`: each episode it is part of, with its `_id` and `title`. Grouped by episode, with **Show Incidents Grouped by Episode** on, the page draws an episode as one card and leaves its incidents out of the incident cards, and an episode with none of them is left out of the lists; `incidents` and `activeIncidents` still hold every incident the page shows, so a reader that ignores episodes misses none. Wherever an incident or an episode names its `monitors`, they are only the page's own.
+**How a page lays its incidents out.** The overview and the incident and episode lists name the page's mode in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, or `None` on the overview of a page that shows neither. While the page shows both incidents and episodes and **Show Related Incidents on Episodes** is on, each episode in `episodes` and `activeEpisodes` carries `incidents`: the incidents of it the page shows, newest first, each with its `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` and `monitors`. When **Show Related Incidents on Episodes** is off, `incidents` is omitted (no individual incident titles are sent on the episode); while **Show Incidents Grouped by Episode** is on, each episode carries `incidentIds` instead so readers can still fold those incidents into the episode card. An incident read by its ID then carries `partOfEpisodes`: each episode it is part of, with its `_id` and `title`. Grouped by episode, with **Show Incidents Grouped by Episode** on, the page draws an episode as one card and leaves its incidents out of the incident cards, and an episode with none of them is left out of the lists; `incidents` and `activeIncidents` still hold every incident the page shows, so a reader that ignores episodes misses none. Wherever an incident or an episode names its `monitors`, they are only the page's own.
 
 ## Read the overview
 
 The overview is one request for the whole page. It is the same data the status page draws, and it is at most 15 seconds old.
 
 The uptime bars' days are UTC days unless you name a time zone: add `?timezone=Asia/Shanghai` to a `GET`, or send `{"timezone": "Asia/Shanghai"}` as the body of a `POST`, and `uptimeDailyAggregate` and `monitorGroupUptimeDailyAggregate` are cut into that zone's days, as the status page asks for each visitor's. A zone the server does not know is UTC, and both say which zone they were cut in, in their `timezone`.
+
+`monitorStatusTimelines` holds the status changes of the page's monitors over the uptime bars' window, newest first, at most 10,000 of them: on a page whose monitors flap, most of the response. The status page draws nothing from them and asks for the overview without them, and so can you: add `?monitorStatusTimelines=false` to a `GET`, or send `{"monitorStatusTimelines": false}` as the body of a `POST`. The bars and uptime percentages are read from `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` and `monitorGroupMergedDowntime`, which the server measures from every status change.
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ The overall status is the worst current status of the monitors and monitor group
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | The current status of each monitor group on the page, and the monitors in it. |
 | `notMonitoredResourceIds` | The IDs of the resources the page shows as **Not monitored**: a monitor whose monitoring is off, or a monitor group whose monitors all have it off. It lists the resources in `notMonitoredYetResourceIds` too. They decide no status, and such a group has no entry in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | The IDs of the resources the page shows as **Not monitored yet**: a monitor nothing has checked yet, still in the operational status every monitor starts in, or a monitor group none of whose monitors has been checked yet. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. |
+| `monitorStatusTimelines` | The status changes of the page's monitors over the uptime bars' window, newest first, at most 10,000. Left out when you ask for the overview without them. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | The unresolved incidents the page shows, their public notes and state changes, and the project's incident states. |
 | `timelineIncidents` | The incidents in the uptime bars' window, resolved ones included, for the bars' tooltips. |
-| `timelineEpisodes` | On a page that shows episodes but not incidents, what the uptime bars' tooltips and day dialogs list instead: each episode behind an incident in the bars' window, with only the `declaredAt` and the page's `monitors` of each of its incidents the page would show on its own. Empty on every other page. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | The same for incident episodes. Each episode carries `monitors`, the page's monitors that its shown incidents are on, and while the page shows incidents too, `incidents`. |
+| `timelineEpisodes` | On a page that shows episodes but not incidents — or a page that groups incidents by episode with **Show Related Incidents on Episodes** off — what the uptime bars' tooltips and day dialogs list in place of those grouped incidents: each episode behind an incident in the bars' window, with only the `declaredAt` and the page's `monitors` of each of its incidents the page would show on its own. Empty on every other page. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | The same for incident episodes. Each episode carries `monitors`, the page's monitors that its shown incidents are on, and while the page shows incidents too, `incidents` (or `incidentIds` when grouped with **Show Related Incidents on Episodes** off). |
 | `incidentListMode` | How the page lays its incidents and episodes out: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` or `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | The maintenance events that are still to come or in progress, their public notes and state changes. |
 | `timelineScheduledMaintenanceEvents` | The maintenance events in the uptime bars' window that have started, in progress or over, for the bars' tooltips and day dialogs: the ones the page shows that hold one of its monitors, each listing only the page's monitors. |
@@ -343,7 +346,7 @@ Time counts as downtime when its monitor status is one of the page's **Counts as
 
 ## Incidents, episodes, maintenance and announcements
 
-The list endpoints answer `GET` as well as `POST`; the single-item endpoints and the episode endpoints answer `POST`.
+Each of these endpoints, the lists and the single items alike, answers `GET` as well as `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ The list endpoints answer `GET` as well as `POST`; the single-item endpoints and
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -407,7 +410,7 @@ An error answers with a status code and a JSON body that says why:
 | `400` | The request asks for something the page does not show, such as a list that is switched off, or the uptime range is longer than 90 days or ends before it starts. |
 | `401` | The page is private, and the request has no signed-in session or password for it. A well-formed ID that no status page has is answered `401` too. |
 | `403` | The page's IP allowlist does not include the caller's address. |
-| `404` | The ID is not well formed, no verified custom domain matches, or the page is archived. An episode the page does not show answers `404` too. |
+| `404` | The ID is not well formed, no verified custom domain matches, or the page is archived. An episode none of whose incidents is on the page answers `404` too. |
 
 ## Other ways to read a status page
 

@@ -21,6 +21,12 @@ export async function registerPushDevice(params: {
   deviceToken: string;
   projectId: string;
   /*
+   * Explicit device type override (for example "unifiedpush" on de-Googled
+   * Android devices using a self-hosted UnifiedPush distributor). Left out,
+   * the platform's default Expo / Web device type is sent.
+   */
+  deviceType?: "ios" | "android" | "web" | "unifiedpush" | undefined;
+  /*
    * What this phone will do with a critical page: on only while the
    * responder has Critical On-Call Alerts on AND the phone's system allows
    * it (notifications/criticalAlertsReport.ts).
@@ -43,11 +49,12 @@ export async function registerPushDevice(params: {
   previousDeviceToken?: string | undefined;
 }): Promise<RegisteredPushDevice> {
   const deviceType: string =
-    Platform.OS === "ios"
+    params.deviceType ||
+    (Platform.OS === "ios"
       ? "ios"
       : Platform.OS === "android"
         ? "android"
-        : "web";
+        : "web");
 
   try {
     const response: { data?: unknown } | undefined = await apiClient.post(

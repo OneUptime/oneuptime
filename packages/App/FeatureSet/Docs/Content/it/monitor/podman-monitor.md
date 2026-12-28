@@ -157,7 +157,7 @@ L'agente usa il receiver OpenTelemetry `docker_stats` puntato sul socket compati
 | `container.restarts.increase` | Riavvii dal campione precedente del container da parte dell'agente, inviati con ogni campione. La loro somma su una finestra sono i riavvii in quella finestra, quindi avvisate su questo e non sul totale progressivo. |
 | `container.pids.count` | Task nel container. Il controller pids del cgroup conta i thread oltre ai processi. |
 
-`container.cpu.throttling_data.throttled_periods` non è nell'elenco; interrogatela da **Avanzato**.
+`container.cpu.throttling_data.throttled_periods` non è nell'elenco **Podman Metric**; interrogatela da **Avanzato**.
 
 ## Criteri di monitoraggio
 
@@ -187,7 +187,7 @@ Un monitor che non create da un modello parte con due criteri:
 | 2 | Verifica se _nome del monitor_ è online | La prima query ha dati | Segna il monitor come **Operativo**. |
 
 > [!IMPORTANT]
-> Un valore di `0` è un dato: una metrica che spesso vale zero, come i riavvii o gli errori, non porta il monitor offline. Per ricevere un avviso su un valore, parti da un modello o aggiungi un criterio con una soglia. Quando non arriva alcun dato e nessun criterio corrisponde, il monitor mantiene il suo stato e gli incidenti aperti restano aperti: il silenzio non è un ripristino. Il tempo in cui OneUptime stesso non riceveva dati non conta mai come assenza di dati: un controllo la cui finestra lo contiene attende, come spiega [Quando OneUptime non riceve dati](/docs/monitor/when-oneuptime-is-not-receiving).
+> Un valore di `0` è un dato: una metrica che spesso vale zero, come i riavvii o gli errori, non porta il monitor offline. Per ricevere un avviso su un valore, parti da un modello o aggiungi un criterio con una soglia. Quando non arriva alcun dato e nessun criterio corrisponde, il monitor mantiene il suo stato e gli incidenti aperti restano aperti: il silenzio non è un ripristino. Lo stesso vale per una risorsa che diventa silenziosa mentre altre inviano dati, finché non ne invia di nuovo, viene archiviata o è rimasta silenziosa per 24 ore. Il tempo in cui OneUptime stesso non riceveva dati non conta mai come assenza di dati: un controllo la cui finestra lo contiene attende, come spiega [Quando OneUptime non riceve dati](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Log raccolti
 

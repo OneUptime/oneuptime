@@ -12,6 +12,7 @@ import {
 } from "../../Pages/Proxmox/Utils/DocumentationMarkdown";
 import { PROXMOX_DOCUMENTATION_TRANSLATIONS } from "../../Pages/Proxmox/Utils/DocumentationTranslations";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { AppVersion } from "Common/UI/Config";
 
 export interface ComponentProps extends SetupGuideFrameProps {
   title: string;
@@ -44,6 +45,7 @@ const ProxmoxDocumentationCard: FunctionComponent<ComponentProps> = (
           hasApiKey: context.hasApiKey,
           method: resolveProxmoxConnectMethod(context.option),
           clusterName: props.clusterName,
+          serverVersion: AppVersion,
         });
       }}
       translations={PROXMOX_DOCUMENTATION_TRANSLATIONS}

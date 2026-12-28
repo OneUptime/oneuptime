@@ -185,11 +185,11 @@ Een criterium gaat alleen af als de voorwaarde geldt voor **elke** waarde in zij
 | Capacity Above 90% | Capaciteit | Kritiek | `powerstore_cap_physical_used_percent`, Max per `appliance_id`, laatste 15 minuten | > 90 — een appliance weigert binnenkort schrijfbewerkingen; herstelt bij ≤ 81 |
 | High Read Latency | Prestaties | Waarschuwing | `powerstore_perf_avg_read_latency`, Avg per `appliance_id`, laatste 15 minuten | > 5000 µs (5 ms); herstelt bij ≤ 4500 |
 | High Write Latency | Prestaties | Waarschuwing | `powerstore_perf_avg_write_latency`, Avg per `appliance_id`, laatste 15 minuten | > 5000 µs (5 ms); herstelt bij ≤ 4500 |
-| Drive Failed | Hardware | Kritiek | `powerstore_hardware_Drive_state`, Min per `name`, laatste 10 minuten | < 1 — een schijf is defect of verwijderd; herstelt bij ≥ 1 |
+| Drive Failed | Hardware | Kritiek | `powerstore_hardware_drive_state`, Min per `name`, laatste 10 minuten | < 1 — een schijf is defect of verwijderd; herstelt bij ≥ 1 |
 | Node Unhealthy | Hardware | Kritiek | `powerstore_hardware_node_state`, Min per `name`, laatste 10 minuten | < 1 — een knooppunt is niet Healthy; herstelt bij ≥ 1 |
-| Power Supply Unhealthy | Hardware | Waarschuwing | `powerstore_hardware_Power_Supply_state`, Min per `name`, laatste 10 minuten | < 1 — een voeding is defect of zonder stroom; herstelt bij ≥ 1 |
-| Fan Unhealthy | Hardware | Waarschuwing | `powerstore_hardware_Fan_state`, Min per `name`, laatste 10 minuten | < 1 — een ventilator is defect; herstelt bij ≥ 1 |
-| Battery Unhealthy | Hardware | Waarschuwing | `powerstore_hardware_Battery_state`, Min per `name`, laatste 10 minuten | < 1 — een back-upbatterijmodule heeft een storing; herstelt bij ≥ 1 |
+| Power Supply Unhealthy | Hardware | Waarschuwing | `powerstore_hardware_power_supply_state`, Min per `name`, laatste 10 minuten | < 1 — een voeding is defect of zonder stroom; herstelt bij ≥ 1 |
+| Fan Unhealthy | Hardware | Waarschuwing | `powerstore_hardware_fan_state`, Min per `name`, laatste 10 minuten | < 1 — een ventilator is defect; herstelt bij ≥ 1 |
+| Battery Unhealthy | Hardware | Waarschuwing | `powerstore_hardware_battery_state`, Min per `name`, laatste 10 minuten | < 1 — een back-upbatterijmodule heeft een storing; herstelt bij ≥ 1 |
 | Drive Wearing Out | Hardware | Waarschuwing | `powerstore_wear_metrics_by_drive`, Min per `name`, laatste 15 minuten | < 10 — een schijf heeft nog minder dan 10% van zijn duurzaamheid; herstelt bij ≥ 11 |
 | NAS Server Not Started | Bestandssystemen | Waarschuwing | `powerstore_nas_server_operational_status`, Max per `name`, laatste 10 minuten | < 1 — een NAS-server is gestopt of gedegradeerd; herstelt bij ≥ 1 |
 | Volume Not Ready | Arraygezondheid | Waarschuwing | `powerstore_volume_state`, Max per `name`, laatste 15 minuten | < 1 — een volume is offline; herstelt bij ≥ 1 |
@@ -212,7 +212,7 @@ De eigen waarschuwingen van een PowerStore komen als logboeken binnen, dus hun t
 | Template | Categorie | Ernst | Houdt in de gaten | Gaat af als |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Beschikbaarheid | Kritiek | `netapp_cluster_new_status`, Count, laatste 10 minuten | Geen gegevens gedurende het hele venster — de agent of Harvest is gestopt, of het cluster antwoordt Harvest niet meer; herstelt als er weer gegevens binnenkomen |
-| Cluster Not Healthy | Arraygezondheid | Waarschuwing | `netapp_cluster_new_status`, Max, laatste 10 minuten | < 1 — ONTAP meldt het cluster als niet gezond; herstelt bij ≥ 1 |
+| Cluster Not Healthy | Arraygezondheid | Waarschuwing | `netapp_cluster_new_status`, Min, laatste 10 minuten | < 1 — ONTAP meldt het cluster als niet gezond; herstelt bij ≥ 1 |
 | System Health Alert | Arraygezondheid | Waarschuwing | `netapp_health_support_alerts`, Max per `name`, laatste 5 minuten | > 0 — de systeemgezondheidsmonitor van ONTAP gaf een waarschuwing (een ontbrekend pad naar een shelf, een connectiviteitsprobleem van een node). Eén incident per waarschuwing; herstelt als ONTAP haar opheft |
 | Emergency EMS Event | Arraygezondheid | Kritiek | `netapp_ems_events` gefilterd op `severity=emergency`, Max per `message`, venster van 1 uur, elke meting | > 0 — ONTAP registreerde een noodgebeurtenis. Eén incident per gebeurtenis; herstelt als er een uur voorbijgaat zonder nieuwe |
 | Alert EMS Event | Arraygezondheid | Kritiek | `netapp_ems_events` gefilterd op `severity=alert`, Max per `message`, venster van 1 uur, elke meting | > 0 — ONTAP registreerde een alert-gebeurtenis (een ventilator viel uit); herstelt als er een uur voorbijgaat zonder nieuwe |
@@ -225,22 +225,22 @@ De eigen waarschuwingen van een PowerStore komen als logboeken binnen, dus hun t
 | High Read Latency | Prestaties | Waarschuwing | `netapp_cluster_read_latency`, Avg, laatste 15 minuten | > 10000 µs (10 ms); herstelt bij ≤ 9000 |
 | High Write Latency | Prestaties | Waarschuwing | `netapp_cluster_write_latency`, Avg, laatste 15 minuten | > 10000 µs (10 ms); herstelt bij ≤ 9000 |
 | Volume Latency Above 20 ms | Prestaties | Waarschuwing | `netapp_volume_read_latency`, Avg per `volume` en `svm`, laatste 15 minuten | > 20000 µs; herstelt bij ≤ 18000 |
-| Node Not Healthy | Hardware | Kritiek | `netapp_node_new_status`, Max per `node`, laatste 10 minuten | < 1 — ONTAP meldt de node als niet gezond; herstelt bij ≥ 1 |
+| Node Not Healthy | Hardware | Kritiek | `netapp_node_new_status`, Min per `node`, laatste 10 minuten | < 1 — ONTAP meldt de node als niet gezond; herstelt bij ≥ 1 |
 | Takeover Not Possible | Hardware | Kritiek | `netapp_health_ha_alerts`, Max per `node`, laatste 5 minuten | > 0 — een node kan zijn HA-partner niet overnemen, dus een storing zou de opslag van die partner offline halen; herstelt als dat weer kan |
 | Disk Failed | Hardware | Kritiek | `netapp_health_disk_alerts` gefilterd op `container_type=broken`, Max per `disk`, laatste 5 minuten | > 0 — een schijf is kapot; herstelt als hij is vervangen |
 | Shelf Fault | Hardware | Kritiek | `netapp_health_shelf_alerts` gefilterd op `severity=error`, Max per `shelf`, laatste 5 minuten | > 0 — ONTAP meldt een fout op een shelf (een voeding, een module, een pad); herstelt als ONTAP de fout opheft |
 | Node Fan Failed | Hardware | Waarschuwing | `netapp_node_failed_fan`, Max per `node`, laatste 10 minuten | > 0 defecte ventilatoren; herstelt bij ≤ 0 |
 | Node Power Supply Failed | Hardware | Kritiek | `netapp_node_failed_power`, Max per `node`, laatste 10 minuten | > 0 defecte voedingen; herstelt bij ≤ 0 |
-| Shelf Power Supply Failed | Hardware | Kritiek | `netapp_shelf_psu_status`, Max per `shelf`, laatste 10 minuten | < 1 — een voeding van een shelf is niet normaal; herstelt bij ≥ 1 |
-| Shelf Fan Failed | Hardware | Waarschuwing | `netapp_shelf_fan_status`, Max per `shelf`, laatste 10 minuten | < 1 — een ventilator van een shelf is niet normaal; herstelt bij ≥ 1 |
+| Shelf Power Supply Failed | Hardware | Kritiek | `netapp_shelf_psu_status`, Min per `shelf`, laatste 10 minuten | < 1 — een voeding van een shelf is niet normaal; herstelt bij ≥ 1 |
+| Shelf Fan Failed | Hardware | Waarschuwing | `netapp_shelf_fan_status`, Min per `shelf`, laatste 10 minuten | < 1 — een ventilator van een shelf is niet normaal; herstelt bij ≥ 1 |
 | Ethernet Port Down | Hardware | Waarschuwing | `netapp_health_network_ethernet_port_alerts`, Max per `port` en `node`, laatste 5 minuten | > 0 — een ingeschakelde Ethernet-poort is offline; herstelt als zijn link weer up is |
 | FC Port Link Failures | Hardware | Waarschuwing | `netapp_fcp_link_failure`, Max per `port` en `node`, laatste 15 minuten | > 0 — de link van een Fibre Channel-poort viel uit in het venster; herstelt bij ≤ 0 |
 | SnapMirror Behind Schedule | Replicatie | Waarschuwing | `netapp_snapmirror_lag_time` gedeeld door `netapp_snapmirror_schedule_seconds`, Max per `destination_location`, laatste 15 minuten | > 1.5 — een relatie loopt meer dan anderhalf schema-interval achter (bij een uurlijks schema 90 minuten); herstelt bij ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replicatie | Kritiek | `netapp_snapmirror_labels` gefilterd op `healthy=false`, Max per `destination_location`, laatste 5 minuten | > 0 — ONTAP meldt de relatie als ongezond, met de reden in het label `unhealthy_reason`; herstelt als ONTAP haar als gezond meldt |
 | SnapMirror Lag Above 1 Day | Replicatie | Waarschuwing | `netapp_snapmirror_lag_time`, Max per `destination_location`, laatste 15 minuten | > 86400 s, ongeacht het schema; herstelt bij ≤ 77760 |
-| Aggregate Offline | Beschikbaarheid | Kritiek | `netapp_aggr_new_status`, Max per `aggr`, laatste 10 minuten | < 1 — een aggregaat is niet online, dus geen van zijn volumes is bereikbaar; herstelt bij ≥ 1 |
-| Volume Offline | Beschikbaarheid | Waarschuwing | `netapp_volume_new_status`, Max per `volume` en `svm`, laatste 10 minuten | < 1 — een volume is niet online; herstelt bij ≥ 1 |
-| LUN Offline | Beschikbaarheid | Kritiek | `netapp_lun_new_status`, Max per `lun`, `volume` en `svm`, laatste 10 minuten | < 1 — een LUN is niet online, en zijn hosts zijn de schijf kwijt; herstelt bij ≥ 1 |
+| Aggregate Offline | Beschikbaarheid | Kritiek | `netapp_aggr_new_status`, Min per `aggr`, laatste 10 minuten | < 1 — een aggregaat is niet online, dus geen van zijn volumes is bereikbaar; herstelt bij ≥ 1 |
+| Volume Offline | Beschikbaarheid | Waarschuwing | `netapp_volume_new_status`, Min per `volume` en `svm`, laatste 10 minuten | < 1 — een volume is niet online; herstelt bij ≥ 1 |
+| LUN Offline | Beschikbaarheid | Kritiek | `netapp_lun_new_status`, Min per `lun`, `volume` en `svm`, laatste 10 minuten | < 1 — een LUN is niet online, en zijn hosts zijn de schijf kwijt; herstelt bij ≥ 1 |
 | SVM Stopped | Beschikbaarheid | Waarschuwing | `netapp_svm_labels` gefilterd op `state=stopped` en `type=data`, Max per `svm`, laatste 10 minuten | > 0 — een data-SVM is gestopt; herstelt als hij weer draait. De SVM's die ONTAP voor zichzelf houdt, worden nooit bewaakt |
 
 ### PowerMax
@@ -276,7 +276,7 @@ De eigen waarschuwingen van een PowerStore komen als logboeken binnen, dus hun t
 | Capacity Above 80% | Capaciteit | Waarschuwing | `powerscale_ifs_used_percent`, Max, laatste 15 minuten | > 80, inclusief de ruimte die voor virtuele hot spares wordt achtergehouden; herstelt bij ≤ 72 |
 | Capacity Above 90% | Capaciteit | Kritiek | `powerscale_ifs_used_percent`, Max, laatste 5 minuten | > 90 — het cluster staat op het punt schrijfacties te weigeren; herstelt bij ≤ 81 |
 | Quota Near Its Limit | Capaciteit | Waarschuwing | `powerscale_quota_used_percent`, Max per `quota`, laatste 15 minuten | > 90 van zijn harde limiet, of van zijn zachte limiet als het er geen heeft. Eén incident per quotum; herstelt bij ≤ 81 |
-| Quota Full | Capaciteit | Kritiek | `powerscale_quota_used_percent`, Max per `quota`, laatste 5 minuten | ≥ 100 — schrijfacties onder het pad van het quotum mislukken bij een harde limiet. Eén incident per quotum; herstelt bij < 90 |
+| Quota Full | Capaciteit | Kritiek | `powerscale_quota_used_percent`, Max per `quota`, laatste 15 minuten | ≥ 100 — schrijfacties onder het pad van het quotum mislukken bij een harde limiet. Eén incident per quotum; herstelt bij < 90 |
 | High Protocol Latency | Prestaties | Waarschuwing | `powerscale_protocol_latency_microseconds`, Max per `protocol`, laatste 10 minuten | > 20000 µs (20 ms) op de traagste node. Eén incident per protocol; herstelt bij ≤ 18000 |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `powerstore_volume_state` | — | PowerStore | `count` | 1 zolang een volume Ready is, 0 zolang het Initializing of Offline is of verwijderd wordt. Groepeer op name om het volume te vinden dat hosts niet bereiken. |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | Grootte van elk volume zoals hosts die zien, in bytes. |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | Gegevens die hosts naar elk volume hebben geschreven in bytes, vóór deduplicatie en compressie. |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde leeslatentie van elk volume in microseconden. Groepeer op volume_id, dat de naam van het volume bevat, om het trage volume te vinden. |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde schrijflatentie van elk volume in microseconden. |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | Leesbewerkingen per seconde van elk volume. |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | Schrijfbewerkingen per seconde van elk volume. |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Bytes per seconde gelezen uit elk volume. |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Bytes per seconde geschreven naar elk volume. |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde leeslatentie van elk volume in microseconden. Groepeer op volume_id, dat de naam van het volume bevat, om het trage volume te vinden. |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde schrijflatentie van elk volume in microseconden. |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | Leesbewerkingen per seconde van elk volume. |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | Schrijfbewerkingen per seconde van elk volume. |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Bytes per seconde gelezen uit elk volume. |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Bytes per seconde geschreven naar elk volume. |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | Capaciteit die aan de volumes van elke volumegroep is toegewezen, in bytes. Groepeer op name. |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | Gegevens die hosts naar de volumes van elke volumegroep hebben geschreven in bytes, vóór deduplicatie en compressie. |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde leeslatentie over de volumes van elke volumegroep, in microseconden. Groepeer op volume_group_id, dat de naam van de groep bevat. |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde schrijflatentie over de volumes van elke volumegroep, in microseconden. |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | Lees- en schrijfbewerkingen per seconde over de volumes van elke volumegroep. |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde leeslatentie over de volumes van elke volumegroep, in microseconden. Groepeer op volume_group_id, dat de naam van de groep bevat. |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde schrijflatentie over de volumes van elke volumegroep, in microseconden. |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | Lees- en schrijfbewerkingen per seconde over de volumes van elke volumegroep. |
 | `netapp_svm_new_status` | — | ONTAP | — | 1 zolang een SVM actief is — groepeer op `svm` |
 | `netapp_svm_labels` | `state=stopped`, `type=data` | ONTAP | — | Eén reeks per data-SVM die gestopt is |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | Aandeel van de ruimte van elk volume dat in gebruik is, zoals `volume show` het meldt — groepeer op `volume` en `svm` |
@@ -624,22 +624,22 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | Fouten per seconde op elke Ethernet- en Fibre Channel-interface — aanhoudende fouten betekenen meestal een slechte kabel, optiek of switchpoort                                                               |
 | `purefb_hardware_health`                      | —                                | FlashBlade | —          | Gezondheid van elk hardwarecomponent (blades, fabric-modules, voedingen, ventilatoren, ...): 1 = gezond, 2 = ongebruikt, 0 = ongezond. Neem het minimum per `name`                                             |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 1 zolang een knooppunt van een appliance Healthy is, 0 in elke andere toestand, die zijn label state noemt (Failed, Disconnected, Initializing...). Groepeer op name en appliance_id. |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 1 zolang een schijf Healthy is, 0 wanneer hij defect is, verwijderd is of niet gereed is. Groepeer op name om één incident per schijf te openen. |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 1 zolang een schijf Healthy is, 0 wanneer hij defect is, verwijderd is of niet gereed is. Groepeer op name om één incident per schijf te openen. |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | Aandeel van de schrijfduurzaamheid dat elke schijf nog heeft, in procenten. Een schijf bij 0 is bijna aan het einde van zijn levensduur: plan de vervanging. |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 1 zolang de ventilatormodule van een knooppunt Healthy is, 0 wanneer die defect is of verwijderd is. |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 1 zolang de voeding van een knooppunt Healthy is, 0 wanneer die defect is, geen ingangsstroom meer heeft of losgekoppeld is. |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 1 zolang de back-upbatterijmodule van een knooppunt Healthy is, 0 wanneer die een storing heeft of losgekoppeld is. |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 1 zolang de ventilatormodule van een knooppunt Healthy is, 0 wanneer die defect is of verwijderd is. |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 1 zolang de voeding van een knooppunt Healthy is, 0 wanneer die defect is, geen ingangsstroom meer heeft of losgekoppeld is. |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 1 zolang de back-upbatterijmodule van een knooppunt Healthy is, 0 wanneer die een storing heeft of losgekoppeld is. |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 1 zolang de verbinding van een Fibre Channel-poort actief is, 0 zolang die verbroken is, wat een poort zonder kabel altijd is. Groepeer op fc_port_id, dat de naam van de poort bevat. |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 1 zolang de verbinding van een Ethernet-poort actief is, 0 zolang die verbroken is. Groepeer op eth_port_id, dat de naam van de poort bevat. |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een leesbewerking via elke Fibre Channel-poort, in microseconden. |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een schrijfbewerking via elke Fibre Channel-poort, in microseconden. |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | Lees- en schrijfbewerkingen per seconde via elke Fibre Channel-poort. |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Bytes per seconde gelezen en geschreven via elke Fibre Channel-poort. |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Frames met een ongeldige CRC die per seconde op elke Fibre Channel-poort binnenkomen. Aanhoudende fouten wijzen meestal op een defecte kabel, optiek of switchpoort. |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Verbindingsstoringen per seconde op elke Fibre Channel-poort. Elke storing is een blik waard op de kabel, de optiek en de switch van de poort. |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Bytes per seconde ontvangen op elke Ethernet-poort. |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Bytes per seconde verzonden op elke Ethernet-poort. |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Pakketten met een CRC-fout die per seconde op elke Ethernet-poort binnenkomen. Aanhoudende fouten wijzen meestal op een defecte kabel, optiek of switchpoort. |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een leesbewerking via elke Fibre Channel-poort, in microseconden. |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een schrijfbewerking via elke Fibre Channel-poort, in microseconden. |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | Lees- en schrijfbewerkingen per seconde via elke Fibre Channel-poort. |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Bytes per seconde gelezen en geschreven via elke Fibre Channel-poort. |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Frames met een ongeldige CRC die per seconde op elke Fibre Channel-poort binnenkomen. Aanhoudende fouten wijzen meestal op een defecte kabel, optiek of switchpoort. |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Verbindingsstoringen per seconde op elke Fibre Channel-poort. Elke storing is een blik waard op de kabel, de optiek en de switch van de poort. |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Bytes per seconde ontvangen op elke Ethernet-poort. |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Bytes per seconde verzonden op elke Ethernet-poort. |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Pakketten met een CRC-fout die per seconde op elke Ethernet-poort binnenkomen. Aanhoudende fouten wijzen meestal op een defecte kabel, optiek of switchpoort. |
 | `netapp_node_new_status` | — | ONTAP | — | 1 zolang ONTAP een node als gezond meldt — groepeer op `node` |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | Hoe druk de processors van elke node zijn |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | Defecte ventilatoren van elke node |
@@ -707,16 +707,16 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `purefb_file_systems_space_bytes`              | `space=total_physical`        | FlashBlade | `bytes` | Fysieke ruimte die elk bestandssysteem gebruikt                                              |
 | `purefb_file_systems_space_bytes`              | `space=available_ratio`       | FlashBlade | `ratio` | Aandeel van de toegewezen grootte van elk bestandssysteem dat nog beschikbaar is, 0 tot 1 — dicht bij 0 staat het op het punt zijn quotum te vullen |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | 1 zolang een NAS-server Started is, 0 zolang hij Stopped, Starting, Stopping, overgenomen of Degraded is (hij draait zonder zijn reserveknooppunt). Groepeer op name. |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een leesbewerking die elke NAS-server bedient, in microseconden. Groepeer op nas_id, dat de naam van de server bevat. |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een schrijfbewerking die elke NAS-server bedient, in microseconden. |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | Lees- en schrijfbewerkingen per seconde die elke NAS-server bedient. |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een leesbewerking die elke NAS-server bedient, in microseconden. Groepeer op nas_id, dat de naam van de server bevat. |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een schrijfbewerking die elke NAS-server bedient, in microseconden. |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | Lees- en schrijfbewerkingen per seconde die elke NAS-server bedient. |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | Aandeel van de grootte van elk bestandssysteem dat in gebruik is, in procenten: de logisch gebruikte ruimte gedeeld door de toegewezen grootte. Groepeer op name. |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | Grootte van elk bestandssysteem zoals clients die zien, in bytes. |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | Gegevens die clients naar elk bestandssysteem hebben geschreven, in bytes. |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een leesbewerking uit elk bestandssysteem, in microseconden. Groepeer op name. |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een schrijfbewerking naar elk bestandssysteem, in microseconden. |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Leesbewerkingen per seconde van elk bestandssysteem. |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Schrijfbewerkingen per seconde van elk bestandssysteem. |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een leesbewerking uit elk bestandssysteem, in microseconden. Groepeer op name. |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | Gemiddelde latentie van een schrijfbewerking naar elk bestandssysteem, in microseconden. |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Leesbewerkingen per seconde van elk bestandssysteem. |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Schrijfbewerkingen per seconde van elk bestandssysteem. |
 
 ### Buckets
 
@@ -759,7 +759,7 @@ Een monitor die je niet vanuit een template bouwt, begint met twee criteria:
 | 2 | Controleer of _monitornaam_ online is | De eerste query heeft gegevens | Markeert de monitor als **Operationeel**. |
 
 > [!IMPORTANT]
-> Een waarde van `0` is ook data: een metric die vaak nul is, zoals herstarts of fouten, zet de monitor niet offline. Wilt u een melding bij een waarde, begin dan met een sjabloon of voeg een criterium met een drempel toe. Komt er helemaal geen data binnen en past geen enkel criterium, dan houdt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Tijd waarin OneUptime zelf geen data ontving, telt nooit als geen data: een controle waarvan het venster zulke tijd bevat, wacht in plaats daarvan, zoals [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
+> Een waarde van `0` is ook data: een metric die vaak nul is, zoals herstarts of fouten, zet de monitor niet offline. Wilt u een waarschuwing bij een waarde, begin dan met een sjabloon of voeg een criterium met een drempel toe. Komt er helemaal geen data binnen en past geen enkel criterium, dan houdt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Hetzelfde geldt voor één bron die stil wordt terwijl andere rapporteren, tot die weer rapporteert, wordt gearchiveerd of 24 uur stil is geweest. Tijd waarin OneUptime zelf geen data ontving, telt nooit als geen data: een controle waarvan het venster zulke tijd bevat, wacht in plaats daarvan, zoals [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` is de `storage.array.name` van de array - de `STORAGE_ARRAY_NAME` waarmee de agent werd gestart -, niet de OneUptime-ID ervan. `storageSystem` is `purestorage.flasharray`, `purestorage.flashblade` of `netapp.ontap`. Het bepaalt welke catalogus en templates het formulier toont, en welk label een volume- of hardwarefilter leest.
+`arrayIdentifier` is de `storage.array.name` van de array - de `STORAGE_ARRAY_NAME` waarmee de agent werd gestart -, niet de OneUptime-ID ervan. `storageSystem` is `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` of `hpe.nimble`. Het bepaalt welke catalogus en templates het formulier toont, en welk label een volume- of hardwarefilter leest.
 
 ## Problemen oplossen
 

@@ -31,11 +31,6 @@ import TranslatedSentence from "Common/UI/Components/TranslatedSentence/Translat
 import API from "Common/UI/Utils/API/API";
 import { CARD_ROW_COLUMN_CLASS_NAME } from "Common/UI/Components/Card/CardGridLayout";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import Span, { SpanStatus } from "Common/Models/AnalyticsModels/Span";
-import AnalyticsModelAPI, {
-  ListResult,
-} from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import RecordsById from "Common/UI/Utils/RecordsById";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import OneUptimeDate from "Common/Types/Date";
@@ -55,9 +50,7 @@ import { getTimeRangeLabel } from "Common/UI/Components/Date/TimeRangePickerDrop
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import TelemetryServiceScopePicker from "../Telemetry/TelemetryServiceScopePicker";
-import Includes from "Common/Types/BaseDatabase/Includes";
 import Navigation from "Common/UI/Utils/Navigation";
-import Query from "Common/Types/BaseDatabase/Query";
 import TraceSavedView from "Common/Models/DatabaseModels/TraceSavedView";
 import HintChip from "../Metrics/HintChip";
 import {
@@ -80,25 +73,18 @@ import useResizableColumns, {
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
 import {
-  TraceInsightsSpanInput,
-  TraceInsightsTrace,
-  TraceInsightsTraces,
-  getSlowestTraces,
-  summarizeRecentTraces,
-} from "../../Utils/TraceInsightsTraces";
+  ServiceRequests,
+  TraceSummary,
+  TracesInsights,
+} from "../../Utils/TelemetryInsights";
+import { fetchTracesInsights } from "../Telemetry/TelemetryInsightsApi";
+import DescribedPartHint from "../Telemetry/DescribedPartHint";
 import { ERROR_COUNT } from "../../Utils/TraceDetailPresentation";
 
 interface ServiceTraceSummary {
   service: Service;
-  totalTraces: number;
-  errorTraces: number;
-  latestTraceTime: Date | null;
-  p50Nanos: number;
-  p95Nanos: number;
-  durations: Array<number>;
+  requests: ServiceRequests;
 }
-
-type RecentTrace = TraceInsightsTrace;
 
 // A number as the reader's language writes it, to `digits` decimal places.
 const formatFixed: (
@@ -146,18 +132,13 @@ export const formatDuration: (
     : formatDurationInUnit(translator, nanos, "nanosecond", { decimals: 0 });
 };
 
-const getPercentile: (arr: Array<number>, p: number) => number = (
-  arr: Array<number>,
-  p: number,
+// How many of a hundred requests failed.
+const getErrorRate: (requests: ServiceRequests) => number = (
+  requests: ServiceRequests,
 ): number => {
-  if (arr.length === 0) {
-    return 0;
-  }
-  const sorted: Array<number> = [...arr].sort((a: number, b: number) => {
-    return a - b;
-  });
-  const idx: number = Math.ceil((p / 100) * sorted.length) - 1;
-  return sorted[Math.max(0, idx)] || 0;
+  return requests.requestCount > 0
+    ? (requests.errorCount / requests.requestCount) * 100
+    : 0;
 };
 
 const TracesDashboard: FunctionComponent = (): ReactElement => {
@@ -183,9 +164,9 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
     Array<ServiceTraceSummary>
   >([]);
   const [recentErrorTraces, setRecentErrorTraces] = useState<
-    Array<RecentTrace>
+    Array<TraceSummary>
   >([]);
-  const [recentSlowTraces, setRecentSlowTraces] = useState<Array<RecentTrace>>(
+  const [recentSlowTraces, setRecentSlowTraces] = useState<Array<TraceSummary>>(
     [],
   );
   const [services, setServices] = useState<Array<Service>>([]);
@@ -199,14 +180,16 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
   /*
    * Generation token for the in-flight batch. Both the scope picker and the
    * time picker commit immediately — no apply step, no debounce — and the
-   * loading state still renders both, so two quick changes leave two capped
-   * 5000-span fetches racing. Without this the batch that RESOLVES last
-   * wins rather than the one the user asked for last, and 30-day percentiles
-   * paint under a "past one hour" label and stay there. Same guard the Logs
-   * Insights page has carried since it was written.
+   * loading state still renders both, so two quick changes leave two reads
+   * racing. Without this the batch that RESOLVES last wins rather than the
+   * one the user asked for last, and 30-day percentiles paint under a "past
+   * one hour" label and stay there. Same guard the Logs Insights page has
+   * carried since it was written.
    */
   const loadGenerationRef: React.MutableRefObject<number> = useRef<number>(0);
   const [error, setError] = useState<string>("");
+  // Since when the range is described, where it is too large to read whole.
+  const [describedSince, setDescribedSince] = useState<Date | null>(null);
 
   /*
    * The slice the Viewer tab handed over, read once on mount. Without this
@@ -261,46 +244,20 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
       try {
         setIsLoading(true);
         setError("");
+        setDescribedSince(null);
 
         const dateRange: InBetween<Date> =
           RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
-        const startDate: Date = dateRange.startValue;
-        const endDate: Date = dateRange.endValue;
 
-        const spansResult: ListResult<Span> = await AnalyticsModelAPI.getList({
-          modelType: Span,
-          query: {
-            projectId: ProjectUtil.getCurrentProjectId()!,
-            startTime: new InBetween(startDate, endDate),
-            /*
-             * The service scope carried from the Viewer tab. Applied to
-             * the span fetch rather than filtered client-side: the fetch
-             * is capped, so filtering after it would leave the numbers
-             * describing whichever 5000 spans came back rather than the
-             * services the user selected.
-             */
-            ...(selectedServiceIds.length > 0
-              ? { primaryEntityId: new Includes(selectedServiceIds) }
-              : {}),
-          } as Query<Span>,
-          select: {
-            traceId: true,
-            spanId: true,
-            parentSpanId: true,
-            primaryEntityId: true,
-            name: true,
-            startTime: true,
-            statusCode: true,
-            durationUnixNano: true,
-          },
-          limit: 5000,
-          skip: 0,
-          sort: {
-            startTime: SortOrder.Descending,
-          },
+        /*
+         * The service scope carried from the Viewer tab goes with the
+         * question: the server counts the services the user selected.
+         */
+        const insights: TracesInsights = await fetchTracesInsights({
+          startTime: dateRange.startValue,
+          endTime: dateRange.endValue,
+          serviceIds: selectedServiceIds,
         });
-
-        const allSpans: Array<Span> = spansResult.data || [];
 
         /*
          * Telemetry without a service.name is tagged with the projectId
@@ -308,14 +265,19 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
          * a synthetic "Unknown Service" so it still shows in the service
          * health table — but only when some span actually references it.
          */
+        const requestsByServiceId: Map<string, ServiceRequests> = new Map(
+          insights.services.map(
+            (requests: ServiceRequests): [string, ServiceRequests] => {
+              return [requests.serviceId, requests];
+            },
+          ),
+        );
         const referencedServiceIds: Set<string> = new Set(
-          allSpans
-            .map((span: Span) => {
-              return span.primaryEntityId?.toString() || "";
-            })
-            .filter((id: string) => {
+          Array.from(requestsByServiceId.keys()).filter(
+            (id: string): boolean => {
               return Boolean(id);
-            }),
+            },
+          ),
         );
 
         /*
@@ -356,148 +318,45 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
         }
 
         setServices(loadedServices);
+        setDescribedSince(insights.describedSince);
+        setGlobalP50(insights.p50DurationNano);
+        setGlobalP95(insights.p95DurationNano);
+        setGlobalP99(insights.p99DurationNano);
 
-        // Build per-service summaries
-        const summaryMap: Map<string, ServiceTraceSummary> = new Map();
+        const summaries: Array<ServiceTraceSummary> = [];
 
         for (const service of loadedServices) {
-          const primaryEntityId: string = service.id?.toString() || "";
-          summaryMap.set(primaryEntityId, {
-            service,
-            totalTraces: 0,
-            errorTraces: 0,
-            latestTraceTime: null,
-            p50Nanos: 0,
-            p95Nanos: 0,
-            durations: [],
-          });
+          const requests: ServiceRequests | undefined = requestsByServiceId.get(
+            service.id?.toString() || "",
+          );
+
+          if (requests) {
+            summaries.push({ service, requests });
+          }
         }
 
-        const serviceTraceIds: Map<string, Set<string>> = new Map();
-        const serviceErrorTraceIds: Map<string, Set<string>> = new Map();
-        const allDurations: Array<number> = [];
-        const sampledSpans: Array<TraceInsightsSpanInput> = [];
-
-        for (const span of allSpans) {
-          const primaryEntityId: string =
-            span.primaryEntityId?.toString() || "";
-          const traceId: string = span.traceId?.toString() || "";
-          const duration: number = (span.durationUnixNano as number) || 0;
-          const summary: ServiceTraceSummary | undefined =
-            summaryMap.get(primaryEntityId);
-
-          if (duration > 0) {
-            allDurations.push(duration);
-          }
-
-          if (summary) {
-            if (!serviceTraceIds.has(primaryEntityId)) {
-              serviceTraceIds.set(primaryEntityId, new Set());
-            }
-            if (!serviceErrorTraceIds.has(primaryEntityId)) {
-              serviceErrorTraceIds.set(primaryEntityId, new Set());
-            }
-
-            const traceSet: Set<string> = serviceTraceIds.get(primaryEntityId)!;
-            if (!traceSet.has(traceId)) {
-              traceSet.add(traceId);
-              summary.totalTraces += 1;
-            }
-
-            if (duration > 0) {
-              summary.durations.push(duration);
-            }
-
-            if (span.statusCode === SpanStatus.Error) {
-              const errorSet: Set<string> =
-                serviceErrorTraceIds.get(primaryEntityId)!;
-              if (!errorSet.has(traceId)) {
-                errorSet.add(traceId);
-                summary.errorTraces += 1;
-              }
-            }
-
-            const spanTime: Date | undefined = span.startTime
-              ? OneUptimeDate.fromString(span.startTime)
-              : undefined;
-            if (
-              spanTime &&
-              (!summary.latestTraceTime || spanTime > summary.latestTraceTime)
-            ) {
-              summary.latestTraceTime = spanTime;
-            }
-          }
-
-          sampledSpans.push({
-            traceId,
-            spanId: span.spanId?.toString() || "",
-            parentSpanId: span.parentSpanId?.toString() || "",
-            name: span.name?.toString() || "",
-            primaryEntityId,
-            startTime: span.startTime
-              ? OneUptimeDate.fromString(span.startTime)
-              : undefined,
-            durationNano: duration,
-            statusCode: span.statusCode || SpanStatus.Unset,
-          });
-        }
-
-        /*
-         * Name and time each trace by its root span, not by whichever of its
-         * spans is newest in the sample — see TraceInsightsTraces.
-         */
-        const recentTraces: TraceInsightsTraces =
-          summarizeRecentTraces(sampledSpans);
-        const allTraces: Array<RecentTrace> = recentTraces.allTraces;
-        const errorTraces: Array<RecentTrace> = recentTraces.errorTraces;
-
-        // Compute global percentiles
-        setGlobalP50(getPercentile(allDurations, 50));
-        setGlobalP95(getPercentile(allDurations, 95));
-        setGlobalP99(getPercentile(allDurations, 99));
-
-        // Compute per-service percentiles and filter
-        const summariesWithData: Array<ServiceTraceSummary> = Array.from(
-          summaryMap.values(),
-        )
-          .filter((s: ServiceTraceSummary) => {
-            return s.totalTraces > 0;
-          })
-          .map((s: ServiceTraceSummary) => {
-            return {
-              ...s,
-              p50Nanos: getPercentile(s.durations, 50),
-              p95Nanos: getPercentile(s.durations, 95),
-            };
-          });
-
-        // Sort: highest error rate first, then by total traces
-        summariesWithData.sort(
-          (a: ServiceTraceSummary, b: ServiceTraceSummary) => {
-            const aErrorRate: number =
-              a.totalTraces > 0 ? a.errorTraces / a.totalTraces : 0;
-            const bErrorRate: number =
-              b.totalTraces > 0 ? b.errorTraces / b.totalTraces : 0;
-            if (bErrorRate !== aErrorRate) {
-              return bErrorRate - aErrorRate;
-            }
-            return b.totalTraces - a.totalTraces;
+        // Sort: highest error rate first, then by requests
+        summaries.sort(
+          (a: ServiceTraceSummary, b: ServiceTraceSummary): number => {
+            return (
+              getErrorRate(b.requests) - getErrorRate(a.requests) ||
+              b.requests.requestCount - a.requests.requestCount
+            );
           },
         );
 
         let totalReqs: number = 0;
         let totalErrs: number = 0;
-        for (const s of summariesWithData) {
-          totalReqs += s.totalTraces;
-          totalErrs += s.errorTraces;
+        for (const summary of summaries) {
+          totalReqs += summary.requests.requestCount;
+          totalErrs += summary.requests.errorCount;
         }
         setTotalRequests(totalReqs);
         setTotalErrors(totalErrs);
 
-        setServiceSummaries(summariesWithData);
-        setRecentErrorTraces(errorTraces.slice(0, 8));
-
-        setRecentSlowTraces(getSlowestTraces(allTraces, 8));
+        setServiceSummaries(summaries);
+        setRecentErrorTraces(insights.recentErrors);
+        setRecentSlowTraces(insights.slowest);
       } catch (err) {
         if (loadGenerationRef.current !== generation) {
           return;
@@ -655,11 +514,11 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
 
     return Array.from(
       new Set<string>([
-        ...recentErrorTraces.map((trace: RecentTrace): string => {
-          return trace.primaryEntityId;
+        ...recentErrorTraces.map((trace: TraceSummary): string => {
+          return trace.serviceId;
         }),
-        ...recentSlowTraces.map((trace: RecentTrace): string => {
-          return trace.primaryEntityId;
+        ...recentSlowTraces.map((trace: TraceSummary): string => {
+          return trace.serviceId;
         }),
       ]),
     ).filter((id: string): boolean => {
@@ -712,8 +571,8 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
   };
 
   // What a person's telemetry calls a trace stays as written.
-  const getTraceName: (trace: RecentTrace) => string = (
-    trace: RecentTrace,
+  const getTraceName: (trace: TraceSummary) => string = (
+    trace: TraceSummary,
   ): string => {
     return trace.isNameless ? translator.translateTerm(trace.name) : trace.name;
   };
@@ -787,6 +646,7 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
             )}
           </div>
         )}
+        <DescribedPartHint describedSince={describedSince} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-[16rem]">
@@ -1075,10 +935,7 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
             </thead>
             <tbody className="divide-y divide-gray-50">
               {serviceSummaries.map((summary: ServiceTraceSummary) => {
-                const errorRate: number =
-                  summary.totalTraces > 0
-                    ? (summary.errorTraces / summary.totalTraces) * 100
-                    : 0;
+                const errorRate: number = getErrorRate(summary.requests);
 
                 let healthColor: string = "bg-green-500";
                 let healthLabel: string = translationKey("Healthy");
@@ -1107,7 +964,7 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
                     </td>
                     <td className="px-5 py-3.5 text-right">
                       <span className="text-sm font-medium text-gray-900">
-                        {translator.formatNumber(summary.totalTraces)}
+                        {translator.formatNumber(summary.requests.requestCount)}
                       </span>
                     </td>
                     <td className="px-5 py-3.5 text-right">
@@ -1129,12 +986,18 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
                     </td>
                     <td className="px-5 py-3.5 text-right">
                       <span className="text-sm font-mono text-gray-700">
-                        {formatDuration(summary.p50Nanos, translator)}
+                        {formatDuration(
+                          summary.requests.p50DurationNano,
+                          translator,
+                        )}
                       </span>
                     </td>
                     <td className="px-5 py-3.5 text-right">
                       <span className="text-sm font-mono text-gray-700">
-                        {formatDuration(summary.p95Nanos, translator)}
+                        {formatDuration(
+                          summary.requests.p95DurationNano,
+                          translator,
+                        )}
                       </span>
                     </td>
                     <td className="px-5 py-3.5 text-center">
@@ -1234,7 +1097,7 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
           ) : (
             <div className="rounded-xl border border-gray-200 bg-white overflow-hidden">
               <div className="divide-y divide-gray-50">
-                {recentErrorTraces.map((trace: RecentTrace, index: number) => {
+                {recentErrorTraces.map((trace: TraceSummary, index: number) => {
                   return (
                     <AppLink
                       key={`${trace.traceId}-${index}`}
@@ -1255,7 +1118,7 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
                               {getTraceName(trace)}
                             </p>
                             <p className="text-xs text-gray-500">
-                              {getServiceName(trace.primaryEntityId)}
+                              {getServiceName(trace.serviceId)}
                             </p>
                           </div>
                         </div>
@@ -1291,7 +1154,7 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
           ) : (
             <div className="rounded-xl border border-gray-200 bg-white overflow-hidden">
               <div className="divide-y divide-gray-50">
-                {recentSlowTraces.map((trace: RecentTrace, index: number) => {
+                {recentSlowTraces.map((trace: TraceSummary, index: number) => {
                   const maxDuration: number =
                     recentSlowTraces[0]?.durationNano || 1;
                   const barWidth: number =
@@ -1317,7 +1180,7 @@ const TracesDashboard: FunctionComponent = (): ReactElement => {
                               {getTraceName(trace)}
                             </p>
                             <p className="text-xs text-gray-500">
-                              {getServiceName(trace.primaryEntityId)}
+                              {getServiceName(trace.serviceId)}
                             </p>
                           </div>
                         </div>

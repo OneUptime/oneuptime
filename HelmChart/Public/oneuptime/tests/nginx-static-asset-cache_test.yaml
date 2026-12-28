@@ -1,0 +1,61 @@
+# The gateway's cache of the frontends' own files (issue #12395).
+#
+# The gateway keeps the scripts and stylesheets of each build, the Tailwind
+# runtime and the fonts - each an address that names one file for all time,
+# which the app lets anyone keep for a year - after their first visitor
+# (static_asset_cache in packages/Nginx/default.conf.template). nginx keeps
+# them under 512 MB, on a disk of their own, apart from the request bodies it
+# writes under /var/cache/nginx and from the status page micro-cache's.
+suite: nginx cache of the frontends' files
+release:
+  name: oneuptime
+  namespace: oneuptime
+templates:
+  - templates/nginx.yaml
+tests:
+  - it: keeps the frontends' files on a disk of their own
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: static-asset-cache
+            emptyDir:
+              sizeLimit: 1Gi
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: static-asset-cache
+            mountPath: /var/cache/nginx/static
+      # The request bodies nginx writes keep their own disk.
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: cache
+            mountPath: /var/cache/nginx
+
+  - it: keeps them with the status page micro-cache turned off
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.statusPageProxyCache.enabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: static-asset-cache
+            emptyDir:
+              sizeLimit: 1Gi
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: static-asset-cache
+            mountPath: /var/cache/nginx/static
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: status-page-cache
+          any: true

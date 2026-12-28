@@ -1,6 +1,7 @@
 import { JSONObject } from "../../Types/JSON";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
+import ObjectID from "../../Types/ObjectID";
 
 /**
  * The "everything that isn't a column filter or a facet" slice of a table's
@@ -14,10 +15,22 @@ import LIMIT_MAX from "../../Types/Database/LimitMax";
 export interface TableViewUrlStateData {
   search?: string | undefined;
   labels?: Array<string> | undefined;
-  sortBy?: string | undefined;
+  /*
+   * null: the table's own sort taken off - a saved view that keeps no sort,
+   * or Clear saved view - so Back does not put it back on (#12703).
+   */
+  sortBy?: string | null | undefined;
   sortOrder?: SortOrder | undefined;
   page?: number | undefined;
   itemsOnPage?: number | undefined;
+  /*
+   * The saved view the table is showing, by its id, so a table opened from
+   * this address - Back from a row, a reload, a link - still names the view
+   * the rest of the address was built from (#12703). The filters, sort and
+   * page are the address's own; the id only says which view they started
+   * from.
+   */
+  savedViewId?: string | undefined;
 }
 
 /**
@@ -74,12 +87,24 @@ export default class TableViewUrlState {
       json["sortOrder"] = state.sortOrder || SortOrder.Ascending;
     }
 
+    /*
+     * No sort at all on a table that has one of its own: said outright, or
+     * the table's own would come back with the address.
+     */
+    if (state.sortBy === null && defaults?.sortBy) {
+      json["sortBy"] = null;
+    }
+
     if (state.page && state.page > 1) {
       json["page"] = state.page;
     }
 
     if (state.itemsOnPage && state.itemsOnPage > 0) {
       json["itemsOnPage"] = state.itemsOnPage;
+    }
+
+    if (state.savedViewId && ObjectID.isValidUUID(state.savedViewId)) {
+      json["savedViewId"] = state.savedViewId;
     }
 
     if (Object.keys(json).length === 0) {
@@ -128,6 +153,9 @@ export default class TableViewUrlState {
         json["sortOrder"] === SortOrder.Descending
           ? SortOrder.Descending
           : SortOrder.Ascending;
+    } else if (json["sortBy"] === null) {
+      // The table's own sort, taken off.
+      state.sortBy = null;
     }
 
     const page: number | null = this.toPositiveInteger(json["page"]);
@@ -144,6 +172,17 @@ export default class TableViewUrlState {
       itemsOnPage <= MaxItemsOnPage
     ) {
       state.itemsOnPage = itemsOnPage;
+    }
+
+    /*
+     * Only ever looked up among the views the table reads for itself, so a
+     * hand-edited id can name nothing but a view the reader may open.
+     */
+    if (
+      typeof json["savedViewId"] === "string" &&
+      ObjectID.isValidUUID(json["savedViewId"])
+    ) {
+      state.savedViewId = json["savedViewId"];
     }
 
     return state;

@@ -74,10 +74,6 @@ import DashboardTraceTableComponentUtil from "Common/Utils/Dashboard/Components/
 import DashboardSecurityEventsListComponentUtil from "Common/Utils/Dashboard/Components/DashboardSecurityEventsListComponent";
 import DashboardSecurityEventsFlowComponentUtil from "Common/Utils/Dashboard/Components/DashboardSecurityEventsFlowComponent";
 import { PASSWORD, TITLE, getScenario } from "./Scenarios";
-// A data: URL (Common/UI/esbuild-config's file loader).
-import LOGO_DATA_URL from "./logo.svg";
-// The logo for the dark theme: light lettering, for a dark background.
-import DARK_LOGO_DATA_URL from "./logo-dark.svg";
 
 const HOUR = 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -281,15 +277,14 @@ export const buildBoard = (name, withVariables) => {
  * ------------------------------------------------------------------------
  */
 
-const LOGO = {
-  file: LOGO_DATA_URL.slice(LOGO_DATA_URL.indexOf(",") + 1),
-  fileType: "image/svg+xml",
-};
-
-export const DARK_LOGO = {
-  file: DARK_LOGO_DATA_URL.slice(DARK_LOGO_DATA_URL.indexOf(",") + 1),
-  fileType: "image/svg+xml",
-};
+/*
+ * The logo and the logo for the dark theme. /metadata and /view-config name
+ * each image by its file, and the app draws it from its own route,
+ * /public-dashboard-api/{logo,dark-theme-logo}/<dashboard>?v=<file>, which
+ * server.js serves.
+ */
+const LOGO_FILE_ID = "f1000000-0000-4000-8000-000000000001";
+const DARK_LOGO_FILE_ID = "f1000000-0000-4000-8000-000000000002";
 
 export const metadataAnswer = (dashboardId, isUnlocked, signedInAs) => {
   const scenario = getScenario(dashboardId);
@@ -323,10 +318,11 @@ export const metadataAnswer = (dashboardId, isUnlocked, signedInAs) => {
     isPublicDashboard: true,
     enableMasterPassword: scenario.hasPassword,
     pageTitle: TITLE,
-    faviconFile: null,
     description: isPromptOnly ? "" : "Live health of Acme's production",
     pageDescription: isPromptOnly ? "" : "Live health of Acme's production",
-    logoFile: isPromptOnly ? null : LOGO,
+    // No favicon; the logo only once the visitor may view the dashboard.
+    faviconFileId: null,
+    logoFileId: isPromptOnly ? null : LOGO_FILE_ID,
     // Whether visitors sign in first, and who has: asked every load.
     requireSignIn: scenario.requiresSignIn,
     signedInAs: scenario.requiresSignIn ? signedInAs || null : null,
@@ -357,8 +353,8 @@ export const viewConfigAnswer = (
       description: "Live health of Acme's production",
       pageTitle: TITLE,
       pageDescription: "Live health of Acme's production",
-      logoFile: LOGO,
-      darkThemeLogoFile: withDarkLogo ? DARK_LOGO : null,
+      logoFileId: LOGO_FILE_ID,
+      darkThemeLogoFileId: withDarkLogo ? DARK_LOGO_FILE_ID : null,
       dashboardViewConfig: JSONFunctions.serialize(
         buildBoard(boardName, withVariables),
       ),

@@ -2,7 +2,9 @@
  * The Dashboard's "This server is not finished" card (#7027), the
  * production component from this branch, where Home draws it: at the top
  * of the page, for the server's master admin, over the server's answers
- * kept in memory (Fixture/Checklist.js).
+ * kept in memory (Fixture/Checklist.js). As Home draws it: through
+ * LazyServerSetupCard, which loads the card's file, a chunk of its own,
+ * for a reader it may draw for (#13475).
  */
 import "Common/UI/Styles/Theme.css";
 import React from "react";
@@ -11,7 +13,7 @@ import { BrowserRouter } from "react-router-dom";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
-import ServerSetupCard from "../../../App/FeatureSet/Dashboard/src/Components/ServerSetup/ServerSetupCard";
+import ServerSetupCard from "../../../App/FeatureSet/Dashboard/src/Components/ServerSetup/LazyServerSetupCard";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { language } from "./Checklist";

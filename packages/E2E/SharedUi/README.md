@@ -10,7 +10,7 @@ the stat tiles (`InfoCard`), the multi-selects' chips (`Dropdown`,
 `PeopleAvatar`, and the radios and checkboxes (`ChoiceRows`, `Checkbox`;
 `?section=choices`), and a rule's conditions
 (`RuleCriteriaBuilder`, `?section=rules`) at the widths rule forms give
-them. A network device's Connectivity tools are
+them. A network device's Connectivity section is
 the real `DeviceDiagnostics`. It bundles the production components with
 esbuild, replaces only the `ModelAPI` / `API` data boundary and the synthetic
 user's permissions, and serves them on `127.0.0.1:4329`. No Docker, no
@@ -42,8 +42,8 @@ The suite checks what jsdom cannot:
 - an edit dialog that reads its record first (`?read=<ms>`) starts on its
   first field once it draws - a switch, which no autoFocus reaches - and a
   person who moved the focus first keeps their place;
-- Duplicate says the copy opens and Reset what stops working, in English,
-  German and Persian, never "Are you sure";
+- Duplicate says what the copy has and what stays with the original, and Reset
+  what stops working, in English, German and Persian, never "Are you sure";
 - the Duplicate, Reset and Delete cards keep their descriptions on a phone and
   beside a side menu (`?layout=side-menu`) at 1024 and 768 pixels, dark and in
   Persian;

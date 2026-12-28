@@ -1,7 +1,6 @@
-import { generateOpenAPISpec } from "../OpenAPI/GenerateSpec";
 import path from "path";
 import fs from "fs";
-import Logger from "Common/Server/Utils/Logger";
+import { generateOpenAPISpec } from "./Core/OpenApiSpecRunner";
 import { TerraformProviderGenerator } from "./Core/TerraformProviderGenerator";
 import { OpenAPIParser } from "./Core/OpenAPIParser";
 import { GoModuleGenerator } from "./Core/GoModuleGenerator";
@@ -14,6 +13,27 @@ import {
 } from "./Core/DocumentationGenerator";
 import { runGoCommand } from "./Core/GoCommand";
 import { checkShardSizes } from "./Core/ProviderShards";
+
+interface ConsoleLogger {
+  info: (message: string) => void;
+  warn: (message: string) => void;
+  error: (message: string) => void;
+}
+
+const Logger: ConsoleLogger = {
+  info: (message: string): void => {
+    // eslint-disable-next-line no-console
+    console.log(message);
+  },
+  warn: (message: string): void => {
+    // eslint-disable-next-line no-console
+    console.warn(message);
+  },
+  error: (message: string): void => {
+    // eslint-disable-next-line no-console
+    console.error(message);
+  },
+};
 
 /*
  * Extract the most useful diagnostic text from a failed `exec` call. Compiler
@@ -86,7 +106,7 @@ async function main(): Promise<void> {
       fs.writeFileSync(openApiSpecPath, givenSpec);
     } else {
       Logger.info("📄 Step 1: Generating OpenAPI specification...");
-      await generateOpenAPISpec(openApiSpecPath);
+      generateOpenAPISpec(openApiSpecPath);
     }
 
     // Step 3: Parse OpenAPI spec

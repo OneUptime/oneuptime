@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -43,7 +44,6 @@ const DASHBOARD_SRC: string = path.join(
   "Dashboard",
   "src",
 );
-const COMMON_ROOT: string = path.join(APP_ROOT, "..", "Common");
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
 const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
@@ -116,32 +116,16 @@ function placeholdersOf(text: string): Array<string> {
 }
 
 describe("the server's rule, which the dashboard asks", () => {
-  test("BillingPermission lets deletes, switch-offs and reads of leftover configuration through below the plan, by the shared rule", () => {
-    const billing: string = readSource(
-      path.join(
-        COMMON_ROOT,
-        "Server",
-        "Types",
-        "Database",
-        "Permissions",
-        "BillingPermission.ts",
-      ),
+  test("Rust RBAC BillingPermission enforces plan tier gates and allows disable-only updates below the plan", () => {
+    const repoRoot: string = path.join(APP_ROOT, "..", "..");
+    const rbac: string = readRustModuleSource(
+      path.join(repoRoot, "rust", "crates", "ou-db-pg", "src", "rbac"),
     );
 
-    expect(billing).toContain(
-      "if ( options.allowLeftovers && BillingPermissions.isAllowedBelowPlan(model, type, options.updateData) ) { return; }",
-    );
-    expect(billing).toContain("return canReadPlanGatedTableBelowPlan(model);");
-    expect(billing).toContain(
-      "return canDeletePlanGatedTableBelowPlan(model);",
-    );
-    expect(billing).toContain(
-      "return isPlanGatedTableSwitchOff(model, updateData);",
-    );
-    // A route that uses the feature asks the plan without the leftovers.
-    expect(billing).toContain(
-      "public static checkFeatureIsOnPlan( modelType: DatabaseBaseModelType, props: DatabaseCommonInteractionProps, type: DatabaseRequestType, ): void { BillingPermissions.check(modelType, props, type, { allowLeftovers: false, }); }",
-    );
+    expect(rbac).toContain("pub fn check_billing_permissions(");
+    expect(rbac).toContain("is_disable_only_update(update_data)");
+    expect(rbac).toContain("fn is_disable_only_update(");
+    expect(rbac).toContain("DbError::PaymentRequired(plan_required_message(");
   });
 
   test("the leftover table offers Turn off from the same switch, and writes it alone", () => {

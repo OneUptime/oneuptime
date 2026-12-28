@@ -1,6 +1,6 @@
 # Hôtes
 
-Ajoutez une machine Linux, Windows ou macOS à OneUptime avec une seule commande. La commande installe l'OpenTelemetry Collector sur l'hôte, et OneUptime envoie au collecteur sa configuration et la tient à jour : aucun `config.yaml` à écrire, à copier sur chaque hôte ou à garder synchronisé. Pour changer ce que vos hôtes collectent, modifiez une seule fois une configuration du collecteur, et chaque hôte auquel elle s'applique reçoit le changement dans la minute.
+Ajoutez une machine Linux, Windows ou macOS à OneUptime avec une seule commande. La commande installe l'OpenTelemetry Collector sur l'hôte, et OneUptime envoie au collecteur sa configuration et la tient à jour : aucun `config.yaml` à écrire, à copier sur chaque hôte ou à garder synchronisé. Pour changer ce que vos hôtes collectent, modifiez une seule fois une configuration du collecteur, et chaque hôte auquel elle s'applique reçoit le changement en moins de deux minutes.
 
 :::cards
 - [Ajouter un hôte](#ajouter-un-hôte): Une commande sous Linux, Windows ou macOS.
@@ -17,13 +17,13 @@ La commande installe deux programmes issus des versions publiées de l'OpenTelem
 ```mermaid title="Une commande, puis OneUptime garde l'hôte configuré"
 flowchart TB
     command["La commande d'installation<br/>sur l'hôte"] --> supervisor["opampsupervisor"]
-    supervisor -->|"demande sa configuration<br/>toutes les 30 secondes"| oneuptime["OneUptime"]
+    supervisor -->|"demande sa configuration<br/>toutes les 2 minutes"| oneuptime["OneUptime"]
     oneuptime -->|"la configuration<br/>qu'exécute l'hôte"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP sur HTTPS"| oneuptime
 ```
 
-Le superviseur demande à OneUptime la configuration de l'hôte environ toutes les 30 secondes, avec votre clé d'ingestion, et indique quelle configuration l'hôte exécute et si elle a démarré. L'hôte est enregistré dans **Hôtes** dès la première connexion du superviseur, sous le nom de sa machine, et ses pages se remplissent à mesure que ses métriques et ses logs arrivent.
+Le superviseur demande à OneUptime la configuration de l'hôte environ toutes les 2 minutes, avec votre clé d'ingestion, et indique quelle configuration l'hôte exécute et si elle a démarré. L'hôte est enregistré dans **Hôtes** dès la première connexion du superviseur, sous le nom de sa machine, et ses pages se remplissent à mesure que ses métriques et ses logs arrivent.
 
 Chaque hôte exécute une seule configuration, choisie dans cet ordre :
 
@@ -33,7 +33,7 @@ Chaque hôte exécute une seule configuration, choisie dans cet ordre :
 | La première des **Configurations du collecteur** qui s'applique à lui | Une configuration s'applique quand elle est pour le système de l'hôte et, si elle nomme des étiquettes, que l'hôte en porte une. |
 | La configuration par défaut de OneUptime pour son système | Aucune configuration ne s'applique. |
 
-La configuration par défaut de OneUptime lit le processeur, la mémoire, les disques, les systèmes de fichiers, le réseau et les processus sur tout système ; le journal et les unités systemd sous Linux, là où l'hôte en a ; les journaux d'événements System, Application et Security, les journaux Sysmon, Microsoft Defender et PowerShell là où l'hôte en a, et les services Windows sous Windows ; et les logs d'installation et Wi-Fi de `/var/log` sous macOS. Elle laisse de côté les systèmes de fichiers pleins par conception, comme les paquets snap et le `/dev` de macOS, afin qu'ils ne maintiennent jamais le modèle High Filesystem Usage déclenché. Elle suit les versions de OneUptime, si bien qu'un hôte sur la configuration par défaut profite des améliorations que OneUptime y apporte.
+La configuration par défaut de OneUptime lit le processeur, la mémoire, les disques, les systèmes de fichiers, le réseau et les processus sur tout système ; le journal et les unités systemd sous Linux, là où l'hôte en a ; les journaux d'événements System, Application et Security, les journaux Sysmon, Microsoft Defender et PowerShell là où l'hôte en a, et les services Windows sous Windows ; et les logs d'installation et Wi-Fi de `/var/log` sous macOS. Sur un contrôleur de domaine, elle lit aussi les journaux d'événements et les chiffres de l'annuaire. Elle laisse de côté les systèmes de fichiers pleins par conception, comme les paquets snap et le `/dev` de macOS, afin qu'ils ne maintiennent jamais le modèle High Filesystem Usage déclenché. Elle suit les versions de OneUptime, si bien qu'un hôte sur la configuration par défaut profite des améliorations que OneUptime y apporte.
 
 ## Avant de commencer
 
@@ -47,7 +47,7 @@ La configuration par défaut de OneUptime lit le processeur, la mémoire, les di
 :::steps
 ### Ouvrir Ajouter un hôte
 
-Ouvrez **Produits → Infrastructure → Hôtes** et sélectionnez **Ajouter un hôte**. Choisissez ce qu'exécute l'hôte : Linux, Windows ou macOS. Les nœuds d'un cluster Kubernetes sont plutôt surveillés par le [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Ouvrez **Produits → Infrastructure → Hôtes** et sélectionnez **Ajouter un hôte**. Choisissez ce qu'exécute l'hôte : Linux, Windows ou macOS. Les nœuds d'un cluster Kubernetes sont plutôt surveillés par le [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Les bornes Android, terminaux de paiement et terminaux mobiles utilisent l'[Agent Android](/docs/telemetry/android-agent).
 
 ### Choisir une clé d'ingestion
 
@@ -76,7 +76,7 @@ Chaque instance de OneUptime sert ses propres programmes d'installation, si bien
 
 ### Attendre l'hôte
 
-La dernière étape de la boîte de dialogue indique quand l'hôte se connecte, avec un lien vers lui. Dans la liste, il apparaît en **Démarrage** jusqu'à l'arrivée de ses premières métriques, en général dans la minute, puis avec sa santé, **Sain** quand rien sur lui ne mérite un coup d'œil, et son collecteur **En cours d'exécution**. La page **Topologie** de l'hôte dessine sur une seule carte ce qui tourne dessus, ce qui l'appelle et ce qu'il appelle : voir [Topologie](/docs/telemetry/topology#ouvrir-la-carte-propre-à-une-ressource).
+La dernière étape de la boîte de dialogue suit l'hôte : elle indique quand l'hôte se connecte et quand ses premières données arrivent, en général dans la minute, avec un lien vers l'hôte. Si le collecteur de l'hôte signale un problème, comme une configuration qui n'a pas démarré, l'étape dit lequel, avec un lien vers la page **Collecteur** de l'hôte. Si l'hôte ne s'est pas connecté ou n'a pas envoyé de données au bout de quelques minutes, l'étape indique quoi vérifier, avec la commande qui lit le log du collecteur sur l'hôte. Dans la liste, il apparaît en **Démarrage** jusqu'à l'arrivée de ses premières métriques, puis avec sa santé, **Sain** quand rien sur lui ne mérite un coup d'œil, et son collecteur **En cours d'exécution**. La page **Topologie** de l'hôte dessine sur une seule carte ce qui tourne dessus, ce qui l'appelle et ce qu'il appelle : voir [Topologie](/docs/telemetry/topology#ouvrir-la-carte-propre-à-une-ressource).
 :::
 
 ## Ce qui compte comme hôte
@@ -100,7 +100,7 @@ En dessous, le **Statut** de chaque hôte dit en un mot comment il va, avec la r
 | **Sain** | Il remonte des données, et rien sur lui ne mérite un coup d'œil. |
 | **Dégradé** | Quelque chose mérite un coup d'œil : un système de fichiers ou ses inodes pleins à plus de 85 %, la mémoire utilisée à plus de 90 %, le swap utilisé à plus de 80 %, une charge moyenne sur 15 minutes au-dessus du double de ses cœurs, une unité systemd en échec, ou une configuration de collecteur qui n'a pas démarré. |
 | **Défaillant** | Quelque chose est critique : un système de fichiers ou ses inodes pleins à plus de 95 %, ou la mémoire utilisée à plus de 95 %. |
-| **Ne remonte plus de données** | Rien n'est arrivé de lui depuis 15 minutes. Ses dernières mesures ne sont plus vraies : sa ligne n'affiche donc aucun chiffre et indique quand il a remonté des données pour la dernière fois. |
+| **Ne remonte plus de données** | Rien n'est arrivé de lui depuis 15 minutes, ou deux relevés de suite manquent si une sonde le lit moins souvent que toutes les 5 minutes. Ses dernières mesures ne sont plus vraies : sa ligne n'affiche donc aucun chiffre et indique quand il a remonté des données pour la dernière fois. |
 | **Démarrage** | Son collecteur s'est enregistré dans les dix dernières minutes, et ses premières métriques sont en route. Un hôte qui n'a rien envoyé passé ce délai affiche **Pas encore de données**. |
 | **Remonte des données** | Il remonte des données, mais aucune des mesures que ces règles jugent, comme un hôte dont le collecteur a été configuré sans `hostmetrics`. |
 
@@ -144,10 +144,14 @@ Sur la page de la configuration, sélectionnez **Modifier la configuration**, ch
 
 ### La voir arriver sur les hôtes
 
-Chaque modification enregistrée est une nouvelle version, et les hôtes auxquels elle s'applique la reçoivent dans la minute. L'onglet **Hôtes** de la configuration montre chaque hôte, l'état de son collecteur et la version qu'il exécute.
+Chaque modification enregistrée est une nouvelle version, et les hôtes auxquels elle s'applique la reçoivent en moins de deux minutes. L'onglet **Hôtes** de la configuration montre chaque hôte, l'état de son collecteur et la version qu'il exécute.
 :::
 
 Un hôte exécute la première configuration de la liste qui s'applique à lui : faites glisser les lignes dans **Configurations du collecteur** pour changer l'ordre. Placez en premier les configurations les plus ciblées, comme une pour les serveurs web en `env:production`, et les plus larges, comme une pour tous les hôtes Linux, après elles. Chaque ligne indique combien d'hôtes exécutent la configuration, et sur combien elle a échoué. La carte **Configurations par défaut de OneUptime** sous la liste montre ce qu'exécute un hôte quand aucune configuration ne s'applique, et combien d'hôtes l'exécutent. Pour le changer pour un système, sélectionnez **Voir la configuration** sur sa configuration par défaut, puis **Créer une configuration à partir de celle-ci**.
+
+La configuration par défaut de OneUptime pour Windows ne lit du journal d'événements Security que les événements que lit [Événements de sécurité](/docs/telemetry/security-events) : les connexions et les déconnexions, les processus lancés, les modifications des comptes, des groupes, des services, des tâches planifiées et de la stratégie d'audit, et l'effacement du journal. D'un contrôleur de domaine, elle lit aussi les modifications des stratégies de groupe, des relations d'approbation et de la stratégie de mot de passe, les copies des hachages de mots de passe du domaine et les tickets Kerberos en RC4, qui peuvent être cassés. Les ouvertures de session réseau et de service et tous les autres tickets Kerberos, l'essentiel du journal d'un contrôleur de domaine ou d'un serveur de fichiers, restent sur l'hôte. Pour envoyer tout le journal, créez une configuration à partir de celle par défaut pour Windows et, dans son récepteur `windows_event_log/security`, mettez `channel: Security` à la place de la `query` et des `operators` : le récepteur accepte un canal ou une requête, pas les deux.
+
+D'un contrôleur de domaine, la configuration par défaut de OneUptime pour Windows envoie aussi les erreurs et les avertissements des journaux d'événements Directory Service, DFS Replication et DNS Server, chacun avec son journal et son identifiant d'événement dans les attributs `winlog.channel` et `winlog.event_id`, et cinq chiffres de l'annuaire : les sessions LDAP, les liaisons et les recherches par seconde, la durée de la dernière liaison réussie et les opérations de réplication en attente. Les autres hôtes Windows envoient ceux des trois journaux qu'ils ont, comme celui d'un serveur DNS. Un hôte qui n'en a aucun n'envoie rien de plus, et le journal de son collecteur nomme au démarrage ceux qui manquent. Votre propre configuration du collecteur reste telle quelle : pour les y ajouter, copiez les quatre récepteurs depuis **Voir la configuration** de la configuration par défaut Windows et nommez-les dans les pipelines de la configuration. Le guide [Active Directory](/docs/telemetry/active-directory) en fait un tableau de bord, des alertes et des règles de sécurité.
 
 ### Versions et retour en arrière
 
@@ -213,11 +217,13 @@ Relancez la commande pour changer l'une de ces options, ou pour passer à une ve
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Où se trouve OneUptime. |
 | `--key KEY` | `-Key KEY` | Une clé d'ingestion de télémétrie de votre projet. |
+| `--host-name NAME` | `-HostName NAME` | L'hôte que la machine est dans OneUptime, désigné par son **Nom d'hôte (host.name)**, quel que soit le nom que la machine se donne. La commande de la page **Collecteur** d'un hôte la contient. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Étiquette l'hôte. Répétez-la pour d'autres étiquettes ; sous Windows, listez-les séparées par des virgules. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Donne au collecteur une variable d'environnement, pour les configurations qui lisent `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | La version du collecteur à installer, 0.165.0 par défaut. |
+| `--version VERSION` | `-Version VERSION` | La version du collecteur à installer, 0.167.0 par défaut. |
 | `--download-url URL` | `-DownloadUrl URL` | Télécharge les versions depuis un miroir qui reprend l'arborescence de GitHub. |
 | `--proxy URL` | `-Proxy URL` | Fait passer les téléchargements et tout le trafic du collecteur par un proxy HTTP. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | La mémoire maximale que le collecteur peut utiliser, en Mio : 1024 par défaut, au moins 512, ou 0 pour aucune limite. Sous Linux, le collecteur est redémarré s'il en utilise davantage. |
 | `--replace-existing` | `-ReplaceExisting` | Arrête et désactive un collecteur installé manuellement. |
 | `--uninstall` | `-Uninstall` | Retire le collecteur et tout ce que la commande a installé. |
 
@@ -254,6 +260,10 @@ HTTP `404` : l'adresse à laquelle le collecteur demande sa configuration, votre
 Vérifiez que l'hôte peut joindre votre URL OneUptime en HTTPS, puis lisez le log du collecteur avec la commande de son système dans [Vérifier le collecteur d'un hôte](#vérifier-le-collecteur-dun-hôte).
 :::
 
+:::details L'hôte se connecte, mais aucune donnée n'arrive
+Le collecteur se connecte à votre URL OneUptime suivie de `/telemetry/opamp/v1`, mais envoie ses données à votre URL OneUptime suivie de `/otlp`. Si un proxy, un pare-feu ou un répartiteur de charge se trouve entre l'hôte et OneUptime, il doit aussi laisser passer `/otlp`. Le log du collecteur indique ce qu'il n'a pas pu envoyer : voir [Vérifier le collecteur d'un hôte](#vérifier-le-collecteur-dun-hôte).
+:::
+
 :::details L'hôte indique que sa configuration a échoué
 Sa page **Collecteur** montre pourquoi la configuration n'a pas démarré. L'hôte continue d'exécuter la dernière configuration qui fonctionnait, et reçoit de nouveau celle qui a échoué quand la configuration change ou quand vous sélectionnez **Réessayer**.
 :::
@@ -263,14 +273,16 @@ OneUptime n'a pas eu de nouvelles du superviseur de l'hôte depuis plus de 15 mi
 :::
 
 :::details Le CPU, la mémoire ou le disque d'un hôte affiche un tiret
-OneUptime préfère n'afficher aucun chiffre plutôt qu'un ancien : l'hôte n'a rien remonté depuis 15 minutes, ou son collecteur n'envoie pas de `hostmetrics`. Un collecteur que vous avez configuré vous-même a besoin du receiver `hostmetrics` avec ses scrapers `cpu`, `memory` et `filesystem`, comme dans [Collecteur OpenTelemetry pour hôte](/docs/telemetry/host-otel-collector).
+OneUptime préfère n'afficher aucun chiffre plutôt qu'un ancien : l'hôte est à l'état **Ne remonte plus de données**, ou son collecteur n'envoie pas de `hostmetrics`. Un collecteur que vous avez configuré vous-même a besoin du receiver `hostmetrics` avec ses scrapers `cpu`, `memory` et `filesystem`, comme dans [Collecteur OpenTelemetry pour hôte](/docs/telemetry/host-otel-collector).
 :::
 
 ## Étapes suivantes
 
 :::cards
+- [Hôtes sans agent](/docs/telemetry/hosts-agentless): Surveiller des hôtes Linux, Windows, SNMP ou BMC bare-metal depuis une sonde sans installer d'agent.
 - [OpenTelemetry Collector pour hôtes](/docs/telemetry/host-otel-collector): Installer le collecteur et écrire sa configuration vous-même à la place.
 - [Moniteur d'hôte](/docs/monitor/host-monitor): Être alerté sur ce que remontent vos hôtes.
 - [Clés d'ingestion](/docs/telemetry/ingestion-keys): Créer, restreindre et renouveler les clés avec lesquelles les hôtes envoient.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Surveiller les nœuds et les workloads d'un cluster.
+- [Agent Android](/docs/telemetry/android-agent): Surveiller les bornes Android, terminaux de paiement et terminaux mobiles via votre gestionnaire d'appareils.
 :::

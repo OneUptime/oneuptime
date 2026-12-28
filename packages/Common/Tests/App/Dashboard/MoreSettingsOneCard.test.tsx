@@ -566,12 +566,14 @@ const PAGES: Array<MoreSettingsPage> = [
     sectionTestId: NOTIFICATION_SETTINGS_MORE_TEST_ID,
     /*
      * How members are paged by default (#7449), whether on-call calls tell
-     * voicemail from a person (#6594), then the two tables.
+     * voicemail from a person (#6594), what they say after the keys
+     * (#12547), then the two tables.
      */
     sectionTitles: [
       "Default Ladder for New Members",
       "Phone for People on Call",
       "Voicemail on On-Call Calls",
+      "Call Message",
       "Custom SMTP Configs",
       "Twilio Config",
     ],
@@ -594,6 +596,7 @@ const PAGES: Array<MoreSettingsPage> = [
       "Phone for People on Call",
       "Voicemail on On-Call Calls",
       "Call Voice",
+      "Call Message",
       "Custom SMTP Configs",
       "Twilio Config",
     ],

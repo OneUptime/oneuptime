@@ -437,10 +437,11 @@ test.describe("the header on a phone", () => {
       await screenshot(page, `list-${lang}-${width}`);
 
       /*
-       * The list a screen reader meets (#7487): a listbox named in the
-       * reader's language, a row with an id of its own for the project and
-       * one for Create New Project (both were listbox-option-0), and the
-       * search box named by its label, naming the row the arrow keys are on.
+       * The list a screen reader meets (#7487, #11990): a listbox named in
+       * the reader's language with a unique id for each project row, Create
+       * New Project pinned in its own footer with a distinct id (never the
+       * old shared listbox-option-0), and direct keyboard navigation on the
+       * listbox when there are at most 4 projects (no filter combobox).
        */
       const listbox: Locator = menu.getByRole("listbox", {
         name: words.projects,
@@ -454,22 +455,31 @@ test.describe("the header on a phone", () => {
             return row.id;
           });
         });
-      expect(rowIds).toHaveLength(2);
-      expect(new Set(rowIds).size).toBe(2);
-      expect(rowIds).not.toContain("listbox-option-0");
-      expect(rowIds).not.toContain("");
+      const createButton: Locator = menu.getByTestId(
+        "project-picker-create-button",
+      );
+      await expect(createButton).toBeVisible();
+      const createId: string = (await createButton.getAttribute("id")) || "";
 
-      const search: Locator = menu.getByRole("combobox", {
-        name: words.searchProjects,
-        exact: true,
-      });
-      await search.focus();
-      await expect(search).toHaveAttribute("aria-activedescendant", rowIds[0]!);
-      await search.press("ArrowDown");
-      await expect(search).toHaveAttribute("aria-activedescendant", rowIds[1]!);
+      expect(rowIds).toHaveLength(1);
+      expect(createId).not.toBe("");
+      expect(new Set([...rowIds, createId]).size).toBe(2);
+      expect([...rowIds, createId]).not.toContain("listbox-option-0");
+      expect([...rowIds, createId]).not.toContain("");
+
+      await listbox.focus();
+      await expect(listbox).toHaveAttribute(
+        "aria-activedescendant",
+        rowIds[0]!,
+      );
       await expect(
         listbox.getByRole("option", { selected: true }),
-      ).toHaveAttribute("id", rowIds[1]!);
+      ).toHaveAttribute("id", rowIds[0]!);
+      await listbox.press("ArrowDown");
+      await expect(listbox).toHaveAttribute("aria-activedescendant", createId);
+      await expect(listbox.getByRole("option", { selected: true })).toHaveCount(
+        0,
+      );
     });
   }
 
@@ -488,23 +498,21 @@ test.describe("the header on a phone", () => {
     const words: HeaderWords = wordsOf("en");
     await open(page, 1280, { theme: "dark" });
 
-    // Enter on the picker: the list opens with the focus in its search box.
+    // Enter on the picker: with 1 project (<= 4), focus lands on the listbox directly.
     await picker(page).focus();
     await page.keyboard.press("Enter");
 
     const menu: Locator = page.getByTestId("project-picker-menu");
-    const search: Locator = menu.getByRole("combobox", {
-      name: words.searchProjects,
+    const listbox: Locator = menu.getByRole("listbox", {
+      name: words.projects,
       exact: true,
     });
-    await expect(search).toBeFocused();
+    await expect(listbox).toBeFocused();
 
     const projectRow: Locator = menu
       .getByRole("option")
       .filter({ hasText: PROJECT_NAME });
-    const createRow: Locator = menu
-      .getByRole("option")
-      .filter({ hasText: words.createProject });
+    const createRow: Locator = menu.getByTestId("project-picker-create-button");
     /*
      * A row's colour once its transitions have run (the rows ease their
      * ground and edge in over 150ms).
@@ -531,8 +539,11 @@ test.describe("the header on a phone", () => {
     expect(activeGround).not.toBe(panelGround);
     const restingEdge: string = await settled(createRow, "border-top-color");
 
-    await search.press("ArrowDown");
-    await expect(createRow).toHaveAttribute("aria-selected", "true");
+    await listbox.press("ArrowDown");
+    await expect(listbox).toHaveAttribute(
+      "aria-activedescendant",
+      (await createRow.getAttribute("id"))!,
+    );
     // The project's row is back on the list's ground; Create's edge changes.
     await expect
       .poll(() => {
@@ -549,7 +560,7 @@ test.describe("the header on a phone", () => {
      * Shift+Tab moves the focus back to the picker, as anywhere, and the
      * list goes away behind it rather than cover the page.
      */
-    await search.press("Shift+Tab");
+    await listbox.press("Shift+Tab");
     await expect(picker(page)).toBeFocused();
     await expect(menu).toBeHidden();
   });

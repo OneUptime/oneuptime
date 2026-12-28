@@ -178,6 +178,7 @@ export function readSecurityAutomaticResponseTrialSummary(
     sparedCannotTell: readCount(object["sparedCannotTell"]),
     sparedUnvouchedProxy: readCount(object["sparedUnvouchedProxy"]),
     wouldHaveStopped: readCount(object["wouldHaveStopped"]),
+    wouldHaveStoppedAddresses: readCount(object["wouldHaveStoppedAddresses"]),
   };
 }
 

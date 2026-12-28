@@ -1,5 +1,12 @@
 import { DATABASE_SERVER_LIVE_WINDOW_MINUTES } from "./DatabaseServerPresentation";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
+import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
+import Query from "Common/Types/BaseDatabase/Query";
+import {
+  CountByGroupRow,
+  CountByGroupValue,
+} from "Common/Types/Database/CountByGroup";
 import DatabaseServerDiscoverySource, {
   DATABASE_SERVER_DISCOVERY_SOURCES,
 } from "Common/Types/DatabaseServer/DatabaseServerDiscoverySource";
@@ -31,6 +38,94 @@ export interface DatabaseFleetSummaryTile {
   title: string;
   value: string;
   sublabel: string;
+}
+
+/*
+ * THE STRIP'S NUMBERS IN TWO READS, WHERE THEY WERE NINE (#12442).
+ *
+ * The strip asked a count for each of its numbers: the databases, those
+ * with engine metrics connected, those seen recently and those of each
+ * discovery source - nine requests, and nine scans with the same filter.
+ * It asks one grouped count of the databases, by discovery source and by
+ * engine-metrics status, which holds every number but one
+ * (countDatabaseFleet), and one count of those seen recently: when one was
+ * last seen is a time, which no group holds.
+ */
+export const DATABASE_FLEET_SUMMARY_GROUP_BY: Array<
+  "discoverySource" | "otelCollectorStatus"
+> = ["discoverySource", "otelCollectorStatus"];
+
+// The engine-metrics status of a database whose engine metrics arrive.
+export const DATABASE_ENGINE_METRICS_CONNECTED_STATUS: string = "connected";
+
+// The databases the strip counts: every one not archived.
+export const getDatabaseFleetSummaryQuery: () => Query<DatabaseServer> =
+  (): Query<DatabaseServer> => {
+    return { isArchived: false };
+  };
+
+/*
+ * Those any source saw inside the live window: the strip's one count of its
+ * own, beside the grouped count.
+ */
+export const getDatabasesSeenRecentlyQuery: (
+  seenSince: Date,
+) => Query<DatabaseServer> = (seenSince: Date): Query<DatabaseServer> => {
+  return {
+    ...getDatabaseFleetSummaryQuery(),
+    lastSeenAt: new GreaterThan<Date>(seenSince),
+  };
+};
+
+/*
+ * The strip's numbers, out of the databases counted by discovery source and
+ * engine-metrics status (DATABASE_FLEET_SUMMARY_GROUP_BY), as each number's
+ * own count counted them: the total is every group; engine metrics
+ * connected the groups whose status is "connected" word for word; each
+ * source its groups. A source no tile names is counted in the total alone.
+ * Seen recently is counted apart, and is never more than the total.
+ */
+export function countDatabaseFleet(data: {
+  groups: ReadonlyArray<CountByGroupRow>;
+  seenRecently: number;
+}): DatabaseFleetCounts {
+  let total: number = 0;
+  let engineMetricsConnected: number = 0;
+  const bySource: Record<string, number> = {};
+
+  for (const source of DATABASE_SERVER_DISCOVERY_SOURCES) {
+    bySource[source] = 0;
+  }
+
+  for (const group of data.groups) {
+    total += group.count;
+
+    if (
+      group.values["otelCollectorStatus"] ===
+      DATABASE_ENGINE_METRICS_CONNECTED_STATUS
+    ) {
+      engineMetricsConnected += group.count;
+    }
+
+    const source: CountByGroupValue | undefined =
+      group.values["discoverySource"];
+
+    if (
+      typeof source === "string" &&
+      DATABASE_SERVER_DISCOVERY_SOURCES.includes(
+        source as DatabaseServerDiscoverySource,
+      )
+    ) {
+      bySource[source] = (bySource[source] || 0) + group.count;
+    }
+  }
+
+  return {
+    total: total,
+    engineMetricsConnected: engineMetricsConnected,
+    seenRecently: Math.min(total, Math.max(0, data.seenRecently || 0)),
+    bySource: bySource,
+  };
 }
 
 /*

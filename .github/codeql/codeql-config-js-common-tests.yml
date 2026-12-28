@@ -1,0 +1,12 @@
+# CodeQL JavaScript/TypeScript shard: packages/Common/Tests outside UI
+# (App, Types, Utils, Helpers, Models, Scripts, etc.).
+#
+# Sets only paths and paths-ignore so the default query suite, threat model
+# and overlay analysis stay unchanged.
+
+paths:
+  - packages/Common/Tests
+
+paths-ignore:
+  - packages/Common/Static/Vendor
+  - packages/Common/Tests/UI

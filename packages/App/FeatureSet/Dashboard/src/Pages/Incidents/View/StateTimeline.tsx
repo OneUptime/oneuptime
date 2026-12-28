@@ -39,8 +39,11 @@ import useStateTimelineRowDelete, {
 } from "../../../Components/StateTimeline/StateTimelineRowDelete";
 import { StateTimelineRecord } from "Common/Utils/StateTimeline/StateTimelineRowDelete";
 import StatusPageSubscriberNotificationStatus from "Common/Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import SubscriberNotificationResend from "Common/Types/StatusPage/SubscriberNotificationResend";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import SubscriberNotificationStatus from "../../../Components/StatusPageSubscribers/SubscriberNotificationStatus";
+import SubscriberNotificationStatus, {
+  ResendNotificationOptions,
+} from "../../../Components/StatusPageSubscribers/SubscriberNotificationStatus";
 import React, {
   Fragment,
   FunctionComponent,
@@ -134,6 +137,8 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
   const [logs, setLogs] = useState<string>("");
   // The check the row kept was cut to its size limit (StoredCheckEvidence).
   const [isLogTrimmed, setIsLogTrimmed] = useState<boolean>(false);
+  // Trimmed to its summary for its age (#12203), not cut to fit.
+  const [isLogTrimmedForAge, setIsLogTrimmedForAge] = useState<boolean>(false);
   // The change View Cause shows: its root cause and the check it kept.
   const [shownCause, setShownCause] = useState<{
     rootCause: string;
@@ -146,7 +151,11 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
 
   const handleResendNotification: (
     item: IncidentStateTimeline,
-  ) => Promise<void> = async (item: IncidentStateTimeline): Promise<void> => {
+    options: ResendNotificationOptions,
+  ) => Promise<void> = async (
+    item: IncidentStateTimeline,
+    options: ResendNotificationOptions,
+  ): Promise<void> => {
     try {
       await ModelAPI.updateById({
         modelType: IncidentStateTimeline,
@@ -156,6 +165,9 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
             StatusPageSubscriberNotificationStatus.Pending,
           subscriberNotificationStatusMessage: null,
         },
+        miscDataProps: SubscriberNotificationResend.getMiscDataProps({
+          isToAllSubscribers: options.isToAllStatusPages,
+        }),
       });
       setRefreshToggle(!refreshToggle);
     } catch {
@@ -237,8 +249,8 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
             <StateTimelineSubscriberNotification
               status={item.subscriberNotificationStatus}
               message={item.subscriberNotificationStatusMessage}
-              onResendNotification={() => {
-                void handleResendNotification(item);
+              onResendNotification={(options: ResendNotificationOptions) => {
+                void handleResendNotification(item, options);
               }}
             />
           );
@@ -315,6 +327,9 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
               );
               setIsLogTrimmed(
                 StoredCheckEvidence.isTrimmed(item["stateChangeLog"]),
+              );
+              setIsLogTrimmedForAge(
+                StoredCheckEvidence.isTrimmedForAge(item["stateChangeLog"]),
               );
               setShowViewLogsModal(true);
 
@@ -416,8 +431,10 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
                   subscriberNotificationStatusMessage={
                     item.subscriberNotificationStatusMessage
                   }
-                  onResendNotification={() => {
-                    return handleResendNotification(item);
+                  onResendNotification={(
+                    options: ResendNotificationOptions,
+                  ) => {
+                    return handleResendNotification(item, options);
                   }}
                 />
               );
@@ -437,7 +454,10 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
           submitButtonText={"Close"}
           submitButtonStyleType={ButtonStyleType.NORMAL}
         >
-          <TrimmedLogNote isTrimmed={isLogTrimmed} />
+          <TrimmedLogNote
+            isTrimmed={isLogTrimmed}
+            isTrimmedForAge={isLogTrimmedForAge}
+          />
           <SimpleLogViewer title="Incident State Log" height="500px">
             {logs}
           </SimpleLogViewer>

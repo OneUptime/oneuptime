@@ -92,7 +92,7 @@ Abra a página **Configurações** do vCenter. O cartão **Coleta de dados** ofe
 
 | Configuração | Padrão | Observações |
 |---|---|---|
-| Coletar a cada | 2 minutos | De 1 a 60 minutos. Colete um vCenter grande com menos frequência para não sobrecarregá-lo. |
+| Coletar a cada | 2 minutos | De 1 a 60 minutos. Colete um vCenter grande com menos frequência para não sobrecarregá-lo. Um vCenter coletado com menos frequência do que a cada 5 minutos só passa a **Desconectado** quando faltam duas coletas seguidas, e não após 15 minutos, e o monitor [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) dele espera o mesmo tempo. |
 | Coletas simultâneas | 4 por sonda | Uma coleta mais lenta que o seu intervalo é ignorada, nunca empilhada. |
 | Maior coleta | Cerca de 48 MiB | vCenters maiores precisam do agente VMware. |
 | Teste de conexão | 90 segundos para começar | Um teste que nenhuma sonda pega a tempo, ou que dura mais de 2 minutos, é respondido como falho. |

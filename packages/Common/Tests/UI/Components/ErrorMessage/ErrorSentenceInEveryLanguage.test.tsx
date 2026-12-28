@@ -12,6 +12,7 @@ import {
   readDashboardLocaleAsDrawn,
 } from "../../../Helpers/DashboardLocales";
 import { withoutIsolateMarks } from "../../../Helpers/IsolateMarks";
+import { withReferenceInCommand } from "../../../Helpers/WhereToLookWithReference";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import React from "react";
@@ -206,14 +207,14 @@ describe("a sentence the reader's language has no wording of", () => {
     const english: HTMLElement = result.getByTestId("english");
 
     expect(within(english).getByTestId("error-where-to-look").textContent).toBe(
-      `${UnexplainedErrorWords.adminWhereToLookWithReference} ${UnexplainedErrorWords.openHealth}`,
+      `${withReferenceInCommand(UnexplainedErrorWords.adminWhereToLookWithReference, REFERENCE)} ${UnexplainedErrorWords.openHealth}`,
     );
     expect(english.textContent).toContain(UnexplainedErrorWords.serverWhy);
 
     const german: HTMLElement = result.getByTestId("german");
 
     expect(within(german).getByTestId("error-where-to-look").textContent).toBe(
-      `${locale[UnexplainedErrorWords.adminWhereToLookWithReference]!} ${locale[UnexplainedErrorWords.openHealth]!}`,
+      `${withReferenceInCommand(locale[UnexplainedErrorWords.adminWhereToLookWithReference]!, REFERENCE)} ${locale[UnexplainedErrorWords.openHealth]!}`,
     );
 
     await readIn("en");
@@ -239,9 +240,13 @@ describe.each(["en", ...DASHBOARD_LANGUAGES])("in %s", (language: string) => {
       ]);
       const reference: string =
         entry.message === WITH_REFERENCE ? REFERENCE : "";
+      // With the reference filled into its logs command (#12824).
       const whereToLook: string =
         entry.message === WITH_REFERENCE
-          ? locale[UnexplainedErrorWords.adminWhereToLookWithReference]!
+          ? withReferenceInCommand(
+              locale[UnexplainedErrorWords.adminWhereToLookWithReference]!,
+              REFERENCE,
+            )
           : entry.message === UNEXPLAINED_ERROR_MESSAGES.server
             ? locale[UnexplainedErrorWords.adminWhereToLook]!
             : entry.message === UNEXPLAINED_ERROR_MESSAGES.tooLarge

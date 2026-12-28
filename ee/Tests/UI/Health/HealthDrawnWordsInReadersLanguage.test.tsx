@@ -1,5 +1,9 @@
 import PostgresCluster from "../../../AdminDashboard/Health/PostgresCluster";
 import HealthOverview from "../../../AdminDashboard/Health/Overview";
+import BackgroundQueues, {
+  DELAYED_METRIC_INFO,
+  SCHEDULED_METRIC_INFO,
+} from "../../../AdminDashboard/Health/BackgroundQueues";
 import { metricTooltipContent } from "../../../AdminDashboard/Health/HealthMetricTooltip";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
@@ -298,6 +302,8 @@ const OVERVIEW: JSONObject = {
       failingQueues: 1,
       unavailableQueues: 0,
       failedJobs: 12,
+      delayedJobs: 3,
+      scheduledJobs: 140,
     },
   },
 };
@@ -412,9 +418,8 @@ describe.each(LANGUAGES)("Health > Overview, in %s", (language: string) => {
       );
     });
 
-    expect(pageText()).toContain(
-      wordIn(language, "Not reachable from this instance"),
-    );
+    // ClickHouse does not answer (#13561).
+    expect(pageText()).toContain(wordIn(language, "Unreachable"));
     expect(pageText()).toContain(
       sentenceIn(language, "{{healthy}}/{{count}} queues healthy", {
         healthy: digits(language, 3),
@@ -426,10 +431,22 @@ describe.each(LANGUAGES)("Health > Overview, in %s", (language: string) => {
         count: digits(language, 12),
       }),
     );
+    expect(pageText()).toContain(
+      sentenceIn(language, "{{count}} delayed jobs", {
+        count: digits(language, 3),
+      }),
+    );
+
+    // Each tile's title too (#12803), and their heading (#13561).
+    expect(pageText()).toContain(wordIn(language, "Background Queues"));
+    expect(pageText()).toContain(wordIn(language, "Components"));
 
     if (language !== "en") {
-      expect(pageText()).not.toContain("Not reachable from this instance");
+      expect(pageText()).not.toContain("Unreachable");
       expect(pageText()).not.toContain("queues healthy");
+      expect(pageText()).not.toContain("Background Queues");
+      expect(pageText()).not.toContain("Components");
+      expect(pageText()).not.toContain("delayed jobs");
     }
   });
 });
@@ -456,6 +473,107 @@ describe.each(LANGUAGES)(
 
       if (language !== "en") {
         expect(pageText()).not.toContain("Named slots that make the primary");
+      }
+    });
+  },
+);
+
+const DelayedTooltip: () => ReactElement = (): ReactElement => {
+  return metricTooltipContent(DELAYED_METRIC_INFO, useTranslator());
+};
+
+const ScheduledTooltip: () => ReactElement = (): ReactElement => {
+  return metricTooltipContent(SCHEDULED_METRIC_INFO, useTranslator());
+};
+
+describe.each(LANGUAGES)(
+  "Health > Background queues, in %s",
+  (language: string) => {
+    test("draws separated Delayed and Scheduled counts, subtitles, and tooltips in the reader's language (#11924, #12024, #13006)", async () => {
+      await drawIn(
+        language,
+        <div>
+          <BackgroundQueues
+            queues={[
+              {
+                name: "Workflow",
+                waiting: 0,
+                active: 1,
+                completed: 42,
+                failed: 0,
+                delayed: 11,
+                scheduled: 1,
+                repeatable: 1,
+                total: 55,
+                error: false,
+              },
+              {
+                name: "Worker",
+                waiting: 0,
+                active: 1,
+                completed: 100,
+                failed: 0,
+                delayed: 0,
+                scheduled: 127,
+                repeatable: 127,
+                total: 228,
+                error: false,
+              },
+              {
+                name: "Telemetry",
+                waiting: 3,
+                active: 2,
+                completed: 100,
+                failed: 0,
+                delayed: 0,
+                scheduled: 0,
+                repeatable: 0,
+                total: 105,
+                error: false,
+              },
+            ]}
+            isRefreshing={false}
+            onRefresh={() => {
+              return undefined;
+            }}
+          />
+          <DelayedTooltip />
+          <ScheduledTooltip />
+        </div>,
+      );
+
+      // Separated Delayed and Scheduled labels, KPI counts, filter pill, and subtitles.
+      expect(pageText()).toContain(wordIn(language, "Delayed"));
+      expect(pageText()).toContain(wordIn(language, "Scheduled"));
+      expect(pageText()).toContain(digits(language, 11));
+      expect(pageText()).toContain(digits(language, 128));
+      expect(pageText()).toContain(
+        sentenceIn(language, "Retries & deferred in {{count}} queues_one", {
+          count: digits(language, 1),
+        }),
+      );
+      expect(pageText()).toContain(
+        sentenceIn(language, "Cron schedules in {{count}} queues", {
+          count: digits(language, 2),
+        }),
+      );
+      expect(pageText()).toContain(
+        sentenceIn(language, "Delayed ({{count}})", {
+          count: digits(language, 1),
+        }),
+      );
+      expect(pageText()).toContain(wordIn(language, DELAYED_METRIC_INFO.body));
+      expect(pageText()).toContain(
+        wordIn(language, SCHEDULED_METRIC_INFO.body),
+      );
+
+      if (language !== "en") {
+        expect(pageText()).not.toContain("Retries & deferred in");
+        expect(pageText()).not.toContain("Cron schedules in");
+        expect(pageText()).not.toContain("Jobs waiting for a future run time");
+        expect(pageText()).not.toContain(
+          "Recurring cron and repeatable job schedules",
+        );
       }
     });
   },

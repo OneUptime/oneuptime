@@ -223,18 +223,20 @@ return {
 
 | नाम | यह क्या है |
 | --- | --- |
-| `axios` | Promise पर आधारित HTTP क्लाइंट: `axios(...)` को कॉल करें, या `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` और `create`। अनुरोध और response का आकार सीमित है (हर एक 10 MB), redirects का पालन नहीं होता, और प्रोब का proxy उपयोग नहीं होता। |
-| `crypto` | `createHash` और `createHmac` (एक बार `update()` कॉल करें, फिर `digest()`), `randomBytes`, `randomInt` और `randomUUID`। यह Node.js का `crypto` मॉड्यूल नहीं है: इसमें ciphers या signatures नहीं हैं। |
+| `axios` | Promise पर आधारित HTTP क्लाइंट: `axios(...)` को कॉल करें, या `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` और `create`। एक रन के सभी अनुरोध मिलाकर 10 MB तक सीमित हैं, और उसके सभी response भी, redirects का पालन नहीं होता, और प्रोब का proxy उपयोग नहीं होता। |
+| `crypto` | `createHash` और `createHmac` (हर हिस्से के साथ `update()` कॉल करें, फिर `digest()`), `randomBytes`, `randomInt` और `randomUUID`। यह Node.js का `crypto` मॉड्यूल नहीं है: इसमें ciphers या signatures नहीं हैं। |
 | `http`, `https` | केवल उनकी `Agent` class, `axios` को देने के लिए — उदाहरण के लिए `httpsAgent: new https.Agent({ rejectUnauthorized: false })`। इनमें `request` या `get` नहीं है। |
 | `console.log` | डीबगिंग के लिए डेटा लॉग करता है। केवल `console.log` मौजूद है; `console.error` और बाकी नहीं। |
 | `oneuptime.captureMetric` | एक कस्टम मेट्रिक दर्ज करता है। देखें [कस्टम मेट्रिक्स](#कस्टम-मेट्रिक्स)। |
 | `oneuptime.getTotpCode` | वन-टाइम कोड सीक्रेट का वर्तमान कोड बनाता है: `await oneuptime.getTotpCode("NAME")`। देखें [मॉनिटर सीक्रेट का उपयोग](#मॉनिटर-सीक्रेट-का-उपयोग)। |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | स्क्रिप्ट के अंदर प्रतीक्षा। कोई भी देरी स्क्रिप्ट के timeout से आगे नहीं जाती। |
 
+भाषा अपने आप में पूरी है: मौजूदा JavaScript की हर चीज़, और सभी भाषाओं और समय क्षेत्रों के साथ `Intl`। `Temporal`, `WebAssembly`, `Atomics` और मॉड्यूल (`import`) जानबूझकर छोड़े गए हैं। `Intl.Segmenter` चीनी, जापानी, थाई, लाओ, खमेर और बर्मी टेक्स्ट को अपने शब्दकोश से शब्दों में बाँटता है, इसलिए कोई दुर्लभ शब्द ब्राउज़र से अलग जगह पर बँट सकता है।
+
 ## ध्यान देने योग्य बातें
 
 - **Timeout।** जो स्क्रिप्ट 60 सेकंड से ज़्यादा चलती है, उसे रोक दिया जाता है और जाँच "Script execution timed out" के साथ विफल होती है। Self-hosted प्रोब पर `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` इस सीमा को बदलता है।
-- **मेमोरी।** हर रन को 128 MB मेमोरी सीमा वाला अपना sandbox मिलता है।
+- **मेमोरी।** हर रन को 128 MB मेमोरी सीमा वाला अपना sandbox मिलता है। जिस रन को 2 MB से ज़्यादा चाहिए, वह बाकी मेमोरी उस हिस्से से लेता है जो प्रोब के पास सभी स्क्रिप्ट के लिए है, यानी 512 MB। जब दूसरे रन उसे घेरे हों, तो वह उनके खत्म होने तक इंतज़ार करता है, और यह इंतज़ार उसके timeout में नहीं गिना जाता।
 - **Redirects।** `axios` इनका पालन नहीं करता, इसलिए redirect करने वाला URL अनुरोध को विफल कर देता है। अंतिम URL का उपयोग करें।
 
 ## समस्या निवारण

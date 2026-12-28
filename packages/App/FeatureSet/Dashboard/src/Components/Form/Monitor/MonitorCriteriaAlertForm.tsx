@@ -55,7 +55,20 @@ const MonitorCriteriaAlertForm: FunctionComponent<ComponentProps> = (
     },
   );
 
+  /*
+   * Hands back what changes, never the alert it was drawn with: that is the
+   * caller's own already (see MonitorCriteriaIncidentForm, which a
+   * template's criteria were lost to the same way). An alert this form
+   * makes up itself, with no initial value, is handed back once.
+   */
+  const drawnWith: React.MutableRefObject<CriteriaAlert | undefined> =
+    React.useRef<CriteriaAlert | undefined>(props.initialValue);
+
   useEffect(() => {
+    if (criteriaAlert === drawnWith.current) {
+      return;
+    }
+
     props.onChange?.(criteriaAlert);
   }, [criteriaAlert]);
 

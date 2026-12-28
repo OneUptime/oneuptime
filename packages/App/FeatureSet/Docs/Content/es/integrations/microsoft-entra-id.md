@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-Importa los inicios de sesión, los cambios de directorio y las detecciones de riesgo de [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) en los eventos de seguridad de OneUptime y, si quieres, los inicios de sesión que las aplicaciones hacen en segundo plano y la actividad de Exchange, SharePoint, OneDrive y Teams del [registro de auditoría de Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Allí los buscas junto a tus logs, trazas y métricas, los correlacionas con todas las demás fuentes y avisas a la guardia de los que importan. OneUptime los lee con un registro de aplicación que tú creas, y no cambia nada en tu inquilino.
+Importa los inicios de sesión, los cambios de directorio y las detecciones de riesgo de [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) en los eventos de seguridad de OneUptime y, si quieres, los inicios de sesión que las aplicaciones hacen en segundo plano y la actividad de Exchange, SharePoint, OneDrive y Teams del [registro de auditoría de Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Allí los buscas junto a tus logs, trazas y métricas, los correlacionas con todas las demás fuentes y avisas a la guardia de los que importan. OneUptime los lee con un registro de aplicación que tú creas, y no cambia nada en tu inquilino, salvo que dejes que tus [playbooks](/docs/telemetry/security-cases#contención) suspendan usuarios y cierren su sesión allí.
 
 :::cards
 - [Configurar la conexión](#configurar-la-conexión): Un registro de aplicación, sus permisos y el formulario de la conexión.
 - [Qué se importa](#qué-se-importa): Qué registros, y cómo cada uno se convierte en un evento de seguridad.
-- [Cómo funciona el sondeo](#cómo-funciona-el-sondeo): La ventana que lee cada sondeo, y por qué se solapa 30 minutos con la anterior.
+- [Cómo funciona el sondeo](#cómo-funciona-el-sondeo): La ventana que lee cada sondeo, y por qué se solapa 10 minutos con la anterior.
 - [Solución de problemas](#solución-de-problemas): Qué significa cada error y qué cambiar.
 :::
 
@@ -92,7 +92,7 @@ Con **Registro de auditoría de Microsoft 365** activado, se importan de él los
 | Un cmdlet de Exchange, como `New-InboxRule` o `Set-Mailbox`, una regla de bandeja de entrada creada en Outlook, o correo enviado en nombre de otra persona | API Activity (`6003`) | Medium cuando reenvía correo, con `microsoft365.forwardsMail` a `true` |
 | Un permiso de buzón concedido, como `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | Un archivo compartido en SharePoint o OneDrive | File Hosting Activity (`6006`) | Low con un invitado o un enlace que cualquiera puede abrir, con `microsoft365.sharedOutside` a `true` |
-| Un administrador de colección de sitios añadido o quitado | User Access Management (`3005`) | Low |
+| Un administrador de colección de sitios añadido o quitado | User Access Management (`3005`) | Low al añadirlo, Informational al quitarlo |
 | Correo con malware o phishing encontrado por Microsoft Defender for Office 365 | Detection Finding (`2004`) | High para malware, Medium para phishing |
 | Una alerta que generó Microsoft 365 | Detection Finding (`2004`) | La de la alerta |
 | Una aplicación, un bot o un conector añadido a un equipo | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ Los mismos inicios de sesión, cambios de directorio y detecciones de riesgo tam
 
 - **Los registros se leen según cuándo los registró Entra ID**, `activityDateTime` para un cambio, `createdDateTime` para un inicio de sesión y `detectedDateTime` para una detección de riesgo.
 - **El primer sondeo mira 24 horas atrás**, para que una conexión nueva muestre enseguida sus registros recientes.
-- **Cada sondeo posterior empieza 30 minutos antes del cursor guardado.** Microsoft documenta que ambos registros llegan con minutos de retraso, así que el solapamiento lee un registro retrasado en el siguiente sondeo, y los duplicados se descartan por ID de registro dentro del proyecto.
+- **Cada sondeo posterior empieza 10 minutos antes del cursor guardado.** Microsoft documenta que ambos registros llegan con minutos de retraso, así que el solapamiento lee un registro retrasado en el siguiente sondeo, y los duplicados se descartan por ID de registro dentro del proyecto. Una vez por hora, un sondeo también vuelve a leer las 3 horas anteriores al cursor, y su comprobación **Read late records** dice lo que encontró, así que un registro que Microsoft hace legible hasta con 2 horas de retraso se lee en aproximadamente una hora.
 - **Un sondeo lee como mucho 24 horas más allá del cursor.** Una conexión cuyo cursor se quedó atrás se pone al día en una serie de ventanas de 24 horas.
 - **Un inquilino sin Microsoft Entra ID P1 ni P2** importa sus cambios de directorio, y la comprobación **Read sign-ins** de cada ejecución avisa de que no se leyeron los inicios de sesión.
 - **Una ejecución fallida no cambia nada.** Tras un error de red, o un estado de error de Graph, el cursor y la longitud de ventana quedan como estaban, y el siguiente sondeo vuelve a leer la misma ventana. La única excepción es una solicitud que agotó el tiempo: el cursor se queda, pero la siguiente ventana es la mitad de larga, porque una ventana demasiado pesada para responder a tiempo agotaría el tiempo en cada intento.

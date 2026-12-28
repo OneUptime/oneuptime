@@ -10,10 +10,19 @@ import Log from "Common/Models/AnalyticsModels/Log";
 import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
 } from "Common/Types/Time/RangeStartAndEndDateTime";
-import { compileAttributeChipValues } from "Common/Types/Telemetry/TelemetrySearchQuery";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
+import {
+  SearchQueryValue,
+  compileAttributeChipValues,
+  joinAttributeConditions,
+} from "Common/Types/Telemetry/TelemetrySearchQuery";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
+import NotContains from "Common/Types/BaseDatabase/NotContains";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
-import { getBaseFacetKey } from "Common/Types/Telemetry/FacetExcludeKey";
+import {
+  getBaseFacetKey,
+  toExcludeFacetKey,
+} from "Common/Types/Telemetry/FacetExcludeKey";
 import { applyLogsFacetExclusionsToRequest } from "Common/UI/Components/LogsViewer/LogsFacetExclusions";
 import {
   ALL_RESOURCE_FACET_KEYS,
@@ -216,7 +225,8 @@ export function buildLogsAggregateScope(
    * filter the user could see applied.
    *
    * Chip values are compiled with the shared search grammar, exactly as the
-   * list query compiles them, so `a*` is a prefix match in both.
+   * list query compiles them, so `a*` is a prefix match in both. A chip on an
+   * attribute the page is scoped by applies beside the page's value.
    */
   const attributeFilters: JSONObject = {
     ...((params.attributes || {}) as unknown as JSONObject),
@@ -227,14 +237,21 @@ export function buildLogsAggregateScope(
       continue;
     }
 
-    const compiled: unknown = compileAttributeChipValues(Array.from(values));
+    const attributeKey: string = facetKey.substring(
+      ATTRIBUTE_FACET_PREFIX.length,
+    );
+    const joined: unknown = joinAttributeConditions(
+      readOwnValue(params.attributes, attributeKey) as
+        | SearchQueryValue
+        | undefined,
+      compileAttributeChipValues(Array.from(values)),
+    );
 
-    if (compiled === undefined || !isAggregateAttributeValue(compiled)) {
+    if (joined === undefined) {
       continue;
     }
 
-    attributeFilters[facetKey.substring(ATTRIBUTE_FACET_PREFIX.length)] =
-      compiled as unknown as JSONObject;
+    attributeFilters[attributeKey] = joined as unknown as JSONObject;
   }
 
   if (Object.keys(attributeFilters).length > 0) {
@@ -350,24 +367,19 @@ const listQueryValues: ListQueryValuesFunction = (
   return [];
 };
 
-type IsAggregateAttributeValueFunction = (value: unknown) => boolean;
-
 /*
- * Whether one attribute filter value can be sent to the aggregate endpoints.
- *
- * Two filters on one key (`@k:a* @k:*b`, or a mixed chip group) compile to
- * an ARRAY of operator instances, which the list evaluates element by
- * element but the histogram / facets endpoints read as `IN (...)` — and an
- * operator object stringified into an IN list is `'[object Object]'`, a
- * chart of nothing under a table of rows. The endpoints cannot express an
- * AND of predicates on one key, so such a value is left to the list: a
- * wider chart is honest, an impossible one is not.
+ * A column of the list query, and the fields of an aggregate request for the
+ * values it keeps and for those it leaves out. The endpoints have a left-out
+ * field for severities and services; a trace, span or session left out stays
+ * with the list alone.
  */
-const isAggregateAttributeValue: IsAggregateAttributeValueFunction = (
-  value: unknown,
-): boolean => {
-  return !Array.isArray(value);
-};
+const COLUMN_FIELDS: ReadonlyArray<[string, string, string | null]> = [
+  ["severityText", "severityTexts", "excludedSeverityTexts"],
+  ["primaryEntityId", "serviceIds", "excludedServiceIds"],
+  ["traceId", "traceIds", null],
+  ["spanId", "spanIds", null],
+  ["sessionId", "sessionIds", null],
+];
 
 type ApplyTypedLogFilterToRequestFunction = (
   requestData: JSONObject,
@@ -384,9 +396,14 @@ type ApplyTypedLogFilterToRequestFunction = (
  * while the chart kept counting every row the page pinned. The list query is
  * the one statement of what the user is looking at, so the fields it carries
  * REPLACE the request's (a typed `service:` is a drill-down, exactly as it
- * is for the list) and its attributes merge over the base + chip map, typed
- * keys winning. Operator objects pass through untouched: they serialize to
- * the same `{_type, value}` wire shape the base attributes already use.
+ * is for the list). So do its attributes, which hold the conditions of the
+ * page and of the chips already (preserveBaseAttributesInTypedFilter).
+ * Operator objects pass through untouched: they serialize to
+ * the same `{_type, value}` wire shape the base attributes already use, and
+ * several conditions on one attribute (`@k:>=500 @k:<=599`) to a list of
+ * them, which the endpoints AND as the list does. A filter of a column that
+ * the endpoints have no field for is named at the chart
+ * (getLogFiltersOfTheListAlone).
  *
  * Mutates and returns `requestData`, like the rest of this builder.
  */
@@ -413,12 +430,7 @@ export const applyTypedLogFilterToRequest: ApplyTypedLogFilterToRequestFunction 
       for (const [key, value] of Object.entries(
         typedAttributes as Record<string, unknown>,
       )) {
-        if (
-          !key ||
-          value === undefined ||
-          value === null ||
-          !isAggregateAttributeValue(value)
-        ) {
+        if (!key || value === undefined || value === null) {
           continue;
         }
 
@@ -434,19 +446,9 @@ export const applyTypedLogFilterToRequest: ApplyTypedLogFilterToRequestFunction 
      * Each column's list predicate, kept or left out. A column holds one
      * predicate in the list query, so whichever form it has is the one the
      * request carries: a severity left out replaces the severities a chip
-     * kept, as it did in the list, and the other way round. The endpoints
-     * have a left-out field for severities and services; a trace, span or
-     * session left out stays with the list alone.
+     * kept, as it did in the list, and the other way round.
      */
-    const columnFields: Array<[string, string, string | null]> = [
-      ["severityText", "severityTexts", "excludedSeverityTexts"],
-      ["primaryEntityId", "serviceIds", "excludedServiceIds"],
-      ["traceId", "traceIds", null],
-      ["spanId", "spanIds", null],
-      ["sessionId", "sessionIds", null],
-    ];
-
-    for (const [queryKey, requestKey, excludedRequestKey] of columnFields) {
+    for (const [queryKey, requestKey, excludedRequestKey] of COLUMN_FIELDS) {
       const values: Array<string> = listQueryValues(typedFilter[queryKey]);
 
       if (values.length > 0) {
@@ -523,21 +525,75 @@ export const applyTypedLogFilterToRequest: ApplyTypedLogFilterToRequestFunction 
     return requestData;
   };
 
+type GetLogFiltersOfTheListAloneFunction = (
+  typedFilter: Record<string, unknown> | undefined,
+) => Array<string>;
+
+/**
+ * The filters of the list query that applyTypedLogFilterToRequest cannot
+ * send, by the column they filter: a pattern (`severity:err*`), a trace,
+ * span or session left out (marked as a facet that leaves values out is,
+ * toExcludeFacetKey), and a message that has to be exactly one text or is
+ * searched for two. The chart, the counts and Analytics count more logs than
+ * the list shows, so the page names these filters under the chart.
+ */
+export const getLogFiltersOfTheListAlone: GetLogFiltersOfTheListAloneFunction =
+  (typedFilter: Record<string, unknown> | undefined): Array<string> => {
+    const filters: Array<string> = [];
+
+    if (!typedFilter) {
+      return filters;
+    }
+
+    for (const [queryKey, , excludedRequestKey] of COLUMN_FIELDS) {
+      const value: unknown = typedFilter[queryKey];
+      const isLeftOut: boolean = listQueryExcludedValues(value).length > 0;
+
+      if (
+        isFilter(value) &&
+        listQueryValues(value).length === 0 &&
+        !(isLeftOut && excludedRequestKey)
+      ) {
+        filters.push(isLeftOut ? toExcludeFacetKey(queryKey) : queryKey);
+      }
+    }
+
+    const body: unknown = typedFilter["body"];
+
+    if (isFilter(body) && !(body instanceof Search)) {
+      filters.push(
+        body instanceof NotContains ? toExcludeFacetKey("body") : "body",
+      );
+    }
+
+    return filters;
+  };
+
+// Whether a column of the list query holds something to filter by.
+const isFilter: (value: unknown) => boolean = (value: unknown): boolean => {
+  return (
+    Boolean(value) &&
+    (typeof value !== "string" || value.trim().length > 0) &&
+    (!(value instanceof Includes || value instanceof IncludesNone) ||
+      value.values.length > 0)
+  );
+};
+
 type PreserveBaseAttributesInTypedFilterFunction = (
   filter: Query<Log>,
   baseAttributes: Dictionary<DictionaryEntryValue> | undefined,
 ) => Query<Log>;
 
 /**
- * Keep the page's pinned attributes under whatever the search bar typed.
+ * Keep the page's pinned attributes beside whatever the search bar typed.
  *
  * The bar's submit spreads its parsed filter over the current query, and a
  * parsed `@attr:value` arrives as a fresh `attributes` object — so on a page
  * scoped by attribute alone (a Docker host, a pod, a serverless function)
  * one typed attribute search silently replaced the page's scope in the list
- * while the locked chip above it still claimed it. Typed keys still win over
- * a pinned key of the same name: that is the drill-down precedence chips
- * have always had.
+ * while the locked chip above it still claimed it. A filter typed on the
+ * page's own attribute applies beside the page's value, as two filters on
+ * one attribute do everywhere: it narrows the page and never leaves it.
  */
 export const preserveBaseAttributesInTypedFilter: PreserveBaseAttributesInTypedFilterFunction =
   (
@@ -548,15 +604,28 @@ export const preserveBaseAttributesInTypedFilter: PreserveBaseAttributesInTypedF
       return filter;
     }
 
-    const typedAttributes: Record<string, unknown> =
-      ((filter as unknown as Record<string, unknown>)["attributes"] as
+    const attributes: Record<string, unknown> = {
+      ...((filter as unknown as Record<string, unknown>)["attributes"] as
         | Record<string, unknown>
-        | undefined) || {};
+        | undefined),
+    };
 
-    return {
-      ...filter,
-      attributes: { ...baseAttributes, ...typedAttributes },
-    } as unknown as Query<Log>;
+    for (const [key, pinned] of Object.entries(baseAttributes)) {
+      const typed: unknown = readOwnValue(attributes, key);
+
+      writeOwnValue(
+        attributes,
+        key,
+        typed === undefined
+          ? pinned
+          : joinAttributeConditions(
+              pinned as SearchQueryValue,
+              typed as SearchQueryValue | Array<SearchQueryValue>,
+            ),
+      );
+    }
+
+    return { ...filter, attributes } as unknown as Query<Log>;
   };
 
 /*

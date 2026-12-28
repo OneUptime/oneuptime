@@ -82,7 +82,7 @@ Algunas entidades importan más que otras: un controlador de dominio, la cuenta 
 | Alta | ×1.5 |
 | Extrema | ×2 |
 
-Una entrada es un valor o un patrón con `*`, sin importar mayúsculas: `dc-*` nombra cada controlador de dominio, y `*@contractors.example` a cada contratista. **Tipo** la limita a usuarios, hosts, direcciones IP o almacenes de datos; vacío coincide con todos. Cuando varias entradas nombran una entidad, cuenta la más específica: un valor escrito completo antes que un patrón, y un patrón más largo antes que uno más corto. Un cambio llega a la puntuación de cada entidad en minutos. Seguridad de datos añade por sí misma los almacenes de datos que considera sensibles, los confidenciales como Alta y los restringidos como Extrema; si cambia una de esas entradas, pasa a ser suya y Seguridad de datos no la toca.
+Una entrada es un valor o un patrón con `*`, sin importar mayúsculas: `dc-*` nombra cada controlador de dominio, y `*@contractors.example` a cada contratista. **Tipo** la limita a usuarios, hosts, direcciones IP o almacenes de datos; vacío coincide con todos. Cuando varias entradas nombran una entidad, cuenta la más específica: un valor escrito completo antes que un patrón, y un patrón más largo antes que uno más corto. Un cambio llega a la puntuación de cada entidad en minutos. Seguridad de datos añade por sí misma los almacenes de datos que considera sensibles, los confidenciales como Alta y los restringidos como Extrema; si cambia una de esas entradas, pasa a ser suya y Seguridad de datos no la toca. Una entrada eliminada vuelve mientras el almacén de datos sea sensible; si ese almacén le importa menos, cambie su entrada a Baja.
 
 ## La página de una entidad
 

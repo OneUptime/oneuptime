@@ -51,22 +51,24 @@ sequenceDiagram
 | شبکهٔ میزبان | به پراب اجازه می‌دهد رابط‌های خودِ میزبان و یک پورت آینه‌شده را ببیند. بدون آن، پراب فقط شبکهٔ کانتینرش را می‌بیند. |
 | قابلیت `NET_RAW` | به tcpdump اجازهٔ ضبط می‌دهد. Docker آن را به‌طور پیش‌فرض می‌دهد. استاندارد Pod Security با سطح restricted در Kubernetes آن را حذف می‌کند، پس آن را اضافه کنید. |
 
+ایمیج رسمی پراب با کاربری جز root (`65532`) اجرا می‌شود و `NET_RAW` را به `tcpdump` می‌سپارد، پس کانتینر به root نیاز ندارد. با نسخه‌ای از Docker پیش از 26، گزینهٔ `no-new-privileges` را کنار بگذارید: این گزینه قابلیت را از هر کاربری جز root دور نگه می‌دارد.
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ spec:
 
 ### سقف‌ها را بررسی کنید
 
-‏**فیلدهای بیشتر** شامل **مدت**، **سقف بسته‌ها** و **سقف اندازهٔ فایل (MB)** است. خلاصهٔ آن می‌گوید ضبط کی متوقف می‌شود: `پس از ۱ دقیقه، ۱۰۰٬۰۰۰ بسته یا ۱۰ مگابایت، هر کدام زودتر برسد، متوقف می‌شود.`
+‏**فیلدهای بیشتر** شامل **مدت**، **سقف بسته‌ها** و **سقف اندازهٔ فایل (MB)** است. خلاصهٔ آن می‌گوید ضبط کی متوقف می‌شود: «پس از ۱ دقیقه، ۱۰۰٬۰۰۰ بسته یا ۱۰ مگابایت، هر کدام زودتر برسد، متوقف می‌شود.»
 
 ### روی شروع ضبط کلیک کنید
 
@@ -188,10 +190,10 @@ spec:
 
 | دسترسی | به کسی اجازه می‌دهد | چه کسی به‌طور پیش‌فرض دارد |
 | --- | --- | --- |
-| **Start Packet Capture** | ضبط‌ها را شروع و متوقف کند | مالک پروژه، مدیر پروژه |
-| **Download Packet Capture** | فایل‌های ضبط را دانلود کند | مالک پروژه، مدیر پروژه |
-| **Delete Packet Capture** | ضبط‌ها و فایل‌هایشان را حذف کند | مالک پروژه، مدیر پروژه |
-| **Read Packet Capture** | ضبط‌ها را ببیند: کی اجرا شدند، روی کدام پراب و با کدام فیلتر | مالک پروژه، مدیر پروژه، عضو پروژه، بیننده |
+| **Start Packet Capture** | ضبط‌ها را شروع و متوقف کند | مالک پروژه، مدیر پروژه، مدیر شبکه |
+| **Download Packet Capture** | فایل‌های ضبط را دانلود کند | مالک پروژه، مدیر پروژه، مدیر شبکه |
+| **Delete Packet Capture** | ضبط‌ها و فایل‌هایشان را حذف کند | مالک پروژه، مدیر پروژه، مدیر شبکه |
+| **Read Packet Capture** | ضبط‌ها را ببیند: کی اجرا شدند، روی کدام پراب و با کدام فیلتر | مالک پروژه، مدیر پروژه، عضو پروژه، بیننده، مدیر شبکه، عضو شبکه، بیننده شبکه |
 
 برای دادن **Start Packet Capture** یا **Download Packet Capture** به یک تیم، آن را زیر **تنظیمات ← تیم‌ها** باز کنید و دسترسی را در صفحهٔ **دسترسی‌ها** آن اضافه کنید. [دسترسی‌ها](/docs/permissions/index) را ببینید.
 
@@ -209,6 +211,8 @@ spec:
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump نتوانست رابط را باز کند. به کانتینر پراب قابلیت `NET_RAW` را بدهید: `--cap-add NET_RAW` در Docker، `cap_add` در Docker Compose و `securityContext.capabilities.add` در Kubernetes.
+
+اگر کانتینر قابلیت را دارد و ضبط باز هم شکست می‌خورد، قابلیت به پراب نمی‌رسد: ایمیج آن قدیمی‌تر از نسخهٔ 18.8 است، یا `no-new-privileges` با نسخه‌ای از Docker پیش از 26 جلوی آن را می‌گیرد. ایمیج را به‌روز کنید و `no-new-privileges` را کنار بگذارید، یا کانتینر را هم با root اجرا کنید (`--user root` در Docker، `user: root` در Docker Compose و `securityContext.runAsUser: 0` در Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

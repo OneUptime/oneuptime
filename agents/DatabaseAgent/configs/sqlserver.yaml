@@ -119,7 +119,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.167.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -161,10 +161,6 @@ processors:
     log_statements:
       - set(log.body, log.attributes["db.query.text"]) where (log.body == nil or log.body == "") and log.attributes["db.query.text"] != nil and log.attributes["db.query.text"] != ""
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -190,16 +186,22 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 4096
 
 service:
   pipelines:
     metrics:
       receivers: [sqlserver]
-      processors: [memory_limiter, resource, transform/optional_identity, batch]
+      processors: [memory_limiter, resource, transform/optional_identity]
       exporters: [otlphttp]
     # Query samples and top queries (DATABASE_QUERY_EVENTS=true).
     logs:
       receivers: [sqlserver]
-      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body]
       exporters: [otlphttp]

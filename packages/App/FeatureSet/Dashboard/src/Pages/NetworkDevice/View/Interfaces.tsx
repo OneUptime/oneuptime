@@ -2,6 +2,13 @@ import PageComponentProps from "../../PageComponentProps";
 import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/NetworkDeviceMetricDescriptions";
 import TransceiverHealthCard from "../../../Components/NetworkDevice/TransceiverHealthCard";
 import FibreChannelPortsCard from "../../../Components/NetworkDevice/FibreChannelPortsCard";
+import {
+  DEVICE_STATUS_SELECT,
+  InterfacesNotCounted,
+  getInterfacesNotCounted,
+} from "../../../Components/NetworkDevice/DeviceStatusUtil";
+import { isUnknownInterface } from "../../../Components/NetworkDevice/InterfaceAttentionUtil";
+import OneUptimeDate from "Common/Types/Date";
 import SnmpFibreChannelUtil from "Common/Types/Monitor/SnmpMonitor/SnmpFibreChannel";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
@@ -57,6 +64,8 @@ const NetworkDeviceInterfaces: FunctionComponent<
     up: number;
     down: number;
     monitored: number;
+    // Why the first three are not known, when they are not.
+    notCounted: InterfacesNotCounted | null;
   }
 
   const [counts, setCounts] = useState<InterfaceCounts | null>(null);
@@ -86,6 +95,7 @@ const NetworkDeviceInterfaces: FunctionComponent<
             modelType: NetworkDevice,
             id: modelId,
             select: {
+              ...DEVICE_STATUS_SELECT,
               interfacesTotal: true,
               interfacesUp: true,
               interfacesDown: true,
@@ -105,6 +115,7 @@ const NetworkDeviceInterfaces: FunctionComponent<
         up: (device?.interfacesUp as number) || 0,
         down: (device?.interfacesDown as number) || 0,
         monitored: monitored,
+        notCounted: device ? getInterfacesNotCounted(device) : null,
       });
     } catch {
       // The count strip is supplementary — the table below still renders.
@@ -199,6 +210,26 @@ const NetworkDeviceInterfaces: FunctionComponent<
   const getInterfaceStatusElement: GetInterfaceStatusElementFunction = (
     item: NetworkInterface,
   ): ReactElement => {
+    if (isUnknownInterface(item)) {
+      return (
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="inline-block w-2 h-2 rounded-full bg-gray-300" />
+            <span className="text-sm font-medium text-gray-500">
+              {translator.translateText("Unknown")}
+            </span>
+          </div>
+          {item.lastSeenAt && (
+            <div className="mt-0.5 text-xs text-gray-500">
+              {translator.translateTemplate("Last seen {{time}}", {
+                time: OneUptimeDate.fromNow(item.lastSeenAt),
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
     const isAdminUp: boolean = Boolean(item.isAdministrativelyUp);
     const isOperUp: boolean = Boolean(item.isOperationallyUp);
 
@@ -272,6 +303,29 @@ const NetworkDeviceInterfaces: FunctionComponent<
     );
   };
 
+  type GetCountFunction = (count: number, className: string) => ReactElement;
+
+  // The value of a card that counts the device's ports, or why it has none.
+  const getCount: GetCountFunction = (
+    count: number,
+    className: string,
+  ): ReactElement => {
+    if (counts?.notCounted) {
+      return (
+        <div
+          className="mt-1 text-sm text-gray-500"
+          title={translator.translateText(counts.notCounted.tooltip)}
+        >
+          {translator.translateText(counts.notCounted.text || "Not collected")}
+        </div>
+      );
+    }
+
+    return (
+      <div className={`mt-1 text-3xl font-semibold ${className}`}>{count}</div>
+    );
+  };
+
   return (
     <Fragment>
       {counts && (
@@ -279,20 +333,12 @@ const NetworkDeviceInterfaces: FunctionComponent<
           <InfoCard
             title="Total Interfaces"
             tooltip={NETWORK_DEVICE_METRIC_DESCRIPTIONS.totalInterfaces}
-            value={
-              <div className="mt-1 text-3xl font-semibold text-gray-900">
-                {counts.total}
-              </div>
-            }
+            value={getCount(counts.total, "text-gray-900")}
           />
           <InfoCard
             title="Up"
             tooltip={NETWORK_DEVICE_METRIC_DESCRIPTIONS.interfacesUp}
-            value={
-              <div className="mt-1 text-3xl font-semibold text-emerald-600">
-                {counts.up}
-              </div>
-            }
+            value={getCount(counts.up, "text-emerald-600")}
           />
           <InfoCard
             title="Down"
@@ -309,15 +355,10 @@ const NetworkDeviceInterfaces: FunctionComponent<
                 : undefined
             }
             isSelected={counts.down > 0 || isDownOnly ? isDownOnly : undefined}
-            value={
-              <div
-                className={`mt-1 text-3xl font-semibold ${
-                  counts.down > 0 ? "text-red-600" : "text-gray-900"
-                }`}
-              >
-                {counts.down}
-              </div>
-            }
+            value={getCount(
+              counts.down,
+              counts.down > 0 ? "text-red-600" : "text-gray-900",
+            )}
           />
           <InfoCard
             title="Monitored"
@@ -426,6 +467,7 @@ const NetworkDeviceInterfaces: FunctionComponent<
           alias: true,
           fibreChannelPortType: true,
           downReason: true,
+          lastSeenAt: true,
         }}
         columns={[
           {

@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-The connection string: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime reads `pg_class`, `pg_stat_user_tables` and `pg_attribute`: a table changed when its insert, update or delete counters moved, and was read when its scan counters did.
+Requires PostgreSQL 10 or later. The connection string: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime reads `pg_class`, `pg_stat_user_tables` and `pg_attribute`: a table changed when its insert, update or delete counters moved, and was read when its scan counters did.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` lets OneUptime see writes and reads between collections; without it, `information_schema.TABLES` still says when each table last changed. Name a database to watch only it, or leave it out (and grant on `*.*` instead of `orders.*`) to watch every database the login can read except the server's own.
+Requires MySQL 5.7 or later, or MariaDB 10.1 or later. `performance_schema` lets OneUptime see writes and reads between collections; without it, `information_schema.TABLES` still says when each table last changed. Name a database to watch only it, or leave it out (and grant on `*.*` instead of `orders.*`) to watch every database the login can read except the server's own.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle is read over its own protocol, with no Oracle client to install: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. The login sees the tables it may read: grant `READ` on each one to watch, which lets it query them and never lock or change them. `SELECT_CATALOG_ROLE` lets OneUptime read every table's size, and `ALL_TAB_MODIFICATIONS` gives each table's inserts, updates and deletes since its last statistics, and when it last changed.
+Requires Oracle Database 12.1 or later. Oracle is read over its own protocol, with no Oracle client to install: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. The login sees the tables it may read: grant `READ` on each one to watch, which lets it query them and never lock or change them. `SELECT_CATALOG_ROLE` lets OneUptime read every table's size, and `ALL_TAB_MODIFICATIONS` gives each table's inserts, updates and deletes since its last statistics, and when it last changed.
 @tab Amazon Athena
 One Glue database is one database. Its tables and views, their columns and statistics, and each Iceberg table's last commit come from the Glue Data Catalog's API, which reads no data and costs nothing. Checks run as Athena queries in the workgroup you name. Connect with the keys of an IAM user or role that may call `glue:GetDatabase` and `glue:GetTables`, and for checks run Athena queries in the workgroup with read access to the tables' data:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB is read over its own driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, or `mongodb://` with a replica set's hosts. A database in the path is the only one watched; without one, every database the login may read is watched, and `{ role: "read", db: "orders" }` in place of `readAnyDatabase` limits it to one. Each collection's documents, size and writes come from `$collStats`, and when it last took a document from its newest `_id`. Its fields come from its validator's JSON schema, or else from the names and types of the fields of its 100 newest documents, worked out in the database so no value leaves it. Documents are read on a secondary where there is one, and a custom check is an aggregation pipeline, as JSON.
+Requires MongoDB 4.4 or later. MongoDB is read over its own driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, or `mongodb://` with a replica set's hosts. A database in the path is the only one watched; without one, every database the login may read is watched, and `{ role: "read", db: "orders" }` in place of `readAnyDatabase` limits it to one. Each collection's documents, size and writes come from `$collStats`, and when it last took a document from its newest `_id`. Its fields come from its validator's JSON schema, or else from the names and types of the fields of its 100 newest documents, worked out in the database so no value leaves it. Documents are read on a secondary where there is one, and a custom check is an aggregation pipeline, as JSON.
 @tab Microsoft Dataverse
 OneUptime signs in to the environment as an app. Register one in Microsoft Entra ID and give it a client secret. Then add it to the environment as an application user: in the Power Platform admin center, open the environment, then **Settings** > **Users + permissions** > **Application users** > **New app user**. Give it a security role that may read the tables you watch.
 
@@ -161,6 +161,20 @@ Every five minutes the Web API gives each table's definition, its rows and its n
 Checks run as read-only SQL on the environment's TDS endpoint, on port 1433 or 5558, signed in as the same app. It is on unless an admin turned it off. Where user level access control for it is on, the app's role needs the **Allow user to access TDS endpoint** privilege. Its SQL has no regular expressions, no `WITH` and no sample, so a check there reads every row.
 :::
 
+## TLS to PostgreSQL, Redshift and MySQL
+
+The connection string says whether OneUptime uses TLS, and what it checks. Wherever a PostgreSQL or Redshift string asks for TLS, OneUptime checks the certificate and the host it names, so `sslmode=require` is as strict as `sslmode=verify-full`, unlike in `psql`.
+
+| PostgreSQL and Redshift | MySQL and MariaDB | What it does |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` or `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Connects over TLS, and only to a database whose certificate is trusted and names the host in the connection string. |
+| | `ssl-mode=VERIFY_CA` with `ssl-ca` | Connects over TLS, and only to a database whose certificate the authority in `ssl-ca` signed, whatever host it names. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Connects over TLS and takes any certificate. Somebody between OneUptime and the database could read the password and the data, so use it only on a network you trust. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Connects without TLS. |
+| None of these | None of these | Uses TLS where the database offers it, with any certificate, and connects without TLS elsewhere. |
+
+A certificate is trusted when a public certificate authority signed it. For one that your own authority signed, connect through a probe and name the file that holds the authority's certificate, by its path on the probe: add `sslrootcert=/path/to/ca.pem` to a PostgreSQL or Redshift string, or `ssl-ca=/path/to/ca.pem` to a MySQL one. If you run OneUptime yourself, you can [trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) for every connection at once instead.
+
 ## What is read, and how often
 
 | What | When |
@@ -177,7 +191,7 @@ Each database has a **Settings** page: choose **Settings** on its row under **Da
 
 - **Edit Details** renames it. Data Security shows the same name.
 - **Change Connection** gives it a new login, another probe, or a Database Agent. A saved connection string is never shown again: leave the field empty to keep it. Moving a database to a Database Agent deletes its saved connection string, unless Data Security samples the database's content with it.
-- **Stop Watching**, on its **Overview**, stops reading it for a while and keeps its tables and their history. **Watch Again** starts again.
+- **Stop Watching**, on its **Overview**, stops reading it for a while and keeps its tables and their history. **Watch Again** starts again. Until it is read again, its tables show **Not watched** in place of their freshness: none of them is called late, and a data product is judged by its other tables.
 - **Remove from Data Observability** stops reading it and forgets its tables, their checks and their history. Data Security keeps the database, its connection and what its scans found, and it is offered again under **Databases You Could Connect**.
 - **Delete Database** deletes it from OneUptime, with what Data Observability and Data Security keep of it. The confirmation lists what goes first.
 

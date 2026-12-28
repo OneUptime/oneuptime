@@ -102,7 +102,9 @@ const MapFromCustomFieldInput: FunctionComponent<ComponentProps> = (
     props.initialValue || "",
   );
 
-  const sourceModelName: string = props.sourceDefinitionModelType.name;
+  // By its table's name: a class's own name is what the bundler left of it (#12419).
+  const sourceModelName: string =
+    new props.sourceDefinitionModelType().tableName || "";
 
   useEffect(() => {
     let isMounted: boolean = true;

@@ -9,7 +9,6 @@ import {
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
-import { getJestSpyOn } from "../../Spy";
 import {
   CloudAccountRow,
   CloudAccountsTotals,
@@ -220,6 +219,78 @@ describe("every account as one", () => {
     });
   });
 
+  test("accounts billed in several currencies their clouds convert: costs in US dollars, savings in the currency most are billed in (#12585)", () => {
+    const rows: Array<CloudAccountRow> = [
+      row({
+        costSummary: toCloudAccountRow(
+          account({ _id: WEB, costSummary: costSummary() }),
+        )!.costSummary,
+        savingsSummary: toCloudAccountRow(
+          account({ _id: WEB, savingsSummary: savingsSummary() }),
+        )!.savingsSummary,
+      }),
+      ...[
+        { monthToDate: 200, inUsd: 220, monthlySavings: 500 },
+        { monthToDate: 300, inUsd: 330, monthlySavings: 100 },
+      ].map(
+        (figures: {
+          monthToDate: number;
+          inUsd: number;
+          monthlySavings: number;
+        }): CloudAccountRow => {
+          return row({
+            costSummary: toCloudAccountRow(
+              account({
+                _id: DATA,
+                costSummary: costSummary({
+                  currency: "EUR",
+                  monthToDate: figures.monthToDate,
+                  inUsd: {
+                    monthToDate: figures.inUsd,
+                    lastMonth: 0,
+                    monthFullDays: 0,
+                    lastMonthToDate: 0,
+                    projectedMonth: 0,
+                    last30Days: 0,
+                    topServices: [],
+                  },
+                }),
+              }),
+            )!.costSummary,
+            savingsSummary: toCloudAccountRow(
+              account({
+                _id: DATA,
+                savingsSummary: savingsSummary({
+                  currency: "EUR",
+                  monthlySavings: figures.monthlySavings,
+                }),
+              }),
+            )!.savingsSummary,
+          });
+        },
+      ),
+    ];
+
+    const totals: CloudAccountsTotals = totalCloudAccounts(rows);
+
+    // Dollars count all three: the two in euros as their cloud converted them.
+    expect(totals.costs).toMatchObject({
+      currency: "USD",
+      billedCurrency: "EUR",
+      monthToDate: 650,
+      accountsRead: 3,
+      accountsConverted: 2,
+      accountsInOtherCurrencies: 0,
+    });
+    // No cloud converts its ways to spend less: added up in euros, as billed.
+    expect(totals.savings).toMatchObject({
+      currency: "EUR",
+      monthlySavings: 600,
+      count: 4,
+      accountsInOtherCurrencies: 1,
+    });
+  });
+
   test("no account read: nothing to add up", () => {
     const totals: CloudAccountsTotals = totalCloudAccounts([]);
 
@@ -231,18 +302,17 @@ describe("every account as one", () => {
 
 describe("the reads", () => {
   test("the accounts in one list read: every one, or the one of an account's tab", async () => {
-    const list: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "getList",
-    ).mockResolvedValue({
-      data: [
-        account({ _id: WEB, name: "Production", provider: "aws" }),
-        account({ name: "Not saved yet" }),
-      ],
-      count: 2,
-      skip: 0,
-      limit: 2000,
-    });
+    const list: jest.Spied<typeof ModelAPI.getList> = jest
+      .spyOn(ModelAPI, "getList")
+      .mockResolvedValue({
+        data: [
+          account({ _id: WEB, name: "Production", provider: "aws" }),
+          account({ name: "Not saved yet" }),
+        ],
+        count: 2,
+        skip: 0,
+        limit: 2000,
+      });
 
     const rows: Array<CloudAccountRow> = await fetchCloudAccounts();
 
@@ -273,10 +343,9 @@ describe("the reads", () => {
   });
 
   test("the ways to spend less: the project's, largest first, the page's few", async () => {
-    const list: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "getList",
-    ).mockResolvedValue({ data: [], count: 0, skip: 0, limit: 3 });
+    const list: jest.Spied<typeof ModelAPI.getList> = jest
+      .spyOn(ModelAPI, "getList")
+      .mockResolvedValue({ data: [], count: 0, skip: 0, limit: 3 });
 
     await fetchCloudSavings({
       projectId: PROJECT,

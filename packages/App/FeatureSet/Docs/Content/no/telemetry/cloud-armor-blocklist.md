@@ -12,13 +12,13 @@ Prosjektets blokkeringsliste kan håndheves i Google Cloud Armor-sikkerhetspolic
 
 ```mermaid title="Fra en blokkering til Cloud Armor"
 flowchart TB
-    Block["En blokkering i<br/>blokkeringslisten"] --> Pass["OneUptimes gjennomgang,<br/>hvert minutt"]
+    Block["En blokkering i<br/>blokkeringslisten"] --> Pass["OneUptimes gjennomgang,<br/>når en blokkering endres"]
     Pass --> Rules["OneUptimes regler<br/>eller adressegrupper"]
     Rules --> Requests["Forespørsler fra adressen<br/>avvises"]
     Pass -->|"leser policyen tilbake"| Enforced["Håndhevet hos:<br/>Cloud Armor (prod-lb)"]
 ```
 
-OneUptime vedlikeholder egne regler i hver sikkerhetspolicy du velger, og legger adressene blokkeringslisten blokkerer, inn i dem. Hvert minutt endrer den det som er endret, én regel om gangen, og leser deretter policyen tilbake. På siden **Blokkeringsliste** viser **Håndhevet hos** for en blokkering først Cloud Armor (prod-lb) når policyen har blokkeringen; inntil da er den ikke håndhevet.
+OneUptime vedlikeholder egne regler i hver sikkerhetspolicy du velger, og legger adressene blokkeringslisten blokkerer, inn i dem. Innen ett minutt etter at en blokkering er opprettet, opphevet eller endret, endrer den det som er endret, én regel om gangen, og leser deretter policyen tilbake. I tillegg leser den policyen tilbake med noen minutters mellomrom, så en blokkering som er tatt ut av den i Google Cloud, legges tilbake. På siden **Blokkeringsliste** viser **Håndhevet hos** for en blokkering først Cloud Armor (prod-lb) når policyen har blokkeringen; inntil da er den ikke håndhevet.
 
 ## Før du begynner
 

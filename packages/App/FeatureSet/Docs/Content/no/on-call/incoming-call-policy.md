@@ -29,9 +29,9 @@ flowchart TB
 | --- | --- |
 | En Twilio-konto, med Account SID og Auth Token | Policyens numre og anrop går gjennom den, og Twilio fakturerer dem til den. |
 | Planen **Growth** på OneUptime Cloud | Et prosjekt trenger den for å få sin egen Twilio-konfigurasjon. |
-| En OneUptime-server som Twilio kan nå, hvis du drifter den selv | Twilio sender hvert anrop til `https://<your host>/notification/incoming-call/voice`, og utfallet av hver oppringning til `https://<your host>/notification/incoming-call/dial-status/...`. |
+| En OneUptime-server som Twilio kan nå, hvis du drifter den selv | Twilio sender hvert anrop til `https://<your host>/notification/incoming-call/voice`, utfallet av hver oppringning til `https://<your host>/notification/incoming-call/dial-status/...`, og at et anrop er over, til `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** slått på i prosjektet | Nummeret til hver ingeniør verifiseres med en kode som sendes på SMS. |
-| Et verifisert nummer for hver ingeniør | En regel ringer bare personer som har lagt til og verifisert et nummer for innkommende anrop i prosjektet. |
+| Et verifisert nummer for hver ingeniør | En regel ringer en person på nummeret personen har verifisert for innkommende anrop i prosjektet, eller ellers på det personen har verifisert for vaktanrop. Den hopper over alle som ikke har noen av dem. |
 
 ## Sett opp en policy
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Setter<br/>innringeren<br/>over
 ```
 
-En regel hoppes over, uten at noen ringes, når ingen kan ringes for den akkurat nå: vaktplanen har ingen på vakt, personen har ikke noe verifisert nummer for innkommende anrop i dette prosjektet, eller personen er ikke lenger medlem av prosjektet. Når ingen regel har noen å ringe, hører innringeren **Melding ved ingen tilgjengelige**. Med **Besvar anrop** slått av besvarer en policy hvert anrop med "Sorry, this service is currently disabled." og legger på.
+En regel hoppes over, uten at noen ringes, når ingen kan ringes for den akkurat nå: vaktplanen har ingen på vakt, personen har ikke noe verifisert nummer i dette prosjektet, verken for innkommende anrop eller for vaktanrop, eller personen er ikke lenger medlem av prosjektet. Når ingen regel har noen å ringe, hører innringeren **Melding ved ingen tilgjengelige**. Med **Besvar anrop** slått av besvarer en policy hvert anrop med "Sorry, this service is currently disabled." og legger på.
 
 OneUptime sjekker Twilios signatur på hver forespørsel med Auth Token fra Twilio-konfigurasjonen, og avviser en forespørsel den ikke kan verifisere.
 
@@ -142,7 +142,7 @@ Et nummer som allerede sender anropene sine et annet sted, sier "Currently has a
 3. Klikk på **Reserver** ved siden av et nummer, og bekreft med **Reserver**. Twilio belaster nummeret på Twilio-kontoen din.
 :::
 
-OneUptime setter nummerets voice-webhook til `https://<your host>/notification/incoming-call/voice`, bygget fra `HOST` og `HTTP_PROTOCOL` på en selvdriftet installasjon. For å flytte en policy til en annen Twilio-konto frigir du først numrene: kontoen kan bare endres mens policyen ikke har noen.
+OneUptime setter nummerets voice-webhook til `https://<your host>/notification/incoming-call/voice` og webhooken for endringer i anropsstatus til `https://<your host>/notification/incoming-call/ended`, begge bygget fra `HOST` og `HTTP_PROTOCOL` på en selvdriftet installasjon. For å flytte en policy til en annen Twilio-konto frigir du først numrene: kontoen kan bare endres mens policyen ikke har noen.
 
 For å frigi et nummer klikker du på **Frigi nummer** ved siden av det og bekrefter med **Frigi nummer**.
 
@@ -151,12 +151,12 @@ For å frigi et nummer klikker du på **Frigi nummer** ved siden av det og bekre
 
 ## Ingeniørenes telefonnumre
 
-En regel ringer en person på nummeret personen har verifisert for innkommende anrop i dette prosjektet, og hopper over alle som ikke har et. Hver person legger til sitt eget:
+En regel ringer en person på nummeret personen har verifisert for innkommende anrop i dette prosjektet. Den som ikke har et, ringes på nummeret personen har verifisert for vaktanrop, under **Telefonnumre for anropsvarslinger**. Den som ikke har noen av dem, hoppes over. Hver person legger til sitt eget:
 
 :::steps
 1. Åpne **Brukerinnstillinger** > **Tilkallinger og anrop** > **Innkommende telefonnumre**. **Tilkallinger og anrop** er en del av sidemenyen som starter sammenslått.
-2. Klikk på **Legg til Telefonnummer for innkommende anropsruting** i kortet **Telefonnumre for innkommende anropsruting**, og skriv inn nummeret med landskode, for eksempel `+15551234567`.
-3. Skriv inn den 6-sifrede koden OneUptime sender til nummeret på SMS, på språket du bruker OneUptime på, under **Verifiseringskode**, og klikk på **Verifiser**. **Send en ny kode** sender en ny.
+2. Kortet **Telefonnummer for innkommende anrop** sier hvilken av telefonene dine som ringer. Klikk på **Legg til telefonnummer**, eller på **Bruk et annet nummer** hvis det nå er nummeret ditt for vaktanrop som ringer, og skriv inn nummeret med landskode, for eksempel `+15551234567`.
+3. Skriv inn den 6-sifrede koden OneUptime sender til nummeret på SMS, på språket du bruker OneUptime på, under **Verifiseringskode**, og klikk på **Verifiser**. **Send en ny kode** sender en ny. Et nummer du allerede har verifisert for vaktanrop, trenger ingen kode.
 :::
 
 Hver person kan ha ett verifisert nummer per prosjekt. For å endre det sletter du først det gamle nummeret. Disse numrene er atskilt fra telefonnumrene under **Varslingsmetoder**, som vaktvarslinger bruker. Se [Varslingsmetoder](/docs/notifications/notification-methods).
@@ -197,8 +197,8 @@ Hvert anrop står på policyens side **Anropslogger**, under **Grunnleggende** i
 | **Startet**, **Eskalert** | Anropet pågår fortsatt: det kom inn og en telefon ringer, eller det gikk videre til en senere regel. |
 | **Fullført** | Noen svarte, og innringeren ble satt over. |
 | **Ingen svar** | Alle eskaleringsregler ble prøvd, og ingen svarte. Innringeren hørte **Melding ved ingen svar**. |
-| **Innringer la på** | Innringeren la på mens telefonen til en ingeniør ringte. |
-| **Mislyktes** | Ingen kunne ringes: ingen eskaleringsregel hadde en bruker på vakt med et verifisert nummer for innkommende anrop (innringeren hørte **Melding ved ingen tilgjengelige**), eller **Besvar anrop** er slått av. |
+| **Innringer la på** | Innringeren la på før noen svarte. |
+| **Mislyktes** | Ingen kunne ringes: ingen eskaleringsregel hadde en bruker på vakt med et verifisert nummer for innkommende anrop eller vaktanrop (innringeren hørte **Melding ved ingen tilgjengelige**), eller **Besvar anrop** er slått av. |
 
 ## Tapte anrop
 
@@ -269,7 +269,11 @@ En policys meldinger er `greetingMessage`, `noAnswerMessage` og `noOneAvailableM
 :::
 
 :::details Anropet besvares, men ingen ringes
-Anropsloggen sier **Mislyktes**. Sjekk at **Besvar anrop** er slått på under policyens **Innstillinger**, at vaktplanen i hver regel har noen på vakt akkurat nå, og at personene reglene ringer, har et verifisert nummer under **Brukerinnstillinger** > **Tilkallinger og anrop** > **Innkommende telefonnumre**, i dette prosjektet. Regler ringer bare medlemmer av prosjektet.
+Anropsloggen sier **Mislyktes**. Sjekk at **Besvar anrop** er slått på under policyens **Innstillinger**, at vaktplanen i hver regel har noen på vakt akkurat nå, og at personene reglene ringer, har et verifisert nummer under **Brukerinnstillinger** > **Tilkallinger og anrop** > **Innkommende telefonnumre** eller, for vaktanrop, under **Brukerinnstillinger** > **Varslingsmetoder**, i dette prosjektet. Regler ringer bare medlemmer av prosjektet.
+:::
+
+:::details En innringer la på, og anropsloggen sier det først en dag senere
+Nummeret ble lagt til før OneUptime ba Twilio om å si fra når et anrop er over. Åpne nummeret i Twilio Console og sett **Call status changes** til `https://<your host>/notification/incoming-call/ended`, med HTTP POST. Uten den blir et anrop der innringeren legger på mens en melding leses opp, stående som **Startet** eller **Eskalert** i 26 timer. Deretter avslutter OneUptime det i anropsloggen og varsler eierne av policyen.
 :::
 
 :::details Anrop havner i talepostkassen

@@ -1,4 +1,7 @@
-import { NotificationMethodChoice } from "../NotificationMethodChoice";
+import {
+  NotificationMethodChoice,
+  isPagedMethod,
+} from "../NotificationMethodChoice";
 import {
   PagingLadderStep,
   PagingMethodColumn,
@@ -37,6 +40,13 @@ export interface PagingMethodChoice {
   identifier: string;
   isVerified: boolean;
   /*
+   * Not verified, and paged all the same: an SMS or call number an
+   * administrator added, on a server that pages such numbers before they
+   * are verified (#11265). A step may name it (#12627); it is marked
+   * Unverified wherever it is drawn.
+   */
+  isUsableUnverified?: boolean | undefined;
+  /*
    * A phone with the OneUptime app, where a push can ring as a critical
    * alert. A browser cannot. Unknown for a member's (masked) devices, which
    * are offered the level, as the grid offers it.
@@ -48,6 +58,12 @@ export interface PagingMethodChoice {
    * as a device or a number nobody has given.
    */
   isChannelOnly?: boolean | undefined;
+  /*
+   * A custom channel that an administrator turned off (#20730). It is in the
+   * person's rules still and pages them again once it is on: until then its
+   * steps are not sent, and none is added for it.
+   */
+  isTurnedOff?: boolean | undefined;
 }
 
 /*
@@ -113,11 +129,36 @@ export const getMemberMethodChoices: (
       title: method.methodType,
       identifier: method.maskedIdentifier || "",
       isVerified: method.isVerified,
+      ...(method.isUsableUnverified && !method.isVerified
+        ? { isUsableUnverified: true }
+        : {}),
       hasPushLevel: column === "userPushId",
     });
   }
 
   return choices;
+};
+
+/*
+ * Whether a page reaches the method a step names: verified, or a number
+ * an administrator added that this server pages before it is verified, and
+ * no channel that is turned off. What the server lets a new step name
+ * (PagingLadderService).
+ */
+export const isPagedMethodChoice: (choice: PagingMethodChoice) => boolean = (
+  choice: PagingMethodChoice,
+): boolean => {
+  return isPagedMethod(choice) && !choice.isTurnedOff;
+};
+
+/*
+ * Whether the method is drawn marked Unverified: a number not verified
+ * yet that a page reaches all the same.
+ */
+export const isUnverifiedButPaged: (choice: PagingMethodChoice) => boolean = (
+  choice: PagingMethodChoice,
+): boolean => {
+  return !choice.isVerified && Boolean(choice.isUsableUnverified);
 };
 
 // The choice a step names, when the page knows it.
@@ -136,10 +177,32 @@ export const findMethodChoice: (
 };
 
 /*
- * The methods a step can be added for: verified ones, and push only while
- * the server sends push (PushNotificationsTurnedOff). A method already in
- * the ladder is offered again - a call at once and again after ten minutes
- * is two steps.
+ * The methods a ladder is read with: the person's, and the custom channels
+ * of their rules that are not among those, as one that is turned off is not
+ * (#20730).
+ */
+export const withChannelsOfRules: (
+  methods: ReadonlyArray<PagingMethodChoice>,
+  channels: ReadonlyArray<PagingMethodChoice>,
+) => Array<PagingMethodChoice> = (
+  methods: ReadonlyArray<PagingMethodChoice>,
+  channels: ReadonlyArray<PagingMethodChoice>,
+): Array<PagingMethodChoice> => {
+  return [
+    ...methods,
+    ...channels.filter((channel: PagingMethodChoice): boolean => {
+      return !findMethodChoice(methods, channel);
+    }),
+  ];
+};
+
+/*
+ * The methods a step can be added for: the ones a page reaches - verified,
+ * or a number an administrator added that this server pages unverified
+ * (#12627) - and push only while the server sends push
+ * (PushNotificationsTurnedOff). A number a page would never call is never
+ * offered. A method already in the ladder is offered again - a call at
+ * once and again after ten minutes is two steps.
  */
 export const getAddableMethodChoices: (data: {
   choices: ReadonlyArray<PagingMethodChoice>;
@@ -149,7 +212,7 @@ export const getAddableMethodChoices: (data: {
   isPushTurnedOff: boolean;
 }): Array<PagingMethodChoice> => {
   return data.choices.filter((choice: PagingMethodChoice): boolean => {
-    if (!choice.isVerified) {
+    if (!isPagedMethodChoice(choice)) {
       return false;
     }
 

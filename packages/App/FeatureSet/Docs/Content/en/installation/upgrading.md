@@ -15,7 +15,7 @@ Three rules keep an upgrade safe:
 
 - **Upgrade one major version at a time** (for example 6 → 7 → 8). Do not skip a major version.
 - **Skip minor and patch releases as you like** (for example 8.1 → 8.4), as long as you follow their release notes.
-- **Back up before every upgrade**, and check that you can restore the backup.
+- **Back up before every upgrade**, and [check that you can restore the backup](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Upgrade one major version at a time"
 flowchart TB
@@ -47,22 +47,23 @@ Back up PostgreSQL, and ClickHouse if you need its telemetry. On Docker Compose,
 
 Find them in [the table below](#find-the-notes-for-your-version), and do what they ask before you upgrade: some steps, such as renaming Helm values, have to happen first.
 
+Minor releases carry breaking changes too: [Breaking changes between releases](#breaking-changes-between-releases) says where OneUptime lists the ones between the release you run and the one you are moving to.
+
 ### Run the upgrade
 
 :::tabs
 @tab Docker Compose
 ```bash
 git checkout release
-git pull
 npm run update
 ```
-`npm run update` adds new settings to your `config.env` without changing yours, pulls the new images and restarts OneUptime.
+`npm run update` adds new settings to your `config.env` without changing yours, each under the comment from `config.example.env` that explains it, and prints their names. It pulls the new images and starts the new release. The one that runs goes on serving until the new one is ready. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn. When the pull fails, it says so under Docker's error: the release that ran still runs, and this folder's files and `config.env` are the new release's. Once Docker can pull, run `npm run update` again. On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
 @tab Kubernetes
 ```bash
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-Use your own release name and values file. The chart runs the database migrations in a Job of its own before the new pods serve traffic.
+Use your own release name and values file. The chart runs the database migrations in a Job of its own before the new pods serve traffic. `helm upgrade` refuses an upgrade that skips a major version, and so does the migration Job: take the latest chart of each major version in turn, with `--version`. To skip one anyway, with a backup you have checked, set `migrate.allowMajorSkip: true` for that upgrade.
 :::
 
 ### Check the new version
@@ -74,13 +75,58 @@ kubectl get pods -n <namespace>
 ```
 
 Then check your version again, as in the first step. If you have not reached your target version yet, go back to [Back up your data](#back-up-your-data) and take the next major version.
+
+If an older version runs again later - a rollback, or an old `APP_TAG` left in `config.env` - **Admin Dashboard → OneUptime Health** says the database was migrated by a newer version: how many migrations the older version does not know and, where the newer version recorded it, which version ran and since when. If the release notes say that rollback is safe, nothing needs doing. Otherwise run the newer version again, or restore the backup you took before the upgrade.
 :::
+
+### Run the migrations again
+
+A new version brings your database up to date with migrations. When one fails, or they do not finish, **Admin Dashboard → OneUptime Health** says so, with the error. Fix what the error names, then run the migrations again:
+
+:::tabs
+@tab Docker Compose
+`npm start` runs the migrations before the new version starts. When one fails, it stops with the error, and the version that ran before goes on serving: fix what the error names, then run `npm start` again. When nothing served before, the app runs them as it starts. Read its log, then restart OneUptime:
+```bash
+npm run logs -- app
+npm stop
+npm start
+```
+@tab Kubernetes
+A Job of the chart's runs the migrations, once for each `helm upgrade`, so restarting the pods does not run them again. Read the Job's log, delete the Job, and upgrade the release again with the values and the chart version it runs:
+```bash
+kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
+kubectl delete job -n <namespace> -l app=<release>-migrate
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
+```
+`helm list -n <namespace>` shows the release and its chart, such as `oneuptime-18.4.0` for version `18.4.0`. Under Argo CD, delete the Job and sync. With `migrate.enabled: false` the pods run the migrations as they start: restart them instead.
+:::
+
+### Upgrade with one command
+
+On Docker Compose, `npm run upgrade` runs the whole upgrade, a step at a time, and stops at the first step that fails, saying what it left as it was:
+
+1. **It checks before it changes anything**: the version that runs and the one it goes to, a skipped major version, room on the disk for the new images, the breaking changes between the two versions (at a terminal, it asks whether to go on), and `npm run doctor`. Each thing `npm run doctor` says to fix stops the upgrade, named. To upgrade with what it found, run `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. It also says how many database migrations the new version applies.
+2. **It backs up PostgreSQL**: with the Enterprise Edition's backups set up, the app that runs takes the backup, as in [The backup taken before an upgrade](#the-backup-taken-before-an-upgrade); otherwise `npm run backup` runs. `ONEUPTIME_SKIP_BACKUP=true` leaves the backup out.
+3. **It moves this folder to the new version**, as `npm run update` does, and pulls the new images, or loads them from the release bundle `ONEUPTIME_UPDATE_BUNDLE` names.
+4. **It applies the new version's migrations** in a container of their own, while the version that runs still serves, status pages too.
+5. **It starts the new version beside the one that runs.** Once the new one is ready, it takes over, the old one stops, and `npm start` checks what started. OneUptime does not answer for about two seconds in between, while Docker replaces the ingress. If the new version does not get ready, the old one keeps serving, and the upgrade stops and says why.
+6. **It runs `npm run doctor` again**, says what came and what went since the upgrade, and how to go back (`npm run rollback`) when something to fix came with the new version.
+
+```bash
+npm run upgrade
+```
+
+`npm run update`, and `docker compose pull` followed by `npm start`, still work, and start the new version the same way. The second app needs 512 MB of free memory for about a minute. With less, `npm start` says so, the old version stops first, and OneUptime does not answer until the new one is ready.
+
+### The upgrade report
+
+Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Health log**, whichever way it ran, 15 minutes after the new version started. It gives the version it came from and the one it went to, and how long it took: from the backup taken before it, or the start of its migrations, to the new version starting. It lists the database migrations the new version applied, and the findings of OneUptime Health that came or went since the upgrade. Master admins get it by email too. Going back to an older version leaves a report as well.
 
 ### Find the notes for your version
 
 | Upgrade | What you must do |
 | --- | --- |
-| [17 → 18](#upgrading-from-oneuptime-17-18) | Let a probe that runs synthetic monitors of apps inside your network reach private addresses. Change an OpenID Connect provider that says addresses are not verified. Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions these take now. |
+| [17 → 18](#upgrading-from-oneuptime-17-18) | Let a probe that runs synthetic monitors of apps inside your network reach private addresses. Change an OpenID Connect provider that says addresses are not verified. Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions these take now. From 18.8.0, start a browser runner beside a probe of your own that checks synthetic monitors, check that a connection pooler of yours keeps prepared statements, change the command your Kubernetes backups report with, and let your probes in by their new name. Make the files you give a probe readable by its user. Compare daily ingestion budgets with Telemetry Usage. |
 | [16 → 17](#upgrading-from-oneuptime-16-17) | In API scripts, move a row with its move request instead of writing its `order`, and add one in the middle of a list by creating it, then moving it. Terraform and OpenTofu need no change. |
 | [15 → 16](#upgrading-from-oneuptime-15-16) | Upgrade the Terraform provider with the server, and take the SCIM bearer tokens, webhook addresses and SNMP credentials 16 no longer gives out of API reads. Update your Runners. Replace every server of 15 soon, and roll back only within a day. |
 | [14 → 15](#upgrading-from-oneuptime-14-15) | Copy the master API key first if you read it from the Admin Dashboard. Upgrade the Terraform provider with the server, and take the credentials 15 no longer gives out of API reads. Behind a proxy, let it reach your identity provider, calendars, MCP servers and backup storage. Check Incoming Request monitors that receive plain text. Replace every server of 14 soon. |
@@ -91,6 +137,217 @@ Then check your version again, as in the first step. If you have not reached you
 | [9 → 10](#upgrading-from-oneuptime-9-10) | Nothing. |
 | [8 → 9](#upgrading-from-oneuptime-8-9) | On Helm, remove `oneuptimeIngress` overrides from your values. |
 | [7 → 8](#upgrading-from-oneuptime-7-8) | On Helm, move to the new values structure for Postgres, Redis and ClickHouse. Back up first. |
+
+### Breaking changes between releases
+
+A minor release can carry breaking changes too, not only a major version. Each release's notes list them under Breaking changes, and each title says what to do. Before you upgrade, read the ones between the release you run and the one you are moving to. OneUptime lists them, newest release first:
+
+| Where | When | Read from |
+| --- | --- | --- |
+| `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |
+| The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |
+
+`npm run update` needs no route to GitHub. When you upgrade with Helm, or update from a release that does not print this list, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).
+
+### Settings whose default changed
+
+Your `config.env` began as a copy of `config.example.env`, so it holds the defaults of the release you installed. When a later release changes a default on purpose, `npm run update` keeps the values you set, and does what this table says with a setting still at the old default: it sets the new default or, where the new default changes what OneUptime does, says so and leaves the setting. Either way it prints the setting, its old and new values and why. Above a setting it changes, it writes a comment that says so, and it changes that setting only once. It never changes a value no release shipped. `npm run doctor` lists every setting still at an old default.
+
+| Setting | Old default | New default | Why | What `npm run update` does |
+| --- | --- | --- | --- | --- |
+| `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | `false`, up to 18.0.0 | `true` | ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. | Sets the new default |
+| `LOG_LEVEL` | `ERROR`, up to 18.4.0 | `INFO` | OneUptime's warnings reach its log too, such as telemetry it could not store. | Sets the new default |
+| `VAPID_SUBJECT` | `mailto:support@oneuptime.com`, up to 18.4.0 | empty | Empty, the push services that deliver browser notifications are given your server's own address, `https://` and `HOST`, to reach you on. | Sets the new default |
+| `DATABASE_BACKUP_PASSWORD`, `DATABASE_RESTORE_PASSWORD` | `${DATABASE_PASSWORD}`, up to 18.0.0 | empty | Empty, `backup.sh` and `restore.sh` use `DATABASE_PASSWORD`. | Sets the new default |
+| `SESSION_REPLAY_ENABLED_BY_DEFAULT` | `true`, up to 18.0.0 | `false` | Session replay is off for every project until you turn it on, so recordings cannot fill ClickHouse's disk first. | Says so, and leaves it |
+| `DATABASE_BACKUP_DIRECTORY`, `DATABASE_RESTORE_DIRECTORY` | `/Backups`, up to 18.0.0 | `./Backups` | `./Backups` is the `Backups` folder beside `config.env`, which `/Backups` also means unless a folder `/Backups` exists at the server's root. | Says so, and leaves them |
+| `DATABASE_RESTORE_FILENAME` | `db-31.backup`, up to 18.4.0 | empty | Empty, `npm run restore` restores the newest backup, and shows when it was made before it asks. | Sets the new default |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-1` fits its synthetic checks to its memory limit, which `npm start` gives it on a server with less than 16 GB while both are empty. | Says so, and leaves them |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`, up to 18.4.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, up to 18.4.0 | `true` | Over TLS, OneUptime accepts only a certificate signed for `DATABASE_HOST` by the CA in `DATABASE_SSL_CA`, or by a public CA. | Sets the new default, unless `config.env` turns on TLS to PostgreSQL: then says so, and leaves it |
+| `VALKEY_HOST`, or its older name `REDIS_HOST` | `valkey`, up to 18.7.6, or `redis`, up to 12.0.34 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it (`ONEUPTIME_TIERS_ON_OTHER_HOSTS`): then says so, and leaves it. While a release before 18.8.0 runs, says so and leaves it for that update, as its queued jobs are in that Valkey |
+
+The standalone quickstart has no `npm run update`: [its update](/docs/installation/docker-compose#update-the-quickstart) downloads its file again, which brings each new default for every setting its `.env` leaves out, and says nothing first. So once a quickstart whose `.env` points it at a PostgreSQL of yours over TLS runs a release after 18.4.0, OneUptime checks the database's certificate, and does not connect when it does not pass. Before you update it, put the CA that signed the certificate in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+
+To keep an old default, name its setting in `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env`, with a comma between two, as in `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`, or set it to `true` to keep every one. `npm run update` then leaves those settings, and `npm run doctor` no longer lists them. To keep every one for a single update, run `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`.
+
+OneUptime Health warns while OneUptime runs with `TELEMETRY_WAIT_FOR_ASYNC_INSERT` set to `false`, kept or not. On Kubernetes, the chart's defaults apply to what your values file leaves out, but a values file copied from the chart before 18.1.0 holds `telemetryWaitForAsyncInsert: false`: set it to `true`, or remove it, and run `helm upgrade`.
+
+### Datastore versions
+
+OneUptime runs a PostgreSQL, a ClickHouse and a Valkey of its own, unless you point it at yours. When a release moves one of them to another version, the top of its release notes says so, with the old version and the new one. The images are `postgres`, or `ghcr.io/cloudnative-pg/postgresql` with CloudNativePG, `clickhouse/clickhouse-server`, and `valkey/valkey`, which took the place of `redis` in 13.0.0. These releases moved one:
+
+| Release | Datastore | Install | From | To |
+| --- | --- | --- | --- | --- |
+| 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
+| 18.1.0 | PostgreSQL | Helm with CloudNativePG | `latest` | `17` |
+| 17.1.0 | ClickHouse | Docker Compose and Helm | `26.7` | `26.7.38.18` |
+| 13.0.0 | Valkey | Docker Compose | `redis:7.0.12` | `valkey/valkey:9.1-alpine` |
+| 13.0.0 | Valkey | Helm | `redis:alpine` | `valkey/valkey:9.1-alpine` |
+| 11.6.1 | ClickHouse | Docker Compose | `25.7` | `26.7` |
+| 11.6.1 | ClickHouse | Helm | `latest` | `26.7` |
+| 11.0.2 | Redis | Helm | `redis:latest` | `redis:alpine` |
+| 8.0.5438 | ClickHouse | Docker Compose | `23.7` | `25.7` |
+| 8.0.5124 | PostgreSQL, ClickHouse and Redis | Helm | Bitnami's charts | `latest` |
+| 7.0.738 | PostgreSQL | Docker Compose | `latest` | `15` |
+| 7.0.452 | ClickHouse | Docker Compose | `23.2` | `23.7` |
+| 7.0.452 | Redis | Docker Compose | `redis:7.0.3` | `redis:7.0.12` |
+
+On Helm, the Altinity operator's ClickHouse moves with the chart's own: it ran `latest` from 10.5.36, which brought it, until 11.6.1. CloudNativePG came in 10.5.36 too, at `latest`.
+
+What a move means for an upgrade, and for going back:
+
+- PostgreSQL does not start on data that another major version made, older or newer. Moving its major version takes a dump and a restore, which no release does for you, so going back across such a move takes the backup from before it. Docker Compose has run 15 since 7.0.738.
+- ClickHouse reads what an older ClickHouse wrote, but an older one may not read what a newer one wrote. Going back across a move to a newer version, as from 11.6.1 to a release before it, can take the ClickHouse backup from before the upgrade. Going back from `26.7.38.18` to `26.7` stays within one version.
+- Valkey holds cached values and, in releases before 18.8.0, the job queues, not records, and starts empty when its engine changes, as [Upgrading from OneUptime 12 → 13](#upgrading-from-oneuptime-12-13) describes. Going back to an older engine costs the jobs it held, nothing more.
+
+`npm run rollback` and `helm rollback` take the datastore images back with the rest, so going back across a row of the table starts the older image on the data the newer one left.
+
+#### PostgreSQL on Helm before 18.1.0
+
+Until 18.1.0, the chart ran `postgres:latest`, and `ghcr.io/cloudnative-pg/postgresql:latest` with CloudNativePG, so the data of an install is in the format of the PostgreSQL that was newest when the install began: 17 or newer for one that began with 8.0.5124 or later. 18.1.0 names 15, and 17 with CloudNativePG, and PostgreSQL does not start on data a newer major version made. Before you upgrade an install that ran `latest` to 18.1.0 or later, read the major version of its data:
+
+```bash
+kubectl exec -n <namespace> my-oneuptime-postgresql-0 -c postgresql -- cat /var/lib/postgresql/data/data/PG_VERSION
+```
+
+If it is not `15`, keep that version in your values file, as in:
+
+```yaml
+postgresql:
+  image:
+    tag: "17"
+```
+
+If you upgraded first, the PostgreSQL pod stops in `Init:Error` before PostgreSQL starts, and `kubectl logs -n <namespace> my-oneuptime-postgresql-0 -c check-data-version` names the tag to set: set it and run `helm upgrade` again. Nothing in the data changes.
+
+With CloudNativePG, `SHOW server_version;` in `psql` on the cluster's primary names the version, and `postgresOperator.cnpg.imageName` keeps it, as in `ghcr.io/cloudnative-pg/postgresql:18`: `helm upgrade` refuses an older one, names the image to keep, and changes nothing.
+
+#### Your own datastores
+
+An external PostgreSQL, ClickHouse or Valkey, one OneUptime connects to instead of its own (`externalPostgres`, `externalClickhouse` and `externalValkey` on Helm), does not move with OneUptime. Run the versions the newest rows of the table name: PostgreSQL 15 or newer, ClickHouse `26.7.38.18` or a later 26.7, and Valkey 9.1, or a Redis or a managed cache as [If you run your own cache](#if-you-run-your-own-cache) describes. When an upgrade moves a bundled datastore, move yours before you upgrade.
+
+#### Supported versions
+
+OneUptime Health compares the version each datastore says it runs with the versions OneUptime runs on, for OneUptime's own datastores and yours alike:
+
+| Datastore | Oldest OneUptime runs on | Newest tested | A new install runs |
+| --- | --- | --- | --- |
+| PostgreSQL | 15 | 17 | 17 |
+| ClickHouse | 26.7 | 26.7 | 26.7 |
+| Valkey | 7.2 | 9.1 | 9.1 |
+
+- A version older than the oldest is something to fix: OneUptime Health names it and the oldest one OneUptime runs on.
+- From six months before a version's end of life, the day its project stops fixing it, OneUptime Health warns, with that day and the version to move to, and it warns after that day too. PostgreSQL 15 reaches its end of life on 11 November 2027, 16 on 9 November 2028 and 17 on 8 November 2029, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) says.
+- A version newer than the newest tested is worth knowing, nothing to fix: OneUptime works on it as far as anyone knows.
+
+A Redis or a managed cache in Valkey's place says no Valkey version, and OneUptime Health says nothing of it.
+
+To move PostgreSQL to a newer major version, which takes a dump and a restore:
+
+- On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
+- On Kubernetes, the chart's own PostgreSQL stays on 15 for an install that has data, as PostgreSQL 17 does not start on it. Moving it to CloudNativePG, which runs 17, with `postgresOperator.cnpg.migrateFrom: standalone` copies it with a dump and a restore, so across major versions too, as [the chart's guide](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) describes. A new install can set `postgresql.image.tag: "17"` before its first start.
+- A PostgreSQL of your own moves as its provider describes. Back up first.
+
+### Release channels
+
+OneUptime releases often, and a minor release can carry breaking changes. Pick the channel your install follows:
+
+| Channel | What it runs | Docker Compose | Kubernetes |
+| --- | --- | --- | --- |
+| `release` | Every release, as soon as it is out. The default. | `APP_TAG=release`, or `enterprise-release` | The newest chart |
+| `stable` | The newest release that has been out for a week with no fix release. Fewer updates, each one proven. | `APP_TAG=stable`, or `enterprise-stable` | The chart of the newest stable release, with `updateCheck.channel: stable` |
+
+Once a day, the stable channel moves to the newest release that has been out for 7 days with no fix release of its major and minor version. It never skips a major version, and it moves to a new major version only once that version's notes on this page say what you need to do for it. That release's notes on [GitHub](https://github.com/OneUptime/oneuptime/releases) then begin with "Stable channel", and the `stable` branch and the images' `stable` and `enterprise-stable` tags point at it. `release` stays the newest release, and a pinned version, such as `APP_TAG=18.3.0`, stays where it is.
+
+- On Docker Compose, set `APP_TAG=stable` in `config.env`, then run `npm run update`. It moves this folder to the `stable` branch and follows it from then on, as it follows `release` with `APP_TAG=release`. When the release that runs is newer than the newest stable release, it stops before it changes anything: set `APP_TAG` to the release that runs until the stable channel passes it.
+- On Kubernetes, upgrade to the chart of the newest stable release, whose version is the release's, with `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml`, and set `updateCheck.channel: stable` in your values file.
+
+On the stable channel, the [update check](/docs/self-hosted/update-checks) offers stable releases only, and the edition label and the footer's pill say the installation follows the stable channel.
+
+### Rolling back
+
+Going back to the release you ran before an upgrade takes OneUptime's code back, not its data. No database migration runs backwards: the older release runs on the database as the newer one left it, with the newer schema and everything written since the upgrade. Schema migrations are written so that the releases of the major version before keep working on the schema they make, and `npm run rollback` reads the ones since the release it goes back to before it changes anything. Where the older release cannot run on the newer database, restore the backup you took before the upgrade instead: what was written since that backup is lost. Some major versions' notes say what else going back across them takes, as [Going back across a major version](#going-back-across-a-major-version) lists. Going back also takes PostgreSQL, ClickHouse and Valkey back to the older release's images: [Datastore versions](#datastore-versions) says which of those moves can go back on the same data. A release before 18.8.0 does not go on with everything that was under way: [Going back to a release before 18.8.0](#going-back-to-a-release-before-1880) says what it leaves behind.
+
+| Install | What to run | What stays | When to restore instead |
+| --- | --- | --- | --- |
+| Docker Compose | `npm run rollback` | The database, with the newer schema and what was written since the upgrade. `config.env` with your values, and the telemetry in ClickHouse. | When `npm run rollback` stops and names a backup the older release made, or a major version's notes say so: `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
+| Kubernetes with Helm | `helm rollback my-oneuptime` | The database, as the newer release's migration Job left it, and every persistent volume. | When a major version's notes say so: restore the volume snapshot or the PostgreSQL backup you took before the upgrade. |
+| Kubernetes with Helm and CloudNativePG | `helm rollback my-oneuptime` | The CloudNativePG cluster and its data: the chart never deletes its `Cluster`. | When a major version's notes say so: CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`). |
+
+#### Going back on Docker Compose
+
+```bash
+npm run rollback
+```
+
+`npm run rollback` goes back to the release that ran before this one, which `npm start` and `npm run update` record. After an update whose release did not start, it goes back to the one that ran until then. To go back to another release, name it, as in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. It checks out the release's tag and sets `APP_TAG` in `config.env` to it, with the `enterprise-` prefix on the Enterprise Edition, then pulls the release's images and starts them with the release's own compose files. Before it changes anything, it reads the schema migrations since that release: when one of them drops or changes what the release uses, it changes nothing, and names the newest backup the release made. Like `npm run update`, it checks what the pull needs before it changes anything, and `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` skips those checks. When the older release's images cannot be pulled, it says so under Docker's error: the release that ran still runs, and this folder's files and `config.env` are the older release's. Once Docker can pull, run `npm run rollback` again, or `npm start` when the older release has no `npm run rollback`.
+
+To go back on a backup the older release made, name the backup:
+
+```bash
+ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
+```
+
+A backup's name ends with the release that made it, and `npm run restore` shows that release before it restores. `npm run rollback` puts the backup in the database's place with `restore.sh --rollback`, which saves the database it replaces first and keeps the backup's schema as it is, then starts the release that made the backup on it. What was written since the backup is lost. When that release's images cannot be pulled then, OneUptime stays stopped on the backup, as `npm run rollback` says: once Docker can pull, `npm start` starts the release on it.
+
+`npm run rollback` goes back as far as 14.0.94. To go back to an older release, check out its tag, set `APP_TAG` to it, and run `npm run pull` and `npm start`.
+
+`APP_TAG` stays at the release you went back to, so `npm run update` leaves OneUptime there, and `ONEUPTIME_UPDATE_TO=<version> npm run update` moves it to another release. To follow the newest release again, set `APP_TAG` back to `release`, or `enterprise-release` on the Enterprise Edition, and update:
+
+```bash
+git checkout release
+node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release
+npm run update
+```
+
+#### Going back on Kubernetes
+
+```bash
+helm rollback my-oneuptime
+```
+
+`helm rollback` takes the chart, your values and the images back to the revision before. `helm history my-oneuptime` lists the revisions, and `helm rollback my-oneuptime <revision>` goes back to one of them. The images go back while `image.tag` names a version, as the published chart sets it: `release` follows every release, so the pods would pull the newest one again. The database stays as the newer release's migration Job left it, and the older release's pods run on it.
+
+With CloudNativePG, `helm.sh/resource-policy: keep` leaves the chart's `Cluster`, with its volumes, in place through `helm rollback` and `helm uninstall`. CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`), as the chart's [PostgreSQL notes](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) describe.
+
+#### Going back to a release before 18.8.0
+
+The releases before 18.8.0 run on Node.js, and do not look where the releases since keep work that is due later. Scheduled workflows, runbook schedules, maintenance windows, announcements and reminders go on. This does not:
+
+- **Workflow runs that wait**, on a **Sleep** block or for an approval, are never woken. Each stays **Waiting**, and ends with **Error** 10 minutes after it was due, without its remaining steps. `npm run rollback` lists them before it goes back, and **Workflows → Runs** shows each project's own. Run those workflows again by hand.
+- **An incident of the last minute before the switch** can page its on-call people up to 6 minutes after it was declared.
+- **A scheduled workflow can run twice** on Kubernetes, in the minute in which the pods of both releases run.
+- **A workflow schedule made or changed since the upgrade** can start up to an hour late where the older release keeps its queues in a Valkey of their own (`VALKEY_QUEUE_HOST`). For it to start on time, delete that Valkey's keys `queue:schedules-reconciled:*` before you go back.
+- **Runbook runs that are under way** are taken up by nobody, and each ends as failed once the time of its steps is over. Let them end before you go back, or run those runbooks again by hand. **Runbooks → Executions** lists them.
+- **Telemetry that ClickHouse had not taken yet** stays, with Docker Compose, in the `telemetry-wal` volume, which the older release does not read. Go back while ClickHouse answers: the app then writes what it holds within seconds. What is still in the volume is written once you upgrade again.
+- **Webhooks that AI agents registered for events**, and what you chose under **Earned Autonomy**, are not known to the older release. Register and choose them again there if you need them. They are back when you update again.
+- **Profiles that arrived since the upgrade** show few of their functions in a release before 18.4.0, which does not know that OneUptime stores a call stack once and not with every profile. A Profiles monitor there finds too small a **Function Share (in %)** until its window holds only newer profiles. The others are complete again when you update again.
+
+#### The backup taken before an upgrade
+
+With the Enterprise Edition's [backups](/docs/installation/backups) set up and scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, and runs none of them until that backup has succeeded. The release that runs takes it, so OneUptime keeps serving meanwhile. **Settings → Backups** lists it as **Before an upgrade**. It is the backup to restore when the older release cannot run on the newer database: restore it as any other, and what was written since it is lost. It is kept however old it is, until the next upgrade's backup succeeds.
+
+An upgrade with no migration to run takes none. When the backup fails, is cancelled, or is not done within `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), no migration runs, and the upgrade stops with the backup's error. To upgrade once without it, with your data backed up some other way, set `SKIP_PRE_UPGRADE_BACKUP=true` for that upgrade.
+
+:::tabs
+@tab Docker Compose
+`npm run update` has the backup taken before it changes anything, while the app that runs still serves, and says how it goes every 30 seconds. The new release finds that backup as it starts, and migrates at once. With `docker compose pull` and `npm start`, the new release's migrations wait for the backup, which the release that runs takes. Where none runs, they wait three minutes for one, then go on without it, and say so.
+@tab Kubernetes
+The migration Job waits for the backup, which the pods of the release that runs take. With `migrate.hook: true` the Job is a pre-upgrade hook, so `helm upgrade` waits for the backup as well: give it a `--timeout` that allows for it. The Job's `activeDeadlineSeconds`, when you set one, is lengthened by `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgrades once without the backup.
+:::
+
+#### Going back across a major version
+
+These major versions' notes say what going back across them takes, besides the above:
+
+| Going back | What it takes |
+| --- | --- |
+| From 16 to 15 | Going back within a day of the upgrade: after that, 15 cannot read the keys and credentials 16 encrypted. See [What you need to do for 16](#what-you-need-to-do-for-16). |
+| From 14 to 13 | See [Rolling back to 13](#rolling-back-to-13). The Kubernetes agent chart goes back with `helm rollback`, and within a week of the upgrade its in-cluster Runner comes back with it: see [Kubernetes agent chart: the Kubernetes AI agent](#kubernetes-agent-chart-the-kubernetes-ai-agent). |
+| From 13 to 12 | Keeping the old cache Secrets and the `REDIS_*` settings until you know you are staying on 13. See [Rolling back to 12](#rolling-back-to-12). |
+| From 12 to 11 | Restoring the backup you took before the upgrade. See [Upgrading from OneUptime 11 → 12](#upgrading-from-oneuptime-11-12). |
+| From 11 to 10 | Renaming the old ClickHouse tables back first, if you renamed them. See [Before upgrading, rename the old tables](#before-upgrading-rename-the-old-tables). |
 
 ## Community and Enterprise Edition images
 
@@ -213,15 +470,350 @@ you are still on 16, do 16 → 17 first.
 3. **Give the API keys, Terraform configurations and workflows that write
    runbooks, code repositories, Runners or the project's secrets the
    permissions those writes take now.** The other changes below say which.
+4. **If a probe you run yourself checks synthetic monitors, start a browser
+   runner beside it.** From 18.8.0, the probe's image has no browsers: they
+   run in a second container, `oneuptime/browser-runner`. Docker Compose
+   starts one beside `probe-1`, and the Helm chart one in each probe's pod,
+   so those need nothing. For a probe you started with `docker run`, the
+   install script, or a Compose file or Deployment of your own, follow
+   [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+   For the standalone quickstart, download `compose.quickstart.yml` and
+   `compose.quickstart.seccomp.json` again, as
+   [Docker Compose](/docs/installation/docker-compose) says. A synthetic
+   monitor that none of its probes can check says so on its page, and its
+   owners are told once.
+5. **If a connection pooler of yours stands in front of PostgreSQL, check
+   that it keeps prepared statements.** From 18.8.0, OneUptime does not
+   start behind a pooler in transaction mode that keeps none. PgBouncer
+   keeps them from 1.21 on, with `max_prepared_statements` above 0: its
+   default is 200 from 1.24 on, and 0 before. Ask your provider the same
+   of a pooled endpoint, or point `DATABASE_HOST`, `externalPostgres.host`
+   on Helm, at PostgreSQL itself. `npm start` asks the pooler before it
+   replaces the release that runs, and on Kubernetes the old pods serve
+   until a new one has connected. The PgBouncer that OneUptime brings
+   keeps them. Behind a pooler of yours in transaction mode, set
+   `DATABASE_DIRECT_HOST` and `DATABASE_DIRECT_PORT`,
+   `externalPostgres.direct` on Helm, to PostgreSQL's own address too:
+   OneUptime hears there of new background jobs, and without it each
+   starts up to 10 seconds late.
+6. **If the certificate of PostgreSQL, Valkey or ClickHouse stops the
+   upgrade, change what the message names.** OneUptime checks the
+   certificate of a datastore it reaches over TLS, as before. It does not
+   start while it refuses PostgreSQL's, and goes on without a Valkey or a
+   ClickHouse whose certificate it refuses. So `npm start` and
+   `npm run update` ask each datastore before they replace the release that
+   runs, and on Kubernetes the migrate Job stops and the old pods serve. The
+   message says what is wrong and which setting to change. A certificate passes when it is for a
+   server and names the host OneUptime connects to, when neither it nor the
+   CA that signed it has expired, and when the setting for the CA holds
+   that CA, marked as one (`CA:TRUE`), or the certificate itself. Leave the
+   setting empty for a public CA. For the standalone quickstart, ask before
+   you start the new release:
+
+   ```bash
+   docker compose -f compose.quickstart.yml pull app
+   docker compose -f compose.quickstart.yml run --rm --no-deps -T app migrate --check-connection
+   ```
+
+   This makes a certificate that passes, for `db.example.com`. Give the
+   datastore `server.crt` and `server.key`, and put `server.crt` in
+   `DATABASE_SSL_CA`, `VALKEY_TLS_CA` or `CLICKHOUSE_TLS_CA` (on Helm, in the
+   `ca` value of the datastore):
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=db.example.com" -addext "subjectAltName=DNS:db.example.com" -keyout server.key -out server.crt
+   ```
+
+   Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block
+   is not read in these settings: write it anew, with
+   `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is
+   not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address:
+   make one that names the address, with `IP:10.0.0.5` in place of
+   `DNS:db.example.com` above. And a CA that may sign only for certain names
+   (`nameConstraints`) is held to them whatever way the certificate names the
+   datastore: make one that may sign for it.
+7. **If your Kubernetes backups tell OneUptime how they went, change the
+   command they do it with right after the upgrade.** From 18.8.0, the image
+   has no Node.js. In your backup jobs, change
+   `node scripts/backup-check-in.js` to `oneuptime backup-check-in`, and leave
+   what follows it as it is. In Velero's hook, change `node` and
+   `/usr/src/app/scripts/backup-check-in.js` to `/usr/local/bin/oneuptime` and
+   `backup-check-in`. Until you do, a backup job fails though its backup was
+   made, with `exec: "node": executable file not found in $PATH` in its log.
+   Velero says nothing, and after 7 days **Server Setup** calls your backups
+   out of date. What the chart reports of CloudNativePG's backups needs no
+   change. See
+   [Tell OneUptime about your backups](/docs/installation/kubernetes#tell-oneuptime-about-your-backups).
+8. **If a firewall or a bot filter lets your probes in by their name, let the
+   new name in before you upgrade.** From 18.8.0, the checks of Website and
+   API monitors carry the `User-Agent` `OneUptime-Probe/<version>`, such as
+   `OneUptime-Probe/18.8.0`. Up to 18.7 it was `axios/<version>`. A rule that
+   knows only the old name turns the checks away as soon as the probe is
+   updated, and the monitors go offline though the website is up. An API
+   monitor that sets a `User-Agent` header of its own goes on sending that.
+9. **If you run OneUptime from manifests or `docker run` commands of your own,
+   with a cache named `redis`, set `VALKEY_HOST=redis` before you upgrade.**
+   Up to 18.7, OneUptime looked for its cache at `redis` when neither
+   `VALKEY_HOST` nor `REDIS_HOST` was set. From 18.8.0 it then runs without a
+   cache of that kind, and each replica keeps its counts, locks and live
+   updates to itself. With Docker Compose and the Helm chart, there is nothing
+   to do.
+10. **If you give a probe files of your own, such as a Kerberos ticket or a
+    certificate, make them readable by user `65532`.** From 18.8.0, a probe
+    runs as that user. Up to 18.7 it ran as root, so a file that only root
+    may read is closed to it now. Change that before you upgrade the probe:
+    on the host, `sudo chown 65532 <file>` does it. In Kubernetes,
+    `fsGroup: 65532` in the pod's `securityContext` does it for the files of
+    a Secret or a ConfigMap, and the Helm chart sets it.
+
+    If a monitor signs in to SQL Server with Windows Integrated
+    Authentication, its checks fail until the probe has a keytab or a ticket
+    that it may read, and the monitor goes offline. Give the probe a keytab
+    and name it in `KRB5_CLIENT_KTNAME`, as
+    [SQL Monitor](/docs/monitor/sql-monitor) says under **Windows Integrated
+    Authentication**: the probe then gets its tickets itself, and renews
+    them. If you renew a ticket yourself, do it as that user, and name the
+    ticket in `KRB5CCNAME`: the probe no longer looks at `/tmp/krb5cc_0`,
+    where root's is. Only the probe's own image, `oneuptime/probe`, can sign
+    in this way now. A probe on Windows, or one that runs outside that
+    image, no longer can. It needs no ODBC driver, so take
+    `SQL_SERVER_ODBC_DRIVER` out of its settings.
+
+    If you start a probe with `no-new-privileges`, as the Compose files up
+    to 18.7 did, leave it out, or update Docker to 26 or later: before 26,
+    Docker gives a user other than root no right to ping with it. Ping and
+    IP monitors then try a connection to port 80 instead, which many hosts
+    do not answer, and discovery scans find nothing.
+    [Custom Probes](/docs/probe/custom-probe) says under **What a probe
+    needs to ping** what else gives a probe that right.
+11. **If you set daily ingestion budgets, compare them with Telemetry Usage
+    before you upgrade.** From 18.8.0, a budget counts the rows that
+    telemetry is stored in, as **Telemetry Usage** and billing do. Up to
+    18.7 it counted what arrived. In a request, the attributes of a service
+    or a host stand once for all its records; once stored, every row repeats
+    them. So the same telemetry can count many times what it did, and a
+    budget that was enough for a day can be used up by noon. That signal is
+    then refused until the budget resets, and what is refused is lost.
+    [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard has
+    counted what is stored all along: take each signal's heaviest day from
+    it, and raise a budget that is smaller, under **Settings → Server →
+    Ingestion Budgets** or on the project's own **Ingestion Budgets** page.
+    The budgets of ingestion keys, teams and labels count the same way. Rate
+    limits go on counting what arrives.
+12. **If a dashboard or an alert of your own reads a metric that only
+    Node.js has, change it.** OneUptime no longer runs on Node.js, so from
+    18.8.0 on it no longer records
+    `process.runtime.nodejs.memory.heap.used`,
+    `process.runtime.nodejs.memory.heap.total`,
+    `process.runtime.nodejs.memory.heap.limit`,
+    `process.runtime.nodejs.memory.heap.utilization`,
+    `process.runtime.nodejs.memory.external`,
+    `process.runtime.nodejs.memory.array_buffers`,
+    `process.runtime.nodejs.gc.duration`,
+    `process.runtime.nodejs.active_resources`,
+    `oneuptime.process.uncaught_exception.count` and
+    `oneuptime.process.unhandled_rejection.count`. An alert on one of them
+    never fires again. Watch `process.runtime.nodejs.memory.rss` against the
+    container's memory limit instead. The other metrics keep their names:
+    see [Monitor OneUptime](/docs/self-hosted/monitor-oneuptime).
+13. **If people call a Twilio number to reach whoever is on call, change
+    that number after you upgrade.** From 18.8.0, Twilio tells OneUptime
+    when a call is over, so a caller who hangs up while a message is read to
+    them is a missed call at once. A number you add to an incoming call
+    policy from then on is set up for it. Each number you added before needs
+    it by hand: open it in the Twilio Console and set **Call status
+    changes** to `https://<your host>/notification/incoming-call/ended`,
+    with HTTP POST. Until then, the policy's owners hear of such a call only
+    after 26 hours. See
+    [Incoming Call Policy](/docs/on-call/incoming-call-policy).
 
 ### Other changes in 18
 
-These change how OneUptime behaves after the upgrade. Read them if a
+These change how OneUptime behaves after the upgrade. Read them if your
+self-hosted server must keep notification or run logs longer than 30 or 90
+days, or the whole checks behind incidents and alerts longer than 90 days, a
 synthetic monitor checks a private address, people sign in with OpenID
 Connect or paste images into records, or API keys, Terraform or workflows
-write runbooks, code repositories, Runners or the project's secrets.
+write runbooks, code repositories, Runners or the project's secrets, or a
+master admin turned off ClickHouse's disk notification.
 
 :::details Read the other changes in 18
+- **When you update from a release that ran on Node.js (up to 18.7), let it
+  finish its queued jobs first.** Those releases kept their background jobs in
+  Valkey (BullMQ); OneUptime now keeps them in PostgreSQL. On Docker Compose,
+  `npm run update` and `npm run upgrade` wait up to two minutes for the old
+  release to empty its queues, say what is left, and at a terminal ask before
+  they go on. The new release finishes by itself what was still to be done for
+  the incidents, alerts, episodes and maintenance events of the day before, such
+  as paging. It also goes on with the telemetry and workflow runs still queued
+  in the old Valkey: the one that `VALKEY_HOST` names, or with Docker Compose
+  the one that the old release left running. Jobs left in any other queue are
+  not run. Once nothing is left in that Valkey, `npm start` removes its
+  container. On the standalone quickstart, you remove it yourself: see [Update
+  the quickstart](/docs/installation/docker-compose#update-the-quickstart). On
+  Kubernetes, [the chart's upgrade
+  notes](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)
+  have the command that shows whether the queues are empty. Once they are, run
+  `helm upgrade`. While it replaces the pods one by one, the new servers leave
+  the scheduled jobs to the old ones until those have stopped, so none runs
+  twice. Only where the queues have a Valkey of their own outside the chart
+  (`externalValkey.queue.host`), add `deployment.updateStrategy.type: Recreate`
+  for that upgrade: there the new servers do not see the old ones.
+- **From 18.8.0, the app keeps the telemetry it accepts on disk until
+  ClickHouse has stored it.** Docker Compose gives it a volume for that. In a
+  container whose file system is read-only, as with
+  `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, set
+  `telemetryWal.volume` to `disk`, or mount a volume of your own at the
+  directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to
+  24 MiB of it in memory, says so in its log, and loses what ClickHouse has not
+  stored when the container stops.
+- **From 18.8.0, a syslog message whose time names no zone is stored at the
+  time it arrives, when the two are more than 5 minutes apart.** That is an
+  RFC 3164 message (`Feb  5 17:32:18`) posted to `/syslog/v1/logs`. Up to 18.7
+  its time was read as UTC, and the log of a device set to its local time was
+  stored hours off. The device's time is kept in `syslog.deviceTime`. If a
+  relay of yours sends messages later than 5 minutes after they were written,
+  let it send RFC 5424, whose times name their zone and are kept.
+- **If you ran an `enterprise-test` image of December 2026 with an audit log
+  export on, change the keys and tokens in your workflows.** From 14 December
+  2026 on, that image wrote the steps of a workflow into the audit log as they
+  were typed, with their headers, bodies, addresses and scripts, and what the
+  steps of a runbook printed. The export sent all of it on. No release did so.
+  The audit log now says which steps changed and never what was typed into
+  one, and the entries that image wrote are sent without it too. Replace every
+  key, token and password that was typed into a step, keep the new ones in
+  secret [workflow variables](/docs/workflows/variables), and delete what your
+  destination holds from that time.
+- **Files that an `enterprise-test` image of December 2026 wrote for an
+  audit log export have other names.** That image called them
+  `audit-<first entry id>-<16 characters>.ndjson`, did not compress them, and
+  filed them by day, with no folder for the hour. No release did so. Files
+  are named and compressed as
+  [Audit Log Export](/docs/configuration/audit-log-export) describes, and the
+  export goes on after the last entry it sent. If a job loads the files by
+  their names, let it load the files from that time once more by theirs.
+- **OneUptime now does what `ssl-mode` in a MySQL connection string says.**
+  For Data Observability and Data Security, releases up to 18.7 passed over
+  that setting and connected without TLS. Where it asks for TLS, a database
+  that offers none, or whose certificate is not trusted, is refused now, and
+  the error names the setting to change.
+  [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql)
+  lists what each value does.
+- **From 18.8.0, Data Observability and Data Security do not sign in to SQL
+  Server with a Windows account.** A database whose connection string names one
+  (`User Id=DOMAIN\user` or `Authentication=NTLM`) is no longer read, and its
+  page says so. Give it a
+  [read-only SQL Server login](/docs/data-observability/connect#a-read-only-login-per-engine).
+- **From 18.8.0, the `oneuptime` CLI prints a date in JSON and YAML as an
+  object, as the API sends it.** Up to 18.7 it was text. A record's
+  `"createdAt": "2026-10-14T09:12:44.000Z"` is now
+  `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}`, so
+  let your scripts read `.createdAt.value`:
+  `oneuptime incident list -o json | jq -r '.[].createdAt.value'`. With
+  `jq -r '.[] | .createdAt.value? // .createdAt'`, a script reads the dates of
+  either CLI.
+- **From 18.8.0, `list` and `get` of the `oneuptime` CLI leave secret fields
+  out.** Up to 18.7 they printed them: an ingestion key's `secretKey`, an LLM
+  provider's `apiKey`, the `clientSecret` of a single sign-on. A script that
+  reads such a field names it:
+  `oneuptime llm-provider list --fields name,apiKey -o json`.
+- **Agents and the `oneuptime` command say what is wrong with a certificate
+  they refuse.** They take one that is valid today and names the address they
+  connect to, when they trust the authority that signed it, or the certificate
+  itself. They trust what their machine or container trusts, and what the PEM
+  file that `NODE_EXTRA_CA_CERTS` names holds. Where you set
+  `ONEUPTIME_AI_DATABASE_CA_FILE`, the AI agent of a database trusts that file
+  alone. A name in the Common Name alone counts too, and so does a certificate
+  of X.509 version 1. Only XCP-ng's has to list its address in its
+  subjectAltName. The agent writes in its log, and tells OneUptime AI, what to
+  change. The `openssl` command in the steps above makes a certificate that
+  passes.
+- **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
+  cost agent and AI agent from the `oneuptime/agent` image.** The
+  `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`
+  images are no longer built: 18.7.0 is their last version. If your nodes pull
+  through a mirror or an image allowlist, add `oneuptime/agent` to it before
+  you upgrade the chart. An upgrade that would still run one of the old
+  images, as `helm upgrade --reuse-values` does with the values of the chart
+  you installed, stops before it changes anything, with a message that names
+  its setting: `logs.api.image.repository`, `cost.agent.image.repository` or
+  `aiAgent.image.repository`. Upgrade with `--reset-then-reuse-values`
+  instead, and where you set one of those to a mirror of an old image, set it
+  to your mirror of `oneuptime/agent`.
+- **From the release after 18.7.0, the infrastructure agent is no longer
+  published for Arch Linux, Termux, or prebuilt OpenBSD packages.** It is
+  published for Linux (`.tar.gz`, `.deb`, `.rpm`, and Alpine `.apk`), FreeBSD
+  (x86-64 `.tar.gz`), macOS, and Windows, in the ways the
+  [Server / VM Monitor](/docs/monitor/server-monitor) page installs it, and
+  auto-selects systemd, OpenRC (Alpine/Gentoo/Artix), SysV init, FreeBSD
+  `rc.d`, or OpenBSD `rc.d`/`rcctl` (when built from source). On Arch Linux,
+  run the agent's `stop` and `uninstall`, remove its package with
+  `sudo pacman -R oneuptime-infrastructure-agent`, then install it with the
+  install script and run `configure` and `start` again. On Termux, keep the
+  agent of 18.7.0, which goes on reporting but gets no further fixes.
+- **From the release after 18.7.6, an account's email address can't be saved
+  empty or wrong. Give accounts that lost theirs before an address again.** On
+  18.7.1 to 18.7.6, saving an empty email address through the API left the
+  account without one, and nobody could sign in to it again. To find such
+  accounts, sort the list under **Admin Dashboard → Users** by **Email**: they
+  come first, with no address. Open each one, choose **Edit User** and enter
+  its address again.
+- **From 18.8.0, the `get_` and `list_` tools of the MCP server leave secret
+  fields out.** Up to 18.7 they answered with them: a workflow's
+  `webhookSecretKey`, a monitor's `incomingRequestSecretKey`, a status page's
+  `embeddedOverallStatusToken`. An agent that needs such a field names it in
+  `select`.
+- **From the release after 18.4.0, ClickHouse's disk tells the master admins
+  when it is filling, on every self-hosted server, existing ones too.** Its
+  notification, **Notify on high capacity** on the ClickHouse page of
+  OneUptime Health, was off unless a master admin turned it on. It is on now
+  by default, and **the upgrade turns it on where it was off**: OneUptime
+  cannot tell a server whose admin turned it off from one whose admin never
+  opened the page. Master admins get an email when a ClickHouse disk reaches
+  the page's threshold (80% unless changed), another at 90%, and an outage
+  notification by push and SMS at 90%, through the channels chosen under
+  **Admin Dashboard → Settings → Notifications → Emails**. ClickHouse's disk
+  is listed with the other limits under
+  **Admin Dashboard → OneUptime Health → Capacity**, with its last 30 days and
+  when it fills. They also get the email when a disk is forecast to fill
+  within 14 days, however full it is, and the second one within 3 days. To
+  stay unnotified, turn **Notify on high capacity** off again after the
+  upgrade: it turns off the emails and the outage notification, and the disk
+  still shows on the Capacity page. Automatic pruning stays off unless you
+  turn it on. A new server can start with these set: see
+  [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+- **A self-hosted server deletes notification logs after 30 days and run logs
+  after 90 days, unless its admin keeps them longer.** Before 18, a
+  self-hosted server kept for good every log of what its projects sent and
+  ran, and PostgreSQL grew with each one. Notification logs are the emails,
+  SMS, calls, push notifications, webhooks, and WhatsApp, Telegram and
+  workspace messages; run logs are the workflow runs, on-call policy runs and
+  the pages they sent, data pipeline runs and AI Logs. Now the daily purge
+  deletes notification logs older than 30 days and run logs older than 90
+  days, working through a large backlog over the following days; a workflow
+  run or an on-call policy run still in progress is kept however old it is.
+  To keep them longer, or forever, pick a longer length or Forever under
+  **Admin Dashboard > Settings > Data Retention** right after the upgrade.
+  OneUptime Cloud keeps its own lengths, as before. See
+  [Data Retention](/docs/telemetry/data-retention).
+- **Incidents, alerts and monitor status changes keep the whole check behind
+  them for 90 days, then its summary, unless a self-hosted server's admin
+  keeps it longer.** Before 18, each kept the whole check, response body and
+  all, for as long as the record was kept: tens of kilobytes of PostgreSQL
+  for each check of a Website monitor. Now an hourly job trims a check older
+  than 90 days to its summary: the status code, response time and the
+  criteria it matched. A check that is already small, as most API checks
+  are, is left as it is, and a large backlog is worked through over the
+  first days. **View Logs** then shows the summary, with a note that says
+  why; **View Cause** reads as before. To keep checks whole longer, or
+  forever, pick a longer length or Forever under
+  **Admin Dashboard > Settings > Data Retention** right after the upgrade.
+  PostgreSQL reuses the space a trimmed check frees, but does not give it
+  back to the disk: for that, run pg_repack, or `VACUUM FULL`, which locks
+  each table while it runs, on `MonitorStatusTimeline`,
+  `IncidentStateTimeline`, `AlertStateTimeline`, `Incident` and `Alert`.
+  OneUptime Cloud keeps checks whole for 90 days. See
+  [Data Retention](/docs/telemetry/data-retention).
 - **A synthetic monitor's browser reaches a private address only on a probe
   that allows it, and never loopback, link-local or cloud metadata
   addresses.** Before 18, a synthetic monitor's browser loaded any address
@@ -2091,7 +2683,7 @@ working mail server.
   `GLOBAL_RUNNER_KEY`, which `npm start` and `npm run update` give a random
   value and the chart generates, and nothing else of the server's. Steps that
   pick a Runner keep it, and an existing runbook secret reaches it only once
-  you turn its **Global Runners can use this secret** switch on. To turn it
+  you turn its **Global Runners can use it** switch on. To turn it
   off, set `GLOBAL_RUNNER_REPLICAS=0` in `config.env`, or `globalRunner.enabled`
   to `false` in the chart. See
   [Global Runners](/docs/runbooks/agents#global-runners).
@@ -2345,7 +2937,7 @@ again or age out.
 
 The `kubernetes-agent` chart now runs the **Kubernetes AI agent** by default:
 one small, read-only pod (`component=ai-agent`, image
-`oneuptime/kubernetes-ai-agent`) that lets OneUptime AI run `kubectl` while it
+`oneuptime/agent`) that lets OneUptime AI run `kubectl` while it
 investigates an incident or alert on that cluster. It replaces the in-cluster
 Runner that `aiAccess.enabled=true` installed. It is not related to the AI
 Agent retired in OneUptime 12
@@ -2358,7 +2950,7 @@ Agent retired in OneUptime 12
   you can upgrade the server, install the chart version that matches it
   (`--version <your OneUptime version>`).
 - **Mirror the image, or opt out, if your upgrades wait.** The chart upgrade
-  adds a pod that pulls `docker.io/oneuptime/kubernetes-ai-agent`. If your
+  adds a pod that pulls `docker.io/oneuptime/agent`. If your
   nodes pull through a mirror or an image allowlist and you upgrade with
   `--wait` or `--atomic`, with Terraform or with Flux, mirror the image and set
   `aiAgent.image.repository` (and `aiAgent.imagePullSecrets` for a private
@@ -2387,7 +2979,7 @@ Agent retired in OneUptime 12
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```
@@ -2435,7 +3027,9 @@ What changes after the upgrade:
 
 - **The credentials are deleted.** A runbook step that still named one is
   moved to secret runbook variables first, the way the move to variables
-  moved the others, and runs as it did. A Kubernetes step moved earlier
+  moved the others, and runs as it did. One that cannot be moved, such as
+  one whose key the server can no longer decrypt, is kept, and the log of
+  the upgrade names it and says why. A Kubernetes step moved earlier
   keeps no credential or action for an older Runner any more: every kubectl
   step needs a Runner of 14.0.79 or later.
 - **OneUptime AI runs no SSH command.** A plan that holds one is no longer
@@ -2728,8 +3322,10 @@ The rules' permissions are the auto remediation rules', renamed **Create AI Rule
 - Both editions and both releases read the same data, and the only schema change
   is a nullable column 13 ignores, so rolling the images back needs no database
   work.
-- **Docker Compose:** set `APP_TAG` back to the 13 tag you ran (`13.0.8`, or
-  `enterprise-13.0.8`) and run `npm run update`. On 13 it is
+- **Docker Compose:** check out the 13 release you ran
+  (`git checkout 13.0.8`), set `APP_TAG` to it (`13.0.8`, or
+  `enterprise-13.0.8`), and run `npm run pull` and `npm start`:
+  `npm run rollback` goes back only as far as 14.0.94. On 13 it is
   `IS_ENTERPRISE_EDITION=true` that turns the enterprise features on, so put it
   back if you had it.
 - **Helm:** `helm rollback my-oneuptime`, or pin `image.tag` to `13.0.8`.
@@ -2793,11 +3389,11 @@ wins over the new default, so a values file you never touched keeps behaving
 exactly as it did.
 
 **The cache restarts once**, on both deployment paths, because the container is
-replaced. It holds nothing on disk (`appendonly no`, `save ""`), so it comes
-back cold: cached values are gone, and BullMQ jobs that were waiting, delayed or
-backing off are lost. Repeatable and cron jobs re-register themselves on
-reconnect. Upgrade at a quiet moment if in-flight telemetry or workflow retries
-matter to you.
+replaced, and it comes back empty: nothing the old one held is carried over.
+Cached values are gone, and BullMQ jobs that were waiting, delayed or backing
+off are lost. Repeatable and cron jobs re-register themselves on reconnect.
+Upgrade at a quiet moment if in-flight telemetry or workflow retries matter to
+you.
 
 ### Docker Compose upgrades
 
@@ -2913,9 +3509,10 @@ These are not oversights, and none of them need action:
 - **Redis-protocol vocabulary:** `redis-cli`, the `redis_version` field in
   `INFO`, and the stored memory-baseline key that the health notifications
   compare against. Renaming that key would discard every instance's history.
-- **The default hostname is still `redis`**, for hand-written manifests and bare
-  `docker run` setups. It is only used when neither `VALKEY_HOST` nor
-  `REDIS_HOST` is set, which never happens in our own Compose or Helm.
+- **The default hostname stayed `redis`** up to 18.7, for hand-written manifests
+  and bare `docker run` setups that set neither `VALKEY_HOST` nor `REDIS_HOST`.
+  From 18.8.0 there is none: see
+  [What you need to do for 18](#what-you-need-to-do-for-18).
 - Internal class names and Postgres column names, which no reader sees and whose
   rename would cost a migration.
 
@@ -2997,7 +3594,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<agent-id> \
   -e ONEUPTIME_RUNNER_KEY=<agent-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 (Or open the Runner in **Runbooks → Runners** and use **Show setup
@@ -3046,7 +3643,6 @@ below. The renames, if you manage `config.env` or overrides by hand:
 | `AI_AGENT_ONEUPTIME_URL`         | `ONEUPTIME_RUNNER_ONEUPTIME_URL`   |
 | `AI_AGENT_PORT`                  | `ONEUPTIME_RUNNER_PORT`            |
 | `DISABLE_TELEMETRY_FOR_AI_AGENT` | `DISABLE_TELEMETRY_FOR_RUNNER`     |
-| `ENABLE_PROFILING_FOR_AI_AGENT`  | `ENABLE_PROFILING_FOR_RUNNER`      |
 
 The old `AI_AGENT_*` lines can stay in `config.env`; nothing reads them
 anymore.

@@ -745,7 +745,7 @@ describe("Database Overview: one zoom for every chart on the page", () => {
     expect(resetButtons()).toHaveLength(1);
 
     fireEvent.click(screen.getByTestId(PICKER_BUTTON_TEST_ID));
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Day" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Day" }));
     await flush();
 
     expect(pickerLabel()).toBe("Past 1 Day");

@@ -25,7 +25,7 @@ flowchart TB
     ack["Du bekræfter"] -.->|"stopper resten"| third
 ```
 
-De fleste beskeder kan bekræfte tilkaldet: e-mails, sms'er og beskeder i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har et bekræftelseslink, og et opkald beder dig trykke 1. Kan du ikke tage et tilkald, kan du eskalere det fra de samme beskeder, og et opkald beder dig trykke 2: politikken tilkalder straks sit næste niveau, og du bliver ikke tilkaldt om det igen. Se [Eskalér et tilkald](/docs/on-call/escalation-rules#eskalér-et-tilkald). Hvert tilkald, du får, står under **Brugerindstillinger → Vagtlogs**, hvor **Vis tidslinje** viser hver sendt besked, og hvad der blev af den, sådan som dens notifikationslog siger det: **Leveret** for en SMS, som operatøren har leveret, **Læst** for en WhatsApp-besked, du har åbnet, og **Ringer op**, mens et opkald stadig ringer.
+De fleste beskeder kan bekræfte tilkaldet: e-mails, sms'er og beskeder i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har et bekræftelseslink, og et opkald beder dig trykke 1. Kan du ikke tage et tilkald, kan du eskalere det fra de samme beskeder, og et opkald beder dig trykke 2: politikken tilkalder straks sit næste niveau, og du bliver ikke tilkaldt om det igen. Se [Eskalér et tilkald](/docs/on-call/escalation-rules#eskalér-et-tilkald). Hvert tilkald, du får, står under **Brugerindstillinger → Tilkaldelser og opkald → Vagtlogs**, hvor **Vis tidslinje** viser hver sendt besked, og hvad der blev af den, sådan som dens notifikationslog siger det: **Leveret** for en SMS, som operatøren har leveret, **Læst** for en WhatsApp-besked, du har åbnet, og **Ringer op**, mens et opkald stadig ringer.
 
 ### Hvad et opkald siger
 
@@ -44,9 +44,11 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Trykker du på en tast, som opkaldet ikke tilbød, for eksempel 3, # eller *, siger opkaldet "That key does nothing." og beder igen om en tast. Det sker højst to gange, lige så mange gange som opkaldet siger tasterne, når du ikke trykker på nogen; derefter afslutter en forkert tast opkaldet, og tilkaldet forbliver ubekræftet. Tasterne 1 og 2 virker, som de altid har gjort.
+Trykker du på en tast, som opkaldet ikke tilbød, for eksempel 3, # eller *, siger opkaldet "That key does nothing." og beder igen om en tast. Det sker højst to gange, lige så mange gange som opkaldet siger tasterne, når du ikke trykker på nogen; derefter afslutter en forkert tast opkaldet, og tilkaldet forbliver ubekræftet. Tasterne 1 og 2 virker, som de altid har gjort. Et opkald gennem jeres egen [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) tilbyder også 3, som løser det, tilkaldet handler om.
 
 Opkaldet nævner dit projekt. Et opkald, der ikke hører til et projekt, for eksempel en bekræftelseskode, nævner OneUptime eller det navn, din selvhostede installation bruger. En titel på mere end cirka 100 tegn afkortes efter et helt ord, og OneUptime gemmer hele titlen. Bogstaverne i et nummer som `INC-42` siges ét ad gangen, så stemmen aldrig læser dem som et ord.
+
+En Projektejer eller Projektadministrator kan vælge, hvad opkald siger i stedet for titlen, i **Besked til opkald**, sammenklappet under **Yderligere indstillinger** på **Projektindstillinger → Notifikationer → Notifikationskanaler**. En besked kan sige hændelsens eller advarslens `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` og `{{description}}`: med `{{severity}} on {{resourcesAffected}}. {{title}}.` siger opkaldet ovenfor "Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe." efter tasterne og igen sammen med dem. Resten af opkaldet, fra hvem det er fra til tasterne og farvel, forbliver OneUptimes, på opkaldets sprog; beskeden siges, som du skriver den. En sætning, der nævner noget, hændelsen eller advarslen ikke har, for eksempel en beskrivelse, springes over, og er der intet tilbage at sige, siger opkaldet titlen. Et opkald siger op til 150 tegn af beskeden og 100 af hver enkelt værdi, afkortet efter et helt ord, og udelader webadresser. Kortet viser opkaldet for en eksempelhændelse, mens du skriver. Gennem API'et er beskeden projektets `callMessageTemplate`.
 
 Et opkald er på det sprog, du bruger OneUptime på, når den Twilio-konto, det går ud gennem, taler med en af OneUptimes stemmer: alt, hvad det siger, svarene på dine taster medregnet, med en stemme på dit sprog, en kvindestemme, hvis kontoens stemme er en kvindestemme, og en mandsstemme, hvis den er en mandsstemme. Tasterne er de samme: 1 for at bekræfte, 2 for at eskalere. Et opkald gennem en konto, der beholder sin standardstemme, er på engelsk, og det samme er et opkald til en, der bruger OneUptime på persisk, som ingen stemme taler: se [Den stemme, opkaldene taler med](/docs/self-hosted/twilio-integration#den-stemme-opkaldene-taler-med).
 
@@ -54,12 +56,12 @@ Opkaldet, der bekræfter dit telefonnummer, er også på dit sprog: det siger si
 
 ## Én rækkefølge til alt
 
-**Brugerindstillinger → Sådan når man mig** åbner med din rækkefølge: nummererede trin, som hvert kald prøver efter tur, for hændelser, advarsler og episoder af enhver alvorlighed. Hvert trin er et tidspunkt, for eksempel med det samme eller efter 5 minutter, med de bekræftede metoder, der sendes samtidig da. Et senere trin sendes kun, hvis ingen har bekræftet kaldet inden da.
+**Brugerindstillinger → Sådan når man mig** åbner med din rækkefølge: nummererede trin, som hvert kald prøver efter tur, for hændelser, advarsler og episoder af enhver alvorlighed. Hvert trin er et tidspunkt, for eksempel med det samme eller efter 5 minutter, med de metoder, der sendes samtidig da. Et senere trin sendes kun, hvis ingen har bekræftet kaldet inden da.
 
 :::steps
 ### Tilføj en måde at nå dig på
 
-Klik på **Tilføj** ved et trin for at sende en af dine bekræftede metoder på trinnets tidspunkt, eller på **Tilføj trin** for at starte et nyt trin efter det sidste. Et nummer eller en adresse, der stadig venter på sin kode, står under **Ikke bekræftet endnu**, med **Bekræft**. Uden at forlade siden sender **Tilføj din telefon** under trinnene en kode til dit nummer, og når det er bekræftet, tilkalder nummeret dig via sms og telefonopkald; **Brug denne browser** og **Hent appen** tilføjer push på samme måde.
+Klik på **Tilføj** ved et trin for at sende en af dine bekræftede metoder på trinnets tidspunkt, eller på **Tilføj trin** for at starte et nyt trin efter det sidste. Et nummer eller en adresse, der stadig venter på sin kode, står under **Ikke bekræftet endnu**, med **Bekræft**. Et nummer til sms eller opkald, som en administrator har tilføjet for dig, kan komme på et trin, før du bekræfter det, markeret **Ikke bekræftet**, hvis din server tillader det: se [En kollegas regler](#en-kollegas-regler). Uden at forlade siden sender **Tilføj din telefon** under trinnene en kode til dit nummer, og når det er bekræftet, tilkalder nummeret dig via sms og telefonopkald; **Brug denne browser** og **Hent appen** tilføjer push på samme måde.
 
 ### Vælg, hvornår den bruges
 
@@ -70,7 +72,7 @@ Klik på et trins tidspunkt, for eksempel **Med det samme**, og vælg et andet, 
 Klik på **Gem ændringer**, som vises, så snart noget er ændret. Det skriver de samme regler i hvert kort på hver fane: de regler, du ville tilføje til hvert kort i hånden.
 :::
 
-**Test dine kald**, nederst på siden, sender dig et testkald gennem dem.
+**Test dine kald**, nederst på siden, sender dig et testkald gennem dem. Under **Alvorlighed** vælger du, hvilke af dem du vil teste: dem for hændelser, hændelsesepisoder, advarsler eller advarselsepisoder med en bestemt alvorsgrad.
 
 Når din server ikke kan sende e-mail, sms eller telefonopkald lige nu, er et trin af den slags markeret **Sendes ikke lige nu**, og siden siger én gang, hvem der kan sætte det op.
 
@@ -95,7 +97,7 @@ En alvorlighed, som dit projekt har arkiveret, kommer efter de andre, markeret m
 
 ## De regler, du starter med
 
-Hver metode, du bekræfter, får en regel på hvert kort på hver fane, sendt så snart du bliver tilkaldt. Din login-e-mail har dem fra den dag, du blev medlem, så et tilkald altid når dig. Bekræft et telefonnummer til sms, og hvert tilkald sender dig også en sms. Når dit projekt har en standardrækkefølge, følger en metode, du bekræfter, den i stedet: se [Standardrækkefølgen](#standardrækkefølgen).
+Hver metode, du bekræfter, får en regel på hvert kort på hver fane, sendt så snart du bliver tilkaldt. Din login-e-mail har dem fra den dag, du blev medlem, så et tilkald altid når dig. Bekræft et telefonnummer til sms, og hvert tilkald sender dig også en sms. En alvorlighed, du har slået fra med vilje, forbliver slået fra. Når dit projekt har en standardrækkefølge, følger en metode, du bekræfter, den i stedet: se [Standardrækkefølgen](#standardrækkefølgen).
 
 Det er en sikker start, og som regel for meget. Skær det ned til det, hver alvorlighed fortjener:
 
@@ -115,9 +117,9 @@ Med en standardrækkefølge får en metode, du bekræfter, en regel ved hvert af
 
 For at give den til medlemmer, der allerede har regler, bruger en administrator **Anvend standardrækkefølge** på siden Parathed: se [Anvend standardrækkefølgen](/docs/on-call/readiness#anvend-standardrækkefølgen). Hver af dem får én e-mail.
 
-For selv at følge den skal du klikke på **Start fra projektets standardrækkefølge** ved siden af **Anderledes for nogle alvorligheder**. Dine trin bliver standardens, med dine egne bekræftede metoder: en måde, du ikke har bekræftet, udelades og nævnes, og du beholder dine egne trin i stedet. Intet ændres, før du klikker på **Gem ændringer**.
+For selv at følge den skal du klikke på **Start fra projektets standardrækkefølge** ved siden af **Anderledes for nogle alvorligheder**. Dine trin bliver standardens, med dine egne bekræftede metoder eller et nummer markeret **Ikke bekræftet**, hvis din server tillader det: en måde, der endnu ikke kan nå dig, udelades og nævnes, og du beholder dine egne trin i stedet. Intet ændres, før du klikker på **Gem ændringer**.
 
-**Telefon for folk på vagt**, ved siden af, beder alle på vagt om at have et bekræftet nummer til sms, telefonopkald eller WhatsApp. Så længe du ikke har et, siger denne side det over **Tilføj din telefon**, og Parathed og Opsætningens tilstand nævner dig. Ingen bliver låst ude.
+**Telefon for folk på vagt**, ved siden af, beder alle på vagt om at have et bekræftet nummer til sms, telefonopkald eller WhatsApp, eller et nummer til sms eller opkald, der er markeret **Ikke bekræftet**, hvis din server tillader det. Så længe du ikke har et, siger denne side det over **Tilføj din telefon**, og Parathed og Opsætningens tilstand nævner dig. Ingen bliver låst ude.
 
 ## Tilføj en regel
 
@@ -128,7 +130,7 @@ Gå til **Brugerindstillinger → Sådan når man mig**, åbn fanen for den slag
 
 ### Vælg metoden
 
-Klik på **Tilføj notifikationsregel**. Vælg under **Notifikationsmetode** en af dine bekræftede metoder; en metode, du ikke har bekræftet, bliver ikke tilbudt.
+Klik på **Tilføj notifikationsregel**. Vælg under **Notifikationsmetode** en af dine bekræftede metoder; en metode, du ikke har bekræftet, bliver ikke tilbudt, undtagen et nummer til sms eller opkald, som en administrator har tilføjet, hvis din server tillader det: under dets navn står der **Tilføjet af administrator · Aktiv (Ikke bekræftet)**.
 
 ### Vælg, hvordan en push lyder
 
@@ -165,7 +167,7 @@ En alvorlighed, dit projekt tilføjer senere, får regler inden for få minutter
 Et tilkald, der alligevel ikke finder en regel, sendes til dine bekræftede metoder alligevel, og du får en e-mail om det; se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
 
 :::details Slå en alvorlighed fra med vilje
-API'et kan gemme en fravalgsregel, med `isOptOut` sat og uden metode: du bliver så slet ikke tilkaldt for den slags tilkald og den alvorlighed, og intet træder i stedet. Rækken viser **Slået lyd fra – notifikationer er slået fra for denne regel**, og at slette den slår tilkaldene til igen. En alvorlighed, der tilføjes senere, er også lydløs, når hver regel, du har på den fane, er et fravalg.
+API'et kan gemme en fravalgsregel, med `isOptOut` sat og uden metode: du bliver så slet ikke tilkaldt for den slags tilkald og den alvorlighed, og intet træder i stedet. Rækken viser **Slået lyd fra – notifikationer er slået fra for denne regel**, og at slette den slår tilkaldene til igen. Indtil du sletter den, får en metode, du bekræfter senere, ingen regel der. En alvorlighed, der tilføjes senere, er også lydløs, når hver regel, du har på den fane, er et fravalg.
 :::
 
 :::details Slå reserven fra for et helt projekt
@@ -175,6 +177,8 @@ En Projektejer, eller en person med **Manage Billing**, kan sætte projektets `d
 ## En kollegas regler
 
 Projektejere og Projektadministratorer kan se og ændre den samme side for alle i projektet: Under **Brugere** åbner de personen og derefter **Sådan når man mig** i sektionen **Vagt**. **Parathed**, lige ved siden af, viser, om hver alvorlighed når personen. Når en anden tilføjer, ændrer eller sletter dine regler, får du en e-mail om det, og hver ændring står i projektets revisionslog.
+
+De kan også tilføje et nummer til sms eller opkald for en person under **Notifikationsmetoder** lige ved siden af. Kun ejeren kan bekræfte det, men administratoren af en selvhostet server kan lade et kald nå det før da: se [Bekræft teammedlemmers telefonnumre](/docs/self-hosted/twilio-integration#5-bekræft-teammedlemmers-telefonnumre). Nummeret kan så komme på et trin uden at vente, markeret **Ikke bekræftet**, hvor det vælges og i dets trin, og når ejeren bekræfter det, forsvinder markeringen, og de trin, der nævner det, forbliver, som de er. Med den indstilling slået fra, som den altid er på OneUptime Cloud, når et kald først et nummer, når det er bekræftet, og et trin, der stadig nævner et ubekræftet nummer, er også markeret **Ikke bekræftet**, med årsagen til, at det ikke sendes.
 
 ## Fejlfinding
 

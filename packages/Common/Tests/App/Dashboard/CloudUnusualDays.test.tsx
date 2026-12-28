@@ -194,6 +194,57 @@ describe("which days, in what order", () => {
   });
 });
 
+describe("an account billed in another currency (#12585)", () => {
+  const inEuros: CloudCostAnomaly = anomaly({ amount: 414, usual: 92 });
+  const inDollars: CloudCostAnomaly = anomaly({ amount: 450, usual: 100 });
+
+  function euShop(withDollars: boolean): CloudAccountRow {
+    return row({
+      id: "10000000-0000-4000-8000-0000000000b3",
+      name: "eu-shop",
+      costSummary: summary({
+        currency: "EUR",
+        anomalies: [inEuros],
+        ...(withDollars
+          ? {
+              inUsd: {
+                monthToDate: 0,
+                lastMonth: 0,
+                monthFullDays: 0,
+                lastMonthToDate: 0,
+                projectedMonth: 0,
+                last30Days: 0,
+                topServices: [],
+                anomalies: [inDollars],
+              },
+            }
+          : {}),
+      }),
+    });
+  }
+
+  test("on a page in US dollars, its unusual days by the dollars its cloud converted its costs to", () => {
+    const rows: Array<CloudUnusualDayRow> = getCloudUnusualDayRows({
+      accounts: [euShop(true)],
+      currency: "USD",
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.account.name).toBe("eu-shop");
+    expect(rows[0]!.anomaly).toEqual(inDollars);
+  });
+
+  test("with no dollars from its cloud, none on a page in US dollars; on a page in euros, its own", () => {
+    expect(
+      getCloudUnusualDayRows({ accounts: [euShop(false)], currency: "USD" }),
+    ).toEqual([]);
+    expect(
+      getCloudUnusualDayRows({ accounts: [euShop(true)], currency: "EUR" })[0]!
+        .anomaly,
+    ).toEqual(inEuros);
+  });
+});
+
 describe("what a row says of its day", () => {
   test("how far above usual, in the reader's numbers; or that it usually costs nothing", () => {
     expect(

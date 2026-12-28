@@ -39,7 +39,7 @@ Web 推播通知仍然使用 VAPID 金鑰與 Web Push 通訊協定。
 
 ## 自架設定
 
-使用官方行動應用程式和預設中繼時，伺服器不需要 Expo 憑證。若要透過 Expo 直接投遞，請以適合你應用程式之 Expo 專案的憑證設定 `EXPO_ACCESS_TOKEN`。Web Push 需要 `VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY` 和 `VAPID_SUBJECT`。
+使用官方行動應用程式和預設中繼時，伺服器不需要 Expo 憑證。若要透過 Expo 直接投遞，請以適合你應用程式之 Expo 專案的憑證設定 `EXPO_ACCESS_TOKEN`。Web Push 需要 VAPID 金鑰組，OneUptime 會自行產生一組。
 
 | 變數 | Helm 值 | 預設值 | 作用 |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Web 推播通知仍然使用 VAPID 金鑰與 Web Push 通訊協定。
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | 空 | 用本伺服器的 `EXPO_ACCESS_TOKEN`，為其他 OneUptime 伺服器中繼行動推播。為空時，僅在 `BILLING_ENABLED` 為 `true` 時開啟。 |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | 空 | 瀏覽器訂閱時使用的金鑰組的公開部分。 |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | 空 | 私密部分，用於為每則 Web 推播簽署。 |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | 瀏覽器推播服務可以聯絡到你的聯絡位址。 |
+| `VAPID_SUBJECT` | `vapid.subject` | 空 | 瀏覽器推播服務可以聯絡到你的聯絡位址：一個 `https://` 位址，或 `mailto:` 加上一個電子郵件地址。空白表示 `https://` 加上你的 `HOST`。 |
 
-用 `npx web-push generate-vapid-keys` 產生一次 VAPID 金鑰組並妥善保存：以某個金鑰組訂閱的瀏覽器，會在金鑰組變更後收不到推播。
+只要兩個金鑰都是空的，OneUptime 就會自行產生金鑰組：`npm start` 會將一組寫入 `config.env`；在其他任何地方，例如 Kubernetes 上，OneUptime 會在第一次啟動時產生一組，並將它保存在自己的資料庫中，私密金鑰經過加密。若要使用你自己的金鑰組，請同時設定兩個金鑰。請妥善保存金鑰組：以某個金鑰組訂閱的瀏覽器，會在金鑰組變更後收不到推播。
 
 :::tabs
 @tab Docker Compose
@@ -135,7 +135,7 @@ vapid:
 - 透過推播規則進行的呼叫不會送出。此人的待命日誌會顯示 `Push notification not sent: Push notifications are turned off on this server.`
 - 待命就緒狀態會將推播裝置計為無法使用，備援傳送也會略過它們。唯一已驗證方式是推播裝置的人會顯示為無法連線。
 
-若要繼續透過手機聯絡到人員，請為你自己的應用程式或閘道新增一個 [自訂管道](/docs/self-hosted/custom-notification-channels)。每台 OneUptime 伺服器會在變更後 10 秒內重新讀取該開關。重新開啟推播後，裝置會在行動應用程式下次啟動時或從瀏覽器重新註冊。
+若要繼續透過手機聯絡到人員，請為你自己的應用程式或閘道新增一個 [自訂管道](/docs/self-hosted/custom-notification-channels)。每台 OneUptime 伺服器會在變更後 10 秒內重新讀取該開關。重新開啟推播後，裝置會在行動應用程式下次啟動時或從瀏覽器重新註冊。 Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## 重大值班警示（穿透靜音模式）
 
@@ -199,7 +199,7 @@ Android 會在頻道首次建立時凍結其設定，因此無法透過應用程
 
 ### 選擇警報聲
 
-重大呼叫會播放手機內建的重大警示聲音，除非值班人員另選一種。在應用程式中，**Settings > Notifications > Alarm sound** 會在開啟 Critical On-Call Alerts 後出現，提供五種為了叫醒人而設計的更響亮警報聲：Klaxon、Siren、Digital alarm、Smoke alarm，以及從輕柔開始、越來越響的 Rising alarm。每一種都可以先試聽再選擇。這項選擇屬於裝置，儲存在 `UserPush.criticalAlertSound` 中，測試通知也會播放它。
+重大呼叫會播放手機內建的重大警示聲音，除非值班人員另選一種。在應用程式中，**Settings > Notifications > Alarm Sound** 會在開啟 Critical On-Call Alerts 後出現，提供五種為了叫醒人而設計的更響亮警報聲：Klaxon、Siren、Digital alarm、Smoke alarm，以及從輕柔開始、越來越響的 Rising alarm。每一種都可以先試聽再選擇。這項選擇屬於裝置，儲存在 `UserPush.criticalAlertSound` 中，測試通知也會播放它。
 
 - **iOS**：呼叫會指定聲音，iOS 以同一畫面中選擇的音量，從應用程式中穿透靜音模式播放它：25%、50%、75% 或 100%（預設）。音量儲存在 `UserPush.criticalAlertVolume` 中。
 - **Android**：每種警報聲都有自己的通知頻道（`oncall_critical_klaxon`、`oncall_critical_siren` 等），因為 Android 會在頻道建立時固定其聲音。伺服器在所選警報聲的頻道上傳送呼叫，它會以手機的鬧鐘音量播放。
@@ -232,7 +232,7 @@ Android 會在頻道首次建立時凍結其設定，因此無法透過應用程
 - 在 **使用者設定 > 如何聯絡我** 中檢查該嚴重程度的待命規則：設為「一般」的推播規則會遵循手機的聲音設定，無論裝置上的開關如何
 - **iOS**：確認建置帶有 Apple 的重大警示權限（見上文），並且已在 iOS Settings > Notifications > OneUptime On-Call 下允許 Critical Alerts
 - **Android**：確認應用程式在 Settings > Notifications > Do Not Disturb access 下擁有勿擾存取權限
-- **Android**：如果你選擇了警報聲，它自己的通知頻道也必須獲准略過勿擾模式；未獲准時，應用程式的 Alarm sound 畫面會說明
+- **Android**：如果你選擇了警報聲，它自己的通知頻道也必須獲准略過勿擾模式；未獲准時，應用程式的 Alarm Sound 畫面會說明
 - 設定畫面會說明缺少的是哪一項；它會從作業系統讀回目前狀態，而不是相信應用程式上一次要求的內容，並把讀到的狀態告訴伺服器
 
 ### 標記為「未投遞」的推播
@@ -242,7 +242,7 @@ Expo 接受了推播，並不表示推播已到達裝置：Apple 或 Google 仍�
 - `DeviceNotRegistered`：行動應用程式已從裝置上移除，或其推播權杖已失效。請參閱下一節。
 - `MessageRateExceeded`：短時間內向裝置傳送了太多通知。之後送往它的推播會照常傳送。
 - `MessageTooBig`：通知超出了推播服務接受的大小。OneUptime 會縮短通知以符合大小，所以這種情況不應發生；如果發生了，請告訴我們。
-- `InvalidCredentials` 或 `MismatchSenderId`：傳送該推播的 Expo 專案的推播憑證無效。使用 `EXPO_ACCESS_TOKEN` 時，請檢查你的 Expo 專案的推播憑證；使用預設中繼時，請聯絡 OneUptime 支援。
+- `InvalidCredentials` 或 `MismatchSenderId`：傳送該推播的 Expo 專案的推播憑證無效。使用 `EXPO_ACCESS_TOKEN` 時，請檢查你的 Expo 專案的推播憑證；使用預設中繼時，請聯絡 OneUptime 支援。此後傳往該類手機的每則推播都會失敗，因此 Admin Dashboard 也會顯示推播失敗。
 
 當 Expo 當場拒絕推播時，推播記錄會立即給出原因。透過推播中繼也一樣：中繼會傳回 Expo 的錯誤代碼，而不是以伺服器錯誤回應。
 
@@ -258,7 +258,20 @@ Expo 接受了推播，並不表示推播已到達裝置：Apple 或 Google 仍�
 
 ### Admin Dashboard 顯示推播失敗
 
-當伺服器本身的推播通知不再送出時，Admin Dashboard 會顯示推播失敗：推播中繼、Expo Push 或 Web Push 拒絕了它們，或者無法連線。它會顯示從何時開始，以及得到了什麼回覆。只有一部裝置拒絕的推播，例如傳往已解除安裝之應用程式的推播，不計在內。一旦推播再次送出，推播就顯示為正常。傳送一則測試推播來確認。
+當伺服器本身的推播通知不再送出時，Admin Dashboard 會顯示推播失敗：推播中繼、Expo Push 或 Web Push 拒絕了它們，或者無法連線。當送達回條顯示 Apple 或 Google 拒絕了推播憑證時，即使 Expo 仍持續接受這些推播，它也會這樣顯示。它會顯示從何時開始，以及得到了什麼回覆或該怎麼做。只有一部裝置拒絕的推播，例如傳往已解除安裝之應用程式的推播，不計在內。一旦推播再次送出，推播就顯示為正常；若是憑證遭拒，則要等到送達回條顯示傳往該類手機（iPhone 或 Android）的推播已送達，大約在傳送後 15 分鐘。傳送一則測試推播來確認。
+
+## Air-Gapped Push with UnifiedPush
+
+Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+
+For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+
+1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
+2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
+3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
+4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+
+For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## 後續步驟
 

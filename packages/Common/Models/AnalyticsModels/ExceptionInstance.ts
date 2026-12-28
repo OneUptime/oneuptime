@@ -2,10 +2,12 @@ import AnalyticsBaseModel from "./AnalyticsBaseModel/AnalyticsBaseModel";
 import Route from "../../Types/API/Route";
 import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { mapKeysDefaultExpression } from "../../Types/AnalyticsDatabase/MapKeysColumn";
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import ObjectID from "../../Types/ObjectID";
@@ -13,6 +15,7 @@ import Permission from "../../Types/Permission";
 import Service from "../DatabaseModels/Service";
 import { SpanStatus } from "./Span";
 import ServiceType from "../../Types/Telemetry/ServiceType";
+import { attributeMapKeysSkipIndex } from "../../Types/AnalyticsDatabase/AttributeMapKeysIndex";
 
 @OperationalResource()
 @OwnedThrough("primaryEntityId", Service, { includeProjectScope: true })
@@ -82,6 +85,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
     const primaryEntityTypeColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "primaryEntityType",
+        codec: { codec: "ZSTD", level: 1 },
         isLowCardinality: true,
         title: "Service Type",
         description:
@@ -179,6 +183,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const exceptionTypeColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "exceptionType",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Exception Type",
       description: "Exception Type", // Examples: java.net.ConnectException; OSError; etc.
       required: false,
@@ -281,6 +286,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
     const spanStatusCodeColumn: AnalyticsTableColumn = new AnalyticsTableColumn(
       {
         key: "spanStatusCode",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Span Status Code",
         description: "Span Status Code",
         required: false,
@@ -311,6 +317,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const escapedColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "escaped",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Exception Escaped",
       description: "Exception Escaped", // SHOULD be set to true if the exception event is recorded at a point where it is known that the exception is escaping the scope of the span.
       required: false,
@@ -516,6 +523,14 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const fingerprintColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "fingerprint",
+      /*
+       * A hash, which LZ4 barely shrinks: 26.8 MB under it, 3.7 MB under
+       * ZSTD(1), per 500k exceptions (#12232). Every codec-less column of
+       * this table measured smaller under ZSTD(1) but the project, the
+       * resource and the environment, whose long runs LZ4 keeps smaller
+       * (TelemetryColumnCodecs.test.ts lists them).
+       */
+      codec: { codec: "ZSTD", level: 1 },
       title: "Fingerprint",
       description: "Fingerprint of the exception",
       required: true,
@@ -551,6 +566,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const spanNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "spanName",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Span Name",
       description: "Name of the span",
       required: false,
@@ -586,6 +602,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const releaseColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "release",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Release",
       description:
         "Service version / release from service.version resource attribute",
@@ -696,6 +713,11 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
       defaultValue: {},
       type: TableColumnType.MapStringString,
       mapKeysColumn: "attributeKeys",
+      /*
+       * A bloom filter over the map's own keys, beside idx_attribute_keys
+       * until attributeKeys is dropped (AttributeMapKeysIndex, #12623).
+       */
+      additionalSkipIndexes: [attributeMapKeysSkipIndex()],
       accessControl: {
         read: [
           Permission.ProjectOwner,
@@ -726,6 +748,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
       description: "Attribute keys extracted from attributes",
       required: true,
       defaultValue: [],
+      defaultExpression: mapKeysDefaultExpression("attributes"),
       type: TableColumnType.ArrayText,
       skipIndex: {
         name: "idx_attribute_keys",
@@ -919,13 +942,13 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
         ...scalarEntityKeyColumns,
         retentionDateColumn,
       ],
-      projections: [
-        {
-          name: "proj_exception_group",
-          query:
-            "SELECT projectId, primaryEntityId, fingerprint, exceptionType, count() AS cnt, max(time) AS last_seen GROUP BY projectId, primaryEntityId, fingerprint, exceptionType",
-        },
-      ],
+      /*
+       * No proj_exception_group (#12231): its all-time count per fingerprint
+       * answered no read, as each asks a window of time and is held to
+       * retentionDate. DropTraceByIdAndExceptionGroupProjections drops it
+       * where it was built.
+       */
+      projections: [],
       sortKeys: ["projectId", "time", "primaryEntityId", "fingerprint"],
       primaryKeys: ["projectId", "time", "primaryEntityId", "fingerprint"],
       partitionKey: "toYYYYMMDD(time)",
@@ -934,9 +957,20 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
        * big project's distinct exceptions spread across shards.
        */
       shardingKey: "cityHash64(projectId, fingerprint)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts, as on Span: an exception keeps the
+       * retention of its span, which is set per service and per status
+       * (`traces.byStatus`), and one day holds every project's exceptions.
+       * With the setting the longest-lived row of a part kept the rest of
+       * the day on disk as long (#12219).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      /*
+       * Rows expire one at a time, rounded up to the midnight after their
+       * retentionDate and lined up with their partition's day. See
+       * RetentionTtl.
+       */
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
       defaultSortColumn: "time",
     });
   }

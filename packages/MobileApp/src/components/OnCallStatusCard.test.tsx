@@ -5,8 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import OnCallStatusCard from "./OnCallStatusCard";
 import { ThemeProvider } from "../theme";
 import { darkColors, lightColors } from "../theme/colors";
-import { radius, spacing } from "../theme/tokens";
-import { withAlpha } from "../utils/color";
+import { elevation, radius, spacing } from "../theme/tokens";
 import type { OnCallDutySummary } from "../oncall/duty";
 import type { OnCallShift } from "../api/types";
 import { onAPhoneThatReads } from "../__tests__/phoneClock";
@@ -85,7 +84,7 @@ describe("OnCallStatusCard on duty", () => {
     );
 
     expect(screen.getByText("You're on call")).toBeTruthy();
-    expect(screen.getByText("ON CALL")).toBeTruthy();
+    expect(screen.getByText("On call")).toBeTruthy();
     expect(screen.getByText("Handoff in 3h")).toBeTruthy();
     expect(screen.getByText("Today 3:00 PM")).toBeTruthy();
   });
@@ -177,7 +176,7 @@ describe("OnCallStatusCard off duty", () => {
     );
 
     expect(screen.getByText("You're not on call")).toBeTruthy();
-    expect(screen.getByText("OFF CALL")).toBeTruthy();
+    expect(screen.getByText("Off call")).toBeTruthy();
     expect(screen.getByText("Next shift starts in 1d 2h")).toBeTruthy();
   });
 
@@ -191,7 +190,7 @@ describe("OnCallStatusCard off duty", () => {
 
   test("renders no handoff row at all when neither timestamp exists", async (): Promise<void> => {
     /*
-     * An empty meta row would leave two uppercase labels over blank space,
+     * An empty meta row would leave two labels over blank space,
      * which reads as a failed load rather than as "nothing scheduled".
      */
     await render(<OnCallStatusCard now={NOW} summary={summary()} />);
@@ -213,8 +212,8 @@ describe("OnCallStatusCard while loading", () => {
 
     expect(screen.getByText("Checking your duty status")).toBeTruthy();
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
-    expect(screen.getByText("CHECKING")).toBeTruthy();
+    expect(screen.queryByText("Off call")).toBeNull();
+    expect(screen.getByText("Checking")).toBeTruthy();
   });
 
   test("hides stale handoff information while status is being established", async (): Promise<void> => {
@@ -228,7 +227,7 @@ describe("OnCallStatusCard while loading", () => {
         isLoading
       />,
     );
-    expect(screen.queryByText("ON CALL")).toBeNull();
+    expect(screen.queryByText("On call")).toBeNull();
     expect(screen.queryByText("Handoff")).toBeNull();
   });
 });
@@ -283,12 +282,12 @@ describe("OnCallStatusCard when the duty read failed", () => {
     );
 
     expect(screen.getByText("Could not load your on-call status")).toBeTruthy();
-    expect(screen.getByText("STATUS UNKNOWN")).toBeTruthy();
+    expect(screen.getByText("Status unknown")).toBeTruthy();
     expect(
       screen.getByText(/could not confirm whether you are on call/i),
     ).toBeTruthy();
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
+    expect(screen.queryByText("Off call")).toBeNull();
     expect(screen.queryByText(/Next shift starts in/)).toBeNull();
     expect(screen.queryByText("Next shift")).toBeNull();
 
@@ -299,7 +298,7 @@ describe("OnCallStatusCard when the duty read failed", () => {
   test("offers no retry button when there is nothing to call", async (): Promise<void> => {
     await render(<OnCallStatusCard now={NOW} summary={summary()} isError />);
 
-    expect(screen.getByText("STATUS UNKNOWN")).toBeTruthy();
+    expect(screen.getByText("Status unknown")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
@@ -308,8 +307,8 @@ describe("OnCallStatusCard when the duty read failed", () => {
       <OnCallStatusCard now={NOW} summary={summary()} isLoading isError />,
     );
 
-    expect(screen.getByText("CHECKING")).toBeTruthy();
-    expect(screen.queryByText("STATUS UNKNOWN")).toBeNull();
+    expect(screen.getByText("Checking")).toBeTruthy();
+    expect(screen.queryByText("Status unknown")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
@@ -325,7 +324,11 @@ describe("OnCallStatusCard when the duty read failed", () => {
 });
 
 describe("OnCallStatusCard surfaces in light mode", () => {
-  test("on call is the filled hero, tinted from its label colour", async (): Promise<void> => {
+  test("on call sits on the card surface; the chip and icon say it in the on-call green", async (): Promise<void> => {
+    /*
+     * The whole card used to turn indigo. At 3am that was the brightest
+     * thing on the phone and it said no more than the chip does.
+     */
     await render(
       <OnCallStatusCard
         now={NOW}
@@ -337,21 +340,27 @@ describe("OnCallStatusCard surfaces in light mode", () => {
     );
 
     const card: Record<string, unknown> = flatStyle("oncall-status-card");
-    expect(card.backgroundColor).toBe(lightColors.actionPrimary);
+    expect(card.backgroundColor).toBe(lightColors.backgroundElevated);
+    expect(card.borderColor).toBe(lightColors.borderSubtle);
     expect(card.borderRadius).toBe(radius.lg);
     expect(card.padding).toBe(spacing.xl);
+    expect(card.boxShadow).toBe(elevation("card", false).boxShadow);
     expect(flatStyle("oncall-status-icon").backgroundColor).toBe(
-      withAlpha(lightColors.textInverse, 0.16),
+      lightColors.oncallActiveBg,
     );
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
-      withAlpha(lightColors.textInverse, 0.16),
+      lightColors.oncallActiveBg,
     );
+    expect(screen.getByText("On call")).toHaveStyle({
+      color: lightColors.oncallActive,
+    });
     expect(flatStyle("oncall-status-meta").borderTopColor).toBe(
-      withAlpha(lightColors.textInverse, 0.24),
+      lightColors.borderSubtle,
     );
     expect(screen.getByText("You're on call")).toHaveStyle({
-      color: lightColors.textInverse,
+      color: lightColors.textPrimary,
     });
+    expect(screen.queryByTestId("oncall-status-gradient")).toBeNull();
     expectNoHexAlphaColours();
   });
 
@@ -401,7 +410,7 @@ describe("OnCallStatusCard surfaces in light mode", () => {
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
       lightColors.statusWarningBg,
     );
-    expect(screen.getByText("STATUS UNKNOWN")).toHaveStyle({
+    expect(screen.getByText("Status unknown")).toHaveStyle({
       color: lightColors.statusWarning,
     });
   });
@@ -416,7 +425,7 @@ describe("OnCallStatusCard in dark mode", () => {
     mockColorScheme = "light";
   });
 
-  test("on call uses the dark fill with a dark label and no white wash", async (): Promise<void> => {
+  test("on call uses the dark card surface with the dark on-call green", async (): Promise<void> => {
     await render(
       <ThemeProvider>
         <OnCallStatusCard
@@ -431,29 +440,29 @@ describe("OnCallStatusCard in dark mode", () => {
     );
 
     expect(flatStyle("oncall-status-card").backgroundColor).toBe(
-      darkColors.actionPrimary,
+      darkColors.backgroundElevated,
     );
+    expect(screen.queryByTestId("oncall-status-gradient")).toBeNull();
     expect(screen.getByText("You're on call")).toHaveStyle({
-      color: darkColors.textInverse,
+      color: darkColors.textPrimary,
     });
     expect(screen.getByText("Handoff in 3h")).toHaveStyle({
-      color: darkColors.textInverse,
+      color: darkColors.textSecondary,
     });
     expect(flatStyle("oncall-status-icon").backgroundColor).toBe(
-      withAlpha(darkColors.textInverse, 0.16),
+      darkColors.oncallActiveBg,
     );
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
-      withAlpha(darkColors.textInverse, 0.16),
+      darkColors.oncallActiveBg,
     );
     expect(flatStyle("oncall-status-meta").borderTopColor).toBe(
-      withAlpha(darkColors.textInverse, 0.24),
+      darkColors.borderSubtle,
     );
 
     const colours: string[] = collectColours(screen.toJSON() as JsonNode);
     expect(colours.length).toBeGreaterThan(0);
     for (const colour of colours) {
       expect(colour.toUpperCase()).not.toContain("#FFFFFF");
-      expect(colour).not.toMatch(/rgba\(255, 255, 255/);
     }
     expectNoHexAlphaColours();
   });
@@ -495,7 +504,7 @@ describe("OnCallStatusCard in dark mode", () => {
     expect(screen.getByText("Checking your duty status")).toHaveStyle({
       color: darkColors.textPrimary,
     });
-    expect(screen.queryByText("ON CALL")).toBeNull();
+    expect(screen.queryByText("On call")).toBeNull();
     expect(flatStyle("oncall-status-card").backgroundColor).toBe(
       darkColors.backgroundElevated,
     );
@@ -519,7 +528,7 @@ describe("OnCallStatusCard in dark mode", () => {
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
       darkColors.statusWarningBg,
     );
-    expect(screen.getByText("STATUS UNKNOWN")).toHaveStyle({
+    expect(screen.getByText("Status unknown")).toHaveStyle({
       color: darkColors.statusWarning,
     });
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();

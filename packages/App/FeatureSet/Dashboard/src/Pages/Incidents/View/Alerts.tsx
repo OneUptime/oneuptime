@@ -1,4 +1,5 @@
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import Includes from "Common/Types/BaseDatabase/Includes";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
@@ -18,10 +19,14 @@ import {
 } from "Common/UI/Components/ModelTable/BaseModelTable";
 import IncidentAlert from "Common/Models/DatabaseModels/IncidentAlert";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import AlertElement from "../../../Components/Alert/Alert";
+import MonitorElement from "../../../Components/Monitor/Monitor";
 import UserElement from "../../../Components/User/User";
+import OneUptimeDate from "Common/Types/Date";
 import {
   createIncidentAlertLink,
   fetchAlertLinkOptions,
@@ -74,14 +79,36 @@ const IncidentViewAlerts: FunctionComponent<
    */
   const [alertStates, setAlertStates] = useState<AlertState[]>([]);
 
+  /*
+   * The linked alerts' severity and monitor, read on the alerts themselves.
+   * A link row reads of its alert only what every reader of the link reads
+   * - its number, title and state - and the link is read by incident roles
+   * who may read no alert, and follows the incident's labels and owners,
+   * not the alert's. An alert's severity and monitor are the alert's own:
+   * the server refuses a read of the links that asks for them. Read from
+   * the alerts, they follow the alert's own read (labels, owners, privacy),
+   * as an episode's members do (FetchEpisodeMembers), and come with the
+   * severity's name and color and the monitor's name, as the alerts list
+   * shows them.
+   */
+  const [linkedAlertsById, setLinkedAlertsById] = useState<
+    Record<string, Alert>
+  >({});
+
   useEffect(() => {
     const fetchStates: () => Promise<void> = async (): Promise<void> => {
+      const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+      if (!projectId) {
+        return;
+      }
+
       try {
         const result: ListResult<AlertState> =
           await ModelAPI.getList<AlertState>({
             modelType: AlertState,
             query: {
-              projectId: ProjectUtil.getCurrentProjectId()!,
+              projectId: projectId,
             },
             limit: LIMIT_PER_PROJECT,
             skip: 0,
@@ -101,7 +128,7 @@ const IncidentViewAlerts: FunctionComponent<
       }
     };
 
-    fetchStates();
+    void fetchStates();
   }, []);
 
   const getStateById: (
@@ -116,6 +143,74 @@ const IncidentViewAlerts: FunctionComponent<
     return alertStates.find((state: AlertState) => {
       return state._id?.toString() === stateIdStr;
     });
+  };
+
+  const getLinkedAlert: (item: IncidentAlert) => Alert | undefined = (
+    item: IncidentAlert,
+  ): Alert | undefined => {
+    const alertId: string = item.alert?._id?.toString() || "";
+
+    return alertId ? linkedAlertsById[alertId] : undefined;
+  };
+
+  const loadLinkedAlerts: (links: Array<IncidentAlert>) => void = (
+    links: Array<IncidentAlert>,
+  ): void => {
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+    if (!projectId) {
+      return;
+    }
+
+    const ids: Array<ObjectID> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const link of links) {
+      const idStr: string = link.alert?._id?.toString() || "";
+      if (idStr && !seen.has(idStr)) {
+        seen.add(idStr);
+        ids.push(new ObjectID(idStr));
+      }
+    }
+
+    if (ids.length === 0) {
+      return;
+    }
+
+    ModelAPI.getList<Alert>({
+      modelType: Alert,
+      query: {
+        projectId: projectId,
+        _id: new Includes(ids),
+      },
+      limit: ids.length,
+      skip: 0,
+      select: {
+        _id: true,
+        alertSeverity: {
+          _id: true,
+          name: true,
+          color: true,
+        },
+        monitor: {
+          _id: true,
+          name: true,
+        },
+      },
+      sort: {},
+    })
+      .then((result: ListResult<Alert>) => {
+        const next: Record<string, Alert> = {};
+        for (const alert of result.data) {
+          if (alert._id) {
+            next[alert._id.toString()] = alert;
+          }
+        }
+        setLinkedAlertsById(next);
+      })
+      .catch(() => {
+        // A reader who may not read alerts sees no severity or monitor.
+      });
   };
 
   const getAlertNumber: (item: IncidentAlert) => string = (
@@ -195,6 +290,9 @@ const IncidentViewAlerts: FunctionComponent<
         }}
         noItemsMessage="No alerts are linked to this incident."
         showRefreshButton={true}
+        onFetchSuccess={(data: Array<IncidentAlert>) => {
+          loadLinkedAlerts(data);
+        }}
         actionButtons={[
           {
             title: "View Alert",
@@ -284,6 +382,86 @@ const IncidentViewAlerts: FunctionComponent<
             },
             getExportValue: (item: IncidentAlert): string => {
               return getStateById(item.alert?.currentAlertStateId)?.name || "";
+            },
+          },
+          {
+            // The alert, to find its severity among the alerts read (getLinkedAlert).
+            field: {
+              alert: {
+                _id: true,
+              },
+            },
+            title: "Severity",
+            type: FieldType.Element,
+            getElement: (item: IncidentAlert): ReactElement => {
+              const severity: AlertSeverity | undefined =
+                getLinkedAlert(item)?.alertSeverity;
+              if (!severity) {
+                return <TableEmptyValue />;
+              }
+              return (
+                <Pill
+                  isMinimal={true}
+                  color={severity.color || Black}
+                  text={severity.name || "Unknown"}
+                  isUserContent={isRecordNameAsWritten(
+                    StateListType.AlertSeverity,
+                    severity.name,
+                  )}
+                />
+              );
+            },
+            getExportValue: (item: IncidentAlert): string => {
+              return getLinkedAlert(item)?.alertSeverity?.name || "";
+            },
+          },
+          {
+            // The alert, to find its monitor among the alerts read (getLinkedAlert).
+            field: {
+              alert: {
+                _id: true,
+              },
+            },
+            title: "Monitor",
+            type: FieldType.Element,
+            getElement: (item: IncidentAlert): ReactElement => {
+              const monitor: Monitor | undefined =
+                getLinkedAlert(item)?.monitor;
+              if (!monitor) {
+                return <TableEmptyValue />;
+              }
+              return <MonitorElement monitor={monitor} />;
+            },
+            getExportValue: (item: IncidentAlert): string => {
+              return getLinkedAlert(item)?.monitor?.name || "";
+            },
+          },
+          {
+            field: {
+              alert: {
+                createdAt: true,
+              },
+            },
+            title: "Alert Created",
+            type: FieldType.Element,
+            getElement: (item: IncidentAlert): ReactElement => {
+              if (!item.alert?.createdAt) {
+                return <TableEmptyValue />;
+              }
+              return (
+                <>
+                  {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                    item.alert.createdAt,
+                  )}
+                </>
+              );
+            },
+            getExportValue: (item: IncidentAlert): string => {
+              return item.alert?.createdAt
+                ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                    item.alert.createdAt,
+                  )
+                : "";
             },
           },
           {

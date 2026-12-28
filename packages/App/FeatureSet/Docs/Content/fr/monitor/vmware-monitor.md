@@ -86,7 +86,7 @@ Cliquez sur **Créer un moniteur**. OneUptime ouvre la page du moniteur et l'év
 | **Plage temporelle** | Tous | La fenêtre glissante que lit la requête, de **Past 1 Minute** à **Past 365 Days**. Un nouveau moniteur commence à **5 dernières minutes** ; les modèles définissent la leur. |
 | **Sélectionner les métriques** | Avancé | Le constructeur de requêtes : **Métrique**, **Agréger par**, **Filtrer par attributs**, **Regrouper par**, plus **Ajouter une métrique** et **Ajouter une formule** pour combiner des requêtes. |
 
-vCenter est lu une fois par intervalle de collecte, 2 minutes par défaut, donc une fenêtre de 1 minute peut ne contenir aucun échantillon. Gardez une fenêtre de 5 minutes ou plus, et plus longue si vous avez augmenté l'intervalle de collecte pour un grand inventaire.
+vCenter est lu une fois par intervalle de collecte, 2 minutes par défaut, donc une fenêtre de 1 minute peut ne contenir aucun échantillon. Gardez une fenêtre de 5 minutes ou plus, et plus longue que l'intervalle de collecte de l'agent si vous l'avez augmenté pour un grand inventaire. Quand une [sonde collecte le vCenter](/docs/telemetry/vmware-agentless) moins souvent que toutes les 5 minutes, la fenêtre peut rester telle quelle : une vérification entre deux collectes ne change rien, et **vCenter Stopped Reporting** se déclenche quand deux collectes de suite manquent.
 
 ## Attributs d'identité
 
@@ -312,7 +312,7 @@ Un moniteur que vous ne construisez pas à partir d'un modèle commence avec deu
 | 2 | Vérifier si _nom du moniteur_ est en ligne | La première requête a des données | Marque le moniteur **Opérationnel**. |
 
 > [!IMPORTANT]
-> Une valeur de `0` est une donnée : une métrique souvent nulle, comme les redémarrages ou les erreurs, ne met pas le moniteur hors ligne. Pour être alerté sur une valeur, partez d'un modèle ou ajoutez un critère avec un seuil. Quand aucune donnée n'arrive et qu'aucun critère ne correspond, le moniteur garde son statut et les incidents ouverts restent ouverts : le silence n'est pas un rétablissement. Le temps où OneUptime lui-même ne recevait rien ne compte jamais comme une absence de données : une vérification dont la fenêtre en contient attend, comme l'explique [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving).
+> Une valeur de `0` est une donnée : une métrique souvent nulle, comme les redémarrages ou les erreurs, ne met pas le moniteur hors ligne. Pour être alerté sur une valeur, partez d'un modèle ou ajoutez un critère avec un seuil. Quand aucune donnée n'arrive et qu'aucun critère ne correspond, le moniteur garde son statut et les incidents ouverts restent ouverts : le silence n'est pas un rétablissement. Il en va de même pour une ressource qui devient silencieuse alors que d'autres envoient des données, jusqu'à ce qu'elle en envoie de nouveau, soit archivée ou soit restée silencieuse pendant 24 heures. Le temps où OneUptime lui-même ne recevait rien ne compte jamais comme une absence de données : une vérification dont la fenêtre en contient attend, comme l'explique [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Terraform
 

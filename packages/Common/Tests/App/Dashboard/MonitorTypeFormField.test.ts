@@ -108,10 +108,19 @@ describe("getMonitorTypeFormField", () => {
   });
 
   /*
-   * Profiles and Server have no configuration form on Create Monitor, so the
-   * catalog does not offer them - and neither may the common types.
+   * Server is legacy and no longer offered on Create Monitor, so neither the
+   * categorized catalog nor the common types may offer it.
    */
-  test("never offers a type Create Monitor cannot configure", () => {
+  test("never offers legacy Server on Create Monitor", () => {
+    const catalogValues: Array<string> = (
+      field.cardSelectOptions as Array<CardSelectOptionGroup>
+    ).flatMap((group: CardSelectOptionGroup): Array<string> => {
+      return group.options.map((option: CardSelectOption): string => {
+        return option.value;
+      });
+    });
+
+    expect(catalogValues).not.toContain(MonitorType.Server);
     expect(MONITOR_TYPE_CATALOG.commonOptionValues).not.toContain(
       MonitorType.Profiles,
     );

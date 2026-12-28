@@ -7,7 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import React, { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import ScrubRuleReadersApi from "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/FieldReaders/ScrubRuleReadersApi";
@@ -130,6 +130,7 @@ beforeEach(() => {
     days: 7,
     isChecked: true,
     rules: [],
+    rulesOfDeletedServices: [],
   });
 });
 
@@ -459,6 +460,49 @@ describe.each([
 
       render(<>{column.getElement!(new model())}</>);
       expect(screen.getByText("Project-wide")).toBeInTheDocument();
+    });
+
+    /*
+     * A rule outlives the service it is for (#20395): it scrubs what still
+     * arrives under the service's name.
+     */
+    test("says that the service a rule is for is deleted, never that the rule is for every one", async () => {
+      const ruleId: string = "9d9d9d9d-0000-4000-8000-0000000000d4";
+      const rule: LogScrubRule = new model();
+
+      rule._id = ruleId;
+      rule.serviceId = new ObjectID(SERVICE_ID);
+      jest.spyOn(ScrubRuleValueCountsApi, "getCounts").mockResolvedValue({
+        since: "",
+        days: 7,
+        isChecked: false,
+        rules: [],
+        rulesOfDeletedServices: [
+          { scrubRuleId: ruleId, serviceName: "checkout" },
+        ],
+      });
+
+      const props: ModelTableProps<LogScrubRule> = renderPage();
+
+      // Until its name is read, and where the server keeps none.
+      render(<>{scopeColumn(props).getElement!(rule)}</>);
+      expect(screen.getByText("A deleted service")).toBeInTheDocument();
+      expect(screen.queryByText("Project-wide")).not.toBeInTheDocument();
+
+      await act(async (): Promise<void> => {
+        props.onFetchSuccess!([rule], 1);
+      });
+      await waitFor(() => {
+        expect(
+          scopeColumn(mockTableProps!).getElement!(rule).props,
+        ).toMatchObject({ deletedServiceName: "checkout" });
+      });
+      render(<>{scopeColumn(mockTableProps!).getElement!(rule)}</>);
+      expect(screen.getByText("checkout (deleted)")).toBeInTheDocument();
+      expect(ScrubRuleValueCountsApi.getCounts).toHaveBeenCalledWith({
+        signal,
+        scrubRuleIds: [ruleId],
+      });
     });
 
     test("reads the whole rule, whichever columns are shown, for Enable's question", () => {

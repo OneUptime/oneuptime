@@ -284,13 +284,13 @@ describe("ShiftRemindersCard", () => {
     expect(String(query["userId"])).toBe(USER_ID.toString());
     expect(call["select"]).toEqual({ _id: true, minutesBeforeShift: true });
 
-    // The reminders card points at Notification Settings for the channels.
+    // The reminders card points straight at the On-Call tab of Notification Settings.
     const expectedRoute: Route = RouteUtil.populateRouteParams(
       RouteMap[PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS] as Route,
-    );
+    ).addQueryParams({ tab: "on-call" });
     expect(
       screen.getByText("Choose how reminders reach you").closest("a"),
-    ).toHaveAttribute("href", expectedRoute.toString());
+    ).toHaveAttribute("href", `${expectedRoute.toString()}#shift-reminders`);
   });
 
   test("clicking an unlit chip creates exactly that row, letting the service default userId", async () => {

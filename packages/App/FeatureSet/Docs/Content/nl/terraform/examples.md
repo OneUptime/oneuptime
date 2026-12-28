@@ -1,6 +1,6 @@
 # Voorbeelden
 
-Kant-en-klare configuraties voor de resources waarmee de meeste projecten beginnen. Elk blok werkt zoals het is bovenop de provider-instelling hieronder, en de meeste komen uit de end-to-endtests van de provider, die ze bij elke wijziging op een echte OneUptime toepassen.
+Kant-en-klare configuraties voor de resources waarmee de meeste projecten beginnen. Elk blok werkt zoals het is bovenop de provider-instelling hieronder, behalve bij _Een eigen domein_, waar je tussen twee keer toepassen een TXT-record toevoegt. De meeste komen uit de end-to-endtests van de provider, die ze bij elke wijziging op een echte OneUptime toepassen.
 
 :::cards
 - [Monitoren](#monitoren): Website-, API-, ping-, poort-, SSL-certificaat-, heartbeat- en handmatige monitoren.
@@ -474,11 +474,25 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### Een eigen domein
 
-Drie resources werken samen: een domein van je project, de statuspagina en het domein van de statuspagina dat ze verbindt. De server vult `full_domain` en het CNAME-verificatietoken in: stel ze niet in. De end-to-endtests `12-status-page-domain` en `25-status-page-with-domain` passen deze opzet toe:
+Drie resources werken samen: een domein van je project, de statuspagina en het domein van de statuspagina dat ze verbindt. De server vult `full_domain` en het CNAME-verificatietoken in: stel ze niet in. Een statuspagina neemt alleen een geverifieerd domein aan, dus pas je de opzet in twee stappen toe. De eerste maakt het domein aan en toont de tekst die het verifieert:
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
+}
+
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+Voeg bij je DNS-provider een TXT-record met deze tekst aan het domein toe. Zet daarna `is_verified = true`, voeg het domein van de statuspagina toe en voer `terraform apply` opnieuw uit:
+
+```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
 }
 
 resource "oneuptime_status_page_domain" "status" {
@@ -493,7 +507,9 @@ output "status_page_address" {
 }
 ```
 
-Een nieuw domein moet de DNS-verificatie doorstaan voordat de statuspagina erop antwoordt.
+OneUptime zoekt het TXT-record tijdens deze uitvoering op. Is het er nog niet, dan stopt de uitvoering en zegt ze welk record ontbreekt: voer haar opnieuw uit zodra je DNS-provider het heeft gepubliceerd. Een geverifieerd domein blijft geverifieerd, wat de configuratie ook zegt.
+
+De statuspagina antwoordt op het adres zodra ook het CNAME-record er is: zie [Statuspagina – branding en domeinen](/docs/status-pages/branding-and-domains).
 
 ## Teams en bereikbaarheid
 

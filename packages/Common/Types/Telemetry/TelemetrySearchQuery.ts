@@ -1,4 +1,5 @@
 import EndsWith from "../BaseDatabase/EndsWith";
+import EqualTo from "../BaseDatabase/EqualTo";
 import GreaterThan from "../BaseDatabase/GreaterThan";
 import GreaterThanOrEqual from "../BaseDatabase/GreaterThanOrEqual";
 import Includes from "../BaseDatabase/Includes";
@@ -429,6 +430,17 @@ const splitList: SplitListFunction = (inner: string): Array<string> => {
     });
 };
 
+// Whether a value is written as a list: `(a OR b)` or `[a, b]`.
+const isBracketedList: (trimmed: string) => boolean = (
+  trimmed: string,
+): boolean => {
+  return (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith("(") && trimmed.endsWith(")")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]")))
+  );
+};
+
 /**
  * Parse the value half of a `key:value` token into a predicate.
  *
@@ -504,11 +516,7 @@ export const parseSearchValue: ParseSearchValueFunction = (
     return build(SearchValueOperator.LessThan, stripQuotes(trimmed.slice(1)));
   }
 
-  const isBracketedList: boolean =
-    (trimmed.startsWith("(") && trimmed.endsWith(")")) ||
-    (trimmed.startsWith("[") && trimmed.endsWith("]"));
-
-  if (isBracketedList && trimmed.length >= 2) {
+  if (isBracketedList(trimmed)) {
     const entries: Array<string> = splitList(trimmed.slice(1, -1));
 
     /*
@@ -715,6 +723,7 @@ const parseNumericOrString: ParseNumericOrStringFunction = (
 
 export type SearchQueryValue =
   | string
+  | EqualTo<string>
   | Search<string>
   | NotEqual<string>
   | NotContains<string>
@@ -1055,28 +1064,47 @@ type CompileAttributeChipValuesFunction = (
  *  - one value        → that predicate
  *  - several literals → `IN (...)`, which the database resolves by hash
  *  - several globs    → one Wildcard carrying all of them (an OR of ILIKEs)
- *  - anything mixed   → the predicates AND-ed, the only reading a flat map
- *                       slot can express for unlike operators
+ *  - anything else    → AND-ed with those and with each other: an operator,
+ *                       and a value in brackets, which `(a* OR b*)` is typed
+ *                       as and a saved view writes a pattern of its own as
+ *                       (queryValueToChipValues)
  */
 export const compileAttributeChipValues: CompileAttributeChipValuesFunction = (
   values: Array<string>,
 ): SearchQueryValue | Array<SearchQueryValue> | undefined => {
-  const meaningful: Array<string> = values.filter((value: string) => {
-    return value.length > 0;
-  });
+  const alternatives: Array<SearchValuePredicate> = [];
+  const others: Array<SearchValuePredicate> = [];
 
-  if (meaningful.length === 0) {
-    return undefined;
+  for (const value of values) {
+    if (value.length === 0) {
+      continue;
+    }
+
+    const predicate: SearchValuePredicate = parseSearchValue(value);
+    const isAlternative: boolean =
+      !isBracketedList(value.trim()) &&
+      (predicate.operator === SearchValueOperator.Equals ||
+        predicate.operator === SearchValueOperator.Wildcard);
+
+    (isAlternative ? alternatives : others).push(predicate);
   }
 
-  const predicates: Array<SearchValuePredicate> = meaningful.map(
-    (value: string) => {
-      return parseSearchValue(value);
-    },
+  return joinAttributeConditions(
+    compileAlternatives(alternatives),
+    ...others.map(predicateToQueryValue),
   );
+};
 
-  if (predicates.length === 1) {
-    return predicateToQueryValue(predicates[0]!);
+type CompileAlternativesFunction = (
+  predicates: Array<SearchValuePredicate>,
+) => SearchQueryValue | undefined;
+
+// Literals and globs, any one of which a row may hold.
+const compileAlternatives: CompileAlternativesFunction = (
+  predicates: Array<SearchValuePredicate>,
+): SearchQueryValue | undefined => {
+  if (predicates.length < 2) {
+    return predicates.map(predicateToQueryValue)[0];
   }
 
   const everyEquals: boolean = predicates.every(
@@ -1093,31 +1121,144 @@ export const compileAttributeChipValues: CompileAttributeChipValuesFunction = (
     );
   }
 
-  const everyEqualsOrGlob: boolean = predicates.every(
-    (predicate: SearchValuePredicate) => {
-      return (
-        predicate.operator === SearchValueOperator.Equals ||
-        predicate.operator === SearchValueOperator.Wildcard
-      );
+  return new Wildcard(
+    predicates.flatMap((predicate: SearchValuePredicate) => {
+      /*
+       * A literal joins the glob list as an inert glob, so an OR that mixes
+       * `abc` with `a*` still evaluates as one disjunction.
+       */
+      return predicate.operator === SearchValueOperator.Wildcard
+        ? globsOf(predicate)
+        : [escapeWildcards(predicate.value)];
+    }),
+  );
+};
+
+// A condition as a page or a search holds it: a page may pin a number.
+type AttributeCondition = SearchQueryValue | number | boolean;
+
+type JoinAttributeConditionsFunction = (
+  ...conditions: Array<
+    AttributeCondition | Array<AttributeCondition> | undefined
+  >
+) => SearchQueryValue | Array<SearchQueryValue> | undefined;
+
+/**
+ * Every condition on one attribute, as the one value a query holds for it: a
+ * row has to meet all of them. `@k:>=500 @k:<=599` is a range, `@k:a* @k:*z`
+ * a two-sided pattern, and a chip applies beside what is typed for its
+ * attribute.
+ *
+ * The server reads a list as "all of these" when each of its entries is an
+ * operator, and as "any of these" otherwise, so a plain text joins the list
+ * as an EqualTo. A condition given twice is one condition, and one that
+ * leaves out values which the others rule out already adds nothing.
+ */
+export const joinAttributeConditions: JoinAttributeConditionsFunction = (
+  ...conditions: Array<
+    AttributeCondition | Array<AttributeCondition> | undefined
+  >
+): SearchQueryValue | Array<SearchQueryValue> | undefined => {
+  const byContent: Map<string, SearchQueryValue> = new Map<
+    string,
+    SearchQueryValue
+  >();
+
+  for (const condition of conditions.flat()) {
+    if (condition === undefined) {
+      continue;
+    }
+
+    const value: SearchQueryValue =
+      typeof condition === "object" ? condition : String(condition);
+    const content: string = JSON.stringify(asOperator(value));
+
+    if (!byContent.has(content)) {
+      byContent.set(content, value);
+    }
+  }
+
+  const all: Array<SearchQueryValue> = Array.from(byContent.values());
+  const needed: Array<SearchQueryValue> = all.filter(
+    (condition: SearchQueryValue): boolean => {
+      return !isLeftOutAlready(condition, all);
     },
   );
 
-  if (everyEqualsOrGlob) {
-    return new Wildcard(
-      predicates.flatMap((predicate: SearchValuePredicate) => {
-        /*
-         * A literal joins the glob list as an inert glob, so an OR that mixes
-         * `abc` with `a*` still evaluates as one disjunction.
-         */
-        return predicate.operator === SearchValueOperator.Wildcard
-          ? globsOf(predicate)
-          : [escapeWildcards(predicate.value)];
-      }),
-    );
+  return needed.length < 2 ? needed[0] : needed.map(asOperator);
+};
+
+// A condition as a list of conditions holds it.
+const asOperator: (condition: SearchQueryValue) => SearchQueryValue = (
+  condition: SearchQueryValue,
+): SearchQueryValue => {
+  return typeof condition === "string"
+    ? new EqualTo<string>(condition)
+    : condition;
+};
+
+type ConditionValuesFunction = (
+  condition: SearchQueryValue,
+) => Array<string> | undefined;
+
+// The values a condition keeps, when it names each of them.
+const getKeptValues: ConditionValuesFunction = (
+  condition: SearchQueryValue,
+): Array<string> | undefined => {
+  if (typeof condition === "string") {
+    return [condition];
   }
 
-  return predicates.map((predicate: SearchValuePredicate) => {
-    return predicateToQueryValue(predicate);
+  if (condition instanceof EqualTo) {
+    return [String(condition.value ?? "")];
+  }
+
+  return condition instanceof Includes
+    ? condition.values.map(String)
+    : undefined;
+};
+
+// The values a condition leaves out, when that is all it does.
+const getLeftOutValues: ConditionValuesFunction = (
+  condition: SearchQueryValue,
+): Array<string> | undefined => {
+  if (condition instanceof NotEqual) {
+    return [String(condition.value ?? "")];
+  }
+
+  return condition instanceof IncludesNone
+    ? condition.values.map(String)
+    : undefined;
+};
+
+type IsLeftOutAlreadyFunction = (
+  condition: SearchQueryValue,
+  others: Array<SearchQueryValue>,
+) => boolean;
+
+/*
+ * Whether a condition leaves out only values that another one does not keep:
+ * beside "k is a", "k is not b" says nothing more.
+ */
+const isLeftOutAlready: IsLeftOutAlreadyFunction = (
+  condition: SearchQueryValue,
+  others: Array<SearchQueryValue>,
+): boolean => {
+  const leftOut: Array<string> | undefined = getLeftOutValues(condition);
+
+  if (!leftOut) {
+    return false;
+  }
+
+  return others.some((other: SearchQueryValue): boolean => {
+    const kept: Array<string> | undefined = getKeptValues(other);
+
+    return (
+      kept !== undefined &&
+      !kept.some((value: string): boolean => {
+        return leftOut.includes(value);
+      })
+    );
   });
 };
 
@@ -1172,6 +1313,35 @@ const comparisonChip: ComparisonChipFunction = (
   );
 };
 
+// Whether a condition keeps the values or patterns that it names.
+const keepsValuesOrPatterns: (condition: unknown) => boolean = (
+  condition: unknown,
+): boolean => {
+  return (
+    condition instanceof EqualTo ||
+    condition instanceof Includes ||
+    condition instanceof Wildcard ||
+    condition instanceof StartsWith ||
+    condition instanceof EndsWith
+  );
+};
+
+/*
+ * A condition's chips as one, in brackets. One of them that holds what
+ * separates the entries of a list has no such spelling: they stay as they are.
+ */
+const asOneChip: (chips: Array<string>) => Array<string> = (
+  chips: Array<string>,
+): Array<string> => {
+  const isListable: boolean =
+    chips.length > 0 &&
+    chips.every((chip: string): boolean => {
+      return splitOnListSeparators(chip).length === 1;
+    });
+
+  return isListable ? [`(${chips.join(" OR ")})`] : chips;
+};
+
 /**
  * The inverse of {@link compileAttributeChipValues}: turn a stored attribute
  * predicate back into the chip values that would produce it.
@@ -1188,8 +1358,20 @@ export const queryValueToChipValues: QueryValueToChipValuesFunction = (
   }
 
   if (Array.isArray(value)) {
+    /*
+     * A row has to meet every condition of the list, and may hold any one of
+     * the plain chips of a key: two conditions that keep values or patterns
+     * (`@k:a* @k:*z`) are a bracketed chip each, which keeps them two.
+     */
+    const isOneOfSeveral: boolean =
+      value.filter(keepsValuesOrPatterns).length > 1;
+
     return value.flatMap((entry: unknown) => {
-      return queryValueToChipValues(entry);
+      const chips: Array<string> = queryValueToChipValues(entry);
+
+      return isOneOfSeveral && keepsValuesOrPatterns(entry)
+        ? asOneChip(chips)
+        : chips;
     });
   }
 
@@ -1199,6 +1381,11 @@ export const queryValueToChipValues: QueryValueToChipValuesFunction = (
 
   if (typeof value === "number" || typeof value === "boolean") {
     return [String(value)];
+  }
+
+  // A plain value beside another condition (joinAttributeConditions).
+  if (value instanceof EqualTo) {
+    return queryValueToChipValues(value.value);
   }
 
   if (value instanceof Wildcard || value instanceof NotWildcard) {

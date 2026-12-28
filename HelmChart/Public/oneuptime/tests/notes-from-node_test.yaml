@@ -1,0 +1,138 @@
+# What templates/NOTES.txt says of an upgrade from a Node.js release (#17073):
+# its servers and this release's run side by side while the pods are replaced,
+# who runs the scheduled jobs meanwhile, and the command that lists the pods
+# that run them, so that an old one left behind is seen.
+suite: the notes on an upgrade from a Node.js release
+release:
+  name: ou
+  namespace: oneuptime
+  upgrade: true
+templates:
+  - templates/NOTES.txt
+tests:
+  - it: names the pods that run the scheduled jobs when the live version is a Node.js one
+    kubernetesProvider: &node
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: istio-proxy
+                    image: docker.io/istio/proxyv2:1.20.0
+                  - name: ou-app
+                    image: registry.example.com:5000/oneuptime/app:enterprise-18.7.6
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nThe release that ran until now is a Node\.js one\. While its pods are replaced, its servers run the scheduled jobs, and this release''s take them over once those have stopped, or after 15 minutes\.'
+      - matchRegexRaw:
+          pattern: '\n\n  kubectl get pods --namespace oneuptime --selector ''app in \(ou-app,ou-worker,ou-critical-worker\)'' --output ''custom-columns=POD:\.metadata\.name,STARTED:\.status\.startTime,IMAGE:\.spec\.containers\[\*\]\.image''\n'
+
+  - it: knows a Node.js release by its settings when its tag names no version
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:release
+                    env:
+                      - name: HOST
+                        value: oneuptime.example.com
+                      - name: AVERAGE_LOG_ROW_SIZE_IN_BYTES
+                        value: "1024"
+    asserts:
+      - matchRegexRaw:
+          pattern: "The release that ran until now is a Node\\.js one"
+
+  - it: says nothing of it when the live release is a Rust one, whatever its tag
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:release
+                    env:
+                      - name: HOST
+                        value: oneuptime.example.com
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Node\\.js"
+
+  - it: says nothing of it when the live version is a Rust one
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:18.8.0
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Node\\.js"
+
+  - it: says nothing of it when the values keep a Node.js release's images
+    kubernetesProvider: *node
+    set:
+      image.tag: 18.7.6
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Node\\.js"
+
+  - it: says nothing of it on a new install, and where lookup finds nothing
+    release:
+      upgrade: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Node\\.js"

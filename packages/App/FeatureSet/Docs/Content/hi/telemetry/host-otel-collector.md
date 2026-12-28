@@ -40,14 +40,14 @@ flowchart TB
 | वह क्लाउड VM जो यह है | `resourcedetection/cloud` प्रोसेसर: EC2 इंस्टेंस, Compute Engine VM या Azure VM पर, यह कौन सा क्लाउड, खाता, क्षेत्र और इंस्टेंस है। देखें [क्लाउड VM पर](#क्लाउड-vm-पर)। |
 | **एजेंट संस्करण** | `resource` प्रोसेसर में `oneuptime.agent.version`। |
 
-कोई होस्ट तब रजिस्टर होता है जब `host.name` वाले किसी बैच में `hostmetrics` या `process` मेट्रिक्स, या `os.type` एट्रिब्यूट भी हो। `resourcedetection` प्रोसेसर ये सब सेट करता है, इसीलिए हर कॉन्फ़िगरेशन उसे सबसे पहले रखता है। सिर्फ़ `host.id` या `host.arch` से कोई होस्ट रजिस्टर नहीं होता, और Kubernetes पहचान वाली टेलीमेट्री (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`) इसके बजाय अपने क्लस्टर के अंतर्गत दर्ज होती है: Kubernetes नोड की निगरानी [Kubernetes एजेंट](/docs/telemetry/kubernetes-agent) से करें।
+कोई होस्ट तब रजिस्टर होता है जब `host.name` वाले किसी बैच में `hostmetrics` या `process` मेट्रिक्स, या `os.type` एट्रिब्यूट भी हो। `resourcedetection` प्रोसेसर ये सब सेट करता है, इसीलिए हर कॉन्फ़िगरेशन उसे `memory_limiter` के ठीक बाद, सबसे पहले रखता है। सिर्फ़ `host.id` या `host.arch` से कोई होस्ट रजिस्टर नहीं होता, और Kubernetes पहचान वाली टेलीमेट्री (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`) इसके बजाय अपने क्लस्टर के अंतर्गत दर्ज होती है: Kubernetes नोड की निगरानी [Kubernetes एजेंट](/docs/telemetry/kubernetes-agent) से करें।
 
 ## शुरू करने से पहले
 
 - एक इंजेशन कुंजी। **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** के अंतर्गत एक बनाएँ और उसका मान कॉपी करें। कलेक्टर इसे `x-oneuptime-token` हेडर में भेजता है।
 - मशीन पर एडमिन अधिकार: Linux और macOS पर `sudo`, Windows पर एलिवेटेड PowerShell प्रॉम्प्ट।
 - मशीन से आपके OneUptime URL तक आउटबाउंड HTTPS।
-- कलेक्टर का contrib डिस्ट्रीब्यूशन, `otelcol-contrib`। कोर `otelcol` बिल्ड में वे रिसीवर और प्रोसेसर नहीं हैं जिनका ये कॉन्फ़िगरेशन उपयोग करते हैं। `systemd` रिसीवर (Linux) v0.143.0 से और `windows_service` रिसीवर (Windows) v0.155.0 से काम करता है; नीचे दिए कमांड v0.165.0 इंस्टॉल करते हैं, वह रिलीज़ जिसे OneUptime पिन करता है।
+- कलेक्टर का contrib डिस्ट्रीब्यूशन, `otelcol-contrib`। कोर `otelcol` बिल्ड में वे रिसीवर और प्रोसेसर नहीं हैं जिनका ये कॉन्फ़िगरेशन उपयोग करते हैं। `systemd` रिसीवर (Linux) v0.143.0 से और `windows_service` रिसीवर (Windows) v0.155.0 से काम करता है; नीचे दिए कमांड v0.167.0 इंस्टॉल करते हैं, वह रिलीज़ जिसे OneUptime पिन करता है।
 
 ## कलेक्टर इंस्टॉल करें
 
@@ -74,6 +74,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -86,6 +91,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -97,8 +110,16 @@ receivers:
         metrics:
           process.cpu.utilization:
             enabled: true
-          process.memory.utilization:
-            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
 
   # The systemd journal: every unit's logs, info and above. Each line is sent
   # as its message, at its level, with the unit it is about and - for a unit
@@ -173,6 +194,13 @@ receivers:
         enabled: false
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -217,25 +245,43 @@ processors:
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.165.0"
+        value: "0.167.0"
         action: upsert
-  batch:
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -255,6 +301,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -267,6 +318,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -278,8 +337,16 @@ receivers:
         metrics:
           process.cpu.utilization:
             enabled: true
-          process.memory.utilization:
-            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
 
   filelog/system:
     include:
@@ -288,6 +355,13 @@ receivers:
     start_at: end
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -332,25 +406,43 @@ processors:
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.165.0"
+        value: "0.167.0"
         action: upsert
-  batch:
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -370,6 +462,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -382,6 +479,14 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
@@ -393,8 +498,16 @@ receivers:
         metrics:
           process.cpu.utilization:
             enabled: true
-          process.memory.utilization:
-            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
 
   windowseventlog/system:
     channel: System
@@ -405,14 +518,48 @@ receivers:
     start_at: end
 
   windowseventlog/security:
-    channel: Security
+    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query
+    # and the operators: the receiver takes a channel or a query, never both.
+    query: |
+      <QueryList>
+        <Query Id="0" Path="Security">
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4647 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4701 or EventID=4702 or EventID=4706 or EventID=4707 or EventID=4716 or EventID=4719 or EventID=4720 or EventID=4722)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726 or EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4739 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767 or EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4662] and EventData[Data[@Name='AccessMask']='0x100' and Data[@Name='ObjectType']='%{19195a5b-6da0-11d0-afd3-00c04fd930c9}']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4769] and EventData[Data[@Name='TicketEncryptionType']='0x17']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=5136 or EventID=5137 or EventID=5141)] and EventData[Data[@Name='ObjectClass']='groupPolicyContainer' or Data[@Name='AttributeLDAPDisplayName']='gPLink']]</Select>
+        </Query>
+      </QueryList>
     start_at: end
+    # Copies of the domain by domain controllers and by Microsoft Entra
+    # Connect, and tickets for computers, stay on the host.
+    operators:
+      - type: filter
+        expr: >-
+          body.event_id.id == 4662
+          and (not ((body.event_data?.Properties ?? "") contains "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
+          or (body.event_data?.SubjectUserName ?? "") matches "^MSOL_|[$]$")
+          or body.event_id.id == 4769
+          and (body.event_data?.ServiceName ?? "") matches "^krbtgt|[$]$"
 
   # Powers the Services tab (otelcol-contrib v0.155.0+).
   windows_service:
     collection_interval: 30s
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -457,33 +604,51 @@ processors:
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.165.0"
+        value: "0.167.0"
         action: upsert
-  batch:
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-हर कॉन्फ़िगरेशन वही है जो डैशबोर्ड **उत्पाद → बुनियादी ढांचा → होस्ट → दस्तावेज़ीकरण** के अंतर्गत लिखता है, बस एक लॉग पाइपलाइन जोड़ी गई है: इसके प्रोसेसर `resourcedetection`, `resourcedetection/cloud`, `resource` और `batch` हैं, और इसका एक्सपोर्टर `otlphttp/oneuptime` है। यह कोई `service.name` सेट नहीं करता, इसलिए होस्ट की टेलीमेट्री होस्ट की ही होती है और `host/<hostname>` के रूप में दर्ज होती है। `resource` प्रोसेसर में `service.name` तभी जोड़ें जब आप चाहते हों कि यह उस नाम की किसी टेलीमेट्री सेवा के अंतर्गत दर्ज हो।
+हर कॉन्फ़िगरेशन वही है जो डैशबोर्ड **उत्पाद → बुनियादी ढांचा → होस्ट → दस्तावेज़ीकरण** के अंतर्गत लिखता है, बस एक लॉग पाइपलाइन जोड़ी गई है: इसके प्रोसेसर `memory_limiter`, `resourcedetection`, `resourcedetection/cloud` और `resource` हैं, और इसका एक्सपोर्टर `otlphttp/oneuptime` है। यह कोई `service.name` सेट नहीं करता, इसलिए होस्ट की टेलीमेट्री होस्ट की ही होती है और `host/<hostname>` के रूप में दर्ज होती है। `resource` प्रोसेसर में `service.name` तभी जोड़ें जब आप चाहते हों कि यह उस नाम की किसी टेलीमेट्री सेवा के अंतर्गत दर्ज हो।
 
 ### कलेक्टर इंस्टॉल करें और शुरू करें
 
@@ -492,7 +657,7 @@ service:
 Debian या Ubuntu पर:
 
 ```bash
-VERSION=0.165.0                      # the release OneUptime pins
+VERSION=0.167.0                      # the release OneUptime pins
 ARCH=$(dpkg --print-architecture)   # amd64 or arm64
 
 curl -fL -o /tmp/otelcol-contrib.deb \
@@ -503,7 +668,7 @@ sudo dpkg -i /tmp/otelcol-contrib.deb
 RHEL, CentOS, Fedora या Amazon Linux पर:
 
 ```bash
-VERSION=0.165.0
+VERSION=0.167.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol-contrib.rpm \
@@ -524,7 +689,7 @@ sudo systemctl status otelcol-contrib
 पैकेज वाली यूनिट कलेक्टर को बिना विशेषाधिकार वाले `otelcol-contrib` उपयोगकर्ता के रूप में चलाती है। `systemd-journal` समूह उसे जर्नल पढ़ने देता है; `/var/log` की फ़ाइलें फ़ॉलो करने के लिए (जिन्हें Debian और Ubuntu पर `adm` समूह पढ़ सकता है) वह समूह भी जोड़ें। `process` स्क्रैपर को दूसरे उपयोगकर्ताओं की प्रक्रियाएँ दिखें, इसके लिए उसे `CAP_SYS_PTRACE` क्षमता दें।
 @tab macOS
 ```bash
-VERSION=0.165.0
+VERSION=0.167.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/')   # arm64 on Apple silicon, amd64 on Intel
 
 curl -fL -o /tmp/otelcol-contrib.tar.gz \
@@ -569,7 +734,7 @@ sudo launchctl list | grep otelcol-contrib
 एलिवेटेड PowerShell प्रॉम्प्ट से, उस फ़ोल्डर में जिसमें `config.yaml` है, यह पूरा ब्लॉक एक साथ चलाएँ: हर लाइन अपने ऊपर के वेरिएबल पर निर्भर है।
 
 ```powershell
-$VERSION = "0.165.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
+$VERSION = "0.167.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
 $ARCH    = "amd64"                            # use "arm64" on ARM hosts
 $dest    = "C:\Program Files\otelcol-contrib"
 $tar     = "$env:TEMP\otelcol-contrib.tar.gz"
@@ -620,7 +785,7 @@ Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object ProviderName -eq 
 
 ## चुनें कि क्या इकट्ठा करना है
 
-हर कॉन्फ़िगरेशन का ढाँचा एक जैसा है: क्या पढ़ना है उसके लिए रिसीवर, `resourcedetection`, `resource` और `batch` प्रोसेसर, और `otlphttp/oneuptime` एक्सपोर्टर। नीचे दिए रिसीवर `receivers:` में और उनकी पाइपलाइन में जोड़ें, फिर कलेक्टर को फिर से शुरू करें (`sudo systemctl restart otelcol-contrib`, Mac पर `launchctl unload` और `load`, Windows पर `Restart-Service otelcol-contrib`)। हर स्निपेट को अपने कॉन्फ़िगरेशन के मौजूदा सेक्शन में मिलाएँ: दूसरी `processors:` या `service:` कुंजी पहली की जगह ले लेती है।
+हर कॉन्फ़िगरेशन का ढाँचा एक जैसा है: क्या पढ़ना है उसके लिए रिसीवर, `memory_limiter`, `resourcedetection` और `resource` प्रोसेसर, और `otlphttp/oneuptime` एक्सपोर्टर। नीचे दिए रिसीवर `receivers:` में और उनकी पाइपलाइन में जोड़ें, फिर कलेक्टर को फिर से शुरू करें (`sudo systemctl restart otelcol-contrib`, Mac पर `launchctl unload` और `load`, Windows पर `Restart-Service otelcol-contrib`)। हर स्निपेट को अपने कॉन्फ़िगरेशन के मौजूदा सेक्शन में मिलाएँ: दूसरी `processors:` या `service:` कुंजी पहली की जगह ले लेती है।
 
 ### होस्ट मेट्रिक्स
 
@@ -629,6 +794,8 @@ Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object ProviderName -eq 
 Linux पर कलेक्टर `/proc` और `/sys` पढ़ता है। कंटेनर में चल रहे कलेक्टर को होस्ट वाले माउंट करने होंगे और `HOST_PROC` और `HOST_SYS` सेट करने होंगे ([Docker कंटेनर में](#docker-कंटेनर-में) देखें); नेटिव इंस्टॉल को कुछ नहीं चाहिए।
 
 ऊपर के कॉन्फ़िगरेशन `filesystem` स्क्रैपर से वे फ़ाइल सिस्टम बाहर रखते हैं जो डिज़ाइन से ही भरे होते हैं या जिनमें कोई डेटा नहीं होता (`exclude_fs_types`): snap पैकेज (`squashfs`) और दूसरी केवल-पढ़ने वाली इमेज, CD और DVD, macOS का `/dev` (`devfs`) और ऑटोमाउंटर के मैप (`autofs`)। भरे हुए फ़ाइल सिस्टम जब तक माउंट रहते हैं, 100% उपयोग में दिखते हैं, इसलिए High Filesystem Usage टेम्पलेट उन पर ट्रिगर होता और कभी ठीक नहीं होता: अपने कॉन्फ़िगरेशन में भी यह बहिष्करण रखें। साधारण फ़ाइल सिस्टम वाली केवल-पढ़ने वाली इमेज, जैसे माउंट की गई `.dmg`, भी भरी दिखती है; उसका माउंट पॉइंट `exclude_mount_points` से बाहर रखें।
+
+वे `network` स्क्रैपर से loopback और कंटेनरों, पॉड और VM के इंटरफ़ेस को, उन ब्रिज, टनल और ओवरले के साथ जिनसे वे जुड़े होते हैं, बाहर रखते हैं (`exclude.interfaces`): हर कंटेनर का एक इंटरफ़ेस होता है, जिसका नाम उसके हर रीस्टार्ट पर बदल जाता है, और मशीन के अपने इंटरफ़ेस उसका ट्रैफ़िक फिर से गिनते हैं, इसलिए होस्ट के नेटवर्क टोटल उसे एक से अधिक बार गिनते। और वे `disk` स्क्रैपर से loop डिवाइस (Ubuntu पर हर snap पैकेज का एक), RAM डिस्क और zram को बाहर रखते हैं, जो डिस्क नहीं हैं (`exclude.devices`)।
 
 ### फ़ाइल लॉग
 
@@ -644,11 +811,21 @@ receivers:
       # A new entry starts with a timestamp; continuation lines (the
       # "at ...", "File ...", "Caused by: ..." frames) are folded into it.
       line_start_pattern: '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+    operators:
+      # Reads an entry's level, such as ERROR, from its first line. An entry
+      # without one is sent as it is.
+      - type: regex_parser
+        regex: '^.*?\b(?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            fatal: critical
 ```
 
 `start_at: end` सिर्फ़ नई लाइनें पढ़ता है; पहली बार चलाने पर फ़ाइलें शुरू से पढ़ने के लिए `beginning` का उपयोग करें। कलेक्टर हर फ़ाइल में अपनी जगह याद रखता है, इसलिए फिर से शुरू होने के बाद सही जगह से आगे बढ़ता है।
 
-OneUptime एरर और फ़ेटल लॉग लाइनों में स्टैक ट्रेस खोजता है और उन्हें होस्ट के अंतर्गत **अपवाद** में समूहित करता है। इसके लिए कई लाइनों वाला स्टैक ट्रेस (Java, Python, .NET, Ruby) एक रिकॉर्ड के रूप में आना चाहिए, और `multiline` यही करता है; इसके बिना हर फ़्रेम अलग लॉग बन जाता है। अगर आपका एप्लिकेशन खुद OpenTelemetry के `exception.type`, `exception.message` और `exception.stacktrace` एट्रिब्यूट लिख सकता है, तो यह और भी भरोसेमंद है।
+OneUptime एरर और फ़ेटल लॉग लाइनों में स्टैक ट्रेस खोजता है और उन्हें होस्ट के अंतर्गत **अपवाद** में समूहित करता है। इसके लिए लाइन का लेवल चाहिए, जिसे `operators` उसके टेक्स्ट से पढ़ता है: `filelog` रिसीवर खुद कोई लेवल नहीं पढ़ता, और बिना लेवल वाली लाइन में खोज नहीं होती। साथ ही, कई लाइनों वाला स्टैक ट्रेस (Java, Python, .NET, Ruby) एक रिकॉर्ड के रूप में आना चाहिए, और `multiline` यही करता है; इसके बिना हर फ़्रेम अलग लॉग बन जाता है। अगर आपका एप्लिकेशन खुद OpenTelemetry के `exception.type`, `exception.message` और `exception.stacktrace` एट्रिब्यूट लिख सकता है, तो यह और भी भरोसेमंद है।
 
 systemd होस्ट पर `/var/log/syslog` और `/var/log/messages` वही दोहराते हैं जो जर्नल में पहले से है, इसलिए दोनों में से एक ही पढ़ें।
 
@@ -700,7 +877,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
 ```
 
 यह रिसीवर पहली बार `otelcol-contrib` v0.142.0 में आया, और v0.143.0 पहली रिलीज़ है जिसे चलाना सार्थक है। इससे पुरानी किसी भी रिलीज़ पर `systemd` जोड़ने से स्टार्टअप `'receivers' unknown type: "systemd"` के साथ विफल हो जाता है; अकेले v0.142.0 अपने CPU मेट्रिक को `systemd.unit.cpu.time` नाम देता है और हर यूनिट पर cgroup आँकड़े खोजता है, जिससे हर उस यूनिट के लिए स्क्रैप त्रुटि लॉग होती है जो `.service` नहीं है।
@@ -733,22 +910,23 @@ receivers:
     start_at: end
     operators:
       - type: json_parser
+        # log stream begins with a line of its own, which is not JSON.
+        if: 'body startsWith "{"'
         timestamp:
           parse_from: attributes.timestamp
-          layout: "%Y-%m-%d %H:%M:%S.%f%j"
+          layout: "%Y-%m-%d %H:%M:%S.%f%z"
 ```
 
 कई Mac फ़्लीट unified log के बिना, होस्ट मेट्रिक्स और कुछ फ़ाइल लॉग से ही अच्छा काम चला लेते हैं।
 
 ### Windows इवेंट लॉग
 
-ऊपर का Windows कॉन्फ़िगरेशन `System`, `Application` और `Security` चैनलों की सदस्यता लेता है। ज़्यादा वॉल्यूम वाले `Security` चैनल को कुछ इवेंट ID तक सीमित करने के लिए:
+ऊपर का Windows कॉन्फ़िगरेशन `System` और `Application` चैनलों की सदस्यता लेता है। `Security` चैनल से वह एक `query` के साथ केवल वे इवेंट पढ़ता है जिन्हें [सुरक्षा इवेंट](/docs/telemetry/security-events) पढ़ता है: साइन-इन और साइन-आउट, शुरू हुई प्रोसेस, खातों, समूहों, सेवाओं, शेड्यूल किए गए कार्यों और ऑडिट नीति में बदलाव, और लॉग का साफ़ होना। डोमेन कंट्रोलर से वह समूह नीतियों, ट्रस्ट और पासवर्ड नीति में बदलाव, डोमेन के पासवर्ड हैश की प्रतियाँ और RC4 वाले Kerberos टिकट भी पढ़ता है, जिन्हें तोड़ा जा सकता है। इससे नेटवर्क और सेवा लॉगऑन और बाकी सभी Kerberos टिकट बाहर रहते हैं, जो किसी डोमेन कंट्रोलर या फ़ाइल सर्वर के लॉग का अधिकांश हिस्सा होते हैं। पूरा चैनल पढ़ने के लिए `channel: Security` को `query` और `operators` की जगह रखें: रिसीवर एक चैनल या एक क्वेरी लेता है, दोनों नहीं।
 
 ```yaml
 windowseventlog/security:
   channel: Security
   start_at: end
-  query: "*[System[(EventID=4625 or EventID=4740)]]"
 ```
 
 कोई दूसरा चैनल पढ़ने के लिए (*Event Viewer → Applications and Services Logs* के अंतर्गत कुछ भी), उसका सटीक नाम उपयोग करें:
@@ -802,10 +980,10 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels]
 ```
 
-लेबल केस-असंवेदी रूप से मिलाए जाते हैं, इसलिए मौजूदा `Production` लेबल दोबारा उपयोग होता है, उसकी नकल नहीं बनती, और OneUptime में जोड़े गए लेबल कलेक्टर कभी नहीं हटाता।
+लेबल केस-असंवेदी रूप से मिलाए जाते हैं, इसलिए मौजूदा `Production` लेबल दोबारा उपयोग होता है, उसकी नकल नहीं बनती, और OneUptime में जोड़े गए लेबल कलेक्टर कभी नहीं हटाता। एक होस्ट ज़्यादा से ज़्यादा 100 लेबल देता है, और बाकी छोड़ दिए जाते हैं।
 
 ### इन्वेंटरी एट्रिब्यूट (IP, MAC, सीरियल नंबर, निर्माता, मॉडल, फ़र्मवेयर)
 
@@ -849,10 +1027,10 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware]
 ```
 
-`resource/oneuptime-hardware` को अपनी मौजूदा प्रोसेसर सूची में जोड़ें, इस लाइन को उसके ऊपर पेस्ट न करें: `resource` हटाते ही होस्ट अपना **एजेंट संस्करण** खो देता है। हर हाल में `resourcedetection` को पहले रखें: यही बैच को होस्ट से जोड़ता है।
+`resource/oneuptime-hardware` को अपनी मौजूदा प्रोसेसर सूची में जोड़ें, इस लाइन को उसके ऊपर पेस्ट न करें: `resource` हटाते ही होस्ट अपना **एजेंट संस्करण** खो देता है। हर हाल में `resourcedetection` को `memory_limiter` के ठीक बाद, सबसे पहले रखें: यही बैच को होस्ट से जोड़ता है।
 
 `host.manufacturer`, `host.model.name`, `host.firmware.version` और `host.bios.version` वैकल्पिक वर्तनी के रूप में स्वीकार किए जाते हैं और ऊपर की `device.*` कुंजियों के अंतर्गत सहेजे जाते हैं, इसलिए किसी भी तरह लिखा कॉन्फ़िगरेशन एक ही जगह पहुँचता है; जब दोनों हों, तो `device.*` मान मान्य होता है। सीरियल नंबर उल्टी दिशा में जाता है: `device.serial_number` स्वीकार किया जाता है और `host.serial_number` के रूप में सहेजा जाता है।
 
@@ -965,7 +1143,7 @@ docker run -d \
   -e HOST_VAR=/hostfs/var \
   -e HOST_RUN=/hostfs/run \
   -e HOST_DEV=/hostfs/dev \
-  otel/opentelemetry-collector-contrib:0.165.0 \
+  otel/opentelemetry-collector-contrib:0.167.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 
@@ -976,7 +1154,7 @@ docker run -d \
 जहाँ पैकेज विकल्प नहीं हैं, वहाँ स्टैटिक बाइनरी खोलें और उसे अपनी एक systemd यूनिट दें:
 
 ```bash
-VERSION=0.165.0
+VERSION=0.167.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol.tar.gz \
@@ -1072,6 +1250,11 @@ receivers:
       cpu:
       memory:
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -1080,6 +1263,14 @@ receivers:
           fs_types: [autofs, cd9660, CDFS, devfs, erofs, iso9660, squashfs, udf, UDF]
           match_type: strict
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       load:
       paging:
       # How long the host has been up (system.uptime): when it last started.
@@ -1133,30 +1324,7 @@ processors:
 > [!WARNING]
 > `UNSPECIFIED` गार्ड रखें। `SEVERITY_NUMBER_UNSPECIFIED` का मान `0` है और `SEVERITY_NUMBER_WARN` का `13`, इसलिए अकेला `severity_number < SEVERITY_NUMBER_WARN` हर उस रिकॉर्ड के लिए सही है जिसकी गंभीरता कभी पार्स नहीं हुई। साधारण `filelog` रिसीवर लाइन से कोई गंभीरता पार्स नहीं करता, इसलिए गार्ड के बिना शर्त हर पढ़ी गई लाइन चुपचाप हटा देती है, और कहीं कोई त्रुटि नहीं आती। गार्ड के साथ बिना पार्स हुए रिकॉर्ड रखे जाते हैं और गंभीरता `Unspecified` के साथ पहुँचते हैं, जो आपको बताता है कि आपको एक गंभीरता पार्सर चाहिए।
 
-फ़ाइल लॉग को गंभीरता के आधार पर ठीक से फ़िल्टर करने के लिए, पहले रिसीवर पर एक [`severity_parser`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/pkg/stanza/docs/operators/severity_parser.md) ऑपरेटर से उसे पार्स करें:
-
-```yaml
-receivers:
-  filelog/app:
-    include:
-      - /var/log/myapp/*.log
-    start_at: end
-    operators:
-      # Pull a level out of lines like "2026-01-01 ERROR something broke".
-      - type: regex_parser
-        regex: '(?i)(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)'
-        parse_from: body
-        # Lines with no recognisable level fall through unparsed rather
-        # than being discarded, and are then kept by the guard above.
-        on_error: send
-      - type: severity_parser
-        parse_from: attributes.level
-        preset: default
-        mapping:
-          warn: warning
-          error: err
-          fatal: panic
-```
+फ़ाइल लॉग को गंभीरता के आधार पर फ़िल्टर करने के लिए, पहले रिसीवर से उसे पढ़वाएँ, जैसा [फ़ाइल लॉग](#फ़ाइल-लॉग) के उदाहरण में है।
 
 systemd होस्ट पर जर्नल को इनमें से कुछ नहीं चाहिए: `journald` का `priority:` खुद `journalctl` में स्तर के आधार पर फ़िल्टर करता है।
 
@@ -1188,18 +1356,18 @@ processors:
 
 अलाउलिस्ट एक भारी हथौड़ा है: जिसका नाम लेना आप भूल गए वह चला जाता है, उस पर बने मॉनिटर के साथ। बेहतर है कि आप वे कुछ मेट्रिक्स हटाएँ जो आपको नहीं चाहिए, या उन्हें बनाने वाला स्क्रैपर छोड़ दें: जो मेट्रिक कभी इकट्ठा ही नहीं होता, उसे फ़िल्टर करने में कोई लागत नहीं।
 
-फिर प्रोसेसर को उसकी पाइपलाइन में `batch` से पहले जोड़ें:
+फिर प्रोसेसर को उसकी पाइपलाइन में जोड़ें:
 
 ```yaml
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1225,6 +1393,11 @@ receivers:
           system.memory.utilization:
             enabled: true
       disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
       filesystem:
         # Leave out file systems that are full by design (snap packages and
         # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
@@ -1237,12 +1410,27 @@ receivers:
             enabled: true
       load:
       network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
       paging:
       # How long the host has been up (system.uptime): when it last started.
       system:
       processes:
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime attaches
   # telemetry to the host. Without it the host's pages stay empty.
   resourcedetection:
@@ -1287,21 +1475,39 @@ processors:
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.165.0"
+        value: "0.167.0"
         action: upsert
-  batch:
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1339,7 +1545,7 @@ exporters:
 
 ## AI एजेंट
 
-कलेक्टर वह भेजता है जो होस्ट बताता है; **होस्ट AI एजेंट** OneUptime AI को किसी घटना या अलर्ट की जाँच करते समय खुद होस्ट से पूछने देता है। यह केवल-पढ़ने वाले कमांड चलाता है — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — और सिर्फ़ आपकी अनुमति होने पर किसी नामित systemd यूनिट को फिर से शुरू करने जैसे सुधार लागू करता है। यह एक Linux कंटेनर है (इमेज `oneuptime/resource-ai-agent:release`) जिसका अपना इंस्टॉलर है, और उसे Docker (सिस्टम इंजन, rootless Docker नहीं) और Docker Compose प्लगइन चाहिए:
+कलेक्टर वह भेजता है जो होस्ट बताता है; **होस्ट AI एजेंट** OneUptime AI को किसी घटना या अलर्ट की जाँच करते समय खुद होस्ट से पूछने देता है। यह केवल-पढ़ने वाले कमांड चलाता है — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — और सिर्फ़ आपकी अनुमति होने पर किसी नामित systemd यूनिट को फिर से शुरू करने जैसे सुधार लागू करता है। यह एक Linux कंटेनर है (इमेज `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) जिसका अपना इंस्टॉलर है, और उसे Docker (सिस्टम इंजन, rootless Docker नहीं) और Docker Compose प्लगइन चाहिए:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh
@@ -1402,6 +1608,7 @@ sudo bash install.sh
 ## अगले कदम
 
 :::cards
+- [एजेंट के बिना होस्ट](/docs/telemetry/hosts-agentless): बिना कोई एजेंट इंस्टॉल किए प्रोब से Linux, Windows, SNMP या बेयर-मेटल BMC होस्ट को पोल करें।
 - [होस्ट मॉनिटर](/docs/monitor/host-monitor): CPU, मेमोरी, डिस्क और प्रक्रियाओं पर अलर्ट करें।
 - [लॉग मॉनिटर](/docs/monitor/logs-monitor): लॉग पैटर्न पर अलर्ट करें, जैसे 5 मिनट की विंडो में विफल लॉगऑन।
 - [CMDB में निर्यात करना](/docs/inventory/cmdb-sync): इन्वेंटरी एट्रिब्यूट अपने CMDB तक भेजें।

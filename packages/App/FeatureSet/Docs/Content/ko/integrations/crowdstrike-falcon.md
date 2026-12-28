@@ -164,7 +164,7 @@ Falcon이 거부한 IOC는 차단 목록에 적용되지 않은 것으로 표시
 :::details Last Error가 `CrowdStrike Falcon alerts`로 시작함
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: 토큰은 받아들여졌지만 API 클라이언트에 **Alerts → Read** 범위가 없습니다. **API clients and keys**에서 클라이언트에 이 범위를 켜고 저장합니다. 다음 토큰부터 적용되므로 1분 뒤에 다시 테스트하세요.
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: Alerts API가 토큰을 거부했습니다. 이는 거의 항상 **Falcon 클라우드**가 클라이언트를 발급한 클라우드가 아니라는 뜻입니다.
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` 또는 `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon이 이 API 클라이언트의 요청 속도를 제한하고 있습니다. OneUptime의 HTTP 클라이언트는 오류 시 응답 헤더를 보관하지 않으므로, 메시지는 대개 헤더 값을 인용하는 대신 `the X-RateLimit-RetryAfter header was not available`로 끝납니다. 예약된 폴링은 스스로 다시 시도합니다. 계속 발생하면 다른 도구와 공유하는 클라이언트 대신 OneUptime 전용 API 클라이언트를 만들어 주세요.
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` 또는 `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon이 이 API 클라이언트의 요청 속도를 제한하고 있습니다. 메시지는 Falcon이 요청을 다시 받는 시각(1970년부터의 초)을 나타내는 `X-RateLimit-RetryAfter: ...`로 끝나거나, 그 헤더를 사용할 수 없었다고 알려 줍니다. 예약된 폴링은 스스로 다시 시도합니다. 계속 발생하면 다른 도구와 공유하는 클라이언트 대신 OneUptime 전용 API 클라이언트를 만들어 주세요.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon이 쿼리를 거부했습니다. 연결은 `created_timestamp`에 대한 고정된 FQL 필터를 보내므로, 보고서를 복사해 OneUptime 지원팀에 보내세요.
 - `CrowdStrike Falcon alerts query returned ...` 또는 `CrowdStrike Falcon alerts fetch returned ...`: Falcon이 `200`으로 응답했지만, 본문이 JSON이 아니거나 연결이 아는 형태가 아니었습니다. 이는 빈 구간으로 간주되지 않고 보고되므로, 커서가 아무도 읽지 않은 경고를 건너뛰는 일은 없습니다.
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: 경고는 나열되었지만, 쿼리와 같은 이유로 가져오기가 실패했습니다. 여기서 `403`이 나오면 두 호출 사이에 범위가 제거된 것입니다.
@@ -175,7 +175,7 @@ Falcon이 거부한 IOC는 차단 목록에 적용되지 않은 것으로 표시
 :::
 
 :::details Last Error에 알 수 없는 클라우드가 나옴
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` 메시지는 저장된 클라우드가 연결이 아는 클라우드가 아니라는 뜻입니다. 연결을 편집해 목록에서 클라우드를 고르세요.
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` 메시지는 저장된 클라우드가 연결이 아는 클라우드가 아니라는 뜻입니다. 연결을 편집해 목록에서 클라우드를 고르세요.
 :::
 
 :::details 실행이 Partial임

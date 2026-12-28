@@ -50,7 +50,7 @@ const LOCALE_DIRECTORIES: Readonly<Record<string, string>> = {
   "Sign-in pages": path.join(FEATURE_SETS, "Accounts/src/Locales"),
   Dashboard: path.join(FEATURE_SETS, "Dashboard/src/Locales"),
   "Admin Dashboard": path.join(FEATURE_SETS, "AdminDashboard/src/Locales"),
-  Server: path.join(REPOSITORY_ROOT, "packages/Common/Server/Locales"),
+  Server: path.join(REPOSITORY_ROOT, "rust/locales"),
 };
 
 // What names the app in English.

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
 import { ProbeConnectionStatus } from "../../../Models/DatabaseModels/Probe";
-import XcpNgProbeCollectionStore from "../../../Server/Utils/XcpNg/XcpNgProbeCollectionStore";
 import XcpNgConnectionType from "../../../Types/XcpNg/XcpNgConnectionType";
 import {
   XcpNgCollectionStop,
@@ -243,16 +242,6 @@ const CLAUSES: Record<string, ClauseReading> = {
     { kind: "not shown" },
 };
 
-const CLAIM_CLAUSES: Array<string> =
-  XcpNgProbeCollectionStore.getCollectableSql({
-    statusesParameter: "$6",
-    isBillingEnabledParameter: "$7",
-  })
-    .split(/\n\s*AND /)
-    .map((clause: string): string => {
-      return clause.trim();
-    });
-
 const ROW_CLAUSES: Array<string> = Object.keys(CLAUSES).filter(
   (clause: string): boolean => {
     return CLAUSES[clause]!.kind === "row";
@@ -298,12 +287,7 @@ function pageFacts(row: ClaimRow): XcpNgCollectionStopFacts {
   };
 }
 
-describe("the page's rule is the claim's (XcpNgProbeCollectionStore.getCollectableSql)", () => {
-  test("every condition of the claim is one the page reads, or about a connection it is not drawn for", () => {
-    expect(CLAIM_CLAUSES.length).toBeGreaterThan(7);
-    expect([...CLAIM_CLAUSES].sort()).toEqual(Object.keys(CLAUSES).sort());
-  });
-
+describe("the page's rule matches every row-level claim condition", () => {
   for (const kind of connectionKinds()) {
     for (const isBillingEnabled of [true, false]) {
       const where: string = `${kind}, ${

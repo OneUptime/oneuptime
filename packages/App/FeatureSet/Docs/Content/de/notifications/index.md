@@ -47,11 +47,11 @@ Sie sind mit Absicht getrennt. Jeden Kanal in den **Benachrichtigungseinstellung
 | **Warnungen & Benachrichtigungen** | **Benachrichtigungsmethoden**, **Wie ich erreichbar bin**, **Benachrichtigungseinstellungen** und **E-Mail-Einstellungen**, wo Sie festlegen, wie viele E-Mails Ihre Neuigkeiten ergeben |
 | **Alarmierung und Anrufe** | **Bereitschaftsprotokolle**: jeder Alarm an Sie in diesem Projekt, und was gesendet wurde; **Eingehende Telefonnummern**: die Nummer, unter der eine Richtlinie für eingehende Anrufe Sie anruft |
 | **Profil und Kalender** | **Kalender-Feed**: Ihre Schichten in Ihrer Kalender-App, und Erinnerungen, bevor sie beginnen; **Benutzerdefinierte Felder**: Angaben, die Ihr Projekt von seinen Mitgliedern erfragt |
-| **Arbeitsbereich** | **Slack**, **Microsoft Teams** und **Mattermost**: Ihr eigenes Konto, in jedem Arbeitsbereich, den das Projekt verbunden hat |
+| **Arbeitsbereich** | **Slack**, **Microsoft Teams**, **Mattermost** und **Matrix**: Ihr eigenes Konto, in jedem Arbeitsbereich, den das Projekt verbunden hat |
 
-**Erste Schritte** und **Warnungen & Benachrichtigungen** sind geöffnet; die anderen Abschnitte starten eingeklappt, und ein Abschnitt öffnet sich von selbst, wenn Sie auf einer seiner Seiten sind. **Arbeitsbereich** erscheint nur, wenn das Projekt Slack, Microsoft Teams oder Mattermost verbunden hat.
+**Erste Schritte** und **Warnungen & Benachrichtigungen** sind geöffnet; die anderen Abschnitte starten eingeklappt, und ein Abschnitt öffnet sich von selbst, wenn Sie auf einer seiner Seiten sind. **Arbeitsbereich** erscheint nur, wenn das Projekt Slack, Microsoft Teams, Mattermost oder Matrix verbunden hat.
 
-Projektinhaber und Projektadministratoren können Ihre Einrichtung ebenfalls ansehen: Unter **Benutzer** öffnen sie Ihre Zeile und deren Abschnitt **Bereitschaft**, mit **Einsatzbereitschaft**, **Benachrichtigungsmethoden** und **Wie ich erreichbar bin**. Sie können dort eine Methode für Sie hinzufügen, aber der Code geht an die Methode selbst, sodass nur Sie sie verifizieren können.
+Projektinhaber und Projektadministratoren können Ihre Einrichtung ebenfalls ansehen: Unter **Benutzer** öffnen sie Ihre Zeile und deren Abschnitt **Bereitschaft**, mit **Einsatzbereitschaft**, **Benachrichtigungsmethoden** und **Wie ich erreichbar bin**. Sie können dort eine Methode für Sie hinzufügen, aber der Code geht an die Methode selbst, sodass nur Sie sie verifizieren können. Auf einem selbst gehosteten Server, dessen Admin es erlaubt, wird an eine Nummer für SMS oder Anrufe, die sie hinzufügen, kein Code gesendet, und die Nummer kann Sie alarmieren, bevor Sie sie verifizieren, markiert als **Nicht verifiziert** auf der Seite Wie ich erreichbar bin: siehe [Regeln eines Teammitglieds](/docs/notifications/on-call-rules#regeln-eines-teammitglieds).
 
 ## Womit Sie starten
 
@@ -69,7 +69,7 @@ Jede Methode, die Sie später verifizieren, erhält dieselben Regeln: eine Regel
 
 | Abschnitt | Was er prüft |
 | --- | --- |
-| **Damit wir Sie erreichen können** | Sie haben eine Methode, jede hinzugefügte Methode ist verifiziert, und mindestens eine davon liegt auf einem Kanal, den das Projekt eingeschaltet hat |
+| **Damit wir Sie erreichen können** | Sie haben eine Methode, jede hinzugefügte Methode ist verifiziert, mindestens eine davon läuft über einen Kanal, den das Projekt eingeschaltet hat, und keine ist eine Nummer oder E-Mail-Adresse, deren letzte Alarmierungen nicht zugestellt wurden |
 | **Wie Sie alarmiert werden möchten** | Jeder Schweregrad hat eine Regel, auf jedem der vier Tabs der **Wie ich erreichbar bin** |
 | **Auf dem Laufenden bleiben** | Sie erfahren, wann eine Schicht beginnt, und hinter jedem Kanal, den Sie in den **Benachrichtigungseinstellungen** eingeschaltet haben, steht eine verifizierte Methode |
 | **Wünschenswert** | Eine Nummer für eingehende Anrufe, Ihre Slack- und Microsoft Teams-Konten, ein Kalender-Link und Ihre Profilfelder |
@@ -82,22 +82,22 @@ Jede Methode, die Sie später verifizieren, erhält dieselben Regeln: eine Regel
 | --- | --- |
 | **Alles ist eingerichtet** | Alarme erreichen Sie, und es ist nichts mehr zu tun |
 | **Ein paar Dinge müssen noch eingerichtet werden** | Ein Schweregrad hat keine Regel, oder ein Schritt ist noch nicht erledigt |
-| **Noch kann Sie nichts erreichen** | Keine Ihrer Methoden kann genutzt werden: Keine ist verifiziert, oder jede verifizierte liegt auf einem Kanal, den dieses Projekt ausgeschaltet hat |
+| **Noch kann Sie nichts erreichen** | Keine Ihrer Methoden kann genutzt werden: Keine ist verifiziert, oder jede verifizierte läuft über einen Kanal, den dieses Projekt abgeschaltet hat, oder ist eine Nummer oder E-Mail-Adresse, deren letzte Alarmierungen nicht zugestellt wurden |
 | **Sie sind eingerichtet und haben gerade keine Bereitschaft** | Alles ist bereit für den Tag, an dem eine Richtlinie Sie nennt |
 
 Solange ein Schritt offen ist, öffnen sich die **Benutzereinstellungen** auf dieser Checkliste, und auf **Benachrichtigungsmethoden**, sobald nichts Wesentliches mehr offen ist. Ein Link zu einer anderen Seite der **Benutzereinstellungen** öffnet weiterhin diese Seite.
 
-Wenn Sie in einer Bereitschaftsrichtlinie stehen und Ihre Einrichtung nicht fertig ist, zeigt die Glocke oben auf jeder Seite **Richten Sie Ihre Benachrichtigungen fertig ein**, und warum: Nichts kann Sie erreichen, ein Schweregrad hat keine Regel, oder Ihr Projekt verlangt eine Telefonmethode, die Sie nicht verifiziert haben. Sie öffnet diese Checkliste, oder **Wie ich erreichbar bin** für das Telefon. **Eine Woche ausblenden** blendet sie in diesem Browser aus, und sie verschwindet von selbst, sobald Ihre Einrichtung fertig ist.
+Wenn Sie in einer Bereitschaftsrichtlinie stehen und Ihre Einrichtung nicht abgeschlossen ist, sagt die Glocke oben auf jeder Seite **Richten Sie Ihre Benachrichtigungen fertig ein**, und warum: Ihre letzten Alarmierungen wurden nicht zugestellt, nichts kann Sie erreichen, ein Schweregrad hat keine Regel, oder Ihr Projekt verlangt eine Telefonmethode, die Sie nicht verifiziert haben. Sie öffnet diese Checkliste, oder **Wie ich erreichbar bin** für das Telefon. **Eine Woche ausblenden** blendet sie in diesem Browser aus, und sie verschwindet von selbst, sobald Ihre Einrichtung abgeschlossen ist.
 
 ## Wenn keine Regel passt
 
-Ein Alarm kann Sie für eine Art und einen Schweregrad erreichen, für die Sie keine Regel haben, etwa für einen Schweregrad, der nach Ihrem Beitritt hinzugekommen ist. OneUptime alarmiert Sie trotzdem, über das, was Sie verifiziert haben:
+Ein Alarm kann Sie für eine Art und einen Schweregrad erreichen, für die Sie keine Regel haben, etwa für einen Schweregrad, der nach Ihrem Beitritt hinzugekommen ist. Oder jede Ihrer Regeln dafür geht über einen Kanal, der ausgeschaltet ist, etwa SMS in einem Projekt, in dem SMS ausgeschaltet ist, oder nennt eine Methode, die nicht mehr verwendet werden kann, etwa ein Telefon, das keine Benachrichtigungen mehr empfängt. OneUptime alarmiert Sie trotzdem, über das, was Sie verifiziert haben:
 
-1. Jede kostenlose Methode, die Sie haben: Push-Geräte, E-Mail-Adressen, Slack, Microsoft Teams und Mattermost.
+1. Jede kostenlose Methode, die Sie haben: Push-Geräte, E-Mail-Adressen, Slack, Microsoft Teams und Mattermost. Slack und Microsoft Teams werden nur verwendet, solange die Verbindung des Projekts zu ihnen funktioniert.
 2. Wenn Sie keine davon haben, eine kostenpflichtige Methode, in dieser Reihenfolge: SMS, ein Telefonanruf, WhatsApp, Telegram. Es ist die erste, die Sie verifiziert haben, auf einem Kanal, den das Projekt eingeschaltet hat.
 3. Wenn Sie auch davon keine haben, ein Webhook.
 
-Sie erhalten darüber eine E-Mail, ebenso die Eigentümer der Bereitschaftsrichtlinie, oder die Projektinhaber, wenn die Richtlinie keine hat. Ist gar nichts verifiziert, kann der Alarm nicht zugestellt werden, und die E-Mail sagt stattdessen das. Diese E-Mails werden zurückgehalten, solange weitere Alarme eintreffen, sodass ein Sturm von Alarmen kein Sturm von E-Mails wird. Wie Sie die fehlende Regel hinzufügen, steht unter [Wie ich erreichbar bin](/docs/notifications/on-call-rules#wenn-ein-schweregrad-keine-regel-hat).
+Sie erhalten darüber eine E-Mail, ebenso die Eigentümer der Bereitschaftsrichtlinie, oder die Projektinhaber, wenn die Richtlinie keine hat. Ist gar nichts verifiziert, kann der Alarm nicht zugestellt werden, und die E-Mail sagt stattdessen das. Das sagt sie auch, samt dem Grund, wenn keine dieser Methoden den Alarm angenommen hat. Diese E-Mails werden zurückgehalten, solange weitere Alarme eintreffen, sodass ein Sturm von Alarmen kein Sturm von E-Mails wird. Wie Sie die fehlende Regel hinzufügen, steht unter [Wie ich erreichbar bin](/docs/notifications/on-call-rules#wenn-ein-schweregrad-keine-regel-hat).
 
 ## Die Sprache Ihrer Alarme
 

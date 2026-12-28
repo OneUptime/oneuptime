@@ -3,7 +3,6 @@ import ProbeWorkRefusalsUtil, {
   ProbeWorkRefusal,
   ProbeWorkRefusals,
   ProbeWorkStatus,
-  REFUSAL_EPISODE_QUIET_MS,
 } from "../../../Types/Probe/ProbeWorkRefusals";
 import { describe, expect, test } from "@jest/globals";
 
@@ -11,10 +10,10 @@ import { describe, expect, test } from "@jest/globals";
  * THE RULES THE PROBE'S PAGE, THE MASTER ADMINS AND ONEUPTIME HEALTH READ
  * OF APP REPLICAS THAT REFUSE THE PROBES THEIR WORK (#11322, #11323).
  *
- * Whether any replica is in an episode, and whether one refuses now; since
- * when; how many probes, at least; and what a probe's page is told: since
- * when OneUptime has not been handing out the work, while a replica refuses
- * and for ten minutes after, never by which replica.
+ * Whether a replica refuses now; since when; how many probes, at least; and
+ * what a probe's page is told: since when OneUptime has not been handing out
+ * the work, while a replica refuses and for ten minutes after, never by which
+ * replica.
  */
 
 const MINUTE: number = 60 * 1000;
@@ -47,12 +46,11 @@ function refusals(...replicas: Array<ProbeWorkRefusal>): ProbeWorkRefusals {
 }
 
 describe("ProbeWorkRefusalsUtil", () => {
-  test("the rules: an episode ends after half an hour of quiet, and a probe's page says so for ten minutes after the last refusal", () => {
-    expect(REFUSAL_EPISODE_QUIET_MS).toBe(30 * MINUTE);
+  test("a probe's page says so for ten minutes after the last refusal", () => {
     expect(PROBE_WORK_REFUSED_PAGE_AFTER_MS).toBe(10 * MINUTE);
   });
 
-  test("whether a replica is in an episode, and whether one refuses now", () => {
+  test("whether a replica refuses now, not only did lately", () => {
     const tail: ProbeWorkRefusals = refusals(
       refusal({
         replica: "app-a:1",
@@ -65,9 +63,6 @@ describe("ProbeWorkRefusalsUtil", () => {
       refusal({ replica: "app-a:1", sinceMinutesAgo: 60 }),
     );
 
-    expect(ProbeWorkRefusalsUtil.isRefusing(null)).toBe(false);
-    expect(ProbeWorkRefusalsUtil.isRefusing(refusals())).toBe(false);
-    expect(ProbeWorkRefusalsUtil.isRefusing(tail)).toBe(true);
     expect(ProbeWorkRefusalsUtil.isRefusingNow(tail)).toBe(false);
     expect(ProbeWorkRefusalsUtil.isRefusingNow(now)).toBe(true);
     expect(ProbeWorkRefusalsUtil.isRefusingNow(null)).toBe(false);

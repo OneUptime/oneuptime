@@ -633,6 +633,23 @@ describe("connection sections", () => {
     expect(screen.getByText(/100\/min/)).toHaveTextContent("Database");
   });
 
+  test("a call that the latest minutes had none of says so; where it runs has no calls to tell of", async () => {
+    serveEntity(checkoutResponse());
+
+    renderPanel();
+    await waitForConnections();
+
+    const caller: HTMLElement = screen
+      .getByText(connectionSentence("Web frontend depends on Checkout API"))
+      .closest("li") as HTMLElement;
+    expect(caller).toHaveTextContent(
+      "No calls counted in the latest 15 minutes",
+    );
+    expect(screen.getByTestId("entity-detail-runs-on")).not.toHaveTextContent(
+      "No calls counted",
+    );
+  });
+
   test("connections to resources nothing reported are static text, never broken actions", async () => {
     serveEntity(checkoutResponse());
 

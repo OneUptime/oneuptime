@@ -17,6 +17,7 @@ docker run -d \
   --name oneuptime-docker-agent \
   --user 0:0 \
   --restart unless-stopped \
+  --memory 640m \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="https://oneuptime.com" \

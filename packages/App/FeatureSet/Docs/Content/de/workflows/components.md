@@ -94,19 +94,22 @@ Eine Textantwort aus einem Prompt und optionalem JSON-Kontext erzeugen. Der Baus
 | **Kontext**               | Optionales JSON, das Sie bewusst mitsenden. Es wird nach einer ausdrücklichen Nachrichtenende-Markierung angehängt und als nicht vertrauenswürdige Daten behandelt. |
 | **Temperatur**           | Unter **Weitere Felder**. Variation von `0` bis `1`; der Standard ist `0.2`, für vorhersehbare Automatisierung. Aktuelle Claude-Modelle, Opus 4.7 und neuer und jedes Claude-5-Modell, wählen ihr Sampling selbst: OneUptime lässt **Temperatur** aus ihren Anfragen weg, bei ihnen hat sie also keine Wirkung. |
 | **Maximale Ausgabe-Tokens** | Unter **Weitere Felder**. Von `1` bis `4096`; der Standard ist `1024`.                                                                                      |
+| **Observability-Werkzeuge verwenden** | Unter **Weitere Felder**. Standardmäßig aus. Wenn aktiviert, kann das Modell begrenzte schreibgeschützte Abfragen für Protokolle, Metriken, Traces, Ausnahmen, Vorfälle, SLOs und letzte Änderungen dieses Projekts ausführen. |
+| **Maximale Schritte** | Unter **Weitere Felder**, wenn **Observability-Werkzeuge verwenden** aktiviert ist. Von `1` bis `15`; der Standard ist `5`. |
+| **Ausgabe-JSON-Schema** | Unter **Weitere Felder**. Optionales JSON Schema. Wenn festgelegt, wird die Antwort anhand des Schemas geprüft und in **Strukturierte Ausgabe** zurückgegeben. |
 
 System Instructions, Prompt und serialisierter Context sind zusammen auf 50.000 Zeichen begrenzt. Ein darin als Base64 eingebettetes Bild, etwa der Screenshot eines synthetischen Monitors in der Beschreibung eines Vorfalls, wird durch einen kurzen Hinweis wie `[image omitted: PNG, 340 KB]` ersetzt, bevor gemessen wird, weil das Modell Text liest, keine Bilder. Das Protokoll der Ausführung sagt, was weggelassen wurde. Die Anfrage an den Anbieter dauert höchstens 60 Sekunden und wird einmal versucht. Pro Projekt laufen höchstens drei KI-Anfragen von Workflows gleichzeitig.
 
-Er gibt **Antwort** (den erzeugten Text), **Anbieter** und **Modell** (wer geantwortet hat), **Tokens insgesamt** und **Completion-Tokens** (den vom Anbieter gemeldeten Verbrauch), **LLM-Protokoll-ID** (den Eintrag des Aufrufs in den KI-Protokollen) und **Fehler** zurück.
+Er gibt **Antwort** (den erzeugten Text), **Strukturierte Ausgabe** (validiertes JSON, wenn **Ausgabe-JSON-Schema** festgelegt ist), **Anbieter** und **Modell** (wer geantwortet hat), **Tokens insgesamt** und **Completion-Tokens** (den vom Anbieter gemeldeten Verbrauch), **Tool-Aufrufe** und **Verwendete Schritte** (schreibgeschützte Werkzeugnutzung und Modelldurchläufe), **LLM-Protokoll-ID** (den Eintrag des Aufrufs in den KI-Protokollen) und **Fehler** zurück.
 
-Verbinden Sie **Erfolg** mit den Bausteinen, die die Antwort verwenden, und **Fehler** mit einem Ausweichweg: Validierungs-, Zugriffs-, Anbieter-, Budget-, Abrechnungs- und Zeitüberschreitungsfehler nehmen ihn alle. Der Baustein sendet keine Tools, daher kann das Modell weder OneUptime abfragen noch APIs aufrufen noch von sich aus Daten ändern.
+Verbinden Sie **Erfolg** mit den Bausteinen, die die Antwort verwenden, und **Fehler** mit einem Ausweichweg: Validierungs-, Zugriffs-, Anbieter-, Budget-, Abrechnungs- und Zeitüberschreitungsfehler nehmen ihn alle. Standardmäßig sendet der Baustein keine Tools; wenn **Observability-Werkzeuge verwenden** aktiviert ist, stehen nur schreibgeschützte OneUptime-Abfragen bereit, sodass das Modell von sich aus weder Daten ändern noch externe APIs aufrufen kann.
 
 > [!WARNING]
 > Die Ausgabe des Modells ist nicht vertrauenswürdiger Text. Prüfen Sie sie, bevor sie Kunden erreicht, und lassen Sie nie freien KI-Text allein über eine zerstörerische Aktion entscheiden. Unter [KI-Komponenten](/docs/workflows/configuration#ki-komponenten) steht, was an den Anbieter geht, was protokolliert wird und was es kostet.
 
 ## Slack
 
-Eine Nachricht über einen Incoming Webhook in einem Slack-Kanal posten.
+Eine Nachricht in einem Slack-Kanal posten, über die Slack-Verbindung Ihres Projekts oder einen Incoming Webhook.
 
 | Einstellung                    | Was sie tut                                                                                                                                                                                                                       |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -116,7 +119,7 @@ Eine Nachricht über einen Incoming Webhook in einem Slack-Kanal posten.
 | **Wiederholungsversuche** | Unter **Weitere Felder**, optional. Anzahl der Wiederholungsversuche bei einem vorübergehenden Fehler (0 bis 5). Standardwert ist 0. |
 | **Wiederholungsverzögerung (ms)** | Unter **Weitere Felder**, optional. Anfängliche Verzögerung in Millisekunden vor dem ersten Wiederholungsversuch (verdoppelt sich bei jedem Versuch). Standardwert ist 1000. |
 
-**Erfolg** löst aus, wenn Slack die Nachricht angenommen hat, und **Fehler**, wenn Slack sie abgelehnt hat, mit Slacks Grund in **Fehler**. Diese Bausteine posten über den Webhook in ihren Einstellungen, nicht über die Slack-Verbindung Ihres Projekts.
+**Erfolg** löst aus, wenn Slack die Nachricht angenommen hat, und **Fehler**, wenn Slack sie abgelehnt hat, mit Slacks Grund in **Fehler**. Ist **Verbundener Slack-Kanal** gesetzt, postet der Baustein über die Slack-Verbindung Ihres Projekts, sonst über den Webhook in seinen Einstellungen.
 
 ## Microsoft Teams
 
@@ -126,7 +129,7 @@ Eine Nachricht in einem Microsoft-Teams-Kanal posten. Der Baustein heißt **Nach
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Verbundenes Teams-Team** | Optional. Ein Team aus Ihrem verbundenen Microsoft-Teams-Workspace oder eine Team-ID für die Verwendung mit einem verbundenen Teams-Kanal. |
 | **Verbundener Teams-Kanal** | Optional. Ein Kanal aus Ihrem verbundenen Microsoft-Teams-Workspace oder ein Kanalname bzw. eine ID. Leer lassen, um unten eine Teams-Incoming-Webhook-URL zu verwenden. |
-| **Teams-Webhook-URL für eingehende Nachrichten** | Der Kanal-Webhook, in dem gepostet wird, eine `https`-URL auf `office.com`, `office365.com`, `logic.azure.com` oder `environment.api.powerplatform.com`. Die Anleitung von Microsoft zeigt, wie Sie [einen mit Teams Workflows anlegen](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **Teams-Webhook-URL für eingehende Nachrichten** | Der Kanal-Webhook, in dem gepostet wird, eine `https`-URL auf `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` oder `environment.api.powerplatform.com`. Die Anleitung von Microsoft zeigt, wie Sie [einen mit Teams Workflows anlegen](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Nachrichtentext**               | Der Text, der gesendet wird. Eine Nachricht, die größer ist, als ein Incoming Webhook annimmt (etwa 12.000 Zeichen, gemessen beim Senden), wird abgeschnitten und endet mit "… (truncated — see OneUptime for the full text)".                              |
 | **Wiederholungsversuche** | Unter **Weitere Felder**, optional. Anzahl der Wiederholungsversuche bei einem vorübergehenden Fehler (0 bis 5). Standardwert ist 0. |
 | **Wiederholungsverzögerung (ms)** | Unter **Weitere Felder**, optional. Anfängliche Verzögerung in Millisekunden vor dem ersten Wiederholungsversuch (verdoppelt sich bei jedem Versuch). Standardwert ist 1000. |
@@ -170,7 +173,7 @@ Unter **Weitere Felder**:
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Spitzname**                             | Von wem die Nachricht kommt. Standard ist `OneUptime`. Ist der Nickname vergeben, versucht der Baustein ihn mit einem angehängten Unterstrich oder einer Zahl und dann mit einer anstelle seiner letzten Zeichen, für einen Server, der keinen längeren Nickname annimmt. |
 | **Port**                                 | Der Port des Servers. Standard ist `6697`, oder `6667` mit eingeschaltetem **TLS deaktivieren**.                                                                                                                               |
-| **TLS deaktivieren**                          | Der Baustein verbindet sich über TLS und prüft das Zertifikat des Servers. Schalten Sie dies nur für einen Server ein, der kein TLS anbietet; ein Passwort wird dann unverschlüsselt gesendet. Um einem Zertifikat Ihrer eigenen Zertifizierungsstelle zu vertrauen, setzt eine selbst gehostete Installation stattdessen `NODE_EXTRA_CA_CERTS`. |
+| **TLS deaktivieren**                          | Der Baustein verbindet sich über TLS und prüft das Zertifikat des Servers. Schalten Sie dies nur für einen Server ein, der kein TLS anbietet; ein Passwort wird dann unverschlüsselt gesendet. Um einem Zertifikat Ihrer eigenen Zertifizierungsstelle zu vertrauen, setzt eine selbst gehostete Installation stattdessen `TRUSTED_CA_CERTIFICATES_FILE` mit Docker Compose oder `ssl.trustedCaBundle` auf Kubernetes. Beides setzt `NODE_EXTRA_CA_CERTS` für OneUptime. |
 | **Kanalschlüssel**                          | Der Schlüssel eines Kanals, der einen hat (Modus `+k`).                                                                                                                                                                   |
 | **Ohne Beitritt senden**                 | Postet, ohne den Kanal zu betreten, sodass der Kanal den Baustein nicht kommen und gehen sieht. Funktioniert nur, wo der Kanal Nachrichten von außen annimmt (kein Modus `+n`).                                            |
 | **Serverpasswort**                      | Ein Passwort, nach dem der Server oder Ihr Bouncer beim Verbinden fragt.                                                                                                                                                  |
@@ -292,7 +295,7 @@ return {
 
 Ein späterer Baustein liest den kurzen Titel als `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Der Code läuft in einer Sandbox mit `args`, `console.log` (ins Protokoll der Ausführung geschrieben), `axios` für HTTP-Anfragen, `crypto` und `sleep`. Er hat kein Dateisystem und keinen Prozess, und seine Anfragen unterliegen denselben Adressregeln wie der API-Baustein. Er hat standardmäßig 5 Sekunden; eine selbst gehostete Installation ändert das mit `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Der Code läuft in einer Sandbox mit `args`, `console.log` (ins Protokoll der Ausführung geschrieben), `axios` für HTTP-Anfragen, `crypto` und `sleep`. Er hat kein Dateisystem und keinen Prozess, und seine Anfragen unterliegen denselben Adressregeln wie der API-Baustein. Er hat standardmäßig 5 Sekunden; eine selbst gehostete Installation ändert das mit `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Die Sprache selbst ist vollständig, bis auf das, was [absichtlich nicht enthalten ist](/docs/monitor/custom-code-monitor#im-skript-verfügbare-module).
 
 **Erfolg** löst mit dem zurückgegebenen **Wert** aus, und **Fehler**, wenn der Code eine Ausnahme wirft oder die Zeit überschreitet, mit der Meldung in **Fehler**. Für umfangreichere Skripte verwenden Sie stattdessen ein [Runbook](/docs/runbooks/index).
 
@@ -722,7 +725,7 @@ Eine Abfrage ist immer auf das Projekt beschränkt, in dem der Workflow läuft. 
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Ein Schlüssel, der keine Spalte ist, wird ignoriert statt abgelehnt – das Protokoll der Ausführung nennt die verworfenen, schauen Sie also dort nach, wenn ein Feld nicht ankommt. **Weiterzugebende Felder** bei den Find-Komponenten und den Triggern wird aus einer Liste gewählt; **Als JSON bearbeiten** zeigt dort dieselben Spaltenschlüssel mit `true`-Werten: `{"_id": true, "name": true}`. Die Felder eines verknüpften Datensatzes stehen unter seinem Schlüssel, wie in `{"monitor": {"name": true}}`: `{"monitor": true}` reicht nur seine ID weiter.
+Bei den Create-Komponenten wird ein Schlüssel, der keine Spalte ist, weggelassen, und das Protokoll der Ausführung nennt ihn; schauen Sie dort nach, wenn ein Feld nicht ankommt. Ein Update mit einem solchen Schlüssel wird abgelehnt, und das Protokoll der Ausführung nennt den Schlüssel. **Weiterzugebende Felder** bei den Find-Komponenten und den Triggern wird aus einer Liste gewählt; **Als JSON bearbeiten** zeigt dort dieselben Spaltenschlüssel mit `true`-Werten: `{"_id": true, "name": true}`. Die Felder eines verknüpften Datensatzes stehen unter seinem Schlüssel, wie in `{"monitor": {"name": true}}`: `{"monitor": true}` reicht nur seine ID weiter.
 
 **Benutzerdefinierte Felder** sind eine Spalte, `customFields`, die den Wert jedes benutzerdefinierten Felds unter dem Namen des Felds enthält. Die Update-Komponenten ändern nur die benutzerdefinierten Felder, die Sie nennen, und jedes andere behält seinen Wert:
 

@@ -24,6 +24,11 @@ export async function fetchIncidents(
     resolvedOnly?: boolean;
     // The list's filters, asked of the server (api/recordFilters.ts).
     filter?: ListFilter;
+    /*
+     * The project's incident states, when the caller has them: read from
+     * the server otherwise.
+     */
+    states?: IncidentState[];
   } = {},
 ): Promise<ListResponse<IncidentItem>> {
   const {
@@ -32,6 +37,7 @@ export async function fetchIncidents(
     unresolvedOnly = false,
     resolvedOnly = false,
     filter,
+    states,
   } = options;
 
   const query: Record<string, unknown> = {};
@@ -42,11 +48,11 @@ export async function fetchIncidents(
      * open, flagged or not, so the project's states are read first.
      */
     query.currentIncidentStateId = toStateIdsQuery(
-      getUnresolvedStateIds(await fetchIncidentStates(projectId)),
+      getUnresolvedStateIds(states ?? (await fetchIncidentStates(projectId))),
     );
   } else if (resolvedOnly && !unresolvedOnly) {
     query.currentIncidentStateId = toStateIdsQuery(
-      getResolvedStateIds(await fetchIncidentStates(projectId)),
+      getResolvedStateIds(states ?? (await fetchIncidentStates(projectId))),
     );
   }
 

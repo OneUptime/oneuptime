@@ -29,11 +29,11 @@ Klik op **Runbook aanmaken**, voer een **Naam** in en eventueel een **Beschrijvi
 
 ### Stappen toevoegen
 
-Kies onder **Begin met uw runbook** het type van de eerste stap; onder de laatste stap biedt **Nog een stap toevoegen** dezelfde zeven typen. Elke stap opent met zijn **Titel** en wat zijn type nodig heeft; de rest, zoals zijn **Beschrijving** en de time-outs, is ingeklapt onder **Meer velden**. Zodra het runbook een stap heeft, voegt **Stap toevoegen** bovenaan de kaart een Manual-stap toe.
+Kies onder **Begin met uw runbook** het type van de eerste stap. Zodra het runbook een stap heeft, opent **Stap toevoegen** onder de laatste stap dezelfde zeven typen, elk met wat het doet: kies er een om die aan het einde toe te voegen. Elke stap opent met zijn **Titel** en wat zijn type nodig heeft; de rest, zoals zijn **Beschrijving** en de time-outs, is ingeklapt onder **Meer velden**.
 
 ### De stappen ordenen
 
-Stappen lopen **op volgorde**. Sleep een stap aan de greep links in de kop om de volgorde te wijzigen; met het toetsenbord zet u de focus op de greep, drukt u op Spatie, verplaatst u de stap met de pijltjestoetsen en drukt u opnieuw op Spatie.
+Stappen lopen **op volgorde**. Gebruik de knoppen **Omhoog** en **Omlaag** in de kop van een stap of sleep een stap aan de greep links in de kop om de volgorde te wijzigen; met het toetsenbord zet u de focus op de greep, drukt u op Spatie, verplaatst u de stap met de pijltjestoetsen en drukt u opnieuw op Spatie.
 
 ### De stappen opslaan
 
@@ -74,7 +74,7 @@ Gebruik dit voor wat alleen een mens kan controleren of doen: "Bevestig in het d
 
 ### JavaScript
 
-Een stukje JavaScript, uitgevoerd in een `isolated-vm`-sandbox op een [runbook-agent](/docs/runbooks/agents), niet op de OneUptime Worker: op een van uw eigen, of op een [globale Runner](/docs/runbooks/agents#globale-runners) als de stap er geen kiest.
+Een stukje JavaScript, uitgevoerd in de JavaScript-sandbox van een [runbook-agent](/docs/runbooks/agents), niet op de OneUptime Worker: op een van uw eigen, of op een [globale Runner](/docs/runbooks/agents#globale-runners) als de stap er geen kiest.
 
 | Veld | Wat het doet | Standaard |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ Een server waarvan het certificaat door hemzelf of door uw eigen CA is onderteke
 Als veel stappen diensten aanroepen die uw eigen CA heeft ondertekend, bewaar dan het certificaat ervan in een [runbookvariabele](/docs/runbooks/variables) en schrijf alleen `{{global.variables.INTERNAL_CA}}` in **CA-certificaat**. De stap leest de variabele bij elke uitvoering, dus als de CA verandert, wijzigt u de variabele één keer. Een gewone variabele is genoeg, want een certificaat is geen geheim; een geheime werkt ook, en wordt verborgen in wat de stap vastlegt. Een variabele die er niet is, of die geen certificaat bevat, laat de stap mislukken voordat er iets wordt verzonden, en de fout noemt de variabele. Zolang **Zelfondertekende certificaten toestaan** aan staat, leest de stap de variabele niet.
 
 > [!TIP]
-> Om in plaats daarvan uw eigen CA voor alle verzoeken tegelijk te vertrouwen, monitoren inbegrepen, stelt een zelf gehoste installatie `NODE_EXTRA_CA_CERTS` in op haar containers.
+> Om in plaats daarvan uw eigen CA voor alle verzoeken tegelijk te vertrouwen, monitoren inbegrepen, stelt een zelf gehoste installatie `TRUSTED_CA_CERTIFICATES_FILE` in op Docker Compose, of `ssl.trustedCaBundle` op Kubernetes. Zie [Uw eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#uw-eigen-certificeringsinstantie-vertrouwen).
 
 Via de API en Terraform is de schakelaar `allowSelfSignedCertificates` in de configuratie van de stap, `true` of `false`, en het CA-certificaat haar `caCertificate`: de PEM als tekst, of één variabeleverwijzing alleen. Opslaan wordt geweigerd als `caCertificate` geen van beide is, of een privésleutel bevat.
 
@@ -144,7 +144,7 @@ Een bashscript, uitgevoerd met `bash -c <script>` op een [runbook-agent](/docs/r
 | **Uitvoeringstime-out** | Hoe lang de Runner het script laat lopen voordat hij het met `SIGKILL` stopt. Verhoog dit voor stappen die terecht minuten duren. | 30 seconden |
 | **Time-out voor oppakken** | Hoe lang de Worker wacht tot de Runner de taak oppakt. | 2 minuten |
 
-Het script loopt in de container van de Runner, met de tools die de image meebrengt, zoals `curl`, `wget` en de `ssh`-client, en met de netwerktoegang van de host waarop het draait. Bijvoorbeeld om een dienst te controleren die alleen uw netwerk bereikt:
+Het script loopt in de container van de Runner, met de netwerktoegang van de host waarop het draait. Bijvoorbeeld om een dienst te controleren die alleen uw netwerk bereikt:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Een stap loopt als de gebruiker `node` (UID 1000) van de image, met `/home/node` als thuismap: koppel de sleutels en de kubeconfig die uw stappen gebruiken aan op `/home/node/.ssh` en `/home/node/.kube`, leesbaar voor die gebruiker. De image heeft de basisopdrachten van Debian, en `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` en `xz`.
 
 Is de gekozen Runner offline wanneer de uitvoering deze stap bereikt, dan wacht de stap tot de **claim timeout** (standaard 2 minuten) en mislukt dan door een time-out. Voeg een agent toe onder **Runbooks → Runbook-agenten** voordat u op een Bash-stap vertrouwt.
 
@@ -220,6 +222,8 @@ Laat AI halverwege de uitvoering iets analyseren, samenvatten of beslissen. Het 
 | **Triggercontext opnemen** | Als dit aan staat, ziet de AI wat de uitvoering startte: het gekoppelde incident, de waarschuwing of de onderhoudsgebeurtenis (beschrijving, ernst, huidige status, getroffen monitoren, grondoorzaak, statustijdlijn en openbare notities), of wie het runbook met de hand startte. |
 
 Om een mens erbij te houden, zet u **Goedkeuring vereisen** aan op de stap na een AI-stap: de AI analyseert, iemand leest het antwoord, en de herstelstap loopt pas zodra die persoon hem goedkeurt.
+
+Wanneer het project ingeschakelde [Externe MCP-servers](/docs/ai/external-mcp-servers) heeft, kan een AI-stap tijdens de uitvoering hun alleen-lezen tools opsommen en aanroepen – zowel tools die de server als alleen-lezen markeert als tools die een Projectbeheerder als alleen-lezen heeft gemarkeerd. Tools die iets kunnen wijzigen worden nooit in een AI-stap aangeroepen omdat er geen goedkeuringskaart per aanroep is; plaats wijzigingen in een latere stap met **Goedkeuring vereisen** aan, of keur ze goed in AI vragen.
 
 **Wat de AI nooit ziet.** Het antwoord van een AI-stap wordt als stapuitvoer op de uitvoering opgeslagen, en uitvoeringen zijn leesbaar voor iedereen met leesrechten op runbooks, een breder publiek dan dat van het incident. Daarom laat de triggercontext **privé interne notities** en **kanaalberichten uit Slack en Microsoft Teams** weg. De uitvoer van eerdere stappen wordt doorzocht op geheimen (tokens, sleutels, inloggegevens), die worden afgeschermd voordat ze naar het model gaan. Ingesloten afbeeldingen en lange gecodeerde gegevens, zoals een schermafbeelding die in de beschrijving van een incident is geplakt, worden ook weggelaten, met een korte notitie op hun plaats.
 

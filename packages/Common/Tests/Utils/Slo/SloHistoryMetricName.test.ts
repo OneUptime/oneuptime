@@ -4,7 +4,7 @@ import { getSloHistoryMetricName } from "../../../Utils/Slo/SloWidgetFormat";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { escapeRegExp } from "../../../Utils/RegExpEscape";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * SloHistory.metricName values are persisted: 400 days of ClickHouse rows
@@ -14,12 +14,19 @@ import { escapeRegExp } from "../../../Utils/RegExpEscape";
  * string that drifts, fails here instead of silently emptying every chart.
  */
 
-const REPO_ROOT: string = path.join(__dirname, "../../../..");
+const REPO_ROOT: string = path.join(__dirname, "../../../../..");
+const PACKAGES_ROOT: string = path.join(REPO_ROOT, "packages");
 
-const WORKER_SOURCE: string = fs.readFileSync(
-  path.join(REPO_ROOT, "App/FeatureSet/Workers/Jobs/Slo/EvaluateSlos.ts"),
-  "utf8",
+const WORKER_SOURCE: string = readRustModuleSource(
+  path.join(REPO_ROOT, "rust/crates/ou-domain-platform/src/slo_evaluator"),
 );
+
+// The worker's own constant of each name (slo_evaluator.rs).
+const WORKER_CONSTANTS: Record<keyof typeof SloHistoryMetricName, string> = {
+  SliPercent: "SLO_HISTORY_SLI_PERCENT",
+  ErrorBudgetRemainingPercent: "SLO_HISTORY_ERROR_BUDGET_REMAINING_PERCENT",
+  BurnRate: "SLO_HISTORY_BURN_RATE",
+};
 
 describe("SloHistoryMetricName", () => {
   test("the persisted values never change", () => {
@@ -33,15 +40,16 @@ describe("SloHistoryMetricName", () => {
   test.each(Object.entries(SloHistoryMetricName))(
     "the evaluation worker writes %s",
     (member: string, value: string) => {
-      /*
-       * Either the literal or the enum member is fine — what matters is that
-       * a history row is written under exactly this name.
-       */
-      const writes: RegExp = new RegExp(
-        `metricName:\\s*(?:"${escapeRegExp(value)}"|SloHistoryMetricName\\.${member})`,
-      );
+      const constant: string =
+        WORKER_CONSTANTS[member as keyof typeof SloHistoryMetricName];
+      const writer: string | undefined = WORKER_SOURCE.split(
+        "async fn write_slo_history_snapshot(",
+      )[1]?.split("\n}\n")[0];
 
-      expect(WORKER_SOURCE).toMatch(writes);
+      expect(WORKER_SOURCE).toContain(
+        `pub const ${constant}: &str = "${value}";`,
+      );
+      expect(writer).toContain(constant);
     },
   );
 
@@ -59,7 +67,7 @@ describe("SloHistoryMetricName", () => {
 
   test("the SLO overview components use the enum, never a raw copy of a name", () => {
     const sloComponentsDirectory: string = path.join(
-      REPO_ROOT,
+      PACKAGES_ROOT,
       "App/FeatureSet/Dashboard/src/Components/Slo",
     );
 

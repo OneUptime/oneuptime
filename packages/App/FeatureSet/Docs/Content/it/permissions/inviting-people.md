@@ -84,7 +84,7 @@ Accettando entra subito nel progetto, con le autorizzazioni del suo team e la co
 | --- | --- |
 | **Utente** | Il suo nome e il suo indirizzo email. Finché non accetta, il nome che hai inserito per lei, se c'è. |
 | **Team** | Ogni team del progetto di cui fa parte, o in cui è invitata. |
-| **Stato** | **Membro** una volta entrata, con il numero degli inviti ad altri team che non ha ancora accettato. **Invito inviato** fino ad allora, oppure **Email non inviata** quando il servizio di posta ha rifiutato la sua ultima email di invito. Su un server self-hosted che non può ancora inviare email, invece **Invitato**: l'invito viene creato, ma non parte nessuna email. |
+| **Stato** | **Membro** una volta entrata, con il numero degli inviti ad altri team che non ha ancora accettato. **Invito inviato** fino ad allora, **Email non inviata** quando il servizio di posta ha rifiutato la sua ultima email di invito, oppure **Email respinta** quando l'ha rifiutata il suo stesso server di posta. Su un server self-hosted che non può ancora inviare email, invece **Invitato**: l'invito viene creato, ma non parte nessuna email. |
 
 Filtra l'elenco per **Utente**, **Stato** o **Team**. Fai clic su una riga per aprire la pagina della persona:
 
@@ -162,6 +162,10 @@ Su un server self-hosted che non può ancora inviare email, nemmeno la registraz
 
 :::details Una persona mostra Email non inviata
 Il servizio di posta ha rifiutato la sua ultima email di invito, quindi non le è arrivato nulla. Punta su **Email non inviata**, o toccala, per vederne il motivo, come lo riporta la scheda **E-mail** dei **Log di notifica** del progetto. Controlla l'indirizzo invitato, poi, quando l'email funziona, apri il menu della riga della persona in **Utenti**, **⋯**, e fai clic su **Invia di nuovo l'invito**: appena l'email parte, la persona compare di nuovo come **Invito inviato**. Su un server self-hosted, l'amministratore del server può invece inviarle il suo link di invito: un amministratore principale fa clic su **Ottieni link di invito** nello stesso menu.
+:::
+
+:::details Una persona mostra Email respinta
+Il servizio di posta ha inviato la sua ultima email di invito, e il suo stesso server di posta l'ha rifiutata definitivamente, come fa con un indirizzo che non esiste o una casella chiusa. Punta su **Email respinta**, o toccala, per vedere la risposta di quel server, come la riporta la scheda **E-mail** dei **Log di notifica** del progetto. Controlla l'indirizzo invitato, poi apri il menu della riga della persona in **Utenti**, **⋯**, e fai clic su **Invia di nuovo l'invito**: appena l'email parte, la persona compare di nuovo come **Invito inviato**. Se l'indirizzo è sbagliato, fai clic su **Rimuovi dal progetto** nello stesso menu, e invita l'indirizzo giusto.
 :::
 
 :::details Invita utente dice che gli utenti sono gestiti da SCIM Push Groups

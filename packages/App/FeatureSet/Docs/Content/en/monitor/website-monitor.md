@@ -14,7 +14,7 @@ A Website monitor checks that a web page answers. On every check a probe request
 
 ## How it works
 
-On each check, a probe requests the URL, follows any redirects, and records what came back: the status code, the response time, the headers and, when a criteria needs it, the body. A request that fails, times out, answers with a `4xx` or `5xx` status, or takes longer than 10 seconds is tried again, up to the number of retries you allow. OneUptime then runs the result through the monitor's criteria.
+On each check, a probe requests the URL, follows any redirects, and records what came back: the status code, the response time, the headers and, when a criteria needs it, the body. A request that fails, times out, answers with a `4xx` or `5xx` status, or takes longer than 10 seconds is tried again, up to the number of retries you allow, unless the monitor's criteria accept that answer as it is. OneUptime then runs the result through the monitor's criteria.
 
 ```mermaid title="One check of a website"
 flowchart TB
@@ -28,7 +28,7 @@ flowchart TB
     criteria -->|"2xx or 3xx"| up["Operational"]
 ```
 
-When none of the monitor's criteria reads the response body (a **Response Body** or **JavaScript Expression** filter), the probe sends a `HEAD` request instead of a `GET`, and repeats it as a `GET` if the server rejects `HEAD`. Your server's access logs can show either.
+When none of the monitor's criteria reads the response body (a **Response Body** or **JavaScript Expression** filter), the probe sends a `HEAD` request instead of a `GET`, and repeats it as a `GET` if the server rejects `HEAD`. Your server's access logs can show either. After a server answers `HEAD` with `405` or `501`, that monitor sends `GET` straight away for the next hour. A monitor whose criteria count only an error status as online, such as the `401` of a page behind a sign-in, always sends `GET`.
 
 The probe checks the site's certificate as a browser does, including whether its issuer has revoked it. A revoked certificate fails the check like an expired one: the monitor goes offline, and the failure cause says the certificate was revoked. **Allow self-signed certificates** turns these checks off for the monitor's own host name.
 
@@ -37,7 +37,7 @@ A probe that has lost its own network connection reports no result, so it cannot
 ## Before you begin
 
 - **A role that can create monitors**: Project Owner, Project Admin, Project Member, Monitor Admin or Monitor Member, or a custom role with the Create Monitor permission.
-- **A probe that can reach the site.** Your project's default probes are picked for every new monitor. If a firewall sits in front of the site, allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). A site on a private network needs a [custom probe](/docs/probe/custom-probe) inside that network, allowed to reach private addresses: see [Private Network Access](/docs/self-hosted/private-network-access).
+- **A probe that can reach the site.** Your project's default probes are picked for every new monitor. If a firewall sits in front of the site, allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). The checks carry the `User-Agent` `OneUptime-Probe/<version>`, so a bot filter can let them in by `OneUptime-Probe`. Any client can send that name, so go by the addresses where you know them. A site on a private network needs a [custom probe](/docs/probe/custom-probe) inside that network, allowed to reach private addresses: see [Private Network Access](/docs/self-hosted/private-network-access).
 
 ## Create a website monitor
 
@@ -137,9 +137,9 @@ The client certificate is only presented while the request stays on the monitor 
 
 #### Retries and timeouts
 
-**Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. The probe waits one second between attempts, and every attempt gets the full **Request Timeout (seconds)**.
+**Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. The probe waits one second between attempts. A check fits in 90% of the monitoring interval: every attempt gets the full **Request Timeout (seconds)**, or what is left of that time when it is less, and a failed attempt is retried only when there is time left for another as long. A monitor checked every minute, with the 60-second default, gets one attempt of 54 seconds when nothing answers.
 
-These failures are retried: connection errors, timeouts, `4xx` and `5xx` responses, and responses slower than 10 seconds. These are not, because trying again cannot change them: an invalid or blocked URL, more than 10 redirects, and a response larger than 512 KiB.
+These failures are retried: connection errors, timeouts, `4xx` and `5xx` responses, and responses slower than 10 seconds. These are not, because trying again cannot change them: an invalid or blocked URL, more than 10 redirects, and a response larger than 512 KiB. Nor is a `4xx` or `5xx` status your criteria count as online, such as the `401` of a page behind a sign-in or the `404` of an address that must stay gone. A response slower than 10 seconds is retried only when a criteria reads the response time.
 
 ## Criteria
 
@@ -219,7 +219,7 @@ To ride out a restart, turn on **Evaluate this criteria over a period of time** 
 :::details The monitor is offline, but the site loads in my browser
 The probe got a different answer than your browser. The incident's root cause, and **Monitoring Logs** on the monitor, show what the probe saw. Common causes:
 
-- A firewall or a bot filter blocks the probes. Allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses).
+- A firewall or a bot filter blocks the probes. Allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). A bot filter can also let the checks in by the `User-Agent` they carry, `OneUptime-Probe/<version>`.
 - The site is only reachable on your network. Use a [custom probe](/docs/probe/custom-probe) inside it.
 - The certificate is self-signed or from a private authority. Turn on **Allow self-signed certificates**, or monitor the certificate on its own with an [SSL Certificate monitor](/docs/monitor/ssl-certificate-monitor).
 :::

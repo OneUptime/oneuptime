@@ -33,6 +33,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
       slack: PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK,
       microsoftTeams: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
       mattermost: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
+      matrix: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
       connect: PageMap.INCIDENTS_WORKSPACE_CONNECTIONS,
     });
 
@@ -220,6 +221,13 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.INCIDENTS_SETTINGS_OWNER_RULES] as Route,
             ),
           },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.INCIDENTS_SETTINGS_EPISODE_OWNER_RULE_VIEW
+              ] as Route,
+            ),
+          ],
           icon: IconProp.User,
         },
         {
@@ -238,6 +246,13 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.INCIDENTS_SETTINGS_PRIVACY_RULES] as Route,
             ),
           },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.INCIDENTS_SETTINGS_EPISODE_PRIVACY_RULE_VIEW
+              ] as Route,
+            ),
+          ],
           icon: IconProp.Lock,
         },
         {
@@ -247,6 +262,13 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.INCIDENTS_SETTINGS_LABEL_RULES] as Route,
             ),
           },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.INCIDENTS_SETTINGS_EPISODE_LABEL_RULE_VIEW
+              ] as Route,
+            ),
+          ],
           icon: IconProp.Tag,
         },
         {

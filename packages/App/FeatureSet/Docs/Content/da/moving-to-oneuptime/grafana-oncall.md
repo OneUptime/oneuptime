@@ -22,7 +22,7 @@ flowchart TB
 - **OneUptime læser kun, og kun fra den adresse, du angiver.** Det kalder kun den OnCall-API-URL, du indsætter, højst én gang i sekundet, og holder sig dermed inden for Grafana OnCalls grænse på 300 forespørgsler pr. token på fem minutter. Når Grafana OnCall beder det om at sætte farten ned, venter det og prøver igen.
 - **Adressen kontrolleres før hver forespørgsel.** OneUptime kalder aldrig den maskine, det kører på, eller en metadatatjeneste i skyen, og følger aldrig en omdirigering. I OneUptime Cloud skal adressen desuden være offentlig og begynde med `https://`. Et selvhostet OneUptime kan også læse et Grafana OnCall på dit eget netværk, medmindre dets administrator har slået det fra, som beskrevet i [Private Network Access](/docs/self-hosted/private-network-access).
 - **Intet oprettes, før du starter importen.** Forhåndsvisningen viser for hvert element, om det er nyt, allerede findes i OneUptime (og bruges som det er), er overført af en tidligere import, eller hvorfor det ikke kan overføres.
-- **At køre den igen opretter aldrig noget to gange.** OneUptime husker, hvad hver import overførte, ud fra Grafana OnCall-id'et. Kør den igen, når du har tilføjet personer eller vagtplaner i Grafana OnCall, og kun de nye oprettes.
+- **At køre den igen opretter aldrig noget to gange.** OneUptime husker, hvad hver import overførte, ud fra Grafana OnCall-id'et. Kør den igen, når du har tilføjet personer eller vagtplaner i Grafana OnCall, og kun de nye oprettes. Det, som en tidligere import ikke kunne gøre færdigt, tilbydes igen, og importen tilføjer det, der mangler.
 
 ## Før du begynder
 
@@ -64,12 +64,12 @@ Rotationer på samme lag, der har vagt samtidig, og en rotation, der sætter fle
 
 ## Hvad overføres ikke
 
-- **Alarmgrupper og deres historik.** OneUptime starter med din opsætning, ikke med dine tidligere alarmer.
-- **Integrationer, ruter og udgående webhooks.** Ret i stedet dine monitorer og alarmkilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
+- **Advarselsgrupper og deres historik.** OneUptime starter med din opsætning, ikke med dine tidligere advarsler.
+- **Integrationer, ruter og udgående webhooks.** Ret i stedet dine monitorer og advarselskilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
 - **Overstyringer, enkeltstående vagter og rotationer, der allerede er slut.** Tilføj de overstyringer, du stadig har brug for, i OneUptime efter importen.
 - **Vagter fra et kalenderlink.** En vagtplan, hvis vagter kommer fra et iCal-link, overføres uden lag, så tilføj dem i OneUptime.
 - **Hver persons notifikationsregler.** Hver person vælger, hvordan de tilkaldes, i deres egne **Brugerindstillinger**, når de har accepteret invitationen.
-- **Trin, som OneUptime ikke har et præcist modstykke til.** Et trin, der giver besked til en Slack-brugergruppe eller -kanal, kalder en webhook, erklærer en hændelse eller løser alarmen, udelades. Et trin, der giver besked til personer én ad gangen, tilkalder dem alle på én gang, et trin, der kun fortsætter på bestemte tidspunkter eller ved et bestemt antal alarmer, fortsætter altid, og forhåndsvisningen fortæller, hvad der ændres.
+- **Trin, som OneUptime ikke har et præcist modstykke til.** Et trin, der giver besked til en Slack-brugergruppe eller -kanal, kalder en webhook, erklærer en hændelse eller løser advarslen, udelades. Et trin, der giver besked til personer én ad gangen, tilkalder dem alle på én gang, et trin, der kun fortsætter på bestemte tidspunkter eller ved et bestemt antal advarsler, fortsætter altid, og forhåndsvisningen fortæller, hvad der ændres.
 
 ## Grænser
 
@@ -94,8 +94,8 @@ Vælg **Test denne politik** i rapporten for at tilkalde en overført politik é
 ### Fortsæt dine hændelsesnumre
 Hvis dit team omtaler hændelser ved nummer, så lad OneUptimes numre starte efter dit sidste i Grafana OnCall: Under **Hændelser** > **Indstillinger** > **Nummerering** sætter du **Næste hændelsesnummer** på kortet **Næste nummer** til nummeret efter det. Et nummer betyder så aldrig to forskellige hændelser.
 
-### Send dine alarmer til OneUptime
-Ret dine monitorer og de værktøjer, der udløser alarmer, mod OneUptime, og tilkald dig selv én gang for at teste det.
+### Send dine advarsler til OneUptime
+Ret dine monitorer og de værktøjer, der udløser advarsler, mod OneUptime, og tilkald dig selv én gang for at teste det.
 
 ### Slå tilkald fra i Grafana OnCall
 Når OneUptime tilkalder de rigtige personer, så slå notifikationerne fra i Grafana OnCall, så ingen tilkaldes to gange.

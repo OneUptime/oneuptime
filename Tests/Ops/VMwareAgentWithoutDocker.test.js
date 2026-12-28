@@ -540,7 +540,13 @@ describe(`agents/VMwareAgent/${UNIT_FILE}`, () => {
     const unitDefaults = {};
     for (const assignment of values("Environment")) {
       const at = assignment.indexOf("=");
-      unitDefaults[assignment.slice(0, at)] = assignment.slice(at + 1);
+      /*
+       * GOMEMLIMIT is no setting but the collector's memory, held to the
+       * memory limiter's by ContainerAgentConfigs.test.js (#12618).
+       */
+      if (assignment.slice(0, at) !== "GOMEMLIMIT") {
+        unitDefaults[assignment.slice(0, at)] = assignment.slice(at + 1);
+      }
     }
     expect(unitDefaults).toEqual(defaults);
     expect(Object.keys(defaults).length).toBe(3);

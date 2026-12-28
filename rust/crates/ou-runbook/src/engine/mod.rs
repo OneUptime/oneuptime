@@ -1,0 +1,1003 @@
+//! Non-blocking `RunbookExecutionEngine` (#12161), worker-side step executors,
+//! ephemeral claim-time secret resolution, optimistic CAS manual step control,
+//! and recovery sweepers (`ou-runbook::engine`).
+
+use crate::governance::{
+    redact_secret_values, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
+    GovernanceError, HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob,
+    RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
+};
+use crate::js_json::js_truthy;
+use crate::pg_store::{PgRunbookStore, PgRunbookStoreError, StepRunnerResolution};
+use crate::runner_choice::RunnerChoiceRefusal;
+use crate::variables::{
+    describe_runbook_variable_problems, fill_http_step_payload,
+    get_http_step_ca_certificate_run_refusal, get_http_step_ca_certificate_variable,
+    get_http_step_certificate_settings, get_http_step_variable_references,
+    get_http_step_variable_texts, redact_http_step_secrets, resolve_runbook_variables,
+    RunbookVariableAccess, RunbookVariableRecord, HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE,
+    HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_db_pg::{InteractionProps, PgService};
+use ou_http_kit::egress::check_address;
+use ou_http_kit::{
+    outbound_user_agent, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
+    StepCaVariable, StepCertificateCheck, StepRequest, TlsOptions,
+};
+use ou_model_hooks::runbook_run_steps::steps_of_a_run;
+use ou_model_hooks::runbook_step_ids::saved_step_id;
+use ou_model_hooks::runner_job_timeout::{
+    describe_seconds, RunnerJobTimeoutKind, TimedOutRunnerJob, GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS,
+};
+use ou_runtime::app_metrics::automation;
+use parking_lot::RwLock;
+use serde::de::{self, Deserializer};
+use serde::ser::Serializer;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use uuid::Uuid;
+
+// ============================================================================
+// Constants & Clamping
+// ============================================================================
+
+/// Default Runner claim timeout in milliseconds (2 minutes).
+pub const DEFAULT_CLAIM_TIMEOUT_MS: u64 = 120_000;
+/// Minimum allowed Runner claim timeout (1 second).
+pub const MIN_CLAIM_TIMEOUT_MS: u64 = 1_000;
+/// Maximum allowed Runner claim timeout (1 hour).
+pub const MAX_CLAIM_TIMEOUT_MS: u64 = 3_600_000;
+/// Default step execution timeout (30 seconds), Node's
+/// `DEFAULT_STEP_EXECUTION_TIMEOUT_IN_MS` (RunbookStepTimeout.ts).
+pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 30_000;
+/// Shortest step execution timeout (1 second).
+pub const MIN_STEP_TIMEOUT_MS: u64 = 1_000;
+/// Longest step execution timeout (1 hour).
+pub const MAX_STEP_TIMEOUT_MS: u64 = 3_600_000;
+/// Default Runner alive window before `Runner:UpdateLiveStatus` marks it disconnected (5 minutes).
+pub const RUNNER_ALIVE_WINDOW_MS: i64 = 300_000;
+/// Grace window before `Runbook:RequeueLostScheduledRuns` requeues an unstarted `Scheduled` run.
+pub const SCHEDULED_LOST_WINDOW_MS: i64 = 300_000;
+
+/// Why an AI command is failed at claim: OneUptime AI was turned off for
+/// its project after it was queued (Node's `AI_COMMANDS_OFF_CLAIM_MESSAGE`,
+/// AiCommandKillSwitch.ts).
+pub(crate) const AI_COMMANDS_OFF_CLAIM_MESSAGE: &str = "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.";
+
+/// Why an agent holding an AI command is told to stop: OneUptime AI was
+/// turned off for its project meanwhile (Node's
+/// `AI_COMMANDS_OFF_STOP_MESSAGE`, AiCommandKillSwitch.ts).
+pub(crate) const AI_COMMANDS_OFF_STOP_MESSAGE: &str =
+    "OneUptime AI was turned off for this project (Enable AI) while its agent held this command.";
+
+/// Why an agent holding an AI command is told to stop when Enable AI could not be read: the
+/// switch fails closed (Node's `AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE`).
+pub(crate) const AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE: &str = "OneUptime could not confirm that OneUptime AI is on for this project (Enable AI) while its agent held this command, so it told the agent to stop.";
+
+/// Clamps a configured claim timeout into `1s..=1h`.
+pub fn clamp_claim_timeout_ms(raw_ms: Option<u64>) -> u64 {
+    raw_ms
+        .unwrap_or(DEFAULT_CLAIM_TIMEOUT_MS)
+        .clamp(MIN_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS)
+}
+
+/// The execution timeout a step runs with, as Node's
+/// `resolveStepExecutionTimeoutInMs`: zero is no timeout, so the default
+/// applies; anything else is held to `1s..=1h`.
+pub fn resolve_step_timeout_ms(raw_ms: u64) -> u64 {
+    if raw_ms == 0 {
+        return DEFAULT_STEP_TIMEOUT_MS;
+    }
+    raw_ms.clamp(MIN_STEP_TIMEOUT_MS, MAX_STEP_TIMEOUT_MS)
+}
+
+// ============================================================================
+// Domain Models
+// ============================================================================
+
+/// Lifecycle status of a `RunbookExecution`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunbookExecutionStatus {
+    /// Created and queued on the `Runbook` queue, not yet picked up.
+    Scheduled,
+    /// Actively advancing through steps.
+    Running,
+    /// Paused awaiting an operator to complete or skip a `Manual` step.
+    WaitingForManualStep,
+    /// Parked non-blockingly waiting for a Runner or Resource AI agent (#12161).
+    /// Serialized on the wire and in PostgreSQL as `"Running"`, matching Dashboard's
+    /// `RunbookExecutionStatus.ts`.
+    WaitingOnRunner,
+    /// All steps succeeded (or skipped/continued-on-error).
+    Completed,
+    /// A step failed or timed out.
+    Failed,
+    /// Cancelled by an operator.
+    Cancelled,
+}
+
+impl RunbookExecutionStatus {
+    /// Canonical Dashboard / PostgreSQL wire string matching `RunbookExecutionStatus.ts`.
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "Scheduled",
+            Self::Running | Self::WaitingOnRunner => "Running",
+            Self::WaitingForManualStep => "WaitingForManualStep",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+
+    /// Parses a Dashboard / PostgreSQL wire string (including legacy `"WaitingOnRunner"`).
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "Scheduled" => Some(Self::Scheduled),
+            "Running" => Some(Self::Running),
+            "WaitingForManualStep" | "Waiting for Manual Step" => Some(Self::WaitingForManualStep),
+            "WaitingOnRunner" | "Waiting on Runner" => Some(Self::WaitingOnRunner),
+            "Completed" => Some(Self::Completed),
+            "Failed" => Some(Self::Failed),
+            "Cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` if execution is still active (counts toward webhook concurrency cap).
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Scheduled | Self::Running | Self::WaitingForManualStep | Self::WaitingOnRunner
+        )
+    }
+
+    /// Returns `true` if execution has finished.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+impl Serialize for RunbookExecutionStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for RunbookExecutionStatus {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_wire_str(&raw).ok_or_else(|| {
+            de::Error::unknown_variant(
+                &raw,
+                &[
+                    "Scheduled",
+                    "Running",
+                    "WaitingForManualStep",
+                    "WaitingOnRunner",
+                    "Completed",
+                    "Failed",
+                    "Cancelled",
+                ],
+            )
+        })
+    }
+}
+
+/// Per-step execution status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunbookStepExecutionStatus {
+    /// Waiting to execute.
+    Pending,
+    /// Executing on worker or Runner.
+    Running,
+    /// Paused on manual operator action (Dashboard wire value: `"WaitingForUser"`).
+    WaitingForManualStep,
+    /// Parked waiting on Runner / AI Agent job (Dashboard wire value: `"Running"`).
+    WaitingOnRunner,
+    /// Step succeeded.
+    Completed,
+    /// Step failed or timed out.
+    Failed,
+    /// Step skipped by operator.
+    Skipped,
+    /// Step cancelled when the execution was cancelled.
+    Cancelled,
+}
+
+impl RunbookStepExecutionStatus {
+    /// Canonical Dashboard / PostgreSQL wire string matching `RunbookStepExecutionStatus.ts`.
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Running | Self::WaitingOnRunner => "Running",
+            Self::WaitingForManualStep => "WaitingForUser",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+            Self::Skipped => "Skipped",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+
+    /// Parses both Dashboard/Node (`"WaitingForUser"`, `"Cancelled"`, `"Running"`) and
+    /// legacy Rust (`"WaitingForManualStep"`, `"WaitingOnRunner"`) wire values.
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "Pending" => Some(Self::Pending),
+            "Running" => Some(Self::Running),
+            "WaitingForUser" | "WaitingForManualStep" => Some(Self::WaitingForManualStep),
+            "WaitingOnRunner" => Some(Self::WaitingOnRunner),
+            "Completed" => Some(Self::Completed),
+            "Failed" => Some(Self::Failed),
+            "Skipped" => Some(Self::Skipped),
+            "Cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when this step has reached a final state that must not be overwritten.
+    pub fn is_settled(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Skipped | Self::Cancelled
+        )
+    }
+}
+
+impl Serialize for RunbookStepExecutionStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for RunbookStepExecutionStatus {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_wire_str(&raw).ok_or_else(|| {
+            de::Error::unknown_variant(
+                &raw,
+                &[
+                    "Pending",
+                    "Running",
+                    "WaitingForUser",
+                    "WaitingForManualStep",
+                    "WaitingOnRunner",
+                    "Completed",
+                    "Failed",
+                    "Skipped",
+                    "Cancelled",
+                ],
+            )
+        })
+    }
+}
+
+/// Action taken by an operator on a paused `Manual` step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ManualStepAction {
+    /// Mark the manual step completed and resume execution.
+    Complete,
+    /// Mark the manual step skipped and resume execution.
+    Skip,
+}
+
+/// Why a run is waiting on a step in `WaitingForManualStep` (Node's `RunbookStepWait`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunbookStepWait {
+    /// A `Manual` step awaiting operator completion or skip.
+    Manual,
+    /// An automated step paused before running (`requireApprovalBeforeRunning`).
+    ApprovalToRun,
+    /// An automated step in a pre-migration run paused after running (legacy `requireApproval`).
+    ApprovalToContinue,
+}
+
+/// Returns `true` when a step of `step_type` can ask for approval (every type except `Manual`).
+pub fn can_step_type_require_approval(step_type: &AuthoredStepType) -> bool {
+    step_type.is_named() && *step_type != RunbookStepType::Manual
+}
+
+/// Returns `true` when `step` asks for approval before running.
+pub fn step_requires_approval_before_running(step: &RunbookStep) -> bool {
+    can_step_type_require_approval(&step.step_type) && step.require_approval_before_running
+}
+
+/// Returns `true` when `step` carries the legacy post-step `requireApproval` flag.
+pub fn has_approval_after_step(step: &RunbookStep) -> bool {
+    can_step_type_require_approval(&step.step_type) && step.require_approval
+}
+
+/// Returns why the run is waiting on `step_exec`, or `None` when it is not paused for a person.
+pub fn get_runbook_step_wait(step_exec: &RunbookStepExecutionState) -> Option<RunbookStepWait> {
+    if step_exec.status != RunbookStepExecutionStatus::WaitingForManualStep {
+        return None;
+    }
+    if !can_step_type_require_approval(&step_exec.step.step_type) {
+        return Some(RunbookStepWait::Manual);
+    }
+    if step_requires_approval_before_running(&step_exec.step) && step_exec.approved_at.is_none() {
+        return Some(RunbookStepWait::ApprovalToRun);
+    }
+    Some(RunbookStepWait::ApprovalToContinue)
+}
+
+/// Returns `true` when the execution loop must pause before running `step_exec`.
+pub fn is_approval_needed_before_running(step_exec: &RunbookStepExecutionState) -> bool {
+    step_requires_approval_before_running(&step_exec.step) && step_exec.approved_at.is_none()
+}
+
+/// Runbook step definition.
+///
+/// Deserializes BOTH the Dashboard/Node wire format (`{ id, order, type, title,
+/// description, continueOnFailure, requireApprovalBeforeRunning, requireApproval,
+/// config: { script, instructions, url, method, headersJson, body, prompt, agentId,
+/// timeoutInMs, claimTimeoutInMs, host, username, port, signIn, passphrase, hostKey,
+/// kubeconfig, ... } }`) AND the flat Rust test format (`{ id, name, stepType, order,
+/// script, payload, runnerId, timeoutInMs, claimTimeoutMs, continueOnError, ... }`).
+/// Serializes cleanly in the Dashboard/Node wire format so the Dashboard editor and
+/// execution viewer always read back valid `RunbookStep` objects.
+#[derive(Debug, Clone)]
+pub struct RunbookStep {
+    /// The ID the step was saved with, empty for none. In a run no two steps have the same.
+    pub id: String,
+    /// Human-readable step name (`title` on the wire).
+    pub name: String,
+    /// Step kind (`type` on the wire).
+    pub step_type: AuthoredStepType,
+    /// Script body (`Bash`, `JavaScript`, or kubectl/SSH script).
+    pub script: String,
+    /// Structured step configuration (`url`, `method`, `headers`, `headersJson`, `body`,
+    /// `args`, `prompt`, `host`, `username`, `signIn`, `kubeconfig`, `description`, etc.).
+    pub payload: Value,
+    /// Target Runner ID (optional; `None` allows Global Runner for `JavaScript`).
+    pub runner_id: Option<Uuid>,
+    /// Optional claim timeout override (clamped to `1s..=1h`).
+    pub claim_timeout_ms: Option<u64>,
+    /// Step execution timeout in milliseconds.
+    pub timeout_in_ms: u64,
+    /// Continue runbook even if this step fails (`continueOnFailure` on the wire).
+    pub continue_on_error: bool,
+    /// Optional explicit execution order (`RunbookStep.order`).
+    pub order: Option<i64>,
+    /// Pause the execution for human approval before running this step (`requireApprovalBeforeRunning`).
+    pub require_approval_before_running: bool,
+    /// Pause after this step for an approval (`requireApproval`). Only a run that was started
+    /// before approvals moved to the step they guard has it ([`read_runbook_steps`]).
+    pub require_approval: bool,
+}
+
+fn parse_step_opt_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok()))
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|f| f.is_finite())
+                .map(|f| f.trunc() as i64)
+        })
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+}
+
+fn parse_step_opt_u64(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|i| u64::try_from(i).ok()))
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(|f| f.trunc() as u64)
+        })
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+}
+
+fn parse_step_opt_runner_uuid(value: &Value) -> Option<Uuid> {
+    let text = value.as_str()?.trim();
+    if text.is_empty() || text.eq_ignore_ascii_case("global") {
+        return None;
+    }
+    Uuid::parse_str(text).ok()
+}
+
+impl Serialize for RunbookStep {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = Map::new();
+        out.insert("id".to_string(), Value::String(self.id.clone()));
+        out.insert("order".to_string(), json!(self.order.unwrap_or(0)));
+        if let Some(step_type) = self.step_type.saved() {
+            out.insert("type".to_string(), step_type.clone());
+        }
+        out.insert("title".to_string(), Value::String(self.name.clone()));
+
+        let mut config = match &self.payload {
+            Value::Object(map) => map.clone(),
+            _ => Map::new(),
+        };
+        if let Some(desc) = config.remove("description") {
+            if !desc.is_null() {
+                out.insert("description".to_string(), desc);
+            }
+        }
+        if !self.script.is_empty() {
+            config.insert("script".to_string(), Value::String(self.script.clone()));
+        }
+        if let Some(runner_id) = self.runner_id {
+            config.remove("runnerId");
+            config.insert("agentId".to_string(), Value::String(runner_id.to_string()));
+        } else {
+            // A choice of "", of "global" or of what is no ID stays: the run goes by it. A stale
+            // ID goes, as runner_id was cleared.
+            for field in ["agentId", "runnerId"] {
+                let is_choice = config.get(field).is_some_and(|choice| {
+                    choice.is_string() && parse_step_opt_runner_uuid(choice).is_none()
+                });
+                if !is_choice {
+                    config.remove(field);
+                }
+            }
+        }
+        if self.timeout_in_ms != DEFAULT_STEP_TIMEOUT_MS || config.contains_key("timeoutInMs") {
+            config.insert("timeoutInMs".to_string(), json!(self.timeout_in_ms));
+        }
+        if let Some(claim_timeout_ms) = self.claim_timeout_ms {
+            config.remove("claimTimeoutMs");
+            config.insert("claimTimeoutInMs".to_string(), json!(claim_timeout_ms));
+        }
+
+        if self.continue_on_error {
+            out.insert("continueOnFailure".to_string(), Value::Bool(true));
+        }
+        if self.require_approval_before_running {
+            out.insert(
+                "requireApprovalBeforeRunning".to_string(),
+                Value::Bool(true),
+            );
+        }
+        if self.require_approval {
+            out.insert("requireApproval".to_string(), Value::Bool(true));
+        }
+        out.insert("config".to_string(), Value::Object(config));
+
+        Value::Object(out).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RunbookStep {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let saved = Value::deserialize(deserializer)?;
+        Self::read(&saved).ok_or_else(|| de::Error::custom("runbook step must be a JSON object"))
+    }
+}
+
+/// The steps a runbook's stored `steps` hold, as a run takes them ([`steps_of_a_run`]). A step is
+/// whatever a save, an import or an older version wrote: it is read as it stands and judged when
+/// its run reaches it, so that one odd step keeps no other from running.
+pub fn read_runbook_steps(saved: Option<&Value>) -> Vec<RunbookStep> {
+    steps_of_a_run(saved)
+        .into_iter()
+        .filter_map(|step| RunbookStep::read(&Value::Object(step)))
+        .collect()
+}
+
+/// A script as a job carries it: text as it stands, nothing for a missing or falsy value, and
+/// anything else as its text, which runs and fails like any other wrong script.
+fn read_script(saved: Option<&Value>) -> String {
+    match saved.filter(|value| js_truthy(Some(value))) {
+        None => String::new(),
+        Some(Value::String(script)) => script.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+impl RunbookStep {
+    /// Reads one stored step; `None` for what is no object.
+    fn read(saved: &Value) -> Option<Self> {
+        let obj = saved.as_object()?;
+
+        let name = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| obj.get("name").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+
+        let step_type = AuthoredStepType::read(
+            obj.get("type")
+                .filter(|v| !v.is_null())
+                .or_else(|| obj.get("stepType").filter(|v| !v.is_null()))
+                .or_else(|| obj.get("type")),
+        );
+
+        let config_obj = obj.get("config").and_then(Value::as_object);
+
+        let mut payload_map = match obj.get("payload") {
+            Some(Value::Object(map)) => map.clone(),
+            _ => Map::new(),
+        };
+        if let Some(cfg) = config_obj {
+            for (k, v) in cfg {
+                payload_map.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        if let Some(desc) = obj.get("description").filter(|v| !v.is_null()) {
+            payload_map
+                .entry("description".to_string())
+                .or_insert_with(|| desc.clone());
+        }
+        if let Some(instructions) = obj.get("instructions").filter(|v| !v.is_null()) {
+            payload_map
+                .entry("instructions".to_string())
+                .or_insert_with(|| instructions.clone());
+        }
+
+        let script = [
+            obj.get("script"),
+            config_obj.and_then(|config| config.get("script")),
+        ]
+        .into_iter()
+        .map(read_script)
+        .find(|script| !script.is_empty())
+        .unwrap_or_default();
+
+        let runner_id = obj
+            .get("runnerId")
+            .and_then(parse_step_opt_runner_uuid)
+            .or_else(|| obj.get("agentId").and_then(parse_step_opt_runner_uuid))
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("agentId"))
+                    .and_then(parse_step_opt_runner_uuid)
+            })
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("runnerId"))
+                    .and_then(parse_step_opt_runner_uuid)
+            });
+
+        let claim_timeout_ms = obj
+            .get("claimTimeoutMs")
+            .and_then(parse_step_opt_u64)
+            .or_else(|| obj.get("claimTimeoutInMs").and_then(parse_step_opt_u64))
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("claimTimeoutInMs"))
+                    .and_then(parse_step_opt_u64)
+            })
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("claimTimeoutMs"))
+                    .and_then(parse_step_opt_u64)
+            });
+
+        let timeout_in_ms = obj
+            .get("timeoutInMs")
+            .and_then(parse_step_opt_u64)
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("timeoutInMs"))
+                    .and_then(parse_step_opt_u64)
+            })
+            .unwrap_or(DEFAULT_STEP_TIMEOUT_MS);
+
+        // Read as JavaScript reads it, so that a "true" an older editor wrote is on. The two
+        // approvals are on only when they are exactly `true`.
+        let continue_on_error = js_truthy(
+            obj.get("continueOnFailure")
+                .or_else(|| obj.get("continueOnError")),
+        );
+        let is_on = |flag: &str| obj.get(flag) == Some(&Value::Bool(true));
+
+        Some(Self {
+            id: saved_step_id(obj),
+            name,
+            step_type,
+            script,
+            payload: Value::Object(payload_map),
+            runner_id,
+            claim_timeout_ms,
+            timeout_in_ms,
+            continue_on_error,
+            order: obj
+                .get("order")
+                .filter(|v| !v.is_null())
+                .and_then(parse_step_opt_i64),
+            require_approval_before_running: is_on("requireApprovalBeforeRunning"),
+            require_approval: is_on("requireApproval"),
+        })
+    }
+}
+
+fn deserialize_opt_uuid_tolerant<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Uuid>, D::Error> {
+    let opt = Option::<String>::deserialize(deserializer)?;
+    match opt {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Uuid::parse_str(trimmed)
+                    .map(Some)
+                    .map_err(de::Error::custom)
+            }
+        }
+    }
+}
+
+fn deserialize_opt_datetime_tolerant<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DateTime<Utc>>, D::Error> {
+    let opt = Option::<String>::deserialize(deserializer)?;
+    match opt {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                DateTime::parse_from_rfc3339(trimmed)
+                    .map(|dt| Some(dt.with_timezone(&Utc)))
+                    .map_err(de::Error::custom)
+            }
+        }
+    }
+}
+
+/// Per-step runtime execution state persisted on `RunbookExecution`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookStepExecutionState {
+    /// Snapshot of step definition.
+    pub step: RunbookStep,
+    /// Current step status.
+    pub status: RunbookStepExecutionStatus,
+    /// Associated `RunnerJob` ID when dispatched to a Runner / AI agent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_uuid_tolerant"
+    )]
+    pub runner_job_id: Option<Uuid>,
+    /// Output captured from execution (redacted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// Validated structured JSON returned by an AI step (`structuredOutput` in Node/Dashboard).
+    #[serde(
+        rename = "structuredOutput",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub structured_output: Option<Value>,
+    /// Error message if failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    /// Exit code if applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Operator note for manual complete/skip (`notes` on the wire, accepting legacy `note`).
+    #[serde(
+        rename = "notes",
+        alias = "note",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub note: Option<String>,
+    /// Timestamp when step started.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_datetime_tolerant"
+    )]
+    pub started_at: Option<DateTime<Utc>>,
+    /// Timestamp when step finished.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_datetime_tolerant"
+    )]
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Timestamp when an operator approved this step to run (pre-step approval).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_datetime_tolerant"
+    )]
+    pub approved_at: Option<DateTime<Utc>>,
+    /// Operator who approved this step to run.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_uuid_tolerant"
+    )]
+    pub approved_by_user_id: Option<Uuid>,
+    /// Operator who completed or skipped this step.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_uuid_tolerant"
+    )]
+    pub completed_by_user_id: Option<Uuid>,
+}
+
+/// Stored Runbook definition.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Runbook {
+    /// Unique runbook ID.
+    pub id: Uuid,
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Display name.
+    pub name: String,
+    /// Whether this runbook is enabled.
+    pub is_enabled: bool,
+    /// Whether webhook triggering is enabled.
+    pub is_webhook_enabled: bool,
+    /// 43-char base64url webhook secret key (never exposed on standard reads).
+    pub webhook_secret_key: Option<String>,
+    /// Its steps as a run takes them ([`read_runbook_steps`]).
+    pub steps: Vec<RunbookStep>,
+    /// Optional next scheduled run timestamp for `Runbook:StartScheduledRuns`.
+    pub next_scheduled_run_at: Option<DateTime<Utc>>,
+    /// Schedule cadence in seconds when `next_scheduled_run_at` is configured.
+    pub schedule_interval_secs: Option<i64>,
+}
+
+/// The webhook secret key is never printed in `{:?}` output.
+impl std::fmt::Debug for Runbook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runbook")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("name", &self.name)
+            .field("is_enabled", &self.is_enabled)
+            .field("is_webhook_enabled", &self.is_webhook_enabled)
+            .field(
+                "webhook_secret_key_set",
+                &self
+                    .webhook_secret_key
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty()),
+            )
+            .field("step_count", &self.steps.len())
+            .field("next_scheduled_run_at", &self.next_scheduled_run_at)
+            .field("schedule_interval_secs", &self.schedule_interval_secs)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stored `RunbookExecution` instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookExecution {
+    /// Unique execution ID.
+    pub id: Uuid,
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Runbook ID.
+    pub runbook_id: Uuid,
+    /// Snapshot of runbook name at start time.
+    pub runbook_name_snapshot: String,
+    /// Current lifecycle status.
+    pub status: RunbookExecutionStatus,
+    /// Monotonic optimistic CAS version.
+    pub version: u64,
+    /// Ordered per-step execution states.
+    pub step_executions: Vec<RunbookStepExecutionState>,
+    /// Validated input values passed to steps as data.
+    pub inputs: Map<String, Value>,
+    /// What started the run. Runs from before that was kept have none.
+    pub trigger_type: Option<RunbookTriggerType>,
+    /// More about that, in the shape of whoever starts runs of its kind: the time a schedule's run
+    /// was due, the address that called the webhook. Written when the run starts, and never again.
+    pub trigger_details: Option<Map<String, Value>>,
+    /// Optional linked Incident ID (verified same project).
+    pub incident_id: Option<Uuid>,
+    /// Optional linked Alert ID (verified same project).
+    pub alert_id: Option<Uuid>,
+    /// Optional linked ScheduledMaintenance ID (verified same project).
+    pub scheduled_maintenance_id: Option<Uuid>,
+    /// Optional user who triggered the execution.
+    pub triggered_by_user_id: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Start timestamp.
+    pub started_at: Option<DateTime<Utc>>,
+    /// Completion/termination timestamp.
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Next check-back timestamp when parked in `WaitingOnRunner` (#12161).
+    pub next_look_at: Option<DateTime<Utc>>,
+    /// Hard stuck deadline checked by `Runbook:TimeoutStuckExecutions`.
+    pub stuck_after: Option<DateTime<Utc>>,
+    /// Last failure reason on execution.
+    pub status_message: Option<String>,
+}
+
+/// Enqueued Runbook work item (immediate or delayed check-back).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedRunbookJob {
+    /// Target execution ID.
+    pub runbook_execution_id: Uuid,
+    /// Delay before worker should inspect this execution (`Duration::ZERO` for immediate wake).
+    pub delay: Duration,
+    /// Enqueue timestamp.
+    pub enqueued_at: DateTime<Utc>,
+}
+
+/// Parameters to start a new runbook execution.
+#[derive(Debug, Clone)]
+pub struct StartRunbookRequest {
+    /// Runbook ID to start.
+    pub runbook_id: Uuid,
+    /// Caller's project ID (must match runbook and any linked records).
+    pub project_id: Uuid,
+    /// What starts it.
+    pub trigger_type: RunbookTriggerType,
+    /// More about that, as the run keeps it. There is none when a person starts it.
+    pub trigger_details: Option<Map<String, Value>>,
+    /// Raw optional JSON inputs body.
+    pub inputs_body: Option<Value>,
+    /// Optional raw body byte length (for strict 64 KiB cap check).
+    pub raw_body_len: Option<usize>,
+    /// Optional linked incident ID.
+    pub incident_id: Option<Uuid>,
+    /// Optional linked alert ID.
+    pub alert_id: Option<Uuid>,
+    /// Optional linked scheduled maintenance ID.
+    pub scheduled_maintenance_id: Option<Uuid>,
+    /// Optional acting user ID.
+    pub triggered_by_user_id: Option<Uuid>,
+}
+
+/// Summary returned by each recovery sweeper cron.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweeperSummary {
+    /// Number of records acted on.
+    pub affected_count: usize,
+    /// Affected resource IDs.
+    pub affected_ids: Vec<Uuid>,
+}
+
+/// Runner connection status tracked by `Runner:UpdateLiveStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunnerConnectionStatus {
+    /// Actively heartbeating within the alive window.
+    Connected,
+    /// Cleanly signed off or missed heartbeats beyond alive window.
+    Disconnected,
+}
+
+/// Errors returned by `RunbookExecutionEngine`.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum EngineError {
+    /// Runbook not found.
+    #[error("runbook not found")]
+    RunbookNotFound,
+    /// Runbook belongs to a different project.
+    #[error("resource belongs to a different project")]
+    ProjectMismatch,
+    /// The run was to be linked to a record that is not its project's: which kind of record.
+    #[error("{0} does not belong to this project")]
+    LinkedRecordOfAnotherProject(&'static str),
+    /// Runbook is disabled.
+    #[error("runbook is disabled")]
+    RunbookDisabled,
+    /// Runbook has no steps.
+    #[error("runbook has no steps to run")]
+    NoSteps,
+    /// Execution not found.
+    #[error("runbook execution not found")]
+    ExecutionNotFound,
+    /// Step not found on execution.
+    #[error("step not found on execution")]
+    StepNotFound,
+    /// The run does not let its step be completed or skipped, or changed meanwhile: why, in words
+    /// for the person who asked.
+    #[error("execution state conflict: {0}")]
+    Conflict(String),
+    /// Input JSON validation failed.
+    #[error("invalid inputs: {0:?}")]
+    InvalidInputs(RunbookInputsRefusal),
+    /// Queue dispatch failed (after rolling back state).
+    #[error("queue dispatch failed: {0}")]
+    QueueDispatchFailed(String),
+    /// Backing database persistence failed.
+    #[error("storage error: {0}")]
+    Storage(String),
+    /// Governance error (kill switch, quota, policy).
+    #[error("governance error: {0}")]
+    Governance(#[from] GovernanceError),
+}
+
+impl From<PgRunbookStoreError> for EngineError {
+    fn from(error: PgRunbookStoreError) -> Self {
+        Self::Storage(error.to_string())
+    }
+}
+
+mod audit;
+mod backends;
+mod executor;
+mod jobs_and_sweeps;
+mod pass;
+mod records;
+mod step_action;
+mod step_checks;
+mod step_type;
+mod trigger;
+
+pub(crate) use audit::person_of;
+use backends::failed_step_result;
+pub use backends::*;
+use executor::RUN_CHANGED_MESSAGE;
+use jobs_and_sweeps::*;
+use step_action::decide_step_action;
+use step_checks::refusal_of_step;
+pub use step_type::AuthoredStepType;
+pub use trigger::RunbookTriggerType;
+
+// ============================================================================
+// RunbookExecutionEngine
+// ============================================================================
+
+/// Non-blocking Runbook Execution Engine & RunnerJob coordinator.
+pub struct RunbookExecutionEngine {
+    runbooks: RwLock<HashMap<Uuid, Runbook>>,
+    executions: RwLock<HashMap<Uuid, RunbookExecution>>,
+    jobs: RwLock<HashMap<Uuid, RunnerJob>>,
+    /// Project-scoped linked record ownership registry (`record_id -> project_id`) for incident/alert/maintenance verification.
+    linked_record_projects: RwLock<HashMap<Uuid, Uuid>>,
+    /// Stored `RunbookVariable` records (`variable_id -> record`) with scope & per-Runner ACLs.
+    runbook_variables: RwLock<HashMap<Uuid, RunbookVariableRecord>>,
+    /// Tells the audit log who starts a run, moves one along or cancels one. None where nobody set
+    /// it: the engine a worker runs steps with, which acts for no one.
+    records: RwLock<Option<Arc<PgService>>>,
+    /// Runner liveness tracking for `Runner:UpdateLiveStatus`.
+    runner_heartbeats: RwLock<HashMap<Uuid, (DateTime<Utc>, RunnerConnectionStatus)>>,
+    /// The agent that claimed each job (Node's `RunnerJob.assignedAgentId`):
+    /// the only one whose heartbeats and result the job takes.
+    job_claimers: RwLock<HashMap<Uuid, Uuid>>,
+    /// Optional PostgreSQL persistence store for write-before-enqueue and cross-replica cancel checks.
+    pg_store: RwLock<Option<Arc<PgRunbookStore>>>,
+    /// AI command kill switch.
+    pub kill_switch: Arc<AiCommandKillSwitch>,
+    /// Per-project hourly AI command ceilings.
+    pub ai_quotas: Arc<HourlyAiQuotaTracker>,
+    /// Queue dispatcher for immediate & delayed check-back jobs.
+    pub queue: Arc<dyn RunbookQueueDispatcher>,
+    /// Worker-side executor for `HttpRequest` and `AI` steps.
+    pub worker_executor: Arc<dyn WorkerStepExecutor>,
+}
+
+/// Secret-bearing state is summarized by counts only, never printed.
+impl std::fmt::Debug for RunbookExecutionEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunbookExecutionEngine")
+            .field("runbook_count", &self.runbooks.read().len())
+            .field("execution_count", &self.executions.read().len())
+            .field("job_count", &self.jobs.read().len())
+            .field(
+                "runbook_variable_count",
+                &self.runbook_variables.read().len(),
+            )
+            .field(
+                "runner_heartbeat_count",
+                &self.runner_heartbeats.read().len(),
+            )
+            .finish_non_exhaustive()
+    }
+}

@@ -5,7 +5,7 @@ Datasikkerhet har ingen egen personsøking eller egen sikkerhetskø. Den gir det
 :::cards
 - [Security Operations](#security-operations): En sikkerhetssak for hvert datalager med et kritisk problem.
 - [Var det et sikkerhetsbrudd?](#var-det-et-sikkerhetsbrudd): Hver kritisk eksponering vurdert: hvor lenge, hvem som kunne lese det, hvem dataene tilhørte, og lovene om sikkerhetsbrudd som kan gjelde.
-- [Varsler og vakt](#varsler-og-vakt): Varsle vakthavende når et kritisk problem åpnes.
+- [Varsler og vakt](#varsler-og-vakt): Varsle vakthavende når et problem åpnes som kritisk eller blir kritisk.
 - [Hendelser](#hendelser): Erklær en hendelse for et sikkerhetsbrudd som hendelsesprosessen din bør håndtere.
 - [Eiere](#eiere): Analyser et problem, åpne en pull-forespørsel som fikser det, eller spør Spør AI om dataene dine og la det handle, med din godkjenning.
 - [OneUptime AI](#oneuptime-ai): Forklar et problem, åpne en pull request som retter det, eller still Spør AI spørsmål om dataene dine.
@@ -14,9 +14,10 @@ Datasikkerhet har ingen egen personsøking eller egen sikkerhetskø. Den gir det
 
 ## Slik fungerer det
 
-```mermaid title="Hva som følger et nytt problem"
+```mermaid title="Hva som følger et problem"
 flowchart TB
     issue["Et problem<br/>åpnes,<br/>eller<br/>åpnes igjen"] --> critical{"Er det Kritisk?"}
+    worse["Et åpent problem<br/>blir Kritisk"] --> critical
     critical -->|"Ja"| soc["En sikkerhetssak<br/>om datalageret"]
     critical -->|"Ja, hvis<br/>varsler er på"| alert["Et varsel<br/>som når<br/>vakthavende"]
     critical -->|"Ja, hvis<br/>hendelser er på"| incident["En hendelse som<br/>prosessen<br/>din håndterer"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Arbeidsflyter<br/>som<br/>følger med<br/>på problemer"]
 ```
 
-Hver av disse kjører når en evaluering åpner et problem, eller åpner et på nytt. Hver av dem gjøres så godt det lar seg gjøre: problemet er allerede åpent og står på tidslinjen sin, så en integrasjon som feiler, logges og hoppes over, og prøves aldri på nytt slik at det blir en sak eller et varsel til. Hva hver av dem gjorde, skrives til problemets **Tidslinje**, og siden til problemet lenker til saken, varselet og hendelsen det startet.
+Hver av disse kjører når en evaluering åpner et problem, eller åpner et på nytt, og ingen av dem venter til de andre datalagrene i prosjektet er kontrollert. Et åpent problem som blir kritisk, som når en skanning finner kortnumre i en bucket som allerede er offentlig, starter saken, varselet og hendelsen sin i det øyeblikket. Det et problem setter i gang, skrives sammen med problemet: Hvis databasen ikke svarer eller serveren starter på nytt akkurat da, prøver OneUptime igjen i et kvarter. Saken, varselet, hendelsen og e-posten kommer én gang hver gang problemet åpnes, og ikke en gang til fordi noen i mellomtiden har løst eller slettet en av dem, eller fordi problemet en stund var mindre alvorlig. Varselet til et problem som lukkes, løses på samme måte. Hva hver av dem gjorde, og hva som ikke lot seg gjøre, skrives til problemets **Tidslinje**, og siden til problemet lenker til saken, varselet og hendelsen det startet.
 
 | Innstilling | Standard | Hva den gjør |
 | --- | --- | --- |
@@ -46,6 +47,8 @@ Hvert datalager er en egen entitet i Security Operations, av typen **Datalager**
 Derfra behandles saken som alle andre: den tildeles, får notater, lukkes og besvares av prosjektets playbooks. Deteksjonene for datalageret teller med i risikoen på [Entitetsrisiko](/docs/telemetry/security-entity-risk), slik deteksjonene for enhver entitet gjør. Se [Sikkerhetssaker og playbooks](/docs/telemetry/security-cases).
 
 Enhver sikkerhetssak, uansett hva som åpnet den, viser data i fare under **Påvirkning**: datalagrene med sensitive data saken gjelder, og hvert datalager brukerne og rollene dens kan nå, det mest sensitive først, med hva hvert inneholder, omtrent hvor mange poster, hvor eksponert det er og hvor mange identiteter som kan nå det. En påtatt rolleøkt som saken nevner, teller som rollen sin, og en e-postadresse som skybrukerne den hører til. Det leses med leserens egne tillatelser, så en rolle som ikke kan lese Datasikkerhet, ser at denne delen er utelatt.
+
+Endringer i deres mest sensitive datalagre når Security Operations som [sikkerhetshendelser](/docs/telemetry/security-events). Når aktivitetsloggen til en tilkoblet AWS-konto viser en endring av hvem som kan nå et datalager med data klassifisert som **Begrenset** eller **Konfidensiell**, av beskyttelsen eller av øyeblikksbildene av datalageret, blir endringen til én hendelse: hva som ble gjort, med hvilket datalager, hvor sensitivt det er, når og av hvem, og om OneUptime gjorde det selv. Fire ferdige regler under **Datasikkerhet** i **Regelbibliotek** finner endringene som krever handling: en bucket som ble gjort offentlig, et databaseøyeblikksbilde som ble delt, en database som ble eksportert, og en bucket der kryptering, versjonering eller tilgangslogging ble slått av.
 
 ## Var det et sikkerhetsbrudd?
 
@@ -81,7 +84,7 @@ Datasikkerhet løser aldri en hendelse, selv når problemet er løst: en hendels
 
 Eierne av et datalager er personer og team, på datalagerets side **Eiere**. Det er dem et problem er til: de får e-posten, og **Ingen eier dette sensitive datalageret** feiler på et sensitivt datalager som ikke har noen.
 
-Med **Varsle eiere** slått på sender hver evaluering som åpner problemer på et datalager, én e-post til eierne – personene som eier det, og medlemmene av teamene som gjør det, opptil 50 – med en tittel som sier hvor mange nye problemer datalageret har, for eksempel «Data Security: 2 new issues on orders-db». Den lister opp alvorlighetsgraden og tittelen til hvert nytt problem og sensitiviteten til datalageret, og lenker til datalageret. Den inneholder aldri en prøve.
+Med **Varsle eiere** slått på sender hver evaluering som åpner problemer på et datalager, én e-post til eierne – personene som eier det, og medlemmene av teamene som gjør det, opptil 50 – med en tittel som sier hvor mange nye problemer datalageret har, for eksempel «Data Security: 2 new issues on orders-db». Den lister opp alvorlighetsgraden og tittelen til hvert nytt problem og sensitiviteten til datalageret, og lenker til datalageret. Den inneholder aldri en prøve. Problemets **Tidslinje** sier hvor mange av eierne e-posten gikk til.
 
 Mens OneUptime AI selv jobber med nye problemer, venter e-posten på analysen, i opptil 10 minutter, og gir hvert analysert problem to linjer til: vurderingen og hvorfor, og den korteste veien til fikset. Hver eier får linjene eieren har lov til å lese: en eier som ikke kan lese problemet, får ingen, og en linje som bygger på noe eieren ikke kan lese, utelates.
 
@@ -105,8 +108,11 @@ Et datalager uten eiere kan få dem fra OneUptime AI. Den leser det som allerede
 **Datalager** og **Datasikkerhetsproblem** er utløsere for arbeidsflyter, hver med **Ved oppretting**, **Ved oppdatering**, **Ved oppretting eller oppdatering** og **Ved sletting**. Velg dem i panelet **Legg til utløser**, under **OneUptime-ressurser**.
 
 - **Datasikkerhetsproblem → Ved oppretting** kjører når et problem åpnes for første gang. Les alvorlighetsgraden i en blokk av typen **Hvis / Ellers**, og post de kritiske i en kanal eller åpne en sak i sporingssystemet ditt.
-- **Datasikkerhetsproblem → Ved oppdatering**, med **Felt som skal overvåkes** satt til statusen, kjører når et problem løses, godtas eller åpnes igjen.
+- **Datasikkerhetsproblem → Ved oppdatering**, med **Felt som overvåkes** satt til statusen, kjører når et problem løses, godtas eller åpnes igjen.
 - **Datalager → Ved oppretting** kjører når discovery finner et datalager, for eksempel for å fortelle et team om hver nye bucket.
+- **Datalager → Ved oppdatering**, med **Eksponering** og **Følsomhet** under **Felt som overvåkes**, kjører når OneUptime ser at et datalager nå er offentlig, eller at det inneholder mer følsomme data enn før. Overvåk **Arkivert** for å få vite at et datalager er borte fra skyen din, eller er tilbake.
+
+OneUptime går gjennom hvert datalager om og om igjen. Det som endres ved hver gjennomgang, starter bare en arbeidsflyt som overvåker akkurat det feltet: når datalageret sist ble sett, lest, skannet eller brukt, når det skannes neste gang, hvor mye det inneholder, og når tabellene sist ble samlet inn, hvor mange det var og hva som ble utelatt. En arbeidsflyt uten **Felt som overvåkes** kjører for alle andre endringer.
 
 Se [Utløsere for arbeidsflyter](/docs/workflows/triggers) for feltene hver utløser sender videre.
 
@@ -180,35 +186,35 @@ Alt Datasikkerhet tar vare på, er en post i OneUptime-API-et, som leses med de 
 | Eiere, eierregler og etikettregler | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | Hva OneUptime AI foreslår for et problem, og hvorfor den handlet eller ikke handlet på et | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-Noen få svar beregnes ved forespørsel i stedet for å lagres. Hver av dem er en `POST`:
+Noen få svar beregnes ved forespørsel i stedet for å lagres. Hver av dem er en `POST`. En API-nøkkel får det tillatelsene og etikettene dens lar den lese. Det som krever en person, som å godkjenne en endring OneUptime AI foreslår, avviser en API-nøkkel og sier fra om det.
 
-| Sti | Hva den gjør |
-| --- | --- |
-| `/data-security/overview` | Tallene på Oversikt-siden: datalagre etter sensitivitet og kategori, åpne problemer etter alvorlighetsgrad, de mest risikable problemene og de siste 30 dagene av dem |
-| `/data-security/compliance` | Scoren og kravene for hvert rammeverk |
-| `/data-security/resource-scope` | Datalagrene til én ressurs – en Kubernetes-klynge, en Docker- eller Podman-vert, en database, en tjeneste eller en skyressurs – og hvilken ressurs' samsvarsbrytere de følger |
-| `/data-security/resource-compliance` | Rammeverkene til én ressurs: scorene deres for datalagrene til ressursen, og hva som er slått av for den |
-| `/data-security/record-of-processing` | GDPR-behandlingsprotokollen, en rad for hvert datalager som inneholder personopplysninger. Et datalager OneUptime oppbevarer for sikkerheten din, har et objekt `declared`: sitt eget formål og sin egen oppbevaring, og hvem som kan lese det |
-| `/data-store/<id>/declared` | Hva protokollen sier om et datalager OneUptime oppbevarer for sikkerheten din: hva det inneholder, hvorfor, hvor lenge og hvem som kan lese det |
-| `/data-store/<id>/scan-now` | **Skann nå**: tar stikkprøver av innholdet i datalageret nå |
-| `/data-store/<id>/check-now` | **Kontroller nå**: leser konfigurasjonen til datalageret på nytt og kjører kontrollene |
-| `/data-store-finding/<id>/scrub` | **Rens** på et telemetrifunn |
-| `/data-store-finding/<id>/drop-metric-impact` | Hva **Forkast denne målingen** ville forkaste for et funn i navnet til en måling: hvor mange målinger, og monitorene, dashbordene, SLO-ene og opptaksreglene som leser dem |
-| `/data-store-finding/<id>/drop-metric` | **Forkast denne målingen**: en pipelineregel for målinger som for godt forkaster de nye datapunktene fra disse målingene til tjenesten. Den tar `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **Forklar med AI**: analysen fra OneUptime AI av et problem, slik **Analyser problemet** skriver den. Den svarer med analysen problemet lagrer når ingenting den bygger på er endret, og skriver ellers en ny; `{"force": true}` skriver en ny, slik **Analyser på nytt** gjør |
-| `/data-security-issue/<id>/analysis` | Analysen problemet lagrer, slik du har lov til å lese den. Den spør aldri OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | **Fiks med AI** på et problem |
-| `/data-store/<id>/response-actions` | Hvilke responshandlinger datalageret kan utføre nå, og hvorfor ikke |
-| `/data-store/<id>/respond` | Én responshandling på datalageret, for eksempel **Blokker offentlig tilgang** eller **Slå på versjonskontroll**, med problemet den ble kjørt fra |
-| `/data-security-ai-proposal/<id>/approve` | **Godkjenn** på en endring OneUptime AI foreslår, som gjøres med dine egne tillatelser. Tar `expectedPlanFingerprint` for forslaget du ble vist, og avviser et som har endret seg siden |
-| `/data-security-ai-proposal/<id>/dismiss` | **Avvis forslaget**, med `{"reason": "..."}`, som legges på problemets tidslinje |
-| `/data-security-ai-proposal/<id>/undo` | **Angre** på en endring OneUptime AI gjorde: den trekkes tilbake, og datalageret kontrolleres på nytt |
-| `/security-case/<id>/exposure-assessment` | Eksponeringsvurderingen for en sikkerhetssak, slik du kan lese den: det vanlig kode utleder om datalageret saken gjelder, og teksten fra OneUptime AI |
-| `/security-case/<id>/exposure-assessment/assess` | **Vurder denne eksponeringen**: starter sakens vurdering, av datalageret `{"dataStoreId": "..."}` angir når saken gjelder mer enn ett |
-| `/security-case/<id>/exposure-assessment/draft` | **Skriv utkast med OneUptime AI**: OneUptime AI skriver utkast til hver del ingen person har redigert. Ingenting sendes |
-| `/security-case/<id>/exposure-assessment/edit` | En del med en persons egne ord, for eksempel `{"part": "regulatorNotice", "markdown": "..."}`, som aldri får et nytt utkast |
-| `/security-case/<id>/exposure-assessment/people` | Hvor de registrerte som dataene gjelder, bor, for eksempel `{"places": ["EEA", "GB"]}`; en tom liste trekker svaret tilbake |
-| `/security-case/<id>/exposure-assessment/held-for` | Om organisasjonen din oppbevarer dataene for en annen organisasjon, `{"forAnother": true}` eller `false`; `null` trekker svaret tilbake |
+| Sti | Hva den gjør | Hvem kan kalle den |
+| --- | --- | --- |
+| `/data-security/overview` | Tallene på Oversikt-siden: datalagre etter sensitivitet og kategori, åpne problemer etter alvorlighetsgrad, de mest risikable problemene og de siste 30 dagene av dem | En person eller en API-nøkkel |
+| `/data-security/compliance` | Scoren og kravene for hvert rammeverk | En person eller en API-nøkkel |
+| `/data-security/resource-scope` | Datalagrene til én ressurs – en Kubernetes-klynge, en Docker- eller Podman-vert, en database, en tjeneste eller en skyressurs – og hvilken ressurs' samsvarsbrytere de følger | En person eller en API-nøkkel |
+| `/data-security/resource-compliance` | Rammeverkene til én ressurs: scorene deres for datalagrene til ressursen, og hva som er slått av for den | En person eller en API-nøkkel |
+| `/data-security/record-of-processing` | GDPR-behandlingsprotokollen, en rad for hvert datalager som inneholder personopplysninger. Et datalager OneUptime oppbevarer for sikkerheten din, har et objekt `declared`: sitt eget formål og sin egen oppbevaring, og hvem som kan lese det | En person eller en API-nøkkel |
+| `/data-store/<id>/declared` | Hva protokollen sier om et datalager OneUptime oppbevarer for sikkerheten din: hva det inneholder, hvorfor, hvor lenge og hvem som kan lese det | En person eller en API-nøkkel |
+| `/data-store/<id>/scan-now` | **Skann nå**: tar stikkprøver av innholdet i datalageret nå | En person eller en API-nøkkel |
+| `/data-store/<id>/check-now` | **Kontroller nå**: leser konfigurasjonen til datalageret på nytt og kjører kontrollene | En person eller en API-nøkkel |
+| `/data-store-finding/<id>/scrub` | **Rens** på et telemetrifunn | En person |
+| `/data-store-finding/<id>/drop-metric-impact` | Hva **Forkast denne målingen** ville forkaste for et funn i navnet til en måling: hvor mange målinger, og monitorene, dashbordene, SLO-ene og opptaksreglene som leser dem | En person eller en API-nøkkel |
+| `/data-store-finding/<id>/drop-metric` | **Forkast denne målingen**: en pipelineregel for målinger som for godt forkaster de nye datapunktene fra disse målingene til tjenesten. Den tar `{"confirmDataLoss": true}` | En person |
+| `/data-security-issue/<id>/explain` | **Forklar med AI**: analysen fra OneUptime AI av et problem, slik **Analyser problemet** skriver den. Den svarer med analysen problemet lagrer når ingenting den bygger på er endret, og skriver ellers en ny; `{"force": true}` skriver en ny, slik **Analyser på nytt** gjør | En person |
+| `/data-security-issue/<id>/analysis` | Analysen problemet lagrer, slik du har lov til å lese den. Den spør aldri OneUptime AI | En person eller en API-nøkkel |
+| `/data-security-issue/<id>/fix-with-ai` | **Fiks med AI** på et problem | En person |
+| `/data-store/<id>/response-actions` | Hvilke responshandlinger datalageret kan utføre nå, og hvorfor ikke | En person eller en API-nøkkel |
+| `/data-store/<id>/respond` | Én responshandling på datalageret, for eksempel **Blokker offentlig tilgang** eller **Slå på versjonskontroll**, med problemet den ble kjørt fra | En person |
+| `/data-security-ai-proposal/<id>/approve` | **Godkjenn** på en endring OneUptime AI foreslår, som gjøres med dine egne tillatelser. Tar `expectedPlanFingerprint` for forslaget du ble vist, og avviser et som har endret seg siden | En person |
+| `/data-security-ai-proposal/<id>/dismiss` | **Avvis forslaget**, med `{"reason": "..."}`, som legges på problemets tidslinje | En person |
+| `/data-security-ai-proposal/<id>/undo` | **Angre** på en endring OneUptime AI gjorde: den trekkes tilbake, og datalageret kontrolleres på nytt | En person |
+| `/security-case/<id>/exposure-assessment` | Eksponeringsvurderingen for en sikkerhetssak, slik du kan lese den: det vanlig kode utleder om datalageret saken gjelder, og teksten fra OneUptime AI | En person eller en API-nøkkel |
+| `/security-case/<id>/exposure-assessment/assess` | **Vurder denne eksponeringen**: starter sakens vurdering, av datalageret `{"dataStoreId": "..."}` angir når saken gjelder mer enn ett | En person |
+| `/security-case/<id>/exposure-assessment/draft` | **Skriv utkast med OneUptime AI**: OneUptime AI skriver utkast til hver del ingen person har redigert. Ingenting sendes | En person |
+| `/security-case/<id>/exposure-assessment/edit` | En del med en persons egne ord, for eksempel `{"part": "regulatorNotice", "markdown": "..."}`, som aldri får et nytt utkast | En person |
+| `/security-case/<id>/exposure-assessment/people` | Hvor de registrerte som dataene gjelder, bor, for eksempel `{"places": ["EEA", "GB"]}`; en tom liste trekker svaret tilbake | En person |
+| `/security-case/<id>/exposure-assessment/held-for` | Om organisasjonen din oppbevarer dataene for en annen organisasjon, `{"forAnother": true}` eller `false`; `null` trekker svaret tilbake | En person |
 
 [Terraform-provideren](/docs/terraform/index) har en ressurs for hver type post du oppretter – datalagre du legger til selv, egendefinerte datatyper, kontrollinnstillinger, samsvarsinnstillinger, residensregler, eier- og etikettregler – oppkalt etter posten, for eksempel `oneuptime_residency_rule`.
 

@@ -2,17 +2,30 @@ import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
 import { isAwsRegion } from "Common/Types/Cloud/AwsRegionCode";
 import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import {
+  CloudStreamBehind,
+  CloudStreamLoss,
   CloudStreamRefusalReason,
   CloudStreamState,
   CloudStreamSummary,
+  getCloudStreamBehind,
+  getCloudStreamLosses,
   getCloudStreamState,
   readCloudStreamSummary,
 } from "Common/Types/CloudConnection/CloudStream";
 import { getOlderAwsStreamStacks } from "Common/Types/CloudConnection/CloudStreamStack";
+import {
+  CloudConnectionRegionCount,
+  CloudConnectionTestResult,
+} from "Common/Types/CloudConnection/CloudConnectionTest";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
+import { JSONObject } from "Common/Types/JSON";
 import {
+  ComposedValue,
   PluralTemplate,
+  Translator,
+  composedValue,
+  formatList,
   translatableTerm,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
@@ -40,6 +53,8 @@ export interface CloudStreamStatusWords {
   color: Color;
   // The dialog's sentence, and the list's tooltip.
   sentence: CloudTemplate;
+  // Azure: what its event hubs let go of before it was read, if anything.
+  lost?: CloudTemplate | undefined;
 }
 
 export interface CloudStreamRefusalWords {
@@ -262,6 +277,14 @@ export const AZURE_STREAM_FAILED_SENTENCE: string = translationKey(
   "The event hubs could not be read, {{time}}: {{reason}} {{advice}}",
 );
 
+export const AZURE_STREAM_BEHIND_SENTENCE: string = translationKey(
+  "Behind in {{regions}}: events from {{time}} on are still to be read, and the event hubs let go of them after a while. Have the event hubs keep their events longer, or stream fewer logs.",
+);
+export const AZURE_STREAM_LOST_LABEL: string = translationKey("Events lost");
+export const AZURE_STREAM_LOST_SENTENCE: string = translationKey(
+  "Events were lost in {{regions}}, last noticed {{time}}: the event hubs let go of them before OneUptime read them.",
+);
+
 export const GCP_STREAM_WAITING_SENTENCE: string = translationKey(
   "Waiting for the first push. Pub/Sub pushes a log within a minute of a project writing one the filter takes.",
 );
@@ -304,6 +327,7 @@ const STATE_LABELS: Record<
   waiting: { label: translationKey("Stream waiting"), color: Yellow },
   quiet: { label: translationKey("Stream quiet"), color: Gray500 },
   refused: { label: translationKey("Stream refused"), color: Red },
+  behind: { label: translationKey("Stream behind"), color: Yellow },
 };
 
 // Azure's stream is OneUptime's own read: it fails, nothing is refused.
@@ -323,6 +347,18 @@ export function formatCloudStreamTime(iso: string | undefined): string {
   return Number.isFinite(time.getTime())
     ? OneUptimeDate.getDateAsLocalShortDateTimeString(time)
     : "";
+}
+
+// Regions named in a sentence, as the reader's language lists them.
+function regionsInSentence(regions: Array<{ region: string }>): ComposedValue {
+  return composedValue((sentence: Translator): string => {
+    return formatList(
+      regions.map((item: { region: string }): string => {
+        return item.region;
+      }),
+      sentence,
+    );
+  });
 }
 
 /*
@@ -352,10 +388,58 @@ export function getCloudStreamStatusWords(data: {
     return null;
   }
 
-  const look: { label: string; color: Color } =
-    state === "refused" && provider === CloudProvider.Azure
+  const losses: Array<CloudStreamLoss> = getCloudStreamLosses({
+    summary,
+    now: data.now,
+  });
+  const look: Pick<CloudStreamStatusWords, "label" | "color" | "lost"> = {
+    ...(state === "refused" && provider === CloudProvider.Azure
       ? AZURE_FAILED_LABEL
-      : STATE_LABELS[state];
+      : STATE_LABELS[state]),
+    ...(losses.length > 0
+      ? {
+          lost: {
+            template: AZURE_STREAM_LOST_SENTENCE,
+            values: {
+              regions: regionsInSentence(losses),
+              time: formatCloudStreamTime(
+                losses
+                  .map((loss: CloudStreamLoss): string => {
+                    return loss.lastAt;
+                  })
+                  .sort()
+                  .pop(),
+              ),
+            },
+          },
+        }
+      : {}),
+  };
+
+  if (state === "behind") {
+    const behind: Array<CloudStreamBehind> = getCloudStreamBehind({
+      summary,
+      now: data.now,
+    });
+
+    return {
+      state,
+      ...look,
+      sentence: {
+        template: AZURE_STREAM_BEHIND_SENTENCE,
+        values: {
+          regions: regionsInSentence(behind),
+          time: formatCloudStreamTime(
+            behind
+              .map((region: CloudStreamBehind): string => {
+                return region.since;
+              })
+              .sort()[0],
+          ),
+        },
+      },
+    };
+  }
 
   if (state === "waiting") {
     return {
@@ -617,6 +701,71 @@ export function getCloudStreamReadAccounts(
     .filter((account: string, index: number, all: Array<string>): boolean => {
       return Boolean(account) && all.indexOf(account) === index;
     });
+}
+
+/*
+ * What a connection reaches, as a test found it: its accounts - an AWS
+ * account, Azure subscriptions, Google Cloud projects - and the Regions it
+ * found resources in.
+ */
+export interface CloudConnectionReach {
+  accounts: Array<string>;
+  regions: Array<CloudConnectionRegionCount>;
+}
+
+// What a test that signed in found; undefined for one that failed, or found nowhere.
+export function getCloudConnectionTestReach(
+  result: CloudConnectionTestResult | null | undefined,
+): CloudConnectionReach | undefined {
+  if (!result || result.status === "fail") {
+    return undefined;
+  }
+
+  const accounts: Array<string> = (result.accounts || []).filter(
+    (account: unknown): account is string => {
+      return typeof account === "string" && account.trim().length > 0;
+    },
+  );
+  const regions: Array<CloudConnectionRegionCount> = (
+    result.regions || []
+  ).filter((entry: CloudConnectionRegionCount): boolean => {
+    return Boolean(entry && typeof entry.region === "string" && entry.region);
+  });
+
+  return accounts.length > 0 || regions.length > 0
+    ? { accounts, regions }
+    : undefined;
+}
+
+/*
+ * Where a streaming dialog starts from: the connection's last read - what
+ * it reads of it is its accounts and Regions - or, for one not read yet,
+ * the test it passed as it was connected, which found the same (a sample
+ * of the Regions). A connection just connected, whose logs are set up
+ * straight away, starts on the account and Regions it was tested on: an
+ * Azure dialog asked for the subscriptions again, an AWS command streamed
+ * from AWS CloudShell's own Region alone.
+ */
+export function getCloudStreamReach(data: {
+  lastPullResult: JSONObject | undefined;
+  tested?: CloudConnectionReach | undefined;
+}): JSONObject | undefined {
+  const hasRead: boolean =
+    getCloudStreamReadAccounts(data.lastPullResult).length > 0 ||
+    getCloudStreamDefaultRegions(data.lastPullResult).length > 0;
+
+  if (hasRead || !data.tested) {
+    return data.lastPullResult;
+  }
+
+  return {
+    accounts: [...data.tested.accounts],
+    regions: data.tested.regions.map(
+      (entry: CloudConnectionRegionCount): JSONObject => {
+        return { region: entry.region, count: entry.count };
+      },
+    ),
+  };
 }
 
 /*

@@ -31,14 +31,20 @@ export interface ComponentProps {
 export const formatProgressPercent: (
   percent: number,
   language: string,
-) => string = (percent: number, language: string): string => {
+  fractionDigits?: number,
+) => string = (
+  percent: number,
+  language: string,
+  fractionDigits: number = 0,
+): string => {
   try {
     return new Intl.NumberFormat(getNumberLocale(language), {
       style: "percent",
-      maximumFractionDigits: 0,
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
     }).format(percent / 100);
   } catch {
-    return `${percent}%`;
+    return `${percent.toFixed(fractionDigits)}%`;
   }
 };
 

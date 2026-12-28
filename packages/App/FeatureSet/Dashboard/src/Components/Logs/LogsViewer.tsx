@@ -3,7 +3,12 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  Translator,
+  composedValue,
+  formatList,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 import LogsViewer, {
   LogsSortField,
   LiveLogsOptions,
@@ -34,6 +39,7 @@ import {
   applyTypedLogFilterToRequest,
   buildLogsAggregateScope,
   buildLogsHistogramRequest,
+  getLogFiltersOfTheListAlone,
   getLogsChosenFacetKeys,
   parseLogsHistogramResponse,
   pickTypedLogFilter,
@@ -44,10 +50,9 @@ import {
 import {
   FacetCountAnswer,
   FacetCountRequestPart,
-  mergeFacetCountAnswers,
   planFacetCountRequests,
-  readFacetCountAnswer,
 } from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
+import { askFacetCounts } from "Common/UI/Components/TelemetryViewer/FacetCountRequests";
 import {
   FacetChoiceState,
   chooseFacetValueInMap,
@@ -70,6 +75,7 @@ import {
 import {
   LOGS_EXPLORER_FACET_KEYS,
   buildLogsFacetFiltersFromQuery,
+  buildLogsSearchTextFromQuery,
   getLogsFacetChipDisplayKey,
   getLogsQueryValues,
 } from "./LogsFacetFilters";
@@ -163,7 +169,11 @@ import InBetween from "Common/Types/BaseDatabase/InBetween";
 import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRange";
 import TelemetryType from "Common/Types/Telemetry/TelemetryType";
 import { shouldAdoptTimeRangeOverride } from "../../Utils/SharedTelemetryTimeCursor";
-import { writeTelemetryViewerUrlState } from "../../Utils/TelemetryViewerUrlState";
+import {
+  readTimeRangeFromUrlParams,
+  writeTelemetryViewerUrlState,
+} from "../../Utils/TelemetryViewerUrlState";
+import { queryStringToFilter } from "Common/Types/Log/LogQueryToFilter";
 import {
   doesHostOwnLogsView,
   InitialSavedViewResolution,
@@ -196,6 +206,7 @@ import {
   dropSessionScopeFromPivot,
   extractTraceIdFromSpans,
   formatDroppedScopeHint,
+  getDroppedFieldLabel,
   LogsPivotScopeInput,
   LogsPivotScopeResult,
   mergeDroppedScopeFields,
@@ -405,6 +416,8 @@ const SAVED_VIEW_SEARCH_DEBOUNCE_MS: number = 250;
 export const INITIAL_SAVED_VIEW_WAIT_MS: number = 5000;
 
 interface InitialUrlState {
+  search: string;
+  viewMode: LogsViewMode;
   facetFilters: Map<string, Set<string>>;
   timeRange: RangeStartAndEndDateTime;
   page: number;
@@ -422,8 +435,8 @@ interface InitialUrlState {
    */
   hasPageSize: boolean;
   /*
-   * Whether the link described a slice of its own (chips or a window). The
-   * project's default saved view must not auto-apply over one: a
+   * Whether the link described a slice of its own (chips, search or a window).
+   * The project's default saved view must not auto-apply over one: a
    * cross-signal pivot, an AI-investigation link or a hand-off from the
    * Insights tab all arrive this way, and overwriting them a tick after
    * mount is what made those links appear to work and then not.
@@ -437,6 +450,7 @@ interface InitialUrlState {
    */
   hasFilters: boolean;
   hasRange: boolean;
+  hasSearch: boolean;
 }
 
 /*
@@ -454,6 +468,13 @@ interface InitialUrlState {
 interface ApplySavedViewOptions {
   overrideTimeRange?: RangeStartAndEndDateTime | undefined;
   overrideFacetFilters?: Map<string, Set<string>> | undefined;
+  // The link's search, applied over the view as one submitted in the bar is.
+  overrideSearch?: string | undefined;
+  /*
+   * The view the page opens on arrives after the page does: what somebody has
+   * started to type in the search bar by then stays there.
+   */
+  keepsDraftSearch?: boolean | undefined;
   /*
    * The page the same link was on, and its page size when it named one: a
    * reload of a view's page 3 opens page 3, not page 1 (issue #4709).
@@ -472,6 +493,10 @@ const POSITIVE_INT_REGEX: RegExp = /^\d+$/;
  */
 function readInitialUrlState(defaultPageSize: number): InitialUrlState {
   const params: URLSearchParams = new URLSearchParams(window.location.search);
+
+  const search: string = params.get("search") || "";
+  const viewMode: LogsViewMode =
+    params.get("view") === "analytics" ? "analytics" : "list";
 
   const facetFilters: Map<string, Set<string>> = new Map();
   const filtersRaw: string | null = params.get("filters");
@@ -502,30 +527,10 @@ function readInitialUrlState(defaultPageSize: number): InitialUrlState {
     }
   }
 
-  let timeRange: RangeStartAndEndDateTime = { range: TimeRange.PAST_ONE_HOUR };
-  const rangeRaw: string | null = params.get("range");
-  if (rangeRaw) {
-    const knownRanges: Array<string> = Object.values(TimeRange);
-    if (knownRanges.includes(rangeRaw)) {
-      const matched: TimeRange = rangeRaw as TimeRange;
-      if (matched === TimeRange.CUSTOM) {
-        const startStr: string | null = params.get("start");
-        const endStr: string | null = params.get("end");
-        if (startStr && endStr) {
-          const startDate: Date = new Date(startStr);
-          const endDate: Date = new Date(endStr);
-          if (!isNaN(startDate.getTime()) && !isNaN(endDate.getTime())) {
-            timeRange = {
-              range: matched,
-              startAndEndDate: new InBetween<Date>(startDate, endDate),
-            };
-          }
-        }
-      } else {
-        timeRange = { range: matched };
-      }
-    }
-  }
+  const { timeRange, hasRange } = readTimeRangeFromUrlParams(
+    params,
+    TimeRange.PAST_ONE_HOUR,
+  );
 
   const pageRaw: string | null = params.get("page");
   const page: number =
@@ -546,25 +551,22 @@ function readInitialUrlState(defaultPageSize: number): InitialUrlState {
       ? savedViewIdRaw.trim()
       : null;
 
-  /*
-   * Read from the raw params rather than from the parsed values above: a
-   * `range` the parser rejected (an unknown enum) still means the link was
-   * trying to describe a window, and `timeRange` has already fallen back to
-   * the default by this point.
-   */
   const hasFilters: boolean = facetFilters.size > 0;
-  const hasRange: boolean = Boolean(params.get("range"));
+  const hasSearch: boolean = search.trim().length > 0;
 
   return {
+    search,
+    viewMode,
     facetFilters,
     timeRange,
     page,
     pageSize,
     savedViewId,
     hasPageSize,
-    hasScope: hasFilters || hasRange,
+    hasScope: hasFilters || hasRange || hasSearch,
     hasFilters,
     hasRange,
+    hasSearch,
   };
 }
 
@@ -817,6 +819,16 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     undefined,
   );
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>(
+    initialUrlState?.search || "",
+  );
+  const [submittedSearch, setSubmittedSearch] = useState<string>(
+    initialUrlState?.search || "",
+  );
+  const submittedSearchRef: React.MutableRefObject<string> =
+    useRef<string>(submittedSearch);
+  submittedSearchRef.current = submittedSearch;
+
   const [filterOptions, setFilterOptions] = useState<Query<Log>>(() => {
     const base: Query<Log> = buildBaseQuery(props);
     const defaultRange: InBetween<Date> =
@@ -825,15 +837,28 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       defaultRange.startValue,
       defaultRange.endValue,
     );
+    const pinnedAttributes: Dictionary<DictionaryEntryValue> | undefined = (
+      props.logQuery as any
+    )?.attributes as Dictionary<DictionaryEntryValue> | undefined;
+    const withTypedSearch: Query<Log> =
+      initialUrlState?.search && initialUrlState.search.trim().length > 0
+        ? preserveBaseAttributesInTypedFilter(
+            {
+              ...base,
+              ...(queryStringToFilter(initialUrlState.search) as Query<Log>),
+            } as Query<Log>,
+            pinnedAttributes,
+          )
+        : base;
     /*
-     * URL-hydrated chips must reach the list query too, not just the chip
-     * row and the histogram — otherwise every filter-carrying deep link
-     * (cross-signal pivots, AI-insight investigation links, exception
-     * occurrence links) lands on a page whose chips claim a scope the list
-     * silently ignores.
+     * URL-hydrated chips and search must reach the list query too, not just
+     * the chip row and the histogram — otherwise every filter-carrying deep
+     * link (cross-signal pivots, AI-insight investigation links, exception
+     * occurrence links, shared search URLs) lands on a page whose UI claims a
+     * scope the list silently ignores.
      */
     return applyLogsFacetFiltersToQuery(
-      base,
+      withTypedSearch,
       initialUrlState?.facetFilters || new Map(),
     );
   });
@@ -867,6 +892,20 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   );
   const [isLiveEnabled, setIsLiveEnabled] = useState<boolean>(false);
   const [isLiveUpdating, setIsLiveUpdating] = useState<boolean>(false);
+  const [isInspectingLog, setIsInspectingLog] = useState<boolean>(false);
+  const [isScrollAutoPaused, setIsScrollAutoPaused] = useState<boolean>(false);
+  const [liveResumeOverride, setLiveResumeOverride] = useState<boolean>(false);
+  const [lastLiveUpdatedAt, setLastLiveUpdatedAt] = useState<Date | null>(null);
+  const isLiveAutoPaused: boolean =
+    isLiveEnabled &&
+    !liveResumeOverride &&
+    (isInspectingLog || isScrollAutoPaused);
+
+  useEffect(() => {
+    if (!isInspectingLog && !isScrollAutoPaused) {
+      setLiveResumeOverride(false);
+    }
+  }, [isInspectingLog, isScrollAutoPaused]);
   const [savedViews, setSavedViews] = useState<Array<LogSavedView>>([]);
   // How many saved views this page has: the list reads its first ones.
   const [savedViewCount, setSavedViewCount] = useState<number>(0);
@@ -916,7 +955,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
    */
   const [hasFetchedSavedViews, setHasFetchedSavedViews] =
     useState<boolean>(false);
-  const [viewMode, setViewMode] = useState<LogsViewMode>("list");
+  const [viewMode, setViewMode] = useState<LogsViewMode>(
+    initialUrlState?.viewMode || "list",
+  );
 
   const hasAppliedInitialSavedView: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
@@ -979,6 +1020,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
    * load at all: the sidebar says so instead of "No values" or zeros.
    */
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -1144,6 +1186,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       return;
     }
     const params: URLSearchParams = new URLSearchParams();
+    if (submittedSearch.trim().length > 0) {
+      params.set("search", submittedSearch.trim());
+    }
     if (appliedFacetFilters.size > 0) {
       const tuples: Array<[string, Array<string>]> = Array.from(
         appliedFacetFilters.entries(),
@@ -1170,6 +1215,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     if (pageSize !== effectiveDefaultPageSize) {
       params.set("pageSize", String(pageSize));
     }
+    if (viewMode === "analytics") {
+      params.set("view", "analytics");
+    }
     /*
      * The selected saved view travels with the filters it produced. Without
      * it the Insights tab could inherit the right slice but not the name of
@@ -1184,6 +1232,8 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     writeTelemetryViewerUrlState(Object.fromEntries(params.entries()));
   }, [
     props.syncUrlState,
+    submittedSearch,
+    viewMode,
     appliedFacetFilters,
     timeRange,
     page,
@@ -1601,6 +1651,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         }
 
         setLogs(listResult.data);
+        if (skipLoadingState) {
+          setLastLiveUpdatedAt(new Date());
+        }
         setRowsWindow(
           (query as any).time instanceof InBetween
             ? ((query as any).time as InBetween<Date>)
@@ -1740,6 +1793,41 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
        * equal content must be the same identity.
        */
     }, [typedAggregateFilterKey]);
+
+  /*
+   * What a submitted search is laid over: the page's own scope and the
+   * window on screen. Not the list's query, which still holds the search
+   * before it - a filter taken out of the bar went on filtering.
+   */
+  const searchBase: Query<Log> = useMemo((): Query<Log> => {
+    return {
+      ...buildBaseQuery(props),
+      time: filterOptions.time,
+    } as Query<Log>;
+  }, [scopeKey, filterOptions]);
+
+  /*
+   * Named under the chart: the filters only the list can apply, so the bars
+   * and the counts hold more logs than it shows.
+   */
+  const listOnlyFilters: Array<string> =
+    getLogFiltersOfTheListAlone(typedAggregateFilter);
+  const chartNote: string | undefined =
+    listOnlyFilters.length > 0
+      ? translator.translateTemplate(
+          "The chart and facet counts above are not narrowed by: {{filters}}. The list is.",
+          {
+            filters: composedValue((sentence: Translator): string => {
+              return formatList(
+                listOnlyFilters.map((field: string): string => {
+                  return getDroppedFieldLabel(field, sentence);
+                }),
+                sentence,
+              );
+            }),
+          },
+        )
+      : undefined;
 
   /*
    * The addresses the search also matched by the project's IP Address Hash
@@ -1942,52 +2030,41 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           ),
         });
 
-        const responses: Array<HTTPResponse<JSONObject>> = await Promise.all(
-          parts.map(
-            (
-              part: FacetCountRequestPart,
-            ): Promise<HTTPResponse<JSONObject>> => {
-              const partRequest: JSONObject = {
-                ...requestData,
-                facetKeys: [...part.facetKeys],
-              } as JSONObject;
+        const answer: FacetCountAnswer = await askFacetCounts(
+          parts,
+          (part: FacetCountRequestPart): Promise<HTTPResponse<JSONObject>> => {
+            const partRequest: JSONObject = {
+              ...requestData,
+              facetKeys: [...part.facetKeys],
+            } as JSONObject;
 
-              /*
-               * Same rule as the histogram: the typed search narrows the
-               * list, so the facet counts must be taken over the same rows -
-               * all but the counted facet's own selection, for a facet with
-               * a value chosen.
-               */
-              applyTypedLogFilterToRequest(
-                partRequest,
-                part.withoutSelectionOf
-                  ? withoutLogsFacetSelection(
-                      typedAggregateFilter,
-                      part.withoutSelectionOf,
-                    )
-                  : typedAggregateFilter,
-              );
+            /*
+             * Same rule as the histogram: the typed search narrows the
+             * list, so the facet counts must be taken over the same rows -
+             * all but the counted facet's own selection, for a facet with
+             * a value chosen.
+             */
+            applyTypedLogFilterToRequest(
+              partRequest,
+              part.withoutSelectionOf
+                ? withoutLogsFacetSelection(
+                    typedAggregateFilter,
+                    part.withoutSelectionOf,
+                  )
+                : typedAggregateFilter,
+            );
 
-              return postApi("/telemetry/logs/facets", partRequest);
-            },
-          ),
+            return postApi("/telemetry/logs/facets", partRequest);
+          },
         );
 
         if (!isCurrent()) {
           return;
         }
 
-        const answer: FacetCountAnswer = mergeFacetCountAnswers(
-          parts,
-          responses.map(
-            (response: HTTPResponse<JSONObject>): FacetCountAnswer => {
-              return readFacetCountAnswer(response.data);
-            },
-          ),
-        );
-
         setFacetData(answer.facets);
         setTimedOutFacets(answer.timedOutFacets);
+        setFailedFacets(answer.failedFacets || {});
         setFacetError(undefined);
       } catch (err) {
         /*
@@ -1997,6 +2074,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         if (isCurrent()) {
           setFacetData({});
           setTimedOutFacets([]);
+          setFailedFacets({});
           setFacetError(TelemetryLoadErrorUtil.fromError(err));
         }
       } finally {
@@ -2086,12 +2164,43 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       > = options?.overrideFacetFilters ||
       buildLogsFacetFiltersFromQuery(mergedQuery, baseQuery);
 
+      /*
+       * The search bar says what the list is filtered by, so a view replaces
+       * its text: with the link's own search, or with what the view asks and
+       * no chip shows. It used to keep the text of the search before, which
+       * the list did not apply until the next change of a chip did.
+       */
+      const previousSearch: string = submittedSearchRef.current;
+      const nextSearch: string =
+        options?.overrideSearch ||
+        buildLogsSearchTextFromQuery(mergedQuery, baseQuery);
+
+      setSearchQuery((current: string): string => {
+        return options?.keepsDraftSearch && current !== previousSearch
+          ? current
+          : nextSearch;
+      });
+      setSubmittedSearch(nextSearch);
+      submittedSearchRef.current = nextSearch;
+
       setTimeRange(nextTimeRange);
 
       setAppliedFacetFilters(nextFacetFilters);
       setFilterOptions(
-        options?.overrideFacetFilters
-          ? applyLogsFacetFiltersToQuery(mergedQuery, nextFacetFilters)
+        options?.overrideFacetFilters || options?.overrideSearch
+          ? applyLogsFacetFiltersToQuery(
+              preserveBaseAttributesInTypedFilter(
+                {
+                  ...buildSavedViewQueryForOverrides({
+                    savedQuery: mergedQuery as unknown as JSONObject,
+                    baseQuery: baseQuery as unknown as JSONObject,
+                  }),
+                  ...queryStringToFilter(nextSearch),
+                } as unknown as Query<Log>,
+                logQueryAttributes,
+              ),
+              nextFacetFilters,
+            )
           : mergedQuery,
       );
       setPage(options?.overridePage || 1);
@@ -2104,7 +2213,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       setSelectedSavedViewId(savedView.id?.toString() || null);
       disableLiveMode();
     },
-    [disableLiveMode, props],
+    [disableLiveMode, logQueryAttributes, props],
   );
 
   /*
@@ -2129,6 +2238,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     setSortOrder(cleared.sortOrder);
     setSelectedColumns(cleared.columns);
     setSelectedSavedViewId(null);
+    setSearchQuery("");
+    setSubmittedSearch("");
+    submittedSearchRef.current = "";
     disableLiveMode();
   }, [props, pinnedTimeRange, effectiveDefaultPageSize, disableLiveMode]);
 
@@ -2271,9 +2383,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         resolution.savedView,
         /*
          * A view the URL named is applied UNDER the scope the same URL
-         * carries - its window, its chips and its page - so a reload of a
-         * view's page 3 opens on page 3 (issue #4709); a project default
-         * (nobody asked for it) is applied as saved.
+         * carries - its window, its chips, its search and its page - so a
+         * reload of a view's page 3 opens on page 3 (issue #4709); a project
+         * default (nobody asked for it) is applied as saved.
          */
         resolution.source === "url" && initialUrlState
           ? {
@@ -2283,12 +2395,16 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
               overrideFacetFilters: initialUrlState.hasFilters
                 ? initialUrlState.facetFilters
                 : undefined,
+              overrideSearch: initialUrlState.hasSearch
+                ? initialUrlState.search.trim()
+                : undefined,
+              keepsDraftSearch: true,
               overridePage: initialUrlState.page,
               overridePageSize: initialUrlState.hasPageSize
                 ? initialUrlState.pageSize
                 : undefined,
             }
-          : undefined,
+          : { keepsDraftSearch: true },
       );
     }
 
@@ -2337,6 +2453,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   useLiveLogsRefresh({
     isLive: isLiveEnabled,
     isEligible:
+      !isLiveAutoPaused &&
       !awaitsInitialSavedView &&
       page === 1 &&
       sortField === "time" &&
@@ -2370,6 +2487,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       },
       (_model: Log) => {
         if (
+          !isLiveAutoPaused &&
           page === 1 &&
           sortField === "time" &&
           sortOrder === SortOrder.Descending
@@ -2389,6 +2507,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   }, [
     fetchItems,
     isLiveEnabled,
+    isLiveAutoPaused,
     page,
     sortField,
     sortOrder,
@@ -2411,8 +2530,12 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         if (sortOrder !== SortOrder.Descending) {
           setSortOrder(SortOrder.Descending);
         }
+
+        setLiveResumeOverride(false);
       } else {
         setIsLiveUpdating(false);
+        setIsScrollAutoPaused(false);
+        setLiveResumeOverride(false);
       }
 
       setIsLiveEnabled(shouldEnable);
@@ -2420,28 +2543,58 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     [page, sortField, sortOrder],
   );
 
+  const handleLiveResume: () => void = useCallback((): void => {
+    setIsScrollAutoPaused(false);
+    setLiveResumeOverride(true);
+  }, []);
+
+  const handleSearchSubmitFromViewer: (nextQuery: string) => void = useCallback(
+    (nextQuery: string): void => {
+      const trimmed: string = nextQuery.trim();
+      submittedSearchRef.current = trimmed;
+      setSubmittedSearch(trimmed);
+    },
+    [],
+  );
+
   const handleFilterChanged: (newFilter: Query<Log>) => void = useCallback(
     (newFilter: Query<Log>): void => {
-      /*
-       * The bar's submit spreads a parsed `attributes` object over the
-       * query, which would drop the page's pinned attributes from the list
-       * while the locked chips still show them — keep them underneath, then
-       * re-apply the chips on top: a chip the user can see stays true (it
-       * wins over a typed value for the same column, as it always has), and
-       * a typed value for any other key survives. Without this second pass a
-       * typed `@env:prod` silently dropped an applied `k8s.namespace` chip
-       * from the list and the facets while the chart still honoured it.
-       */
-      setFilterOptions(
-        applyLogsFacetFiltersToQuery(
-          preserveBaseAttributesInTypedFilter(newFilter, logQueryAttributes),
-          appliedFacetFilters,
-        ),
-      );
+      const currentSubmittedSearch: string = submittedSearchRef.current;
+
+      if (currentSubmittedSearch.length === 0) {
+        const base: Query<Log> = buildBaseQuery(props);
+        const dateRange: InBetween<Date> =
+          RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+        (base as any).time = new InBetween<Date>(
+          dateRange.startValue,
+          dateRange.endValue,
+        );
+        setFilterOptions(
+          applyLogsFacetFiltersToQuery(base, appliedFacetFiltersRef.current),
+        );
+      } else {
+        /*
+         * The bar's submit spreads a parsed `attributes` object over the
+         * query, which would drop the page's pinned attributes from the list
+         * while the locked chips still show them — keep them beside it, then
+         * re-apply the chips on top: a chip the user can see stays true (it
+         * wins over a typed value for the same column, as it always has, and
+         * applies beside one for the same attribute), and a typed value for
+         * any other key survives. Without this second pass a typed
+         * `@env:prod` silently dropped an applied `k8s.namespace` chip from
+         * the list and the facets while the chart still honoured it.
+         */
+        setFilterOptions(
+          applyLogsFacetFiltersToQuery(
+            preserveBaseAttributesInTypedFilter(newFilter, logQueryAttributes),
+            appliedFacetFiltersRef.current,
+          ),
+        );
+      }
       setPage(1);
       disableLiveMode();
     },
-    [disableLiveMode, logQueryAttributes, appliedFacetFilters],
+    [disableLiveMode, logQueryAttributes, props, timeRange],
   );
 
   const handlePageChange: (nextPage: number) => void = useCallback(
@@ -2556,15 +2709,38 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         dateRange.endValue,
       );
 
+      const currentSubmittedSearch: string = submittedSearchRef.current.trim();
+      const withTypedSearch: Query<Log> =
+        currentSubmittedSearch.length > 0
+          ? preserveBaseAttributesInTypedFilter(
+              {
+                ...updatedFilter,
+                ...(queryStringToFilter(currentSubmittedSearch) as Query<Log>),
+              } as Query<Log>,
+              logQueryAttributes,
+            )
+          : updatedFilter;
+
       /*
        * One shared compilation (facet chips -> query predicates) for this
        * interaction path AND the URL-hydration paths above, so a deep link
        * and a hand-applied chip always produce the same list query.
        */
-      return applyLogsFacetFiltersToQuery(updatedFilter, facets);
+      return applyLogsFacetFiltersToQuery(withTypedSearch, facets);
     },
-    [props, timeRange],
+    [props, timeRange, logQueryAttributes],
   );
+
+  useEffect(() => {
+    if (searchQuery === "" && submittedSearch !== "") {
+      submittedSearchRef.current = "";
+      setSubmittedSearch("");
+      setFilterOptions(
+        rebuildFilterOptionsFromFacets(appliedFacetFiltersRef.current),
+      );
+      setPage(1);
+    }
+  }, [searchQuery, submittedSearch, rebuildFilterOptionsFromFacets]);
 
   /*
    * Put a value in exactly one state: kept (a facet value clicked, a
@@ -2658,6 +2834,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   const handleClearAllFilters: () => void = useCallback((): void => {
     appliedFacetFiltersRef.current = new Map();
     setAppliedFacetFilters(new Map());
+    setSearchQuery("");
+    setSubmittedSearch("");
+    submittedSearchRef.current = "";
     const base: Query<Log> = buildBaseQuery(props);
     const dateRange: InBetween<Date> =
       RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
@@ -3175,6 +3354,19 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       [handleFacetInclude],
     );
 
+  // Handle negated field:value selection from search bar or attribute Exclude button
+  const handleFieldValueExclude: (fieldKey: string, value: string) => void =
+    useCallback(
+      (fieldKey: string, value: string): void => {
+        const resolvedKey: string = isLogSearchFieldAlias(fieldKey)
+          ? resolveLogSearchField(fieldKey)
+          : `attributes.${fieldKey}`;
+
+        handleFacetExclude(resolvedKey, value);
+      },
+      [handleFacetExclude],
+    );
+
   // Build read-only base filter chips from props (serviceIds, logQuery entityKeys, traceIds, spanIds, logQuery attributes)
   const baseActiveFilters: Array<ActiveFilter> = useMemo(() => {
     /*
@@ -3369,7 +3561,11 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       void histogram.refresh();
     }
 
-    if (facetError || timedOutFacets.length > 0) {
+    if (
+      facetError ||
+      timedOutFacets.length > 0 ||
+      Object.keys(failedFacets).length > 0
+    ) {
       void fetchFacets();
     }
   };
@@ -3549,12 +3745,14 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
             void histogram.refresh();
           }}
           timedOutFacets={timedOutFacets}
+          failedFacets={failedFacets}
           facetError={facetError}
           onRetryFacets={() => {
             void fetchFacets();
           }}
           onFilterChanged={handleFilterChanged}
-          filterData={filterOptions}
+          filterData={searchBase}
+          chartNote={chartNote}
           hashedAddresses={hashedAddresses}
           logs={logs}
           showFilters={props.showFilters}
@@ -3572,9 +3770,18 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           onSortChange={handleSortChange}
           liveOptions={{
             isLive: isLiveEnabled,
+            isAutoPaused: isLiveAutoPaused,
+            pollIntervalMs: LIVE_POLL_INTERVAL_MS,
+            lastUpdatedAt: lastLiveUpdatedAt,
             onToggle: handleLiveToggle,
+            onResume: handleLiveResume,
+            onScrollPauseChange: setIsScrollAutoPaused,
             isDisabled: isLiveUpdating,
           }}
+          searchQuery={searchQuery}
+          onSearchQueryChange={setSearchQuery}
+          onSearchSubmit={handleSearchSubmitFromViewer}
+          onInspectingChange={setIsInspectingLog}
           getEntityRoute={getEntityRoute}
           getTraceRoute={getTraceRoute}
           getSpanRoute={getSpanRoute}
@@ -3652,6 +3859,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           onClearAllFilters={handleClearAllFilters}
           valueSuggestions={valueSuggestions}
           onFieldValueSelect={handleFieldValueSelect}
+          onFieldValueExclude={handleFieldValueExclude}
           timeRange={timeRange}
           onTimeRangeChange={handleTimeRangeChange}
           onShowDocumentation={props.onShowDocumentation}

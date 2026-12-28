@@ -32,9 +32,10 @@ Een team is eigenaar van een schema wanneer het op de pagina **Eigenaren** van h
 | Een balk | Een dienst: wie er dienst heeft, van wanneer tot wanneer. Een persoon heeft in elk schema dezelfde kleur. |
 | Een vervaagde balk | Een dienst in het verleden. |
 | Een balk met **⇄** | Een override: iemand neemt een dienst over. De smalle baan eronder noemt de persoon wiens dienst wordt overgenomen, doorgestreept. |
-| Een gearceerd amberkleurig blok | Een dekkingsgat: niemand heeft dienst. Een waarschuwing die naar dat schema escaleert, roept dan niemand op. |
+| Een dunne balk met de naam van een beleid | Verschillende bereikbaarheidsbeleidsregels gebruiken dit schema en dat beleid heeft een eigen override: het roept deze persoon op, terwijl de andere oproepen wie er op de rij dienst heeft. |
+| Een gearceerd amberkleurig blok | Een dekkingsgat: niemand heeft dienst. Een waarschuwing die naar dat schema escaleert, roept dan niemand op. Een schema dat alleen de actieve uren van zijn lagen dekt, heeft alleen binnen die uren gaten. |
 | De rode lijn | Nu. |
-| De regel onder de naam van een schema | Wie er nu dienst heeft, of **Nu niemand bereikbaar**. |
+| De regel onder de naam van een schema | Wie er nu dienst heeft, of **Nu niemand bereikbaar**. Een schema buiten zijn [bereikbaarheidsuren](/docs/on-call/schedules#bereikbaarheidsuren) toont **Buiten diensttijd**. |
 
 Beweeg de muis over een balk of een gat, of ga er met het toetsenbord naartoe, voor de details.
 
@@ -53,7 +54,7 @@ Onder het raster toont **Bereikbaar deze week** (**Bereikbaar deze maand** in de
 
 - **Zoeken** vindt namen van schema's, namen van teams en de mensen die dienst hebben.
 - Het teamfilter beperkt de weergave tot één team of tot **Mijn teams**; **Schema's waarin ik sta** houdt alleen de schema's over waar u deel van uitmaakt.
-- Klik boven het raster op **met nu niemand bereikbaar** of **met gaten in de dekking deze week** (**met gaten in de dekking deze maand** in de maandweergave) om alleen die schema's te zien. Klik er nogmaals op om ze allemaal te zien.
+- Klik boven het raster op **met nu niemand bereikbaar** of **met gaten in de dekking deze week** (**met gaten in de dekking deze maand** in de maandweergave) om alleen die schema's te zien. Klik er nogmaals op om ze allemaal te zien. Een schema dat buiten diensttijd is, telt bij geen van beide mee.
 - Klik op een persoon onder het raster, of op een van diens balken, om al diens diensten te markeren. **Markering wissen** maakt dat ongedaan, en **Filters wissen** zet de zoekopdracht en de filters terug.
 
 ## Wie wat ziet
@@ -61,7 +62,7 @@ Onder het raster toont **Bereikbaar deze week** (**Bereikbaar deze maand** in de
 | Geldt voor | Regel |
 | --- | --- |
 | Machtigingen | Dezelfde machtigingen en labelbeperkingen als **Bereikbaarheidsschema's**, plus de machtiging om lagen van schema's te lezen. |
-| Overrides | Wiens dienst een override overneemt, ziet alleen wie overrides van gebruikers mag lezen. Alle anderen zien nog steeds wie wordt opgeroepen. |
+| Overrides | Wiens dienst een override overneemt, ziet alleen wie overrides van gebruikers mag lezen. Voor de dunne balk van een beleid is ook het recht nodig om dat beleid te lezen. Alle anderen zien nog steeds wie er dienst heeft. |
 | Aantal schema's | Tot 250 schema's tegelijk, gesorteerd op naam. De pagina **Bereikbaarheidsschema's** van een team beperkt het tot de schema's van dat team. |
 | Abonnement | Op OneUptime Cloud heeft de tijdlijn het abonnement **Growth** nodig, net als bereikbaarheidsschema's. |
 

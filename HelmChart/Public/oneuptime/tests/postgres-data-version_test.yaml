@@ -1,0 +1,78 @@
+# PostgreSQL does not start on data another major version made, and an install
+# that began on postgres:latest (the chart from 8.0.5124 until 18.1.0) has data
+# of 17 or 18, which the pinned 15 cannot run: the pod crash-looped, and only
+# PostgreSQL's log said why (#13040). An init container now compares the data's
+# PG_VERSION with the image's major version first, and stops with the value to
+# set. Its script is run against real volumes of 15, 17 and 14 by hand; here,
+# what the chart renders.
+suite: the built-in PostgreSQL checks the version of its data before it starts
+templates:
+  - templates/postgresql-statefulset.yaml
+  - templates/postgresql-primary-configmap.yaml
+  - templates/postgresql-primary-hba-configmap.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: checks the data's version in the image PostgreSQL runs, reading the volume only
+    template: templates/postgresql-statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: check-data-version
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: postgres:15
+      - equal:
+          path: spec.template.spec.initContainers[0].terminationMessagePolicy
+          value: FallbackToLogsOnError
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGDATA
+            value: /var/lib/postgresql/data/data
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: data
+            mountPath: /var/lib/postgresql/data
+            readOnly: true
+      # The pod requests what PostgreSQL does, as before: an init container
+      # asking for no more adds nothing to it.
+      - equal:
+          path: spec.template.spec.initContainers[0].resources
+          value:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+
+  - it: compares PG_VERSION with the image's major version and names the tag to set
+    template: templates/postgresql-statefulset.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: "\\[ -f \"\\$PGDATA/PG_VERSION\" \\] \\|\\| exit 0\\n"
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: "image=\"\\$\\{PG_MAJOR:-\\}\""
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: "postgres --version"
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: "Set postgresql\\.image\\.tag: \\\\\"\\$\\{data\\}\\\\\" in your values and run helm upgrade again: nothing changed in the data\\."
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: "https://oneuptime\\.com/docs/installation/upgrading#postgresql-on-helm-before-1810"
+
+  - it: runs the image the values pin, as PostgreSQL itself does
+    template: templates/postgresql-statefulset.yaml
+    set:
+      postgresql.image.tag: "17"
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: postgres:17
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: postgres:17

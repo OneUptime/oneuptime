@@ -73,7 +73,7 @@ OneUptime slaat metrieken op zoals OpenTelemetry dat doet. PromQL leest ze met d
 | Een resource-attribuut `service.name` | Het label `resource_service_name`, en `job` |
 | Een resource-attribuut `service.instance.id` | Het label `resource_service_instance_id`, en `instance` |
 
-- **Punten en streepjes worden underscores** in metriek- en labelnamen. Om een metriek of een label precies zo te noemen als hij is opgeslagen, zet u de naam tussen aanhalingstekens, zoals Prometheus 3 doet: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punten en streepjes worden underscores** in metriek- en labelnamen. Om een metriek of een label precies zo te noemen als hij is opgeslagen, zet u de naam tussen aanhalingstekens, zoals Prometheus 3 doet: `{"http.requests", "http.route"="/checkout"}`.
 - **De eenheid hoort bij de naam**, zoals Prometheus 3 en de OpenTelemetry Collector haar schrijven: `s` voegt `_seconds` toe, `By` `_bytes`, `By/s` `_bytes_per_second` en `%` `_percent`; een gauge in `1` eindigt op `_ratio` en een teller op `_total`, en een eenheid tussen accolades, zoals `{request}`, voegt niets toe. De naam zonder eenheid vindt de metriek ook, en **Een metriekenaam toevoegen** toont elke metriek met haar eenheid.
 - **Deltatellers worden opgeteld** vanaf het begin van het tijdsbereik van de query, zodat `rate()` en `increase()` ze lezen zoals elke andere teller.
 - **Exponentiële histogrammen** hebben `_count` en `_sum`, maar geen buckets.
@@ -125,6 +125,8 @@ De API beantwoordt de routes van de Prometheus HTTP API, met `GET` of `POST`, on
 
 Tijdstippen zijn Unix-seconden of RFC 3339, tijdsduren zijn seconden of een duur zoals `15s`, en antwoorden volgen het formaat van Prometheus. `/api/v1/status/buildinfo` antwoordt als een Prometheus 3-server; regels en waarschuwingen zijn leeg, omdat OneUptime waarschuwt met [monitors](/docs/monitor/metrics-monitor).
 
+Antwoorden worden een paar seconden bewaard. Een query waarvan het tijdstip nu is, of waarvan het bereik nu eindigt, wordt hoogstens eens per 15 seconden berekend en gedeeld door iedereen die hem stelt en dezelfde services mag lezen; een bereik van meer dan een uur wordt hoogstens elke 30 seconden berekend, van meer dan een dag elke 45, en van een week of meer elke 60. Zo delen de kijkers van een dashboard één antwoord, en kan het nieuwste punt zoveel seconden oud zijn. Een query van een eerder tijdstip of bereik antwoordt voor precies het tijdstip dat hij vraagt. Een query die met een bewaard antwoord wordt beantwoord, telt mee voor de 12.000 verzoeken per minuut, maar niet voor de 1.200.
+
 ## Wat PromQL ondersteunt
 
 - **Selectors** met elke matcher (`=`, `!=`, `=~`, `!~`), bereiken, `offset`, `@` (met `start()` en `end()`) en subquery's.
@@ -143,11 +145,14 @@ Elke query is begrensd, zodat een dashboard met veel panelen OneUptime niet kan 
 | Punten in één reeks van een bereikquery | 11.000 |
 | Meetwaarden die één query mag lezen en vasthouden | 5.000.000 |
 | Metriekpunten die één selector mag lezen | 1.000.000 |
+| Metrieken, labels of waarden die één lijst kan bevatten | 10.000 |
+| Metriekpunten waaruit een lijst van labels of waarden wordt gemaakt, de nieuwste eerst | 10.000.000 of 2 GB |
 | Tijd die een leesactie mag duren | 30 seconden |
 | Tijd die het evalueren mag duren | 30 seconden |
 | Hoe ver een selector terugkijkt naar de laatste meetwaarde van een reeks | 5 minuten |
 | De stap van een subquery, als de query die weglaat | 1 minuut |
-| Query's die een project per minuut mag sturen | 1.200 |
+| Verzoeken die een project per minuut mag sturen | 12.000 |
+| Verzoeken per minuut die niet met een bewaard antwoord worden beantwoord | 1.200 |
 
 ## Problemen oplossen
 
@@ -164,7 +169,7 @@ De query vraagt om meer dan een leesactie mag bevatten. Voeg labelmatchers toe, 
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-De dashboards, Grafana en scripts van het project stuurden deze minuut samen meer dan 1.200 query's naar de API. De panelen laden de volgende minuut weer; vernieuw dashboards minder vaak om eronder te blijven.
+De dashboards, Grafana en scripts van het project stuurden deze minuut samen meer dan 1.200 verzoeken die niet met een bewaard antwoord werden beantwoord, of meer dan 12.000 in totaal. De panelen laden de volgende minuut weer; vernieuw dashboards minder vaak om eronder te blijven.
 :::
 
 ## Volgende stappen

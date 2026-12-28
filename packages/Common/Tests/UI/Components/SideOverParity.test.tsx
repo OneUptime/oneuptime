@@ -193,6 +193,95 @@ describe("SideOver parity with Modal", () => {
       opener.remove();
       externalButton.remove();
     });
+
+    test("leaves initial focus untouched when disableInitialFocus is set", () => {
+      const opener: HTMLButtonElement = document.createElement("button");
+      opener.textContent = "Map node";
+      document.body.appendChild(opener);
+      opener.focus();
+
+      const rendered: RenderResult = render(
+        <SideOver {...makeProps({ disableInitialFocus: true })}>
+          <div>
+            <button type="button">Inspect details</button>
+          </div>
+        </SideOver>,
+      );
+
+      expect(opener).toHaveFocus();
+
+      // If the user moves focus into the drawer themselves, closing restores it.
+      screen.getByRole("button", { name: "Inspect details" }).focus();
+      expect(
+        screen.getByRole("button", { name: "Inspect details" }),
+      ).toHaveFocus();
+
+      rendered.unmount();
+      expect(opener).toHaveFocus();
+      opener.remove();
+    });
+
+    test("skips focus restoration on close when shouldRestoreFocusOnClose returns false", () => {
+      const opener: HTMLButtonElement = document.createElement("button");
+      opener.textContent = "Add Component";
+      document.body.appendChild(opener);
+      opener.focus();
+
+      let didPick: boolean = false;
+
+      const rendered: RenderResult = render(
+        <SideOver
+          {...makeProps({
+            shouldRestoreFocusOnClose: (): boolean => {
+              return !didPick;
+            },
+          })}
+        >
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                didPick = true;
+              }}
+            >
+              Log
+            </button>
+          </div>
+        </SideOver>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Log" }));
+      rendered.unmount();
+
+      expect(opener).not.toHaveFocus();
+      opener.remove();
+    });
+
+    test("restores focus on close when shouldRestoreFocusOnClose returns true", () => {
+      const opener: HTMLButtonElement = document.createElement("button");
+      opener.textContent = "Add Component";
+      document.body.appendChild(opener);
+      opener.focus();
+
+      const rendered: RenderResult = render(
+        <SideOver
+          {...makeProps({
+            shouldRestoreFocusOnClose: (): boolean => {
+              return true;
+            },
+          })}
+        >
+          <div>
+            <button type="button">Log</button>
+          </div>
+        </SideOver>,
+      );
+
+      rendered.unmount();
+
+      expect(opener).toHaveFocus();
+      opener.remove();
+    });
   });
 
   describe("visual parity", () => {

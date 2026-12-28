@@ -10,6 +10,7 @@ import PageContextUtil, {
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import RouteParams from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteParams";
+import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -131,6 +132,28 @@ describe("AI Insights page detection", () => {
     [PageMap.SERVICE_VIEW, AIChatPageContextType.TelemetryService, ENTITY_ID],
     [PageMap.TRACE_VIEW, AIChatPageContextType.Trace, TRACE_ID],
     [PageMap.EXCEPTIONS_VIEW, AIChatPageContextType.Exception, ENTITY_ID],
+    [PageMap.AI_INSIGHT_VIEW, AIChatPageContextType.AIInsight, ENTITY_ID],
+    [PageMap.LOGS_AI_INSIGHT_VIEW, AIChatPageContextType.AIInsight, ENTITY_ID],
+    [
+      PageMap.METRICS_AI_INSIGHT_VIEW,
+      AIChatPageContextType.AIInsight,
+      ENTITY_ID,
+    ],
+    [
+      PageMap.TRACES_AI_INSIGHT_VIEW,
+      AIChatPageContextType.AIInsight,
+      ENTITY_ID,
+    ],
+    [
+      PageMap.PROFILES_AI_INSIGHT_VIEW,
+      AIChatPageContextType.AIInsight,
+      ENTITY_ID,
+    ],
+    [
+      PageMap.EXCEPTIONS_AI_INSIGHT_VIEW,
+      AIChatPageContextType.AIInsight,
+      ENTITY_ID,
+    ],
   ] as Array<[PageMap, AIChatPageContextType, string]>)(
     "preserves existing entity detection for %s, including nested pages",
     (page: PageMap, type: AIChatPageContextType, id: string) => {
@@ -161,6 +184,8 @@ describe("AI Insights page detection", () => {
     ["metrics", AIChatPageContextType.MetricsExplorer],
     ["exceptions/unresolved", AIChatPageContextType.ExceptionsList],
     ["service/new", AIChatPageContextType.TelemetryServicesList],
+    ["ai/insights", AIChatPageContextType.AIInsightsList],
+    ["ai/insights/settings", AIChatPageContextType.AIInsightsList],
   ] as Array<[string, AIChatPageContextType]>)(
     "detects %s as an area without capturing static route segments as ids",
     (path: string, type: AIChatPageContextType) => {
@@ -274,6 +299,8 @@ describe("AI Insights entity titles", () => {
     const exception: TelemetryException = new TelemetryException();
     exception.message = "Request failed";
     exception.exceptionType = "TypeError";
+    const insight: AIInsight = new AIInsight();
+    insight.title = "Latency regression on checkout-api";
 
     const cases: Array<{
       type: AIChatPageContextType;
@@ -283,7 +310,8 @@ describe("AI Insights entity titles", () => {
         | Monitor
         | ScheduledMaintenance
         | Service
-        | TelemetryException;
+        | TelemetryException
+        | AIInsight;
       title: string;
     }> = [
       {
@@ -316,6 +344,11 @@ describe("AI Insights entity titles", () => {
         item: exception,
         title: "Request failed",
       },
+      {
+        type: AIChatPageContextType.AIInsight,
+        item: insight,
+        title: "Latency regression on checkout-api",
+      },
     ];
 
     for (const { type, item, title } of cases) {
@@ -324,6 +357,16 @@ describe("AI Insights entity titles", () => {
         await PageContextUtil.resolveEntityTitle(contextFor(type, ENTITY_ID)),
       ).toBe(title);
     }
+
+    const whitespaceException: TelemetryException = new TelemetryException();
+    whitespaceException.message = "   ";
+    whitespaceException.exceptionType = "NullPointerException";
+    jest.spyOn(ModelAPI, "getItem").mockResolvedValue(whitespaceException);
+    expect(
+      await PageContextUtil.resolveEntityTitle(
+        contextFor(AIChatPageContextType.Exception, ENTITY_ID),
+      ),
+    ).toBe("NullPointerException");
   });
 });
 

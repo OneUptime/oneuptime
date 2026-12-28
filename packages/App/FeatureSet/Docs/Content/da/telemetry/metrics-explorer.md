@@ -115,13 +115,13 @@ Træk hen over et diagram for at zoome ind på et øjeblik, og dobbeltklik for a
 
 ## Indsigter i metrikker
 
-Fanen **Indsigter** tæller metrikkerne i et tidsinterval: **Aktive metrikker**, **Rapporterende tjenester** og gennemsnittet pr. tjeneste. Den inddeler metrikkerne i kategorier og viser de tjenester, der rapporterer dem.
+Fanen **Indsigter** tæller metrikkerne i et tidsinterval: **Aktive metrikker**, **Rapporterende tjenester** og gennemsnittet pr. tjeneste. Den inddeler metrikkerne i kategorier og viser de tjenester, der rapporterer dem. Når et tidsinterval rummer for meget til at blive talt på én gang, beskriver fanen den nyeste del og angiver, hvornår den begynder.
 
 ## Forbedr metrikker og tilføj de manglende med AI
 
-Hver time gennemgår OneUptime de metrikker, dine tjenester har sendt i den seneste time, for dem, der registrerer for mange værdier, histogrammer, hvis buckets ikke passer, og travle tjenester, der ikke sender nogen metrikker for deres anmodninger. Det, den finder, gemmer den som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request, der retter det. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
+Hver time gennemgår OneUptime de metrikker, dine tjenester har sendt i den seneste time, for dem, der registrerer for mange værdier, histogrammer, hvis buckets ikke passer, og travle tjenester, der ikke sender nogen metrikker for deres anmodninger. Det, den finder, gemmer den som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request, der retter det, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
-OneUptime læser nøje de 10 metrikker, dine tjenester sendte flest datapunkter for i den seneste time, hver med mindst 1.000 af dem, og opretter fire slags fund:
+Hver time læser OneUptime grundigt op til 10 af de metrikker, dine tjenester sendte mindst 1.000 datapunkter for, og opretter fire slags fund:
 
 | Fund | Hvornår OneUptime opretter det | Pull requesten |
 | --- | --- | --- |
@@ -130,17 +130,19 @@ OneUptime læser nøje de 10 metrikker, dine tjenester sendte flest datapunkter 
 | **Manglende metrikker** | En tjeneste sendte 1.000 eller flere spans i timen og har aldrig sendt en metrik. | Tilføjer antallet af forespørgsler, fejlene og varigheden af dens travleste operationer som metrikker. |
 | **Manglende anmodningsmetrikker** | En tjeneste sendte 1.000 eller flere spans i timen, og også metrikker, men har aldrig sendt en anmodningsmetrik for de HTTP-anmodninger, RPC-kald eller beskeder, den håndterer, som `http.server.request.duration`. | Tilføjer disse anmodningsmetrikker med OpenTelemetry-instrumenteringen til dens framework. |
 
+Har flere metrikker så mange datapunkter, fortsætter de næste timer med dem, der er læst for længst siden, og en metrik, der endnu ikke er læst, kommer først. Metrikker, hvis navne kun adskiller sig ved et id, læses som én. **Manglende metrikker** og **Manglende anmodningsmetrikker** oprettes hver for op til tre tjenester i timen, og de næste timer fortsætter med de andre.
+
 Et fund gemmer aldrig en attributs værdier: kun attributtens navn, hvor mange værdier den fik, og hvordan de ser ud.
 
 ### Slå det til
 
-**Metrikker → AI → Indstillinger** rummer kontakten **Forbedr metrikker og tilføj de manglende**, der er slået til for nye projekter. Er **Aktivér AI** slået fra, findes problemer i dine metrikker stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
+**Metrikker → AI → Indstillinger** rummer to kontakter: **Find metrikproblemer og manglende metrikker**, der er slået til som standard for alle projekter (skrivebeskyttet; ændrer ingen kode), og **Forbedr metrikker og tilføj de manglende med pull requests**, der er slået fra, indtil du slår den til. Er **Aktivér AI** slået fra, findes problemer i dine metrikker stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
 
-OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
+OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), for al den telemetri, den retter, tilsammen, én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
 
 ### AI-regler
 
-Uden regler undersøger OneUptime AI straks hvert problem, den finder i dine metrikker, og åbner en pull request for hvert, den kan rette. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
+Uden regler undersøger OneUptime AI straks hvert problem i dine metrikker og åbner en pull request for hvert, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
 
 | Trin | Hvad det afgør |
 | --- | --- |
@@ -148,7 +150,7 @@ Uden regler undersøger OneUptime AI straks hvert problem, den finder i dine met
 | **Undersøge** | **Med det samme** eller **Kun hvis stadig fundet efter en ventetid**: et problem, der forsvinder i ventetiden, undersøges ikke. |
 | **Rettelse** | **Ret ikke**, **Spørg, før der rettes** eller **Ret uden at spørge**. At spørge først overlader pull requesten til en person: fundet tilbyder **Ret med AI**. |
 
-Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den LLM-udbyder, som OneUptime AI må bruge for den. Er intet valgt, må den bruge dem alle og projektets standard-LLM-udbyder.
+Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den LLM-udbyder, som OneUptime AI må bruge for den. Er intet valgt, må den bruge dem alle og projektets standard-LLM-udbyder. Dens **AI-kontekst** er [noter om det, den matcher](/docs/ai/ai-context#en-ai-regels-egne-noter), som OneUptime AI læser efter projektets.
 
 ### Se, hvad den gjorde
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Genstart collectoren. Hver tjeneste, hvis traces går gennem den, sender derefte
 
 ## Hvad der sker med metrikker, når de ankommer
 
-**Metrikker → Indstillinger → Pipelineregler** ændrer metrikker, når de ankommer, før de gemmes. Reglerne kører i listens rækkefølge, som du ændrer ved at trække; en regel for én tjeneste kører før reglerne for alle tjenester.
+**Metrikker → Indstillinger → Pipelineregler** ændrer metrikker, når de ankommer, før de gemmes. Reglerne kører i listens rækkefølge, som du ændrer ved at trække; en regel for én tjeneste kører før reglerne for alle tjenester. Angiv en attribut, som den sendes, også en, som ressourcen sender, såsom `deployment.environment`. Med `resource.` foran, som i `resource.deployment.environment`, menes kun ressourcens.
 
 | Regeltype | Hvad den gør |
 | --- | --- |
 | Filter (tilladelsesliste) | Beholder kun de datapunkter, der passer, og kasserer resten. |
 | Kassér | Kasserer de datapunkter, der passer. |
-| Omdøb metrik | Omdøber metrikken. |
+| Omdøb metrik | Omdøber den metrik, der er angivet under **Omdøb fra**, og ingen anden. En regel uden det navn omdøber det, dens filtre matcher, og intet, hvis den ingen har. |
 | Omdøb attribut | Omdøber en attributs nøgle på de datapunkter, der passer. |
 | Tilføj attribut | Tilføjer en attribut til de datapunkter, der passer. |
 | Fjern attribut | Fjerner en attribut, for eksempel en med for mange værdier til at være nyttig. |
@@ -198,7 +198,7 @@ Genstart collectoren. Hver tjeneste, hvis traces går gennem den, sender derefte
 
 En regel virker på hvert datapunkt, eller kun på dem, dens filtre matcher. Et filter sammenligner metrikkens navn eller én attribut med en værdi eller et regulært udtryk, eller spørger med **Matcher mønstertype**, om den indeholder en e-mailadresse, et kreditkortnummer, et personnummer, et telefonnummer, en IP-adresse, et postnummer eller en koordinat, fundet sådan som en rensningsregel for logs eller traces med den **Mønstertype** finder den, under attributtens nøgle: et nationalt telefonnummer alene under `user.phone` er et sådant, og det samme gælder en amerikansk ZIP-kode alene under `address.zip`. En attribut, der indeholder en liste eller et map, læses som den JSON-tekst, den er gemt som, af **Matcher mønstertype** og af et regulært udtryk, så et telefonnummer sendt som et tal i `[{"system": "phone", "value": 2012345678}]` er et sådant. Reglen **Redigér attribut bort**, som [Datasikkerhed](/docs/data-security/telemetry) opretter for en IP-adresse, en e-mailadresse, et kortnummer, et telefonnummer, et personnummer, et postnummer eller en præcis placering i en attribut, bruger den. En regel af typen Kassér, Fjern attribut eller Redigér attribut bort, som skjuler data, matcher også sit regulære udtryk i en værdi, der læses, som Datasikkerhed læser den: med dens procent-escapes læst, som en formular skriver en URL's forespørgselsstreng, med et plustegn for hvert mellemrum, med alle skrifters cifre læst som ASCII-cifre, med et nummers tegn og skilletegn i fuld bredde og de andre slags streger mellem dets cifre læst som ASCII-tegn og med bogstaver i fuld bredde læst som ASCII-tegn. De andre regler matcher værdien, som den er skrevet.
 
-**Metrikker → Indstillinger → Optagelsesregler** beregner hvert minut nye metrikker ud fra andre metrikker. Se [Optagelsesregler for logs](/docs/telemetry/log-recording-rules) om, hvordan optagelsesregler virker.
+**Metrikker → Indstillinger → Optagelsesregler** beregner hvert minut nye metrikker ud fra andre metrikker. Se [Optagelsesregler for logs](/docs/telemetry/log-recording-rules) om, hvordan optagelsesregler virker. En regel læser et histogram, et eksponentielt histogram eller en summary ud fra de enkelte målinger, ligesom et diagram over samme metrik: **Antal** er, hvor mange der var, **Gennemsnit** er deres sum divideret med deres antal, og **Minimum** og **Maksimum** er den mindste og den største af dem, for så vidt datapunkterne angiver dem. En regel, der er oprettet via API'et, kan også optage en percentil, `P50`, `P75`, `P90`, `P95` eller `P99`, som beregnes ud fra buckets eller ud fra kvantilerne i en summary.
 
 ## Fejlfinding
 

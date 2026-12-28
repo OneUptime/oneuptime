@@ -14,6 +14,7 @@ import { APP_API_URL, BILLING_ENABLED } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
 /*
@@ -175,21 +176,20 @@ export default function useNetworkProbes(): NetworkProbesState {
   // Ask again while a probe is added and not running yet.
   const isWaiting: boolean = setup ? shouldPollProbeSetup(setup) : false;
 
-  useEffect(() => {
-    if (!isWaiting) {
-      return undefined;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      refresh().catch(() => {
+  /*
+   * The project's probes are read again every PROBE_WAITING_POLL_INTERVAL_IN_MS
+   * while one is added and not running yet, paused while the tab is hidden
+   * (#12692): none while it is hidden, one on coming back, and none while
+   * the last read is still running.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return refresh().catch(() => {
         // refresh reports its own failures as "unknown".
       });
-    }, PROBE_WAITING_POLL_INTERVAL_IN_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [isWaiting, refresh]);
+    },
+    isWaiting ? PROBE_WAITING_POLL_INTERVAL_IN_MS : null,
+  );
 
   return {
     isLoading,

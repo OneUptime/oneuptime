@@ -747,31 +747,55 @@ AnalyticsModelAPI.count = async (modelType) => {
   return 0;
 };
 
+/*
+ * The rows' sparklines. Since #12432 a page's names are read together, one
+ * request per aggregation - `name IN (...)`, grouped by name - and the
+ * server answers each point with the name it is of. A name read alone is
+ * answered with its points alone, as before.
+ */
 AnalyticsModelAPI.aggregate = async (options) => {
   const modelName = tableName(options.modelType);
   const aggregateBy = options.aggregateBy || {};
   const query = aggregateBy.query || {};
-  fixture.aggregateRequests.push({ modelName, name: query.name || null });
+  const names =
+    query.name instanceof Includes
+      ? query.name.values.map((name) => {
+          return name.toString();
+        })
+      : [query.name || null];
+  const groupedByName = Boolean(
+    aggregateBy.groupBy && aggregateBy.groupBy.name,
+  );
+  fixture.aggregateRequests.push({ modelName, names, groupedByName });
 
   if (modelName !== tableName(Metric)) {
     fixture.unhandled.push({ kind: "aggregate", modelName });
     return { data: [] };
   }
 
-  const level = SPARKLINE_LEVELS[query.name];
-  if (!level) {
-    fixture.unhandled.push({ kind: "aggregate", modelName, name: query.name });
+  // Several names in one series is a read the page never makes.
+  if (names.length > 1 && !groupedByName) {
+    fixture.unhandled.push({ kind: "aggregate", modelName, names });
     return { data: [] };
   }
 
-  const [base, swing] = level;
   const data = [];
-  for (let step = 30; step >= 0; step--) {
-    const time = new Date(LOADED_AT - step * MINUTE);
-    data.push({
-      timestamp: time.toISOString(),
-      value: base + swing * Math.sin(step / 4),
-    });
+  for (const name of names) {
+    const level = SPARKLINE_LEVELS[name];
+    if (!level) {
+      fixture.unhandled.push({ kind: "aggregate", modelName, name });
+      continue;
+    }
+
+    const [base, swing] = level;
+    for (let step = 30; step >= 0; step--) {
+      const time = new Date(LOADED_AT - step * MINUTE);
+      data.push({
+        timestamp: time.toISOString(),
+        value: base + swing * Math.sin(step / 4),
+        ...(groupedByName ? { name } : {}),
+      });
+    }
   }
   return { data };
 };

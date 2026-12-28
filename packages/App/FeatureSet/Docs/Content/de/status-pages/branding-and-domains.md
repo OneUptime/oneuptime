@@ -1,12 +1,12 @@
 # Statusseiten – Branding & Domains
 
-Ihre Statusseite ist der eine OneUptime-Bildschirm, den Ihre Kunden ansehen; sie sollte also wie Ihre eigene aussehen und unter Ihrer eigenen Domain erreichbar sein, etwa `status.yourcompany.com`. Diese Seite geht die Seite **Branding** Karte für Karte durch und bringt die Statusseite dann auf Ihre Domain: Domain hinzufügen, ihre DNS-Einträge hinzufügen, und das kostenlose SSL-Zertifikat folgt von selbst.
+Ihre Statusseite ist der eine OneUptime-Bildschirm, den Ihre Kunden ansehen; sie sollte also wie Ihre eigene aussehen und unter Ihrer eigenen Domain erreichbar sein, etwa `status.yourcompany.com`. Diese Seite geht die Seite **Darstellung** Karte für Karte durch und bringt die Statusseite dann auf Ihre Domain: Domain hinzufügen, ihre DNS-Einträge hinzufügen, und das kostenlose SSL-Zertifikat folgt von selbst.
 
 > [!TIP]
 > Neu hier? Folgen Sie zuerst der Anleitung: [Eine Statusseite veröffentlichen](/docs/guides/status-page).
 
 :::cards
-- [Die Seite Branding](#die-seite-branding): Logo, Design, Titel, Favicon, Links, Fußzeile, Farben und Sprachen.
+- [Die Seite Darstellung](#die-seite-darstellung): Logo, Design, Titel, Favicon, Links, Fußzeile, Farben und Sprachen.
 - [Eigenes HTML, CSS und JavaScript](#eigenes-html-css-und-javascript): Alles, was die eingebauten Einstellungen nicht abdecken.
 - [Eigene Domains](#eigene-domains): Ihr eigener Hostname, mit einem kostenlosen Zertifikat.
 - [Die Spalte Status](#die-spalte-status-der-domain-lesen): Wo jede Domain auf ihrem Weg zu HTTPS steht.
@@ -14,21 +14,21 @@ Ihre Statusseite ist der eine OneUptime-Bildschirm, den Ihre Kunden ansehen; sie
 
 ## Wo jede Branding-Einstellung liegt
 
-Öffnen Sie eine Statusseite: Der Abschnitt **Branding** ihres Seitenmenüs hat drei Einträge:
+Öffnen Sie eine Statusseite: Der Abschnitt **Branding** ihres Seitenmenüs hat zwei Seiten, die erste mit zwei Tabs:
 
 | Seite | Was Sie dort festlegen |
 | ---- | ------------------ |
-| **Branding** | Logo und Titelbild, das Design (hell, dunkel oder wie das Gerät jedes Besuchers eingestellt ist), Header-Links, der Einleitungstext, die Copyright-Zeile und die Footer-Links. Eingeklappt unter **Weitere Einstellungen**: der Seitentitel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung. |
+| **Darstellung** (auf dem Tab **Visuelles Branding**) | Logo und Titelbild, das Design (hell, dunkel oder wie das Gerät jedes Besuchers eingestellt ist), Header-Links, der Einleitungstext, die Copyright-Zeile und die Footer-Links. Eingeklappt unter **Weitere Einstellungen**: der Seitentitel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung. |
+| **Darstellung** (auf dem Tab **HTML, CSS und JavaScript**) | Header-HTML, Footer-HTML, eigenes CSS, eigenes JavaScript. |
 | **Benutzerdefinierte Domains** | Ihre eigene Domain, ihr DNS-Eintrag und ihr kostenloses SSL-Zertifikat. |
-| **HTML, CSS und JavaScript** | Header-HTML, Footer-HTML, eigenes CSS, eigenes JavaScript. |
 
 Drei Dinge, die nach Branding aussehen, liegen stattdessen unter **Statusseiten → Ihre Seite → Erweitert → Einstellungen** (`{id}/settings`), weil sie bestimmen, was die Seite zeigt, und nicht, wie sie aussieht: der Gesamtprozentsatz der Verfügbarkeit, welche Monitorstatus gegen die Verfügbarkeit zählen, und die Zeile „Powered by OneUptime“. Die ersten beiden sind Zeilen der Karte **Was Ihre Statusseite zeigt** dort, und die Zeile hat direkt darunter eine eigene Karte, eingeklappt unter **Weitere Einstellungen**.
 
-Das Branding war früher auf getrennte Bildschirme **Wesentliches Branding**, **Kopfzeile**, **Fußzeile**, **Übersichtsseite** und **Sprachen** verteilt. Ihre alten Adressen (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` und `{id}/languages`) öffnen jetzt die Seite **Branding**, sodass alte Lesezeichen und Links weiter funktionieren.
+Das Branding war früher auf getrennte Bildschirme **Wesentliches Branding**, **Kopfzeile**, **Fußzeile**, **Übersichtsseite** und **Sprachen** verteilt. Ihre alten Adressen (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` und `{id}/languages`) öffnen jetzt die Seite **Darstellung**, sodass alte Lesezeichen und Links weiter funktionieren.
 
-## Die Seite Branding
+## Die Seite Darstellung
 
-**Statusseiten → Ihre Seite → Branding → Branding** (`{id}/branding`). Jede Karte speichert für sich. Nach dem Logo und dem Design folgen die Karten Ihrer Statusseite von oben nach unten: die Links des Headers, der Einleitungstext oben auf der Übersicht, dann die Fußzeile. Was wenige ändern, ist unten unter **Weitere Einstellungen** eingeklappt: der Titel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung.
+**Statusseiten → Ihre Seite → Branding → Darstellung** (auf dem Tab **Visuelles Branding**, `{id}/branding`). Jede Karte speichert für sich. Nach dem Logo und dem Design folgen die Karten Ihrer Statusseite von oben nach unten: die Links des Headers, der Einleitungstext oben auf der Übersicht, dann die Fußzeile. Was wenige ändern, ist unten unter **Weitere Einstellungen** eingeklappt: der Titel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung.
 
 ### Logo und Titelbild
 
@@ -145,7 +145,7 @@ Sie waren früher zwei eigene Karten, **Gesamtprozentsatz der Verfügbarkeit** u
 
 ## Eigenes HTML, CSS und JavaScript
 
-**Statusseiten → Ihre Seite → Branding → HTML, CSS und JavaScript** (`{id}/custom-code`) hat vier Karten, jede für sich bearbeitet und in einer Spalte der Statusseite gespeichert:
+**Statusseiten → Ihre Seite → Branding → Darstellung** (auf dem Tab **HTML, CSS und JavaScript**, `{id}/custom-code`) hat vier Karten, jede für sich bearbeitet und in einer Spalte der Statusseite gespeichert:
 
 | Karte | Spalte | Was sie enthält |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ Sie waren früher zwei eigene Karten, **Gesamtprozentsatz der Verfügbarkeit** u
 
 In OneUptime Cloud braucht das Hinzufügen oder Ändern eines davon den Tarif **Growth**. Leeren funktioniert in jedem Tarif, sodass eigener Code, den eine Testphase hinzugefügt hat, immer entfernt werden kann.
 
-**Es gibt keine Auswahl für eine Markenfarbe.** Neben dem **Design**, das die Seite hell oder dunkel macht, sind die einzigen eingebauten Farbeinstellungen überhaupt **Standard-Balkenfarbe** und die Balkenfarbenregeln des Verlaufsdiagramms unter **Weitere Einstellungen** auf der Seite **Branding**. Schriften, Hintergrundfarben, Akzentfarben und Layoutanpassungen gehen alle über **Benutzerdefiniertes CSS**. Wenn Sie ein Feld „Markenfarbe“ gesucht haben, ist das die Antwort: Es gibt keines, und dieses Feld ist der Weg dazu.
+**Es gibt keine Auswahl für eine Markenfarbe.** Neben dem **Design**, das die Seite hell oder dunkel macht, sind die einzigen eingebauten Farbeinstellungen überhaupt **Standard-Balkenfarbe** und die Balkenfarbenregeln des Verlaufsdiagramms unter **Weitere Einstellungen** auf der Seite **Darstellung**. Schriften, Hintergrundfarben, Akzentfarben und Layoutanpassungen gehen alle über **Benutzerdefiniertes CSS**. Wenn Sie ein Feld „Markenfarbe“ gesucht haben, ist das die Antwort: Es gibt keines, und dieses Feld ist der Weg dazu.
 
 **Eigener Code im dunklen Design.** Ihr eigenes CSS und HTML gilt in beiden Designs. Solange die Seite dunkel ist, hat ihr `<html>`-Element die Klasse `dark`; eine CSS-Regel, die mit `html.dark` beginnt, gestaltet also nur das dunkle Design: `html.dark .my-banner { background: #1e293b; }`. Eine Regel ohne das gilt in beiden; eine Hintergrund- oder Textfarbe, die Sie für die helle Seite setzen, bleibt also auch auf der dunklen: Prüfen Sie Ihr eigenes CSS in beiden Designs. Hat die Seite eigenes CSS oder eigenes HTML im Header oder in der Fußzeile, sagt die Karte **Design** das unter ihren Möglichkeiten.
 
@@ -220,7 +220,7 @@ Geben Sie in **Domäne** (Platzhalter `status.example.com`) die ganze Adresse ei
 
 #### Das kostenlose Zertifikat behalten oder ein eigenes hochladen
 
-**Weitere Felder** ist eingeklappt, und sein Kopf sagt, welches Zertifikat die Domain verwenden wird: „Wir stellen ein kostenloses SSL-Zertifikat für diese Domain aus und erneuern es automatisch.“ Öffnen Sie es nur, um ein eigenes Zertifikat zu verwenden: Schalten Sie **Benutzerdefiniertes Zertifikat hochladen** ein und fügen Sie dann **Zertifikat** und **Privater Schlüssel des Zertifikats** im PEM-Format ein. Beide sind dann Pflicht. Der Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt. Ein Zertifikat und ein Schlüssel, die nicht zusammengehören, werden abgelehnt, mit dem Grund unter dem Feld, das nicht stimmt.
+**Weitere Felder** ist eingeklappt, und sein Kopf sagt, welches Zertifikat die Domain verwenden wird: „Wir stellen ein kostenloses SSL-Zertifikat für diese Domain aus und erneuern es automatisch.“ Öffnen Sie es nur, um ein eigenes Zertifikat zu verwenden: Schalten Sie **Benutzerdefiniertes Zertifikat hochladen** ein und fügen Sie dann **Zertifikat** und **Privater Schlüssel des Zertifikats** im PEM-Format ein. Beide sind dann Pflicht. Der Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt. Ein Zertifikat und ein Schlüssel, die nicht zusammengehören, werden abgelehnt, mit dem Grund unter dem Feld, das nicht stimmt. Ebenso ein Zertifikat, das abgelaufen oder noch nicht gültig ist, und eines, dessen Namen die Domain nicht abdecken: Ein Wildcard-Zertifikat deckt die Namen eine Ebene unter seinem eigenen ab.
 
 #### Weiter
 
@@ -255,14 +255,14 @@ OneUptime folgt der ganzen CNAME-Kette, daher zählt auch ein Eintrag, der auf e
 
 Sobald der CNAME-Eintrag gefunden ist, sagt der Dialog „Ihr CNAME-Eintrag ist verifiziert.“ und was als Nächstes mit dem Zertifikat geschieht. Das kostenlose Zertifikat wird in diesem Moment bestellt. Erreichen Anfragen an die Adresse OneUptime trotzdem nicht, etwa weil ein Proxy vor einem selbst gehosteten Server die Adresse nicht weitergibt, sagt der Dialog das: Das Zertifikat kann erst ausgestellt werden, wenn sie es tun.
 
-OneUptime prüft den CNAME-Eintrag jeder nicht verifizierten Domain alle 15 Minuten und verifiziert Ihre, sobald er aktiv ist, ob Sie zurückkommen oder nicht. Bis eine Domain verifiziert ist und ihr Zertifikat bereitsteht, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet. Bei einer verifizierten Domain, deren Zertifikatsbestellung immer wieder fehlschlägt oder deren Zertifikat abgelaufen ist, bestellt **Jetzt prüfen** dort erneut und zeigt, warum die letzte Bestellung fehlgeschlagen ist. Es bestellt höchstens einmal pro Domain alle 15 Minuten; dazwischen versucht OneUptime es von selbst weiter.
+OneUptime prüft den CNAME-Eintrag jeder nicht verifizierten Domain und verifiziert Ihre, sobald er aktiv ist, ob Sie zurückkommen oder nicht: in der ersten Stunde nach dem Hinzufügen der Domain alle 15 Minuten, am ersten Tag stündlich, in den ersten 30 Tagen täglich und danach wöchentlich. Wenn Sie die Domain bearbeiten oder **Jetzt prüfen** keinen Eintrag findet, beginnt das von vorn. Bis eine Domain verifiziert ist und ihr Zertifikat bereitsteht, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet. Bei einer verifizierten Domain, deren Zertifikatsbestellung immer wieder fehlschlägt oder deren Zertifikat abgelaufen ist, bestellt **Jetzt prüfen** dort erneut und zeigt, warum die letzte Bestellung fehlgeschlagen ist. Es bestellt höchstens einmal pro Domain alle 15 Minuten; dazwischen versucht OneUptime es von selbst weiter.
 
 ### SSL-Zertifikate
 
 Jede eigene Domain erhält ein kostenloses Zertifikat von Let's Encrypt, automatisch ausgestellt und erneuert. Es gibt nichts zu klicken:
 
 - **Jetzt prüfen** bestellt das Zertifikat in dem Moment, in dem der Eintrag gefunden wird. Der Dialog sagt dann, dass das Zertifikat meist innerhalb von 15 Minuten aktiv ist.
-- Verifiziert die Prüfung alle 15 Minuten eine Domain, bestellt sie das Zertifikat der Domain in derselben Prüfung.
+- Verifiziert eine planmäßige Prüfung eine Domain, bestellt sie das Zertifikat der Domain in derselben Prüfung.
 - Die Erneuerung erfolgt automatisch, lange bevor das Zertifikat abläuft. Antwortet Ihr DNS für einen Moment nicht, während ein Zertifikat erneuert wird, bleibt das Zertifikat in Gebrauch und wird bei einem späteren Versuch erneuert. Eine fehlgeschlagene DNS-Prüfung entfernt nie ein Zertifikat, das noch gültig ist.
 
 Ein neues Zertifikat wird innerhalb von 15 Minuten nach seiner Ausstellung ausgeliefert, weil Zertifikate in diesem Takt auf die Server geschrieben werden, die für Ihre Domain antworten. Die Spalte Status sagt _meist_ innerhalb von 15 Minuten: Warten viele Domains zugleich, werden sie nach und nach abgearbeitet.
@@ -273,7 +273,9 @@ Schlägt eine Bestellung fehl, sagt die Spalte Status das, mit dem Grund in der 
 
 Haben Sie unter **Weitere Felder** ein eigenes Zertifikat hochgeladen, liefert OneUptime stattdessen dieses aus, innerhalb von 15 Minuten nach dem Speichern. Laden Sie seinen Ersatz vor dem Ablauf hoch, indem Sie die Domain bearbeiten.
 
-Eine selbst gehostete Installation ohne Let's-Encrypt-Kontoschlüssel, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` im Helm-Chart), stellt keine kostenlosen Zertifikate aus. Dort ist eine Domain erreichbar, sobald ihr CNAME-Eintrag verifiziert ist, und ihre Status-Spalte sagt das: Stellen Sie ihr HTTPS über Ihren eigenen Proxy oder Load Balancer bereit, oder laden Sie unter **Weitere Felder** ein Zertifikat hoch.
+Wenn eine Domain aus einem Grund, den nur Ihr Projekt beheben kann, bald nicht mehr über HTTPS erreichbar ist, erhalten die Projektinhaber eine E-Mail, die die Domain, den Grund, das Datum, ab dem sie nicht mehr funktioniert, und ihre Seite **Benutzerdefinierte Domains** nennt, und der Einrichtungsstatus des Projekts zeigt es oben an. Das ist ein kostenloses Zertifikat, dessen Erneuerung seit einem Tag fehlschlägt und das weniger als drei Wochen gültig bleibt, ein CNAME-Eintrag, der nicht mehr auf OneUptime zeigt, während das Zertifikat noch ausgeliefert wird, oder ein von Ihnen hochgeladenes Zertifikat, das innerhalb von 30 Tagen abläuft, und noch einmal innerhalb von 7. Jeder Fall wird einmal gemeldet, in höchstens einer E-Mail am Tag. Ein selbst gehosteter Server sendet keine solche E-Mail mit `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` im Helm-Chart).
+
+Eine selbst gehostete Installation stellt kostenlose Zertifikate aus, wenn sie einen Let's-Encrypt-Kontoschlüssel hat. Mit `PROVISION_SSL=true` (`ssl.provision` im Helm-Chart) erzeugt OneUptime einen und bewahrt ihn auf. Hinter einem eigenen Proxy bewirkt `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` im Helm-Chart) dasselbe: Benutzerdefinierte Domains müssen den Server dann selbst auf den Ports 80 und 443 erreichen. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` im Helm-Chart) setzt stattdessen einen eigenen Schlüssel. Ohne eine dieser Einstellungen stellt sie keine kostenlosen Zertifikate aus. Dort ist eine Domain erreichbar, sobald ihr CNAME-Eintrag verifiziert ist, und ihre Status-Spalte sagt das: Stellen Sie ihr HTTPS über Ihren eigenen Proxy oder Load Balancer bereit, oder laden Sie unter **Weitere Felder** ein Zertifikat hoch.
 
 ### Ein Zertifikat neu ausstellen
 
@@ -290,17 +292,19 @@ Dieselbe Schaltfläche, mit derselben 24-Stunden-Grenze, gibt es bei den eigenen
 
 ### Die Spalte Status der Domain lesen
 
-Die Spalte **Status** sagt, wo jede Domain auf ihrem Weg zu HTTPS steht, in einem von acht Zuständen. Ist eine Bestellung fehlgeschlagen, steht der Grund in der Zeile darunter.
+Die Spalte **Status** sagt, wo jede Domain auf ihrem Weg zu HTTPS steht, in einem von zehn Zuständen. Ist eine Bestellung fehlgeschlagen, steht der Grund in der Zeile darunter.
 
 | Was die Spalte Status sagt | Was es bedeutet |
 | --------------------------- | ------------- |
-| Warten auf DNS: Fügen Sie den CNAME-Eintrag hinzu. | Der CNAME-Eintrag ist noch nicht gefunden. Öffnen Sie **DNS-Einrichtung** für den Eintrag, fügen Sie ihn bei Ihrem DNS-Anbieter hinzu und klicken Sie dann auf **Jetzt prüfen** oder warten Sie auf die Prüfung alle 15 Minuten. |
+| Warten auf DNS: Fügen Sie den CNAME-Eintrag hinzu. | Der CNAME-Eintrag ist noch nicht gefunden. Öffnen Sie **DNS-Einrichtung** für den Eintrag, fügen Sie ihn bei Ihrem DNS-Anbieter hinzu und klicken Sie dann auf **Jetzt prüfen** oder warten Sie auf die nächste planmäßige Prüfung. |
 | Kostenloses Zertifikat wird ausgestellt, meist innerhalb von 15 Minuten. | Der Eintrag ist verifiziert, und das Zertifikat wird bestellt oder geschrieben. Nichts zu tun. |
 | Kostenloses Zertifikat konnte noch nicht ausgestellt werden. Wir versuchen es weiter. | Der Eintrag ist verifiziert, aber die Bestellung seines Zertifikats ist fehlgeschlagen, aus dem Grund in der Zeile darunter. Beheben Sie die Ursache, öffnen Sie dann **DNS-Einrichtung** und klicken Sie auf **Jetzt prüfen**, um sofort erneut zu bestellen. |
 | Zertifikat abgelaufen. Wir versuchen weiter, es zu erneuern. | Das Zertifikat der Domain ist abgelaufen, weil seine Erneuerungen fehlgeschlagen sind. Öffnen Sie **DNS-Einrichtung** und klicken Sie auf **Jetzt prüfen**, um es sofort zu erneuern und den Grund zu sehen. |
 | Zertifikat ausgestellt, wird automatisch erneuert. | Fertig. Die Domain liefert ihr Zertifikat über HTTPS aus, und OneUptime erneuert es. |
 | Zertifikat ausgestellt, aber die Erneuerung ist fehlgeschlagen. Wir versuchen es weiter. | Die Domain liefert noch ein gültiges Zertifikat aus, aber ihre letzte Erneuerung ist fehlgeschlagen, aus dem Grund in der Zeile darunter. OneUptime versucht es lange vor dem Ablauf des Zertifikats erneut. |
 | Verwendet Ihr hochgeladenes Zertifikat. | Der Eintrag ist verifiziert, und die Domain wird mit dem Zertifikat ausgeliefert, das Sie hochgeladen haben. |
+| Das hochgeladene Zertifikat läuft bald ab. Laden Sie ein erneuertes hoch. | Das von Ihnen hochgeladene Zertifikat läuft innerhalb von 30 Tagen ab, an dem Datum in der Zeile darunter. Bearbeiten Sie die Domain und fügen Sie vorher sein erneuertes Zertifikat ein. Der Einrichtungsstatus des Projekts zeigt das ebenfalls an. |
+| Das hochgeladene Zertifikat ist abgelaufen. Laden Sie ein erneuertes hoch. | Das von Ihnen hochgeladene Zertifikat ist an dem Datum in der Zeile darunter abgelaufen, daher lehnen Browser die Domain ab. Bearbeiten Sie die Domain und fügen Sie sein erneuertes Zertifikat ein. |
 | Verifiziert. Verwendet das HTTPS Ihres eigenen Proxys. | Bei einer selbst gehosteten Installation ohne Let's-Encrypt-Kontoschlüssel ist der Eintrag verifiziert und die Domain erreichbar. Ihr HTTPS übernimmt Ihr eigener Proxy, es sei denn, Sie laden ein Zertifikat hoch. |
 
 :::details Eine Domain bleibt lange nach dem Hinzufügen des Eintrags auf „Warten auf DNS“
@@ -308,7 +312,7 @@ Die Spalte **Status** sagt, wo jede Domain auf ihrem Weg zu HTTPS steht, in eine
 :::
 
 :::details Die Spalte Status sagt, dass kein kostenloses Zertifikat ausgestellt werden konnte
-Suchen Sie nach einem CAA-Eintrag Ihrer Domain, der `letsencrypt.org` auslässt, und prüfen Sie bei einer selbst gehosteten Installation, ob Ihr Server auf Port 80 antwortet. Beheben Sie die Ursache und klicken Sie dann in **DNS-Einrichtung** auf **Jetzt prüfen**, um erneut zu bestellen.
+Die Spalte Status nennt den Grund von Let's Encrypt und was dagegen zu tun ist: oft ein CAA-Eintrag Ihrer Domain, der `letsencrypt.org` auslässt, oder bei einer selbst gehosteten Installation ein Server, der nicht auf Port 80 antwortet. Beheben Sie die Ursache und klicken Sie dann in **DNS-Einrichtung** auf **Jetzt prüfen**, um erneut zu bestellen.
 :::
 
 ### Wer prüfen und neu ausstellen darf

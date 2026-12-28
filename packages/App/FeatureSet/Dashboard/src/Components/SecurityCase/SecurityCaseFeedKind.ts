@@ -5,6 +5,7 @@ import {
   FeedTone,
   SHARED_FEED_ENTRY_KINDS,
 } from "Common/UI/Components/Feed/FeedEntryKind";
+import { getAiFeedKind } from "../DataSecurity/AiFeedKind";
 
 export type GetSecurityCaseFeedKindFunction = (
   eventType: string,
@@ -70,6 +71,9 @@ export const getSecurityCaseFeedKind: GetSecurityCaseFeedKindFunction = (
     // The exposure assessment (#10377): started, written up, edited.
     case SecurityCaseFeedEventType.ExposureAssessment:
       return { icon: IconProp.Scale, tone: FeedTone.Record };
+    // The notes writing it up read, as a Data Security issue's timeline has it.
+    case SecurityCaseFeedEventType.AiContext:
+      return getAiFeedKind(eventType);
     // A task added, done, opened again, handed on or deleted.
     case SecurityCaseFeedEventType.Task:
       return { icon: IconProp.ClipboardDocumentCheck, tone: FeedTone.Record };

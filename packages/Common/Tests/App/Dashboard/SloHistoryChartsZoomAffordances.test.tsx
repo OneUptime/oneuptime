@@ -18,6 +18,7 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 /*
  * What the SLO's Error Budget History cards (Components/Slo/
@@ -339,6 +340,11 @@ async function zoomIntoQuietStretch(): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
   jest.setSystemTime(NOW);
+  /*
+   * The minute refresh (#12441: useVisibilityAwareInterval) spreads each tick
+   * by up to 10% either way; pinned at the middle, it comes on the minute.
+   */
+  tickOnTheInterval();
   mockDragWindow = [ZOOM_START, ZOOM_END];
   answerFor = (): Answer => {
     return "history";
@@ -352,6 +358,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.useRealTimers();
+  jest.restoreAllMocks();
 });
 
 describe("Error Budget History names a gesture only where a card's body takes one", () => {

@@ -452,13 +452,43 @@ describe("transport row", () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId("replay-more-menu"));
+    const trigger: HTMLElement = screen.getByTestId("replay-more-menu");
+
+    /*
+     * Place the trigger near the bottom of the viewport (the transport is the
+     * last row of the player card) so LayeredPopover has room above it; jsdom
+     * defaults every rect to top: 0, where the layer flips below to stay on
+     * screen.
+     */
+    trigger.getBoundingClientRect = (): DOMRect => {
+      return {
+        x: 400,
+        y: 500,
+        top: 500,
+        left: 400,
+        bottom: 530,
+        right: 432,
+        width: 32,
+        height: 30,
+        toJSON: (): string => {
+          return "";
+        },
+      } as DOMRect;
+    };
+
+    fireEvent.click(trigger);
 
     const menu: HTMLElement = screen.getByRole("menu");
+    const layer: HTMLElement | null = menu.closest<HTMLElement>(
+      `.${LAYERED_POPOVER_CLASS_NAME}`,
+    );
 
-    expect(menu.className).toContain("bottom-full");
+    // Drawn on the tooltip layer, placed above its trigger.
+    expect(layer?.parentElement).toBe(document.body);
+    expect(layer).toHaveAttribute("data-popper-placement", "top-end");
     expect(menu.className).toContain("origin-bottom-right");
-    /* The downward anchoring must be gone, not merely overridden. */
+    /* The downward anchoring and in-place absolute classes must be gone. */
+    expect(menu.className).not.toContain("absolute");
     expect(menu.className).not.toContain("mt-2");
     expect(menu.className).not.toContain("origin-top-right");
 

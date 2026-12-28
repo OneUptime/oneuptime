@@ -88,6 +88,11 @@ export interface ImportedRotation {
   name: string;
   // When the first person's first turn starts (ISO 8601).
   startsAt: string;
+  /*
+   * When that turn hands over (ISO 8601). Left out when it is one whole turn
+   * after it starts.
+   */
+  firstHandOffAt?: string | undefined;
   // How long each turn lasts.
   intervalType: EventInterval;
   intervalCount: number;
@@ -128,6 +133,11 @@ export interface ImportedPolicyLevel {
   personSourceIds: Array<string>;
   teamSourceIds: Array<string>;
   scheduleSourceIds: Array<string>;
+  /*
+   * Of a schedule it pages only some rotations of, by the schedule's id: the
+   * keys of those rotations.
+   */
+  rotationKeysBySchedule?: Record<string, Array<string>> | undefined;
 }
 
 export interface ImportedPolicy {

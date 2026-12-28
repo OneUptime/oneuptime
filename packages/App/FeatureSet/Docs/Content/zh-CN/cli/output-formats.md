@@ -149,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | 什么都没找到的 `list` | `No results found.` | `[]` |
 | `get` 或 `create` | 每个字段一行 | 该记录 |
 | `count` | 该数字 | 该数字 |
+| `count-by-group` | 每个分组一行，附带数量 | `groups` 和 `hasMore` |
 | `update` | 一个空行 | `{}` |
 | `delete` | `Monitor <id> deleted successfully.` | 记录的 `_id` 和 `"deleted": true` |
 | `acknowledge`、`resolve`、`start` 或 `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | 记录的 `_id`、`action`、表示是否更改的 `changed` 以及它的 `state` |

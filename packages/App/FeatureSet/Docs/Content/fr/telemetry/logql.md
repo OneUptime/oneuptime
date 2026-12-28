@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Ce que couvre LogQL
 
-- **Requêtes de journaux** : sélecteurs de flux avec `=`, `!=`, `=~` et `!~` ; filtres de ligne `|=`, `!=`, `|~` et `!~`, avec `or` ; les analyseurs `json` et `logfmt` ; filtres de labels sur du texte, des nombres, des durées et des tailles, avec `and`, `or` et `__error__` ; `line_format` avec `{{.label}}` ; `drop`, `keep` et `decolorize`.
+- **Requêtes de journaux** : sélecteurs de flux avec `=`, `!=`, `=~` et `!~` ; filtres de ligne `|=`, `!=`, `|~` et `!~`, avec `or` ; les analyseurs `json` et `logfmt` ; filtres de labels sur du texte, des nombres, des durées et des tailles, avec `and`, `or` et `__error__` ; `line_format` avec `{{.label}}` et `{{__line__}}` ; `drop`, `keep` et `decolorize`.
 - **Requêtes de métriques** : `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` et `absent_over_time` ; sur un label pris avec `unwrap` (avec `duration()` ou `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` et `quantile_over_time` ; et `offset`.
 - **Autour d'elles** : `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` et `bottomk`, avec `by` ou `without` ; l'arithmétique, les comparaisons (avec `bool`), `and`, `or` et `unless`, avec `on`, `ignoring`, `group_left` et `group_right` ; `sort`, `sort_desc`, `label_replace` et `vector()`.
 
-Les analyseurs `pattern`, `regexp` et `unpack`, `label_format`, `json` avec des champs nommés, les filtres `ip()` et les modèles `line_format` au-delà de `{{.label}}` ne sont pas encore disponibles. Une requête qui en utilise un est refusée avec un message qui le nomme.
+Les analyseurs `pattern`, `regexp` et `unpack`, `label_format`, `json` et `logfmt` avec des champs nommés ou des options, `drop` et `keep` avec une valeur, les filtres `ip()` et les modèles `line_format` au-delà de `{{.label}}` et `{{__line__}}` ne sont pas encore disponibles. Une requête qui en utilise un est refusée avec un message qui le nomme.
 
 ## L'API
 
@@ -110,6 +110,8 @@ L'API répond aux routes de l'API HTTP de Loki, en `GET` ou en `POST`, sous `/ap
 
 Les instants sont des nanosecondes depuis 1970, des secondes Unix ou du RFC 3339, et une plage est l'heure qui précède `end` sauf indication contraire. Une requête de journaux renvoie `limit` lignes, 100 par défaut, les plus récentes d'abord sauf avec `direction=forward`. Les réponses sont au format de Loki, et les erreurs en texte brut, comme Loki les écrit. `/loki/api/v1/status/buildinfo` répond comme un serveur Loki 3.
 
+Les réponses des requêtes de métriques sont conservées quelques secondes. Une requête de métriques dont l'instant est maintenant, ou dont la plage se termine maintenant, est calculée au plus une fois toutes les 15 secondes et partagée par tous ceux qui la posent et peuvent lire les mêmes services ; une plage de plus d'une heure est calculée au plus toutes les 30 secondes, de plus d'un jour toutes les 45, et d'une semaine ou plus toutes les 60. Ainsi, ceux qui regardent un tableau de bord partagent une même réponse, et son point le plus récent peut dater d'autant de secondes. Une requête de métriques sur un instant ou une plage antérieurs répond pour exactement l'instant qu'elle demande, et une requête de journaux lit ses lignes à chaque fois. Une requête de métriques servie par une réponse conservée compte dans les 12 000 appels par minute, mais pas dans les 1 200.
+
 ## Limites
 
 Chaque requête est bornée, pour qu'un tableau de bord de nombreux panneaux ne puisse pas surcharger OneUptime :
@@ -120,10 +122,13 @@ Chaque requête est bornée, pour qu'un tableau de bord de nombreux panneaux ne 
 | Journaux que lit une requête de journaux, quand des filtres après ses analyseurs en écartent | 20 000 |
 | Journaux que lit elle-même une requête de métriques, quand ClickHouse ne peut pas les compter | 100 000 |
 | Séries que renvoie une requête de métriques | 500 |
+| Labels ou valeurs qu'une liste peut contenir | 10 000 |
+| Journaux dont est tirée une liste de labels, de valeurs ou de séries, les plus récents d'abord | 10 000 000 ou 2 Go |
 | Points dans une série d'une requête de plage | 11 000 |
 | Journaux que renvoie une lecture | 64 Mo |
 | Durée maximale d'une lecture | 30 secondes |
-| Requêtes qu'un projet peut envoyer chaque minute | 1 200 |
+| Appels qu'un projet peut envoyer chaque minute | 12 000 |
+| Appels par minute qui ne sont pas servis par une réponse conservée | 1 200 |
 
 Une requête de métriques dont le pipeline ne compte que des filtres de ligne, comme `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, est comptée là où se trouvent les journaux : elle ne lit donc aucune ligne.
 
@@ -138,7 +143,7 @@ Le sélecteur trouve des journaux sans nommer de valeur, comme `{service_name=~"
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Les tableaux de bord et les clients du projet ont envoyé plus de 1 200 requêtes à l'API cette minute. Les panneaux se rechargent à la minute suivante ; actualisez les tableaux de bord moins souvent pour rester en dessous.
+Les tableaux de bord et les clients du projet ont envoyé cette minute plus de 1 200 appels qui n'ont pas été servis par une réponse conservée, ou plus de 12 000 en tout. Les panneaux se rechargent à la minute suivante ; actualisez les tableaux de bord moins souvent pour rester en dessous.
 :::
 
 ## Étapes suivantes

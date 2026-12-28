@@ -17,13 +17,20 @@ import {
 } from "@testing-library/react";
 import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * A cloud a probe collects, on its pages: the Data Collection card on its Overview (collecting,
  * checking, partly collecting or not collecting: why, which services went without, and "Trust
  * this certificate" where that is the fix), and the one on its Settings page (how it is
  * connected, what it reads beyond the defaults, and the switch between a probe and the OpenStack
- * agent).
+ * agent). While it checks, the Overview's card asks again every ten seconds only while its tab is
+ * shown (#12692).
  *
  * Only the network and the signed-in user's permissions are stubbed: the permission gate is the
  * real one.
@@ -222,6 +229,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 describe("the Overview's Data Collection card", () => {
@@ -478,6 +486,7 @@ describe("the Overview's Data Collection card", () => {
 
   test("checking: asks again until the probe has answered, and then stops", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
 
     stored = {
       ...PROBE_COLLECTED,
@@ -515,6 +524,78 @@ describe("the Overview's Data Collection card", () => {
     await flush();
 
     expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+  });
+
+  /*
+   * #12692: while it checked, the card asked every ten seconds on a setInterval of its own,
+   * on and on in a tab left hidden. It asks through useVisibilityAwareInterval now.
+   */
+  describe("checking, only while the tab is shown", () => {
+    const MINUTE_IN_MS: number = 60 * 1000;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      tickOnTheInterval();
+      stored = {
+        ...PROBE_COLLECTED,
+        collectionStatus: OpenStackCollectionStatus.Pending,
+      };
+    });
+
+    test("hidden for an hour it reads nothing; shown again, once at once, and again ten seconds later", async () => {
+      render(<OpenStackCollectionStatusCard modelId={modelId()} />);
+      await flush();
+
+      expect(screen.getByText("Checking")).toBeInTheDocument();
+      const firstReads: number = getItemMock.mock.calls.length;
+
+      await setTabVisibility("hidden");
+      await advance(60 * MINUTE_IN_MS);
+      expect(getItemMock.mock.calls.length).toBe(firstReads);
+
+      await setTabVisibility("visible");
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+
+      await advance(OPENSTACK_STATUS_POLL_INTERVAL_IN_MS - 1000);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+      await advance(1000);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 2);
+    });
+
+    test("a read that outlasts the ten seconds is left to land: none starts on top of it", async () => {
+      render(<OpenStackCollectionStatusCard modelId={modelId()} />);
+      await flush();
+
+      const firstReads: number = getItemMock.mock.calls.length;
+      let answer: () => void = (): void => {};
+
+      getItemMock.mockImplementation((): Promise<unknown> => {
+        return new Promise((resolve: (value: unknown) => void) => {
+          answer = (): void => {
+            resolve(cloud());
+          };
+        });
+      });
+
+      await advance(OPENSTACK_STATUS_POLL_INTERVAL_IN_MS);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+
+      // A minute goes by while it runs: not a read among it.
+      await advance(MINUTE_IN_MS);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+
+      getItemMock.mockImplementation(async (): Promise<unknown> => {
+        return cloud();
+      });
+      await act(async () => {
+        answer();
+      });
+      await flush();
+
+      // The next ten seconds read once more, not the six it skipped.
+      await advance(OPENSTACK_STATUS_POLL_INTERVAL_IN_MS);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 2);
+    });
   });
 
   describe("a probe that stopped coming", () => {
@@ -571,6 +652,7 @@ describe("the Overview's Data Collection card", () => {
 
     test("it says so until the probe is back, which nobody has to reload to see", async () => {
       jest.useFakeTimers();
+      tickOnTheInterval();
 
       stored = {
         ...PROBE_COLLECTED,

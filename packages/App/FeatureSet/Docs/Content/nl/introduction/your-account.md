@@ -60,13 +60,14 @@ Kies **Profielfoto**, klik op **Update Profile Picture** en upload een afbeeldin
 
 ## Veilig inloggen
 
-Klap **Beveiliging** open in het zijmenu van **Gebruikersprofiel**. De sectie heeft drie pagina's.
+Klap **Beveiliging** open in het zijmenu van **Gebruikersprofiel**. De sectie heeft vier pagina's.
 
 | Pagina | Waarvoor ze dient |
 | --- | --- |
 | **Wachtwoordbeheer** | Een nieuw wachtwoord instellen. |
 | **Passkeys** | Zonder wachtwoord inloggen, met uw vingerafdruk, gezicht, schermvergrendeling of een beveiligingssleutel. |
 | **Tweefactorauthenticatie** | Na uw wachtwoord of een gemailde link om een tweede stap vragen: een code uit een app, of een beveiligingssleutel. |
+| **Actieve sessies** | De browsers en apparaten bekijken die op dit moment bij uw account zijn aangemeld, een afzonderlijke sessie intrekken of alle andere sessies afmelden. |
 
 ### Uw wachtwoord wijzigen
 
@@ -76,9 +77,11 @@ Klap **Beveiliging** open in het zijmenu van **Gebruikersprofiel**. De sectie he
 3. Klik op **Wachtwoord bijwerken**.
 :::
 
-Een nieuw wachtwoord meldt elk apparaat af bij uw account, en elke al verzonden resetlink of inloglink werkt niet meer.
+Een nieuw wachtwoord meldt elk apparaat af bij uw account, en elke al verzonden resetlink of inloglink werkt niet meer. Het annuleert ook een wijziging van uw adres waarvan de link nog niet is geopend: was de wijziging van u, breng die dan opnieuw aan.
 
 Elke pagina waar u een wachtwoord instelt, vraagt hetzelfde: aanmelden, de resetlink van **Wachtwoord vergeten?**, deze pagina en **Wachtwoord instellen** van een serverbeheerder. Een wachtwoord dat u vóór deze regel hebt ingesteld, blijft werken tot u het wijzigt.
+
+Zolang het adres van een nieuw account niet is bevestigd, kan niemand met het wachtwoord ervan inloggen. Logt u eerst op een andere manier in, bijvoorbeeld met Google, Microsoft, SSO of een inloglink, dan bevestigt dat uw adres en wordt het wachtwoord verwijderd, omdat iemand anders het kan hebben gekozen. OneUptime stuurt u dan een e-mail, en met **Wachtwoord vergeten?** stelt u een nieuw wachtwoord in.
 
 ### Een passkey toevoegen
 
@@ -105,7 +108,7 @@ De link werkt één keer, gedurende 15 minuten, en een nieuwere link vervangt he
 > [!NOTE]
 > Hoofdbeheerders van een zelf-gehoste installatie kunnen inloglinks uitschakelen met **Inloggen met een gemailde link toestaan**, onder **Admin Dashboard > Instellingen > Authenticatie**. Links die al zijn verstuurd, werken dan niet meer. Zolang de server SSO vereist, biedt de inlogpagina alleen SSO aan.
 
-### Tweefactorauthenticatie inschakelen
+### Tweefactorauthenticatie aanzetten
 
 Tweefactorauthenticatie geldt wanneer u zich aanmeldt met uw wachtwoord of met een gemailde link. Ze wordt pas ingeschakeld als uw tweede stap werkt, dus ze vraagt nooit om een stap die u niet hebt.
 
@@ -158,7 +161,7 @@ Sommige wijzigingen vragen u eerst te bevestigen dat u het bent, ook al bent u a
 - tweefactorauthenticatie uitschakelt;
 - uw account verwijdert.
 
-Het venster **Bevestig dat u het bent** vraagt om uw wachtwoord en, zolang tweefactorauthenticatie is ingeschakeld, om uw tweede stap: een code uit uw authenticator-app, uw beveiligingssleutel of een van uw back-upcodes. Met een passkey klikt u in plaats daarvan op **Passkey gebruiken**. Meldt u zich alleen aan via single sign-on, Google of Microsoft, klik dan op **Opnieuw aanmelden**: OneUptime vraagt uw identiteitsprovider u opnieuw te laten aanmelden en brengt u daarna terug naar de pagina. Dan wordt de wijziging doorgevoerd. Meldt u zich alleen aan met Vercel, dat niet kan bevestigen dat u het bent, kies dan in plaats daarvan **Op een andere manier aanmelden** en meld u aan met een link die u per e-mail krijgt.
+Het venster **Bevestig dat u het bent** vraagt om uw wachtwoord en, zolang tweefactorauthenticatie is ingeschakeld, om uw tweede stap: een code uit uw authenticator-app, uw beveiligingssleutel of een van uw back-upcodes. Elke code van een authenticator-app werkt één keer: hebt u zich net met een code aangemeld, wacht dan op de volgende. Met een passkey klikt u in plaats daarvan op **Passkey gebruiken**. Meldt u zich alleen aan via single sign-on, Google of Microsoft, klik dan op **Opnieuw aanmelden**: OneUptime vraagt uw identiteitsprovider u opnieuw te laten aanmelden en brengt u daarna terug naar de pagina. Dan wordt de wijziging doorgevoerd. Meldt u zich alleen aan met Vercel, dat niet kan bevestigen dat u het bent, kies dan in plaats daarvan **Op een andere manier aanmelden** en meld u aan met een link die u per e-mail krijgt.
 
 Nadat u hebt bevestigd, wordt het u in die browser 10 minuten lang niet opnieuw gevraagd. Vijf verkeerde pogingen melden die browser af, maar vergrendelen uw account nooit: meld u opnieuw aan en probeer het nog een keer. OneUptime stuurt u een e-mail als dat gebeurt, en telkens wanneer een back-upcode bevestigt dat u het bent.
 
@@ -228,8 +231,12 @@ Uw adres verandert pas zodra u de link opent die OneUptime naar het nieuwe adres
 OneUptime stuurt een e-mail naar het adres dat uw account had, telkens wanneer dat adres verandert: wanneer u de link opent die naar een nieuw adres is gestuurd, wanneer een serverbeheerder het wijzigt of wanneer de identiteitsprovider van uw organisatie het wijzigt. Hebt u de wijziging zelf gedaan, dan hoeft u niets te doen. Zo niet, dan heeft iemand die zich bij uw account kon aanmelden het naar een eigen adres verplaatst: neem vanaf uw oude adres contact op met uw serverbeheerder of, bij OneUptime Cloud, met support@oneuptime.com, die het kunnen terugzetten. De e-mail toont het nieuwe adres maar gedeeltelijk en bevat geen link om de wijziging ongedaan te maken: zo'n link zou werken voor iedereen die uw oude mailbox leest.
 :::
 
+:::details Ik kreeg een e-mail over een nieuwe aanmelding
+Wanneer iemand zich met alleen uw wachtwoord aanmeldt, vanaf een apparaat of vanuit een land van waaruit uw account de laatste tijd niet is gebruikt, mailt OneUptime u wanneer dat was, waarvandaan en op welk apparaat. Was u het zelf, met een nieuwe telefoon of op reis, dan hoeft u niets te doen. Zo niet, dan kent iemand anders uw wachtwoord: stel het opnieuw in met de knop in de e-mail, dat meldt alle apparaten af van uw account. Open daarna **Beveiliging → Tweefactorauthenticatie** en voeg een tweede stap toe, zodat uw wachtwoord alleen uw account niet meer opent. Een aanmelding waarvoor meer nodig was dan uw wachtwoord, zoals een tweede stap, een passkey, een link per e-mail of single sign-on, stuurt zo'n e-mail niet.
+:::
+
 :::details Ik ben mijn authenticator-app kwijt
-Kies bij de tweede stap van het inloggen **Geen toegang meer tot uw authenticator-app?** en voer een van uw back-upcodes in. Open daarna **Beveiliging → Tweefactorauthenticatie** en voeg uw nieuwe app toe. Zonder back-upcodes vraagt u een beheerder van uw OneUptime-installatie om de tweefactorauthenticatie van uw account te resetten.
+Kies bij de tweede stap van het inloggen **Geen toegang meer tot uw authenticator-app?** en voer een van uw back-upcodes in. Open daarna **Beveiliging → Tweefactorauthenticatie** en voeg uw nieuwe app toe. Zonder back-upcodes vraagt u een beheerder van uw OneUptime-installatie om de tweefactorauthenticatie van uw account te resetten. Bent u de enige, zie dan [Een hoofdbeheerder weer binnenlaten](/docs/self-hosted/hardening#een-hoofdbeheerder-weer-binnenlaten).
 :::
 
 :::details Inloggen laat mij wachten voordat ik een andere code probeer

@@ -261,7 +261,11 @@ describe("the sidebar", () => {
     expect(html).toContain("data-nav-toggle");
   });
 
-  it("gives desktop and drawer copies ids of their own", async () => {
+  /*
+   * A page draws the nav once, in the sidebar, and the drawer shows that
+   * same nav (#12600); the prefix still keeps any second copy's ids apart.
+   */
+  it("names its ids by the prefix it is given, so no two copies share one", async () => {
     const template: string = path.join(DOCS_DIR, "Views/Partials/Nav.ejs");
     const options: Record<string, unknown> = {
       nav: getLocalizedNav("en"),
@@ -274,9 +278,9 @@ describe("the sidebar", () => {
       ...options,
       navIdPrefix: "sidebar",
     });
-    const drawer: string = await ejs.renderFile(template, {
+    const other: string = await ejs.renderFile(template, {
       ...options,
-      navIdPrefix: "drawer",
+      navIdPrefix: "other",
     });
     const idsOf: (html: string) => Array<string> = (
       html: string,
@@ -290,12 +294,12 @@ describe("the sidebar", () => {
     };
 
     const sidebarIds: Array<string> = idsOf(sidebar);
-    const drawerIds: Array<string> = idsOf(drawer);
+    const otherIds: Array<string> = idsOf(other);
 
     expect(new Set(sidebarIds).size).toBe(sidebarIds.length);
     expect(
       sidebarIds.filter((id: string): boolean => {
-        return drawerIds.includes(id);
+        return otherIds.includes(id);
       }),
     ).toEqual([]);
   });

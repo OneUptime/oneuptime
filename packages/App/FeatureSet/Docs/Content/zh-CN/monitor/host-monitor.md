@@ -4,7 +4,7 @@
 
 :::cards
 - [创建监视器](#创建主机监视器): 在仪表板中完成六个步骤。
-- [模板](#现成的警报模板): 十个现成的警报，覆盖停止报告或重启的主机、CPU、内存、交换空间、磁盘、inode、负载、进程和失败的 systemd 单元。
+- [模板](#现成的警报模板): 十一个现成的警报，覆盖停止报告或重启的主机、CPU、内存、交换空间、磁盘、inode、负载、进程、失败的 systemd 单元和已停止的 Windows 服务。
 - [指标](#收集的指标): 可用于警报的主机指标及其单位。
 - [主机还是 Server / VM？](#主机监视器还是-服务器-虚拟机-监视器): 两种机器监视器该用哪一个。
 - [多个磁盘](#有多个磁盘的主机): 一个监视器覆盖所有磁盘，每个磁盘一个事件。
@@ -96,7 +96,7 @@ OneUptime 有两种用于机器的监视器。它们可以在同一台主机上�
 
 ## 现成的警报模板
 
-**警报内容** 列表提供十个模板。每个模板都会构建一个完整的监视器：一个查询、一个触发的条件和一个恢复的条件。阈值只是起点，你可以编辑。
+**警报内容** 列表提供十一个模板。每个模板都会构建一个完整的监视器：一个查询、一个触发的条件和一个恢复的条件。阈值只是起点，你可以编辑。
 
 条件只有在其窗口的每一分钟都成立时才会触发，并在越过阈值 10% 处恢复，这样在边界附近徘徊的值不会来回跳动。
 
@@ -112,10 +112,11 @@ OneUptime 有两种用于机器的监视器。它们可以在同一台主机上�
 | High Load Average (1m) | 警告 | `system.cpu.load_average.1m`，Avg，最近 5 分钟 | 高于 4 | 不高于 3.6 |
 | High Process Count | 警告 | `system.processes.count`，Max，最近 5 分钟 | 高于 2000 | 不高于 1800 |
 | Systemd Unit Failed | 警告 | `systemd.unit.active_state = failed` 的 `systemd.unit.state`，按 `resource.systemd.unit.name` 取 Max，最近 5 分钟 | 高于 0 | 不高于 0 |
+| Windows Service Stopped | 警告 | `startup_mode = auto_start` 的 `windows.service.status`，按 `name` 取 Max，最近 5 分钟 | 不为 4（正在运行） | 为 4 |
 
 **严重程度** 是选择列表中显示的标签。模板创建的事件和警报从项目中最严重的事件和警报严重程度开始；请在条件中更改它们。
 
-- **Host Stopped Reporting** 会在主机 10 分钟内没有任何数据到达时触发：机器宕机或无法访问，或者它的 Collector 已停止、失去了通往 OneUptime 的路由或令牌被撤销。数据恢复后即会解决。数据中断时，其他模板没有可比较的数据，会保持最后的状态，因此要靠这个模板告诉你。
+- **Host Stopped Reporting** 会在主机 10 分钟内没有任何数据到达时触发：机器宕机或无法访问，或者它的 Collector 已停止、失去了通往 OneUptime 的路由或令牌被撤销。数据恢复后即会解决。数据中断时，其他模板没有可比较的数据，会保持最后的状态，因此要靠这个模板告诉你。如果[探测器](/docs/telemetry/hosts-agentless)读取主机的间隔超过 5 分钟，它会在连续缺少两次读取后触发，两次读取之间的检查不会改变任何状态。
 - **Host Restarted** 会在启动后的第一次报告时触发：主机运行时间不到十分钟。它从 Collector 的 `system` 抓取器读取 `system.uptime`，OneUptime 的默认配置会开启这个抓取器；约在启动十五分钟后，当其五分钟窗口内的每个值都不少于十一分钟时自动解决。宕机的主机则会触发 **Host Stopped Reporting**。
 - **CPU** 是繁忙时间（`user` 加 `system`），与主机 **概览** 图表中的数字相同。不包括 iowait 和 steal。
 - **内存** 不计缓冲区和页缓存，所以主要被缓存占用的主机不会触发它。
@@ -125,6 +126,7 @@ OneUptime 有两种用于机器的监视器。它们可以在同一台主机上�
 - **平均负载** 是原始的运行队列长度，没有除以核心数：4 在 2 核主机上意味着饱和，在 32 核主机上则很平常，所以在大型主机上请调高它。
 - **进程数** 比较的是最大的单个进程状态（`running`、`sleeping`、…），而不是主机的总数，因此它与进程列表对不上。进程抓取器在 Linux、macOS 和 BSD 上报告，Windows 上不报告。
 - **Systemd Unit Failed** 为每个处于 `failed` 状态的 systemd 服务打开一个警报，数据来自 Collector 的 `systemd` 接收器，OneUptime 的默认配置会在带 systemd 的 Linux 主机上读取它。单元重新运行，或被 `systemctl reset-failed` 清除后即会解决。
+- **Windows Service Stopped** 为每个启动类型为 **自动** 且已有五分钟未运行的服务打开一个警报，数据来自 Collector 的 `windows_service` 接收器，OneUptime 的默认配置会在 Windows 主机上读取它。服务重新运行，或改为 **手动** 或 **已禁用** 后即会解决。会自行停止的服务（例如更新程序）已被排除：监视器对 `name` 的筛选列出了它们，你也可以加入其他不想收到通知的服务。
 
 ## Android 设备
 
@@ -220,7 +222,7 @@ OneUptime 有两种用于机器的监视器。它们可以在同一台主机上�
 | 2 | 检查 _监视器名称_ 是否在线 | 第一个查询有数据 | 将监视器标记为 **运行正常**。 |
 
 > [!IMPORTANT]
-> 值为 `0` 也是数据，因此经常为零的指标（例如重启次数或错误数）不会让监视器离线。要针对某个值警报，请从模板开始，或添加带阈值的条件。当完全没有数据到达且没有任何条件匹配时，监视器保持原有状态，未解决的事件也保持打开：沉默不等于恢复。OneUptime 自身未接收数据的时间从不算作无数据：窗口包含这段时间的检查会改为等待，详见 [OneUptime 未接收数据时](/docs/monitor/when-oneuptime-is-not-receiving)。
+> 值为 `0` 也是数据，因此经常为零的指标（例如重启次数或错误数）不会让监视器离线。要针对某个值警报，请从模板开始，或添加带阈值的条件。当完全没有数据到达且没有任何条件匹配时，监视器保持原有状态，未解决的事件也保持打开：沉默不等于恢复。单个资源在其他资源仍上报时变得沉默也是如此，直到它重新上报、被归档或已沉默 24 小时。OneUptime 自身未接收数据的时间从不算作无数据：窗口包含这段时间的检查会改为等待，详见 [OneUptime 未接收数据时](/docs/monitor/when-oneuptime-is-not-receiving)。
 
 ## 有多个磁盘的主机
 
@@ -268,6 +270,7 @@ OneUptime 有两种用于机器的监视器。它们可以在同一台主机上�
 ## 后续步骤
 
 :::cards
+- [无需代理的主机](/docs/telemetry/hosts-agentless): 无需代理，通过探测器监控 Linux、Windows、SNMP 或裸金属 BMC 主机。
 - [主机 OpenTelemetry Collector](/docs/telemetry/host-otel-collector): 安装并配置本监视器读取的 Collector。
 - [服务器 / 虚拟机监控](/docs/monitor/server-monitor): 由代理推送数据的机器监视器。
 - [指标监控](/docs/monitor/metrics-monitor): 跨主机和服务，对任何指标发出警报。

@@ -178,7 +178,7 @@ OneUptime reads pod metadata, labels, images, declared ports and what a containe
 
 Every 5 minutes the containers of each connected Docker or Podman host are classified by image the same way, then grouped and filtered by their names and their Compose, Swarm and Testcontainers labels — never by the command they run (see below). Containers of one Compose service (by the Compose project and service labels) or one Swarm service are one database with several members, and its workload is that service (`Compose service/<project>-<service>`, `Swarm service/<service>`). Any other container is its own database under its exact name (`Container/<name>`), so `redis-6379` and `redis-6380` stay two. Testcontainers, `docker compose run` one-offs, containers the kubelet runs on a Docker node (Kubernetes discovery finds those as pods) and containers that run for less than 10 minutes never become databases. A container's age is its uptime, so one that has already run that long becomes a database on the first run after the agent is installed. **Instances** counts the running containers, and each container's page links back to its database (**Open database**). A host registered twice under the same name is read once, through the registration seen most recently.
 
-The agent sends those labels with each container's metrics, once its `otel-collector-config.yaml` copies them (`container_labels_to_metric_labels`). An older Docker or Podman agent does not: update it, or every container is a database of its own, Testcontainers runs and one-offs included.
+The agent sends those labels with each container's metrics, once its `otel-collector-config.yaml` copies them (`container_labels_to_resource_attributes`). An older Docker or Podman agent does not: update it, or every container is a database of its own, Testcontainers runs and one-offs included.
 
 Unlike in Kubernetes, a container's command line is never read — the agents do not send it, since it can carry secrets — so a long-running client or debug container of a database image (`sleep infinity`, a `psql` or `redis-cli` loop) becomes a database once it has run for 10 minutes. Archive it to dismiss it: a database a person archived stays archived. Left alone, it is [archived automatically](#lifecycle-archiving-and-retention) 7 days after the container stops.
 
@@ -431,7 +431,7 @@ The agent reports the version of its files as its **Agent Version**: the collect
 
 ## AI agent
 
-The Database Agent's `docker-compose.yml` also runs the **Database AI agent**, the `oneuptime-database-ai-agent` service (image `oneuptime/resource-ai-agent:release`). While OneUptime AI investigates an incident or alert on this database it asks the agent for diagnostics — `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` — and, only if you allow it, applies a fix: cancelling one running query or ending one session. `db` is not SQL: each command is one operation from a fixed catalog that the agent runs through the engine's own driver, in a read-only session with a time limit on every statement. OneUptime AI never writes SQL, a Redis command or MongoDB shell code, and query text comes back with every literal replaced by `?`.
+The Database Agent's `docker-compose.yml` also runs the **Database AI agent**, the `oneuptime-database-ai-agent` service (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). While OneUptime AI investigates an incident or alert on this database it asks the agent for diagnostics — `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` — and, only if you allow it, applies a fix: cancelling one running query or ending one session. `db` is not SQL: each command is one operation from a fixed catalog that the agent runs through the engine's own driver, in a read-only session with a time limit on every statement. OneUptime AI never writes SQL, a Redis command or MongoDB shell code, and query text comes back with every literal replaced by `?`.
 
 - **AI investigations are on by default.** Once the agent connects, OneUptime AI investigates incidents and alerts on this database with it, and the database's **Overview** shows the agent's status. To stop, set `ONEUPTIME_AI_INVESTIGATION=false` where the agent runs (**Change** under **What AI may do** on the AI agent page shows how), or leave the agent out.
 - It supports PostgreSQL, MySQL (and MariaDB and Percona Server), Redis (and Valkey, KeyDB and Dragonfly) and MongoDB. For SQL Server, Oracle, Elasticsearch / OpenSearch and Memcached it runs nothing and says so on the database's **AI → AI agent** page.
@@ -451,7 +451,7 @@ Its own variables, in the same `.env` (the compose file passes them to the AI ag
 | `ONEUPTIME_AI_DATABASE_USERNAME` | the monitoring login | A login of the AI agent's own, used instead of `DATABASE_USERNAME` / `DATABASE_PASSWORD` when either of these two is set. Written as it is: unlike the collector's login, its `$` are not doubled |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | That login's password; single-quote it |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: the database the agent connects to. MongoDB: the login's authentication database |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | A PEM CA bundle, mounted into the container (see the commented `volumes` of `oneuptime-database-ai-agent`), to verify the server's certificate against when `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | A PEM CA bundle, mounted into the container (see the commented `volumes` of `oneuptime-database-ai-agent`), to verify the server's certificate against when `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | the collector's identity | Registers the AI agent as another database than the collector's: its id in OneUptime, or `<engine>\|<address>:<port>`. Leave it empty |
 | `LOG_LEVEL` | `info` | The AI agent's log level: `debug`, `info`, `warn` or `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` lets the agent read this server's databases for Data Observability; anything else leaves it off |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Add it to the `logs` pipeline, before `batch`.
+Add it to the `logs` pipeline.
 
 ## Endpoints and the one-owner rule
 
@@ -651,7 +651,7 @@ A database's **Overview** says the same: its health in its header (_Health Unkno
 
 ## Alerts on a database
 
-A database's **Alerts** and **Incidents** tabs show what the monitors that name it opened. While the database is in an ongoing scheduled maintenance window, those monitors open no new incidents or alerts, unless they also name a resource that is outside the window. Their status still updates, and what they opened before the window still resolves. Databases can also be attached to incidents, alerts and scheduled maintenance by hand, like any other resource: creating one from the database's own **Incidents**, **Alerts** or **Scheduled Maintenance** tab starts with the database already picked.
+A database's **Alerts** and **Incidents** tabs show what the monitors that name it opened. While the database is in an ongoing scheduled maintenance window, those monitors open no new incidents or alerts, unless they also watch something that is outside the window. Their status still updates, and what they opened before the window still resolves. Databases can also be attached to incidents, alerts and scheduled maintenance by hand, like any other resource: creating one from the database's own **Incidents**, **Alerts** or **Scheduled Maintenance** tab starts with the database already picked.
 
 ### Recommended monitors
 
@@ -672,7 +672,7 @@ Grouping by `server.address` attaches nothing: group by `oneuptime.database.serv
 
 ### What to alert on
 
-Threshold gauges — connections against their limit, memory, replication lag, cache hit ratio, blocked sessions — or a ratio of two gauges from the same scrape. A cumulative counter (slow queries, deadlocks, rejected connections, evictions) only ever grows and monitors have no rate function, so a threshold on its raw value fires once and never clears; the **Metrics** tab still charts it as a rate. To alert on one, turn it into deltas in the collector with a `cumulativetodelta` processor — each point is then the increase since the previous one, and a Sum over the monitor's window thresholds it. In the agent's `otel-collector-config.yaml`, add the processor and put it in the `metrics` pipeline before `batch`:
+Threshold gauges — connections against their limit, memory, replication lag, cache hit ratio, blocked sessions — or a ratio of two gauges from the same scrape. A cumulative counter (slow queries, deadlocks, rejected connections, evictions) only ever grows and monitors have no rate function, so a threshold on its raw value fires once and never clears; the **Metrics** tab still charts it as a rate. To alert on one, turn it into deltas in the collector with a `cumulativetodelta` processor — each point is then the increase since the previous one, and a Sum over the monitor's window thresholds it. In the agent's `otel-collector-config.yaml`, add the processor and put it in the `metrics` pipeline:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 List only the counters you alert on: from then on the database's charts show those metrics per interval. An upgrade replaces the config and keeps your edited copy next to it (see [Upgrading and uninstalling](#upgrading-and-uninstalling)), so re-apply the edit afterwards.
@@ -711,7 +711,6 @@ Self-hosted installations can tune discovery with these environment variables on
 
 | Variable | Default | What it controls |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Queries an endpoint needs within the 15-minute window each 10-minute run looks at before traces create a database for it (connection spans such as `pg.connect` do not count) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Live, non-archived discovered databases a project can have before traces, Kubernetes, Docker, Podman and collectors stop creating new ones. Only databases created by hand are exempt; `0` turns automatic creation off |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Days unseen before an untouched discovered database is archived (minimum 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutes of collector silence before Engine metrics reads Disconnected (minimum 10) — at least this long after the last data, and up to about 12 minutes more (see [Lifecycle](#lifecycle-archiving-and-retention)) |

@@ -232,6 +232,7 @@ OneUptime 也可以把发现的内容发送到 Google SecOps，让您的团队�
 | 安全事件 | UDM 事件类型 |
 | --- | --- |
 | 登录 | `USER_LOGIN` |
+| 退出登录 | `USER_LOGOUT` |
 | 进程启动、打开、注入或结束 | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | 提升了自身权限的进程 | `PROCESS_PRIVILEGE_ESCALATION` |
 | 其他任何进程活动 | `PROCESS_UNCATEGORIZED` |
@@ -247,7 +248,7 @@ OneUptime 也可以把发现的内容发送到 Google SecOps，让您的团队�
 
 ### 添加目标
 
-打开 **产品 → 安全事件 → 连接**。在 **发送到你的 SIEM** 下点击 **添加目标**，在 **SIEM** 下选择 Google SecOps，然后点击 **下一步**。选择 **区域**，像上面的连接器一样填写 **实例资源名称**，并把密钥粘贴到 **服务账户 JSON** 中。
+打开 **产品 → 安全事件 → 连接**。在 **发送到你的 SIEM** 下点击 **添加目标**，在 **SIEM** 下选择 Google SecOps，然后点击 **下一步**。选择 **区域**，像上面的连接器一样填写 **实例资源名称**，并把密钥粘贴到 **服务账户 JSON** 中。已保存的凭据只会发送到输入它时所针对的地址：更改地址时会要求再次输入。
 
 ### 发送测试事件
 
@@ -260,7 +261,10 @@ OneUptime 也可以把发现的内容发送到 Google SecOps，让您的团队�
 
 - 目标只发送保存之后到达的事件，绝不发送项目的历史记录，并且每分钟发送一次新事件。
 - OneUptime 从 Google SecOps 导入的警报绝不会被发送回去。
-- 当 Google SecOps 没有响应或拒绝一批事件时，目标会保留其位置，并在下一次运行时重试。其 **状态** 显示为 **失败**，**查看错误** 会显示 Google SecOps 的答复。
+- Google SecOps 拒绝的事件会在 **查看错误** 中列出，**状态** 显示为 **部分事件未发送**。OneUptime 会在五分钟后重新发送，之后间隔逐渐加长，最长持续 7 天；同时最多有 200 个事件在等待。
+- 当 Google SecOps 没有响应，或者拒绝设置或所有事件时，目标会保留其位置，并在下一次运行时重试。其 **状态** 显示为 **失败**，**查看错误** 会显示 Google SecOps 的答复。一小时后，你的安全管理员（没有安全管理员时为项目所有者）会收到一封电子邮件。
+- 到达已超过一天但仍未能发送的事件不再发送。**查看错误** 会显示有多少个这样的事件以及它们何时到达。
+- 发生超过一天后才到达的事件不发送，例如来自曾处于离线状态的笔记本电脑的事件。**查看错误** 会显示有多少个这样的事件以及它们何时到达。
 
 ## 故障排除
 
@@ -305,6 +309,7 @@ OneUptime 也可以把发现的内容发送到 Google SecOps，让您的团队�
 - `Google SecOps alerts fetch returned ...`：Chronicle 返回了 `200`，但主体不是可读的检测警报流：为空、不是 JSON，或是解析器无法识别的结构。它被特意报告出来，而不是被算作空窗口：把无法读取的主体当作“没有警报”，会让游标越过遗漏的内容。
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`：Chronicle 接受了请求并运行了它，然后在返回的主体中拒绝了查询（`validSnapshotQuery` 或 `validBaselineQuery` 为 false，或存在 `queryValidationErrors`）。这是 Google 的拒绝，其中任何地方都没有 HTTP 状态码。
 - `timed out after 60 seconds with no response`：在客户端放弃之前，Google 的 OAuth 终结点和 Chronicle 都没有回应（连接测试对每个请求使用 20 秒期限，并用这个数字报告同样的措辞）。没有任何内容返回，所以消息不归咎于任何一方；请检查 OneUptime 工作进程的出站流量以及租户。
+- `Google SecOps detections search did not complete: Could not reach data source: ...`，或者 `token exchange` 等其他步骤的同样消息：请求没有得到响应：无法解析的名称、OneUptime 不信任的证书，或者被拒绝的地址。没有检测到达。请检查 OneUptime 应用和工作进程能否通过 HTTPS（经由你使用的任何代理）访问 `oauth2.googleapis.com` 和你所在区域的 Chronicle 主机，例如 `us-chronicle.googleapis.com`。
 - 与以上都不匹配的消息并非来自 Google。以字段名（`Region`、`Instance resource name` 或 `Service account JSON`）开头的消息，表示保存的设置未通过验证：请编辑连接，或用 **更新凭据** 替换密钥。从早期 Google SecOps 连接器迁移过来、保存的设置已无法通过当前规则的连接，在被编辑之前都会落在这里。否则，失败发生在 OneUptime 一侧：通常是检测已经到达，而把它们写入遥测存储时失败了。
 :::
 

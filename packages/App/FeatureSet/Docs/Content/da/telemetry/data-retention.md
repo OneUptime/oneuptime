@@ -86,7 +86,7 @@ Tjenester, værter, Kubernetes-klynger, Docker- og Podman-værter, Docker Swarm-
 ### Når abonnementet eller licensen ikke længere omfatter tilsidesættelser
 
 - **På en selvhostet installation** holder tilsidesættelser op med at gælde, når Enterprise-prøveperioden eller henstandsperioden slutter uden en licens. Ny telemetri opbevares efter projektets standard, kortene bliver skrivebeskyttede, og intet af det, du har angivet, slettes: aktivér en licens, så gælder de igen. Se [Enterprise Edition](/docs/self-hosted/enterprise#når-en-licens-udløber-eller-mangler).
-- **På OneUptime Cloud** bliver en tilsidesættelse, som en prøveperiode efterlod, ved med at gælde under Scale-abonnementet. Dens side viser den under opgraderingskortet med en knap **Fjern tilsidesættelse**, der virker på alle abonnementer. At angive en tilsidesættelse igen kræver Scale-abonnementet.
+- **På OneUptime Cloud** bliver en tilsidesættelse, som en prøveperiode eller et højere abonnement efterlod, ved med at gælde under Scale-abonnementet, og telemetri faktureres for de dage, den angiver. Du kan fjerne den på alle abonnementer: klik på **Fjern tilsidesættelse** under opgraderingskortet. Den for projektet findes under **Yderligere indstillinger** på **Dataopbevaring**, og den for en tjeneste eller ressource under **Yderligere indstillinger** på dens side **Indstillinger**. Gennem API'et sætter du `telemetryRetentionConfig` til `null`, og for en tjeneste eller ressource også `retainTelemetryDataForDays`. At angive en tilsidesættelse igen, også med færre dage, kræver Scale-abonnementet.
 
 ## Andre data med deres egen opbevaring
 
@@ -97,10 +97,24 @@ Tjenester, værter, Kubernetes-klynger, Docker- og Podman-værter, Docker Swarm-
 | Monitormetrikker, og de metrikker, SLO'er registrerer | 30 dage, medmindre det ændres | På en selvhostet installation, **Opbevaring af monitormetrikker (dage)** i Admin Dashboard |
 | [Telemetriforbrug](/docs/telemetry/usage), én optælling pr. ressource, signal og dag | 120 dage, medmindre det ændres | På en selvhostet installation, **Opbevaring af telemetriforbrug (dage)** i Admin Dashboard |
 | Løste hændelser og advarsler, med deres tidslinjer, noter og filer | Indtil projektet vælger en periode | **Hændelser → Indstillinger → Dataopbevaring** og **Advarsler → Indstillinger → Dataopbevaring**: se [Dataopbevaring](/docs/incidents/settings#dataopbevaring). På en selvhostet installation holder **Behold i højst** i Admin Dashboard alle projekter til en grænse |
+| Notifikationslogs: e-mails, SMS, opkald, push-notifikationer, webhooks samt WhatsApp-, Telegram- og workspace-beskeder | 30 dage, medmindre det ændres; 3 dage på OneUptime Cloud | På en selvhostet installation, **Notifikationslogs** i Admin Dashboard |
+| Kørselslogs: arbejdsgangskørsler, kørsler af vagtpolitikker og de kald, de sendte, datapipelinekørsler og AI-logs | 90 dage, medmindre det ændres; på OneUptime Cloud 30 dage og 90 for datapipelinekørsler | På en selvhostet installation, **Kørselslogs** i Admin Dashboard |
+| Det tjek, der ligger bag hver hændelse, advarsel og statusændring for en monitor, som **Vis logge** viser det | I sin helhed i 90 dage, medmindre det ændres, 90 dage på OneUptime Cloud; derefter kun dets resumé: statuskode, svartid og de kriterier, det opfyldte | På en selvhostet installation, **Fulde tjek** i Admin Dashboard |
+| OneUptime AI's kodeopgaver, undersøgelser af hændelser og advarsler og chats, med hvert skridt AI tog | 90 dage, medmindre det ændres, 90 dage på OneUptime Cloud, regnet fra den seneste besked i en opgave eller chat; det, der stadig er i gang, bevares, og det samme gør en opgave, hvis pull-anmodning er åben, eller hvis flettede rettelse stadig kontrolleres i produktion | På en selvhostet installation, **Opgaver, undersøgelser og chats** i Admin Dashboard |
+| Hver monitors statusændringer, med tjekket bag hver af dem, og dens feed | Alle, medmindre det ændres; på OneUptime Cloud feed-elementer i 3 år | På en selvhostet installation, **Statusskift** i Admin Dashboard |
+
+### Statushistorik for monitorer
+
+Oppetid, statussider og SLO'er beregnes ud fra hver monitors statusændringer, så alle gemmes, indtil en administrator vælger en længde under **Statushistorik for monitorer** i Admin Dashboard: 400 dage eller 2, 3 eller 5 år. Derefter, hver dag:
+
+- Hver statusændring, der sluttede for længere tid siden end det, slettes sammen med tjekket bag den, og det samme gør hvert element i en monitors feed, der er ældre end det.
+- En monitors aktuelle status og hver ændring, der dækker en del af de seneste 90 dage, bevares altid, så statussider, monitoroversigter og monitorgrupper aldrig mister en dag, de viser.
+- Hver længde er længere end de 366 dage, en SLO kan se tilbage, så en SLO måler det samme.
+- Oppetid over et interval, der starter før den ældste gemte ændring, tæller kun den tid, de gemte ændringer dækker, og en monitors statustidslinje starter ved den ændring.
 
 ## Hvad opbevaring koster
 
-- **På OneUptime Cloud** faktureres telemetri pr. indtaget GB, og prisen pr. GB omfatter 15 dages opbevaring. Længere opbevaring koster forholdsmæssigt mere: 30 dage koster dobbelt så meget pr. GB som 15. Kortere opbevaring koster forholdsmæssigt mindre, men opbevaring under 7 dage faktureres som 7 dage. **Projektindstillinger → Telemetri og APM → Forbrug** viser dag for dag, hvor meget hver tjeneste sendte, og hvor længe det opbevares.
+- **På OneUptime Cloud** faktureres telemetri pr. indtaget GB, og prisen pr. GB omfatter 15 dages opbevaring. Længere opbevaring koster forholdsmæssigt mere: 30 dage koster dobbelt så meget pr. GB som 15. Kortere opbevaring koster forholdsmæssigt mindre, men opbevaring under 7 dage faktureres som 7 dage. Hver post faktureres for de dage, den opbevares: en type telemetri, en logalvorlighed, en span-status eller en tjeneste, som du opbevarer længere, koster mere end resten, og det, du opbevarer kortere, koster mindre. En undtagelse koster ikke mere, når den opbevares længere sammen med den logpost eller det span, den kom fra. En tilsidesættelse, som en prøveperiode eller et højere abonnement efterlod, tæller også med, indtil du [fjerner den](#når-abonnementet-eller-licensen-ikke-længere-omfatter-tilsidesættelser). **Projektindstillinger → Telemetri og APM → Forbrug** viser dag for dag, hvor meget hver tjeneste sendte, og hvor længe det opbevares.
 - **Ved selvhosting** ligger telemetrien i ClickHouse, og opbevaringen ganger dens diskforbrug. Se [Dimensionering](/docs/installation/sizing#opbevaring-og-hvordan-den-påvirker-lageret).
 
 Telemetri, du ikke har brug for, koster intet, hvis den aldrig gemmes: [Drop-filtre og scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules) kasserer den, når den ankommer.
@@ -116,7 +130,7 @@ Tilsidesættelser af opbevaringen kræver Enterprise Edition på en selvhostet i
 :::
 
 :::details Diskpladsen kommer tilbage en dag efter, at data udløber
-Udløbne poster holder op med at vise sig i søgninger, grafer og lister, så snart de udløber. På disken slettes protokoller og metrikker ved den første midnat derefter, så deres plads kommer tilbage op til en dag senere.
+Udløbne poster holder op med at vise sig i søgninger, grafer og lister, så snart de udløber. På disken slettes protokoller, metrikker, spor, undtagelser og profiler ved den første midnat derefter, så deres plads kommer tilbage op til en dag senere.
 :::
 
 ## Næste skridt

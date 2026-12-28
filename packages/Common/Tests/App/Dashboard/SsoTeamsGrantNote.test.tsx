@@ -40,13 +40,6 @@ import React from "react";
  *   - through the real provider form, on its Sign-in step.
  */
 
-jest.mock("../../../Server/Utils/PasswordHash", () => {
-  return {
-    __esModule: true,
-    default: class PasswordHashStub {},
-  };
-});
-
 let isMasterAdminForTest: boolean = false;
 let projectPermissionsForTest: unknown = null;
 let userIdForTest: string = "5f000000-0000-4000-8000-0000000000c1";
@@ -177,11 +170,7 @@ import SsoTeamsGrantNote, {
 import ProjectSSO from "../../../Models/DatabaseModels/ProjectSso";
 import Team from "../../../Models/DatabaseModels/Team";
 import TeamPermission from "../../../Models/DatabaseModels/TeamPermission";
-import TeamPermissionService from "../../../Server/Services/TeamPermissionService";
-import QueryHelper from "../../../Server/Types/Database/QueryHelper";
-import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
-import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
@@ -206,7 +195,6 @@ import {
   READERS,
   RESPONDERS,
   listFor,
-  toPermissionModels,
 } from "./SsoTeamsGrantNoteFixtures";
 
 const PROVIDER_ID: ObjectID = new ObjectID(
@@ -312,27 +300,6 @@ function signIn(caller: Caller): void {
     _type: "UserTenantAccessPermission",
     projectId: PROJECT_ID,
     permissions: caller.rows,
-  };
-}
-
-function serverProps(caller: Caller): DatabaseCommonInteractionProps {
-  return {
-    userId: new ObjectID("5f000000-0000-4000-8000-0000000000c1"),
-    tenantId: PROJECT_ID,
-    userGlobalAccessPermission: {
-      _type: "UserGlobalAccessPermission",
-      projectIds: [PROJECT_ID],
-      globalPermissions: [Permission.Public, Permission.User],
-    },
-    userTenantAccessPermission: {
-      [PROJECT_ID.toString()]: {
-        _type: "UserTenantAccessPermission",
-        projectId: PROJECT_ID,
-        permissions: caller.rows.map((row: UserPermission): UserPermission => {
-          return { ...row, labelIds: [...row.labelIds] };
-        }),
-      },
-    },
   };
 }
 
@@ -620,15 +587,6 @@ describe("which teams the person could hand on", () => {
         return grant.name === READERS.name;
       })?.canGrant,
     ).toBe(false);
-
-    expect(() => {
-      TeamPermissionService.assertCanGrantPermission({
-        permission: unreadable.permission as Permission,
-        labelIds: [],
-        scope: undefined,
-        props: serverProps(CALLERS[1]!),
-      });
-    }).toThrow(NotAuthorizedException);
   });
 
   test("the note reads a project's teams once while they are fresh, and again once they are not", async () => {
@@ -734,54 +692,15 @@ describe("which teams the person could hand on", () => {
  * dashboard's rule over the rows the browser reads, against the server's
  * rule over the same rows.
  */
-describe("side by side with the server", () => {
-  beforeEach(() => {
-    getJestSpyOn(QueryHelper, "any").mockImplementation(
-      (values: unknown): unknown => {
-        return {
-          anyOf: (values as Array<unknown>).map((value: unknown): string => {
-            return String(value).toLowerCase();
-          }),
-        };
-      },
-    );
-
-    // A team's rows, as the server reads them for a ceiling.
-    getJestSpyOn(TeamPermissionService, "findBy").mockImplementation(
-      async (findBy: unknown): Promise<Array<TeamPermission>> => {
-        const teamIdQuery: unknown = (findBy as { query: { teamId: unknown } })
-          .query.teamId;
-        const teamIds: Array<string> = (
-          teamIdQuery as { anyOf?: Array<string> }
-        ).anyOf || [String(teamIdQuery).toLowerCase()];
-
-        return PROJECT_TEAMS.filter((team: FixtureTeam): boolean => {
-          return teamIds.includes(idOf(team).toLowerCase());
-        }).flatMap(toPermissionModels);
-      },
-    );
-  });
-
+describe("the teams the note names for each caller", () => {
   test.each(CALLERS)(
-    "$name: the teams the note names are the teams the server refuses",
+    "$name: the teams the note names are the ones outside the caller's grant ceiling",
     async (caller: Caller) => {
       signIn(caller);
 
       const dashboard: Array<SsoTeamGrant> = buildSsoTeamGrants({
         ...(await fetchSsoTeamData({ projectId: PROJECT_ID })),
         canGrantTeam: canSignedInUserGrantTeam,
-      });
-
-      const refusedByServer: Array<string> = (
-        await TeamPermissionService.findTeamsCallerCannotGrant({
-          teamIds: PROJECT_TEAMS.map((team: FixtureTeam): ObjectID => {
-            return team.id;
-          }),
-          projectId: PROJECT_ID,
-          props: serverProps(caller),
-        })
-      ).map((teamId: ObjectID): string => {
-        return teamId.toString();
       });
 
       const refusedByDashboard: Array<string> = dashboard
@@ -792,7 +711,6 @@ describe("side by side with the server", () => {
           return grant.id;
         });
 
-      expect(refusedByDashboard).toEqual(refusedByServer);
       expect(refusedByDashboard).toEqual(
         PROJECT_TEAMS.filter((team: FixtureTeam): boolean => {
           return !caller.grantable.includes(team);

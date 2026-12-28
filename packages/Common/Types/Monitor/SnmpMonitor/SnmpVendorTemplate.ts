@@ -612,8 +612,9 @@ const MIKROTIK: SnmpVendorTemplate = {
     {
       // .10.0 is mtxrHlTemperature (board temp); processor temp is .11.0.
       oid: "1.3.6.1.4.1.14988.1.1.3.10.0",
-      name: "Temperature (C)",
-      description: "mtxrHlTemperature — system/board temperature.",
+      name: "Temperature (0.1 C)",
+      description:
+        "mtxrHlTemperature — system/board temperature in tenths of a degree Celsius (e.g. 380 = 38.0 C).",
     },
     {
       oid: "1.3.6.1.4.1.14988.1.1.3.8.0",
@@ -2198,7 +2199,7 @@ const ENTERPRISE_VENDOR_NAMES: Record<number, string> = {
   47196: "OPNsense",
 };
 
-interface DeviceTemplateRule {
+export interface DeviceTemplateRule {
   templateId: string;
   enterprise?: number | undefined;
   // A sysObjectID arc the device's sysObjectID must equal or sit under.
@@ -2302,7 +2303,7 @@ const MDS_SYS_DESCR: RegExp = /\b(?:NX-OS|SAN-OS)\(tm\) m9\d{3}[a-z]?\b/i;
  * Platforms an enterprise number alone cannot tell apart. Checked before the
  * enterprise map below, in order.
  */
-const DEVICE_TEMPLATE_RULES: Array<DeviceTemplateRule> = [
+export const DEVICE_TEMPLATE_RULES: Array<DeviceTemplateRule> = [
   /*
    * Brocade's Fibre Channel switches and directors (fcSwitch,
    * 1.3.6.1.4.1.1588.2.1.1): Fabric OS, in switch or Access Gateway mode -
@@ -2389,7 +2390,7 @@ const DEVICE_TEMPLATE_RULES: Array<DeviceTemplateRule> = [
  * their platforms need MIBs we do not ship a template for yet, and callers
  * fall back to the generic Host Resources template.
  */
-const ENTERPRISE_TEMPLATE_IDS: Record<number, string> = {
+export const ENTERPRISE_TEMPLATE_IDS: Record<number, string> = {
   9: "cisco-ios",
   11: "hpe-procurve",
   // EXOS by default; Fabric Engine on the same arc is told apart by sysDescr.

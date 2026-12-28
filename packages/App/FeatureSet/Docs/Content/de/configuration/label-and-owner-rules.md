@@ -132,6 +132,39 @@ Eine Regel, die schon früher mit einem davon gespeichert wurde, trifft auf nich
 
 Die Regeln einer Art in einem Projekt teilen sich außerdem ein Arbeitskontingent für jede Ressource, die sie prüfen. Es ist weit größer, als echte Regeln es brauchen: Zehntausend einfache Muster passen hinein, und jeder Text, den die Regeln lesen, etwa eine lange Beschreibung, vergrößert es im Verhältnis zu seiner Länge. Eine Regel, deren Muster mehr brauchen, als übrig ist, trifft auf diese Ressource nicht zu, auch wenn ihre Bedingung lautet, dass ein Text nicht passt. Eine Datenschutzregel, die sich nicht vollständig prüfen lässt, zählt stattdessen als zutreffend: Der Vorfall, die Warnung oder die Episode wird privat, und ihr Feed nennt die Regeln, die nicht geprüft werden konnten.
 
+## Regeln, die über die API oder Terraform geschrieben werden
+
+Das Dashboard speichert, wofür eine Regel gilt, als Bedingungen im Feld `criteria` der Regel. Die API, Terraform, die CLI und Workflows können sie ebenfalls schreiben oder stattdessen eine Einstellung für jedes Merkmal, auf das die Regel achtet, etwa `hostNamePattern` oder `hostLabels` bei einer Host-Regel. Diese beiden sagen dasselbe:
+
+```json
+{ "hostNamePattern": "^db-" }
+```
+
+```json
+{
+  "criteria": {
+    "schemaVersion": 1,
+    "filterCondition": "All",
+    "filters": [
+      {
+        "field": "hostNamePattern",
+        "operator": "MatchesPattern",
+        "value": "^db-"
+      }
+    ]
+  }
+}
+```
+
+Eine Regel mit `criteria` richtet sich allein danach, und es zählt, was zuletzt geschrieben wurde. Das gilt für jede Art von Regel, nicht nur für Beschriftungs- und Eigentümerregeln:
+
+- **Eine Einstellung, die in eine Regel mit Bedingungen geschrieben wird**, ersetzt, was die Bedingungen dazu sagten. `criteria` wird `null`, und die übrigen Einstellungen der Regel enthalten, was die Bedingungen sagten.
+- **Einstellungen können nicht alles sagen**: zum Beispiel weder **Eine muss zutreffen** noch **Enthält nicht**. Eine Änderung, bei der eine solche Bedingung verloren ginge, wird abgelehnt, mit einer Meldung, die sagt, was stattdessen zu senden ist.
+- **`criteria` und Einstellungen in einer Anfrage** müssen dasselbe sagen, sonst wird die Anfrage abgelehnt.
+- **Damit sich die Regel wieder nach Einstellungen richtet**, senden Sie diese zusammen mit `criteria` als `null`.
+
+Wenn Sie eine Regel im Dashboard speichern, ändert sich nur dann, wofür sie gilt, wenn Sie ihre Bedingungen ändern. Tut das jemand bei einer Regel, die Terraform verwaltet, zeigt der nächste Plan den Unterschied, und das nächste `terraform apply` setzt die Regel auf das zurück, was in der Datei steht. Wird es abgelehnt, weil die neuen Bedingungen etwas sagen, was Einstellungen nicht können, nehmen Sie `criteria` in die Datei auf oder ersetzen Sie die Regel durch eine neue: `terraform apply -replace`.
+
 ## Nächste Schritte
 
 :::cards

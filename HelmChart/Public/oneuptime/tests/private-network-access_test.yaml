@@ -283,11 +283,15 @@ tests:
           content:
             name: PROBE_ALLOW_PRIVATE_NETWORK_MONITORS
             value: "true"
+      # The inline key, from the release Secret that keeps it (#12865).
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: REGISTER_PROBE_KEY
-            value: inline-register-probe-key
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-secrets
+                key: register-probe-key
 
   - it: renders the opt-in next to a registerProbeKey read from an external Secret
     templates:

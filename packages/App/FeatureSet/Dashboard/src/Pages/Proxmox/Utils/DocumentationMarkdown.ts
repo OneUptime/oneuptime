@@ -30,6 +30,7 @@ import {
   buildProxmoxNotificationRemoveCommands,
   buildProxmoxNotificationSetupCommands,
 } from "Common/Utils/Proxmox/ProxmoxNotifications";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The in-app guide for connecting a Proxmox VE cluster. Two ways in:
@@ -108,7 +109,7 @@ export const PROXMOX_AGENT_INSTALL_DIR: string = "/opt/oneuptime-proxmox-agent";
  * image below is built on it too.
  */
 export const PROXMOX_AGENT_COLLECTOR_IMAGE: string =
-  "otel/opentelemetry-collector-contrib:0.165.0";
+  "otel/opentelemetry-collector-contrib:0.167.0";
 
 // The containers docker-compose.yml runs (their container_name).
 export const PROXMOX_AGENT_CONTAINER: string = "oneuptime-proxmox-agent";
@@ -331,7 +332,7 @@ processors:
       # a newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.165.0"
+        value: "0.167.1"
         action: upsert
       # The prometheus receiver synthesizes service.name (= the scrape job
       # name, "oneuptime-proxmox" or "oneuptime-proxmox-nodes") and
@@ -346,32 +347,46 @@ processors:
         action: delete
       - key: service.instance.id
         action: delete
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [memory_limiter, transform/pve-identity, resource, batch]
+      processors: [memory_limiter, transform/pve-identity, resource]
       exporters: [otlphttp]
     # Uncomment together with the journald receiver above to ship PVE
     # service logs (powers the Logs tab). transform/pve-identity is
     # metrics-only — keep it out of this pipeline.
     # logs:
     #   receivers: [journald]
-    #   processors: [memory_limiter, resource, batch]
+    #   processors: [memory_limiter, resource]
     #   exporters: [otlphttp]
 `;
 
@@ -386,6 +401,8 @@ export interface ProxmoxSetupGuideOptions {
    * Omitted on the product pages, where the guide suggests a name instead.
    */
   clusterName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION).
+  serverVersion?: unknown;
 }
 
 interface GuideContext {
@@ -394,6 +411,7 @@ interface GuideContext {
   hasApiKey: boolean;
   clusterName: string;
   isClusterNameKnown: boolean;
+  serverVersion?: unknown;
 }
 
 interface AgentGuideContext extends GuideContext {
@@ -640,6 +658,23 @@ function getDockerComposeStep(context: AgentGuideContext): SetupGuideStep {
     "Fill in the token from the previous step. `COMPOSE_PROFILES=pve-exporter` also starts the bundled prometheus-pve-exporter, which reads the API with it.",
   ];
 
+  const aiAgentImageTag: string | null =
+    getResourceAiAgentImageTagEnvAssignment(context.serverVersion);
+  const envLines: Array<string> = [
+    `ONEUPTIME_URL=${context.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${context.apiKey}`,
+    `PROXMOX_CLUSTER_NAME=${shellQuote(context.clusterName)}`,
+    "PVE_HOST=192.168.1.10",
+    `PVE_NODES=${PROXMOX_EXAMPLE_NODES}`,
+    `PVE_API_TOKEN_ID=${PROXMOX_TOKEN_ID}`,
+    "PVE_API_TOKEN_SECRET=your-token-secret",
+    "COMPOSE_PROFILES=pve-exporter",
+  ];
+
+  if (aiAgentImageTag) {
+    envLines.push(aiAgentImageTag);
+  }
+
   return {
     title: "Install the agent",
     description:
@@ -654,17 +689,7 @@ ${getProxmoxAgentDownloadCommand(context.oneuptimeUrl)}`,
 
 Create a \`.env\` file next to them — it holds the token secret, so keep it private with \`chmod 600 .env\`:
 
-${codeBlock(
-  "bash",
-  `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${context.apiKey}
-PROXMOX_CLUSTER_NAME=${shellQuote(context.clusterName)}
-PVE_HOST=192.168.1.10
-PVE_NODES=${PROXMOX_EXAMPLE_NODES}
-PVE_API_TOKEN_ID=${PROXMOX_TOKEN_ID}
-PVE_API_TOKEN_SECRET=your-token-secret
-COMPOSE_PROFILES=pve-exporter`,
-)}
+${codeBlock("bash", envLines.join("\n"))}
 
 ${notes
   .map((note: string): string => {
@@ -1296,6 +1321,7 @@ export function getProxmoxSetupGuide(
     hasApiKey: options.hasApiKey,
     clusterName: knownClusterName || PROXMOX_EXAMPLE_CLUSTER_NAME,
     isClusterNameKnown: Boolean(knownClusterName),
+    serverVersion: options.serverVersion,
   };
 
   if (options.method === "native-push") {

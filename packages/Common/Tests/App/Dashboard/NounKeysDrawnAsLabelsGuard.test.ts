@@ -244,6 +244,16 @@ const SITES: Readonly<Record<string, NounSite>> = {
       },
     ],
   },
+  [`${DASHBOARD}/Utils/AIInsightResource.ts`]: {
+    asLabel:
+      "What an AI insight is about, a row of its page's Details beside the resource's name (#20532).",
+    drawnBy: [
+      {
+        file: `${DASHBOARD}/Components/AIInsights/InsightFactsList.tsx`,
+        call: /toLabelTerm\(\s*translator\.translateText\(fact\.label\) \|\| fact\.label,\s*translator\.language,?\s*\)/,
+      },
+    ],
+  },
   "packages/Common/UI/Components/Dashboard/DashboardResourceScopeWords.ts": {
     asLabel:
       "A dashboard variable's Resource Type, an option of the Variables dialog (#11258).",
@@ -306,6 +316,10 @@ const SITES: Readonly<Record<string, NounSite>> = {
   [`${DASHBOARD}/Components/ResourceConnection/ResourceConnectionGuides.ts`]: {
     inSentence:
       "The agent's name in the connection guide's sentences (\"Set up the {{agentName}}\").",
+  },
+  [`${DASHBOARD}/Components/ToolImport/ToolImportText.ts`]: {
+    inSentence:
+      'A list of another tool in an import\'s sentences ("The API key cannot read SSL checks"), passed as a term.',
   },
   [`${DASHBOARD}/Pages/Ceph/Settings/LabelRules.tsx`]: RULE_HELP,
   [`${DASHBOARD}/Pages/Ceph/Settings/OwnerRules.tsx`]: RULE_HELP,

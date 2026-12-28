@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Wat ze meekrijgt"]
         direction LR
-        label["Labelregels"] --> oncall["Bereikbaarheidsregels"]
+        label["Labelregels"] --> oncall["Bereikbaarheidsregels"] --> grouping["Groeperingsregels"]
     end
     subgraph page["Wat ze start"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Daarna"]
         direction LR
-        grouping["Groeperingsregels"] --> reminder["Herinneringsregels"]
+        reminder["Herinneringsregels"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ De regels verschillen in hoe meerdere overeenkomsten worden afgehandeld:
 
 **Bereikbaarheidsregels**, **Eigenaarsregels**, **Labelregels** en **Privacyregels** hebben twee tabbladen: **Waarschuwingsregels**, voor waarschuwingen, en **Episoderegels**, die op dezelfde manier op elke nieuwe waarschuwingsepisode werken. Een nieuwe regel begint ingeschakeld; zet **Ingeschakeld** uit in haar bewerkformulier om haar te pauzeren, en de lijst toont per regel een groen **Ingeschakeld** of een grijs **Uitgeschakeld**.
 
-De meeste regels werken op waarschuwingen en episodes die na het opslaan worden aangemaakt. Om een eigenaars-, label- of privacyregel toe te passen op wat je al hebt, gebruik je **Nu uitvoeren**: zie [Regels uitvoeren op bestaande resources](/docs/configuration/run-rules-now). Herinneringsregels zijn de uitzondering: als je er een opslaat, wordt elke open waarschuwing opnieuw gematcht.
+De meeste regels werken op waarschuwingen en episodes die na het opslaan worden aangemaakt. Om een eigenaars-, label- of privacyregel toe te passen op wat je al hebt, gebruik je **Nu uitvoeren**: zie [Regels uitvoeren op bestaande resources](/docs/configuration/run-rules-now). Herinneringsregels zijn de uitzondering: als je er een opslaat, wordt elke open waarschuwing opnieuw gematcht. Wijzig je alleen de naam of beschrijving, dan blijven de volgende herinneringen zoals ze zijn.
 
 ### Voorwaarden
 
@@ -93,7 +93,9 @@ Een dienstregel kan ook kijken wie de eigenaar van de waarschuwing is. **Eigenaa
 
 Een regel roept op zodra een waarschuwing erop past. Om de regel in plaats daarvan op werktijden te laten wachten, beantwoord je **Wanneer moet deze regel oproepen?** onder **Meer velden** met **Alleen tijdens werktijden**. De **Werktijden** beginnen op maandag tot en met vrijdag, 09:00 tot 17:00, in je eigen tijdzone: kies andere dagen, een andere **Starttijd** of **Eindtijd**, of een andere **Tijdzone**, en een zin onder de keuze zegt wat er gebeurt. In de lijst toont de regel zijn tijden onder zijn naam. Een waarschuwing die buiten die tijden past, krijgt een uitvoering die wacht en niemand oproept; zodra de werktijden beginnen, roept het beleid zijn eerste escalatieregel op en escaleert het zoals gewoonlijk. Wordt de waarschuwing eerst bevestigd of opgelost, dan wordt niemand opgeroepen. Verandert de waarschuwing terwijl ze wacht en past ze nu op een regel die direct oproept, bijvoorbeeld omdat haar ernstniveau is verhoogd, dan begint de uitvoering meteen met oproepen, en de feed van de waarschuwing zegt waarom. Twee regels die hetzelfde beleid oproepen, roepen het op zodra een van beide het toelaat: een regel voor je hoogste ernstniveaus die direct oproept, naast een regel voor de rest die op werktijden wacht, houdt de nachten rustig.
 
-Werktijden die met de API, Terraform of de MCP-server worden geschreven, liggen op de dagen die ze noemen: de `startTime` en `endTime` van elk wekelijks venster moeten in de `workingHoursTimezone` van de regel op zijn `startDay` en `endDay` vallen, anders wordt de schrijfactie geweigerd met een `400` die het venster noemt en een tijd op de genoemde dag geeft om te sturen. Een weggelaten dag wordt afgeleid uit de tijd, en een nieuwe `workingHoursTimezone` die zonder de werktijden wordt geschreven, houdt de werktijden op de klok van die tijdzone, zoals het formulier doet. Bij het upgraden van OneUptime is elk opgeslagen venster waarvan de tijden op een andere dag vielen dan het noemde, en in geen enkele tijdzone op die dag, op hetzelfde tijdstip van de dag verplaatst naar de dag die het noemt, en dat is vermeld in de feed van elk bereikbaarheidsbeleid dat de regel oproept. Een venster dat een tijdzone kon verklaren, is gebleven zoals het was, zodat het oproept zoals voorheen: de regel toont **Werktijden te controleren** onder zijn naam, en zijn formulier zegt hoe het venster is opgeslagen. Kies de dagen die je bedoelt en sla daarna de regel op.
+Werktijden kunnen ook de feestdagen van een team weglaten: kies een feestdagenagenda bij **Feestdagen**, onder de tijden (zie [Bereikbaarheidsschema's](/docs/on-call/schedules)), en een waarschuwing die op een van de feestdagen ervan past, wacht tot de volgende werkdag. Met werktijden van maandag tot en met vrijdag, 08:00 tot 16:00, in Europe/Copenhagen en een agenda met 25 december erin, wacht een waarschuwing van 17:00 op donderdag 24 december, en begint het oproepen om 08:00 op maandag 28 december. In de lijst zegt de regel onder zijn naam dat hij niet oproept op feestdagen. Via de API is de agenda de `workingHoursHolidayCalendarId` van de regel.
+
+Werktijden die met de API, Terraform of de MCP-server worden geschreven, liggen op de dagen die ze noemen: de `startTime` en `endTime` van elk wekelijks venster moeten op zijn `startDay` en `endDay` in de `workingHoursTimezone` van de regel vallen, anders wordt de schrijfactie geweigerd met een `400` die het venster noemt en een tijd op de genoemde dag geeft om te sturen. Een weggelaten dag wordt afgeleid uit de tijd, en een nieuwe `workingHoursTimezone` die zonder de werktijden wordt geschreven, houdt de werktijden op de klok van die tijdzone, zoals het formulier doet. Bij het upgraden van OneUptime is elk opgeslagen venster waarvan de tijden op een andere dag vielen dan het noemde, en in geen enkele tijdzone op die dag, op hetzelfde tijdstip van de dag verplaatst naar de dag die het noemt, en dat is vermeld in de feed van elk bereikbaarheidsbeleid dat de regel oproept. Een venster dat een tijdzone kon verklaren, is gebleven zoals het was, zodat het oproept zoals voorheen: de regel toont **Werktijden te controleren** onder zijn naam, en zijn formulier zegt hoe het venster is opgeslagen. Kies de dagen die je bedoelt en sla daarna de regel op.
 
 Een regel roept de mensen van zijn beleid op om te reageren: wie de oproep bevestigt, bevestigt de waarschuwing. Om een team op de hoogte te houden terwijl een ander reageert, beantwoord je **De mensen van dit beleid oproepen als** onder **Meer velden** met **Waarnemers**. Hun oproep zegt dat ze waarnemers zijn, en wie hem bevestigt, zegt daarmee alleen dat hij hem heeft gezien: de waarschuwing wordt niet bevestigd en geen andere oproep stopt. Hun oproep loopt door tot een van hen antwoordt of de waarschuwing is opgelost, en in de lijst zegt de regel onder zijn naam dat hij als waarnemers oproept. Beleid dat de ene passende regel oproept om te reageren en een andere als waarnemers, roept op om te reageren.
 
@@ -151,21 +153,21 @@ Eigenaren krijgen elke herinnering als **Waarschuwingsherinnering**, dat standaa
 
 ### Notitie-sjablonen
 
-**Waarschuwingen → Instellingen → Notitie-sjablonen** bevat kant-en-klare tekst voor privénotities. De kaart **Privénotitiesjablonen voor waarschuwingen** toont ze; **Notitiesjabloon voor waarschuwingen aanmaken** vraagt om een **Sjabloonnaam**, een **Sjabloonbeschrijving** en de **Notitie**. Een sjabloon wordt aangeboden wanneer iemand een privénotitie schrijft bij een waarschuwing of een episode, en wanneer iemand er een bevestigt of oplost, en de tekst kan worden bewerkt voordat ze wordt geplaatst. Notitie-sjablonen voor waarschuwingen zijn platte tekst: anders dan notitie-sjablonen voor incidenten vullen ze geen variabelen in.
+**Waarschuwingen → Instellingen → Sjablonen en velden → Notitie-sjablonen** bevat kant-en-klare tekst voor privénotities. De kaart **Privénotitiesjablonen voor waarschuwingen** toont ze; **Notitiesjabloon voor waarschuwingen aanmaken** vraagt om een **Sjabloonnaam**, een **Sjabloonbeschrijving** en de **Notitie**. Een sjabloon wordt aangeboden wanneer iemand een privénotitie schrijft bij een waarschuwing of een episode, en wanneer iemand er een bevestigt of oplost, en de tekst kan worden bewerkt voordat ze wordt geplaatst. Notitie-sjablonen voor waarschuwingen zijn platte tekst: anders dan notitie-sjablonen voor incidenten vullen ze geen variabelen in.
 
 ### Aangepaste velden
 
-**Waarschuwingen → Instellingen → Aangepaste velden** voegt je eigen velden toe aan elke waarschuwing, zoals een klantniveau of een ticketverwijzing. Vul ze in op de pagina **Aangepaste velden** van een waarschuwing, of via de API als `customFields`. Een veld kan zijn waarde kopiëren uit een aangepast veld van de monitor in plaats van te worden ingetypt: zie [Velden die uit een monitor worden gekopieerd](/docs/incidents/settings#velden-die-uit-een-monitor-worden-gekopieerd), wat voor waarschuwingen op dezelfde manier werkt.
+**Waarschuwingen → Instellingen → Sjablonen en velden → Aangepaste velden** voegt je eigen velden toe aan elke waarschuwing, zoals een klantniveau of een ticketverwijzing. Vul ze in op de pagina **Aangepaste velden** van een waarschuwing, of via de API als `customFields`. Een veld kan zijn waarde kopiëren uit een aangepast veld van de monitor in plaats van te worden ingetypt: zie [Velden die uit een monitor worden gekopieerd](/docs/incidents/settings#velden-die-uit-een-monitor-worden-gekopieerd), wat voor waarschuwingen op dezelfde manier werkt.
 
 ### Metingen
 
-**Waarschuwingen → Instellingen → Metingen** meet hoe lang dingen duren bij elke waarschuwing. Kies **Tijd tot bevestiging** of **Tijd tot oplossing**, of twee eigen momenten, zoals wanneer **De waarschuwing wordt aangemaakt** en wanneer ze een status binnengaat die je kiest. Elke meting wordt op de pagina van de waarschuwing getoond en in grafieken weergegeven als `oneuptime.alert.measurement.<key>`. Zie [Metingen](/docs/incidents/settings#metingen), wat voor waarschuwingen op dezelfde manier werkt.
+**Waarschuwingen → Instellingen → Sjablonen en velden → Metingen** meet hoe lang dingen duren bij elke waarschuwing. Kies **Tijd tot bevestiging** of **Tijd tot oplossing**, of twee eigen momenten, zoals wanneer **De waarschuwing wordt aangemaakt** en wanneer ze een status binnengaat die je kiest. Elke meting wordt op de pagina van de waarschuwing getoond en in grafieken weergegeven als `oneuptime.alert.measurement.<key>`. Zie [Metingen](/docs/incidents/settings#metingen), wat voor waarschuwingen op dezelfde manier werkt.
 
 **Tijd tot bevestiging na de oproep** telt vanaf **Iemand wordt voor het eerst opgeroepen**, wanneer een bereikbaarheidsbeleid of een directe oproep voor het eerst iemand over de waarschuwing op de hoogte bracht, in plaats van vanaf het moment dat ze werd aangemaakt: een waarschuwing die 's nachts ontstaat en waarvoor pas 's ochtends wordt opgeroepen, krijgt de nacht niet aangerekend. Een waarschuwing waarvoor niemand werd opgeroepen, heeft geen waarde. Zie [Tijd tot bevestiging na de oproep](/docs/incidents/settings#tijd-tot-bevestiging-na-de-oproep).
 
 ### Lidmaatschap van episodes
 
-**Waarschuwingen → Instellingen → Lidmaatschap van episodes** bepaalt of een waarschuwing in meer dan één episode kan zitten. Zet **Een waarschuwing kan maar in één episode zitten** aan, en een waarschuwing die in een episode zit, wordt aan geen andere toegevoegd, niet vanuit het dashboard en niet via de API, een workflow of een groeperingsregel, totdat ze uit die episode is gehaald. De schakelaar staat uit tot je hem aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen hem wijzigen. Aanzetten haalt geen enkele waarschuwing uit een episode. Zie [Eén episode per incident](/docs/incidents/episodes#eén-episode-per-incident), wat voor waarschuwingen op dezelfde manier werkt.
+**Waarschuwingen → Instellingen → Sjablonen en velden → Lidmaatschap van episodes** bepaalt of een waarschuwing in meer dan één episode kan zitten. Zet **Een waarschuwing kan maar in één episode zitten** aan, en een waarschuwing die in een episode zit, wordt aan geen andere toegevoegd, niet vanuit het dashboard en niet via de API, een workflow of een groeperingsregel, totdat ze uit die episode is gehaald. De schakelaar staat uit tot je hem aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen hem wijzigen. Aanzetten haalt geen enkele waarschuwing uit een episode. Zie [Eén episode per incident](/docs/incidents/episodes#eén-episode-per-incident), wat voor waarschuwingen op dezelfde manier werkt.
 
 ### Nummering
 

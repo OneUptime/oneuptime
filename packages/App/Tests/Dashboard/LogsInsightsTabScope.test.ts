@@ -301,6 +301,41 @@ describe("Viewer -> Insights -> Viewer", () => {
     expect(backToViewer["savedView"]).toBe("view-dv-ims");
   });
 
+  test("the search typed in the Viewer comes along, and back, as it was typed", () => {
+    const typed: string = 'severity:err* message:~"out of memory" @k:a&b=c';
+    const scope: LogsInsightsUrlScope = Insights.readLogsInsightsUrlScope(
+      viewerSearch({ extra: `&search=${encodeURIComponent(typed)}` }),
+    );
+    expect(scope.search).toBe(typed);
+
+    const backToViewer: Dictionary<string | null> =
+      Insights.buildLogsInsightsUrlParams({
+        timeRange: scope.timeRange!,
+        scopeValues: scope.scopeValues,
+        unappliedFilters: scope.unappliedFilters,
+        search: scope.search,
+        savedViewId: scope.savedViewId,
+      });
+    expect(backToViewer["search"]).toBe(typed);
+  });
+
+  test("without a search the address names none", () => {
+    const scope: LogsInsightsUrlScope =
+      Insights.readLogsInsightsUrlScope(viewerSearch());
+    expect(scope.search).toBeNull();
+
+    // Null, so that the address loses the param instead of keeping `?search=`.
+    expect(
+      Insights.buildLogsInsightsUrlParams({
+        timeRange: scope.timeRange!,
+        scopeValues: scope.scopeValues,
+        unappliedFilters: scope.unappliedFilters,
+        search: scope.search,
+        savedViewId: scope.savedViewId,
+      }),
+    ).toHaveProperty("search", null);
+  });
+
   test("a scope narrowed on the Insights tab travels back narrowed", () => {
     const scope: LogsInsightsUrlScope =
       Insights.readLogsInsightsUrlScope(viewerSearch());

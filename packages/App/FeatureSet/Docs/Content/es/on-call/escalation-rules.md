@@ -88,6 +88,15 @@ Un incidente, una alerta o un episodio que se crea ya reconocido o resuelto —r
 
 Un nivel que no tiene a nadie a quien avisar cuando se llega a él se pasa de inmediato: se avisa al siguiente nivel en el acto, sin esperar. Es un nivel sin destinatarios, y uno cuyos destinatarios no dejan a nadie a quien avisar en ese momento: un equipo sin miembros, una programación sin nadie de guardia, o personas ausentes sin nadie que las cubra, que han dejado el proyecto o a las que no se puede localizar de ningún modo. Cuando ningún nivel tiene a nadie a quien avisar, la política se detiene de inmediato y no se repite.
 
+También se pasa de inmediato un nivel del que no se entregó ningún aviso. Cuando el operador, el servicio de push o el servicio de correo informa de que fallaron todos los avisos que envió un nivel (un SMS no entregado, una llamada que falló, una notificación push que el teléfono nunca recibió, un correo que rebotó) y a las personas a las que avisó no les queda nada por enviar, se avisa de inmediato al siguiente nivel, sin agotar la espera del nivel. El feed del incidente o de la alerta lo indica. El nivel espera como antes cuando alguno de sus avisos todavía puede llegar a alguien:
+
+- un aviso del que todavía no se ha informado, o que todavía se está enviando;
+- un correo que el servidor de correo aceptó, salvo que el servicio de correo propio del servidor informe de que rebotó, cosa que hace una vez configurado para ello: consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#leer-los-rebotes-y-las-quejas-de-spam). De un correo enviado a través del servidor SMTP propio de un proyecto nunca llega ningún informe, así que cuenta como entregado;
+- una llamada que sonó pero no se contestó: llegó al teléfono;
+- una persona cuyas reglas todavía tienen algo que enviar, como una llamada a los 5 minutos o una notificación que se repite hasta que se reconoce.
+
+Un mensaje que no sale porque su proveedor no responde también cuenta como fallido: la política sigue adelante, y OneUptime continúa intentando enviarlo hasta que alguien responda al aviso, durante un día como máximo. El último nivel de la política siempre agota su espera antes de que la política vuelva a empezar o se detenga, para que un teléfono apagado no reciba otro aviso en menos de un minuto. Los avisos se detienen como siempre en cuanto se reconoce o se resuelve el incidente o la alerta.
+
 Para repetir una política, haz clic en **Editar** en la tarjeta **Política de repetición**, elige **Empezar de nuevo desde Level 1** y define **¿Cuántas veces más?**.
 
 ### El resumen de escalado
@@ -171,7 +180,7 @@ Un aviso que no se envía indica el motivo en los **Registros de guardia** de la
 
 Los Propietarios del proyecto reciben un correo sobre ello una vez, hasta que se recargue el saldo o el canal vuelva a estar encendido.
 
-Un aviso que no pudo llegar al servicio de notificaciones de OneUptime dice `Could not reach the Notification service to send this (ECONNREFUSED).`, con el código del error de red entre los paréntesis. Un aviso cuyo envío nunca terminó, por ejemplo porque un servidor se reinició mientras lo enviaba, dice `Sending did not finish within 15 minutes, so this notification may not have been sent.` Si el envío termina después de todo, su resultado sustituye ese mensaje.
+Un aviso cuyo envío nunca terminó, por ejemplo porque un servidor se reinició mientras lo enviaba, dice `Sending did not finish within 15 minutes, so this notification may not have been sent.` Si el envío termina después de todo, su resultado sustituye ese mensaje.
 
 En OneUptime Cloud, cada SMS, llamada, mensaje de WhatsApp y de Telegram se paga con el saldo del proyecto en **Ajustes del proyecto > Notificaciones > Canales de notificación**: su coste exacto se descuenta del saldo cuando el proveedor lo acepta, sin importar cuántos mensajes salgan a la vez.
 
@@ -263,7 +272,7 @@ La tarjeta de cada regla tiene **Editar regla**, y un menú **⋯** con las dem�
 
 Las reglas de escalado son el recurso `/api/on-call-duty-policy-escalation-rule`; las personas, los equipos y las programaciones que avisa una regla son los recursos `/api/on-call-duty-policy-escalation-rule-user`, `-team` y `-schedule`.
 
-- Una regla creada sin `name` se llama según su nivel, como en el panel: **Level 3** para una regla que pasa a ser el tercer nivel de su política. El recurso de reglas de escalado de Terraform sigue exigiendo un nombre.
+- Una regla creada sin `name` se llama según su nivel, como en el panel: **Level 3** para una regla que pasa a ser el tercer nivel de su política.
 - `escalateAfterInMinutes` no tiene valor por defecto fuera del panel. Una regla creada sin él no espera: el siguiente nivel recibe el aviso en cuanto este se ha ejecutado. Defínelo explícitamente: 30 es lo que sugiere el panel.
 - Una regla creada con `onCallSchedules`, `teams` o `users` (listas de identificadores) en sus `miscDataProps` recibe esos destinatarios; así es como los envía el selector **Notificar** del panel. Una regla creada sin ellos no avisa a nadie hasta que añadas destinatarios mediante los recursos anteriores.
 - Una regla creada con `nextInRotationSchedules` (una lista de identificadores de programaciones) en sus `miscDataProps` avisa a la siguiente persona de la rotación de cada una de esas programaciones. En el recurso `-schedule`, una fila con `pageNextInRotation` a `true` hace lo mismo; se fija al crear la fila.

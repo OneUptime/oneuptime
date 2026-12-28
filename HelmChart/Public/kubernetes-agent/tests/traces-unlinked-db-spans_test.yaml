@@ -65,14 +65,14 @@ tests:
           path: data["otel-collector-config.yaml"]
           pattern: "kind == SPAN_KIND_SERVER"
 
-  - it: runs it right after the metadata processors, before batch
+  - it: runs it right after the metadata processors, before export
     asserts:
       # A strict line chain, not a [\s\S]*? gap: a lazy gap can run out of the
       # traces pipeline and match something in another one.
       - template: templates/configmap-deployment.yaml
         matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n        - batch\\n"
+          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n      exporters:\\n"
 
   - it: runs it before the user's span filters and the sampler, so neither works on spans about to be dropped
     set:
@@ -85,7 +85,7 @@ tests:
       - template: templates/configmap-deployment.yaml
         matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n(?: *#[^\\n]*\\n)*        - filter/telemetry\\n(?: *#[^\\n]*\\n)*        - probabilistic_sampler\\n        - batch\\n"
+          pattern: "\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n(?: *#[^\\n]*\\n)*        - filter/telemetry\\n(?: *#[^\\n]*\\n)*        - probabilistic_sampler\\n      exporters:\\n"
 
   - it: never runs it on metrics or logs
     asserts:
@@ -113,7 +113,7 @@ tests:
       - template: templates/configmap-deployment.yaml
         matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n        - batch\\n"
+          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n      exporters:\\n"
 
   - it: stays on for a release upgraded with --reuse-values from values that predate it
     set:

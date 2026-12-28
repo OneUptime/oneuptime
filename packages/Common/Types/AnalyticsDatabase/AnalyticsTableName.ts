@@ -56,7 +56,11 @@ enum AnalyticsTableName {
   Metric = "MetricItemV3",
   ExceptionInstance = "ExceptionItemV3",
   Span = "SpanItemV3",
-  MonitorLog = "MonitorLogV3",
+  /*
+   * Sorted by (projectId, monitorId, time), the way it is read: one
+   * monitor's logs, newest first (#12229).
+   */
+  MonitorLog = "MonitorLogV4",
   NetworkFlow = "NetworkFlowV1",
   /*
    * Traffic a network's controller reported (the Meraki dashboard API):
@@ -66,6 +70,12 @@ enum AnalyticsTableName {
   NetworkTrafficUsage = "NetworkTrafficUsageV1",
   Profile = "ProfileItemV3",
   ProfileSample = "ProfileSampleItemV3",
+  /*
+   * Each profile stack's frames, stored once a project (#12234): a sample
+   * row carries its stack's hash, and its frames only until ingest knows
+   * the stack is stored here. See Models/AnalyticsModels/ProfileStack.
+   */
+  ProfileStack = "ProfileStackV1",
   AuditLog = "AuditLogV2",
   KubernetesCostAllocation = "KubernetesCostAllocationV1",
   /*
@@ -169,6 +179,11 @@ enum AnalyticsTableName {
  * local storage tables and their Distributed wrappers are excluded; restore
  * and boot recreate them empty from their models
  * (AnalyticsTableManagement.createTables).
+ *
+ * Docker Compose's `npm run backup` leaves out the same tables (#12909):
+ * Scripts/Install/BackupClickhouse.sh lists them again, as the shell cannot
+ * read this file, and Tests/Ops/BackupRestoreScripts.test.js fails when the
+ * two lists differ. Change both together.
  */
 export const CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP: ReadonlyArray<string> = [
   "SecurityAddressVaultV1Local",

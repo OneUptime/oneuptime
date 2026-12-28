@@ -91,6 +91,7 @@ Slik leses disse nøklene:
 
 - **Hver nøkkel leses også med prefikset `resource.`.** OTLP-inntak lagrer ressursattributter under det prefikset, så `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` kommer inn som `resource.team.id`. Nøklene uten prefiks prøves først, så en verdi på spannet slår en verdi på hele prosessen.
 - **Fanen Forbruk viser en persons e-post når kallet har en, og ellers id-en.** Rader med samme e-post legges sammen, så én utvikler på to maskiner blir én rad.
+- **Et kall som ikke navngir noen, telles på personen som forbruksmålingene i økten navngir.** Gemini CLI setter `user.email` på målingene sine og ikke på kallene, og øktens id på begge. Hvis rollen din kan lese traser, men ikke målinger, teller fanen Forbruk slike kall under **Ikke tilordnet**.
 - **En person eller et team som en rensingsregel skjulte, får aldri forbruk tilskrevet.** Et kall der en regel skjulte e-posten, vises under id-en når regelen lot id-en være. Ellers teller fanen Forbruk det i én rad med forbruk som en rensingsregel skjulte, enten regelen sladdet, maskerte eller hashet det.
 - **Identitet leses bare fra AI-kall.** `user.id`, `user.email` og `team.id` er generiske nøkler som nettleser- og backend-spans også bærer; bare spans som allerede er gjenkjent som AI-kall, får kolonnene.
 - **Loggposter leses ikke for identitet.** Det betyr noe for Codex, som bare setter `user.email` på loggene sine.
@@ -185,14 +186,13 @@ Prompter og svar er de mest risikable dataene i denne pipelinen: de inneholder r
 | GitHub Copilot | Av: `captureContent`, som administrerte innstillinger kan låse med `lockCaptureContent` |
 | LiteLLM | På med standard-`otel`-callbacken (slå det av med `turn_off_message_logging`); av i OpenTelemetry v2-modus |
 
-Codex sender også målingene sine til OpenAI som standard: se [OpenAI Codex](/docs/telemetry/openai-codex). Der du samler inn innhold med vilje, gjelder traces' **Scrub-regler** og **Drop-filtre** for det som for all annen telemetri.
+Codex sender også målingene sine til OpenAI som standard: se [OpenAI Codex](/docs/telemetry/openai-codex). Der du samler inn innhold med vilje, kan du maskere eller droppe det før det lagres, med reglene for stedet der det kommer inn. Claude Code, Cursor, Codex og Gemini CLI sender det i logghendelser, så loggenes **Scrub-regler** og **Drop-filtre** under **Logger → Innstillinger** gjelder. For det et verktøy eller en gateway legger på spans, gjelder traces' egne under **Spor → Innstillinger**. En regel på det ene rører ikke det andre: se [Rens sensitive data](/docs/telemetry/drop-filters-and-scrub-rules#rens-sensitive-data).
 
 ## Hva OneUptime ikke gjør ennå
 
 - **Ingen administrasjonskoblinger mot kodeverktøy, bortsett fra Cursors.** OneUptime leser kontoene hos OpenAI, Anthropic, Azure, Bedrock og Vertex AI bak verktøyene, og et Cursor-teams Admin API ([Kontoer hos AI-leverandører](/docs/telemetry/ai-provider-accounts)), men ikke GitHubs Copilot-fakturering eller API-ene til Windsurf eller JetBrains.
 - **Kostnad er et anslag med mindre et verktøy rapporterer den.** En rapportert kostnad brukes som den er; ellers priser OneUptime tokens etter listepriser. Cursors `cursor.cost.usage` er selv et anslag.
 - **Identitet på loggposter leses ikke.** Codex' `user.email`, som den bare sender på logger, knyttes ikke til forbruket.
-- **Cursors `cursor.user.email` leses ikke ennå**, så Cursor-brukere vises som heltallet `cursor.user.id`.
 - **Codex-spans nevner ingen modell**, så OneUptime kan ikke prise dem: Codex viser tokens per person, og kostnaden bare i totalene.
 - **Verktøy endrer seg raskt.** Hvis denne siden sier at et verktøy ikke har noen eksport, sjekk den gjeldende dokumentasjonen før du bygger rundt en gateway.
 

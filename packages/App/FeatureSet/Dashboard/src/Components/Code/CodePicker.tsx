@@ -337,11 +337,13 @@ const CodePicker: FunctionComponent<ComponentProps> = (
             className="w-72 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg"
           >
             <div className="border-b border-gray-100 p-2">
-              <div className="relative">
-                <Icon
-                  icon={IconProp.Search}
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
-                />
+              <div className="group relative">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+                >
+                  <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+                </span>
                 <input
                   data-unsaved-changes-ignore
                   ref={searchRef}
@@ -362,7 +364,7 @@ const CodePicker: FunctionComponent<ComponentProps> = (
                     props.onSearch?.(event.target.value);
                   }}
                   onKeyDown={onKeyDown}
-                  className="block w-full rounded-lg border-0 bg-gray-50 py-1.5 pl-8 pr-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="block w-full rounded-lg border-0 bg-gray-50 py-1.5 ps-8 pe-2.5 text-sm text-gray-900 placeholder-gray-400 transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
             </div>

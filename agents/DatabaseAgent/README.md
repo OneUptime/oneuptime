@@ -263,23 +263,26 @@ processors:
       - key: oneuptime.database.agent
         value: "true"
         action: upsert
-  batch: {}
 
 exporters:
   otlphttp:
     endpoint: "${env:ONEUPTIME_URL}/otlp"
     headers:
       x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics/orders:
       receivers: [postgresql/orders]
-      processors: [resource/orders, batch]
+      processors: [resource/orders]
       exporters: [otlphttp]
     metrics/billing:
       receivers: [postgresql/billing]
-      processors: [resource/billing, batch]
+      processors: [resource/billing]
       exporters: [otlphttp]
 ```
 

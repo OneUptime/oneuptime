@@ -18,10 +18,22 @@ import ProductFeedback, {
 } from "Common/UI/Utils/ProductFeedback";
 import { ProductFeedbackSettings } from "Common/Types/ProductFeedback/ProductFeedback";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import Icon from "Common/UI/Components/Icon/Icon";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { THEME_CHOICES } from "Common/UI/Components/Header/IconDropdown/ThemeChoiceRow";
+import {
+  VIEW_SWITCH_ACTIVE_CLASS_NAME,
+  VIEW_SWITCH_CLASS_NAME,
+  VIEW_SWITCH_IDLE_CLASS_NAME,
+} from "Common/UI/Components/ViewSwitch/ViewSwitch";
+import {
+  THEME_PREFERENCES,
+  ThemePreference,
+} from "Common/Types/Theme/ThemePreference";
+import ThemeUtil, { useThemePreference } from "Common/UI/Utils/Theme";
 import TimezoneUtil from "Common/UI/Utils/Timezone";
 import UserUtil from "Common/UI/Utils/User";
 import User from "Common/Models/DatabaseModels/User";
@@ -127,6 +139,7 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const feedbackSettings: ProductFeedbackSettings | null =
     useProductFeedbackSettings();
   const signInManagement: SignInManagementState = useSignInManagement();
+  const themePreference: ThemePreference = useThemePreference();
   // Read Basic Info again once a change of email address is cancelled or sent again.
   const [basicInfoRefresher, setBasicInfoRefresher] = useState<boolean>(false);
 
@@ -398,6 +411,57 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
           modelId: UserUtil.getUserId(),
         }}
       />
+      {/*
+       * Appearance (Theme): Light, Dark or System segmented control alongside
+       * Timezone, Time Format and Language (#12003).
+       */}
+      <div data-testid="user-profile-appearance-card">
+        <Card
+          title="Appearance"
+          description="Choose how OneUptime looks on this browser. System follows your device's light or dark setting."
+        >
+          <div
+            role="radiogroup"
+            aria-label={translator.translateText("Appearance")}
+            data-testid="user-profile-appearance-control"
+            data-theme-preference={themePreference}
+            className={`${VIEW_SWITCH_CLASS_NAME} flex-wrap`}
+          >
+            {THEME_PREFERENCES.map((choice: ThemePreference): ReactElement => {
+              const isInUse: boolean = choice === themePreference;
+              const label: string =
+                translator.translateText(THEME_CHOICES[choice].label) ||
+                THEME_CHOICES[choice].label;
+
+              return (
+                <button
+                  key={choice}
+                  type="button"
+                  role="radio"
+                  aria-checked={isInUse}
+                  data-testid={`user-profile-appearance-${choice}`}
+                  className={`inline-flex items-center gap-2 rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    isInUse
+                      ? VIEW_SWITCH_ACTIVE_CLASS_NAME
+                      : VIEW_SWITCH_IDLE_CLASS_NAME
+                  }`}
+                  onClick={() => {
+                    if (!isInUse) {
+                      ThemeUtil.setPreference(choice);
+                    }
+                  }}
+                >
+                  <Icon
+                    icon={THEME_CHOICES[choice].icon}
+                    className={`h-4 w-4 ${isInUse ? "text-indigo-600" : ""}`}
+                  />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+      </div>
       {/*
        * Project-scoped notification & on-call settings sit under User Settings;
        * cross-link them here so nobody hunts through Account vs Project menus.

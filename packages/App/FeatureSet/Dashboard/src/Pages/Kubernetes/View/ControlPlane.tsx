@@ -36,6 +36,14 @@ import EmbeddedMetricCardGroup, {
 } from "../../../Components/Metrics/EmbeddedMetricCardGroup";
 import KubernetesMetricsSetupEmptyState from "../../../Components/Kubernetes/KubernetesMetricsSetupEmptyState";
 import { KubernetesMetricsSource } from "../Utils/KubernetesMetricsSetup";
+import {
+  ClusterMetricRead,
+  getClusterMetricRead,
+} from "../Utils/KubernetesClusterMetricRead";
+import Includes from "Common/Types/BaseDatabase/Includes";
+
+// The status codes of the API server's 5xx answers (`code` on apiserver_request_total).
+const API_SERVER_5XX_CODES: Array<string> = ["500", "501", "502", "503", "504"];
 
 /*
  * ──────────────────────────────────────────────────────────────────────────────
@@ -51,6 +59,8 @@ interface MetricQuerySpec {
   legendUnit: string;
   metricName: string;
   aggregation: AggregationType;
+  // Datapoint filters of the chart's own, beside the cluster's.
+  attributes?: Record<string, unknown> | undefined;
   yAxisFormatter?: (value: number) => string;
 }
 
@@ -58,6 +68,12 @@ function buildQuery(
   spec: MetricQuerySpec,
   clusterIdentifier: string,
 ): MetricQueryConfigData {
+  const read: ClusterMetricRead = getClusterMetricRead({
+    metricName: spec.metricName,
+    aggregation: spec.aggregation,
+    legend: spec.legend,
+  });
+
   return {
     metricAliasData: {
       metricVariable: spec.variable,
@@ -68,17 +84,18 @@ function buildQuery(
     },
     metricQueryData: {
       filterData: {
-        metricName: spec.metricName,
+        metricName: read.metricName,
         attributes: {
           "resource.k8s.cluster.name": clusterIdentifier,
+          ...(spec.attributes || {}),
         },
-        aggegationType: spec.aggregation,
+        aggegationType: read.aggregation,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      // What the chart draws, by the kind of metric it reads (#12713).
+      ...read.grouping,
     },
+    ...read.drawing,
     yAxisValueFormatter: spec.yAxisFormatter,
   };
 }
@@ -261,6 +278,8 @@ function getApiServerQueries(cluster: string): Array<MetricQueryConfigData> {
         legendUnit: "",
         metricName: "apiserver_request_total",
         aggregation: AggregationType.Sum,
+        // Its 5xx answers only: unfiltered, it drew every request (#12713).
+        attributes: { code: new Includes(API_SERVER_5XX_CODES) },
       },
       cluster,
     ),

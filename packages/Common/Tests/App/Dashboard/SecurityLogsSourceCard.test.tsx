@@ -35,6 +35,7 @@ import {
   getYourLogsCaseSeverityOptions,
   getYourLogsCaseSeverityWrite,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityLogsCaseSeverity";
+import { THREATS_WAITING_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/ThreatsWaiting/ThreatsWaitingLine";
 import SecurityLogSource from "../../../Models/DatabaseModels/SecurityLogSource";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import OneUptimeDate from "../../../Types/Date";
@@ -483,7 +484,7 @@ describe("Your logs", () => {
     expect(screen.queryByTestId("security-logs-source-skipped")).toBeNull();
   });
 
-  test("a check that fell more than a day behind names the logs it skipped", async () => {
+  test("checks that did not read everything say when what they left out arrived", async () => {
     const from: string = "2026-10-17T06:00:00.000Z";
     const to: string = "2026-10-18T12:00:00.000Z";
     stored = [
@@ -504,9 +505,9 @@ describe("Your logs", () => {
     expect(
       screen.getByTestId("security-logs-source-skipped"),
     ).toHaveTextContent(
-      `The checks fell more than a day behind and skipped the logs that arrived between ${OneUptimeDate.getDateAsLocalFormattedString(
+      `The checks did not read everything that arrived between ${OneUptimeDate.getDateAsLocalFormattedString(
         new Date(from),
-      )} and ${OneUptimeDate.getDateAsLocalFormattedString(new Date(to))}.`,
+      )} and ${OneUptimeDate.getDateAsLocalFormattedString(new Date(to))}: OneUptime had fallen too far behind.`,
     );
     // It caught up to the present: nothing left part way.
     expect(
@@ -528,6 +529,48 @@ describe("Your logs", () => {
     await renderCard();
 
     expect(screen.queryByTestId("security-logs-source-skipped")).toBeNull();
+  });
+
+  // More threats came at once than one check opens cases for (#17771).
+  test("threats that wait to open their cases are told, how many and since when", async () => {
+    stored = [
+      source({
+        lastScannedAt: new Date(NOW.getTime() - 60_000),
+        lastScanResult: {
+          logsRead: 40,
+          eventsFound: 0,
+          byFormat: {},
+          waitingForCase: {
+            count: 42,
+            since: "2026-10-19T11:55:00.000Z",
+            leftOut: 0,
+          },
+        },
+      }),
+    ];
+    await renderCard();
+
+    expect(screen.getByTestId(THREATS_WAITING_TEST_ID)).toHaveTextContent(
+      /^42 threats wait to open their cases\. The first came 5 minutes ago\. OneUptime opens them minute by minute, the most severe first\.$/,
+    );
+
+    // Turned off, nothing is read, and the card says nothing of its last check.
+    await flip();
+
+    expect(theSwitch()).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByTestId(THREATS_WAITING_TEST_ID)).toBeNull();
+  });
+
+  test("no threat waits: nothing is said of any", async () => {
+    stored = [
+      source({
+        lastScannedAt: new Date(NOW.getTime() - 60_000),
+        lastScanResult: { logsRead: 40, eventsFound: 3, byFormat: { sudo: 3 } },
+      }),
+    ];
+    await renderCard();
+
+    expect(screen.queryByTestId(THREATS_WAITING_TEST_ID)).toBeNull();
   });
 
   test("a check that failed says so, with the reason", async () => {
@@ -554,7 +597,7 @@ describe("Your logs", () => {
     expect(theSwitch()).toHaveAttribute("aria-checked", "false");
   });
 
-  test("whoever may not turn it on finds the switch locked, and pressing it saves nothing", async () => {
+  test("whoever may not turn it on finds the switch locked, sees why, and pressing it saves nothing", async () => {
     jest.spyOn(PermissionGate, "check").mockReturnValue({
       isAllowed: false,
       disabledReason: "You need Security Admin to change this.",
@@ -564,10 +607,36 @@ describe("Your logs", () => {
     });
 
     expect(theSwitch()).toHaveAttribute("aria-disabled", "true");
+    expect(
+      await screen.findByTestId("security-logs-source-disabled-reason"),
+    ).toHaveTextContent("You need Security Admin to change this.");
 
     await flip();
 
     expect(ModelAPI.create).not.toHaveBeenCalled();
+  });
+
+  test("shows Watching, Off and Failed status pills beside the switch title", async () => {
+    await renderCard();
+    expect(screen.getByTestId("security-logs-source-pill")).toHaveTextContent(
+      "Off",
+    );
+
+    cleanup();
+    stored = [source({ isEnabled: true })];
+    await renderCard();
+    expect(screen.getByTestId("security-logs-source-pill")).toHaveTextContent(
+      "Watching",
+    );
+
+    cleanup();
+    stored = [
+      source({ isEnabled: true, lastError: "ClickHouse did not answer." }),
+    ];
+    await renderCard();
+    expect(screen.getByTestId("security-logs-source-pill")).toHaveTextContent(
+      "Failed",
+    );
   });
 });
 

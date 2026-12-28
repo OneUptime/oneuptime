@@ -5,8 +5,8 @@ import { DOMWindow, JSDOM, VirtualConsole } from "jsdom";
 import path from "path";
 
 /*
- * The docs' diagram script - the <script type="module"> in
- * App/FeatureSet/Docs/Views/Partials/Head.ejs - run in jsdom against a
+ * The docs' diagram script - App/FeatureSet/Docs/Static/js/diagrams.js, the
+ * module the docs' head links (#12600) - run in jsdom against a
  * stand-in for mermaid. jsdom lays nothing out, so mermaid itself cannot
  * draw here; the offline Playwright suite (E2E/Diagrams) draws with the real
  * one. This pins what the page does around it: where mermaid draws, what a
@@ -30,6 +30,15 @@ const HEAD_TEMPLATE: string = path.join(
   "Partials",
   "Head.ejs",
 );
+const DIAGRAM_SCRIPT: string = path.join(
+  DOCS_ROOT,
+  "Static",
+  "js",
+  "diagrams.js",
+);
+// How the head links it: a module, by its content's address where the server gives one.
+const DIAGRAM_MODULE_TAG: RegExp =
+  /<script type="module" src="\/docs\/static\/js\/diagrams\.js(?:\?v=[0-9a-f]{12})?"><\/script>/g;
 const MERMAID_IMPORT: string =
   "await import('/oneuptime-assets/mermaid/mermaid.mjs')";
 const NOTE_META: RegExp =
@@ -40,7 +49,7 @@ const SEQUENCE: string = "sequenceDiagram\n  Alice->>Bob: Hello Bob";
 // Does not parse.
 const BROKEN: string = "graph LR\n  A -->";
 const ENGLISH_NOTE: string = "This diagram could not be drawn.";
-// How the docs lay out a sequence diagram (Head.ejs).
+// How the docs lay out a sequence diagram (diagrams.js).
 const SEQUENCE_LAYOUT: {
   diagramMarginX: number;
   actorMargin: number;
@@ -78,22 +87,14 @@ const renderHead: (lang: string) => string = (lang: string): string => {
 };
 
 /*
- * The diagram module's code, with its import of the mermaid build pointed at
- * the stand-in, as the body of an async function: a module may await at its
- * top level, and the test waits for it to finish.
+ * The diagram module the head links, with its import of the mermaid build
+ * pointed at the stand-in, as the body of an async function: a module may
+ * await at its top level, and the test waits for it to finish.
  */
 const diagramScriptOf: (head: string) => string = (head: string): string => {
-  const modules: Array<string> = (
-    head.match(/<script type="module">[\s\S]*?<\/script>/g) || []
-  ).filter((script: string): boolean => {
-    return script.includes("/oneuptime-assets/mermaid/");
-  });
+  expect(head.match(DIAGRAM_MODULE_TAG) || []).toHaveLength(1);
 
-  expect(modules).toHaveLength(1);
-
-  const code: string = (modules[0] as string)
-    .replace(/^<script type="module">/, "")
-    .replace(/<\/script>$/, "");
+  const code: string = fs.readFileSync(DIAGRAM_SCRIPT, "utf8");
 
   expect(code).toContain(MERMAID_IMPORT);
 
@@ -177,7 +178,27 @@ interface OpenOptions {
   withoutNoteText?: boolean;
   mermaidMissing?: boolean;
   render?: RenderBehaviour;
+  // The page's web fonts, settled when this does (jsdom has no document.fonts).
+  fontsReady?: Promise<void>;
 }
+
+/*
+ * The theme a draw is in. The docs draw on mermaid's "base" theme, in the
+ * light or the dark of their own colours (diagrams.js).
+ */
+const themeOf: (config: Record<string, unknown>) => string = (
+  config: Record<string, unknown>,
+): string => {
+  const variables: { darkMode?: unknown } | undefined = config[
+    "themeVariables"
+  ] as { darkMode?: unknown } | undefined;
+
+  if (config["theme"] === "base" && variables) {
+    return variables.darkMode === true ? "dark" : "light";
+  }
+
+  return String(config["theme"]);
+};
 
 let opened: DocsPage | null = null;
 
@@ -241,7 +262,7 @@ const openDocsPage: (
   } = {
     initialize: (config: Record<string, unknown>): void => {
       initialized.push(config);
-      theme = String(config["theme"]);
+      theme = themeOf(config);
     },
     render: (
       id: string,
@@ -266,6 +287,13 @@ const openDocsPage: (
       return render(call, window);
     },
   };
+
+  if (options.fontsReady) {
+    Object.defineProperty(window.document, "fonts", {
+      configurable: true,
+      value: { ready: options.fontsReady },
+    });
+  }
 
   Object.defineProperty(window, "__loadMermaid", {
     configurable: true,
@@ -306,7 +334,7 @@ const openDocsPage: (
         window.document.querySelectorAll<HTMLElement>(".docs-diagram__note"),
       );
     },
-    // What the docs' theme switch does (Docs/Views/Partials/Scripts.ejs).
+    // What the docs' theme switch does (Docs/Static/js/docs.js).
     switchTheme: (dark: boolean): void => {
       window.document.documentElement.classList.toggle("dark", dark);
       window.dispatchEvent(new window.Event("docs:themechange"));
@@ -464,10 +492,93 @@ describe("the docs' diagram script", () => {
       {
         startOnLoad: false,
         suppressErrorRendering: true,
-        theme: "default",
+        theme: "base",
+        themeVariables: expect.objectContaining({ darkMode: false }),
         sequence: SEQUENCE_LAYOUT,
       },
     ]);
+  });
+
+  /*
+   * mermaid's stock themes drew the docs' diagrams in yellow and lavender
+   * with grey patches behind every label. The docs draw on its "base"
+   * theme in their own colours: the diagram box's ground under each label,
+   * in Inter, the page's font, which mermaid measures every label in.
+   */
+  test("draws in the docs' own colours, each label on the diagram box's ground, light and dark", async () => {
+    const page: DocsPage = await openDocsPage([FLOWCHART]);
+
+    page.switchTheme(true);
+    await settle();
+
+    const [light, dark] = page.initialized.map(
+      (config: Record<string, unknown>): Record<string, unknown> => {
+        return config["themeVariables"] as Record<string, unknown>;
+      },
+    ) as [Record<string, unknown>, Record<string, unknown>];
+
+    expect(light["darkMode"]).toBe(false);
+    expect(dark["darkMode"]).toBe(true);
+
+    const stylesheet: string = fs.readFileSync(
+      path.join(DOCS_ROOT, "Static", "css", "style.css"),
+      "utf8",
+    );
+    const boxGround: (block: RegExp) => string = (block: RegExp): string => {
+      const tokens: string = (stylesheet.match(block) || [""])[0];
+      const ground: RegExpMatchArray | null = tokens.match(
+        /--docs-bg-raised:\s*(#[0-9a-f]{6})/i,
+      );
+
+      expect(ground).not.toBeNull();
+
+      return (ground as RegExpMatchArray)[1]!.toLowerCase();
+    };
+
+    expect(light["edgeLabelBackground"]).toBe(boxGround(/:root\s*\{[^}]*\}/));
+    expect(dark["edgeLabelBackground"]).toBe(
+      boxGround(/html\.dark\s*\{[^}]*\}/),
+    );
+
+    for (const colours of [light, dark]) {
+      expect(colours["background"]).toBe(colours["edgeLabelBackground"]);
+      expect(String(colours["fontFamily"])).toMatch(/^Inter,/);
+      // Colours mermaid can work others out from: six-digit hex, nothing else.
+      for (const [name, value] of Object.entries(colours)) {
+        if (name === "darkMode" || name === "fontFamily") {
+          continue;
+        }
+        expect([name, value]).toEqual([
+          name,
+          expect.stringMatching(/^#[0-9a-f]{6}$/),
+        ]);
+      }
+    }
+
+    // Not mermaid's stock lavender boxes, in either theme.
+    expect(light["mainBkg"]).not.toBe("#ececff");
+    expect(dark["mainBkg"]).not.toBe("#1f2020");
+  });
+
+  test("waits for the page's fonts before it draws, so a label is measured in the font it is drawn in", async () => {
+    let fontsIn: boolean = false;
+    const drawnWithFontsIn: Array<boolean> = [];
+
+    const page: DocsPage = await openDocsPage([FLOWCHART, SEQUENCE], {
+      fontsReady: new Promise((resolve: () => void) => {
+        setTimeout(() => {
+          fontsIn = true;
+          resolve();
+        }, 20);
+      }),
+      render: (call: RenderCall, window: DOMWindow): Promise<RenderResult> => {
+        drawnWithFontsIn.push(fontsIn);
+        return drawsWhatParses(call, window);
+      },
+    });
+
+    expect(drawnWithFontsIn).toEqual([true, true]);
+    expect(page.errors).toEqual([]);
   });
 
   /*
@@ -499,7 +610,9 @@ describe("the docs' diagram script", () => {
     expect(
       2 * layout.diagramMarginX + 3 * layout.width + 2 * layout.actorMargin,
     ).toBeLessThanOrEqual(590);
-    expect(page.initialized[1]?.["theme"]).toBe("dark");
+    expect(themeOf(page.initialized[1] as Record<string, unknown>)).toBe(
+      "dark",
+    );
   });
 
   test("shows a diagram that does not parse as its source, under one short note, and draws the rest", async () => {
@@ -543,8 +656,8 @@ describe("the docs' diagram script", () => {
         return [call.id, call.theme];
       }),
     ).toEqual([
-      ["docs-diagram-1-0", "default"],
-      ["docs-diagram-1-1", "default"],
+      ["docs-diagram-1-0", "light"],
+      ["docs-diagram-1-1", "light"],
       // The second draw does not try the one that did not parse again.
       ["docs-diagram-2-1", "dark"],
     ]);

@@ -6,6 +6,11 @@ import { elevation, radius, spacing, typography } from "../theme/tokens";
 interface Segment<T extends string> {
   key: T;
   label: string;
+  /*
+   * How many the segment holds, drawn after the label and quieter than it.
+   * A screen reader hears "Needs cover (1)".
+   */
+  count?: number;
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -50,6 +55,10 @@ export default function SegmentedControl<T extends string>({
     >
       {segments.map((segment: Segment<T>) => {
         const isActive: boolean = segment.key === selected;
+        const spokenLabel: string =
+          segment.count === undefined
+            ? segment.label
+            : `${segment.label} (${segment.count})`;
         return (
           <Pressable
             key={segment.key}
@@ -61,7 +70,7 @@ export default function SegmentedControl<T extends string>({
              * which list is under them.
              */
             accessibilityRole="tab"
-            accessibilityLabel={segment.label}
+            accessibilityLabel={spokenLabel}
             accessibilityState={{ selected: isActive }}
             aria-selected={isActive}
             onPress={() => {
@@ -85,17 +94,35 @@ export default function SegmentedControl<T extends string>({
               };
             }}
           >
+            {/*
+             * 13 points, as the system draws a segmented control: a label of
+             * three fits on one line of a phone, and the chosen one is told
+             * apart by its card and a semibold face.
+             */}
             <Text
+              numberOfLines={2}
               style={{
-                ...typography.subhead,
+                ...typography.footnote,
                 textAlign: "center",
-                fontWeight: isActive ? "700" : "500",
+                fontWeight: isActive ? "600" : "500",
                 color: isActive
                   ? theme.colors.textPrimary
                   : theme.colors.textSecondary,
               }}
             >
               {segment.label}
+              {segment.count === undefined ? null : (
+                <Text
+                  testID={`segment-${segment.key}-count`}
+                  style={{
+                    fontWeight: "500",
+                    color: theme.colors.textTertiary,
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {` ${segment.count}`}
+                </Text>
+              )}
             </Text>
           </Pressable>
         );

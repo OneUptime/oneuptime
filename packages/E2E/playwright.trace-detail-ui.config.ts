@@ -1,6 +1,12 @@
 import { defineConfig, devices } from "@playwright/test";
 import path from "path";
 
+/*
+ * TRACE_DETAIL_FIXTURE_PORT moves the fixture off 4231: the server and this
+ * config alike (Tests/Ops/E2EConfigsReadTheirFixturePorts.test.js).
+ */
+const port: string = process.env["TRACE_DETAIL_FIXTURE_PORT"] || "4231";
+
 export default defineConfig({
   testDir: "./TraceDetail",
   testMatch: "*.spec.ts",
@@ -23,7 +29,7 @@ export default defineConfig({
   use: {
     // One zone whatever the machine's (Tests/Ops/E2EConfigsPinTheirZone.test.js).
     timezoneId: "UTC",
-    baseURL: "http://127.0.0.1:4231",
+    baseURL: `http://127.0.0.1:${port}`,
     locale: "en-GB",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
@@ -31,7 +37,7 @@ export default defineConfig({
   webServer: {
     command: "node TraceDetail/Fixture/server.js",
     cwd: path.resolve(__dirname),
-    url: "http://127.0.0.1:4231",
+    url: `http://127.0.0.1:${port}`,
     timeout: 300000,
     reuseExistingServer: !process.env["CI"],
   },

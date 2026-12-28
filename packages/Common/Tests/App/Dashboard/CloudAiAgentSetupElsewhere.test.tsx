@@ -396,6 +396,12 @@ describe("Run the agent somewhere else, in English", () => {
       image: IMAGE,
       writeAccount: "oneuptime-ai-agent-write",
     });
+    // The release this OneUptime runs, never the newest (#13276).
+    for (const provider of CLOUDS) {
+      expect(getCloudAiAgentElsewhereValues(provider, "18.3.0")["image"]).toBe(
+        "docker.io/oneuptime/resource-ai-agent:18.3.0",
+      );
+    }
 
     for (const provider of CLOUDS) {
       const texts: CloudAiAgentElsewhereTexts =

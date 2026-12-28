@@ -97,6 +97,8 @@ Kriterien entscheiden, wann die Zone als online, beeinträchtigt oder offline gi
 | **DNSSEC-Resolver-Konsens (AD-Flag)** | **Wahr**, **Falsch** | Jeder Resolver unter **Resolver** liefert das AD-Flag. |
 | **DNSSEC-Nameserver sind konsistent** | **Wahr**, **Falsch** | Jeder autoritative Nameserver antwortet mit derselben SOA-Seriennummer. Immer **Wahr**, solange **Konsistenz der Nameserver prüfen** ausgeschaltet ist. |
 
+Eine Prüfung, die fehlschlägt, etwa weil ihr die Zeit ausgeht, hat die Zone nicht gelesen. **DNSSEC-Kette ist gültig** ist dann **Falsch**, und der Vorfall sagt, warum die Prüfung fehlgeschlagen ist; die anderen Filter treffen weder bei **Wahr** noch bei **Falsch** zu.
+
 Bei zwei oder mehr Filtern entscheidet **Abgleichsbedingung**, ob **Alle** zutreffen müssen oder **Beliebig** einer genügt. Die **Aktionen** eines Kriteriums legen fest, was es tut: den Monitorstatus ändern, eine Warnung erstellen, einen Vorfall melden oder mehreres davon.
 
 ### Standardkriterien

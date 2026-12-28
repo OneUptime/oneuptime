@@ -101,6 +101,8 @@ import ResultTotalUtil, {
 } from "../../Utils/Telemetry/ResultTotal";
 import { TelemetryLoadError } from "../../Utils/Telemetry/TelemetryLoadError";
 import TelemetryLoadErrorMessage from "../TelemetryViewer/components/TelemetryLoadErrorMessage";
+import TelemetryLivePausedBanner from "../TelemetryViewer/components/TelemetryLivePausedBanner";
+import { hasOpenModalDialog } from "../../Utils/GlobalKeyboardShortcut";
 import ErrorSentence from "../ErrorMessage/ErrorSentence";
 import {
   TelemetryServicesOnPage,
@@ -143,10 +145,12 @@ export interface ComponentProps {
   histogramError?: TelemetryLoadError | undefined;
   onRetryHistogram?: (() => void) | undefined;
   /*
-   * Facets whose counts the server stopped at the time limit, and why the
-   * facets did not load at all: the sidebar says so.
+   * Facets whose counts the server stopped at the time limit, those it could
+   * not count for another reason, and why the facets did not load at all: the
+   * sidebar says so.
    */
   timedOutFacets?: Array<string> | undefined;
+  failedFacets?: Record<string, string> | undefined;
   facetError?: TelemetryLoadError | undefined;
   onRetryFacets?: (() => void) | undefined;
   showFilters?: boolean | undefined;
@@ -267,6 +271,19 @@ export interface ComponentProps {
   onClearAllFilters?: (() => void) | undefined;
   valueSuggestions?: Record<string, Array<string>> | undefined;
   onFieldValueSelect?: ((fieldKey: string, value: string) => void) | undefined;
+  onFieldValueExclude?: ((fieldKey: string, value: string) => void) | undefined;
+  /*
+   * Controlled search query string (used when the host mirrors search state to
+   * the URL). Unset, the viewer manages its own search input state.
+   */
+  searchQuery?: string | undefined;
+  onSearchQueryChange?: ((query: string) => void) | undefined;
+  onSearchSubmit?: ((query: string) => void) | undefined;
+  /*
+   * Notifies the host whenever a log details panel is opened or closed so live
+   * tailing can auto-pause while inspecting.
+   */
+  onInspectingChange?: ((isInspecting: boolean) => void) | undefined;
   timeRange?: RangeStartAndEndDateTime | undefined;
   onTimeRangeChange?: ((value: RangeStartAndEndDateTime) => void) | undefined;
   selectedColumns?: Array<string> | undefined;
@@ -318,6 +335,11 @@ export interface ComponentProps {
    * (HashedAddressSearchNote). Empty or left out, nothing is said.
    */
   hashedAddresses?: Array<string> | undefined;
+  /*
+   * What the chart and the counts are not narrowed by though the list is:
+   * said under the chart. Left out, nothing is said.
+   */
+  chartNote?: string | undefined;
 }
 
 export type LogsSortField = LogsTableSortField;
@@ -599,7 +621,20 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [filterData, setFilterData] = useState<Query<Log>>(props.filterData);
-  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [internalSearchQuery, setInternalSearchQuery] = useState<string>(
+    props.searchQuery || "",
+  );
+  const searchQuery: string =
+    props.searchQuery !== undefined ? props.searchQuery : internalSearchQuery;
+  const handleSearchQueryChange: (nextQuery: string) => void = useCallback(
+    (nextQuery: string): void => {
+      if (props.searchQuery === undefined) {
+        setInternalSearchQuery(nextQuery);
+      }
+      props.onSearchQueryChange?.(nextQuery);
+    },
+    [props.searchQuery, props.onSearchQueryChange],
+  );
 
   /*
    * The project's attribute keys: the `@` dropdown's list, the column
@@ -663,9 +698,19 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
   );
 
   const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
+  const [pinnedSelectedLog, setPinnedSelectedLog] = useState<{
+    id: string;
+    log: Log;
+  } | null>(null);
   const [focusedRowIndex, setFocusedRowIndex] = useState<number>(-1);
   const searchBarRef: React.RefObject<LogSearchBarRef> =
     useRef<LogSearchBarRef>(null!);
+  const listCardRef: React.RefObject<HTMLDivElement> = useRef<HTMLDivElement>(
+    null!,
+  );
+  const [isScrolledAway, setIsScrolledAway] = useState<boolean>(false);
+  const [localLiveResumeOverride, setLocalLiveResumeOverride] =
+    useState<boolean>(false);
 
   const [internalPage, setInternalPage] = useState<number>(1);
   const [internalPageSize, setInternalPageSize] =
@@ -849,18 +894,120 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     }
   }, [shouldClientPaginate, props.page, internalPage, totalPages]);
 
-  useEffect(() => {
+  const isSelectedLogInDisplayed: boolean = useMemo(() => {
     if (!selectedLogId) {
+      return false;
+    }
+
+    return displayedLogs.some((log: Log, index: number): boolean => {
+      return resolveLogIdentifier(log, index) === selectedLogId;
+    });
+  }, [displayedLogs, selectedLogId]);
+
+  const isInspectingLog: boolean =
+    selectedLogId !== null || Boolean(props.openedLog?.log);
+
+  const onInspectingChangeRef: React.MutableRefObject<
+    ((isInspecting: boolean) => void) | undefined
+  > = useRef<((isInspecting: boolean) => void) | undefined>(
+    props.onInspectingChange,
+  );
+  onInspectingChangeRef.current = props.onInspectingChange;
+
+  useEffect(() => {
+    onInspectingChangeRef.current?.(isInspectingLog);
+    if (!isInspectingLog) {
+      setLocalLiveResumeOverride(false);
+    }
+  }, [isInspectingLog]);
+
+  const isLiveOn: boolean = Boolean(props.liveOptions?.isLive);
+  const onScrollPauseChangeRef: React.MutableRefObject<
+    ((isPaused: boolean) => void) | undefined
+  > = useRef<((isPaused: boolean) => void) | undefined>(
+    props.liveOptions?.onScrollPauseChange,
+  );
+  onScrollPauseChangeRef.current = props.liveOptions?.onScrollPauseChange;
+
+  useEffect(() => {
+    if (!isLiveOn) {
+      setIsScrolledAway(false);
+      setLocalLiveResumeOverride(false);
+      onScrollPauseChangeRef.current?.(false);
       return;
     }
 
-    const stillExists: boolean = displayedLogs.some(
-      (log: Log, index: number) => {
+    const handleScroll: () => void = (): void => {
+      const card: HTMLDivElement | null = listCardRef.current;
+      const scrolledPastTop: boolean = Boolean(
+        card &&
+          typeof card.getBoundingClientRect === "function" &&
+          card.getBoundingClientRect().top < -48 &&
+          typeof window !== "undefined" &&
+          window.scrollY > 48,
+      );
+
+      setIsScrolledAway((prev: boolean): boolean => {
+        if (prev !== scrolledPastTop) {
+          onScrollPauseChangeRef.current?.(scrolledPastTop);
+          if (!scrolledPastTop) {
+            setLocalLiveResumeOverride(false);
+          }
+        }
+        return scrolledPastTop;
+      });
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+    };
+  }, [isLiveOn]);
+
+  const isEffectiveLiveAutoPaused: boolean = Boolean(
+    props.liveOptions?.isLive &&
+      (props.liveOptions.isAutoPaused !== undefined
+        ? props.liveOptions.isAutoPaused
+        : !localLiveResumeOverride && (isInspectingLog || isScrolledAway)),
+  );
+
+  const handleLiveResume: () => void = useCallback((): void => {
+    setIsScrolledAway(false);
+    setLocalLiveResumeOverride(true);
+    onScrollPauseChangeRef.current?.(false);
+    const card: HTMLDivElement | null = listCardRef.current;
+    if (card && typeof card.scrollIntoView === "function") {
+      card.scrollIntoView({ block: "start" });
+    }
+    props.liveOptions?.onResume?.();
+  }, [props.liveOptions]);
+
+  useEffect(() => {
+    if (!selectedLogId) {
+      setPinnedSelectedLog(null);
+      return;
+    }
+
+    /*
+     * Keep an open log details panel pinned when displayedLogs refreshes (e.g.
+     * during live tailing or an in-flight poll) so the panel never slams shut
+     * mid-read. Update the pinned reference if the row is still on screen.
+     */
+    const matchingIndex: number = displayedLogs.findIndex(
+      (log: Log, index: number): boolean => {
         return resolveLogIdentifier(log, index) === selectedLogId;
       },
     );
 
-    if (!stillExists) {
+    if (matchingIndex >= 0) {
+      setPinnedSelectedLog({
+        id: selectedLogId,
+        log: displayedLogs[matchingIndex]!,
+      });
+      return;
+    }
+
+    if (!pinnedSelectedLog || pinnedSelectedLog.id !== selectedLogId) {
       setSelectedLogId(null);
     }
   }, [displayedLogs, selectedLogId]);
@@ -1096,67 +1243,72 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     entityNameMap,
   ]);
 
-  const handleSearchSubmit: () => void = useCallback((): void => {
-    const queryFilter: Record<string, unknown> = queryStringToFilter(
-      searchQuery,
-    ) as Record<string, unknown>;
+  const handleSearchSubmit: (search?: string) => void = useCallback(
+    (search: string = searchQuery): void => {
+      const queryFilter: Record<string, unknown> = queryStringToFilter(
+        search,
+      ) as Record<string, unknown>;
 
-    const applySearch: () => void = (): void => {
-      const mergedFilter: Query<Log> = {
-        ...filterData,
-        ...queryFilter,
-      } as Query<Log>;
+      const applySearch: () => void = (): void => {
+        const mergedFilter: Query<Log> = {
+          ...filterData,
+          ...queryFilter,
+        } as Query<Log>;
 
-      setServiceSearchError("");
-      resetPage();
-      setSelectedLogId(null);
-      props.onFilterChanged(mergedFilter);
-    };
+        setServiceSearchError("");
+        resetPage();
+        setSelectedLogId(null);
+        setPinnedSelectedLog(null);
+        props.onSearchSubmit?.(search);
+        props.onFilterChanged(mergedFilter);
+      };
 
-    // Resolve human-readable service name to UUID if needed
-    if (
-      !queryFilter["primaryEntityId"] ||
-      typeof queryFilter["primaryEntityId"] !== "string"
-    ) {
-      applySearch();
-      return;
-    }
-
-    const serviceName: string = queryFilter["primaryEntityId"] as string;
-    const resolvedId: string | undefined = resolveServiceNameToId(
-      serviceName,
-      serviceMap,
-      primaryEntitySuggestions.labelToId,
-    );
-
-    if (resolvedId || ObjectID.isValidUUID(serviceName.trim())) {
-      queryFilter["primaryEntityId"] = resolvedId || serviceName.trim();
-      applySearch();
-      return;
-    }
-
-    // A name the page has not read: looked up on the server.
-    lookUpTypedService({
-      name: serviceName,
-      apply: (id: string | undefined): void => {
-        if (id) {
-          queryFilter["primaryEntityId"] = id;
-        }
-
+      // Resolve human-readable service name to UUID if needed
+      if (
+        !queryFilter["primaryEntityId"] ||
+        typeof queryFilter["primaryEntityId"] !== "string"
+      ) {
         applySearch();
-      },
-      retry: (): void => {
-        handleSearchSubmit();
-      },
-    });
-  }, [
-    searchQuery,
-    serviceMap,
-    primaryEntitySuggestions,
-    filterData,
-    resetPage,
-    props,
-  ]);
+        return;
+      }
+
+      const serviceName: string = queryFilter["primaryEntityId"] as string;
+      const resolvedId: string | undefined = resolveServiceNameToId(
+        serviceName,
+        serviceMap,
+        primaryEntitySuggestions.labelToId,
+      );
+
+      if (resolvedId || ObjectID.isValidUUID(serviceName.trim())) {
+        queryFilter["primaryEntityId"] = resolvedId || serviceName.trim();
+        applySearch();
+        return;
+      }
+
+      // A name the page has not read: looked up on the server.
+      lookUpTypedService({
+        name: serviceName,
+        apply: (id: string | undefined): void => {
+          if (id) {
+            queryFilter["primaryEntityId"] = id;
+          }
+
+          applySearch();
+        },
+        retry: (): void => {
+          handleSearchSubmit(search);
+        },
+      });
+    },
+    [
+      searchQuery,
+      serviceMap,
+      primaryEntitySuggestions,
+      filterData,
+      resetPage,
+      props,
+    ],
+  );
 
   // Scroll focused row into view
   useEffect(() => {
@@ -1189,13 +1341,16 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
 
       // Ctrl+Enter applies filters even when search bar is focused
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        if (hasOpenModalDialog(document)) {
+          return;
+        }
         e.preventDefault();
         handleSearchSubmit();
         return;
       }
 
-      // Skip other shortcuts when an input is focused
-      if (isInputFocused) {
+      // Skip other shortcuts when an input is focused or a modal dialog is open
+      if (isInputFocused || hasOpenModalDialog(document)) {
         return;
       }
 
@@ -1220,6 +1375,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
         }
         if (selectedLogId) {
           setSelectedLogId(null);
+          setPinnedSelectedLog(null);
         }
         return;
       }
@@ -1284,8 +1440,10 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
           const rowId: string = resolveLogIdentifier(log, focusedRowIndex);
           setSelectedLogId((currentSelected: string | null) => {
             if (currentSelected === rowId) {
+              setPinnedSelectedLog(null);
               return null;
             }
+            setPinnedSelectedLog({ id: rowId, log });
             return rowId;
           });
         }
@@ -1317,6 +1475,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     }
 
     setSelectedLogId(null);
+    setPinnedSelectedLog(null);
   };
 
   const handlePageSizeChange: (size: number) => void = (size: number): void => {
@@ -1330,6 +1489,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
 
     resetPage();
     setSelectedLogId(null);
+    setPinnedSelectedLog(null);
   };
 
   const handleSortChange: (field: LogsTableSortField) => void = (
@@ -1349,6 +1509,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
 
     resetPage();
     setSelectedLogId(null);
+    setPinnedSelectedLog(null);
   };
 
   /*
@@ -1472,6 +1633,74 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     lookUpTypedService,
   ]);
 
+  /*
+   * Mirror onFieldValueSelect for negated search tokens and attribute Exclude
+   * actions: resolve service names to UUIDs before calling onFieldValueExclude.
+   */
+  const handleFieldValueExcludeWithServiceResolve:
+    | ((fieldKey: string, value: string) => void)
+    | undefined = useMemo(() => {
+    if (!props.onFieldValueExclude) {
+      return undefined;
+    }
+
+    const exclude: (fieldKey: string, value: string) => void = (
+      fieldKey: string,
+      value: string,
+    ): void => {
+      if (fieldKey === "service") {
+        const resolvedId: string | undefined = resolveServiceNameToId(
+          value,
+          serviceMap,
+          primaryEntitySuggestions.labelToId,
+        );
+
+        if (resolvedId) {
+          props.onFieldValueExclude!(fieldKey, resolvedId);
+          return;
+        }
+
+        if (!ObjectID.isValidUUID(value.trim())) {
+          lookUpTypedService({
+            name: value,
+            apply: (id: string | undefined): void => {
+              props.onFieldValueExclude!(fieldKey, id || value);
+            },
+            retry: (): void => {
+              exclude(fieldKey, value);
+            },
+          });
+          return;
+        }
+      }
+
+      props.onFieldValueExclude!(fieldKey, value);
+    };
+
+    return exclude;
+  }, [
+    props.onFieldValueExclude,
+    serviceMap,
+    primaryEntitySuggestions,
+    lookUpTypedService,
+  ]);
+
+  const handleExcludeByAttribute:
+    | ((key: string, value: string) => void)
+    | undefined = useMemo(() => {
+    if (handleFieldValueExcludeWithServiceResolve) {
+      return handleFieldValueExcludeWithServiceResolve;
+    }
+
+    if (props.onFacetExclude) {
+      return (key: string, value: string): void => {
+        props.onFacetExclude!(`attributes.${key}`, value);
+      };
+    }
+
+    return undefined;
+  }, [handleFieldValueExcludeWithServiceResolve, props.onFacetExclude]);
+
   const selectedColumns: Array<string> = props.selectedColumns
     ? normalizeLogsTableColumns(props.selectedColumns)
     : internalSelectedColumns;
@@ -1577,7 +1806,14 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     onExportJSON: () => {
       exportLogs(displayedLogs, LogExportFormat.JSON, selectedColumns);
     },
-    ...(props.liveOptions ? { liveOptions: props.liveOptions } : {}),
+    ...(props.liveOptions
+      ? {
+          liveOptions: {
+            ...props.liveOptions,
+            isAutoPaused: isEffectiveLiveAutoPaused,
+          },
+        }
+      : {}),
     ...(props.timeRange && viewerZoom.onTimeRangeChange
       ? {
           timeRange: props.timeRange,
@@ -1653,10 +1889,11 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
             ref={searchBarRef}
             logAttributes={logAttributes}
             searchQuery={searchQuery}
-            onSearchQueryChange={setSearchQuery}
+            onSearchQueryChange={handleSearchQueryChange}
             onSearchSubmit={handleSearchSubmit}
             valueSuggestions={resolvedValueSuggestions}
             onFieldValueSelect={handleFieldValueSelectWithServiceResolve}
+            onFieldValueExclude={handleFieldValueExcludeWithServiceResolve}
             isAttributesLoading={attributesLoading}
             isValuesLoading={attributeValues.isLoading}
             valuesError={attributeValues.error}
@@ -1702,6 +1939,10 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
         />
       )}
 
+      {props.chartNote && (
+        <p className="text-xs text-gray-500">{props.chartNote}</p>
+      )}
+
       {/* Main content: analytics view or sidebar + table */}
       {currentViewMode === "analytics" ? (
         <LogsAnalyticsView
@@ -1728,6 +1969,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
               facetData={props.facetData}
               isLoading={props.facetLoading || false}
               timedOutFacets={props.timedOutFacets}
+              failedFacets={props.failedFacets}
               facetError={props.facetError}
               onRetryFacets={props.onRetryFacets}
               showCountsNotice={!props.listError}
@@ -1751,6 +1993,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
           )}
 
           <div
+            ref={listCardRef}
             className="min-w-0 flex-1"
             data-testid={LOGS_VIEWER_LIST_TEST_ID}
           >
@@ -1758,6 +2001,41 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
               {!props.showFilters && (
                 <div className="border-b border-gray-100 bg-gray-50/50 px-4 py-3">
                   <LogsViewerToolbar {...toolbarProps} />
+                </div>
+              )}
+
+              {isEffectiveLiveAutoPaused && (
+                <TelemetryLivePausedBanner onResume={handleLiveResume} />
+              )}
+
+              {pinnedSelectedLog && !isSelectedLogInDisplayed && (
+                <div
+                  className="border-b border-gray-200 bg-gray-50/60 p-3"
+                  data-testid="pinned-log-details-panel"
+                >
+                  <LogDetailsPanel
+                    log={pinnedSelectedLog.log}
+                    serviceMap={drawnServiceMap}
+                    resourceEntityMaps={entityLookupMaps}
+                    entityNameMap={entityNameMap}
+                    onClose={() => {
+                      setSelectedLogId(null);
+                      setPinnedSelectedLog(null);
+                    }}
+                    getEntityRoute={props.getEntityRoute}
+                    getTraceRoute={props.getTraceRoute}
+                    getSpanRoute={props.getSpanRoute}
+                    resolveSpanRoute={props.resolveSpanRoute}
+                    getSessionRoute={props.getSessionRoute}
+                    renderExtraSection={props.renderLogExtraSection}
+                    getLogLink={props.getLogLink}
+                    variant="embedded"
+                    projectId={props.projectId}
+                    onFilterByAttribute={
+                      handleFieldValueSelectWithServiceResolve
+                    }
+                    onExcludeByAttribute={handleExcludeByAttribute}
+                  />
                 </div>
               )}
 
@@ -1786,6 +2064,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                         onFilterByAttribute={
                           handleFieldValueSelectWithServiceResolve
                         }
+                        onExcludeByAttribute={handleExcludeByAttribute}
                       />
                     );
                   }}
@@ -1820,12 +2099,14 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                       ? undefined
                       : props.emptyContentWhenUnfiltered
                   }
-                  onRowClick={(_log: Log, rowId: string) => {
+                  onRowClick={(log: Log, rowId: string) => {
                     setSelectedLogId((currentSelected: string | null) => {
                       if (currentSelected === rowId) {
+                        setPinnedSelectedLog(null);
                         return null;
                       }
 
+                      setPinnedSelectedLog({ id: rowId, log });
                       return rowId;
                     });
                   }}
@@ -1849,6 +2130,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                         entityNameMap={entityNameMap}
                         onClose={() => {
                           setSelectedLogId(null);
+                          setPinnedSelectedLog(null);
                         }}
                         getEntityRoute={props.getEntityRoute}
                         getTraceRoute={props.getTraceRoute}
@@ -1862,6 +2144,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                         onFilterByAttribute={
                           handleFieldValueSelectWithServiceResolve
                         }
+                        onExcludeByAttribute={handleExcludeByAttribute}
                       />
                     );
                   }}

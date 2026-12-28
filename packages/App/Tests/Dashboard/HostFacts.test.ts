@@ -5,9 +5,9 @@ import {
   HOST_DISK_NEAR_FULL_PERCENT,
   HOST_MEMORY_CRITICAL_PERCENT,
   HOST_MEMORY_HIGH_PERCENT,
-  HOST_READINGS_STALE_MS,
   HostHealthRow,
 } from "Common/Types/Host/HostHealth";
+import { SILENT_AFTER_MS } from "Common/Types/Probe/ProbeReadings";
 import {
   HOST_CPU_BUSY_PERCENT,
   HOST_LOAD_QUEUING_PERCENT,
@@ -135,9 +135,7 @@ describe("each bar's number", () => {
     expect(
       getHostUsage({
         row: host({
-          readingsUpdatedAt: new Date(
-            NOW.getTime() - HOST_READINGS_STALE_MS - MINUTE,
-          ),
+          readingsUpdatedAt: new Date(NOW.getTime() - SILENT_AFTER_MS - MINUTE),
         }),
         kind: "cpu",
         now: NOW,

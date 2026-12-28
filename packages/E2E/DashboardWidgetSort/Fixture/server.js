@@ -23,6 +23,7 @@ const {
 } = require("../../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
 const common = path.join(repository, "packages/Common");
@@ -37,14 +38,8 @@ const output =
 const port = Number(process.env.DASHBOARD_WIDGET_SORT_FIXTURE_PORT || 4404);
 
 const template = path.join(publicDashboard, "views/index.ejs");
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
-const inter = path.join(
-  common,
-  "Server/Static/Vendor/fonts/InterVariable.woff2",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
+const inter = path.join(common, "Static/Vendor/fonts/InterVariable.woff2");
 /*
  * What every index.ejs loads after the Tailwind runtime, so a Persian page
  * (?lang=fa) is laid out right to left as production lays it out.
@@ -232,8 +227,8 @@ async function main() {
       return;
     }
 
-    if (url.pathname === "/public-dashboard/assets/fonts/InterVariable.woff2") {
-      send(response, inter, "font/woff2");
+    // Inter, split by script, where the public dashboard's template's partials name it (#12399).
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
 

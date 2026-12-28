@@ -1,5 +1,6 @@
 # The Kubernetes AI agent: the pod that lets OneUptime AI run kubectl on this
-# cluster. On by default, read-only. It must:
+# cluster. Off unless aiAgent.enabled is set (or profile=full), and
+# read-only. It must:
 #
 #   * connect with the SAME API key the collector ships telemetry with and
 #     the SAME cluster name — that pairing is what ties the agent to the
@@ -64,9 +65,21 @@ release:
 templates:
   - templates/ai-agent.yaml
 tests:
-  # ---- On by default ---------------------------------------------------------
+  # ---- On when aiAgent.enabled is set -----------------------------------------
 
-  - it: is on by default, read-only, with its own ServiceAccount, ClusterRole, binding and Deployment
+  # values.yaml has had aiAgent.enabled: false since #11688, and the README,
+  # the docs and the dashboard say so (#12576): a release that takes the
+  # chart's own values gets no agent.
+  - it: renders nothing with the chart's own values
+    set:
+      clusterName: prod-us
+      oneuptime.url: https://oneuptime.example.com
+      oneuptime.apiKey: key-123
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: is read-only when aiAgent.enabled is true, with its own ServiceAccount, ClusterRole, binding and Deployment
     set:
       aiAgent.enabled: true
       clusterName: prod-us
@@ -122,8 +135,8 @@ tests:
           value: ai-agent
 
   # Every install command in the docs, the chart README and the dashboard
-  # spells AI investigations out as --set aiAgent.enabled=true. That must be
-  # exactly the default install: the same four read-only documents, never a
+  # turns AI investigations on with --set aiAgent.enabled=true. That must
+  # render the read-only agent: the same four read-only documents, never a
   # write role or a node role.
   - it: renders the same read-only agent with aiAgent.enabled=true, as every documented install command passes it
     set:
@@ -332,6 +345,8 @@ tests:
                   key: api-key
             - name: ONEUPTIME_KUBERNETES_CLUSTER_NAME
               value: prod-us
+            - name: CLUSTER_NAME
+              value: prod-us
             - name: ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION
               value: "14.1.0"
             - name: ONEUPTIME_KUBECTL_ALLOW_WRITES
@@ -348,6 +363,8 @@ tests:
               value: /tmp
             - name: KUBECACHEDIR
               value: /tmp/kube-cache
+            - name: HEALTH_PORT
+              value: "3876"
             - name: PORT
               value: "3876"
 
@@ -1246,9 +1263,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -1435,12 +1452,12 @@ tests:
       # policy re-check inside it — across every later upgrade.
       - equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:release
+          value: oneuptime/agent:release
       - equal:
           path: spec.template.spec.containers[0].imagePullPolicy
           value: Always
 
-  - it: does not use the chart's appVersion as the agent's tag
+  - it: uses the chart's release appVersion as the agent's tag and pulls IfNotPresent
     chart:
       appVersion: 14.1.0
     set:
@@ -1452,11 +1469,54 @@ tests:
       path: kind
       value: Deployment
     asserts:
-      # A source render carries appVersion 1.0.0; like the chart's other
-      # OneUptime images, the agent tracks `release` unless pinned.
+      # A published chart carries its release's version in appVersion (#13276),
+      # so installing chart 14.1.0 runs oneuptime/agent:14.1.0
+      # instead of drifting ahead to the moving `release` tag.
       - equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:release
+          value: oneuptime/agent:14.1.0
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
+
+  - it: falls back to release for a pre-release chart appVersion
+    chart:
+      appVersion: 18.4.0-rc.1
+    set:
+      aiAgent.enabled: true
+      clusterName: prod-us
+      oneuptime.url: https://oneuptime.example.com
+      oneuptime.apiKey: key-123
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/agent:release
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: Always
+
+  - it: honours an explicit aiAgent.image.tag even when chart appVersion is a release
+    chart:
+      appVersion: 18.3.0
+    set:
+      aiAgent.enabled: true
+      clusterName: prod-us
+      oneuptime.url: https://oneuptime.example.com
+      oneuptime.apiKey: key-123
+      aiAgent.image.tag: 18.2.0
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/agent:18.2.0
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
 
   - it: always pulls the enterprise moving tag too
     set:
@@ -1471,7 +1531,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:enterprise-release
+          value: oneuptime/agent:enterprise-release
       - equal:
           path: spec.template.spec.containers[0].imagePullPolicy
           value: Always
@@ -1489,7 +1549,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:14.1.0
+          value: oneuptime/agent:14.1.0
       - equal:
           path: spec.template.spec.containers[0].imagePullPolicy
           value: IfNotPresent
@@ -1532,14 +1592,14 @@ tests:
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
-      aiAgent.image.repository: registry.example.com/oneuptime/kubernetes-ai-agent
+      aiAgent.image.repository: registry.example.com/oneuptime/agent
     documentSelector:
       path: kind
       value: Deployment
     asserts:
       - equal:
           path: spec.template.spec.containers[0].image
-          value: registry.example.com/oneuptime/kubernetes-ai-agent:release
+          value: registry.example.com/oneuptime/agent:release
 
   - it: rejects a pull policy Kubernetes does not know
     set:
@@ -1619,11 +1679,11 @@ tests:
           path: spec.template.spec.containers[0].resources
           value:
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 25m
+              memory: 32Mi
             limits:
-              cpu: 500m
-              memory: 256Mi
+              cpu: 250m
+              memory: 128Mi
 
   - it: honours an operator's own resources
     set:
@@ -1642,9 +1702,9 @@ tests:
           value:
             requests:
               cpu: 20m
-              memory: 64Mi
+              memory: 32Mi
             limits:
-              cpu: 500m
+              cpu: 250m
               memory: 512Mi
 
   - it: honours an operator who removes the resource requests and limits
@@ -1718,10 +1778,10 @@ tests:
             value: "true"
       # After the chart's own entries: PORT is the chart's last one.
       - equal:
-          path: spec.template.spec.containers[0].env[10].name
+          path: spec.template.spec.containers[0].env[12].name
           value: PORT
       - equal:
-          path: spec.template.spec.containers[0].env[11].name
+          path: spec.template.spec.containers[0].env[13].name
           value: HTTPS_PROXY
       # The chart's own write switch is still there, once, and still false.
       - contains:
@@ -2024,7 +2084,7 @@ tests:
       - documentIndex: 3
         equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:release
+          value: oneuptime/agent:release
       - documentIndex: 3
         equal:
           path: spec.template.spec.containers[0].imagePullPolicy
@@ -2037,11 +2097,11 @@ tests:
           path: spec.template.spec.containers[0].resources
           value:
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 25m
+              memory: 32Mi
             limits:
-              cpu: 500m
-              memory: 256Mi
+              cpu: 250m
+              memory: 128Mi
       - documentIndex: 3
         contains:
           path: spec.template.spec.containers[0].env
@@ -2090,11 +2150,11 @@ tests:
       - documentIndex: 7
         equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:release
+          value: oneuptime/agent:release
       - documentIndex: 7
         equal:
           path: spec.template.spec.containers[0].resources.limits.memory
-          value: 256Mi
+          value: 128Mi
       - documentIndex: 7
         contains:
           path: spec.template.spec.containers[0].env
@@ -2118,17 +2178,17 @@ tests:
       - documentIndex: 3
         equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:release
+          value: oneuptime/agent:release
       - documentIndex: 3
         equal:
           path: spec.template.spec.containers[0].resources
           value:
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 25m
+              memory: 32Mi
             limits:
-              cpu: 500m
-              memory: 256Mi
+              cpu: 250m
+              memory: 128Mi
       - documentIndex: 3
         contains:
           path: spec.template.spec.containers[0].env
@@ -2159,7 +2219,7 @@ tests:
       - documentIndex: 3
         equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:release
+          value: oneuptime/agent:release
       - documentIndex: 3
         contains:
           path: spec.template.spec.containers[0].env
@@ -2217,7 +2277,7 @@ tests:
       - documentIndex: 7
         equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:release
+          value: oneuptime/agent:release
 
   - it: carries a 14.0.x release's scoped write access, node-operations opt-out and proxy env over, but never its Runner image, pull policy or resources
     values:
@@ -2277,7 +2337,7 @@ tests:
       - documentIndex: 6
         equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:release
+          value: oneuptime/agent:release
       - documentIndex: 6
         equal:
           path: spec.template.spec.containers[0].imagePullPolicy
@@ -2287,11 +2347,11 @@ tests:
           path: spec.template.spec.containers[0].resources
           value:
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 25m
+              memory: 32Mi
             limits:
-              cpu: 500m
-              memory: 256Mi
+              cpu: 250m
+              memory: 128Mi
 
   - it: does not carry a stored aiAccess.remediation.enabled over when aiAccess.enabled stayed false
     values:
@@ -2507,10 +2567,10 @@ tests:
           content:
             name: NO_PROXY
           any: true
-      # Only the chart's own eleven entries are left.
+      # Only the chart's own thirteen entries are left.
       - lengthEqual:
           path: spec.template.spec.containers[0].env
-          count: 11
+          count: 13
 
   - it: replaces a stored extraEnv with the aiAgent one rather than merging them
     values:
@@ -2611,7 +2671,7 @@ tests:
       - documentIndex: 3
         equal:
           path: spec.template.spec.containers[0].image
-          value: oneuptime/kubernetes-ai-agent:release
+          value: oneuptime/agent:release
 
   # ---- What AI may do: aiAgent.investigation and aiAgent.fixes ---------------
   #
@@ -2646,7 +2706,7 @@ tests:
             value: "off"
       - lengthEqual:
           path: spec.template.spec.containers[0].env
-          count: 11
+          count: 13
 
   - it: turns fixes on with aiAgent.fixes alone, granting the write RBAC and telling the agent both settings
     set:
@@ -2946,6 +3006,32 @@ tests:
       - failedTemplate:
           errorMessage: "aiAgent.extraEnv must not set ONEUPTIME_AI_FIXES: the chart sets it from aiAgent.fixes so it always matches the RBAC it grants; change that value instead. Remove it from aiAgent.extraEnv."
 
+  - it: refuses an extraEnv that would replace CLUSTER_NAME
+    set:
+      aiAgent.enabled: true
+      clusterName: prod-us
+      oneuptime.url: https://oneuptime.example.com
+      oneuptime.apiKey: key-123
+      aiAgent.extraEnv:
+        - name: CLUSTER_NAME
+          value: other-cluster
+    asserts:
+      - failedTemplate:
+          errorMessage: "aiAgent.extraEnv must not set CLUSTER_NAME: the chart sets it from clusterName. Remove it from aiAgent.extraEnv."
+
+  - it: refuses an extraEnv that would replace HEALTH_PORT
+    set:
+      aiAgent.enabled: true
+      clusterName: prod-us
+      oneuptime.url: https://oneuptime.example.com
+      oneuptime.apiKey: key-123
+      aiAgent.extraEnv:
+        - name: HEALTH_PORT
+          value: "9999"
+    asserts:
+      - failedTemplate:
+          errorMessage: "aiAgent.extraEnv must not set HEALTH_PORT: the chart sets it to the port the health probes use. Remove it from aiAgent.extraEnv."
+
   - it: keeps a release from a chart before aiAccess, upgraded with --reuse-values, unconfigured
     values:
       - values/pre-ai-no-ai-values.yaml
@@ -2959,4 +3045,4 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.containers[0].env
-          count: 11
+          count: 13

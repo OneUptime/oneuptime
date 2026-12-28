@@ -9,7 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,15 +18,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @CanAccessIfCanReadOn("scheduledMaintenance")
 @TenantColumn("projectId")
@@ -75,9 +65,12 @@ import {
 })
 @CrudApiEndpoint(new Route("/scheduled-maintenance-internal-note"))
 @OwnedThrough("scheduledMaintenanceId", ScheduledMaintenance)
-@Entity({
-  name: "ScheduledMaintenanceInternalNote",
-})
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
 @TableMetadata({
   tableName: "ScheduledMaintenanceInternalNote",
   singularName: "Maintenance Event Internal Note",
@@ -118,18 +111,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -153,7 +134,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -161,11 +141,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -197,18 +172,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     title: "Scheduled Maintenance",
     description: "Relation to Maintenance Event this resource belongs to",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -232,18 +195,12 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Scheduled Maintenance ID",
     description: "ID of Scheduled Maintenance this resource belongs to",
     example: "c3d4e5f6-a7b8-9012-cdef-345678901234",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
@@ -276,18 +233,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -317,11 +262,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -360,11 +300,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     example:
       "## Scheduled Maintenance Completed\n\nSuccessfully completed the database upgrade from PostgreSQL 14 to 15. All services were migrated smoothly with zero data loss.\n\n**Summary:**\n- Downtime: 45 minutes (scheduled for 60 minutes)\n- Database upgrade completed\n- All automated tests passed\n- Services restored and monitored for 30 minutes post-maintenance",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public note?: string = undefined;
 
   @ColumnAccessControl({
@@ -402,25 +337,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     description: "Files attached to this note",
     required: false,
   })
-  @ManyToMany(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-    },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceInternalNoteFile",
-    joinColumn: {
-      name: "scheduledMaintenanceInternalNoteId",
-      referencedColumnName: "_id",
-    },
-    inverseJoinColumn: {
-      name: "fileId",
-      referencedColumnName: "_id",
-    },
-  })
   public attachments?: Array<File> = undefined;
 
   @ColumnAccessControl({
@@ -437,7 +353,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -447,11 +362,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     title: "Are Owners Notified",
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 
@@ -476,7 +386,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.LongText,
     title: "Posted from Slack Message ID",
@@ -484,10 +393,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
       "Unique identifier for the Slack message this note was created from (channel_id:message_ts). Used to prevent duplicate notes when multiple users react to the same message.",
     required: false,
     example: "C1234567890:1234567890.123456",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public postedFromSlackMessageId?: string = undefined;
 
@@ -526,11 +431,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     type: TableColumnType.Date,
     example: "2026-10-08T10:07:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public postedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -559,10 +459,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
       authorUserId: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
       postedAt: "2026-10-08T10:07:00.000Z",
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public savedFromChatMessage?: JSONObject = undefined;
 }

@@ -87,8 +87,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Cada tarea etiqueta sus series con `scrape_endpoint: <endpoint>`**, para que OneUptime sepa de qué objetos un lote es la lista completa: así es como un objeto eliminado sale del inventario. Mantén las etiquetas tal como vienen.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **La latencia por volumen y por host conserva tres dimensiones** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); una regla de `metric_relabel_configs` descarta el desglose de QoS, cola, SAN y tiempo de servicio, que multiplica el número de series de una cabina grande. Se conserva el desglose de toda la cabina.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **Sin `send_batch_max_size`.** OneUptime reconstruye el inventario a partir de una recopilación completa, así que el procesador `batch` nunca divide una.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **Sin límite de tamaño de lote (`max_size: 0`).** OneUptime reconstruye el inventario a partir de una recopilación completa, así que `sending_queue.batch` del exportador nunca divide una.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "Este es el `otel-collector-config.yaml` completo que ejecuta el agente; el archivo `.env` aporta los valores `${env:...}`:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

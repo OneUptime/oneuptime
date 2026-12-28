@@ -54,7 +54,6 @@ import {
   getTelemetryAiLaneOfTrigger,
   getTelemetryAiNextSteps,
   isTelemetryAiLane,
-  isTelemetryAiLaneScanTick,
   isTelemetryAiWorkToDo,
 } from "../../../Types/AI/TelemetryAi";
 import AutoRemediationExecutionMode from "../../../Types/AutoRemediation/AutoRemediationExecutionMode";
@@ -68,7 +67,6 @@ import {
   EVERY_EXTERNAL_MCP_SERVER,
   NO_EXTERNAL_MCP_SERVER,
 } from "../../../Types/AI/ExternalMcpServer/ExternalMcpServerAllowance";
-import { isProfileInsightScanTick } from "../../../Utils/Profiles/ProfileInsight";
 import { describe, expect, test } from "@jest/globals";
 
 const REPO_A: string = "11111111-1111-4111-8111-111111111111";
@@ -98,21 +96,24 @@ function rule(
 function decide(
   matchingRules: Array<TelemetryAiRuleFacts>,
   rulesSetUp: boolean = true,
+  isFixOn: boolean = true,
 ): TelemetryAiWork {
   return decideTelemetryAiWork({
     isAiEnabled: true,
-    isLaneOn: true,
+    isInsightsOn: true,
+    isFixOn,
     rules: { rulesSetUp, matchingRules },
   });
 }
 
 describe("the Profile lane", () => {
-  test("files slow code, decides with profile AI rules, and is switched by its own column", () => {
+  test("files slow code, decides with profile AI rules, and is switched by its insights and fix columns", () => {
     expect(TELEMETRY_AI_LANES[TelemetryAiLane.Profile]).toEqual({
       lane: TelemetryAiLane.Profile,
       triggerEntityType: AutoRemediationTriggerEntity.Profile,
       insightTypes: [AIInsightType.ProfileHotspot],
-      switchColumn: "enableAutomaticProfileRemediation",
+      insightsSwitchColumn: "enableProfileInsights",
+      fixSwitchColumn: "enableAutomaticProfileRemediation",
       scanEveryMinutes: 60,
       dashboardPath: "profiles",
       fixAfterVerdictInsightTypes: [],
@@ -222,7 +223,8 @@ describe("the Trace lane", () => {
         AIInsightType.TraceFailingOperation,
         AIInsightType.TraceMissingTracing,
       ],
-      switchColumn: "enableAutomaticTraceRemediation",
+      insightsSwitchColumn: "enableTraceInsights",
+      fixSwitchColumn: "enableAutomaticTraceRemediation",
       scanEveryMinutes: 60,
       dashboardPath: "traces",
       fixAfterVerdictInsightTypes: [AIInsightType.TraceFailingOperation],
@@ -245,14 +247,9 @@ describe("the Trace lane", () => {
   test("it looks once an hour, as the profiles lane, and its wait starts on one look", () => {
     expect(getStillFoundMinutes(TelemetryAiLane.Trace)).toBe(120);
     expect(getTelemetryAiDefaultWaitMinutes(TelemetryAiLane.Trace)).toBe(60);
-
-    for (let minute: number = 0; minute < 60; minute++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 7, minute, 30));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Trace, now)).toBe(
-        minute < INSIGHT_SCAN_EVERY_MINUTES,
-      );
-    }
+    expect(TELEMETRY_AI_LANES[TelemetryAiLane.Trace].scanEveryMinutes).toBe(
+      TELEMETRY_AI_LANES[TelemetryAiLane.Profile].scanEveryMinutes,
+    );
   });
 
   /*
@@ -338,7 +335,8 @@ describe("the Metric lane", () => {
       lane: TelemetryAiLane.Metric,
       triggerEntityType: AutoRemediationTriggerEntity.Metric,
       insightTypes: METRIC_TYPES,
-      switchColumn: "enableAutomaticMetricRemediation",
+      insightsSwitchColumn: "enableMetricInsights",
+      fixSwitchColumn: "enableAutomaticMetricRemediation",
       scanEveryMinutes: 60,
       dashboardPath: "metrics",
       fixAfterVerdictInsightTypes: [],
@@ -376,17 +374,12 @@ describe("the Metric lane", () => {
     expect(isTelemetryAiLane("metric")).toBe(false);
   });
 
-  test("it looks once an hour, on the hour's first look, as Traces does", () => {
+  test("it looks once an hour, as Traces does", () => {
     expect(getStillFoundMinutes(TelemetryAiLane.Metric)).toBe(120);
     expect(getTelemetryAiDefaultWaitMinutes(TelemetryAiLane.Metric)).toBe(60);
-
-    for (let minute: number = 0; minute < 60; minute++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 7, minute, 30));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Metric, now)).toBe(
-        isTelemetryAiLaneScanTick(TelemetryAiLane.Trace, now),
-      );
-    }
+    expect(TELEMETRY_AI_LANES[TelemetryAiLane.Metric].scanEveryMinutes).toBe(
+      TELEMETRY_AI_LANES[TelemetryAiLane.Trace].scanEveryMinutes,
+    );
   });
 
   /*
@@ -424,7 +417,8 @@ describe("the Exception lane", () => {
         AIInsightType.ExceptionSpike,
         AIInsightType.ExceptionMissingStackTrace,
       ],
-      switchColumn: "enableAutomaticExceptionRemediation",
+      insightsSwitchColumn: "enableExceptionInsights",
+      fixSwitchColumn: "enableAutomaticExceptionRemediation",
       scanEveryMinutes: 15,
       dashboardPath: "exceptions",
       fixAfterVerdictInsightTypes: [
@@ -485,16 +479,6 @@ describe("the Exception lane", () => {
     expect(getTelemetryAiDefaultWaitMinutes(TelemetryAiLane.Exception)).toBe(
       15,
     );
-
-    for (let minute: number = 0; minute < 24 * 60; minute += 7) {
-      const now: Date = new Date(
-        Date.UTC(2026, 9, 24, Math.floor(minute / 60), minute % 60, 30),
-      );
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Exception, now)).toBe(
-        true,
-      );
-    }
   });
 
   test("a new or rising exception's pull request waits for the verdict; missing stack traces do not", () => {
@@ -714,7 +698,8 @@ describe("the Log lane", () => {
         AIInsightType.LogMissingLogging,
         AIInsightType.LogNoisyPattern,
       ],
-      switchColumn: "enableAutomaticLogRemediation",
+      insightsSwitchColumn: "enableLogInsights",
+      fixSwitchColumn: "enableAutomaticLogRemediation",
       scanEveryMinutes: 60,
       dashboardPath: "logs",
       fixAfterVerdictInsightTypes: [AIInsightType.LogErrorPattern],
@@ -751,14 +736,7 @@ describe("the Log lane", () => {
   test("it looks once an hour, as the other lanes, and its wait starts on one look", () => {
     expect(getStillFoundMinutes(TelemetryAiLane.Log)).toBe(120);
     expect(getTelemetryAiDefaultWaitMinutes(TelemetryAiLane.Log)).toBe(60);
-
-    for (let minute: number = 0; minute < 60; minute++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 7, minute, 30));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Log, now)).toBe(
-        minute < INSIGHT_SCAN_EVERY_MINUTES,
-      );
-    }
+    expect(TELEMETRY_AI_LANES[TelemetryAiLane.Log].scanEveryMinutes).toBe(60);
   });
 
   /*
@@ -805,7 +783,8 @@ describe("the Log lane", () => {
   test("an error log fixed without asking is investigated first, and opens only on a code-fault verdict", () => {
     const work: TelemetryAiWork = decideTelemetryAiWork({
       isAiEnabled: true,
-      isLaneOn: true,
+      isInsightsOn: true,
+      isFixOn: true,
       rules: {
         rulesSetUp: true,
         matchingRules: [rule({ investigates: false })],
@@ -871,33 +850,12 @@ describe("the limits that keep it quiet", () => {
   });
 });
 
-describe("isTelemetryAiLaneScanTick", () => {
-  test("Profiles looks on the scanner's first look of each hour (UTC)", () => {
-    for (let minute: number = 0; minute < 60; minute++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 7, minute, 30));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Profile, now)).toBe(
-        minute < INSIGHT_SCAN_EVERY_MINUTES,
-      );
-    }
-  });
-
-  test("agrees with the profile detector's own tick, every minute of a day", () => {
-    for (let minuteOfDay: number = 0; minuteOfDay < 24 * 60; minuteOfDay++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 0, minuteOfDay, 0));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Profile, now)).toBe(
-        isProfileInsightScanTick(now),
-      );
-    }
-  });
-});
-
 describe("decideTelemetryAiWork - the switches", () => {
   test("Enable AI off: nothing, whatever else says", () => {
     const work: TelemetryAiWork = decideTelemetryAiWork({
       isAiEnabled: false,
-      isLaneOn: true,
+      isInsightsOn: true,
+      isFixOn: true,
       rules: { rulesSetUp: false, matchingRules: [] },
     });
 
@@ -908,21 +866,76 @@ describe("decideTelemetryAiWork - the switches", () => {
     expect(isTelemetryAiWorkToDo(work)).toBe(false);
   });
 
-  test("the lane's switch off: nothing", () => {
+  test("the lane's insights switch off: nothing, even if the fix switch is on", () => {
     const work: TelemetryAiWork = decideTelemetryAiWork({
       isAiEnabled: true,
-      isLaneOn: false,
+      isInsightsOn: false,
+      isFixOn: true,
       rules: { rulesSetUp: true, matchingRules: [rule()] },
     });
 
     expect(work.skip).toBe(TelemetryAiSkip.LaneOff);
+    expect(work.investigate).toBe(false);
+    expect(work.fix).toBe(AiRuleFix.DoNotFix);
+    expect(work.repositories).toEqual(NO_CODE_REPOSITORY);
     expect(isTelemetryAiWorkToDo(work)).toBe(false);
+  });
+
+  test("insights on with fixing off (default): investigates read-only, never opens pull requests (no rule)", () => {
+    const work: TelemetryAiWork = decideTelemetryAiWork({
+      isAiEnabled: true,
+      isInsightsOn: true,
+      isFixOn: false,
+      rules: { rulesSetUp: false, matchingRules: [] },
+    });
+
+    expect(work).toEqual({
+      skip: null,
+      investigate: true,
+      fix: AiRuleFix.DoNotFix,
+      waitMinutes: 0,
+      investigationRepositories: EVERY_CODE_REPOSITORY,
+      mcpServers: EVERY_EXTERNAL_MCP_SERVER,
+      repositories: NO_CODE_REPOSITORY,
+      llmProviderId: "",
+      rules: [],
+    });
+    expect(isTelemetryAiWorkToDo(work)).toBe(true);
+  });
+
+  test("insights on with fixing off: matching rule that fixes still only investigates, never opens pull requests", () => {
+    const work: TelemetryAiWork = decideTelemetryAiWork({
+      isAiEnabled: true,
+      isInsightsOn: true,
+      isFixOn: false,
+      rules: {
+        rulesSetUp: true,
+        matchingRules: [
+          rule({
+            investigates: true,
+            fixes: true,
+            codeRepositories: [{ _id: REPO_A }],
+          }),
+        ],
+      },
+    });
+
+    expect(work.skip).toBeNull();
+    expect(work.investigate).toBe(true);
+    expect(work.fix).toBe(AiRuleFix.DoNotFix);
+    expect(work.repositories).toEqual(NO_CODE_REPOSITORY);
+    expect(work.investigationRepositories).toEqual({
+      isEveryRepository: false,
+      repositoryIds: [REPO_A],
+    });
+    expect(isTelemetryAiWorkToDo(work)).toBe(true);
   });
 
   test("rules that could not be read: nothing a rule may have kept out", () => {
     const work: TelemetryAiWork = decideTelemetryAiWork({
       isAiEnabled: true,
-      isLaneOn: true,
+      isInsightsOn: true,
+      isFixOn: true,
       rules: null,
     });
 
@@ -930,17 +943,22 @@ describe("decideTelemetryAiWork - the switches", () => {
     expect(isTelemetryAiWorkToDo(work)).toBe(false);
   });
 
-  test("Enable AI is asked first, then the switch, then the rules", () => {
+  test("Enable AI is asked first, then the insights switch, then the rules", () => {
     expect(
       decideTelemetryAiWork({
         isAiEnabled: false,
-        isLaneOn: false,
+        isInsightsOn: false,
+        isFixOn: false,
         rules: null,
       }).skip,
     ).toBe(TelemetryAiSkip.AiOff);
     expect(
-      decideTelemetryAiWork({ isAiEnabled: true, isLaneOn: false, rules: null })
-        .skip,
+      decideTelemetryAiWork({
+        isAiEnabled: true,
+        isInsightsOn: false,
+        isFixOn: false,
+        rules: null,
+      }).skip,
     ).toBe(TelemetryAiSkip.LaneOff);
   });
 });
@@ -1199,15 +1217,22 @@ describe("getTelemetryAiNextSteps", () => {
     for (const skip of [
       decideTelemetryAiWork({
         isAiEnabled: false,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: null,
       }),
       decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: false,
+        isInsightsOn: false,
+        isFixOn: true,
         rules: null,
       }),
-      decideTelemetryAiWork({ isAiEnabled: true, isLaneOn: true, rules: null }),
+      decideTelemetryAiWork({
+        isAiEnabled: true,
+        isInsightsOn: true,
+        isFixOn: true,
+        rules: null,
+      }),
       decide([]),
     ]) {
       expect(steps(skip)).toMatchObject({

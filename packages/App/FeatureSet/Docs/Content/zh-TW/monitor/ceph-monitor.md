@@ -118,7 +118,7 @@ flowchart TB
 | Cluster Health Error | 嚴重 | `ceph_health_status`，Max，過去 1 分鐘 | 2 或以上：`HEALTH_ERR` | 低於 1.8：`HEALTH_WARN` 或更好 |
 | Cluster Health Warning | 警告 | `ceph_health_status`，Max | 1 或以上：`HEALTH_WARN` 或更差 | 低於 0.9：`HEALTH_OK` |
 | Monitor Quorum Degraded | 嚴重 | `ceph_mon_quorum_status`，依 `ceph_daemon` 取 Min，過去 1 分鐘 | 某個 mon 降到 1 以下，退出仲裁。每個 mon 一個事件 | 回到 1 |
-| Slow Operations | 警告 | `ceph_healthcheck_slow_ops`，Max | 高於 0：叢集的 `SLOW_OPS` 檢查處於作用中 | 為 0 |
+| Slow Operations | 警告 | `ceph_healthcheck_slow_ops`，Max | 高於 0：叢集的 `SLOW_OPS` 檢查處於作用中 | At 0 or the check clears |
 | Daemon Slow Operations | 警告 | `type = SLOW_OPS` 的 `ceph_daemon_health_metrics`，依 `ceph_daemon` 取 Max | 高於 0。每個 OSD 或 mon 一個事件 | 序列消失 |
 | Daemon Crash | 嚴重 | `name = RECENT_CRASH` 的 `ceph_health_detail`，Max | 檢查處於作用中：有尚未封存的常駐程式當機。mgr 沒有 `ceph_crash_*` 指標，所以這是唯一的當機訊號 | 當機已封存 |
 | Monitor Clock Skew | 警告 | `name = MON_CLOCK_SKEW` 的 `ceph_health_detail`，Max | 檢查處於作用中：mon 的時鐘偏差超過允許值（預設 0.05 秒） | 檢查消失 |
@@ -248,7 +248,7 @@ flowchart TB
 | 2 | 檢查 _監測器名稱_ 是否在線 | 第一個查詢有資料 | 將監測器標記為**運作中**。 |
 
 > [!IMPORTANT]
-> 值為 `0` 也是資料，因此經常為零的指標（例如重新啟動次數或錯誤數）不會讓監測器離線。要針對某個值告警，請從範本開始，或新增帶有閾值的條件。當完全沒有資料到達且沒有任何條件符合時，監測器會保持原有狀態，未解決的事件也保持開啟：沉默不等於恢復。OneUptime 本身未接收資料的時間絕不算作無資料：視窗包含這段時間的檢查會改為等待，詳見 [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving)。
+> 值為 `0` 也是資料，因此經常為零的指標（例如重新啟動次數或錯誤數）不會讓監測器離線。要針對某個值告警，請從範本開始，或新增帶有閾值的條件。當完全沒有資料到達且沒有任何條件符合時，監測器會保持原有狀態，未解決的事件也保持開啟：沉默不等於恢復。單一資源在其他資源仍回報時變得沉默也是如此，直到它重新回報、被封存或已沉默 24 小時。OneUptime 本身未接收資料的時間絕不算作無資料：視窗包含這段時間的檢查會改為等待，詳見 [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving)。
 
 ## 疑難排解
 

@@ -101,9 +101,6 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
-  batch:
-    send_batch_size: 512
-    timeout: 5s
   resource:
     attributes:
       - key: iot.fleet.name
@@ -118,12 +115,18 @@ exporters:
     endpoint: "https://oneuptime.com/otlp"
     headers:
       "x-oneuptime-token": "YOUR_TELEMETRY_INGESTION_TOKEN"
+    sending_queue:
+      sizer: items
+      queue_size: 50000
+      batch:
+        flush_timeout: 5s
+        min_size: 512
 
 service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [resource, batch]
+      processors: [resource]
       exporters: [otlphttp]
 ```
 
@@ -145,7 +148,7 @@ docker run -d \
   -p 4317:4317 \
   -p 4318:4318 \
   -v $(pwd)/config.yaml:/etc/otelcol-contrib/config.yaml:ro \
-  otel/opentelemetry-collector-contrib:0.165.0 \
+  otel/opentelemetry-collector-contrib:0.167.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 @tab otelcol-contrib
@@ -195,7 +198,7 @@ En telemetrinyttolast kan också innehålla `"attributes"`, en mappning av strä
 
 ### Offlineidentifiering med Last Will
 
-Registrera en MQTT Last Will på `oneuptime/<fleet>/<device>/status` med nyttolasten `offline`. Om enheten dör eller försvinner från nätverket publicerar OneUptime `iot_device_up = 0` för den i samma ögonblick som dess session avslutas, vilket utlöser den inbyggda larmmallen Device Offline och markerar enheten som nere i inventariet, utan avfrågning. Publicera `online` till samma ämne efter anslutningen, så att enheten visas som uppe igen. Varje avläsning som enheten publicerar räknas också som uppe, så en enhet som fortsätter att skicka avläsningar förblir uppe utan att publicera sin status igen.
+Registrera en MQTT Last Will på `oneuptime/<fleet>/<device>/status` med nyttolasten `offline`. Om enheten dör eller försvinner från nätverket publicerar OneUptime `iot_device_up = 0` för den i samma ögonblick som dess session avslutas, vilket utlöser den inbyggda larmmallen Device Offline och markerar enheten som nere i inventariet, utan avfrågning. Om enheten redan har anslutit igen vid det laget, med denna Last Will, rapporteras den inte som offline. Publicera `online` till samma ämne efter anslutningen, så att enheten visas som uppe igen. Varje avläsning som enheten publicerar räknas också som uppe, så en enhet som fortsätter att skicka avläsningar förblir uppe utan att publicera sin status igen.
 
 ### Exempel
 
@@ -245,28 +248,41 @@ Med `paho-mqtt`, över WebSocket:
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
 ### Gränser och leverans
 
 - Slutpunkten tar bara emot avläsningar: prenumerationer nekas (ett SUBACK-fel), och kvarhållna meddelanden sparas inte.
+- Slutpunkten talar MQTT 3.1 och 3.1.1. En klient som är inställd på MQTT 5 nekas vid CONNECT med returkod 1 (unacceptable protocol version).
+- Ge varje klient ett eget klient-ID: när en klient ansluter stängs en äldre anslutning med samma ID.
 - Intaget sker minst en gång. Använd QoS 1 för att låta OneUptime bekräfta varje publicering; en omsändning med QoS 1 eller 2 efter en förlorad bekräftelse kan ge dubblerade datapunkter.
 - En publicering över 128 KB, eller med fler än 100 mätvärden, släpps, och ett paket som anger mer än så stänger anslutningen.
+- Högst 20 av en nyttolasts `attributes` behålls. Ett vars namn är längre än 256 tecken utelämnas, och ett längre värde kortas till 256. OneUptime loggar inte detta.
 - En publicering utanför dessa ämnen, eller med en felformaterad nyttolast, godtas och släpps, eftersom MQTT 3.1.1 inte har något fel per meddelande. OneUptime loggar en varning med orsaken (`MQTT: dropped publish to …`).
 - På WebSocket-slutpunkten håller du MQTT-keepalive under 5 minuter. Ingressen stänger en WebSocket som är inaktiv i 300 sekunder, vilket utlöser Last Will och ett falskt Device Offline-larm. Klientbibliotekens standardvärden (60 sekunder för `mqtt` och `paho-mqtt`) fungerar bra, och TCP-slutpunkten har ingen sådan gräns.
 
@@ -332,11 +348,11 @@ För MQTT ansluter du till `wss://your-oneuptime-host.example.com/mqtt`, eller e
 :::
 
 :::details MQTT-anslutningen nekas med "bad username or password"
-OneUptime nekar felaktiga inloggningsuppgifter vid CONNECT med returkod 4. Kontrollera att lösenordet är en giltig intagningsnyckel som inte har inaktiverats eller gått ut, eller, för en registrerad enhet, inloggningsuppgiftens hemlighet med dess **MQTT Username** som användarnamn. Webbläsarnycklar nekas över MQTT.
+OneUptime nekar felaktiga inloggningsuppgifter vid CONNECT med returkod 4. Kontrollera att lösenordet är en giltig intagningsnyckel som inte har inaktiverats eller gått ut, eller, för en registrerad enhet, inloggningsuppgiftens hemlighet med dess **MQTT Username** som användarnamn. Webbläsarnycklar nekas över MQTT. På en självhostad instans anger OneUptimes logg klienten och orsaken (`MQTT: CONNECT rejected for client …`).
 :::
 
 :::details Enheter växlar till offline medan de körs
-På WebSocket-slutpunkten stänger ingressen en anslutning som är inaktiv i 300 sekunder, vilket utlöser Last Will och ett falskt Device Offline-larm. Håll MQTT-keepalive under 5 minuter: klientbibliotekens standardvärden på 60 sekunder fungerar bra.
+På WebSocket-slutpunkten stänger ingressen en anslutning som är inaktiv i 300 sekunder, vilket utlöser Last Will och ett falskt Device Offline-larm. Håll MQTT-keepalive under 5 minuter: klientbibliotekens standardvärden på 60 sekunder fungerar bra. Med `paho-mqtt` startar du också nätverksloopen med `loop_start()`: utan den skickas ingen keepalive, och OneUptime avslutar en anslutning som är tyst i en och en halv gång sin keepalive.
 :::
 
 :::details Avläsningar visas inte i flottans diagram

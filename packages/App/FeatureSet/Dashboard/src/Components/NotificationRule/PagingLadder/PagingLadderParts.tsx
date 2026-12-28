@@ -22,6 +22,8 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import NotificationMethodUtil, {
   NOTIFICATION_METHOD_LINE,
@@ -136,6 +138,94 @@ export const MethodLabel: FunctionComponent<{
 };
 
 /*
+ * A NUMBER NOT VERIFIED YET, SAID WHERE IT IS PICKED (#12627).
+ *
+ * A self-hosted server may page a number an administrator added before
+ * its owner verifies it (#11265), and then How to Reach Me lets a step
+ * name it. It never reads as verified: "Unverified" beside it in the Add
+ * menu and in its step, in the tone the member's Notification Methods
+ * page gives it ("Added by admin · Active (Unverified)"). A step whose
+ * number a page would not reach - the policy turned off since, say - is
+ * marked too, as a warning, with why in the words its page's row says it.
+ */
+export const UNVERIFIED: string = translationKey("Unverified");
+
+export const UNVERIFIED_BUT_PAGED_REASON: string = translationKey(
+  "Allowed to receive on-call alerts before verification under your server's self-hosted policy.",
+);
+
+// Why a step on a method that is not verified is not sent, by its column.
+export const UNVERIFIED_NOT_SENT_REASONS: Readonly<
+  Partial<Record<PagingMethodColumn, string>>
+> = {
+  userEmailId: translationKey(
+    "Email notification not sent because this email address is not verified.",
+  ),
+  userSmsId: translationKey(
+    "SMS not sent because this phone number is not verified.",
+  ),
+  userCallId: translationKey(
+    "Call not made because this phone number is not verified.",
+  ),
+  userWhatsAppId: translationKey(
+    "WhatsApp message not sent because this phone number is not verified.",
+  ),
+};
+
+/*
+ * "Unverified" beside a method that is not verified: Info for a number a
+ * page reaches all the same, Warning for one it does not. With its reason
+ * (isReasonShown), as a hover tip and for a screen reader - left out in a
+ * menu, whose items are buttons a tip cannot be reached in. Nothing for a
+ * verified method, or one with no code to verify it by (a push device
+ * that stopped receiving says so in its own words elsewhere).
+ */
+export const UnverifiedMark: FunctionComponent<{
+  choice: PagingMethodChoice | undefined;
+  isReasonShown?: boolean | undefined;
+}> = (props: {
+  choice: PagingMethodChoice | undefined;
+  isReasonShown?: boolean | undefined;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  if (!props.choice || props.choice.isVerified || props.choice.isChannelOnly) {
+    return <></>;
+  }
+
+  const isPaged: boolean = Boolean(props.choice.isUsableUnverified);
+  const reason: string | undefined = isPaged
+    ? UNVERIFIED_BUT_PAGED_REASON
+    : UNVERIFIED_NOT_SENT_REASONS[props.choice.methodColumn];
+
+  if (!reason) {
+    return <></>;
+  }
+
+  return (
+    <span
+      className="inline-flex flex-none"
+      data-testid="paging-ladder-unverified-mark"
+      data-paged={isPaged ? "true" : "false"}
+    >
+      <Pill
+        text={UNVERIFIED}
+        tone={isPaged ? PillTone.Info : PillTone.Warning}
+        size={PillSize.Small}
+        tooltip={props.isReasonShown ? reason : undefined}
+      />
+      {props.isReasonShown ? (
+        <span className="sr-only">
+          {translator.translateText(reason) || reason}
+        </span>
+      ) : (
+        <></>
+      )}
+    </span>
+  );
+};
+
+/*
  * A step on one line: its method, when, and how a push sounds. A step this
  * server can't send right now (#9446) carries the warning icon, named for a
  * screen reader; why is said once on the page (StepsNotSentNowNotice).
@@ -153,9 +243,14 @@ export const StepChip: FunctionComponent<{
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const pushSettings: string = describePushSettings(translator, props.step);
+  const choice: PagingMethodChoice | undefined = findMethodChoice(
+    props.methods,
+    props.step,
+  );
   const isNotSentNow: boolean = isStepNotSentNow(
     props.step,
     props.channelsNotSentNow || [],
+    choice,
   );
 
   const toneClassName: string =
@@ -183,7 +278,7 @@ export const StepChip: FunctionComponent<{
       ) : (
         <></>
       )}
-      <MethodLabel choice={findMethodChoice(props.methods, props.step)} />
+      <MethodLabel choice={choice} />
       <span className="text-gray-400" aria-hidden="true">
         <InlineSeparator markOnly />
       </span>

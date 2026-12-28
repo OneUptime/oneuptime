@@ -498,7 +498,7 @@ const GuidedSetupFrame: FunctionComponent<ComponentProps> = (
               )}
               {isOpen ? (
                 <div
-                  className="border-t border-gray-100 px-5 pb-6 pt-5 sm:px-6"
+                  className="ou-animate-panel-in border-t border-gray-100 px-5 pb-6 pt-5 sm:px-6"
                   data-testid={`guided-setup-step-${step.key}-content`}
                 >
                   {/* On a phone, what the step made, where the person is. */}
@@ -520,7 +520,10 @@ const GuidedSetupFrame: FunctionComponent<ComponentProps> = (
         })}
       </ol>
       {props.openStepKey === null ? (
-        <div className="mt-5" data-testid="guided-setup-summary">
+        <div
+          className="mt-5 ou-animate-panel-in"
+          data-testid="guided-setup-summary"
+        >
           {props.summary}
         </div>
       ) : (

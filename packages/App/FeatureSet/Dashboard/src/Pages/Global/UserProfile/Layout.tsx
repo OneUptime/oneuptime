@@ -33,6 +33,10 @@ const secondaryBreadcrumbs: Array<SecondaryBreadcrumb> = [
     page: PageMap.USER_TWO_FACTOR_AUTH,
     title: "Two-factor authentication",
   },
+  {
+    page: PageMap.USER_ACTIVE_SESSIONS,
+    title: "Active Sessions",
+  },
   { page: PageMap.USER_PROFILE_DELETE, title: "Delete Account" },
 ];
 

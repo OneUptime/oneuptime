@@ -6,6 +6,14 @@ import SecurityEvent, {
   SECURITY_EVENT_CREATED_AT_INDEX_MAX_VALUES,
   SECURITY_EVENT_CREATED_AT_INDEX_NAME,
 } from "../../../Models/AnalyticsModels/SecurityEvent";
+import Log from "../../../Models/AnalyticsModels/Log";
+import NetworkFlow from "../../../Models/AnalyticsModels/NetworkFlow";
+import Span from "../../../Models/AnalyticsModels/Span";
+import {
+  CREATED_AT_INDEX_MAX_VALUES,
+  CREATED_AT_INDEX_NAME,
+  INGESTED_AT_INDEX_NAME,
+} from "../../../Types/AnalyticsDatabase/ArrivalIndex";
 import AnalyticsTableColumn, {
   SkipIndex,
   SkipIndexType,
@@ -56,6 +64,11 @@ describe("AnalyticsBaseModel base-column policy", () => {
       level: 1,
     });
     expect(model.getTableColumn("createdAt")?.type).toBe(TableColumnType.Date);
+    // The second a row was written, nearly in order (#12232).
+    expect(model.getTableColumn("createdAt")?.codec).toEqual([
+      { codec: "DoubleDelta" },
+      { codec: "ZSTD", level: 1 },
+    ]);
 
     // Construction copies the caller's array instead of mutating it.
     expect(
@@ -179,25 +192,66 @@ describe("AnalyticsBaseModel createdAt skip index", () => {
     );
   });
 
-  test("the security events table indexes when each event arrived, and no other table does", () => {
+  /*
+   * The tables read by when their rows arrived, whenever they happened:
+   * security events by the forwarder and the detection rules (#12243),
+   * logs and spans by the security scans (#12358). Every other table is
+   * read by when its rows happened, which its sort key already prunes by.
+   */
+  test("the security events, logs and spans tables index when each row arrived, and no other table does", () => {
+    const arrivalTables: Array<string> = [
+      new SecurityEvent().tableName,
+      new Log().tableName,
+      new Span().tableName,
+    ];
+    const indexed: Array<string> = [];
+
     for (const modelType of AnalyticsModels) {
       const model: AnalyticsBaseModel = new modelType();
       const index: SkipIndex | undefined =
         model.getTableColumn("createdAt")?.skipIndex;
 
-      if (model.tableName === new SecurityEvent().tableName) {
-        // Each granule's arrival seconds: a minmax range is stretched by its few hours-late events.
-        expect(index).toEqual({
-          name: SECURITY_EVENT_CREATED_AT_INDEX_NAME,
-          type: SkipIndexType.Set,
-          params: [SECURITY_EVENT_CREATED_AT_INDEX_MAX_VALUES],
-          granularity: 1,
-        });
-        expect(SECURITY_EVENT_CREATED_AT_INDEX_MAX_VALUES).toBe(4096);
+      if (arrivalTables.includes(model.tableName)) {
+        // Each granule's arrival seconds: a minmax range is stretched by its few hours-late rows.
+        expect([model.tableName, index]).toEqual([
+          model.tableName,
+          {
+            name: CREATED_AT_INDEX_NAME,
+            type: SkipIndexType.Set,
+            params: [CREATED_AT_INDEX_MAX_VALUES],
+            granularity: 1,
+          },
+        ]);
+        indexed.push(model.tableName);
         continue;
       }
 
-      expect(index).toBeUndefined();
+      expect([model.tableName, index]).toEqual([model.tableName, undefined]);
     }
+
+    expect(indexed.sort()).toEqual([...arrivalTables].sort());
+    expect(CREATED_AT_INDEX_MAX_VALUES).toBe(4096);
+    // The security events' names for it are the same index.
+    expect(SECURITY_EVENT_CREATED_AT_INDEX_NAME).toBe(CREATED_AT_INDEX_NAME);
+    expect(SECURITY_EVENT_CREATED_AT_INDEX_MAX_VALUES).toBe(
+      CREATED_AT_INDEX_MAX_VALUES,
+    );
+  });
+
+  /*
+   * #12358: a flow's ingestedAt is a DateTime64 - every value apart, so a
+   * set of them would overflow in each granule - and a flow arrives within
+   * minutes of when it happened, which the table is sorted by, so each
+   * granule's range is narrow.
+   */
+  test("the network flows table indexes when each flow arrived as a range, and no other column of it does", () => {
+    const model: NetworkFlow = new NetworkFlow();
+
+    expect(model.getTableColumn("ingestedAt")?.skipIndex).toEqual({
+      name: INGESTED_AT_INDEX_NAME,
+      type: SkipIndexType.MinMax,
+      granularity: 1,
+    });
+    expect(model.getTableColumn("createdAt")?.skipIndex).toBeUndefined();
   });
 });

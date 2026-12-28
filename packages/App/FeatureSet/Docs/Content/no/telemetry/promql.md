@@ -73,7 +73,7 @@ OneUptime lagrer målinger på OpenTelemetry-måten. PromQL leser dem med navnen
 | Et ressursattributt `service.name` | Etiketten `resource_service_name`, og `job` |
 | Et ressursattributt `service.instance.id` | Etiketten `resource_service_instance_id`, og `instance` |
 
-- **Punktum og bindestreker blir understreker** i målings- og etikettnavn. For å angi en måling eller en etikett nøyaktig slik den er lagret, setter du navnet i anførselstegn, slik Prometheus 3 gjør: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punktum og bindestreker blir understreker** i målings- og etikettnavn. For å angi en måling eller en etikett nøyaktig slik den er lagret, setter du navnet i anførselstegn, slik Prometheus 3 gjør: `{"http.requests", "http.route"="/checkout"}`.
 - **Enheten er en del av navnet**, slik Prometheus 3 og OpenTelemetry Collector skriver den: `s` legger til `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` og `%` `_percent`; en gauge i `1` slutter på `_ratio` og en teller på `_total`, og en enhet i krøllparenteser, som `{request}`, legger ikke til noe. Navnet uten enheten finner også målingen, og **Legg til et målingsnavn** viser hver måling med den.
 - **Delta-tellere summeres** fra starten av spørringens tidsintervall, så `rate()` og `increase()` leser dem som en hvilken som helst annen teller.
 - **Eksponentielle histogrammer** har `_count` og `_sum`, men ingen bøtter.
@@ -125,6 +125,8 @@ API-et svarer på rutene i Prometheus' HTTP-API, med `GET` eller `POST`, under `
 
 Tidspunkter er Unix-sekunder eller RFC 3339, varigheter er sekunder eller en varighet som `15s`, og svarene er i Prometheus-formatet. `/api/v1/status/buildinfo` svarer som en Prometheus 3-server; regler og varsler er tomme, fordi OneUptime varsler med [monitorer](/docs/monitor/metrics-monitor).
 
+Svar blir tatt vare på i noen få sekunder. En spørring der tidspunktet er nå, eller der intervallet slutter nå, regnes ut høyst én gang hvert 15. sekund og deles av alle som stiller den og har lov til å lese de samme tjenestene; et intervall på mer enn en time regnes ut høyst hvert 30. sekund, på mer enn et døgn hvert 45. og på en uke eller mer hvert 60. Derfor deler de som ser på et dashbord ett svar, og det nyeste punktet kan være så mange sekunder gammelt. En spørring om et tidligere tidspunkt eller intervall svarer for nøyaktig det tidspunktet den spør om. En spørring som besvares med et svar det er tatt vare på, teller med i de 12 000 forespørslene i minuttet, men ikke i de 1 200.
+
 ## Hva PromQL dekker
 
 - **Selektorer** med alle typer etikettfiltre (`=`, `!=`, `=~`, `!~`), intervaller, `offset`, `@` (med `start()` og `end()`) og underspørringer.
@@ -143,11 +145,14 @@ Hver spørring er avgrenset, slik at et dashbord med mange paneler ikke kan over
 | Punkter i én serie i en intervallspørring | 11 000 |
 | Verdier én spørring kan lese og holde | 5 000 000 |
 | Målepunkter én selektor kan lese | 1 000 000 |
+| Målinger, etiketter eller verdier én liste kan ha | 10 000 |
+| Målepunkter en liste over etiketter eller verdier lages av, de nyeste først | 10 000 000 eller 2 GB |
 | Tid en lesing kan ta | 30 sekunder |
 | Tid evalueringen kan ta | 30 sekunder |
 | Hvor langt tilbake en selektor ser etter den siste verdien i en serie | 5 minutter |
 | Steget til en underspørring når spørringen utelater det | 1 minutt |
-| Spørringer et prosjekt kan sende hvert minutt | 1 200 |
+| Forespørsler et prosjekt kan sende hvert minutt | 12 000 |
+| Forespørsler hvert minutt som ikke besvares med et svar det er tatt vare på | 1 200 |
 
 ## Feilsøking
 
@@ -164,7 +169,7 @@ Spørringen ber om mer enn en lesing kan romme. Legg til etikettfiltre, forkort 
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Prosjektets dashbord, Grafana og skript sendte til sammen mer enn 1 200 spørringer til API-et dette minuttet. Panelene lastes igjen neste minutt; oppdater dashbord sjeldnere for å holde deg under grensen.
+Prosjektets dashbord, Grafana og skript sendte til sammen mer enn 1 200 forespørsler dette minuttet som ikke ble besvart med et svar det er tatt vare på, eller mer enn 12 000 i alt. Panelene lastes igjen neste minutt; oppdater dashbord sjeldnere for å holde deg under grensen.
 :::
 
 ## Neste steg

@@ -31,6 +31,7 @@ import {
   readVMwareHealthReadings,
 } from "Common/Types/VMware/VMwareHealthReadings";
 import { VMwareSwapRateSource } from "Common/Types/VMware/VMwareSwapRates";
+import { getReadingsCountedTo } from "Common/Types/Probe/ProbeReadings";
 import {
   ResourceAttentionFact,
   ResourceAttentionItem,
@@ -467,14 +468,15 @@ export function toVMwareDate(value: unknown): Date | null {
 
 // Whether the part's newest reading is recent enough to judge.
 export function hasFreshVMwareReadings(
-  row: Pick<VMwareResource, "metricsUpdatedAt">,
+  row: Pick<VMwareResource, "metricsUpdatedAt" | "vmwareVCenter">,
   now: Date,
 ): boolean {
   const updatedAt: Date | null = toVMwareDate(row.metricsUpdatedAt);
   if (!updatedAt) {
     return false;
   }
-  return now.getTime() - updatedAt.getTime() <= VMWARE_READINGS_STALE_MS;
+  const countedTo: Date = getReadingsCountedTo(row.vmwareVCenter, now);
+  return countedTo.getTime() - updatedAt.getTime() <= VMWARE_READINGS_STALE_MS;
 }
 
 // The part's name as vCenter knows it: its name, else its id's last part.

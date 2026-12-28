@@ -208,7 +208,7 @@ Nøglen er ikke en API-nøgle til OneUptime, er udløbet eller er blevet nulstil
 På OneUptime Cloud er projektet under abonnementet **Growth**, så dets API-nøgler holdt op med at virke. Opgradér projektet, og den samme nøgle virker igen: der er intet at ændre i CLI'en.
 :::
 
-:::details Meddelelsen "API error (422): You do not have permissions"
+:::details Meddelelsen "API error (422): You do not have permission to read incidents"
 Nøglens tilladelser rækker ikke til det, kommandoen beder om. Giv nøglen en rolle eller en tilladelse på dens side under **Projektindstillinger → Avanceret → API-nøgler**: meddelelsen nævner de tilladelser, der ville lukke anmodningen igennem.
 :::
 
@@ -222,6 +222,14 @@ En miljøvariabel eller et flag erstatter kontekstens værdi. `env | grep ONEUPT
 
 :::details Anmodningen til adressen mislykkes
 `Error: Request failed to https://...` betyder, at CLI'en ikke kunne nå OneUptime på den adresse. Tjek URL'en med `oneuptime whoami`: det er den adresse, du åbner OneUptime på, med `https://`, for eksempel `https://oneuptime.com`.
+:::
+
+:::details Adressen svarede, men ikke som OneUptime gør
+`Error: https://... answered with a web page, not as OneUptime does.` betyder, at noget andet svarede på kommandoen: et andet websted eller en proxy foran OneUptime, der først kræver login. OneUptime så aldrig kommandoen, så intet blev gemt, ændret eller slettet, og exitkoden er `1`. Kontrollér URL'en med `oneuptime whoami`. Hvis en proxy kræver login, så lad CLI'ens anmodninger komme igennem uden: nøglen i dem siger, hvem der sendte dem. Med `API error (502)`, `(503)` eller `(504)` før adressen fik en proxy foran OneUptime intet svar fra den: OneUptime er måske ved at starte eller er stoppet. Prøv igen om et minut.
+:::
+
+:::details Serverens certifikat blev ikke accepteret
+`Error: Request failed to https://... The server's certificate was not accepted` betyder, at CLI'en ikke stoler på det certifikat, serveren viste: ofte et, som din virksomheds egen certifikatudsteder har signeret, eller et, som en proxy, der inspicerer TLS, viser. Læg udstederens certifikat i en PEM-fil, og sæt `NODE_EXTRA_CA_CERTS` til dens sti: CLI'en stoler på det ved siden af systemets certifikater. `NODE_TLS_REJECT_UNAUTHORIZED=0` slår kontrollen fra, hvilket du kun bør gøre for at prøve noget af. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Næste skridt

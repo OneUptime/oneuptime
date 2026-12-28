@@ -1,0 +1,53 @@
+[package]
+name = "ou-security"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+# A webhook's text in the character set its Content-Type names.
+encoding_rs.workspace = true
+flate2.workspace = true
+fred.workspace = true
+hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
+ou-network-events.workspace = true
+ou-runtime.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+regex-automata.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+yaml-rust2.workspace = true
+
+[dev-dependencies]
+ou-cache = { workspace = true, features = ["testing"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-security = { path = ".", features = ["testkit"] }
+tower.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

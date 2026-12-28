@@ -39,6 +39,15 @@ import {
   readAccessLogFields,
 } from "./AccessLogFormat";
 import {
+  HAPROXY_BACKEND_ATTRIBUTE,
+  HAPROXY_FRONTEND_ATTRIBUTE,
+  HAPROXY_SERVER_ATTRIBUTE,
+  HaproxyLogLine,
+  HaproxyRoute,
+  readHaproxyLogClient,
+  readHaproxyLogLine,
+} from "./HaproxyLogFormat";
+import {
   MAX_JSON_LINE_LENGTH,
   MAX_TEXT_LINE_LENGTH,
   SecurityLogLine,
@@ -67,9 +76,10 @@ import {
  * file that holds secrets the site answered, read for what it sent: the
  * file itself, a leak and Critical, or its own page (#10912).
  *
- * Common and combined log format lines and JSON access logs (nginx,
- * Caddy, Envoy and the like) are read for the client address, the method,
- * the request target and the status; an application's own log line written
+ * Common and combined log format lines, JSON access logs (nginx, Caddy,
+ * Envoy and the like) and HAProxy's own HTTP log lines (#11387) are read
+ * for the client address, the method, the request target and the status;
+ * an application's own log line written
  * inside a request is read for the same from its OpenTelemetry attributes.
  * Behind a trusted proxy, the client is the one it forwarded: from a JSON
  * line's X-Forwarded-For field, or - when the project says its access logs
@@ -338,6 +348,19 @@ export interface AccessLogRequest {
    */
   bodySize?: number | null | undefined;
   contentType?: string | undefined;
+  /*
+   * Which of the sites behind HAProxy the request was for, when the line
+   * is HAProxy's own (#11387): the frontend that took it, the backend it
+   * was sent to and the server that answered. Absent otherwise.
+   */
+  haproxy?: HaproxyRoute | undefined;
+  /*
+   * Whether the line's client is its client field alone, so no label in its
+   * text is looked for (readLineClient): an HAProxy line's (#11387), read
+   * whole or not, whose captured cookies and headers come before its
+   * request, as the sender wrote them.
+   */
+  isClientFieldOnly?: boolean | undefined;
 }
 
 type ClientField = Pick<AccessLogRequest, "clientIp" | "scrubbedClient">;
@@ -656,10 +679,16 @@ export function readCommonLogFormat(
    * The address is the first word, or - behind a syslog prefix - the word
    * right before the " - " that common log format puts after it. Either
    * may hold what a scrub rule left of the address instead.
+   *
+   * A line HAProxy wrote that is not read as its own (#11387) - a
+   * log-format of one's own, or a captured cookie that spells fields of its
+   * own - names its client before its date, before anything a client
+   * sends: the cookie's " - " is never looked at for it.
    */
-  let client: ClientField = readClientField(readWord(text, 0));
+  const haproxyClient: string | null = readHaproxyLogClient(text);
+  let client: ClientField = readClientField(haproxyClient ?? readWord(text, 0));
 
-  if (!client.clientIp && !client.scrubbedClient) {
+  if (haproxyClient === null && !client.clientIp && !client.scrubbedClient) {
     const identityIndex: number = text.indexOf(" - ");
 
     if (identityIndex !== -1 && identityIndex < openQuote) {
@@ -694,11 +723,13 @@ export function readCommonLogFormat(
   /*
    * A combined line that ends with an X-Forwarded-For: its user agent is
    * the field before it, and the field is kept for readAccessLogClient to
-   * decide whether it may be read.
+   * decide whether it may be read. An HAProxy line ends with none: HAProxy
+   * names the client in its own field once told who it is.
    */
-  const trailingFields: Array<string> | null = options?.isCut
-    ? null
-    : readCombinedLogTrailingFields(text);
+  const trailingFields: Array<string> | null =
+    options?.isCut || haproxyClient !== null
+      ? null
+      : readCombinedLogTrailingFields(text);
   const trailingForwardedFor: string | null =
     trailingFields &&
     trailingFields.length === COMBINED_FIELDS_WITH_FORWARDED_FOR
@@ -717,6 +748,7 @@ export function readCommonLogFormat(
     userAgent,
     bodySize,
     ...(trailingForwardedFor ? { trailingForwardedFor } : {}),
+    ...(haproxyClient !== null ? { isClientFieldOnly: true } : {}),
   };
 }
 
@@ -814,6 +846,71 @@ export function readAccessLogByFormat(
           forwardedClientFrom: ACCESS_LOG_VARIABLES.connection,
         }
       : {}),
+  };
+}
+
+/*
+ * ---------------------------------------------------------------------------
+ * HAProxy's own HTTP log line (#11387)
+ * ---------------------------------------------------------------------------
+ *
+ * An `option httplog` or `option httpslog` line, behind any syslog header,
+ * read field by field (LogParsers/HaproxyLogFormat): the client from %ci -
+ * the address that connected, as an access log's first field is - the
+ * request from %r, and the status from %ST, which HAProxy writes before the
+ * request, where a common log format line has none. Its frontend, backend
+ * and server say which of the sites behind it was asked.
+ *
+ * Nothing else is read. The bytes HAProxy logs count the headers too, so
+ * they are no body's size (SensitiveFileProbe). A header it captured is in
+ * braces with no name, so nothing says which one is X-Forwarded-For: behind
+ * a proxy, HAProxy names the client itself, in %ci, once it is told to
+ * (the PROXY protocol, `http-request set-src`).
+ */
+export function readHaproxyAccessLog(text: string): AccessLogRequest | null {
+  const line: HaproxyLogLine | null = readHaproxyLogLine(text);
+
+  if (!line) {
+    return null;
+  }
+
+  return {
+    ...readClientField(line.client),
+    method: line.method,
+    target: line.target,
+    status: line.status,
+    userAgent: "",
+    bodySize: null,
+    haproxy: {
+      frontend: line.frontend,
+      backend: line.backend,
+      server: line.server,
+    },
+    isClientFieldOnly: true,
+  };
+}
+
+/*
+ * The client field alone of a line that starts as HAProxy writes one
+ * (readHaproxyLogClient), for a line nothing else of which was read as a
+ * request - a captured cookie with a quote in it, a method no reader knows
+ * - so its client is still the one HAProxy named, never a label further on
+ * (readLineClient). Null for any other line.
+ */
+function readHaproxyClientFieldOnly(text: string): AccessLogRequest | null {
+  const client: string | null = readHaproxyLogClient(text);
+
+  if (client === null) {
+    return null;
+  }
+
+  return {
+    ...readClientField(client),
+    method: "",
+    target: "",
+    status: 0,
+    userAgent: "",
+    isClientFieldOnly: true,
   };
 }
 
@@ -1485,8 +1582,9 @@ function readAccessLogClient(
  * user agent - is what the sender wrote ("GET /?from=198.51.100.9"), so a
  * label is looked for only before it; a JSON line's client is its client
  * fields alone, never a label in its text, which holds the request
- * (#10486); and a line whose client field a scrub rule hid is looked at for
- * no other address at all.
+ * (#10486), and an HAProxy line's its client field alone (#11387), however
+ * much of the rest was read; and a line whose client field a scrub rule
+ * hid is looked at for no other address at all.
  */
 function readLineClient(data: {
   text: string;
@@ -1495,8 +1593,10 @@ function readLineClient(data: {
   trustedProxies: TrustedProxies | undefined;
 }): LineClient {
   const { text, accessLog, fromAttributes } = data;
-  const accessReading: ClientAddressReading | null = accessLog
-    ? readAccessLogClient(accessLog, data.trustedProxies)
+  const clientField: AccessLogRequest | null =
+    accessLog || readHaproxyClientFieldOnly(text);
+  const accessReading: ClientAddressReading | null = clientField
+    ? readAccessLogClient(clientField, data.trustedProxies)
     : null;
   const attributesReading: ClientAddressReading =
     fromAttributes.clientReading || NO_CLIENT_ADDRESS;
@@ -1599,9 +1699,16 @@ function readLineClient(data: {
     return named(jsonClient.clientIp, null);
   }
 
+  /*
+   * An HAProxy line's client is its client field alone (#11387), as a JSON
+   * line's is its client fields: before its request are the cookies and
+   * headers it captured, as the sender wrote them.
+   */
+  const isClientFieldOnly: boolean =
+    isJsonObject || Boolean(clientField?.isClientFieldOnly);
   const requestLineStart: number =
     accessLog && !isJsonText ? text.indexOf('"') : -1;
-  const labelled: ClientAddressReadingOfText = isJsonObject
+  const labelled: ClientAddressReadingOfText = isClientFieldOnly
     ? { address: "", scrubbed: null }
     : readClientAddressReading(
         requestLineStart === -1 ? text : text.slice(0, requestLineStart),
@@ -1984,9 +2091,9 @@ export default class WebAttackLogParser {
 
     /*
      * The request: from an access log line - JSON, the project's own log
-     * format (#11048), the common or combined format - else from the line's
-     * attributes. A line cut to be read never says what it ended with, so
-     * it is no line of a format.
+     * format (#11048), HAProxy's own (#11387), the common or combined
+     * format - else from the line's attributes. A line cut to be read never
+     * says what it ended with, so it is no line of a format.
      */
     const isCut: boolean = text.length < body.length;
     const format: AccessLogFormat | null | undefined =
@@ -1994,6 +2101,7 @@ export default class WebAttackLogParser {
     const accessLog: AccessLogRequest | null =
       readJsonAccessLog(text) ||
       (format && !isCut ? readAccessLogByFormat(text, format) : null) ||
+      (isCut ? null : readHaproxyAccessLog(text)) ||
       readCommonLogFormat(text, { isCut });
     const fromAttributes: AccessLogRequest = readRequestFromAttributes(
       line.attributes || {},
@@ -2098,6 +2206,13 @@ export default class WebAttackLogParser {
         userAgent,
         1000,
       );
+    }
+
+    // Which of the sites behind HAProxy was asked (#11387): its line names no host.
+    if (accessLog?.haproxy) {
+      attributes[HAPROXY_FRONTEND_ATTRIBUTE] = accessLog.haproxy.frontend;
+      attributes[HAPROXY_BACKEND_ATTRIBUTE] = accessLog.haproxy.backend;
+      attributes[HAPROXY_SERVER_ATTRIBUTE] = accessLog.haproxy.server;
     }
 
     let statusName: string = "";

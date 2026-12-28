@@ -92,7 +92,7 @@ Apri la pagina **Impostazioni** del vCenter. La sua scheda **Raccolta dati** off
 
 | Impostazione | Predefinito | Note |
 |---|---|---|
-| Raccogli ogni | 2 minuti | Da 1 a 60 minuti. Raccogli un vCenter grande meno spesso per non sovraccaricarlo. |
+| Raccogli ogni | 2 minuti | Da 1 a 60 minuti. Raccogli un vCenter grande meno spesso per non sovraccaricarlo. Un vCenter raccolto meno spesso di ogni 5 minuti passa a **Disconnesso** solo quando mancano due raccolte di seguito, non dopo 15 minuti, e il suo monitor [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) aspetta altrettanto. |
 | Raccolte contemporanee | 4 per sonda | Una raccolta più lenta del suo intervallo viene saltata, mai accodata. |
 | Raccolta più grande | Circa 48 MiB | I vCenter più grandi richiedono l'agent VMware. |
 | Test di connessione | 90 secondi per iniziare | Un test che nessuna sonda prende in carico in tempo, o che dura più di 2 minuti, viene dato come fallito. |

@@ -12,13 +12,13 @@ Die Sperrliste Ihres Projekts kann in den Sicherheitsrichtlinien von Google Clou
 
 ```mermaid title="Von einer Sperre zu Cloud Armor"
 flowchart TB
-    Block["Eine Sperre in der<br/>Sperrliste"] --> Pass["Durchlauf von OneUptime,<br/>jede Minute"]
+    Block["Eine Sperre in der<br/>Sperrliste"] --> Pass["Durchlauf von OneUptime,<br/>bei Änderung einer Sperre"]
     Pass --> Rules["Regeln von OneUptime<br/>oder seine Adressgruppen"]
     Rules --> Requests["Anfragen der Adresse<br/>werden abgewiesen"]
     Pass -->|liest die Richtlinie zurück| Enforced["Durchgesetzt bei:<br/>Cloud Armor (prod-lb)"]
 ```
 
-OneUptime pflegt eigene Regeln in jeder gewählten Sicherheitsrichtlinie und legt die Adressen, die die Sperrliste sperrt, darin ab. Jede Minute ändert es, was sich geändert hat, eine Regel nach der anderen, und liest die Richtlinie danach zurück. Auf der Seite **Sperrliste** nennt **Durchgesetzt bei** für eine Sperre Cloud Armor (prod-lb) erst, wenn die Richtlinie die Sperre enthält; bis dahin ist sie nicht durchgesetzt.
+OneUptime pflegt eigene Regeln in jeder gewählten Sicherheitsrichtlinie und legt die Adressen, die die Sperrliste sperrt, darin ab. Innerhalb einer Minute nach dem Erstellen, Aufheben oder Ändern einer Sperre ändert es, was sich geändert hat, eine Regel nach der anderen, und liest die Richtlinie danach zurück. Außerdem liest es die Richtlinie alle paar Minuten zurück, sodass eine Sperre, die in Google Cloud aus ihr herausgenommen wurde, wieder eingetragen wird. Auf der Seite **Sperrliste** nennt **Durchgesetzt bei** für eine Sperre Cloud Armor (prod-lb) erst, wenn die Richtlinie die Sperre enthält; bis dahin ist sie nicht durchgesetzt.
 
 ## Bevor Sie beginnen
 

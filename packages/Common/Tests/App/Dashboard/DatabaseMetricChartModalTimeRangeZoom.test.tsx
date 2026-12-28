@@ -427,7 +427,7 @@ describe("DatabaseMetricChartModal: the chart zooms the modal's own range", () =
 
     await dragAcrossChart();
     fireEvent.click(within(modal()).getByTestId(PICKER_BUTTON_TEST_ID));
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Day" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Day" }));
     await flush();
 
     expect(pickerLabel()).toBe("Past 1 Day");

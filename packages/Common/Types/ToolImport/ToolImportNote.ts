@@ -7,8 +7,9 @@
  * the page words each code in the reader's language
  * (Dashboard Components/ToolImport/ToolImportText). The values are data -
  * names, emails, dates, numbers - or one of the tokens the page translates
- * itself (a ToolImportResourceKind under `kind`). A code's values never
- * change once shipped, because stored reports keep them.
+ * itself (a ToolImportResourceKind or a ToolImportOtherList under `kind`).
+ * A code's values never change once shipped, because stored reports keep
+ * them.
  */
 export enum ToolImportNoteCode {
   // ---- Why an item is skipped.
@@ -32,12 +33,14 @@ export enum ToolImportNoteCode {
   NameExists = "NameExists",
   TeamNameExists = "TeamNameExists",
   AlreadyImported = "AlreadyImported",
+  UnfinishedStays = "UnfinishedStays",
   StateMatchedToCreated = "StateMatchedToCreated",
   StateMatchedToResolved = "StateMatchedToResolved",
   RoleMatchedToPrimary = "RoleMatchedToPrimary",
 
   // ---- What does not come over exactly as it was.
   ImportedBeforeDeletedSince = "ImportedBeforeDeletedSince",
+  UnfinishedIsCompleted = "UnfinishedIsCompleted",
   TurnedOffInSource = "TurnedOffInSource",
   NotOnAnything = "NotOnAnything",
   ScheduleSplit = "ScheduleSplit",
@@ -58,6 +61,7 @@ export enum ToolImportNoteCode {
   PolicyFirstStepWaits = "PolicyFirstStepWaits",
   PolicyWaitsForClose = "PolicyWaitsForClose",
   PolicyNextOnCall = "PolicyNextOnCall",
+  PolicyOneRotation = "PolicyOneRotation",
   PolicyTeamAdmins = "PolicyTeamAdmins",
   PolicyBranch = "PolicyBranch",
   PolicyChannelStep = "PolicyChannelStep",
@@ -80,6 +84,7 @@ export enum ToolImportNoteCode {
   PersonLeftOut = "PersonLeftOut",
   TeamLeftOut = "TeamLeftOut",
   ScheduleLeftOut = "ScheduleLeftOut",
+  ScheduleUnfinished = "ScheduleUnfinished",
   CustomFieldOptionsTrimmed = "CustomFieldOptionsTrimmed",
   PartNotAdded = "PartNotAdded",
   /*
@@ -158,6 +163,8 @@ export enum ToolImportNoteCode {
   // {name}: what the page showed.
   StatusPageResourceNotSupported = "StatusPageResourceNotSupported",
   StatusPageMonitorLeftOut = "StatusPageMonitorLeftOut",
+  StatusPagePartAdded = "StatusPagePartAdded",
+  StatusPagePartByHand = "StatusPagePartByHand",
   // {plan}: the plan that lets visitors choose the parts they follow.
   StatusPageSubscriberChoiceNeedsPlan = "StatusPageSubscriberChoiceNeedsPlan",
   // {plan}: the plan a status page's groups need.
@@ -173,6 +180,28 @@ export enum ToolImportNoteCode {
    */
   MaintenanceWindowsNotRead = "MaintenanceWindowsNotRead",
   MonitorsFromMetricsFile = "MonitorsFromMetricsFile",
+}
+
+/*
+ * The lists of a tool that no ToolImportResourceKind stands for: what
+ * CouldNotRead names under `kind` when the key may not read one of them.
+ */
+export enum ToolImportOtherList {
+  // StatusCake's.
+  SslCheck = "SslCheck",
+  HeartbeatCheck = "HeartbeatCheck",
+  MaintenanceWindow = "MaintenanceWindow",
+  // Atlassian Statuspage's: the groups of a page.
+  ComponentGroup = "ComponentGroup",
+}
+
+export function isToolImportOtherList(
+  value: unknown,
+): value is ToolImportOtherList {
+  return (
+    typeof value === "string" &&
+    (Object.values(ToolImportOtherList) as Array<string>).includes(value)
+  );
 }
 
 export type ToolImportNoteValue = string | number;

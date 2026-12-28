@@ -158,11 +158,8 @@ jest.mock(
       default: {
         formatCpuValue: actual.default.formatCpuValue,
         formatMemoryValue: actual.default.formatMemoryValue,
-        fetchResourceListWithMemory: () => {
-          return Promise.resolve([]);
-        },
-        fetchNodeAllocatableMemory: () => {
-          return Promise.resolve(new Map<string, number>());
+        fetchTopPods: () => {
+          return Promise.resolve({ byCpu: [], byMemory: [] });
         },
       },
     };
@@ -458,7 +455,7 @@ async function pickPreset(label: string): Promise<void> {
   fireEvent.click(
     screen.getByTestId(`${TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX}-button`),
   );
-  fireEvent.click(screen.getByRole("button", { name: label }));
+  fireEvent.click(screen.getByRole("radio", { name: label }));
   await settleRealRows();
 }
 

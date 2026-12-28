@@ -54,29 +54,31 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | ページの要点です。全体のステータス、各リソースのステータスと進行中のメンテナンスの影響を受けているかどうか、アクティブなインシデント、進行中と予定のメンテナンス。 |
 | `/uptime/{statusPageId}` | `POST` | 指定期間の、リソースごととグループごとの稼働率。 |
 | `/incidents/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せるインシデントと、その公開メモと状態の変化。 |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 1 件のインシデント。 |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | ページが一覧に載せるインシデントのエピソード。 |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 1 件のエピソード。 |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | 1 件のインシデント。 |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | ページが一覧に載せるインシデントのエピソード。 |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | 1 件のエピソード。 |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せるメンテナンスイベントと、その公開メモと状態の変化。 |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 1 件のメンテナンスイベント。 |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | 1 件のメンテナンスイベント。 |
 | `/announcements/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せるお知らせ。 |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 1 件のお知らせ。 |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | 1 件のお知らせ。 |
 
 エンドポイントは、**ステータスページに表示する内容** カードにあるページ自身の設定に従います ([ページに表示する内容を選ぶ](/docs/status-pages/index#ページに表示する内容を選ぶ) を参照)。
 
 - オフにした一覧は、そのエンドポイントを拒否します。たとえば `Incidents are not enabled on this status page.` が返されます。
-- 各一覧は、その **過去 … 日間を表示** の設定 (既定は 14) の分だけさかのぼります。インシデントの一覧には、まだ解決していないすべてのインシデントも含まれ、定期メンテナンスの一覧には、これから始まるイベントと進行中のイベントがすべて含まれます。
-- ID を指定すると、インシデント、エピソード、イベント、お知らせは古さに関係なく返されるので、古いものへのリンクも使い続けられます。ページにまったく表示されないもの (たとえばページにないモニターのインシデント) は空の一覧として返り、エピソードの場合は `404` になります。
+- 各一覧は、その **過去 … 日間を表示** の設定 (既定は 14) の分だけさかのぼります。インシデントの一覧には、まだ解決していないすべてのインシデントも、エピソードの一覧には、まだ解決していないすべてのエピソードも含まれ、定期メンテナンスの一覧には、これから始まるイベントと進行中のイベントがすべて含まれます。
+- ID を指定すると、インシデント、エピソード、イベント、お知らせは古さに関係なく返されるので、古いものへのリンクも使い続けられます。ページにまったく表示されないもの (たとえばページにないモニターのインシデント) は空の一覧として返り、プライベートなエピソードやステータスページで非表示のエピソードも同じです。どのインシデントもページにないエピソードには `404` が返されます。
 
 **ページが返すインシデント。** インシデントのエンドポイントは、ページのモニターのインシデントから、ほかのステータスページに限定されたものを除き、さらにページがそのページに限定されたインシデントだけを表示する設定なら、このページに限定されていないインシデントもすべて除いたものを返します ([対象者ごとのステータス ページ](/docs/status-pages/one-status-page-per-audience) を参照)。インシデントがどのページに限定されているかは、応答には一切含まれません。
 
-**ページによるインシデントの並べ方。** 概要と、インシデントおよびエピソードの一覧は、ページのモードを `incidentListMode` で示します: `GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`、またはどちらも表示しないページの概要では `None` です。ページがインシデントとエピソードの両方を表示している間は、`episodes` と `activeEpisodes` の各エピソードに `incidents` が付きます。そのエピソードのインシデントのうちページが表示するものが新しい順に並び、それぞれに `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState`、`monitors` が付きます。このとき、ID で読み取ったインシデントには `partOfEpisodes` が付きます。そのインシデントが含まれる各エピソードで、それぞれ `_id` と `title` を持ちます。エピソードごとにまとめる場合、つまり **インシデントをエピソードごとにまとめて表示** がオンの場合は、ページはエピソードを 1 枚のカードとして描いてそのインシデントをインシデントのカードから外し、該当するインシデントが 1 つもないエピソードは一覧から除かれます。それでも `incidents` と `activeIncidents` にはページが表示するすべてのインシデントが含まれるので、エピソードを無視するクライアントも取りこぼしません。インシデントやエピソードが `monitors` を示すときは、どこでもページ自身のモニターだけです。
+**ページによるインシデントの並べ方。** 概要と、インシデントおよびエピソードの一覧は、ページのモードを `incidentListMode` で示します: `GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`、またはどちらも表示しないページの概要では `None` です。ページがインシデントとエピソードの両方を表示し、**エピソードに関連インシデントを表示** がオンの間は、`episodes` と `activeEpisodes` の各エピソードに `incidents` が付きます。そのエピソードのインシデントのうちページが表示するものが新しい順に並び、それぞれに `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState`、`monitors` が付きます。このとき、ID で読み取ったインシデントには `partOfEpisodes` が付きます。そのインシデントが含まれる各エピソードで、それぞれ `_id` と `title` を持ちます。エピソードごとにまとめる場合、つまり **インシデントをエピソードごとにまとめて表示** がオンの場合は、ページはエピソードを 1 枚のカードとして描いてそのインシデントをインシデントのカードから外し、該当するインシデントが 1 つもないエピソードは一覧から除かれます。それでも `incidents` と `activeIncidents` にはページが表示するすべてのインシデントが含まれるので、エピソードを無視するクライアントも取りこぼしません。インシデントやエピソードが `monitors` を示すときは、どこでもページ自身のモニターだけです。**エピソードに関連インシデントを表示** がオフのときは `incidents` は省略され（エピソードに個別インシデントのタイトルは含まれません）、**インシデントをエピソードごとにまとめて表示** がオンの間は代わりに `incidentIds` が含まれるため、読み取り側は引き続きそれらのインシデントをエピソードカードにまとめることができます。
 
 ## 概要を読む
 
 概要は、ページ全体を 1 回で取得するリクエストです。ステータスページが描画するのと同じデータで、古くても 15 秒前のものです。
 
 稼働率バーの日は、タイムゾーンを指定しない限り UTC の日です。`GET` に `?timezone=Asia/Shanghai` を付けるか、`POST` の本文として `{"timezone": "Asia/Shanghai"}` を送ると、ステータスページが訪問者ごとに求めるのと同じように、`uptimeDailyAggregate` と `monitorGroupUptimeDailyAggregate` がそのタイムゾーンの日で区切られます。サーバーが知らないタイムゾーンは UTC になり、どちらも区切りに使ったタイムゾーンを `timezone` で示します。
+
+`monitorStatusTimelines` には、稼働率バーの期間におけるページのモニターのステータス変化が、新しい順に最大 10,000 件入ります。モニターのステータスが頻繁に切り替わるページでは、これがレスポンスの大半を占めます。ステータスページはここから何も描画せず、これを除いた概要を求めます。同じことができます。`GET` に `?monitorStatusTimelines=false` を付けるか、`POST` の本文として `{"monitorStatusTimelines": false}` を送ってください。バーと稼働率は、サーバーがすべてのステータス変化から測る `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime` から読み取られます。
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`、`monitorsInGroup` | ページ上の各モニターグループの現在のステータスと、そのグループ内のモニター。 |
 | `notMonitoredResourceIds` | ページが **未監視** と表示するリソースの ID。監視がオフのモニターや、すべてのモニターで監視がオフのモニターグループです。`notMonitoredYetResourceIds` のリソースもここに含まれます。どのステータスも左右せず、そのようなグループは `monitorGroupCurrentStatuses` に含まれません。 |
 | `notMonitoredYetResourceIds` | ページが **まだ監視されていません** と表示するリソースの ID。まだ何にもチェックされておらず、どのモニターも最初に置かれる稼働中のステータスのままのモニターや、どのモニターもまだチェックされていないモニターグループです。 |
-| `monitorStatusTimelines`、`uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 稼働率バーを描く元データと、ページのバーの色ルール。 |
+| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 稼働率バーを描く元データと、ページのバーの色ルール。 |
+| `monitorStatusTimelines` | 稼働率バーの期間におけるページのモニターのステータス変化。新しい順に最大 10,000 件。これを除いた概要を求めると含まれません。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | ページが表示する未解決のインシデント、その公開メモと状態の変化、そしてプロジェクトのインシデントの状態。 |
 | `timelineIncidents` | 稼働率バーの期間内のインシデント (解決済みを含む)。バーのツールチップ用です。 |
-| `timelineEpisodes` | エピソードは表示するがインシデントは表示しないページで、稼働率バーのツールチップと各日のダイアログが代わりに一覧するもの: バーの期間内のインシデントが属する各エピソードで、そのインシデントのうちページが単独でも表示するものそれぞれについて、`declaredAt` とページの `monitors` だけが付きます。ほかのページではすべて空です。 |
-| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | インシデントのエピソードについての同じもの。各エピソードには `monitors` (表示されるインシデントがあるページのモニター) が付き、ページがインシデントも表示している間は `incidents` も付きます。 |
+| `timelineEpisodes` | エピソードのみを表示しインシデントを表示しないページ、または **エピソードに関連インシデントを表示** をオフにしてインシデントをエピソードごとにまとめて表示するページで、稼働率バーのツールチップと日別ダイアログにグループ化されたインシデントの代わりに表示される内容です。バーの期間内のインシデントに対応する各エピソードについて、ページが単独で表示するインシデントごとの `declaredAt` とページの `monitors` のみを含みます。その他のページでは空です。 |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | インシデントエピソードに関する同様のデータです。各エピソードには表示対象インシデントが属するページのモニターである `monitors` が含まれ、ページがインシデントも表示している間は `incidents`（**エピソードに関連インシデントを表示** がオフでグループ化されている場合は `incidentIds`）が含まれます。 |
 | `incidentListMode` | ページがインシデントとエピソードをどう並べるか: `GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`、`None` のいずれか。 |
 | `scheduledMaintenanceEvents`、`scheduledMaintenanceEventsPublicNotes`、`scheduledMaintenanceStateTimelines`、`scheduledMaintenanceStates` | これから始まる、または進行中のメンテナンスイベントと、その公開メモと状態の変化。 |
 | `timelineScheduledMaintenanceEvents` | 稼働率バーの期間内の、開始済みのメンテナンスイベント (進行中または終了済み)。バーのツールチップと各日のダイアログ用です。ページが表示し、そのモニターのいずれかを含むイベントだけで、それぞれページのモニターだけが付きます。 |
@@ -343,7 +346,7 @@ for group in uptime["groupUptimes"]:
 
 ## インシデント、エピソード、メンテナンス、お知らせ
 
-一覧のエンドポイントは `POST` だけでなく `GET` にも応答します。単一項目のエンドポイントとエピソードのエンドポイントは `POST` に応答します。
+これらのエンドポイントは、一覧も単一項目も、すべて `POST` だけでなく `GET` にも応答します。
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -407,7 +410,7 @@ for incident in incidents:
 | `400` | オフにした一覧など、ページが表示しないものを求めた場合、または稼働率の期間が 90 日を超えるか、開始より前に終わる場合。 |
 | `401` | ページが非公開で、リクエストにサインイン済みのセッションもパスワードもない場合。形式は正しいもののどのステータスページにも該当しない ID にも `401` が返されます。 |
 | `403` | ページの IP 許可リストに呼び出し元のアドレスが含まれていない場合。 |
-| `404` | ID の形式が正しくない、一致する検証済みのカスタムドメインがない、またはページがアーカイブ済みの場合。ページが表示しないエピソードにも `404` が返されます。 |
+| `404` | ID の形式が正しくない、一致する検証済みのカスタムドメインがない、またはページがアーカイブ済みの場合。どのインシデントもページにないエピソードにも `404` が返されます。 |
 
 ## ステータスページを読むほかの方法
 

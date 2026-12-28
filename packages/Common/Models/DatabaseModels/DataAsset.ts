@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -15,7 +13,6 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
@@ -27,15 +24,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Label from "./Label";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * ONE TABLE OR VIEW OF A CONNECTED DATA STORE, AS DATA OBSERVABILITY SEES IT.
@@ -131,29 +119,6 @@ const hiddenColumnAccess: {
 };
 
 // Row counts and sizes run past 2^31, so the columns are bigint, read back as numbers.
-const bigNumberTransformer: {
-  to: (value: number | null | undefined) => string | null | undefined;
-  from: (value: string | null | undefined) => number | null | undefined;
-} = {
-  to: (value: number | null | undefined): string | null | undefined => {
-    if (value === undefined) {
-      return undefined;
-    }
-
-    if (value === null) {
-      return null;
-    }
-
-    return Math.trunc(value).toString();
-  },
-  from: (value: string | null | undefined): number | null | undefined => {
-    if (value === undefined || value === null) {
-      return value;
-    }
-
-    return Number(value);
-  },
-};
 
 @EnableDocumentation()
 @EnableMCP()
@@ -175,9 +140,6 @@ const bigNumberTransformer: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-asset"))
-@Entity({
-  name: "DataAsset",
-})
 @TableMetadata({
   tableName: "DataAsset",
   singularName: "Data Asset",
@@ -192,9 +154,13 @@ const bigNumberTransformer: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["dataStoreId", "assetKey"], { unique: true })
-@Index(["projectId", "isDropped"])
-@Index(["projectId", "lastChangedAt"])
+/*
+ * The tables of a project that are late, most overdue first: the ones whose
+ * lateAt has passed (#12739). Issues, Home's Needs attention, the Overview
+ * and the menu's count read them from here, so they read the late tables
+ * and none of the rest. Partial: a dropped table keeps the lateAt it had,
+ * and is never late again.
+ */
 export default class DataAsset extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -204,33 +170,15 @@ export default class DataAsset extends BaseModel {
     title: "Project",
     description: "Relation to the project this data asset belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this data asset belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -243,33 +191,15 @@ export default class DataAsset extends BaseModel {
     description:
       "The data store this asset is in. Through it, everyone who reads the asset reads which store it is: its name, kind and environment. The store's security facts, such as its sensitivity, exposure and risk score, take Data Security's permissions.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataStoreId" })
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Data Store ID",
     description: "ID of the data store this asset is in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataStoreId?: ObjectID = undefined;
 
@@ -281,11 +211,6 @@ export default class DataAsset extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Data Store Name",
     description: "The name of the data store this asset is in.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public dataStoreName?: string = undefined;
 
@@ -299,11 +224,6 @@ export default class DataAsset extends BaseModel {
     description:
       "What kind of store this asset is in, such as PostgreSQL or Snowflake.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public dataStoreKind?: string = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -314,11 +234,6 @@ export default class DataAsset extends BaseModel {
     title: "Key",
     description:
       'The asset\'s name with its schema, such as "public.orders": what its metrics and checks name it by.',
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public assetKey?: string = undefined;
 
@@ -331,11 +246,6 @@ export default class DataAsset extends BaseModel {
     description:
       "The schema (or database, or dataset) the asset is in, such as public.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public schemaName?: string = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -345,11 +255,6 @@ export default class DataAsset extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Name",
     description: "The table's or view's own name, such as orders.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public name?: string = undefined;
 
@@ -361,11 +266,6 @@ export default class DataAsset extends BaseModel {
     title: "Entity Set Name",
     description:
       "A Microsoft Dataverse table's entity set: the name its Web API and Power BI's OData connectors call it by, such as accounts for the account table. Empty for every other database's tables.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public entitySetName?: string = undefined;
 
@@ -382,12 +282,6 @@ export default class DataAsset extends BaseModel {
     defaultValue: DataAssetKind.Table,
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: DataAssetKind.Table,
-  })
   public assetKind?: DataAssetKind = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -397,10 +291,6 @@ export default class DataAsset extends BaseModel {
     title: "Description",
     description:
       "What the asset holds and who relies on it, in your own words.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -413,23 +303,6 @@ export default class DataAsset extends BaseModel {
     description: "Labels to group and filter tables by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DataAssetLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "dataAssetId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -440,10 +313,6 @@ export default class DataAsset extends BaseModel {
     title: "Row Count Change Tolerance (%)",
     description:
       "A change in rows this small counts as none here, raised each time such an alert is marked not an issue.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public rowCountChangeTolerancePercent?: number = undefined;
 
@@ -456,11 +325,6 @@ export default class DataAsset extends BaseModel {
     description:
       "A timestamp column that says when a row was written. Its latest value says when the table last changed, where the database's own counters cannot.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public freshnessColumn?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -471,10 +335,6 @@ export default class DataAsset extends BaseModel {
     title: "Columns",
     description:
       "The asset's columns at its last collection: each one's name, type, whether it allows empty values, and its position.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public columns?: Array<DataAssetColumn> = undefined;
 
@@ -487,14 +347,11 @@ export default class DataAsset extends BaseModel {
     description:
       "The dbt model, seed, snapshot or source that is this table, from the project's last uploaded artifacts: its id, materialization, tags, owner, and how its last build went.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public dbtNode?: DataAssetDbtNode = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     computed: true,
@@ -502,14 +359,11 @@ export default class DataAsset extends BaseModel {
     title: "Column Count",
     description: "How many columns the asset has.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public columnCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigNumber,
     required: false,
     computed: true,
@@ -518,26 +372,17 @@ export default class DataAsset extends BaseModel {
     description:
       "How many rows the asset holds, from the engine's own statistics at the last collection.",
   })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
-  })
   public rowCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigNumber,
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
     title: "Size (Bytes)",
     description: "How much space the asset and its indexes take.",
-  })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
   })
   public sizeInBytes?: number = undefined;
 
@@ -549,11 +394,6 @@ export default class DataAsset extends BaseModel {
     description:
       "Snowflake credits the jobs that write the table spent in the last day, a job's shared among the tables it writes.",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public writeCredits?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -564,15 +404,11 @@ export default class DataAsset extends BaseModel {
     description:
       "BigQuery bytes billed for the jobs that write the table in the last day, a job's shared among the tables it writes.",
   })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
-  })
   public writeBytesBilled?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -581,14 +417,11 @@ export default class DataAsset extends BaseModel {
     description:
       "When a row was last inserted, updated or deleted, as near as the engine tells.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastChangedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -596,10 +429,6 @@ export default class DataAsset extends BaseModel {
     title: "Last Read At",
     description:
       "When the table was last seen read, to the hour: by the engine's read counters, or by a service's database spans.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastReadAt?: Date = undefined;
 
@@ -613,10 +442,6 @@ export default class DataAsset extends BaseModel {
     description:
       "The time from which the table is known to have had no read: its last read, or when the engine's read counters started when it has had none since. Empty when that cannot be said.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public unreadSince?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -629,17 +454,14 @@ export default class DataAsset extends BaseModel {
     description:
       "How often the asset usually changes, learned from the changes OneUptime has seen.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public updateIntervalInSeconds?: number = undefined;
 
   /*
    * Written with its last change and its usual interval
    * (getDataAssetLateAt), so the tables late now are the ones whose lateAt
-   * has passed: Tables filters and sorts by it on the server (#6550), and
-   * the menu counts them without reading a row (#6552).
+   * has passed: Tables filters and sorts by it on the server (#6550), the
+   * menu counts them without reading a row (#6552), and Issues, Home and
+   * the Overview read only them, by the index on it (#12739).
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -651,24 +473,17 @@ export default class DataAsset extends BaseModel {
     description:
       "When the table is late if it has not changed by then: twice its usual interval after its last change, and at least fifteen minutes past it. Empty for a view, or a table whose rhythm is not known yet.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lateAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
     title: "Last Collected At",
     description: "When OneUptime last read the asset's health.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastCollectedAt?: Date = undefined;
 
@@ -679,10 +494,6 @@ export default class DataAsset extends BaseModel {
     computed: true,
     title: "First Seen At",
     description: "When OneUptime first found the asset.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public firstSeenAt?: Date = undefined;
 
@@ -698,11 +509,6 @@ export default class DataAsset extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isDropped?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -712,10 +518,6 @@ export default class DataAsset extends BaseModel {
     computed: true,
     title: "Dropped At",
     description: "When OneUptime saw that the asset was gone.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public droppedAt?: Date = undefined;
 
@@ -727,10 +529,6 @@ export default class DataAsset extends BaseModel {
     title: "Collection State",
     description:
       "What the last collection read that the next one compares against, such as the engine's write counter.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public collectionState?: JSONObject = undefined;
 
@@ -747,18 +545,6 @@ export default class DataAsset extends BaseModel {
     description:
       "Relation to the user who created this asset, if a person did rather than OneUptime.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -771,11 +557,6 @@ export default class DataAsset extends BaseModel {
     title: "Created by User ID",
     description:
       "ID of the user who created this asset, if a person did rather than OneUptime.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

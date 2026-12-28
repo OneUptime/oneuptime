@@ -1,6 +1,6 @@
 # Hosts
 
-Add a Linux, Windows or macOS machine to OneUptime with one command. The command installs the OpenTelemetry Collector on the host, and OneUptime sends the collector its config and keeps it up to date: there is no `config.yaml` to write, copy to each host or keep in step. To change what your hosts collect, edit a Collector Config once, and every host it applies to gets the change within a minute.
+Add a Linux, Windows or macOS machine to OneUptime with one command. The command installs the OpenTelemetry Collector on the host, and OneUptime sends the collector its config and keeps it up to date: there is no `config.yaml` to write, copy to each host or keep in step. To change what your hosts collect, edit a Collector Config once, and every host it applies to gets the change within two minutes.
 
 :::cards
 - [Add a host](#add-a-host): One command on Linux, Windows or macOS.
@@ -17,13 +17,13 @@ The command installs two programs from the OpenTelemetry Collector releases, eac
 ```mermaid title="One command, then OneUptime keeps the host configured"
 flowchart TB
     command["The install command<br/>on the host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"asks for its config<br/>every 30 seconds"| oneuptime["OneUptime"]
+    supervisor -->|"asks for its config<br/>every 2 minutes"| oneuptime["OneUptime"]
     oneuptime -->|"the config<br/>the host runs"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP over HTTPS"| oneuptime
 ```
 
-The supervisor asks OneUptime for the host's config about every 30 seconds, with your ingestion key, and reports which config the host runs and whether it started. The host registers under **Hosts** when the supervisor first connects, named after its hostname, and its pages fill in as its metrics and logs arrive.
+The supervisor asks OneUptime for the host's config about every 2 minutes, with your ingestion key, and reports which config the host runs and whether it started. The host registers under **Hosts** when the supervisor first connects, named after its hostname, and its pages fill in as its metrics and logs arrive.
 
 Each host runs one config, chosen in this order:
 
@@ -33,7 +33,7 @@ Each host runs one config, chosen in this order:
 | The first of the **Collector Configs** that applies to it | A config applies when it is for the host's system and, if it names labels, the host has one of them. |
 | OneUptime's default for its system | No config applies. |
 
-OneUptime's default reads CPU, memory, disks, filesystems, network and processes on every system; the journal and systemd units on Linux, where the host has them; the System, Application and Security event logs, the Sysmon, Microsoft Defender and PowerShell logs where the host has them, and Windows services on Windows; and the install and Wi-Fi logs in `/var/log` on macOS. It leaves out the file systems that are full by design, such as snap packages and macOS's `/dev`, so they never keep the High Filesystem Usage template firing. It follows OneUptime's releases, so a host on the default gets OneUptime's improvements to it.
+OneUptime's default reads CPU, memory, disks, filesystems, network and processes on every system; the journal and systemd units on Linux, where the host has them; the System, Application and Security event logs, the Sysmon, Microsoft Defender and PowerShell logs where the host has them, and Windows services on Windows; and the install and Wi-Fi logs in `/var/log` on macOS. On a domain controller it also reads the directory's event logs and numbers. It leaves out the file systems that are full by design, such as snap packages and macOS's `/dev`, so they never keep the High Filesystem Usage template firing. It follows OneUptime's releases, so a host on the default gets OneUptime's improvements to it.
 
 ## Before you begin
 
@@ -47,7 +47,7 @@ OneUptime's default reads CPU, memory, disks, filesystems, network and processes
 :::steps
 ### Open Add Host
 
-Open **Products → Infrastructure → Hosts** and select **Add Host**. Pick what the host runs: Linux, Windows or macOS. A Kubernetes cluster's nodes are monitored by the [Kubernetes Agent](/docs/telemetry/kubernetes-agent) instead.
+Open **Products → Infrastructure → Hosts** and select **Add Host**. Pick what the host runs: Linux, Windows or macOS. A Kubernetes cluster's nodes are monitored by the [Kubernetes Agent](/docs/telemetry/kubernetes-agent) instead. Android kiosks, POS terminals and handhelds use the [Android Agent](/docs/telemetry/android-agent).
 
 ### Pick an ingestion key
 
@@ -76,7 +76,7 @@ Every OneUptime serves its own installers, so a self-hosted OneUptime hands out 
 
 ### Wait for the host
 
-The dialog's last step says when the host connects, with a link to it. In the list it shows as **Starting** until its first metrics arrive, usually within a minute, then with its health, **Healthy** when nothing on it needs a look, and its collector **Running**. The host's **Topology** page draws what runs on it, what calls it and what it calls as one map: see [Topology](/docs/telemetry/topology#open-a-resources-own-map).
+The dialog's last step follows the host: it says when the host connects and when its first data arrives, usually within a minute, with a link to the host. If the host's collector reports a problem, such as a config that did not start, the step says what it is, with a link to the host's **Collector** page. If the host has not connected or sent data after a few minutes, the step says what to check, with the command that reads the collector's log on the host. In the list it shows as **Starting** until its first metrics arrive, then with its health, **Healthy** when nothing on it needs a look, and its collector **Running**. The host's **Topology** page draws what runs on it, what calls it and what it calls as one map: see [Topology](/docs/telemetry/topology#open-a-resources-own-map).
 :::
 
 ## What counts as a host
@@ -100,7 +100,7 @@ Under it, each host's **Status** says how it is in one word, with the reason und
 | **Healthy** | It reports, and nothing on it needs a look. |
 | **Degraded** | Something needs a look: a filesystem or its inodes more than 85% full, memory more than 90% used, swap more than 80% used, a 15-minute load average above twice its cores, a failed systemd unit, or a collector config that did not start. |
 | **Unhealthy** | Something is critical: a filesystem or its inodes more than 95% full, or memory more than 95% used. |
-| **Not reporting** | Nothing has arrived from it for 15 minutes. Its last readings are no longer the truth, so its row shows no numbers, and says when it last reported. |
+| **Not reporting** | Nothing has arrived from it for 15 minutes, or, if a probe reads it less often than every 5 minutes, two readings in a row are missing. Its last readings are no longer the truth, so its row shows no numbers, and says when it last reported. |
 | **Starting** | Its collector registered in the last ten minutes, and its first metrics are on their way. A host that has sent nothing after that reads **No data yet**. |
 | **Reporting** | It reports, but sends none of the readings these rules judge, such as a host whose collector was configured without `hostmetrics`. |
 
@@ -144,10 +144,14 @@ On the config's page, select **Edit config**, change the YAML and save. OneUptim
 
 ### Watch it reach the hosts
 
-Every saved change is a new version, and the hosts it applies to get it within a minute. The config's **Hosts** tab shows each host, its collector's state and the version it runs.
+Every saved change is a new version, and the hosts it applies to get it within two minutes. The config's **Hosts** tab shows each host, its collector's state and the version it runs.
 :::
 
 A host runs the first config in the list that applies to it: drag the rows on **Collector Configs** to change the order. Put the narrowest configs first, such as one for `env:production` web servers, and broad ones, such as one for every Linux host, after them. Each row says how many hosts run the config, and on how many it failed. The **OneUptime defaults** card under the list shows what a host runs when no config applies, and how many hosts run it. To change that for a system, select **View config** on its default, then **Create a config from it**.
+
+OneUptime's default for Windows reads from the Security event log only the events [Security Events](/docs/telemetry/security-events) reads: sign-ins and sign-outs, processes started, changes to accounts, groups, services, scheduled tasks and the audit policy, and the log cleared. From a domain controller it also reads changes to group policies, trusts and the password policy, copies of the domain's password hashes, and Kerberos tickets in RC4, which can be cracked. Network and service logons and all other Kerberos tickets, most of a domain controller's or a file server's log, stay on the host. To send the whole log, create a config from the Windows default and, in its `windows_event_log/security` receiver, put `channel: Security` in place of the `query` and the `operators`: the receiver takes a channel or a query, not both.
+
+From a domain controller, OneUptime's default for Windows also sends the errors and warnings of the Directory Service, DFS Replication and DNS Server event logs, each with its log and its event ID in the attributes `winlog.channel` and `winlog.event_id`, and five numbers of the directory: LDAP sessions, binds and searches per second, how long the last successful bind took, and the replication operations waiting. Other Windows hosts send those of the three logs they have, such as a DNS server's. A host with none of them sends nothing more, and its collector's log names the missing ones when it starts. A Collector Config of your own stays as it is: to add them to it, copy the four receivers from the Windows default's **View config** and name them in the config's pipelines. The [Active Directory](/docs/telemetry/active-directory) guide turns them into a dashboard, alerts and security rules.
 
 ### Versions and Put back
 
@@ -213,11 +217,13 @@ Run the command again to change any of these, or to move to a newer release: it 
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Where OneUptime is. |
 | `--key KEY` | `-Key KEY` | A telemetry ingestion key of your project. |
+| `--host-name NAME` | `-HostName NAME` | Which host in OneUptime the machine is, by that host's **Host Name (host.name)**, whatever the machine calls itself. The command on a host's own **Collector** page has it. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Labels the host. Repeat it for more labels; on Windows, list them with commas. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Gives the collector an environment variable, for configs that read `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | The collector release to install, 0.165.0 by default. |
+| `--version VERSION` | `-Version VERSION` | The collector release to install, 0.167.0 by default. |
 | `--download-url URL` | `-DownloadUrl URL` | Downloads the releases from a mirror with the same folder layout as GitHub's. |
 | `--proxy URL` | `-Proxy URL` | Sends the downloads and all of the collector's traffic through an HTTP proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | The most memory the collector may use, in MiB: 1024 by default, at least 512, or 0 for no limit. On Linux the collector is restarted if it uses more. |
 | `--replace-existing` | `-ReplaceExisting` | Stops and disables a collector installed by hand. |
 | `--uninstall` | `-Uninstall` | Removes the collector and everything the command installed. |
 
@@ -254,6 +260,10 @@ HTTP `404`: the address the collector asks for its config, your OneUptime URL fo
 Check that the host can reach your OneUptime URL over HTTPS, then read the collector's log with the command for its system in [Check on a host's collector](#check-on-a-hosts-collector).
 :::
 
+:::details The host connects, but no data arrives
+The collector connects at your OneUptime URL followed by `/telemetry/opamp/v1`, but sends its data to your OneUptime URL followed by `/otlp`. If a proxy, firewall or load balancer sits between the host and OneUptime, have it let `/otlp` through too. The collector's log says what it could not send: see [Check on a host's collector](#check-on-a-hosts-collector).
+:::
+
 :::details The host says its config failed
 Its **Collector** page shows why the config did not start. The host keeps running the last config that worked, and gets the failed one again when the config changes or you select **Try again**.
 :::
@@ -263,14 +273,16 @@ OneUptime has not heard from the host's supervisor for more than 15 minutes. Che
 :::
 
 :::details A host's CPU, Memory or Disk shows a dash
-OneUptime shows no number rather than an old one: the host has not reported for 15 minutes, or its collector sends no `hostmetrics`. A collector you configured yourself needs the `hostmetrics` receiver with its `cpu`, `memory` and `filesystem` scrapers, as in [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
+OneUptime shows no number rather than an old one: the host is **Not reporting**, or its collector sends no `hostmetrics`. A collector you configured yourself needs the `hostmetrics` receiver with its `cpu`, `memory` and `filesystem` scrapers, as in [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
 :::
 
 ## Next steps
 
 :::cards
+- [Hosts Without an Agent](/docs/telemetry/hosts-agentless): Monitor Linux, Windows, SNMP, or bare-metal BMC hosts from a probe without installing an agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Install the collector and write its config yourself instead.
 - [Host monitor](/docs/monitor/host-monitor): Alert on what your hosts report.
 - [Ingestion keys](/docs/telemetry/ingestion-keys): Create, scope and rotate the keys hosts send with.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Monitor a cluster's nodes and workloads.
+- [Android Agent](/docs/telemetry/android-agent): Monitor Android kiosks, POS terminals and handhelds through your device manager.
 :::

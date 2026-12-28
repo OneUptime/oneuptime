@@ -16,6 +16,7 @@ import {
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -42,10 +43,11 @@ import React, {
  * changes the same way (`filter`): a policy pointed at another template
  * moves its monitors (#11452), and a rule can move its devices' (#11451).
  *
- * Read once on the page, again every few seconds while a change runs and
- * its dialog is closed - the dialog follows the change itself - and once
- * more when the dialog closes. A change seen running that is no longer
- * running has finished: the list around it is read again (`onChanged`).
+ * Read once on the page, again every few seconds while a change runs, its
+ * dialog is closed and its tab is shown - the dialog follows the change
+ * itself - and once more when the dialog closes. A change seen running that
+ * is no longer running has finished: the list around it is read again
+ * (`onChanged`).
  */
 
 // How often a running change's line is read again.
@@ -144,19 +146,15 @@ const MonitorTemplateChangesNotice: FunctionComponent<ComponentProps> = (
     },
   );
 
-  useEffect(() => {
-    if (!isAnyRunning || openChangeId) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void fetchChanges();
-    }, MONITOR_TEMPLATE_CHANGES_REFRESH_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [isAnyRunning, openChangeId]);
+  /*
+   * The changes are read again every five seconds while one runs and its
+   * dialog is closed: paused while the tab is hidden, once on coming back,
+   * and never on top of a read still running (#12692).
+   */
+  useVisibilityAwareInterval(
+    fetchChanges,
+    isAnyRunning && !openChangeId ? MONITOR_TEMPLATE_CHANGES_REFRESH_MS : null,
+  );
 
   return (
     <>

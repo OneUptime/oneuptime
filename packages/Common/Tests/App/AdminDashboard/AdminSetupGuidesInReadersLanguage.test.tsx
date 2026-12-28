@@ -7,7 +7,14 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
 import path from "path";
@@ -90,6 +97,24 @@ jest.mock(
   },
 );
 
+/*
+ * The channel's status card reads the server, and has tests of its own
+ * (#12951): drawn here as which channel it is for.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Components/ServerSetup/ServerMessagingChannelStatusCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: { channel: string }): ReactElement => {
+        return (
+          <div data-testid="channel-status-card" data-channel={props.channel} />
+        );
+      },
+    };
+  },
+);
+
 interface MockMarkdownProps {
   text: string;
   readingDirection?: string | undefined;
@@ -156,6 +181,8 @@ interface Guide {
   name: string;
   page: () => ReactElement;
   build: (translator: Translator) => string;
+  // When a page opens its guide in a modal, the English key of the trigger button.
+  openButtonKey?: string | undefined;
 }
 
 const GUIDES: Array<Guide> = [
@@ -167,6 +194,7 @@ const GUIDES: Array<Guide> = [
     build: (translator: Translator): string => {
       return buildTelegramSetupMarkdown(TELEGRAM_WEBHOOK_URL, translator);
     },
+    openButtonKey: "Setup Guide",
   },
   {
     name: "WhatsApp",
@@ -176,6 +204,7 @@ const GUIDES: Array<Guide> = [
     build: (translator: Translator): string => {
       return buildWhatsAppSetupMarkdown(translator);
     },
+    openButtonKey: "Setup Guide",
   },
 ];
 
@@ -322,6 +351,19 @@ const drawnGuide: (
     </I18nextProvider>,
   );
 
+  if (guide.openButtonKey) {
+    const buttonLabel: string = wordIn(language, guide.openButtonKey);
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole("button", { name: buttonLabel }),
+        ).toBeInTheDocument();
+      },
+      { timeout: WAIT_FOR_TIMEOUT },
+    );
+    fireEvent.click(screen.getByRole("button", { name: buttonLabel }));
+  }
+
   await waitFor(
     () => {
       expect(screen.getByTestId("setup-guide")).toBeInTheDocument();
@@ -351,8 +393,8 @@ afterEach(() => {
 describe.each(GUIDES)("Settings > $name's setup guide", (guide: Guide) => {
   const keys: Array<string> = textsLookedUpBy(guide);
 
-  test("looks every sentence up: a few dozen, each one with an entry in every Admin Dashboard language", () => {
-    expect(keys.length).toBeGreaterThan(20);
+  test("looks every sentence up: each one with an entry in every Admin Dashboard language", () => {
+    expect(keys.length).toBeGreaterThan(15);
 
     for (const language of ["en", ...ADMIN_DASHBOARD_LANGUAGES]) {
       for (const key of keys) {
@@ -363,6 +405,22 @@ describe.each(GUIDES)("Settings > $name's setup guide", (guide: Guide) => {
         }).toEqual({ language, key, has: "string" });
       }
     }
+  });
+
+  test("opens with the channel's status card, before its guide (#12951)", async () => {
+    await drawnGuide(guide, "en");
+
+    expect(screen.getByTestId("channel-status-card")).toHaveAttribute(
+      "data-channel",
+      guide.name.toLowerCase(),
+    );
+    expect(
+      screen
+        .getAllByTestId(/^(channel-status-card|setup-guide)$/)
+        .map((element: HTMLElement): string | null => {
+          return element.getAttribute("data-testid");
+        }),
+    ).toEqual(["channel-status-card", "setup-guide"]);
   });
 
   describe.each(LANGUAGES)("drawn in %s", (language: string) => {

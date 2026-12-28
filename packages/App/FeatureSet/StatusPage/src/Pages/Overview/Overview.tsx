@@ -8,10 +8,8 @@ import Section from "../../Components/Section/Section";
 import IncidentGroup from "../../Types/IncidentGroup";
 import ScheduledMaintenanceGroup from "../../Types/ScheduledMaintenanceGroup";
 import API from "../../Utils/API";
-import {
-  DASHBOARD_URL_OF_PREVIEW,
-  STATUS_PAGE_API_URL,
-} from "../../Utils/Config";
+import { DASHBOARD_URL_OF_PREVIEW } from "../../Utils/Config";
+import { readOverview, takeOverviewReadAhead } from "../../Utils/OverviewRead";
 import { getStatusPageResourcesByIdPath } from "Common/Types/StatusPage/StatusPageResourcesLink";
 import StatusPageUtil from "../../Utils/StatusPage";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -129,7 +127,9 @@ import StatusPageTimelineEpisodes, {
   TIMELINE_EPISODES_RESPONSE_KEY,
 } from "Common/Utils/StatusPage/TimelineEpisodes";
 import {
+  getEpisodeIncidentIds,
   getEpisodeIncidents,
+  readEpisodeIncidentIds,
   readEpisodeIncidents,
   readIncidentListMode,
 } from "../../Utils/IncidentGrouping";
@@ -246,6 +246,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
     useState<StatusPageIncidentListMode>(StatusPageIncidentListMode.Separate);
   const [activeEpisodeIncidents, setActiveEpisodeIncidents] = useState<
     Dictionary<Array<Incident>>
+  >({});
+  const [activeEpisodeIncidentIds, setActiveEpisodeIncidentIds] = useState<
+    Dictionary<Array<string>>
   >({});
   // The project's incident states: which timeline rows show the resolved check.
   const [incidentStates, setIncidentStates] = useState<Array<IncidentState>>(
@@ -488,21 +491,18 @@ const Overview: FunctionComponent<PageComponentProps> = (
       if (!id) {
         throw new BadDataException("Status Page ID is required");
       }
-      const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
-        url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-          `/overview/${id.toString()}`,
-        ),
-        /*
-         * The zone the page shows every time in, so each bar of the uptime
-         * history is one of the visitor's own days, and the incidents and
-         * maintenance its tooltip lists - in that same zone - are the day's.
-         * The bars used to be UTC days for everyone (issue #6697).
-         */
-        data: {
-          timezone: OneUptimeDate.getCurrentTimezone(),
-        },
-        headers: API.getDefaultHeaders(),
-      });
+      /*
+       * Read with GET (Utils/OverviewRead), the first view and every
+       * refresh. The first view takes the read the master page started
+       * beside the page's settings, where it started one for this page
+       * (#12396); every refresh, and a first view it started none for, asks
+       * now.
+       */
+      const readAhead: HTTPResponse<JSONObject> | null = isSilent
+        ? null
+        : await takeOverviewReadAhead(id);
+      const response: HTTPResponse<JSONObject> =
+        readAhead || (await readOverview(id));
 
       if (!response.isSuccess()) {
         throw response;
@@ -579,6 +579,11 @@ const Overview: FunctionComponent<PageComponentProps> = (
         IncidentState,
       );
 
+      /*
+       * None from this server, which was asked for none (#12393). A server
+       * from before sends them, and what its day buckets leave out - a
+       * monitor it has none for - is still drawn from them.
+       */
       const monitorStatusTimelines: Array<MonitorStatusTimeline> =
         BaseModel.fromJSONArray(
           (data["monitorStatusTimelines"] as JSONArray) || [],
@@ -752,6 +757,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
       setActiveEpisodes(activeEpisodes);
       setIncidentListMode(readIncidentListMode(data));
       setActiveEpisodeIncidents(readEpisodeIncidents(rawEpisodesArray));
+      setActiveEpisodeIncidentIds(readEpisodeIncidentIds(rawEpisodesArray));
       setEpisodePublicNotes(episodePublicNotes);
       setEpisodeStateTimelines(episodeStateTimelines);
       setIncidentStates(incidentStates);
@@ -2239,12 +2245,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
         return incident.id?.toString() || incident._id;
       },
       getEpisodeIncidentIds: (episode: IncidentEpisode): Array<string> => {
-        return getEpisodeIncidents(
-          activeEpisodeIncidents,
+        return getEpisodeIncidentIds(
+          activeEpisodeIncidentIds,
           episode.id?.toString() || episode._id,
-        ).map((incident: Incident): string => {
-          return (incident.id?.toString() || incident._id || "").toString();
-        });
+        );
       },
     });
 
@@ -2468,7 +2472,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
           {statusPage && statusPage.overviewPageDescription && (
             <div
               id="status-page-description"
-              className="my-5 rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
+              className="mb-6 mt-2 max-w-3xl text-[15px] leading-relaxed text-gray-600"
             >
               <MarkdownViewer text={statusPage.overviewPageDescription} />
             </div>
@@ -2582,6 +2586,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
                 let heroSubtitle: string | undefined = undefined;
                 let heroBadgeText: string | undefined = undefined;
+                let heroBadgeHref: string | undefined = undefined;
 
                 if (currentStatus.isOperationalState) {
                   if (monitoredServiceCount === 1) {
@@ -2631,20 +2636,24 @@ const Overview: FunctionComponent<PageComponentProps> = (
                     heroBadgeText = t("overview.heroOneActiveIncident", {
                       defaultValue: "1 active incident",
                     });
+                    heroBadgeHref = "#incidents-list";
                   } else if (activeIncidentCount > 1) {
                     heroBadgeText = t("overview.heroActiveIncidentsCount", {
                       count: activeIncidentCount,
                       defaultValue: "{{count}} active incidents",
                     });
+                    heroBadgeHref = "#incidents-list";
                   } else if (ongoingMaintenanceCount === 1) {
                     heroBadgeText = t("overview.heroOneOngoingMaintenance", {
                       defaultValue: "1 ongoing maintenance",
                     });
+                    heroBadgeHref = "#scheduled-events-list";
                   } else if (ongoingMaintenanceCount > 1) {
                     heroBadgeText = t("overview.heroOngoingMaintenanceCount", {
                       count: ongoingMaintenanceCount,
                       defaultValue: "{{count}} ongoing maintenances",
                     });
+                    heroBadgeHref = "#scheduled-events-list";
                   } else if (impactedServiceCount === 1) {
                     heroBadgeText = t("overview.heroOneServiceImpacted", {
                       defaultValue: "1 service impacted",
@@ -2689,6 +2698,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
                     uptimeLabel={uptimeLabel}
                     uptimeCaption={uptimeCaption}
                     badgeText={heroBadgeText}
+                    badgeHref={heroBadgeHref}
                     color={currentStatus.color}
                     kind={bannerKind}
                   />

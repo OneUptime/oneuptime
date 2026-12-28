@@ -13,7 +13,7 @@ Pipelines live under **Logs → Settings → Pipelines**.
 
 ## How a Pipeline Runs
 
-Pipelines run on every log OneUptime ingests — OpenTelemetry logs, syslog and Fluentd alike — after drop filters and scrub rules, and before the log is stored:
+Pipelines run on every log OneUptime ingests — OpenTelemetry logs, syslog, Fluentd and the logs of SNMP traps alike — after drop filters and scrub rules, and before the log is stored:
 
 ```mermaid title="Where pipelines run while a log is ingested"
 flowchart TB
@@ -30,8 +30,9 @@ flowchart TB
 
 - **Pipelines run in order** — the order of the list, which you change by dragging rows. A pipeline only touches the logs its filter matches, and every pipeline whose filter matches runs, not just the first.
 - **Processors run in order too**, and each one sees what the previous one produced, so a parser has to come before a processor that reads the fields it extracts. A later pipeline's filter also sees what earlier pipelines changed.
-- **Processing happens at ingest.** Changing a pipeline affects the logs that arrive afterwards, within about a minute; logs already stored are not reprocessed.
+- **Processing happens at ingest.** Changing a pipeline affects the logs that arrive afterwards, within a few seconds; logs already stored are not reprocessed.
 - **A processor never drops or blanks a log.** A line a parser cannot read passes through unchanged. To discard logs, use **Logs → Settings → Drop Filters**.
+- **Name an attribute as it is sent**, also one that the resource sends, such as `deployment.environment`. With `resource.` in front, as in `resource.deployment.environment`, only the resource's is meant.
 - **Only enabled pipelines and processors run.** Turn one off on its page to pause it without losing its setup.
 
 ## Processor Types
@@ -66,7 +67,7 @@ Under **Processors**, click **Add Processor**, enter a **Processor Name**, pick 
 
 ### Put them in order
 
-Drag processors to change the order they run in, and drag pipelines on the **Pipelines** list the same way. New logs are processed within about a minute.
+Drag processors to change the order they run in, and drag pipelines on the **Pipelines** list the same way. New logs are processed within a few seconds.
 :::
 
 ### Filter conditions

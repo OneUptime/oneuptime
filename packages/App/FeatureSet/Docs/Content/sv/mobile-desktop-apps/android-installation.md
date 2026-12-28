@@ -4,7 +4,7 @@ Installera **OneUptime On-Call** på en Android-telefon eller -surfplatta, anslu
 
 :::cards
 - [Installera appen](#installera-appen): Från Google Play, eller APK-filen på en telefon utan Google Play.
-- [Logga in](#logga-in): Adressen till ditt OneUptime, sedan ditt konto.
+- [Logga in](#logga-in): OneUptime Cloud eller ditt eget OneUptime, sedan ditt konto.
 - [Kontrollera att larmen når telefonen](#kontrollera-att-larmen-når-telefonen): Hitta telefonen i instrumentpanelen och testa den.
 - [Ring igenom tyst läge](#ring-igenom-tyst-läge): Kritiska larm och larmljudet.
 - [Felsökning](#felsökning): Problem med inloggning, aviseringar och installation.
@@ -38,24 +38,25 @@ En APK uppdaterar sig inte själv: installera den senaste ovanpå då och då. D
 
 ```mermaid title="Vad appen gör när du loggar in"
 flowchart TB
-    Address["Du anger adressen<br/>till ditt OneUptime"]
-    Check["Appen kontrollerar att<br/>ditt OneUptime svarar"]
-    SignIn["Du loggar in: lösenord,<br/>passnyckel eller SSO"]
+    Cloud["Appen öppnas på<br/>inloggningsskärmen<br/>för OneUptime Cloud"]
+    Server["Egen drift: du byter<br/>server, och appen<br/>kontrollerar att ditt<br/>OneUptime svarar"]
+    SignIn["Du loggar in: lösenord,<br/>Google, Microsoft,<br/>passnyckel eller SSO"]
     Allow["Du tillåter aviseringar"]
     Register["Appen registrerar<br/>telefonen i vart och<br/>ett av dina projekt"]
     Rules["Varje projekt visar<br/>telefonen, med<br/>standardjourreglerna"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Ange adressen till ditt OneUptime
-Öppna appen. Behåll `https://oneuptime.com` på **Connect your workspace** för OneUptime Cloud, eller ange adressen till ditt eget OneUptime, och tryck på **Connect**. Appen går vidare så snart `https://<your-oneuptime>/api/status` svarar.
+### Anslut till ditt OneUptime
+Öppna appen. Den öppnas på **Welcome back**, inloggningsskärmen för OneUptime Cloud, `https://oneuptime.com`: på OneUptime Cloud finns det inget att ändra. För ett OneUptime i egen drift trycker du på **Using self-hosted? Change server** längst ned, anger adressen till ditt OneUptime på **Connect your workspace** och trycker på **Connect**. Appen går vidare så snart `https://<your-oneuptime>/api/status` svarar. Inloggningsskärmen visar sedan ditt OneUptime under **Connected server**.
 
 ### Logga in på ditt konto
 Använd det sätt ditt konto loggar in på:
 
 - Din e-postadress och ditt lösenord, sedan **Sign In**. **Forgot password?** mejlar dig en länk för att välja ett nytt.
 - **Sign in with SSO**, om din organisation använder enkel inloggning. Välj din leverantör, eller ange din jobbmejladress och tryck på **Continue**. En säker webbläsare öppnas, och du är tillbaka i appen så snart du har loggat in.
+- **Continue with Google** eller **Sign in with Microsoft**, när ditt OneUptime erbjuder dem, som OneUptime Cloud gör. En säker webbläsare öppnas, och du är tillbaka i appen så snart du har loggat in.
 - **Sign in with a passkey**, när du har lagt till en i instrumentpanelen: se [Lägg till en passnyckel](/docs/introduction/your-account#lägg-till-en-passnyckel). Webbläsaren öppnas för att bekräfta den och skickar dig sedan tillbaka.
 
 Med tvåfaktorsautentisering påslagen anger du den sexsiffriga koden från din autentiseringsapp, eller en av dina reservkoder. En säkerhetsnyckel kan inte användas i appen. Kräver din administratör tvåfaktorsautentisering och du inte har konfigurerat den ännu, konfigurerar appen först en autentiseringsapp tillsammans med dig.
@@ -108,7 +109,7 @@ flowchart TB
 Android öppnar sin lista **Åtkomst till Stör ej**. Slå på åtkomsten för OneUptime On-Call och gå tillbaka till appen: den kontrollerar åtkomsten och säger under reglaget om larm kommer att ringa igenom.
 
 ### Välj ett larmljud
-Tryck på **Alarm sound** under reglaget. Förutom telefonens eget ljud erbjuder appen Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar mjukt och blir starkare. Tryck på spela upp bredvid ett ljud för att höra det. Ett kritiskt larm spelas med telefonens larmvolym, så håll den uppskruvad.
+Tryck på **Alarm Sound** under reglaget. Förutom telefonens eget ljud erbjuder appen Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar mjukt och blir starkare. Tryck på spela upp bredvid ett ljud för att höra det. Ett kritiskt larm spelas med telefonens larmvolym, så håll den uppskruvad.
 :::
 
 Bara jourlarm ringer igenom, och bara från jourregler satta till **Kritiskt larm**, standardvärdet. En regel satt till **Normal** följer telefonens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med telefonen ljudlös för att höra vad ett larm kommer att göra.

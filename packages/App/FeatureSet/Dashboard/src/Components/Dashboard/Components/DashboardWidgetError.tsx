@@ -193,7 +193,7 @@ export const DashboardWidgetErrorIcon: FunctionComponent<{
   return (
     <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-50">
       <div className="h-5 w-5 text-gray-400">
-        <Icon icon={props.icon} />
+        <Icon icon={props.icon} className="h-5 w-5" />
       </div>
     </div>
   );

@@ -1,9 +1,15 @@
 import Log from "Common/Models/AnalyticsModels/Log";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
+import NotContains from "Common/Types/BaseDatabase/NotContains";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
+import NotWildcard from "Common/Types/BaseDatabase/NotWildcard";
 import Query from "Common/Types/BaseDatabase/Query";
 import Search from "Common/Types/BaseDatabase/Search";
+import Wildcard from "Common/Types/BaseDatabase/Wildcard";
+import { queryStringToFilter } from "Common/Types/Log/LogQueryToFilter";
 import ObjectID from "Common/Types/ObjectID";
 import {
   RESOURCE_FACET_CATALOG_KEYS,
@@ -19,8 +25,14 @@ import {
   getBaseFacetKey,
   toExcludeFacetKey,
 } from "Common/Types/Telemetry/FacetExcludeKey";
+import { readOwnValue } from "Common/Utils/LookupTable";
+import { buildSearchTokenForOperatorValue } from "Common/Utils/Telemetry/LockedFilterSearch";
+import { BODY_FACET_KEY } from "../../Utils/LogsCrossSignalPivot";
 import { ATTRIBUTE_FACET_PREFIX } from "./LogsHistogramRequest";
-import { LOGS_CHIP_FACET_KEYS } from "../../Utils/SavedViewQueryMerge";
+import {
+  LOGS_CHIP_FACET_KEYS,
+  getConditionsBesideThePage,
+} from "../../Utils/SavedViewQueryMerge";
 
 /*
  * The logs explorer's facet chips: which facets the sidebar asks the server
@@ -125,8 +137,9 @@ export function getLogsQueryValues(value: unknown): Array<string> {
 /*
  * The chip values a stored predicate LEAVES OUT: a NotEqual or an
  * IncludesNone, what applyLogsFacetFiltersToQuery compiles a `!severityText`
- * or `!primaryEntityId` chip to. Read back under the `!` key, so a saved
- * view or a link keeps its "Severity is not debug" as that chip.
+ * or `!primaryEntityId` chip to, or the NotContains of a `!body` chip. Read
+ * back under the `!` key, so a saved view or a link keeps its "Severity is
+ * not debug" as that chip.
  */
 export function getLogsQueryExcludedValues(value: unknown): Array<string> {
   if (value instanceof IncludesNone) {
@@ -145,8 +158,63 @@ export function getLogsQueryExcludedValues(value: unknown): Array<string> {
     return text.length > 0 ? [text] : [];
   }
 
+  if (value instanceof NotContains) {
+    const text: string = value.toString();
+
+    return text.trim().length > 0 ? [text] : [];
+  }
+
   return [];
 }
+
+/*
+ * Whether a chip says what a stored column predicate filters by. The message
+ * chip is a text the message contains; every other column's chip is a value it
+ * is. A level that contains "err" (`severity:~err`) as the chip
+ * "Severity: err" would be another filter, and the next change of a chip would
+ * ask for it.
+ */
+const isChipPredicate: (facetKey: string, value: unknown) => boolean = (
+  facetKey: string,
+  value: unknown,
+): boolean => {
+  const isText: boolean =
+    value instanceof Search || value instanceof NotContains;
+
+  return facetKey === BODY_FACET_KEY ? isText : !isText;
+};
+
+/*
+ * What a stored attribute condition leaves out, as the values of the key's `!`
+ * chip: `a*` for "is not like a*". None for a condition that keeps values.
+ *
+ * An attribute's chip that keeps values has no way to say this: `-a*` as its
+ * value is a name that begins with a hyphen, and the next change of a chip
+ * would ask for that.
+ */
+const getLeftOutChipValues: (condition: unknown) => Array<string> = (
+  condition: unknown,
+): Array<string> => {
+  if (condition instanceof NotEqual) {
+    return queryValueToChipValues(String(condition.value ?? ""));
+  }
+
+  if (condition instanceof IncludesNone) {
+    return queryValueToChipValues(new Includes(condition.values));
+  }
+
+  if (condition instanceof NotWildcard) {
+    return queryValueToChipValues(new Wildcard(condition.values));
+  }
+
+  if (condition instanceof NotContains) {
+    return queryValueToChipValues(new Search(condition.toString()));
+  }
+
+  return condition instanceof IsNull
+    ? queryValueToChipValues(new NotNull())
+    : [];
+};
 
 /*
  * Read the chips a saved view's (or deep link's) query carries. A predicate
@@ -160,20 +228,23 @@ export function buildLogsFacetFiltersFromQuery(
   const nextFilters: Map<string, Set<string>> = new Map();
 
   for (const facetKey of FACET_FILTER_KEYS) {
-    if ((baseQuery as any)[facetKey] !== undefined) {
+    const stored: unknown = (query as any)[facetKey];
+
+    if (
+      (baseQuery as any)[facetKey] !== undefined ||
+      !isChipPredicate(facetKey, stored)
+    ) {
       continue;
     }
 
-    const values: Array<string> = getLogsQueryValues((query as any)[facetKey]);
+    const values: Array<string> = getLogsQueryValues(stored);
 
     if (values.length > 0) {
       nextFilters.set(facetKey, new Set(values));
     }
 
     // A value the view leaves out comes back as the chip that leaves it out.
-    const excludedValues: Array<string> = getLogsQueryExcludedValues(
-      (query as any)[facetKey],
-    );
+    const excludedValues: Array<string> = getLogsQueryExcludedValues(stored);
 
     if (excludedValues.length > 0) {
       nextFilters.set(toExcludeFacetKey(facetKey), new Set(excludedValues));
@@ -193,20 +264,35 @@ export function buildLogsFacetFiltersFromQuery(
     ((baseQuery as any)["attributes"] as Record<string, unknown>) || {};
 
   for (const attributeKey of Object.keys(savedAttributes)) {
-    // A filter pinned by the host page is not the user's to edit or remove.
-    if (baseAttributes[attributeKey] !== undefined) {
-      continue;
-    }
+    const stored: unknown = savedAttributes[attributeKey];
+    const pinned: unknown = readOwnValue(baseAttributes, attributeKey);
+
+    /*
+     * A filter pinned by the host page is not the user's to edit or remove.
+     * What the user asks of the same attribute beside it is.
+     */
+    const conditions: Array<unknown> =
+      pinned === undefined
+        ? [stored].flat()
+        : getConditionsBesideThePage(stored, pinned);
+    const facetKey: string = `${ATTRIBUTE_FACET_PREFIX}${attributeKey}`;
 
     const chipValues: Array<string> = queryValueToChipValues(
-      savedAttributes[attributeKey],
+      conditions.filter((condition: unknown): boolean => {
+        return getLeftOutChipValues(condition).length === 0;
+      }),
     );
 
     if (chipValues.length > 0) {
-      nextFilters.set(
-        `${ATTRIBUTE_FACET_PREFIX}${attributeKey}`,
-        new Set(chipValues),
-      );
+      nextFilters.set(facetKey, new Set(chipValues));
+    }
+
+    // What the view leaves out comes back as the chip that leaves it out.
+    const leftOutValues: Array<string> =
+      conditions.flatMap(getLeftOutChipValues);
+
+    if (leftOutValues.length > 0) {
+      nextFilters.set(toExcludeFacetKey(facetKey), new Set(leftOutValues));
     }
   }
 
@@ -253,4 +339,70 @@ export function buildLogsFacetFiltersFromQuery(
   }
 
   return nextFilters;
+}
+
+// The name the search bar knows each of the columns by (LOG_FIELD_ALIASES).
+const LOGS_SEARCH_FIELDS: ReadonlyArray<[string, string]> = [
+  ["severityText", "severity"],
+  ["primaryEntityId", "service"],
+  ["traceId", "trace"],
+  ["spanId", "span"],
+  [BODY_FACET_KEY, "message"],
+];
+
+/**
+ * The filters of a saved view that no chip can show, as the text the search
+ * bar takes for them: `severity:Err*`, `message:~timeout message:~checkout`.
+ *
+ * A view keeps the query its list ran, not the text that was typed for it.
+ * Most of it reads back as chips; a pattern of a level, a trace left out by one
+ * or a message that has to contain two texts does not. In the search bar they
+ * are said, can be taken out, and are kept by the next change of a chip, which
+ * builds the list from the bar's text and the chips.
+ *
+ * Only a text that the bar reads as exactly the stored filter is given: one it
+ * has no spelling for goes on filtering the list, as the view holds it.
+ */
+export function buildLogsSearchTextFromQuery(
+  query: Query<Log>,
+  baseQuery: Query<Log>,
+): string {
+  const chips: Map<string, Set<string>> = buildLogsFacetFiltersFromQuery(
+    query,
+    baseQuery,
+  );
+  const texts: Array<string> = [];
+
+  for (const [column, field] of LOGS_SEARCH_FIELDS) {
+    const stored: unknown = (query as any)[column];
+
+    if (
+      stored === undefined ||
+      (baseQuery as any)[column] !== undefined ||
+      chips.has(column) ||
+      chips.has(toExcludeFacetKey(column))
+    ) {
+      continue;
+    }
+
+    const text: string = [stored]
+      .flat()
+      .map((condition: unknown): string => {
+        // The `@` makes a name an attribute; the column is the bare name.
+        return (
+          buildSearchTokenForOperatorValue(field, condition) || ""
+        ).replace("@", "");
+      })
+      .join(" ");
+
+    if (
+      text.length > 0 &&
+      JSON.stringify(queryStringToFilter(text)[column]) ===
+        JSON.stringify(stored)
+    ) {
+      texts.push(text);
+    }
+  }
+
+  return texts.join(" ");
 }

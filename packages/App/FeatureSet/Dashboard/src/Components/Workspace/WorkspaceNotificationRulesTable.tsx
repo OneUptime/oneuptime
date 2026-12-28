@@ -52,7 +52,10 @@ import Field, {
   CustomElementProps,
 } from "Common/UI/Components/Forms/Types/Field";
 import IncidentNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
-import { getNotificationRuleCardColumns } from "./NotificationRuleViewElement/NotificationRuleViewElement";
+import {
+  getNotificationRuleCardColumns,
+  NOTIFICATION_RULE_CARD_MORE_FIELDS,
+} from "./NotificationRuleViewElement/NotificationRuleViewElement";
 import { ShowAs } from "Common/UI/Components/ModelTable/BaseModelTable";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -123,7 +126,7 @@ import {
   SlackConnectionDescription,
 } from "../Slack/SlackOrganizationCard";
 import { fetchMattermostRuleTeams } from "../Mattermost/MattermostTeamsCard";
-import { canRuleCreateChannel } from "./NotificationRuleForm/NotificationRuleOwnChannel";
+import { canRuleCreateChannel } from "Common/Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
 import {
   getTestRuleChannelWarning,
   TEST_RULE_CHANNEL_WARNING_TEST_ID,
@@ -931,6 +934,8 @@ const WorkspaceNotificationRuleTable: FunctionComponent<ComponentProps> = (
           eventType: props.eventType,
           workspaceType: props.workspaceType,
         }}
+        // What the workspace said of a rule whose channel refuses its posts (#12939).
+        selectMoreFields={NOTIFICATION_RULE_CARD_MORE_FIELDS}
         userPreferencesKey="workspace-notification-rules-table"
         actionButtons={[
           {
@@ -1238,6 +1243,7 @@ const WorkspaceNotificationRuleTable: FunctionComponent<ComponentProps> = (
                           elementProps.onChange?.(value);
                         }}
                         eventType={props.eventType}
+                        workspaceType={props.workspaceType}
                         error={elementProps.error}
                       />
                     ) : (

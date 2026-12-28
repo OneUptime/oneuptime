@@ -53,7 +53,9 @@ Tijden zijn in UTC, dus reken om vanuit je eigen tijdzone als je het uur kiest. 
 | `0 9 * * 1-5` | Elke werkdag om 9:00 UTC.              |
 | `0 9 * * 1`   | Elke maandag om 9:00 UTC.              |
 
-Zolang de workflow uit staat, wordt er niets ingepland. Een schema met **Variabele** leest een workflow- of globale variabele, zoals `{{local.variables.schedule}}`. Levert die geen geldige cron-expressie op, dan wordt de workflow niet ingepland, en een mislukte uitvoering in zijn lijst met uitvoeringen zegt waarom.
+Zolang de workflow uit staat, wordt er niets ingepland. Een schema met **Variabele** leest een workflow- of globale variabele, zoals `{{local.variables.schedule}}`. Een nieuwe waarde die in de variabele wordt opgeslagen, verandert het schema meteen, zonder dat de workflow wordt opgeslagen. Levert het geen geldige cron-expressie op, dan houdt de workflow het schema dat hij had, en een regel **Niet gepland** in zijn lijst met uitvoeringen zegt waarom. Een verwijderde variabele laat het schema zoals het is.
+
+Een gepland tijdstip dat komt terwijl OneUptime niet draait, of terwijl de wachtrij vol is, gaat niet verloren: de workflow draait één keer zodra dat kan, hoeveel van zijn tijdstippen er ook voorbij zijn. Een workflow die op dat tijdstip uit stond, of een ander schema had, draait er niet voor.
 
 Om de workflow te testen zonder op het schema te wachten, klik je op **Workflow uitvoeren** in de **Bouwer**: dat start meteen een uitvoering.
 

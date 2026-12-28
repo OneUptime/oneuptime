@@ -160,7 +160,7 @@ const PAGE_PROPS: PageComponentProps = {
   hasPaymentMethod: true,
 } as unknown as PageComponentProps;
 
-function visit(url: string): void {
+async function visit(url: string): Promise<void> {
   // RouteUtil reads the project id from window.location.
   goTo(url.split(/[?#]/)[0]!);
 
@@ -169,11 +169,22 @@ function visit(url: string): void {
       <Routes>
         <RouterRoute
           path={RouteUtil.getRouteString(PageMap.MONITORS_ROOT)}
-          element={<MonitorRoutes {...PAGE_PROPS} />}
+          element={
+            /*
+             * The boundary the monitors' layout puts around these routes in
+             * the app: a monitor's pages load when first opened (#12616).
+             */
+            <React.Suspense fallback={<div data-testid="page-loading" />}>
+              <MonitorRoutes {...PAGE_PROPS} />
+            </React.Suspense>
+          }
         />
       </Routes>
     </MemoryRouter>,
   );
+
+  // The page draws once its code is in.
+  await screen.findByTestId("page");
 }
 
 function landedOn(): string {
@@ -201,8 +212,8 @@ afterEach(() => {
 });
 
 describe("the old Interval URL", () => {
-  test("arrives at the monitor's Probes & Interval page", () => {
-    visit(`${BASE}/${MONITOR_ID}/interval`);
+  test("arrives at the monitor's Probes & Interval page", async () => {
+    await visit(`${BASE}/${MONITOR_ID}/interval`);
 
     expect(pageName()).toBe("ProbesAndInterval");
     expect(landedOn()).toBe(`${BASE}/${MONITOR_ID}/probes`);
@@ -214,8 +225,8 @@ describe("the old Interval URL", () => {
     ).toEqual(["monitor-view"]);
   });
 
-  test("lands where the route table puts the page", () => {
-    visit(`${BASE}/${MONITOR_ID}/interval`);
+  test("lands where the route table puts the page", async () => {
+    await visit(`${BASE}/${MONITOR_ID}/interval`);
 
     expect(landedOn()).toBe(
       RouteMap[PageMap.MONITOR_VIEW_PROBES]!.toString()
@@ -228,33 +239,33 @@ describe("the old Interval URL", () => {
     );
   });
 
-  test("keeps the monitor it was for", () => {
+  test("keeps the monitor it was for", async () => {
     const otherMonitorId: string = "0a1b2c3d-4e5f-4a6b-8c7d-00000000e0f3";
 
-    visit(`${BASE}/${otherMonitorId}/interval`);
+    await visit(`${BASE}/${otherMonitorId}/interval`);
 
     expect(landedOn()).toBe(`${BASE}/${otherMonitorId}/probes`);
   });
 
-  test("keeps its query string and hash", () => {
-    visit(`${BASE}/${MONITOR_ID}/interval?from=wiki#interval`);
+  test("keeps its query string and hash", async () => {
+    await visit(`${BASE}/${MONITOR_ID}/interval?from=wiki#interval`);
 
     expect(landedOn()).toBe(`${BASE}/${MONITOR_ID}/probes?from=wiki#interval`);
   });
 
-  test("replaces the history entry, so Back does not bounce", () => {
-    visit(`${BASE}/${MONITOR_ID}/interval`);
+  test("replaces the history entry, so Back does not bounce", async () => {
+    await visit(`${BASE}/${MONITOR_ID}/interval`);
 
     expect(screen.getByTestId("navigation-type")).toHaveTextContent("REPLACE");
   });
 
-  test("Probes & Interval and Settings still open as themselves", () => {
-    visit(`${BASE}/${MONITOR_ID}/probes`);
+  test("Probes & Interval and Settings still open as themselves", async () => {
+    await visit(`${BASE}/${MONITOR_ID}/probes`);
     expect(pageName()).toBe("ProbesAndInterval");
     expect(screen.getByTestId("navigation-type")).toHaveTextContent("POP");
     cleanup();
 
-    visit(`${BASE}/${MONITOR_ID}/settings`);
+    await visit(`${BASE}/${MONITOR_ID}/settings`);
     expect(pageName()).toBe("Settings");
     expect(landedOn()).toBe(`${BASE}/${MONITOR_ID}/settings`);
   });

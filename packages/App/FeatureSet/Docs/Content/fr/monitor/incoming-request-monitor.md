@@ -89,7 +89,7 @@ Envoyez des requêtes **GET** ou **POST** à cette URL. HEAD est accepté et tra
 
 ### Envoyer un corps de requête
 
-Si vous voulez atteindre des champs du corps — `{{requestBody.status}}` dans un titre d'incident, un chemin JSON dans le regroupement d'incidents, ou un critère d'expression JavaScript —, envoyez `Content-Type: application/json`. C'est le format que cette documentation suppose partout. Le corps doit être un objet ou un tableau JSON : un JSON mal formé, ou une valeur nue comme `"error"`, est refusé avec un `500`.
+Si vous voulez atteindre des champs du corps — `{{requestBody.status}}` dans un titre d'incident, un chemin JSON dans le regroupement d'incidents, ou un critère d'expression JavaScript —, envoyez `Content-Type: application/json`. C'est le format que cette documentation suppose partout. Le corps doit être un objet ou un tableau JSON : un JSON mal formé, ou une valeur nue comme `"error"`, est refusé avec un `400`.
 
 | Type de contenu | Ce que voient critères et modèles |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Valeur qui signifie rétabli | `resolved` | La valeur exacte qui marque le rétablissement |
 | Incidents max par requête | `100` (par défaut) | Plafond de sécurité, pour qu'un champ à forte cardinalité ne puisse pas ouvrir des incidents sans limite |
 
+**Incidents max par requête** limite le nombre de valeurs lues dans une requête. Quand plus de 50 d'entre elles ont besoin d'un nouvel incident en même temps, les 50 premières reçoivent le leur, et un incident de plus s'ouvre pour les autres : son titre indique pour combien de valeurs il vaut, sa description les nomme, et il se résout quand la dernière d'entre elles est rétablie. Il en va de même pour les alertes.
+
 Le regroupement appartient au critère dans lequel il est activé. Les autres critères du moniteur ne regroupent pas : quand l'un d'eux correspond à une requête, il ouvre son incident et son alerte comme il le ferait sur un moniteur dont aucun critère ne regroupe.
 
 ### Syntaxe des chemins
 
 Les chemins doivent commencer par le préfixe littéral `requestBody.`. Un chemin sans lui — `alerts[*].labels.alertname` — ne trouve de valeur dans aucune requête. L'enveloppe `{{ }}` est facultative : `requestBody.status` et `{{requestBody.status}}` se comportent de la même façon.
 
-- `[*]` se déploie sur un tableau — un incident par valeur **différente**. Deux éléments qui donnent la même valeur fusionnent en un seul incident, dont l'état (déclenché/résolu) est pris sur le **premier** élément correspondant. **Seul le premier `[*]` d'un chemin est un joker** ; `requestBody.groups[*].alerts[*].name` ne correspond à rien.
+- `[*]` se déploie sur un tableau — un incident par valeur **différente**. Les éléments qui ont la même valeur partagent un incident : il s'ouvre et reste ouvert tant que **l'un** d'eux est encore déclenché, et se résout quand **tous** ceux de la charge utile sont rétablis. **Seul le premier `[*]` d'un chemin est un joker** ; `requestBody.groups[*].alerts[*].name` ne correspond à rien.
 - `[0]` et `[last]` sélectionnent un seul élément, et peuvent suivre un `[*]`.
 - Les valeurs objet et tableau, les chaînes vides et les valeurs nulles sont ignorées. `0` et `false` sont des clés valides.
 - Le corps doit être un objet JSON ; une charge utile dont le niveau supérieur est un tableau n'est pas regroupée.
@@ -391,7 +393,7 @@ Une alerte que vous ajoutez vous-même à un critère commence elle aussi avec *
 
 Un rétablissement ne résout que les incidents et les alertes du critère qui le lit : celui dont **Champ qui signale le rétablissement** et **Valeur qui signifie rétabli** correspondent à la charge utile. Les incidents et les alertes d'un autre critère pour la même valeur restent ouverts, et ceux d'un critère qui laisse ces champs vides se résolvent à la main.
 
-**Incidents max par requête** plafonne l'extraction, pas seulement la création. Les clés au-delà du plafond sont aussi invisibles pour le rétablissement : dans une charge utile portant plus de clés différentes que le plafond, une alerte qui signale `resolved` au-delà de celui-ci ne fermera pas son incident.
+**Incidents max par requête** limite le nombre de valeurs d'une charge utile qui peuvent ouvrir un incident : les premières qui sont déclenchées, dans l'ordre de la charge utile. Une valeur compte une fois, quel que soit le nombre d'éléments qui l'ont. Les valeurs rétablies ne comptent pas, et leurs incidents sont résolus où qu'elles se trouvent dans la charge utile. Quand davantage de valeurs sont déclenchées, rien de nouveau ne s'ouvre pour les autres, et la carte **Résumé du moniteur** indique combien elles sont.
 
 > [!NOTE]
 > Un moniteur dont un critère regroupe par un champ de la charge utile évalue chaque requête qu'il reçoit, une à la fois et dans l'ordre d'arrivée : une rafale d'alertes et de rétablissements ouvre et résout donc l'incident et l'alerte de chaque valeur. Jusqu'à 1 000 requêtes, ou 16 Mo, attendent d'être évaluées ; au-delà, les plus anciennes en attente sont sautées, et la carte **Résumé du moniteur** indique combien. Elle indique aussi la limite atteinte, et une installation auto-hébergée peut modifier les deux : voir [Notes pour l'auto-hébergement](#notes-pour-lauto-hébergement). Un moniteur sans regroupement n'évalue que la plus récente des requêtes qui l'attendent.
@@ -431,7 +433,7 @@ Pour un moniteur auquel d'autres systèmes envoient leurs alertes, un incident s
 
 ## Publier dans Slack sans appeler personne
 
-Un environnement de préproduction, ou un produit dont les problèmes peuvent attendre, peut vouloir qu'une requête soit publiée dans un canal de discussion sans appeler personne. Une alerte qui ne nomme aucune politique d'astreinte le fait : elle est publiée dans Slack, Microsoft Teams ou Mattermost par les règles d'espace de travail du projet, et ne lance aucune escalade.
+Un environnement de préproduction, ou un produit dont les problèmes peuvent attendre, peut vouloir qu'une requête soit publiée dans un canal de discussion sans appeler personne. Une alerte qui ne nomme aucune politique d'astreinte le fait : elle est publiée dans Slack, Microsoft Teams, Mattermost ou Matrix par les règles d'espace de travail du projet, et ne lance aucune escalade.
 
 :::steps
 1. Ouvrez le critère et, sous **Actions**, activez **Lorsque les filtres correspondent, créer une alerte.** Laissez ses **Politiques d'astreinte** vides.
@@ -556,13 +558,13 @@ Les noms et valeurs d'en-tête sont comparés en entier. Donnez la valeur compl�
 Cliquez sur **Confirmer l'abonnement** dans la carte **Résumé du moniteur** de la **Vue d'ensemble** du moniteur. Si des requêtes plus récentes sont arrivées, ouvrez **Journaux de surveillance** et cliquez sur **Voir le résumé** sur la ligne de la confirmation. Quand **Conserver le contenu de la requête** est désactivé, le moniteur ne conserve aucun corps, donc aucun lien non plus : activez-le dans les **Paramètres** du moniteur, et la dernière requête s'affiche de nouveau avec son lien.
 :::
 
-:::details L'expéditeur reçoit un 500
+:::details L'expéditeur reçoit un 400
 La requête annonce `Content-Type: application/json` mais son corps n'est pas un objet ou un tableau JSON. Envoyez un JSON valide, ou un autre type de contenu.
 :::
 
 ## Notes pour l'auto-hébergement
 
-Un moniteur qui regroupe par un champ de la charge utile garde chaque requête dans Valkey jusqu'à son tour. Sur une installation auto-hébergée, trois paramètres le limitent. Avec Docker Compose, définissez-les dans `config.env` ; avec Helm, sous `incomingRequests` dans les valeurs du chart, qui donnent les mêmes aux pods de l'application et des workers :
+Un moniteur qui regroupe par un champ de la charge utile garde chaque requête dans PostgreSQL jusqu'à son tour. Sur une installation auto-hébergée, trois paramètres le limitent. Avec Docker Compose, définissez-les dans `config.env` ; avec Helm, sous `incomingRequests` dans les valeurs du chart, qui donnent les mêmes aux pods de l'application et des workers :
 
 | Paramètre | Valeur Helm | Par défaut | Plage | Ce qu'il limite |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ Un moniteur qui regroupe par un champ de la charge utile garde chaque requête d
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` à `512` | Les mégaoctets de requêtes qu'un moniteur garde en attente. Au-delà, les plus anciennes en attente sont sautées. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` à `1000` | Les requêtes qu'une tâche évalue avant que la tâche du moniteur soit remise en file, derrière chaque tâche déjà en attente. |
 
-Augmentez les deux premiers pour des expéditeurs qui envoient par rafales plus fortes, comme un commutateur de cœur de réseau qui tombe et déclenche des milliers d'alertes d'un coup, et baissez le deuxième pour un petit Valkey. Quand des requêtes sont sautées, la carte **Résumé du moniteur** indique la limite atteinte. Une valeur qui n'est pas un nombre entier dans sa plage n'est pas utilisée : la valeur par défaut l'est, et l'application journalise un avertissement qui nomme le paramètre.
+Augmentez les deux premiers pour des expéditeurs qui envoient par rafales plus fortes, comme un commutateur de cœur de réseau qui tombe et déclenche des milliers d'alertes d'un coup, et baissez le deuxième pour une petite base de données. Quand des requêtes sont sautées, la carte **Résumé du moniteur** indique la limite atteinte. Une valeur qui n'est pas un nombre entier dans sa plage n'est pas utilisée : la valeur par défaut l'est, et l'application journalise un avertissement qui nomme le paramètre.
 
 ## Prochaines étapes
 

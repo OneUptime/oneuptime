@@ -20,7 +20,7 @@ iPhone og iPad med iOS eller iPadOS 16.4 eller nyere, og Android-telefoner og -n
 :::
 
 :::details Fungerer den med et selvdriftet OneUptime?
-Ja. Skriv inn `https://`-adressen til ditt OneUptime når appen starter, eller trykk på **Change Server** på innloggingsskjermen. Som standard sender serveren din varslinger til telefoner gjennom OneUptimes push-relé, så den trenger ingen konto hos Apple, Google eller Expo: se [Push-varslinger](/docs/self-hosted/push-notifications).
+Ja. Trykk på **Using self-hosted? Change server** på innloggingsskjermen, og skriv inn `https://`-adressen til ditt OneUptime. Som standard sender serveren din varslinger til telefoner gjennom OneUptimes push-relé, så den trenger ingen konto hos Apple, Google eller Expo: se [Push-varslinger](/docs/self-hosted/push-notifications).
 :::
 
 :::details Kan jeg bruke den med flere prosjekter?

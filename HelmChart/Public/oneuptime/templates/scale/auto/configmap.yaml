@@ -1,0 +1,27 @@
+{{- /*
+  scale: auto (#12916). Helm renders the deepest templates first, and this
+  is the deepest of the chart's, so it runs before any other: it settles,
+  once a render, which profile auto stands for (oneuptime.scale.auto,
+  templates/_scale.tpl), before the templates that size pods ask, some of
+  them with a context that holds the values alone. Keep it the deepest.
+
+  With scale: auto, the ConfigMap keeps the profile it chose and the nodes it
+  chose from, so every helm upgrade runs that profile however the cluster
+  changes. Delete it, and the next upgrade chooses again.
+*/ -}}
+{{- $auto := include "oneuptime.scale.auto" . | fromYaml -}}
+{{- if $auto.auto }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-scale-auto" .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: scale-auto
+    appname: oneuptime
+data:
+  profile: {{ $auto.profile | quote }}
+  chosenFrom: {{ $auto.chosenFrom | quote }}
+{{- end }}

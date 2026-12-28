@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | Веб-сайт, API, Ping, IP, Порт, SSL-сертификат, NTP | URL, имя хоста или IP-адрес для проверки. Требует `monitor_destination_type`. |
 | `monitor_destination_type` | string | те же | `URL`, `Hostname` или `IP`, в зависимости от того, что принимает тип монитора: URL для мониторов веб-сайта, API и SSL-сертификата; имя хоста или IP-адрес для мониторов Ping, IP, Порт и NTP. |
 | `port` | number | Порт, NTP | TCP-порт для проверки, например `443`. Для NTP — UDP-порт, на котором отвечает сервер времени: `123`, если не задан. |
+| `require_ldap_answer` | bool | Порт | Требовать [ответ LDAP](/docs/monitor/port-monitor#серверы-каталогов), когда порт принял соединение. |
 | `request_type` | string | Веб-сайт, API | HTTP-метод: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` или `PATCH`. Если он не задан, сервер использует `GET`. |
 | `request_headers` | map(string) | Веб-сайт, API | Заголовки для отправки: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | Тело запроса в виде текста. |
@@ -380,7 +381,7 @@ criteria = [
 | Веб-сайт / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | Порт | `Is Online`, `Response Time (in ms)` (общее время подключения в панели управления), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL-сертификат | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL-сертификат | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Supports Post-Quantum Key Exchange`, `Expires In Days`, `Expires In Hours` |
 | Входящий запрос | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | Входящая почта | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | Сервер | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (с `disk_path`), `Server Process Name` |

@@ -42,6 +42,20 @@ describe("evaluateExpressions", () => {
     ).toBe("Compile-refs/heads/main");
   });
 
+  test("writes a 'string' where the paths before it say nothing", () => {
+    const written = "${{ inputs.repeat || vars.REPEAT || '1' }}";
+
+    expect(evaluateExpressions(written, {})).toBe("1");
+    expect(evaluateExpressions(written, { inputs: { repeat: "" } })).toBe("1");
+    expect(evaluateExpressions(written, { vars: { REPEAT: "2" } })).toBe("2");
+    expect(
+      evaluateExpressions(written, {
+        inputs: { repeat: "3" },
+        vars: { REPEAT: "2" },
+      }),
+    ).toBe("3");
+  });
+
   test("throws on what it does not read", () => {
     expect(() => {
       return evaluateExpressions("${{ format('{0}', github.ref) }}", {});

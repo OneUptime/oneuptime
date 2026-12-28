@@ -7,14 +7,18 @@
  * paths, so a scan of the docs server on its own would find files missing
  * that oneuptime.com serves.
  *
- * Ports: LIGHTHOUSE_PORT (4800) here, LIGHTHOUSE_HOME_PORT (4801) and
- * LIGHTHOUSE_DOCS_PORT (4802) behind it.
+ * Listens on LIGHTHOUSE_PORT (4800), forwarding to LIGHTHOUSE_HOME_URL
+ * (http://127.0.0.1:4801) and LIGHTHOUSE_DOCS_URL (http://127.0.0.1:4802).
  */
 const http = require("http");
 
 const port = Number(process.env.LIGHTHOUSE_PORT || 4800);
-const homePort = Number(process.env.LIGHTHOUSE_HOME_PORT || 4801);
-const docsPort = Number(process.env.LIGHTHOUSE_DOCS_PORT || 4802);
+const homeUpstream = new URL(
+  process.env.LIGHTHOUSE_HOME_URL || "http://127.0.0.1:4801",
+);
+const docsUpstream = new URL(
+  process.env.LIGHTHOUSE_DOCS_URL || "http://127.0.0.1:4802",
+);
 
 // The locations default.conf.template's primary server sends to the App.
 function isTheAppsPath(pathname) {
@@ -28,11 +32,12 @@ function isTheAppsPath(pathname) {
 
 const server = http.createServer((request, response) => {
   const { pathname } = new URL(request.url, "http://127.0.0.1");
+  const target = isTheAppsPath(pathname) ? docsUpstream : homeUpstream;
 
   const upstream = http.request(
     {
-      host: "127.0.0.1",
-      port: isTheAppsPath(pathname) ? docsPort : homePort,
+      hostname: target.hostname,
+      port: Number(target.port) || 80,
       method: request.method,
       path: request.url,
       headers: {
@@ -58,6 +63,6 @@ const server = http.createServer((request, response) => {
 
 server.listen(port, "127.0.0.1", () => {
   console.log(
-    `Lighthouse proxy on ${port}: Home on ${homePort}, the docs on ${docsPort}`,
+    `Lighthouse proxy on ${port}: Home at ${homeUpstream.origin}, the docs at ${docsUpstream.origin}`,
   );
 });

@@ -112,14 +112,24 @@ jest.mock("../../../UI/Utils/API/API", () => {
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/Utils/Metrics",
   () => {
+    type ActualMetrics = {
+      default: {
+        fetchSparklineAggregates: (data: unknown) => Promise<unknown>;
+      };
+    };
+    const actual: ActualMetrics = jest.requireActual(
+      "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/Utils/Metrics",
+    ) as ActualMetrics;
+
     return {
       __esModule: true,
       default: {
         getTelemetryAttributes: () => {
           return Promise.resolve([]);
         },
-        fetchSparklineAggregates: () => {
-          return Promise.resolve(new Map());
+        // The rows' sparklines, read together under the keys (#12432).
+        fetchSparklineAggregates: (data: unknown) => {
+          return actual.default.fetchSparklineAggregates(data);
         },
       },
     };
@@ -148,6 +158,7 @@ import {
 import MetricType from "../../../Models/DatabaseModels/MetricType";
 import Service from "../../../Models/DatabaseModels/Service";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
+import Includes from "../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../Types/ObjectID";
 import ProjectUtil from "../../../UI/Utils/Project";
 import ValueFormatter from "../../../Utils/ValueFormatter";
@@ -190,6 +201,25 @@ const RealMetricRow: React.FunctionComponent<MetricRowProps> = (
   ) as { default: React.FunctionComponent<MetricRowProps> }
 ).default;
 
+interface AggregateRequest {
+  aggregateBy: {
+    query: { name?: unknown };
+    groupBy?: Record<string, unknown> | undefined;
+  };
+}
+
+// The metric names an aggregate request asks for: one, or a page's batch.
+function askedNames(request: unknown): Array<string> {
+  const name: unknown = (request as AggregateRequest).aggregateBy.query.name;
+  return name instanceof Includes
+    ? (name.values as Array<string>)
+    : [String(name || "")];
+}
+
+function isGroupedByName(request: unknown): boolean {
+  return Boolean((request as AggregateRequest).aggregateBy.groupBy?.["name"]);
+}
+
 function lastRowFor(name: string): Record<string, unknown> {
   const rows: Array<Record<string, unknown>> = rowProps.filter(
     (props: Record<string, unknown>): boolean => {
@@ -219,8 +249,19 @@ beforeEach(() => {
   metricTypeRows.length = 0;
   analyticsGetListMock.mockReset();
   aggregateMock.mockReset();
-  aggregateMock.mockResolvedValue({
-    data: [{ timestamp: new Date("2026-09-25T01:11:00.000Z"), value: 4 }],
+  // A point of 4 for each name asked: alone, or labelled in a batch.
+  aggregateMock.mockImplementation(async (...args: Array<unknown>) => {
+    const point: { timestamp: Date; value: number } = {
+      timestamp: new Date("2026-09-25T01:11:00.000Z"),
+      value: 4,
+    };
+    return isGroupedByName(args[0])
+      ? {
+          data: askedNames(args[0]).map((name: string) => {
+            return { ...point, name };
+          }),
+        }
+      : { data: [point] };
   });
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
 
@@ -350,12 +391,9 @@ describe("row values a host supplies", () => {
     expect(duration["lastValue"]).toBe(4);
     expect(duration["valueCaption"]).toBe("average of series");
 
-    const averaged: Array<string> = aggregateMock.mock.calls.map(
-      (call: Array<unknown>): string => {
-        return (
-          (call[0] as { aggregateBy: { query: { name: string } } }).aggregateBy
-            .query.name || ""
-        );
+    const averaged: Array<string> = aggregateMock.mock.calls.flatMap(
+      (call: Array<unknown>): Array<string> => {
+        return askedNames(call[0]);
       },
     );
     expect(averaged).toContain("db.client.operation.duration");

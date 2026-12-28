@@ -1,0 +1,40 @@
+# telemetryWaitForAsyncInsert: when ClickHouse acknowledges a telemetry or
+# analytics insert, as TELEMETRY_WAIT_FOR_ASYNC_INSERT in oneuptime.env.common.
+#
+# true, the default since 18.1.0: once it has stored the rows, so a write it
+# refuses is retried, not lost. The chart shipped false until then, so a
+# values file copied from it may still hold false (#12836). The app reads the
+# setting from this variable, and OneUptime Health warns while it is false
+# ("Telemetry writes"), as it does on Docker Compose.
+suite: Telemetry insert acknowledgements
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: acknowledges an insert once ClickHouse has stored it, by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WAIT_FOR_ASYNC_INSERT
+            value: "true"
+
+  - it: hands the app false from a values file that still holds it, so OneUptime Health can say so
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWaitForAsyncInsert: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WAIT_FOR_ASYNC_INSERT
+            value: "false"

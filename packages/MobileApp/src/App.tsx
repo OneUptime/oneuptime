@@ -16,6 +16,7 @@ import {
   recordUserActivity,
   startUserActivityTracking,
 } from "./auth/userActivity";
+import { startQueryManagers } from "./api/queryManagers";
 
 /*
  * A touch anywhere in the app is its person using it (auth/userActivity),
@@ -61,6 +62,14 @@ export default function App(): React.JSX.Element {
    */
   useEffect((): (() => void) => {
     return startUserActivityTracking();
+  }, []);
+
+  /*
+   * And react-query hears it too: whether the app is on the screen, and
+   * whether the phone has a network (api/queryManagers).
+   */
+  useEffect((): (() => void) => {
+    return startQueryManagers();
   }, []);
 
   return (

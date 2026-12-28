@@ -15,6 +15,7 @@ import RestrictionTimes, {
 } from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
 import DayOfWeek from "Common/Types/Day/DayOfWeek";
 import OneUptimeDate from "Common/Types/Date";
+import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
 
 function rotation(intervalType: EventInterval, count: number): Recurring {
   const r: Recurring = new Recurring();
@@ -78,22 +79,21 @@ describe("LayerSummary.summarizeRotation", () => {
 
 describe("LayerSummary.summarizeRestriction", () => {
   test("undefined / None => 24/7", () => {
-    expect(summarizeRestriction(undefined)).toBe("On call 24/7");
+    expect(summarizeRestriction(undefined, NY)).toBe("On call 24/7");
     const none: RestrictionTimes = new RestrictionTimes();
     none.restictionType = RestrictionType.None;
-    expect(summarizeRestriction(none)).toBe("On call 24/7");
+    expect(summarizeRestriction(none, NY)).toBe("On call 24/7");
   });
 
-  test("Daily without timezone uses local wall-clock and no tz suffix", () => {
+  test("Daily on a schedule without a timezone renders in UTC, which it pages in, and says so", () => {
     const r: RestrictionTimes = new RestrictionTimes();
     r.restictionType = RestrictionType.Daily;
     r.dayRestrictionTimes = {
-      startTime: new Date(2025, 0, 6, 9, 0, 0),
-      endTime: new Date(2025, 0, 6, 17, 0, 0),
+      startTime: new Date("2025-01-06T09:00:00.000Z"),
+      endTime: new Date("2025-01-06T17:00:00.000Z"),
     };
-    const out: string = summarizeRestriction(r, undefined);
-    expect(out.startsWith("Daily ")).toBe(true);
-    expect(out).not.toContain("(");
+    const out: string = summarizeRestriction(r, getPagedTimezone(undefined));
+    expect(out).toMatch(/^Daily 0?9:00.* – (17:00|5:00 PM) \(UTC\)$/);
   });
 
   test("Daily WITH timezone renders in the schedule tz and appends the tz suffix (F10)", () => {

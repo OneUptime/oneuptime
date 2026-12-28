@@ -142,3 +142,177 @@ tests:
           path: spec.template.spec.containers[0].image
           value: registry.example.com/mirror/clamav:1.4.3
         documentIndex: 0
+
+  - it: renders a freshclam.conf ConfigMap pointing exclusively to clamav.privateMirror with zero database.clamav.net references
+    templates:
+      - templates/clamav.yaml
+    set:
+      clamav.enabled: true
+      clamav.privateMirror: https://clamav-mirror.internal.gov
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: ConfigMap
+        documentIndex: 2
+      - equal:
+          path: metadata.name
+          value: oneuptime-clamav-freshclam
+        documentIndex: 2
+      - matchRegex:
+          path: data["freshclam.conf"]
+          pattern: PrivateMirror https://clamav-mirror\.internal\.gov
+        documentIndex: 2
+      - matchRegex:
+          path: data["freshclam.conf"]
+          pattern: ScriptedUpdates no
+        documentIndex: 2
+      - notMatchRegex:
+          path: data["freshclam.conf"]
+          pattern: database\.clamav\.net
+        documentIndex: 2
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: freshclam-config
+            mountPath: /etc/clamav/freshclam.conf
+            subPath: freshclam.conf
+            readOnly: true
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: freshclam-config
+            configMap:
+              name: oneuptime-clamav-freshclam
+        documentIndex: 0
+      - isNotEmpty:
+          path: spec.template.metadata.annotations["checksum/freshclam-config"]
+        documentIndex: 0
+
+  - it: disables freshclam and mounts an existing signatures PVC when disableFreshclam and existingSignaturesPvc are set
+    templates:
+      - templates/clamav.yaml
+    set:
+      clamav.enabled: true
+      clamav.disableFreshclam: true
+      clamav.existingSignaturesPvc: clamav-cvd-pvc
+    asserts:
+      - hasDocuments:
+          count: 2
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLAMAV_NO_FRESHCLAMD
+            value: "true"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: signatures
+            persistentVolumeClaim:
+              claimName: clamav-cvd-pvc
+        documentIndex: 0
+
+  - it: mounts an existing freshclam ConfigMap when existingFreshclamConfigMap is set
+    templates:
+      - templates/clamav.yaml
+    set:
+      clamav.enabled: true
+      clamav.existingFreshclamConfigMap: custom-freshclam-cm
+    asserts:
+      - hasDocuments:
+          count: 2
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: freshclam-config
+            configMap:
+              name: custom-freshclam-cm
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: freshclam-config
+            mountPath: /etc/clamav/freshclam.conf
+            subPath: freshclam.conf
+            readOnly: true
+        documentIndex: 0
+
+  - it: fails rendering if both privateMirror and existingFreshclamConfigMap are set
+    templates:
+      - templates/clamav.yaml
+    set:
+      clamav.enabled: true
+      clamav.privateMirror: https://clamav-mirror.internal.gov
+      clamav.existingFreshclamConfigMap: custom-freshclam-cm
+    asserts:
+      - failedTemplate:
+          errorMessage: clamav.privateMirror and clamav.existingFreshclamConfigMap are both set. Set only one of them.
+
+  - it: wires ssl.trustedCaBundle with CURL_CA_BUNDLE and SSL_CERT_FILE into ClamAV for internal-CA HTTPS mirrors
+    templates:
+      - templates/clamav.yaml
+    set:
+      clamav.enabled: true
+      clamav.privateMirror: https://clamav-mirror.internal.gov
+      ssl.trustedCaBundle.existingConfigMap: internal-root-ca
+      ssl.trustedCaBundle.key: root-ca.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CURL_CA_BUNDLE
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SSL_CERT_FILE
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: internal-root-ca
+              items:
+                - key: root-ca.pem
+                  path: ca-certificates.pem
+              optional: true
+        documentIndex: 0
+
+  - it: supports clamav.extraVolumes and clamav.extraVolumeMounts
+    templates:
+      - templates/clamav.yaml
+    set:
+      clamav.enabled: true
+      clamav.extraVolumes:
+        - name: custom-sigs
+          emptyDir: {}
+      clamav.extraVolumeMounts:
+        - name: custom-sigs
+          mountPath: /custom-sigs
+          readOnly: true
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: custom-sigs
+            emptyDir: {}
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: custom-sigs
+            mountPath: /custom-sigs
+            readOnly: true
+        documentIndex: 0

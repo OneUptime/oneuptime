@@ -20,7 +20,7 @@ Op iPhones en iPads met iOS of iPadOS 16.4 of nieuwer, en op Android-telefoons e
 :::
 
 :::details Werkt hij met een zelf gehost OneUptime?
-Ja. Voer het `https://`-adres van uw OneUptime in wanneer de app start, of tik op het aanmeldscherm op **Change Server**. Standaard stuurt uw server oproepen naar telefoons via de push-relay van OneUptime, en heeft dus geen account bij Apple, Google of Expo nodig: zie [Pushmeldingen](/docs/self-hosted/push-notifications).
+Ja. Tik op het aanmeldscherm op **Using self-hosted? Change server**, en voer het `https://`-adres van uw OneUptime in. Standaard stuurt uw server oproepen naar telefoons via de push-relay van OneUptime, en heeft dus geen account bij Apple, Google of Expo nodig: zie [Pushmeldingen](/docs/self-hosted/push-notifications).
 :::
 
 :::details Kan ik hem met meerdere projecten gebruiken?
@@ -113,7 +113,7 @@ Geen enkel project op dit OneUptime biedt nog single sign-on voor het domein van
 :::
 
 :::details Een beveiligingssleutel is uw enige tweede factor
-De app kan geen beveiligingssleutel gebruiken. Meld u aan met een van uw back-upcodes, of voeg in het dashboard een authenticator-app aan uw account toe: zie [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen).
+De app kan geen beveiligingssleutel gebruiken. Meld u aan met een van uw back-upcodes, of voeg in het dashboard een authenticator-app aan uw account toe: zie [Tweefactorauthenticatie aanzetten](/docs/introduction/your-account#tweefactorauthenticatie-aanzetten).
 :::
 
 :::details Aanmelden met een passkey mislukt

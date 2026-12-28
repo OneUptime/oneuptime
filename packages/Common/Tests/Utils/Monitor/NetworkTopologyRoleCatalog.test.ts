@@ -54,7 +54,7 @@ describe("NetworkTopologyUtil.buildTopology — the project's configured device 
     return {
       id,
       name,
-      lastSeenAt: fresh,
+      isReachable: true,
       ...overrides,
     };
   };

@@ -30,6 +30,8 @@ The order is part of the rule. A new monitor lists its criteria worst first: off
 
 A criteria that matches but changes no status, such as a warning that only creates an alert, decides no status. Its alert opens and resolves as any criteria's does, and the criteria below it that change the status are judged for the status alone, in their order: the first of them that matches sets the status, and opens nothing on that check. When none of them matches, the monitor goes to its **Default Monitor Status**, as when no criteria matches. So a site that is back up but slow reads **Operational** with its slow alert open, whatever status an earlier check left it in. A new monitor's default is **Operational**; change it under **More fields**, below the criteria.
 
+A monitor written through the API or Terraform can have several steps, each checked and judged by criteria of its own. It has the worst status that the last check of any of its steps leads to, so a step that is well does not hide one that is down. Once every step is well, it goes back to its **Default Monitor Status**.
+
 > [!NOTE]
 > A criteria that matched first and changed no status used to leave the monitor in the status it had, for as long as it kept matching: a switch the recommended alert pack watches missed one poll, came back with a port above 80%, and stayed **Offline**, its status page red, while the port stayed busy. Now only the criteria that change the status decide it. A monitor whose criteria all change the status is judged exactly as before. So is which criteria declares a check's incidents and creates its alerts: on a monitor that stops at the first match, it is still the first criteria that matches.
 
@@ -55,7 +57,7 @@ Open a criteria and it has a name and three sections, each of which folds to a o
 
 A filter reads one thing from the check and compares it: a **Filter Type** (what to read, such as **Response Status Code**), a **Filter Condition** (how to compare, such as **Greater Than**) and a **Value**. Monitors that compare metrics, such as Kubernetes and Metrics monitors, ask for a **Condition** and a **Threshold** instead. Each monitor type offers its own filter types, listed on its page, such as [Website Monitor](/docs/monitor/website-monitor#criteria).
 
-With two filters or more, **Match Condition** appears below them: **All** means every filter must match, **Any** means one is enough. A new criteria starts on **All**.
+With two filters or more, **Match Condition** appears below them: **All** means every filter must match, **Any** means one is enough. When a filter names `*` for every disk or interface, **All** matches each one for which every filter matches. **Any** takes each filter for what it is about: each interface that is down gets an incident of its own, a device that loses packets gets a single one, and each resolves on its own. A new criteria starts on **All**.
 
 Filters that measure every check, such as **Is Online**, **Response Status Code** and **Response Time (in ms)**, offer **Evaluate this criteria over a period of time**. It judges a window of recent checks instead of the latest one, and starts on the last 5 minutes with **All Values**, which matches only once every check in the window did. The window can be up to 24 hours long, and it can count the checks, as [Judging a window of checks](#judging-a-window-of-checks) explains. See [Evaluating over a period of time](/docs/monitor/website-monitor#evaluating-over-a-period-of-time).
 
@@ -160,6 +162,7 @@ flowchart TB
 
 - **One at a time.** While an incident a criteria declared is still open, the same criteria matching again declares no other. Alerts work the same way. A monitor that groups by host or by payload field keeps one open per host or value, and an Incoming Email criteria with **Open a new incident for every email** opens one per email.
 - **Closing.** On a later check where another criteria matches, or none, an incident whose criteria has **Auto Resolve Incident** on is resolved, and so is an alert with **Auto Resolve Alert**. Both sit under **More fields** in the incident or alert, and the criteria a new monitor starts with have them on.
+- **When earlier data cannot be read.** Some filters need data from before the check: one that looks at a window of checks, or one that compares with what is normal. While OneUptime cannot read that data, such a criteria is not judged, unless its other filters decide it: it opens nothing, what it opened stays open, and a status it set stays. The **Monitoring Logs** say which filter it was. When that lasts an hour, the monitor's owners are told once. The same holds for a [JavaScript expression](/docs/monitor/javascript-expression) that needs more time or memory than it may.
 - **The criteria that acts.** On a monitor that stops at the first match, the first criteria that matches declares the check's incidents and creates its alerts, even when it changes no status and a criteria below it sets the status. That one opens nothing on the check: put the criteria that change the status above the ones that only alert, worst first, as a new monitor's are, and a check's status and its incident come from the same criteria.
 - **Several probes.** A monitor checked by more than one probe changes only when its probes agree. See [How criteria are evaluated](/docs/monitor/create-monitor#how-criteria-are-evaluated).
 - **A parent monitor that is down.** On a monitor's **Configuration → Dependencies** page, **Depends On Monitors** names the monitors it relies on. While one of them is in a status listed in **Suppress When Parent Status Is** (any offline status, when that is left empty), the monitor opens no incidents or alerts. Its status still changes, and what is open still resolves.
@@ -184,10 +187,10 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | **On-call rules** | The on-call rules that match it. A rule that matches who owns an alert says which owner made it match. |
 | **On-call policy** | Each policy those rules run: who its first and later escalation rules reach right now and by what, whether it repeats, and who it can't reach, and why. |
 | **Status pages** | The status pages that show it, each with the monitor group it shows the monitor through. |
-| **Chat channels** | Matching Slack, Microsoft Teams and Mattermost notification rules that post on status changes, incidents or alerts. |
-| **Grouping rule** | The alert or incident grouping rule that matches and any episode on-call policies it routes to. |
+| **Chat channels** | Matching Slack, Microsoft Teams, Mattermost and Matrix notification rules that post on status changes, incidents or alerts. |
+| **Grouping rule** | The alert or incident grouping rule that groups it into an episode, and whom that episode pages: the episode on-call rules that match it, the episode label rules whose labels make them match, and each policy it pages, with who that policy reaches right now. The row also says whom the episode's own Created email reaches, which episode owner rules add its owners, and which chat notification rules post about it. A rule that opens the episode only once several matching incidents or alerts are ongoing says how many. With **Notify on episode instead of each alert** on, the row of an alert grouping rule also says that the alerts in the episode don't page, email owners or post in chat themselves. With **Show Episodes on Status Page** on, the row of an incident grouping rule also says which status pages show the episode, or that none does because it's private. |
 | **Incident Rule** | For an alert: the alert incident rule that declares an incident from it, right away or once the alert has stayed open, and that incident, told as any incident is. |
-| **Workflows** | Enabled workflows triggered when this monitor updates its status or opens a public incident or alert. |
+| **Workflows** | Enabled workflows triggered when this monitor updates its status or opens a public incident, alert or episode. |
 | **Dependencies** | Upstream monitors this monitor depends on, noting when one is currently suppressing alerts. |
 | **Maintenance** | Ongoing or upcoming scheduled maintenance windows covering this monitor. |
 
@@ -198,24 +201,25 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | No criteria changes the status or opens an incident or alert. | **Open Criteria** |
 | Nobody is paged: no on-call rule matches, or the project has no on-call policy yet. | **Set Up Paging** |
 | The monitor opens alerts, and only incidents have on-call rules. | **Set Up Paging** |
+| An alert grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode. | **Open Grouping Rules** |
 | An on-call policy has no escalation rules. | **Open On-Call Policy** |
 | An on-call policy reaches nobody right now. | **Open On-Call Policy** |
 | An on-call policy reaches nobody in a later escalation level right now. | **Open On-Call Policy** |
 | An on-call policy has repeat turned on with 0 repeats, so it stops after one pass. | **Open On-Call Policy** |
-| Someone a policy pages can't be reached: they opted out, have no verified method, or have no rule for the severity in a project that doesn't fall back. | **Open Readiness** |
+| Someone a policy pages can't be reached: they opted out, have no verified method, are paged only where their last pages were not delivered, or have no rule for the severity in a project that doesn't fall back. | **Open Readiness** |
 | SMS, calls, WhatsApp or Telegram are off in the project. | **Open Notification Channels** |
 | The project has no balance left for SMS and calls (OneUptime Cloud). | **Open Billing** |
-| The server can't send email, SMS or calls yet. | **Open Admin Dashboard**, for the server's admins |
+| The server can't send email, SMS or calls yet, or push notifications are turned off on it. | **Open Admin Dashboard**, for the server's admins |
 
-An alert that an alert incident rule turns into an incident that pages someone is not a break: the incident's own policies are checked instead.
+An alert that an alert incident rule turns into an incident that pages someone is not a break: the incident's own policies are checked instead. Nor is an incident or alert paged only through the episode its grouping rule opens: the episode's policies are checked instead.
 
-Owners who aren't emailed are listed after the breaks, each with why and where they are named: someone who isn't a member of the project, a team with nobody in it who is (**Open Team**), or a team of another project, named in the criteria (**Open Criteria**), on the network device the monitor watches (**Open Network Device**) or by an owner rule (**Open Owner Rules**). The email still goes out, to the owners it reaches or to the Project Owners, so they are not breaks. Setup Health lists them too, as worth fixing.
+Owners who aren't emailed are listed after the breaks, each with why and where they are named: someone who isn't a member of the project, a team with nobody in it who is (**Open Team**), or a team of another project, named in the criteria (**Open Criteria**), on the network device the monitor watches (**Open Network Device**) or by an owner rule (**Open Owner Rules**). An episode's owners are listed the same way, named in its grouping rule (**Open Grouping Rules**) or by an episode owner rule. The email still goes out, to the owners it reaches or to the Project Owners, so they are not breaks. Setup Health lists them too, as worth fixing.
 
 ### Recheck, and what you can see
 
 The answer is at most a minute old, and **Recheck** works it out again. When a recheck fails, the card keeps the last answer and says why under it.
 
-The card names only what you can read. An on-call policy, a rule, a status page or a monitor group you can't see keeps its place without its name, and a private incident or alert you won't be able to see says only that it opens and that it is private.
+The card names only what you can read. An on-call policy, a rule, a status page or a monitor group you can't see keeps its place without its name. A private incident, alert or episode you won't be able to see says only that it opens, how severe it is and that it is private, and names the privacy rule that makes it so. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
 
 ## What an incident or alert keeps of the check
 
@@ -228,7 +232,7 @@ An incident or an alert a monitor opens keeps the check that opened it, so you c
 Secrets and personal data are masked before anything is kept: headers such as `Authorization`, `Cookie` and `Set-Cookie`, fields whose names say `password`, `token`, `key`, `session` or `email`, and text that looks like a bearer token, a JWT, a card number or an email address. The request's URL is the one the monitor was set up with, so `{{monitorSecrets.NAME}}` stays a name, and a secret query value is masked. The monitor's **Monitoring Logs**, and any value a root cause quotes, are masked the same way. An incident or alert opened by hand, or before evaluation details were kept, has none.
 
 > [!TIP]
-> When a Website or API monitor's responses are sensitive in themselves, turn off **Keep response content** in the **Response content** card on its **Advanced → Settings** page. Its monitoring logs, incidents and alerts then keep which filters matched, the status code and the response time, and no part of the response. An Incoming Request monitor has the same switch for the requests it receives: **Keep request content**, in the **Request content** card. The switch applies to the checks that run, and the incidents and alerts that open, after you change it. The latest request on an Incoming Request monitor's overview follows the switch at once.
+> When a Website or API monitor's responses are sensitive in themselves, turn off **Keep response content** in the **Response content** card on its **Advanced → Settings** page. Its monitoring logs, incidents and alerts then keep which filters matched, the status code and the response time, and no part of the response. An Incoming Request monitor has the same switch for the requests it receives: **Keep request content**, in the **Request content** card. The switch applies to the checks that run, and the incidents and alerts that open, after you change it. The latest request on an Incoming Request monitor's overview follows the switch at once. OneUptime's own database still holds each probe's latest check, and the latest request, whole until the next one arrives, because they are judged again; what the switch leaves out is shown to nobody.
 
 ## How long each check takes
 
@@ -252,6 +256,8 @@ A tenth leaves a monitor room to grow tenfold before its checks run into each ot
 Monitors that read telemetry, such as logs, metrics, traces, Kubernetes, host and Docker monitors, are not all checked at the same moment. Each one has its own moment in its interval, worked out from the monitor's ID: a monitor checked every minute runs at the same second of every minute, one checked every 5 minutes at the same moment of every 5 minutes, and one checked every hour or less often within the first 5 minutes of the hour or day its interval names. The moment stays the same when OneUptime restarts and on every server, so the telemetry store is read a little at a time through the minute instead of by every monitor at once.
 
 Each monitor keeps its interval: its checks are exactly as far apart as before. Each check judges the window that ends at its moment, even when it runs later, for example while OneUptime is busy, or when a check that failed is tried again a few seconds later. So a window as long as the interval covers exactly the time since the check before: no data is judged twice, and none is left out. A window includes its start but not its end, so data stamped exactly at the moment one window ends and the next begins is judged once, by the later check. A check's evaluation summary, under **View Summary** in the monitor's **Monitoring Logs**, says which window it judged, and so does the root cause of an incident or an alert it opens. While OneUptime is more than a minute behind in reading the telemetry it has received, a check's window ends where it has read up to instead, so a check never judges data that is still waiting to be read. If OneUptime falls so far behind that a monitor's next check is due before its last one has started, that one check runs, for its own window, and the window after it is not checked.
+
+Agents and collectors send telemetry in batches, so the last seconds of a window arrive after it has ended. A check waits for them when the next one does not read them again, such as with a window of 1 minute checked every minute: it judges its window 20 seconds after the end, or up to a minute after it while OneUptime is still storing what it has received. With a longer window, such as 5 minutes checked every minute, a check judges at once, and the next one counts what arrives late. Telemetry counts by the time it carries, not by when it arrives: if yours arrives more than 20 seconds late, choose a longer window. Security events count from when they arrive, and so does a mobile app's crash, ANR or hang, which is often sent only when the app is next opened. What arrives more than a day after it happened is not counted.
 
 What moves is when in its interval a check runs: up to one interval later, and never more than 5 minutes later. An incident or an alert can open up to that much later than if every check ran at the start of its interval, and sometimes sooner. The monitor's **Overview** shows when its next check is due.
 
@@ -327,13 +333,13 @@ Drag the status by its handle. A status lower in the list reads as worse than ev
 A status does nothing until a criteria moves monitors into it. Pick it in **Change monitor status to** on the criteria that should set it.
 :::
 
-The operational and offline statuses are marked **Built-in**: you can rename them and change their color, but not delete them. On OneUptime Cloud, creating a status or changing one needs the Growth plan. Managing statuses takes the Project Owner, Project Admin or Monitor Admin role, or a custom role with the matching monitor status permission.
+The operational and offline statuses are marked **Built-in**: you can rename them and change their color, but not delete them. Through the API and Terraform you can mark more statuses as operational or offline, and a project always keeps at least one of each. On OneUptime Cloud, creating a status or changing one needs the Growth plan. Managing statuses takes the Project Owner, Project Admin or Monitor Admin role, or a custom role with the matching monitor status permission.
 
 ### The status timeline
 
-Every status change is kept on the monitor's **Status Timeline**: when it started, how long it lasted, and **View Cause** for the criteria that set it. **Create Monitor Status Event** adds a status by hand. On a monitor that probes check, the next check that matches a criteria with a status sets that status again.
+Every status change is kept on the monitor's **Status Timeline**: when it started, how long it lasted, and **View Cause** for the criteria that set it. **Create Monitor Status Event** adds a status by hand. One that was over already when it is added is part of the history only: the monitor's owners are not told that it has that status. On a monitor that probes check, the next check that matches a criteria with a status sets that status again.
 
-Changing a monitor's status notifies its owners only when they have turned on **Monitor status changed** in their notification settings: it starts off. A monitor that goes back to its **Default Monitor Status** because no criteria matched notifies nobody. See [What is on for a new member](/docs/notifications/notification-settings#what-is-on-for-a-new-member).
+Changing a monitor's status notifies its owners only when they have turned on **Monitor status changed** in their notification settings: it starts off. See [What is on for a new member](/docs/notifications/notification-settings#what-is-on-for-a-new-member).
 
 ## Archiving a monitor status
 

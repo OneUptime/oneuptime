@@ -19,6 +19,7 @@ import Tabs from "Common/UI/Components/Tabs/Tabs";
 import IncidentOwnerRule from "Common/Models/DatabaseModels/IncidentOwnerRule";
 import IncidentEpisodeOwnerRule from "Common/Models/DatabaseModels/IncidentEpisodeOwnerRule";
 import IncidentOwnerRuleOwningTeam from "Common/Models/DatabaseModels/IncidentOwnerRuleOwningTeam";
+import { EPISODE_RULES_TAB } from "../../../Components/Rules/EpisodeRulesTabQuery";
 import useRuleOwningTeams, {
   RuleOwningTeamsTable,
 } from "../../../Components/TeamOwnedRule/RuleOwningTeams";
@@ -420,7 +421,7 @@ const IncidentOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
             children: <IncidentRulesTable />,
           },
           {
-            name: "Episode Rules",
+            name: EPISODE_RULES_TAB,
             children: <EpisodeRulesTable />,
           },
         ]}

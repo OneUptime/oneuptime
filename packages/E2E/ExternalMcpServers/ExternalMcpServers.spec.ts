@@ -332,14 +332,31 @@ test.describe("Project Settings > AI > External MCP Servers", () => {
   }) => {
     await openCreate(page);
 
-    // What the server is for is optional, folded under More fields.
+    // What the server is for and its tool call timeout are optional, folded under More fields.
     await expect(
       dialog(page).getByPlaceholder("Production AWS account, read-only role"),
     ).toBeHidden();
     await expect(
+      dialog(page).getByTestId("external-mcp-server-tool-call-timeout"),
+    ).toBeHidden();
+    await expect(
       dialog(page).getByRole("button", { name: /More fields/ }),
     ).toContainText("Description");
+    await expect(
+      dialog(page).getByRole("button", { name: /More fields/ }),
+    ).toContainText("Tool Call Timeout (Seconds)");
     await shoot(page, "create-server-step");
+
+    await dialog(page)
+      .getByRole("button", { name: /More fields/ })
+      .click();
+    await expect(
+      dialog(page).getByTestId("external-mcp-server-tool-call-timeout"),
+    ).toBeVisible();
+    await shoot(page, "create-server-step-more-fields");
+    await dialog(page)
+      .getByRole("button", { name: /More fields/ })
+      .click();
 
     await fillServer(page, "AWS production", "https://mcp.aws.example.com/mcp");
 
@@ -368,10 +385,11 @@ test.describe("Project Settings > AI > External MCP Servers", () => {
      * cards: the same left edge and width, each under the one before, and
      * each card's description on one line.
      */
-    const boxes: Array<{ x: number; y: number; width: number }> = [];
-    for (const [value] of AUTH_CARDS_IN_ORDER) {
-      boxes.push((await card(page, value).boundingBox())!);
-    }
+    const boxes: Array<FrameBox> = await boxesInOneFrame(
+      AUTH_CARDS_IN_ORDER.map(([value]: [string, string]): Locator => {
+        return card(page, value);
+      }),
+    );
     for (const box of boxes.slice(1)) {
       expect(Math.abs(box.x - boxes[0]!.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(box.width - boxes[0]!.width)).toBeLessThanOrEqual(1);

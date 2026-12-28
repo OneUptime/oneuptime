@@ -54,29 +54,31 @@ Där en sökväg nedan säger `{statusPageIdOrDomain}` kan du skicka sidans ID e
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Sidan i korthet: dess övergripande status, varje resurs status och om pågående underhåll berör den, de aktiva incidenterna, och det pågående och kommande underhållet. |
 | `/uptime/{statusPageId}` | `POST` | Drifttid i procent per resurs och per grupp, för ett datumintervall. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Incidenterna som sidan listar, med deras offentliga anteckningar och tillståndsändringar. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | En incident. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Incidentepisoderna som sidan listar. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | En episod. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | En incident. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Incidentepisoderna som sidan listar. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | En episod. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Underhållshändelserna som sidan listar, med deras offentliga anteckningar och tillståndsändringar. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | En underhållshändelse. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | En underhållshändelse. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Meddelandena som sidan listar. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Ett meddelande. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Ett meddelande. |
 
 Endpoints följer sidans egna inställningar, i kortet **Vad din statussida visar** (se [Välja vad som visas på sidan](/docs/status-pages/index#välja-vad-som-visas-på-sidan)):
 
 - En lista som är avstängd avvisar sin endpoint, till exempel med `Incidents are not enabled on this status page.`
-- Varje lista sträcker sig så långt bakåt som dess inställning **Visa de senaste … dagarna** (14 som standard). Incidentlistan tar dessutom med varje incident som inte är löst än, och listan över schemalagt underhåll varje händelse som ännu inte har börjat eller pågår.
-- Via sitt ID returneras en incident, episod, händelse eller ett meddelande oavsett ålder, så en länk till en äldre fortsätter att fungera. En som sidan inte visar alls, till exempel en incident på en monitor som inte finns på sidan, kommer tillbaka som en tom lista, och en episod som `404`.
+- Varje lista sträcker sig så långt bakåt som dess inställning **Visa de senaste … dagarna** (14 som standard). Incidentlistan tar dessutom med varje incident som inte är löst än, episodlistan varje episod som inte är löst än, och listan över schemalagt underhåll varje händelse som ännu inte har börjat eller pågår.
+- Via sitt ID returneras en incident, episod, händelse eller ett meddelande oavsett ålder, så en länk till en äldre fortsätter att fungera. En som sidan inte visar alls, till exempel en incident på en monitor som inte finns på sidan, kommer tillbaka som en tom lista, och det gör även en episod som är privat eller dold på statussidor. En episod där ingen av incidenterna finns på sidan får svaret `404`.
 
 **Vilka incidenter en sida returnerar.** Incidentendpointen returnerar incidenterna på sidans monitorer, minus de som är begränsade till andra statussidor, och minus varje incident som inte är begränsad till den här sidan om sidan bara visar incidenter som är begränsade till den (se [En statussida per målgrupp](/docs/status-pages/one-status-page-per-audience)). Vilka sidor en incident är begränsad till ingår aldrig i svaret.
 
-**Hur en sida ordnar sina incidenter.** Översikten och incident- och episodlistorna anger sidans läge i `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly` eller `EpisodesOnly`, eller `None` i översikten för en sida som inte visar någotdera. Så länge sidan visar både incidenter och episoder har varje episod i `episodes` och `activeEpisodes` även `incidents`: de av episodens incidenter som sidan visar, nyast först, var och en med sitt `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` och `monitors`. En incident som läses via sitt ID har då `partOfEpisodes`: varje episod den ingår i, med dess `_id` och `title`. När incidenterna grupperas per episod, med **Visa incidenter grupperade per episod** på, ritar sidan en episod som ett enda kort och utelämnar dess incidenter ur incidentkorten, och en episod utan någon av dem utelämnas ur listorna; `incidents` och `activeIncidents` innehåller fortfarande varje incident som sidan visar, så en läsare som bortser från episoder missar ingen. Överallt där en incident eller en episod anger sina `monitors` är det bara sidans egna.
+**Hur en sida ordnar sina incidenter.** Översikten och incident- och episodlistorna anger sidans läge i `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly` eller `EpisodesOnly`, eller `None` i översikten för en sida som inte visar någotdera. Så länge sidan visar både incidenter och episoder och **Visa relaterade incidenter på episoder** är på har varje episod i `episodes` och `activeEpisodes` även `incidents`: de av episodens incidenter som sidan visar, nyast först, var och en med sitt `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` och `monitors`. En incident som läses via sitt ID har då `partOfEpisodes`: varje episod den ingår i, med dess `_id` och `title`. När incidenterna grupperas per episod, med **Visa incidenter grupperade per episod** på, ritar sidan en episod som ett enda kort och utelämnar dess incidenter ur incidentkorten, och en episod utan någon av dem utelämnas ur listorna; `incidents` och `activeIncidents` innehåller fortfarande varje incident som sidan visar, så en läsare som bortser från episoder missar ingen. Överallt där en incident eller en episod anger sina `monitors` är det bara sidans egna. När **Visa relaterade incidenter på episoder** är av utelämnas `incidents` (inga enskilda incidenttitlar skickas på episoden); medan **Visa incidenter grupperade per episod** är på bär varje episod i stället `incidentIds` så att läsare fortfarande kan fälla in dessa incidenter i episodkortet.
 
 ## Läs översikten
 
 Översikten är en enda request för hela sidan. Det är samma data som statussidan ritar, och den är högst 15 sekunder gammal.
 
 Dagarna i drifttidsstaplarna är UTC-dagar om du inte anger en tidszon: lägg till `?timezone=Asia/Shanghai` i en `GET`, eller skicka `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så delas `uptimeDailyAggregate` och `monitorGroupUptimeDailyAggregate` upp i den zonens dagar, så som statussidan ber om för varje besökare. En zon som servern inte känner till är UTC, och båda anger i sin `timezone` vilken zon de delades upp i.
+
+`monitorStatusTimelines` innehåller statusändringarna för sidans monitorer under drifttidsstaplarnas period, de senaste först, högst 10 000: på en sida vars monitorer fladdrar största delen av svaret. Statussidan ritar ingenting utifrån dem och ber om översikten utan dem, och det kan du också: lägg till `?monitorStatusTimelines=false` i en `GET`, eller skicka `{"monitorStatusTimelines": false}` som body i en `POST`. Staplarna och drifttidsprocenten läses från `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` och `monitorGroupMergedDowntime`, som servern mäter utifrån varje statusändring.
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ Den samlade statusen är den sämsta aktuella statusen bland monitorerna och mon
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Aktuell status för varje monitorgrupp på sidan, och monitorerna i den. |
 | `notMonitoredResourceIds` | ID:na för de resurser som sidan visar som **Inte övervakad**: en monitor vars övervakning är avstängd, eller en monitorgrupp där alla monitorer har den avstängd. Listan tar också med resurserna i `notMonitoredYetResourceIds`. De avgör ingen status, och en sådan grupp har ingen post i `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID:na för de resurser som sidan visar som **Inte övervakad än**: en monitor som ingenting har kontrollerat än, fortfarande med den status i drift som varje monitor börjar med, eller en monitorgrupp där ingen av monitorerna har kontrollerats än. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det som drifttidsstaplarna ritas utifrån, och sidans färgregler för staplarna. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det som drifttidsstaplarna ritas utifrån, och sidans färgregler för staplarna. |
+| `monitorStatusTimelines` | Statusändringarna för sidans monitorer under drifttidsstaplarnas period, de senaste först, högst 10 000. Utelämnas när du ber om översikten utan dem. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De olösta incidenter som sidan visar, deras offentliga anteckningar och tillståndsändringar, och projektets incidenttillstånd. |
 | `timelineIncidents` | Incidenterna i drifttidsstaplarnas tidsfönster, lösta inräknade, för staplarnas verktygstips. |
-| `timelineEpisodes` | På en sida som visar episoder men inte incidenter: det som staplarnas verktygstips och varje dags dialog listar i stället, alltså varje episod bakom en incident i drifttidsstaplarnas tidsfönster, med bara `declaredAt` och sidans `monitors` för var och en av dess incidenter som sidan skulle visa var för sig. Tom på alla andra sidor. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Samma sak för incidentepisoder. Varje episod har `monitors`, de av sidans monitorer som dess visade incidenter finns på, och, så länge sidan även visar incidenter, `incidents`. |
+| `timelineEpisodes` | På en sida som visar episoder men inte incidenter — eller en sida som grupperar incidenter per episod med **Visa relaterade incidenter på episoder** av — det som staplarnas verktygstips och varje dags dialog listar i stället för de grupperade incidenterna: varje episod bakom en incident i drifttidsstaplarnas tidsfönster, med bara `declaredAt` och sidans `monitors` för var och en av dess incidenter som sidan skulle visa var för sig. Tom på alla andra sidor. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Samma sak för incidentepisoder. Varje episod har `monitors`, de av sidans monitorer som dess visade incidenter finns på, och, så länge sidan även visar incidenter, `incidents` (eller `incidentIds` när de grupperas med **Visa relaterade incidenter på episoder** av). |
 | `incidentListMode` | Hur sidan ordnar sina incidenter och episoder: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` eller `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | De underhållshändelser som ännu inte har börjat eller pågår, deras offentliga anteckningar och tillståndsändringar. |
 | `timelineScheduledMaintenanceEvents` | Underhållshändelserna i drifttidsstaplarnas tidsfönster som har börjat, oavsett om de pågår eller är över, för staplarnas verktygstips och varje dags dialog: de som sidan visar och som gäller någon av dess monitorer, var och en med bara sidans monitorer. |
@@ -343,7 +346,7 @@ Tid räknas som driftstopp när dess monitorstatus är en av sidans statusar und
 
 ## Incidenter, episoder, underhåll och meddelanden
 
-Listendpoints svarar på `GET` likaväl som `POST`; endpoints för enskilda poster och episodendpoints svarar på `POST`.
+Var och en av dessa endpoints, både listorna och de enskilda posterna, svarar på `GET` likaväl som `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ Listendpoints svarar på `GET` likaväl som `POST`; endpoints för enskilda post
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -407,7 +410,7 @@ Ett fel svarar med en statuskod och JSON-innehåll som säger varför:
 | `400` | Requesten frågar efter något som sidan inte visar, till exempel en avstängd lista, eller drifttidsintervallet är längre än 90 dagar eller slutar innan det börjar. |
 | `401` | Sidan är privat, och requesten har varken en inloggad session eller lösenordet till den. Ett välformat ID som ingen statussida har får också svaret `401`. |
 | `403` | Sidans IP-tillåtelselista innehåller inte anroparens adress. |
-| `404` | ID:t är inte välformat, ingen verifierad anpassad domän matchar, eller sidan är arkiverad. En episod som sidan inte visar får också svaret `404`. |
+| `404` | ID:t är inte välformat, ingen verifierad anpassad domän matchar, eller sidan är arkiverad. En episod där ingen av incidenterna finns på sidan får också svaret `404`. |
 
 ## Andra sätt att läsa en statussida
 

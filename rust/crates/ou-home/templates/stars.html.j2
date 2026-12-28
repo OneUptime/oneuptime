@@ -1,0 +1,92 @@
+<div class="stars-panel">
+    <div class="mobile-collapse-block">
+        <div style="display: flex;
+    justify-content: center;">
+            <img width="100" src="/img/stars.svg" alt="star rating">
+        </div>
+        <div style="margin-top: 8px;
+    color: black;">
+            <div>
+                {% if ((((description1) is undefined or (description1) is none)) or (((link1) is undefined or (link1) is none))) %}
+                <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="https://www.capterra.com/p/176513/OneUptime/"><i>"the best SRE
+                            product out there"</i></a></span>
+                {% else %}
+                    <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="{{ link1 | safe }}"><i> {{ description1 | safe }}</i></a></span>
+                {% endif %}
+            </div>
+            <div style="text-align: center;">
+                {% if ((((name1) is undefined or (name1) is none)) or (((link1) is undefined or (link1) is none))) %}
+                <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="https://www.capterra.com/p/176513/OneUptime/"><i>-
+                            Capterra</i></a></span>
+                {% else %}
+                    <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="{{ link1 | safe }}"><i> {{ name1 | safe }}</i></a></span>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <div class="mobile-collapse-block">
+        <div style="display: flex;
+    justify-content: center;">
+            <img width="100" src="/img/stars.svg" alt="star rating">
+        </div>
+        <div style="margin-top: 8px;
+    color: black;">
+            <div>
+                {% if ((((description2) is undefined or (description2) is none)) or (((link2) is undefined or (link2) is none))) %}
+                <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="https://www.g2.com/products/oneuptime/reviews"><i>"one product to
+                            rule
+                            SRE"</i></a></span>
+                {% else %}
+                    <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="{{ link2 | safe }}"><i>{{ description2 | safe }}</i></a></span>
+                {% endif %}
+            </div>
+            <div style="text-align: center;">
+                {% if ((((name2) is undefined or (name2) is none)) or (((link2) is undefined or (link2) is none))) %}
+                <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="https://www.g2.com/products/oneuptime/reviews"><i>-
+                            G2 Crowd</i></a></span>
+                {% else %}
+                    <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="{{ link2 | safe }}"><i> {{ name2 | safe }}</i></a></span>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <div>
+        <div style="display: flex;
+    justify-content: center;">
+            <img width="100" src="/img/stars.svg" alt="star rating">
+        </div>
+        <div style="margin-top: 8px;
+    color: black;">
+            <div>
+                {% if ((((description3) is undefined or (description3) is none)) or (((link3) is undefined or (link3) is none))) %}
+                <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="https://alternativeto.net/software/oneuptime/about"><i>"best status page
+                            product on the internet"</i></a></span>
+                {% else %}
+                    <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="{{ link3 | safe }}"><i> {{ description3 | safe }}</i></a></span>
+                {% endif %}
+            </div>
+            <div style="text-align: center;">
+                {% if ((((name3) is undefined or (name3) is none)) or (((link3) is undefined or (link3) is none))) %}
+                <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="https://alternativeto.net/software/oneuptime/about"><i>-
+                            AlternativeTo</i></a></span>
+                {% else %}
+                    <span style="font-size: 14px; color: #8b8b8b"><a target="blank"
+                        href="{{ link3 | safe }}"><i> {{ name3 | safe }}</i></a></span>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>

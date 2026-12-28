@@ -202,7 +202,7 @@ En monitor som aldrig har tagit emot något e-postmeddelande räknar tidpunkten 
 | --------------------- | ------------------------------------- |
 | **Utvärderas till sant** | Uttrycket returnerar ett sant värde |
 
-Uttrycket körs i en sandlåda utan bundna e-postfält, så det kan inte läsa ämnet, avsändaren, innehållet eller mottagaren för meddelandet som utlöste kontrollen. Använd filtertyperna **E-postämne**, **Avsändaradress för e-post**, **E-postinnehåll** och **Mottagaradress för e-post** för att matcha på e-postmeddelandets innehåll.
+Uttrycket kan läsa e-postmeddelandet som utlöste kontrollen: `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` och `{{emailHeaders}}` fylls i. För att matcha på bara en av dem behöver filtertyperna **E-postämne**, **Avsändaradress för e-post**, **E-postinnehåll** och **Mottagaradress för e-post** inget uttryck.
 
 ## Exempel på konfigurationer
 

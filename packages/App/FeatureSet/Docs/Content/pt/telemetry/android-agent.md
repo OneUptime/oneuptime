@@ -30,7 +30,7 @@ flowchart TB
 | Onde aparece | **Monitoramento de Usuários Reais**, **Traços** e **Exceções** | **Hosts**, **Inventário**, **Registros** e **Exceções** |
 | Como instalar | No código do seu aplicativo | Como um aplicativo, pelo seu gerenciador de dispositivos |
 
-Nos dispositivos que você possui, use os dois e dê ao dispositivo o mesmo nome nos dois lugares: a configuração `device_name` do agente e o `host.name` que o seu aplicativo define. O dispositivo passa então a ser um único item em **Inventário**, com a telemetria do aplicativo e a do dispositivo juntas.
+Nos dispositivos que você possui, use os dois e dê ao dispositivo o mesmo nome nos dois lugares: a configuração `device_name` do agente e o `host.name` que o seu aplicativo define. O dispositivo passa então a ser um único item em **Inventário**, com a telemetria do aplicativo e a do dispositivo juntas. Para isso, o aplicativo envia com uma chave **Servidor**: veja [Dar nome a cada dispositivo](/docs/rum/android-setup#dar-nome-a-cada-dispositivo).
 
 ## Antes de começar
 

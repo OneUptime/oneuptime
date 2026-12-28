@@ -7,6 +7,11 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import ValueFormatter from "Common/Utils/ValueFormatter";
 import ResourceMetricsTab from "../../Infrastructure/ResourceMetricsTab";
 import { formatBytesForChart } from "../../../Pages/VMware/Utils/VMwareResourceUtils";
+import {
+  DEVICE_DIRECTION_SERIES_KEYS,
+  DEVICE_SERIES_KEYS,
+  getSeriesNamedBy,
+} from "../../../Utils/MetricSeriesKeys";
 
 /*
  * An ESXi host's Metrics tab: every vcenter.host.* series the Overview
@@ -61,9 +66,6 @@ const VMwareHostMetricsTab: FunctionComponent<ComponentProps> = (
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
   };
 
@@ -83,9 +85,6 @@ const VMwareHostMetricsTab: FunctionComponent<ComponentProps> = (
         attributes: idAttributes,
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     transformValue: (value: number): number => {
@@ -117,10 +116,9 @@ const VMwareHostMetricsTab: FunctionComponent<ComponentProps> = (
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: DEVICE_DIRECTION_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(DEVICE_DIRECTION_SERIES_KEYS, tx("Network")),
     transformValue: (value: number): number => {
       return value * KIB;
     },
@@ -146,10 +144,9 @@ const VMwareHostMetricsTab: FunctionComponent<ComponentProps> = (
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: DEVICE_DIRECTION_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(DEVICE_DIRECTION_SERIES_KEYS, tx("Disk")),
     transformValue: (value: number): number => {
       return value * KIB;
     },
@@ -175,10 +172,9 @@ const VMwareHostMetricsTab: FunctionComponent<ComponentProps> = (
         aggegationType: AggregationType.Max,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: DEVICE_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(DEVICE_SERIES_KEYS, tx("Latency")),
   };
 
   const packetErrorQuery: MetricQueryConfigData = {
@@ -198,10 +194,9 @@ const VMwareHostMetricsTab: FunctionComponent<ComponentProps> = (
         aggegationType: AggregationType.Max,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: DEVICE_DIRECTION_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(DEVICE_DIRECTION_SERIES_KEYS, tx("Errors")),
   };
 
   const packetDropQuery: MetricQueryConfigData = {
@@ -221,10 +216,9 @@ const VMwareHostMetricsTab: FunctionComponent<ComponentProps> = (
         aggegationType: AggregationType.Max,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: DEVICE_DIRECTION_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(DEVICE_DIRECTION_SERIES_KEYS, tx("Drops")),
   };
 
   return (

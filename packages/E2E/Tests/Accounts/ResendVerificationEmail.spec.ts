@@ -2,6 +2,7 @@ import {
   BASE_URL,
   E2E_SIGNUP_PASSWORD,
   IS_BILLING_ENABLED,
+  setupTokenMiscData,
 } from "../../Config";
 import { APIResponse, Page, expect, test } from "@playwright/test";
 import URL from "Common/Types/API/URL";
@@ -213,8 +214,9 @@ const withAlteredSignature: (token: string) => string = (
  * ModelForm sends (JSONFunctions.serialize) -- the API deserializes those
  * back into Email, Name, HashedString and Phone before it builds the user.
  * The company fields are the ones the form shows only on the hosted service.
- * miscDataProps is empty on purpose: no captcha (the e2e stack runs with it
- * off, as for every other signup in the suite) and no notifySelfHosted, which
+ * miscDataProps holds only the stack's setup token, which a fresh stack's
+ * first sign-up needs (#12837): no captcha (the e2e stack runs with it off,
+ * as for every other signup in the suite) and no notifySelfHosted, which
  * would report the signup to oneuptime.com.
  */
 const signUp: (page: Page) => Promise<Signup> = async (
@@ -235,7 +237,7 @@ const signUp: (page: Page) => Promise<Signup> = async (
             }
           : {}),
       },
-      miscDataProps: {},
+      miscDataProps: setupTokenMiscData(),
     },
   });
 

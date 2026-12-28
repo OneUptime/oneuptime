@@ -91,7 +91,7 @@ Dopo il trigger, **Incidente da un altro strumento** fa ciò che chiede ogni **E
 
 ### Gravità
 
-Huntress assegna a ogni report di incidente una di tre gravità. La **ID gravità dell'incidente** del trigger è la gravità di incidente con cui si apre il report: quella scelta dalla sua impostazione, oppure l'ordine delle tue gravità di incidente, come le elenca **Incidenti → Impostazioni → Gravità incidente**:
+Huntress assegna a ogni report di incidente una di tre gravità. La **ID gravità dell'incidente** del trigger è la gravità di incidente con cui si apre il report: quella scelta dalla sua impostazione, oppure l'ordine delle tue gravità di incidente, come le elenca **Incidenti → Impostazioni → Stati e gravità → Gravità incidente**:
 
 | Gravità in Huntress | Cosa intende Huntress | Impostazione | Gravità di incidente quando l'impostazione è vuota |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ Il trigger si apre su Huntress: il suo URL, un segno di spunta accanto a ogni pa
 
 | Valore | Cosa contiene |
 | --- | --- |
-| **Evento** | `created`, `comment-added` o `closed`. Un report già chiuso o archiviato è `closed`, qualunque evento lo abbia portato. |
+| **Evento** | `created`, `comment-added` o `closed`. Un commento è `comment-added`, qualunque sia lo stato del report. Ogni altro evento di un report già chiuso o archiviato è `closed`. |
 | **ID del report** | Il numero del report in Huntress. |
 | **Gravità** | `critical`, `high` o `low`. |
 | **Stato** | Lo stato del report in Huntress, ad esempio `sent`, `closed` o `dismissed`. |
@@ -174,7 +174,7 @@ Il flusso di lavoro è stato eliminato o archiviato, il suo trigger non è più 
 :::
 
 :::details Nessun incidente è stato aperto
-Apri le esecuzioni del flusso di lavoro e l'esecuzione del report. Se **Incidente da un altro strumento** è fallito con `This project has no incident severities to put the incident at.`, aggiungine una in **Incidenti → Impostazioni → Gravità incidente**.
+Apri le esecuzioni del flusso di lavoro e l'esecuzione del report. Se **Incidente da un altro strumento** è fallito con `This project has no incident severities to put the incident at.`, aggiungine una in **Incidenti → Impostazioni → Stati e gravità → Gravità incidente**.
 :::
 
 :::details Nessuno è stato avvisato

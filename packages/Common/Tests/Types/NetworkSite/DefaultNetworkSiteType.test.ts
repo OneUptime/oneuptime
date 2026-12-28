@@ -3,10 +3,10 @@ import {
   DefaultNetworkSiteTypeCreationOrder,
   DefaultNetworkSiteTypeParent,
 } from "../../../Types/NetworkSite/DefaultNetworkSiteTypeHierarchy";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 
 describe("DefaultNetworkSiteType", () => {
   /*
@@ -152,9 +152,9 @@ describe("NetworkSite permissions", () => {
   test.each(permissions)(
     "%s has permission props with a title and description",
     (permission: Permission) => {
-      const props: PermissionProps | undefined =
-        PermissionHelper.getAllPermissionProps().find(
-          (item: PermissionProps) => {
+      const props: DescribedPermissionProps | undefined =
+        PermissionDescriptions.getAllPermissionProps().find(
+          (item: DescribedPermissionProps) => {
             return item.permission === permission;
           },
         );

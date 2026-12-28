@@ -36,6 +36,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
       slack: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_SLACK,
       microsoftTeams: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
       mattermost: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST,
+      matrix: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX,
       connect: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTIONS,
     });
 
@@ -50,6 +51,15 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.ON_CALL_DUTY_POLICIES] as Route,
             ),
           },
+          activeRoutes: [
+            new Route(
+              RouteUtil.populateRouteParams(
+                RouteMap[PageMap.ON_CALL_DUTY_ROOT] as Route,
+              )
+                .toString()
+                .replace(/\/\*$/, ""),
+            ),
+          ],
           icon: IconProp.Call,
         },
         /*
@@ -124,6 +134,20 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
             ),
           },
           icon: IconProp.User,
+        },
+        /*
+         * The days a team does not work, kept once (#12639): a layer can be
+         * off on them, and a rule can leave them out of its working hours.
+         * Beside User Overrides, the other way a schedule leaves someone off.
+         */
+        {
+          link: {
+            title: "Holiday Calendars",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS] as Route,
+            ),
+          },
+          icon: IconProp.Sun,
         },
         /*
          * Next to the schedules it exports: the project-wide feed and the
@@ -206,6 +230,19 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.ON_CALL_DUTY_SETTINGS_LABEL_RULES] as Route,
             ),
           },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.ON_CALL_DUTY_SETTINGS_SCHEDULE_LABEL_RULE_VIEW
+              ] as Route,
+            ),
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap
+                  .ON_CALL_DUTY_SETTINGS_INCOMING_CALL_POLICY_LABEL_RULE_VIEW
+              ] as Route,
+            ),
+          ],
           icon: IconProp.Tag,
         },
         {
@@ -215,6 +252,19 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.ON_CALL_DUTY_SETTINGS_OWNER_RULES] as Route,
             ),
           },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.ON_CALL_DUTY_SETTINGS_SCHEDULE_OWNER_RULE_VIEW
+              ] as Route,
+            ),
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap
+                  .ON_CALL_DUTY_SETTINGS_INCOMING_CALL_POLICY_OWNER_RULE_VIEW
+              ] as Route,
+            ),
+          ],
           icon: IconProp.Team,
         },
       ],

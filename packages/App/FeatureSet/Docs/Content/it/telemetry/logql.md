@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Cosa copre LogQL
 
-- **Query di log**: selettori di stream con `=`, `!=`, `=~` e `!~`; filtri di riga `|=`, `!=`, `|~` e `!~`, con `or`; i parser `json` e `logfmt`; filtri di etichette su testo, numeri, durate e dimensioni, con `and`, `or` e `__error__`; `line_format` con `{{.label}}`; `drop`, `keep` e `decolorize`.
+- **Query di log**: selettori di stream con `=`, `!=`, `=~` e `!~`; filtri di riga `|=`, `!=`, `|~` e `!~`, con `or`; i parser `json` e `logfmt`; filtri di etichette su testo, numeri, durate e dimensioni, con `and`, `or` e `__error__`; `line_format` con `{{.label}}` e `{{__line__}}`; `drop`, `keep` e `decolorize`.
 - **Query di metriche**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` e `absent_over_time`; su un'etichetta presa con `unwrap` (con `duration()` o `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` e `quantile_over_time`; e `offset`.
 - **Intorno a esse**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` e `bottomk`, con `by` o `without`; aritmetica, confronti (con `bool`), `and`, `or` e `unless`, con `on`, `ignoring`, `group_left` e `group_right`; `sort`, `sort_desc`, `label_replace` e `vector()`.
 
-I parser `pattern`, `regexp` e `unpack`, `label_format`, `json` con campi con nome, i filtri `ip()` e i modelli di `line_format` oltre `{{.label}}` non sono ancora disponibili. Una query che ne usa uno viene rifiutata con un messaggio che lo nomina.
+I parser `pattern`, `regexp` e `unpack`, `label_format`, `json` e `logfmt` con campi con nome o flag, `drop` e `keep` con un valore, i filtri `ip()` e i modelli di `line_format` oltre `{{.label}}` e `{{__line__}}` non sono ancora disponibili. Una query che ne usa uno viene rifiutata con un messaggio che lo nomina.
 
 ## L'API
 
@@ -110,6 +110,8 @@ L'API risponde alle route dell'API HTTP di Loki, con `GET` o `POST`, sotto `/api
 
 Gli istanti sono nanosecondi dal 1970, secondi Unix o RFC 3339, e un intervallo è l'ora prima di `end`, salvo diversa indicazione. Una query di log restituisce `limit` righe, 100 per impostazione predefinita, le più recenti prima salvo con `direction=forward`. Le risposte sono nel formato di Loki, e gli errori sono testo semplice, come li scrive Loki. `/loki/api/v1/status/buildinfo` risponde come un server Loki 3.
 
+Le risposte delle query di metriche vengono conservate per qualche secondo. Una query di metriche il cui istante è adesso, o il cui intervallo finisce adesso, viene calcolata al massimo una volta ogni 15 secondi e condivisa da tutti quelli che la inviano e possono leggere gli stessi servizi; un intervallo di più di un'ora viene calcolato al massimo ogni 30 secondi, di più di un giorno ogni 45, e di una settimana o più ogni 60. Così chi guarda una dashboard condivide una sola risposta, e il suo punto più recente può essere vecchio di altrettanti secondi. Una query di metriche su un istante o un intervallo precedente risponde esattamente per l'istante che chiede, e una query di log legge le sue righe ogni volta. Una query di metriche servita da una risposta conservata conta per le 12.000 richieste al minuto, ma non per le 1.200.
+
 ## Limiti
 
 Ogni query ha dei limiti, così una dashboard con molti pannelli non può sovraccaricare OneUptime:
@@ -120,10 +122,13 @@ Ogni query ha dei limiti, così una dashboard con molti pannelli non può sovrac
 | Log che una query di log legge, quando i filtri dopo i suoi parser ne scartano alcuni | 20.000 |
 | Log che una query di metriche legge da sola, quando ClickHouse non può contarli | 100.000 |
 | Serie che una query di metriche restituisce | 500 |
+| Etichette o valori che un elenco può contenere | 10.000 |
+| Log da cui è ricavato un elenco di etichette, valori o serie, a partire dai più recenti | 10.000.000 o 2 GB |
 | Punti in una serie di una query di intervallo | 11.000 |
 | Log che una lettura restituisce | 64 MB |
 | Tempo che una lettura può richiedere | 30 secondi |
-| Query che un progetto può inviare ogni minuto | 1.200 |
+| Richieste che un progetto può inviare ogni minuto | 12.000 |
+| Richieste al minuto non servite da una risposta conservata | 1.200 |
 
 Una query di metriche la cui pipeline è fatta solo di filtri di riga, come `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, viene contata dove si trovano i log, quindi non legge nessuna riga.
 
@@ -138,7 +143,7 @@ Il selettore trova log senza nominare un valore, come `{service_name=~".*"}`. Ag
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Le dashboard e i client del progetto hanno inviato più di 1.200 query all'API in questo minuto. I pannelli si caricano di nuovo nel minuto successivo; aggiorna le dashboard meno spesso per restare sotto il limite.
+Le dashboard e i client del progetto hanno inviato in questo minuto più di 1.200 richieste non servite da una risposta conservata, o più di 12.000 in tutto. I pannelli si caricano di nuovo nel minuto successivo; aggiorna le dashboard meno spesso per restare sotto il limite.
 :::
 
 ## Passaggi successivi

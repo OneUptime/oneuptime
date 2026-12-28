@@ -43,6 +43,17 @@ const COMPOSE_SERVICES_THAT_NEED_THEM: Array<string> = ["app", "home"];
 
 const RUNTIME_VARIABLES_ANCHOR: string = "common-runtime-variables";
 
+/*
+ * The merge key that hands a service the shared runtime environment: the
+ * anchor alone, or one of a list - the App's environment also merges the
+ * settings config.env names, <<: [*common-runtime-variables,
+ * *settings-by-name] (#12878).
+ */
+const RUNTIME_VARIABLES_MERGE: RegExp = new RegExp(
+  `^\\s*<<: (\\*${RUNTIME_VARIABLES_ANCHOR}|\\[(.*, )?\\*${RUNTIME_VARIABLES_ANCHOR}(, .*)?\\])$`,
+  "m",
+);
+
 function readRepoFile(relativePath: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
@@ -118,9 +129,12 @@ function interpolate(reference: string, value: string | undefined): string {
   return value ? value : match![2]!;
 }
 
-// The rule Common/Server/EnvironmentConfig applies to both switches.
+/*
+ * The rule Common/Server/EnvironmentConfig applies to both switches: true in
+ * any case, around it whitespace (parseBooleanEnvVar, #12876).
+ */
 function isSwitchedOn(value: string): boolean {
-  return value === "true";
+  return value.trim().toLowerCase() === "true";
 }
 
 describe("config.example.env", () => {
@@ -204,7 +218,7 @@ describe("docker-compose.base.yml", () => {
     (service: string) => {
       const block: string = composeServiceBlock(compose, service);
 
-      expect(block).toContain(`<<: *${RUNTIME_VARIABLES_ANCHOR}`);
+      expect(block).toMatch(RUNTIME_VARIABLES_MERGE);
 
       // And does not override either switch with a value of its own.
       for (const name of SWITCHES) {
@@ -233,7 +247,7 @@ describe("docker-compose.base.yml", () => {
 
 describe("Helm chart", () => {
   const helpers: string = readRepoFile(
-    "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+    "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
   );
   const values: string = readRepoFile("HelmChart/Public/oneuptime/values.yaml");
 
@@ -379,28 +393,31 @@ describe("Helm chart", () => {
 });
 
 describe("the names are the ones the code reads", () => {
-  const WHITESPACE: RegExp = /\s+/g;
+  const rustFeatures: string = readRepoFile(
+    "rust/crates/ou-app/src/features/ai_and_analytics.rs",
+  );
+  const rustAuth: string = readRepoFile("rust/crates/ou-app/src/auth.rs");
+  const rustMcpOAuth: string = readRepoFile("rust/crates/ou-mcp/src/oauth.rs");
+  const rustHomeCatalog: string = readRepoFile(
+    "rust/crates/ou-home/src/catalog.rs",
+  );
+  const featuresSettings: string = readRepoFile(
+    "Scripts/Settings/Config/Settings/Features.ts",
+  );
 
-  const environmentConfig: string = readRepoFile(
-    "packages/Common/Server/EnvironmentConfig.ts",
-  ).replace(WHITESPACE, "");
-
-  test("the kill switch is read from DISABLE_MCP_OAUTH, on only for the literal true", () => {
-    expect(environmentConfig).toContain(
-      `exportconstDisableMcpOAuth:boolean=process.env["${KILL_SWITCH}"]==="true";`,
+  test("the kill switch is read from DISABLE_MCP_OAUTH via parse_switch, off by default", () => {
+    expect(rustFeatures).toContain(
+      `oauth_config.disabled = env.parse_switch("${KILL_SWITCH}", false, false, &mut warnings);`,
     );
+    expect(rustAuth).toContain(
+      `mcp_oauth_enabled: !env.parse_switch("${KILL_SWITCH}", false, false, &mut warnings),`,
+    );
+    expect(rustMcpOAuth).toContain("pub disabled: bool,");
   });
 
-  test("the metadata document switch is read from DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS, on only for the literal true", () => {
-    expect(environmentConfig).toContain(
-      `exportconstDisableMcpOAuthClientIdMetadataDocuments:boolean=process.env["${METADATA_DOCUMENT_SWITCH}"]==="true";`,
-    );
-  });
-
-  test.each(SWITCHES)("%s is read in exactly one place", (name: string) => {
-    expect(environmentConfig.split(`process.env["${name}"]`).length - 1).toBe(
-      1,
-    );
+  test("the metadata document switch is declared in settings and modeled on McpOAuthConfig", () => {
+    expect(featuresSettings).toContain(`name: "${METADATA_DOCUMENT_SWITCH}"`);
+    expect(rustMcpOAuth).toContain("pub cimd_enabled: bool,");
   });
 
   test("what Helm renders is what the code compares with", () => {
@@ -411,7 +428,7 @@ describe("the names are the ones the code reads", () => {
      * text, but only by the grace of the YAML-to-env conversion.
      */
     const helpers: string = readRepoFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
 
     for (const name of SWITCHES) {
@@ -426,12 +443,10 @@ describe("the names are the ones the code reads", () => {
     expect(isSwitchedOn("false")).toBe(false);
   });
 
-  test("Home, which only describes the server, reads the same switch", () => {
-    const routes: string = readRepoFile("packages/Home/Routes.ts").replace(
-      WHITESPACE,
-      "",
+  test("Home, which only describes the server, honours is_oauth_enabled for its manifest", () => {
+    expect(rustHomeCatalog).toContain(
+      "pub fn mcp_manifest(&self, home_url: &str, is_oauth_enabled: bool)",
     );
-
-    expect(routes).toContain("isOAuthEnabled:!DisableMcpOAuth");
+    expect(rustHomeCatalog).toContain("if !is_oauth_enabled {");
   });
 });

@@ -175,11 +175,11 @@ L'indirizzo del vostro webhook è memorizzato cifrato, e solo voi lo rileggete: 
 
 **SMS**, **Chiamate telefoniche**, **WhatsApp** e **Telegram** partono disattivati in ogni nuovo progetto, perché ogni messaggio costa: su OneUptime Cloud si paga con il saldo del progetto, mentre SMS e chiamate passano dall'account Twilio del progetto quando quello predefinito li invia. E-mail, push, Slack, Microsoft Teams, Mattermost e webhook sono sempre attivi.
 
-Finché un canale è disattivato, nessuno nel progetto può aggiungervi un metodo: il suo riquadro non ha un pulsante per aggiungere, e dice chi può attivarlo. Lo attiva un Proprietario del progetto, un **Amministratore della fatturazione** o qualcuno con **Manage Billing**, nel riquadro **Canali di notifica** di **Impostazioni del progetto → Notifiche → Canali di notifica**. Un Amministratore del progetto non può. Su un OneUptime self-hosted, SMS e chiamate richiedono inoltre un account Twilio o un gateway proprio, e Telegram un bot collegato dall'amministratore del server; vedete [Integrazione Twilio](/docs/self-hosted/twilio-integration) e [Gateway per SMS e chiamate](/docs/self-hosted/sms-and-call-gateway).
+Finché un canale è disattivato, nessuno nel progetto può aggiungervi un metodo: il suo riquadro non ha un pulsante per aggiungere, e dice chi può attivarlo. Lo attiva un Proprietario del progetto, un **Amministratore della fatturazione** o qualcuno con **Manage Billing**, nel riquadro **Canali di notifica** di **Impostazioni del progetto → Notifiche → Canali di notifica**. Un Amministratore del progetto non può. Su un OneUptime self-hosted, SMS e chiamate richiedono inoltre un account Twilio o un gateway proprio, e Telegram un bot collegato dall'amministratore del server; vedete [Integrazione Twilio](/docs/self-hosted/twilio-integration), [Gateway per SMS e chiamate](/docs/self-hosted/sms-and-call-gateway), [Integrazione Telegram](/docs/self-hosted/telegram-integration) e [Integrazione WhatsApp](/docs/self-hosted/whatsapp-integration).
 
 ## Eliminare un metodo
 
-Fate clic su **Elimina** nella riga del metodo. Eliminare un metodo elimina ogni regola di reperibilità che lo usa, quindi la finestra prima conta queste regole e nomina ogni gravità che l'eliminazione lascerebbe senza alcuna regola.
+Fate clic su **Elimina** nella riga del metodo. Eliminare un metodo elimina ogni regola di reperibilità che lo usa, quindi la finestra prima conta queste regole e nomina ogni gravità che l'eliminazione lascerebbe senza alcuna regola. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## Risoluzione dei problemi
 

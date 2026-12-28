@@ -56,6 +56,13 @@ const {
   shaOf,
 } = require("./Utils/FakeOneUptimeGitHub");
 
+// The comparison GitHub was asked for.
+function comparedBy(fake) {
+  return fake.requests.find(({ url }) => {
+    return url.includes("/compare/");
+  }).url;
+}
+
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = path.join(
   REPO_ROOT,
@@ -965,7 +972,7 @@ describe("OneUptime's pull requests", () => {
         return request.authorization === "Bearer token";
       }),
     ).toBe(true);
-    expect(fake.requests[0].url).toBe(
+    expect(comparedBy(fake)).toBe(
       `https://github.example/repos/OneUptime/oneuptime/compare/${range}?per_page=100&page=1`,
     );
   });
@@ -1409,7 +1416,7 @@ describe("running it", () => {
     expect(notes).toContain(
       "## 🐛 Bug fixes\n\n- A permission is written as its key",
     );
-    expect(fake.requests[0].url).toContain(
+    expect(comparedBy(fake)).toContain(
       `/compare/${ONEUPTIME_FROM}...${ONEUPTIME_TO}?`,
     );
   });
@@ -1420,7 +1427,7 @@ describe("running it", () => {
       token: "token",
       fetcher: fake.fetcher,
     });
-    expect(fake.requests[0].url).toContain(
+    expect(comparedBy(fake)).toContain(
       `/compare/${ONEUPTIME_FROM}...${ONEUPTIME_TO}?`,
     );
   });
@@ -1444,9 +1451,7 @@ describe("running it", () => {
         options({ providerDir: directory, oneUptimeTo: ONEUPTIME_TO }),
         { token: "token", fetcher: fake.fetcher },
       );
-      expect(fake.requests[0].url).toContain(
-        `/compare/1.0.0...${ONEUPTIME_TO}?`,
-      );
+      expect(comparedBy(fake)).toContain(`/compare/1.0.0...${ONEUPTIME_TO}?`);
       expect(notes).toContain(
         `**OneUptime's changes:** https://github.com/OneUptime/oneuptime/compare/1.0.0...${ONEUPTIME_TO}`,
       );

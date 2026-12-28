@@ -24,6 +24,11 @@ describe("ObjectUtil.isEmpty", () => {
     expect(ObjectUtil.isEmpty(child)).toBe(true);
   });
 
+  test("should treat null and undefined as empty", () => {
+    expect(ObjectUtil.isEmpty(null)).toBe(true);
+    expect(ObjectUtil.isEmpty(undefined)).toBe(true);
+  });
+
   test("should treat an empty array as empty", () => {
     expect(ObjectUtil.isEmpty([] as unknown as GlobalObject)).toBe(true);
   });

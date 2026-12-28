@@ -178,7 +178,7 @@ OneUptime leest podmetadata, labels, images, gedeclareerde poorten en wat de opd
 
 Elke 5 minuten worden de containers van elke verbonden Docker- of Podman-host op dezelfde manier op image ingedeeld en daarna gegroepeerd en gefilterd op hun namen en hun Compose-, Swarm- en Testcontainers-labels, nooit op de opdracht die ze uitvoeren (zie hieronder). Containers van één Compose-service (volgens de Compose-labels voor project en service) of één Swarm-service zijn één database met meerdere leden, en de workload ervan is die service (`Compose service/<project>-<service>`, `Swarm service/<service>`). Elke andere container is een eigen database onder zijn exacte naam (`Container/<name>`), zodat `redis-6379` en `redis-6380` er twee blijven. Testcontainers, eenmalige `docker compose run`-runs, containers die de kubelet op een Docker-node draait (Kubernetes-detectie vindt die als pods) en containers die korter dan 10 minuten draaien, worden nooit databases. De leeftijd van een container is zijn uptime, dus een container die al zo lang draait, wordt bij de eerste run na de installatie van de agent een database. **Instanties** telt de draaiende containers, en de pagina van elke container linkt terug naar zijn database (**Open database**). Een host die twee keer onder dezelfde naam is geregistreerd, wordt één keer gelezen, via de registratie die het laatst is gezien.
 
-De agent stuurt die labels mee met de metrics van elke container zodra zijn `otel-collector-config.yaml` ze kopieert (`container_labels_to_metric_labels`). Een oudere Docker- of Podman-agent doet dat niet: werk hem bij, anders is elke container een eigen database, Testcontainers-runs en eenmalige runs inbegrepen.
+De agent stuurt die labels mee met de metrics van elke container zodra zijn `otel-collector-config.yaml` ze kopieert (`container_labels_to_resource_attributes`). Een oudere Docker- of Podman-agent doet dat niet: werk hem bij, anders is elke container een eigen database, Testcontainers-runs en eenmalige runs inbegrepen.
 
 Anders dan in Kubernetes wordt de opdrachtregel van een container nooit gelezen (de agents sturen die niet, omdat er geheimen in kunnen staan), dus een langlopende client- of debugcontainer van een databaseimage (`sleep infinity`, een `psql`- of `redis-cli`-lus) wordt een database zodra hij 10 minuten heeft gedraaid. Archiveer hem om hem af te wijzen: een database die een persoon heeft gearchiveerd, blijft gearchiveerd. Laat je hem staan, dan wordt hij 7 dagen nadat de container stopt [automatisch gearchiveerd](#levenscyclus-archivering-en-bewaring).
 
@@ -431,7 +431,7 @@ De agent meldt de versie van zijn bestanden als zijn **Agentversie**: de collect
 
 ## AI-agent
 
-De `docker-compose.yml` van de Database Agent draait ook de **Database-AI-agent**, de service `oneuptime-database-ai-agent` (image `oneuptime/resource-ai-agent:release`). Terwijl OneUptime AI een incident of waarschuwing voor deze database onderzoekt, vraagt het de agent om diagnoses (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) en past het, alleen als je dat toestaat, een fix toe: één lopende query annuleren of één sessie beëindigen. `db` is geen SQL: elke opdracht is één bewerking uit een vaste catalogus die de agent uitvoert via de eigen driver van de engine, in een alleen-lezen sessie met een tijdslimiet op elke instructie. OneUptime AI schrijft nooit SQL, een Redis-opdracht of MongoDB-shellcode, en querytekst komt terug met elke letterlijke waarde vervangen door `?`.
+De `docker-compose.yml` van de Database Agent draait ook de **Database-AI-agent**, de service `oneuptime-database-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Terwijl OneUptime AI een incident of waarschuwing voor deze database onderzoekt, vraagt het de agent om diagnoses (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) en past het, alleen als je dat toestaat, een fix toe: één lopende query annuleren of één sessie beëindigen. `db` is geen SQL: elke opdracht is één bewerking uit een vaste catalogus die de agent uitvoert via de eigen driver van de engine, in een alleen-lezen sessie met een tijdslimiet op elke instructie. OneUptime AI schrijft nooit SQL, een Redis-opdracht of MongoDB-shellcode, en querytekst komt terug met elke letterlijke waarde vervangen door `?`.
 
 - **AI-onderzoeken staan standaard aan.** Zodra de agent verbindt, onderzoekt OneUptime AI er de incidenten en waarschuwingen voor deze database mee, en toont de **Overzicht** van de database de status van de agent. Om te stoppen, stel je `ONEUPTIME_AI_INVESTIGATION=false` in waar de agent draait (**Wijzigen** onder **Wat AI mag doen** op de pagina van de AI-agent laat zien hoe), of laat je de agent weg.
 - Hij ondersteunt PostgreSQL, MySQL (en MariaDB en Percona Server), Redis (en Valkey, KeyDB en Dragonfly) en MongoDB. Voor SQL Server, Oracle, Elasticsearch / OpenSearch en Memcached voert hij niets uit en zegt hij dat op de pagina **AI → AI-agent** van de database.
@@ -451,7 +451,7 @@ Zijn eigen variabelen, in dezelfde `.env` (het compose-bestand geeft ze alleen a
 | `ONEUPTIME_AI_DATABASE_USERNAME` | de monitoringlogin | Een eigen login van de AI-agent, gebruikt in plaats van `DATABASE_USERNAME` / `DATABASE_PASSWORD` als een van deze twee is ingesteld. Geschreven zoals hij is: anders dan bij de login van de collector worden zijn `$` niet verdubbeld |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | Het wachtwoord van die login; zet het tussen enkele aanhalingstekens |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: de database waarmee de agent verbindt. MongoDB: de authenticatiedatabase van de login |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Een PEM-CA-bundel, gekoppeld in de container (zie de uitgecommentarieerde `volumes` van `oneuptime-database-ai-agent`), waartegen het certificaat van de server wordt geverifieerd als `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Een PEM-CA-bundel, gekoppeld in de container (zie de uitgecommentarieerde `volumes` van `oneuptime-database-ai-agent`), waartegen het certificaat van de server wordt geverifieerd als `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | de identiteit van de collector | Registreert de AI-agent als een andere database dan die van de collector: het id ervan in OneUptime, of `<engine>\|<address>:<port>`. Laat het leeg |
 | `LOG_LEVEL` | `info` | Het logniveau van de AI-agent: `debug`, `info`, `warn` of `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` laat de agent de databases van deze server voor Data Observability lezen; elke andere waarde laat dat uit |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Voeg hem toe aan de `logs`-pipeline, vóór `batch`.
+Voeg hem toe aan de `logs`-pipeline.
 
 ## Endpoints en de regel van één eigenaar
 
@@ -651,7 +651,7 @@ Het **Overzicht** van een database zegt hetzelfde: zijn gezondheid in de kop (_G
 
 ## Waarschuwingen voor een database
 
-De tabbladen **Waarschuwingen** en **Incidenten** van een database tonen wat de monitors die hem noemen hebben geopend. Zolang de database in een lopend venster voor gepland onderhoud zit, openen die monitors geen nieuwe incidenten of waarschuwingen, tenzij ze ook een resource noemen die buiten het venster valt. Hun status wordt nog steeds bijgewerkt, en wat ze vóór het venster openden, wordt nog steeds opgelost. Databases kunnen ook met de hand aan incidenten, waarschuwingen en gepland onderhoud worden gekoppeld, net als elke andere resource: als je er een aanmaakt vanaf het eigen tabblad **Incidenten**, **Waarschuwingen** of **Gepland onderhoud** van de database, is de database al geselecteerd.
+De tabbladen **Waarschuwingen** en **Incidenten** van een database tonen wat de monitors die hem noemen hebben geopend. Zolang de database in een lopend venster voor gepland onderhoud zit, openen die monitors geen nieuwe incidenten of waarschuwingen, tenzij ze ook iets bewaken dat buiten het venster valt. Hun status wordt nog steeds bijgewerkt, en wat ze vóór het venster openden, wordt nog steeds opgelost. Databases kunnen ook met de hand aan incidenten, waarschuwingen en gepland onderhoud worden gekoppeld, net als elke andere resource: als je er een aanmaakt vanaf het eigen tabblad **Incidenten**, **Waarschuwingen** of **Gepland onderhoud** van de database, is de database al geselecteerd.
 
 ### Aanbevolen monitors
 
@@ -672,7 +672,7 @@ Groeperen op `server.address` koppelt niets: groepeer op `oneuptime.database.ser
 
 ### Waarop je waarschuwt
 
-Gauges met een drempel (verbindingen ten opzichte van hun limiet, geheugen, replicatievertraging, cachehitratio, geblokkeerde sessies) of een verhouding van twee gauges uit dezelfde scrape. Een cumulatieve teller (trage query's, deadlocks, geweigerde verbindingen, evictions) groeit alleen maar en monitors hebben geen snelheidsfunctie, dus een drempel op de ruwe waarde gaat één keer af en herstelt nooit; het tabblad **Metrieken** toont hem nog steeds als snelheid. Om erop te waarschuwen, zet je hem in de collector om in delta's met een `cumulativetodelta`-processor: elk punt is dan de toename sinds het vorige, en een som over het venster van de monitor legt er de drempel op. Voeg in de `otel-collector-config.yaml` van de agent de processor toe en zet hem in de `metrics`-pipeline vóór `batch`:
+Gauges met een drempel (verbindingen ten opzichte van hun limiet, geheugen, replicatievertraging, cachehitratio, geblokkeerde sessies) of een verhouding van twee gauges uit dezelfde scrape. Een cumulatieve teller (trage query's, deadlocks, geweigerde verbindingen, evictions) groeit alleen maar en monitors hebben geen snelheidsfunctie, dus een drempel op de ruwe waarde gaat één keer af en herstelt nooit; het tabblad **Metrieken** toont hem nog steeds als snelheid. Om erop te waarschuwen, zet je hem in de collector om in delta's met een `cumulativetodelta`-processor: elk punt is dan de toename sinds het vorige, en een som over het venster van de monitor legt er de drempel op. Voeg in de `otel-collector-config.yaml` van de agent de processor toe en zet hem in de `metrics`-pipeline:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Noem alleen de tellers waarop je waarschuwt: vanaf dan tonen de grafieken van de database die metrics per interval. Een update vervangt de configuratie en bewaart je bewerkte kopie ernaast (zie [Bijwerken en verwijderen](#bijwerken-en-verwijderen)), dus pas de wijziging daarna opnieuw toe.
@@ -711,7 +711,6 @@ Self-hosted installaties kunnen de detectie afstemmen met deze omgevingsvariabel
 
 | Variabele | Standaard | Wat hij regelt |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Query's die een endpoint nodig heeft binnen het venster van 15 minuten dat elke run van 10 minuten bekijkt, voordat traces er een database voor aanmaken (verbindingsspans zoals `pg.connect` tellen niet) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Actieve, niet-gearchiveerde gedetecteerde databases die een project kan hebben voordat traces, Kubernetes, Docker, Podman en collectors stoppen met nieuwe aanmaken. Alleen met de hand aangemaakte databases zijn uitgezonderd; `0` zet automatisch aanmaken uit |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dagen zonder waarneming voordat een onaangeroerde gedetecteerde database wordt gearchiveerd (minimaal 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minuten stilte van de collector voordat Engine-metrieken Verbinding verbroken toont (minimaal 10): minstens zo lang na de laatste gegevens, en tot ongeveer 12 minuten langer (zie [Levenscyclus](#levenscyclus-archivering-en-bewaring)) |

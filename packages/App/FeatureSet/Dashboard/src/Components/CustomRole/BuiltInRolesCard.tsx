@@ -5,10 +5,10 @@ import {
 } from "../Permission/UnifiedProductAccess";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import {
   isProductLevelPermission,
   ProductLevel,
@@ -49,8 +49,8 @@ const LEVELS_HIGHEST_FIRST: ReadonlyArray<ProductLevel> = [
 
 const getProductLevelRoleGroups: () => Array<CardSelectOptionGroup> =
   (): Array<CardSelectOptionGroup> => {
-    const propsByPermission: Dictionary<PermissionProps> =
-      PermissionHelper.getAllPermissionPropsAsDictionary();
+    const propsByPermission: Dictionary<DescribedPermissionProps> =
+      PermissionDescriptions.getAllPermissionPropsAsDictionary();
     const productGroups: Array<CardSelectOptionGroup> = [];
 
     for (const product of UNIFIED_PRODUCTS as ReadonlyArray<UnifiedProductDefinition>) {
@@ -63,7 +63,7 @@ const getProductLevelRoleGroups: () => Array<CardSelectOptionGroup> =
           continue;
         }
 
-        const permProps: PermissionProps | undefined =
+        const permProps: DescribedPermissionProps | undefined =
           propsByPermission[permission];
 
         options.push({

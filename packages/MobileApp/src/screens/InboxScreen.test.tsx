@@ -669,14 +669,15 @@ describe("How the tabs are drawn", () => {
 
     expect(screen.getByText("Incidents")).toHaveStyle({
       color: lightColors.actionPrimary,
-      fontWeight: "700",
+      fontWeight: "600",
     });
     expect(screen.getByText("Alerts")).toHaveStyle({
       color: lightColors.textSecondary,
+      fontWeight: "500",
     });
     expect(indicator("incidents")).toHaveStyle({
       backgroundColor: lightColors.actionPrimary,
-      height: 3,
+      height: 2,
     });
     expect(indicator("alerts")).toHaveStyle({
       backgroundColor: "transparent",

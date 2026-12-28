@@ -7,7 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -19,7 +18,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @CanAccessIfCanReadOn("alert")
 @EnableDocumentation()
@@ -73,11 +71,16 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   pluralName: "Alert Team Owners",
   icon: IconProp.Signal,
   tableDescription: "Add teams as owners to your alerts.",
+  /*
+   * A team added as an owner or taken off shows at once on an open list of
+   * alerts (#12591). Not an update: what is changed of an owner in place -
+   * whether they were told - shows nowhere a list reads.
+   */
+  enableRealtimeEventsOn: {
+    create: true,
+    delete: true,
+  },
 })
-@Entity({
-  name: "AlertOwnerTeam",
-})
-@Index(["alertId", "teamId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["alertId", "teamId", "projectId"],
   "This team is already an owner of this alert.",
@@ -112,18 +115,6 @@ export default class AlertOwnerTeam extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -147,7 +138,6 @@ export default class AlertOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -155,11 +145,6 @@ export default class AlertOwnerTeam extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -193,18 +178,6 @@ export default class AlertOwnerTeam extends BaseModel {
       "Team that is the owner. All users in this team will receive notifications. ",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -228,7 +201,6 @@ export default class AlertOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -236,11 +208,6 @@ export default class AlertOwnerTeam extends BaseModel {
     title: "Team ID",
     description: "ID of the team that owns the alert",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -273,18 +240,6 @@ export default class AlertOwnerTeam extends BaseModel {
     description: "Relation to Alert Resource in which this object belongs",
     example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -308,7 +263,6 @@ export default class AlertOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -316,11 +270,6 @@ export default class AlertOwnerTeam extends BaseModel {
     title: "Alert ID",
     description: "ID of the alert the team owns",
     example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -354,18 +303,6 @@ export default class AlertOwnerTeam extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -396,11 +333,6 @@ export default class AlertOwnerTeam extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -424,7 +356,6 @@ export default class AlertOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     required: true,
@@ -433,11 +364,6 @@ export default class AlertOwnerTeam extends BaseModel {
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 }

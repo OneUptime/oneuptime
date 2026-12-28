@@ -1,10 +1,20 @@
 import ExternalMcpServerAuthType from "./ExternalMcpServerAuthType";
 import {
+  MCP_RUNNER_PROXY_METADATA_KEY,
+  ValidationResult,
+  McpRunnerProxyConfig,
+  validateMcpRunnerProxyConfig,
+} from "./McpRunnerProxy";
+import {
   MAX_EXTERNAL_MCP_HEADER_NAME_CHARS,
   MAX_EXTERNAL_MCP_HEADER_VALUE_CHARS,
   MAX_EXTERNAL_MCP_SECRET_CHARS,
   MAX_EXTERNAL_MCP_SERVER_HEADERS,
+  MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+  MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
   MAX_EXTERNAL_MCP_URL_CHARS,
+  MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+  MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
 } from "./ExternalMcpServerLimits";
 
 /*
@@ -187,9 +197,29 @@ export function getExternalMcpServerHeadersProblem(
     return "Add at least one header, such as X-API-Key, with its value.";
   }
 
-  const entries: Array<[string, unknown]> = Object.entries(
+  const rawEntries: Array<[string, unknown]> = Object.entries(
     value as Record<string, unknown>,
   );
+
+  // Validate optional Runner proxy metadata stored in the encrypted headers JSONB column.
+  const entries: Array<[string, unknown]> = [];
+
+  for (const [rawName, rawValue] of rawEntries) {
+    if (rawName === MCP_RUNNER_PROXY_METADATA_KEY) {
+      if (rawValue !== undefined && rawValue !== null) {
+        const proxyCheck: ValidationResult<McpRunnerProxyConfig> =
+          validateMcpRunnerProxyConfig(rawValue);
+
+        if (!proxyCheck.ok) {
+          return proxyCheck.error;
+        }
+      }
+
+      continue;
+    }
+
+    entries.push([rawName, rawValue]);
+  }
 
   if (entries.length === 0) {
     return "Add at least one header, such as X-API-Key, with its value.";
@@ -334,4 +364,90 @@ export function getExternalMcpServerSignInProblem(data: {
     default:
       return "Choose how OneUptime signs in to the MCP server: None, Bearer token, Headers or OAuth client credentials.";
   }
+}
+
+function isAsciiDigits(text: string): boolean {
+  if (!text) {
+    return false;
+  }
+
+  for (let index: number = 0; index < text.length; index++) {
+    const code: number = text.charCodeAt(index);
+
+    if (code < 48 || code > 57) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/*
+ * Why a server's Tool Call Timeout (Seconds) cannot be saved, or null when it
+ * can: empty means use the deployment default; otherwise a whole number of
+ * seconds within [MIN, MAX].
+ */
+export function getExternalMcpServerToolCallTimeoutProblem(
+  value: unknown,
+): string | null {
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+
+  let parsed: number = Number.NaN;
+
+  if (typeof value === "number") {
+    parsed = value;
+  } else if (typeof value === "string") {
+    const trimmed: string = value.trim();
+
+    if (!trimmed) {
+      return null;
+    }
+
+    if (isAsciiDigits(trimmed)) {
+      parsed = Number(trimmed);
+    }
+  }
+
+  if (
+    !Number.isFinite(parsed) ||
+    !Number.isInteger(parsed) ||
+    parsed < MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS ||
+    parsed > MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS
+  ) {
+    return `The tool call timeout must be a whole number of seconds from ${MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS} to ${MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS}. Leave it empty for the default.`;
+  }
+
+  return null;
+}
+
+/*
+ * A stored or configured per-server tool call timeout (seconds) in
+ * milliseconds, clamped into the supported range — or undefined when unset or
+ * unusable, so the caller falls back to the deployment default.
+ */
+export function readExternalMcpServerToolCallTimeoutMs(
+  value: unknown,
+): number | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+
+  let seconds: number = Number.NaN;
+
+  if (typeof value === "number") {
+    seconds = value;
+  } else if (typeof value === "string" && value.trim().length > 0) {
+    seconds = Number(value.trim());
+  }
+
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return undefined;
+  }
+
+  return Math.min(
+    MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+    Math.max(MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS, Math.round(seconds) * 1000),
+  );
 }

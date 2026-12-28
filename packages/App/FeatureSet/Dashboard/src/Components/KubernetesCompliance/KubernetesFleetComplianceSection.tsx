@@ -145,6 +145,7 @@ export function toFleetCluster(
     lastSeenAt: cluster.lastSeenAt || null,
     complianceSummary: cluster.complianceSummary,
     complianceSummaryRefreshedAt: cluster.complianceSummaryRefreshedAt || null,
+    complianceSummaryDueAt: cluster.complianceSummaryDueAt || null,
   };
 }
 
@@ -304,6 +305,7 @@ const KubernetesFleetComplianceSection: FunctionComponent =
           lastSeenAt: true,
           complianceSummary: true,
           complianceSummaryRefreshedAt: true,
+          complianceSummaryDueAt: true,
         },
         limit: LIMIT_PER_PROJECT,
         skip: 0,

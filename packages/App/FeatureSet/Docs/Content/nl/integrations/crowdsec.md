@@ -147,7 +147,7 @@ Hoe een ban ontstaat, en hoe hij eindigt:
 
 - Elke blokkering is één ban-beslissing, gemaakt zoals `cscli decisions add` er een maakt, onder het scenario `oneuptime/blocklist`. CrowdSec bewaart haar als een handmatige beslissing, dus wordt ze nooit gedeeld met de Central API van CrowdSec, tenzij je handmatige beslissingen deelt. OneUptime leest en verwijdert alleen zijn eigen bans, nooit een die een persoon of CrowdSec heeft gemaakt.
 - Een blokkering met een einde is een ban tot precies dat einde, en CrowdSec heft hem dan zelf op, of OneUptime het nu kan bereiken of niet. Een blokkering tot ze wordt opgeheven, is een ban van 7 dagen, die wordt verlengd zodra er 3 dagen of minder over zijn, zodat een ban die OneUptime niet meer bijhoudt binnen een week afloopt.
-- **Opheffen** verwijdert de ban bij de volgende ronde, binnen een minuut. Een ban die in CrowdSec is verwijderd, met `cscli decisions delete` of een flush, wordt bij de volgende ronde opnieuw gemaakt zolang de blokkering duurt.
+- **Opheffen** verwijdert de ban binnen een minuut. Een ban die in CrowdSec is verwijderd, met `cscli decisions delete` of een flush, wordt binnen een paar minuten opnieuw gemaakt zolang de blokkering duurt.
 - Een adres of bereik op een van de allowlists van CrowdSec wordt nooit gebannen: de blokkering toont het daar als niet toegepast, met de naam van de allowlist, en een al gemaakte ban wordt verwijderd zodra een allowlist het adres bevat.
 - De eigen adressen van je project, zoals je **Vertrouwde proxy's**, load balancers en edge-netwerken, worden nergens geblokkeerd, ook niet in CrowdSec. Bant CrowdSec er zelf een, dan meldt OneUptime dat (zie [Als CrowdSec een van je eigen adressen bant](#als-crowdsec-een-van-je-eigen-adressen-bant)).
 - Een domein, een URL of een bestand wordt niet naar CrowdSec gestuurd.
@@ -276,7 +276,7 @@ De lijsten zijn van CrowdSec: je mag ze in je eigen tools gebruiken, maar niet d
 | **Sign in to the Local API** | `POST /v1/watchers/login` accepteert de machine en haar wachtwoord, of haar clientcertificaat, en noemt de machine waarmee ze is aangemeld. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` antwoordt, en hoeveel adressen en bereiken ze bevatten. Een Local API ouder dan 1.6.8, die er geen heeft, slaagt. |
 | **Block with CrowdSec** | Alleen met **Adressen blokkeren met CrowdSec** aan: de machine kan de beslissingen van OneUptime teruglezen, en hoeveel er van kracht zijn. De controle wijzigt niets. |
-| **Background workers**, **Security event storage** | De kant van OneUptime zelf: een proces neemt de jobs van de Worker-wachtrij af, die opslaan wat CrowdSec stuurt, en de opslag van beveiligingsgebeurtenissen antwoordt. |
+| **Background workers**, **Security event storage** | De kant van OneUptime zelf: een proces neemt de jobs van de Worker-wachtrij af, die je blokkeringen in CrowdSec zetten, en de opslag van beveiligingsgebeurtenissen, waar de waarschuwingen van CrowdSec terechtkomen, antwoordt. |
 | **Alerts received** | Voor een opgeslagen verbinding: wanneer de laatste waarschuwing binnenkwam. Nog geen levert een waarschuwing op, met uitleg hoe je een testwaarschuwing stuurt. |
 
 Een test bant of verwijdert nooit iets. **Rapport kopiëren** kopieert de controlelijst als JSON, zonder het wachtwoord of tokens.
@@ -317,7 +317,7 @@ Beweeg de muis over het **Toegepast bij** ervan: het noemt een allowlist die het
 :::
 
 :::details CrowdSec stuurt zijn waarschuwingen, maar er wordt er geen opgeslagen
-Wat CrowdSec stuurt, wordt opgeslagen door de achtergrondworkers: op een zelf gehoste installatie met `DISABLE_QUEUE_WORKERS=true` op de app en zonder aparte worker-deployment worden waarschuwingen aangenomen en nooit opgeslagen. **Verbinding testen** toont het als een mislukte controle **Background workers**. Zet het op `false`, of draai de worker-deployment (Helm: `worker.enabled: true`).
+OneUptime slaat wat CrowdSec stuurt op binnen het verzoek dat het brengt, of er nu achtergrondworkers draaien of niet: er wordt later niets opgeslagen. Wanneer een waarschuwing niet kan worden opgeslagen, antwoordt OneUptime `503` met `Retry-After`, en toont **Verbinding testen** een mislukte controle **Security event storage**. Controleer op een zelf gehoste installatie of ClickHouse draait en of de app het kan bereiken.
 :::
 
 ## Volgende stappen

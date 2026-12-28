@@ -1127,7 +1127,7 @@ describe("AffectedResourcesDisplay databases", () => {
     expect(headingNames()).toEqual(["Databases 1"]);
   });
 
-  test("the table cell lists a database beside the other resources", () => {
+  test("the table cell leads with the database and puts additional resources in the +N popover", async () => {
     render(
       <AffectedResourcesCell
         services={SERVICES}
@@ -1137,11 +1137,14 @@ describe("AffectedResourcesDisplay databases", () => {
       />,
     );
 
-    expect(screen.getByText("checkout-api")).toBeInTheDocument();
     const database: HTMLElement = screen.getByText("PostgreSQL db.prod:5432");
     expect(database.closest("a")!.getAttribute("href")).toContain(
       `/databases/${DATABASE_ID}`,
     );
+
+    fireEvent.click(screen.getByRole("button", { name: "1 more resource" }));
+
+    expect(await screen.findByText("checkout-api")).toBeInTheDocument();
   });
 
   test("hideDatabaseServers drops the section", () => {
@@ -1225,7 +1228,7 @@ describe("AffectedResourcesDisplay network devices", () => {
     expect(headingNames()).toEqual(["Network Devices 1"]);
   });
 
-  test("the table cell lists a device beside the other resources, linking to its page", () => {
+  test("the table cell leads with the network device and puts additional resources in the +N popover", async () => {
     render(
       <AffectedResourcesCell
         services={SERVICES}
@@ -1233,11 +1236,14 @@ describe("AffectedResourcesDisplay network devices", () => {
       />,
     );
 
-    expect(screen.getByText("checkout-api")).toBeInTheDocument();
     const device: HTMLElement = screen.getByText("WAN-RTR-01");
     expect(device.closest("a")!.getAttribute("href")).toContain(
       `/network-devices/${ROUTER_ID}`,
     );
+
+    fireEvent.click(screen.getByRole("button", { name: "1 more resource" }));
+
+    expect(await screen.findByText("checkout-api")).toBeInTheDocument();
   });
 
   test("hideNetworkDevices drops the section", () => {

@@ -83,8 +83,8 @@ import MarkdownEditorSheet from "../components/MarkdownEditorSheet";
 import StatePickerSheet from "../components/StatePickerSheet";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
-import GradientButton from "../components/GradientButton";
 import {
+  CommanderActionGrid,
   DetailHeaderIconButton,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
@@ -96,6 +96,7 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
+  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -159,10 +160,12 @@ export default function IncidentEpisodeDetailScreen({
     isError: notesError,
     refetch: refetchNotes,
   } = useIncidentEpisodeNotes(projectId, episodeId);
-  const { data: members, refetch: refetchMembers } = useIncidentEpisodeMembers(
-    projectId,
-    episodeId,
-  );
+  const {
+    data: members,
+    isError: membersError,
+    error: membersFailure,
+    refetch: refetchMembers,
+  } = useIncidentEpisodeMembers(projectId, episodeId);
   const { data: publicNotes, refetch: refetchPublicNotes } =
     useIncidentEpisodePublicNotes(projectId, episodeId);
 
@@ -915,93 +918,86 @@ export default function IncidentEpisodeDetailScreen({
           />
         ) : null}
       </ResponseGuidance>
-      <View
+      <CommanderActionGrid
         testID="incident-episode-commander-actions"
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: spacing.sm,
-          marginBottom: spacing.xl,
-        }}
-      >
-        {states && states.length > 1 ? (
-          <GradientButton
-            testID="incident-episode-change-state-button"
-            label={isResolved ? "Reopen" : "State"}
-            accessibilityLabel={
-              isResolved
-                ? "Reopen incident episode"
-                : "Change incident episode state"
-            }
-            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
-            variant="secondary"
-            size="sm"
-            disabled={changingState}
-            onPress={() => {
-              setStateSheetVisible(true);
-            }}
-          />
-        ) : null}
-        <GradientButton
-          testID="incident-episode-change-severity-button"
-          label="Severity"
-          accessibilityLabel="Change incident episode severity"
-          icon="flame-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setSeveritySheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-episode-manage-owners-button"
-          label="Owners"
-          accessibilityLabel="Manage incident episode owners"
-          icon="people-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setOwnersSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-episode-manage-labels-button"
-          label="Labels"
-          accessibilityLabel="Manage incident episode labels"
-          icon="pricetags-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setLabelsSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-episode-page-oncall-button"
-          label="Page On-Call"
-          accessibilityLabel="Page on-call policy"
-          icon="megaphone-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setPageOnCallSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-episode-public-update-button"
-          label="Status Update"
-          accessibilityLabel="Post public status page update"
-          icon="globe-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            openNoteModal("public");
-          }}
-        />
-      </View>
+        items={[
+          ...(states && states.length > 1
+            ? [
+                {
+                  testID: "incident-episode-change-state-button",
+                  label: isResolved ? "Reopen" : "State",
+                  accessibilityLabel: isResolved
+                    ? "Reopen incident episode"
+                    : "Change incident episode state",
+                  icon: (isResolved
+                    ? "refresh-outline"
+                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  disabled: changingState,
+                  onPress: () => {
+                    setStateSheetVisible(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            testID: "incident-episode-change-severity-button",
+            label: "Severity",
+            accessibilityLabel: "Change incident episode severity",
+            icon: "flame-outline",
+            onPress: () => {
+              setSeveritySheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-episode-manage-owners-button",
+            label: "Owners",
+            accessibilityLabel: "Manage incident episode owners",
+            icon: "people-outline",
+            onPress: () => {
+              setOwnersSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-episode-manage-labels-button",
+            label: "Labels",
+            accessibilityLabel: "Manage incident episode labels",
+            icon: "pricetags-outline",
+            onPress: () => {
+              setLabelsSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-episode-page-oncall-button",
+            label: "Page On-Call",
+            accessibilityLabel: "Page on-call policy",
+            icon: "megaphone-outline",
+            onPress: () => {
+              setPageOnCallSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-episode-public-update-button",
+            label: "Status Update",
+            accessibilityLabel: "Post public status page update",
+            icon: "globe-outline",
+            onPress: () => {
+              openNoteModal("public");
+            },
+          },
+        ]}
+      />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
+      ) : null}
+      {membersError ? (
+        <QueryErrorNotice
+          message="Could not load the incidents of this episode."
+          retryLabel="Retry incidents"
+          onRetry={refetchMembers}
+          error={membersFailure}
+        />
       ) : null}
       <EpisodeMembersSection
         title="Member Incidents"
@@ -1014,7 +1010,7 @@ export default function IncidentEpisodeDetailScreen({
           });
         }}
       />
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         {episode.declaredAt ? (
           <ResponseInfoRow
             label="Declared"
@@ -1040,7 +1036,6 @@ export default function IncidentEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Root Cause"
-        iconName="bulb-outline"
         actionLabel={rootCauseText ? "Edit" : undefined}
         onAction={
           rootCauseText
@@ -1060,7 +1055,6 @@ export default function IncidentEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Remediation Notes"
-        iconName="medkit-outline"
         actionLabel={remediationNotesText ? "Edit" : undefined}
         onAction={
           remediationNotesText
@@ -1107,7 +1101,6 @@ export default function IncidentEpisodeDetailScreen({
               }
             }}
             title="Status Page Updates"
-            iconName="globe-outline"
             actionLabel="Post Update"
             testIDPrefix="public-notes"
             badgeLabel="Public"
@@ -1152,11 +1145,7 @@ export default function IncidentEpisodeDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection
-          title="Activity Feed"
-          iconName="pulse-outline"
-          count={feed.length}
-        >
+        <ResponseSection title="Activity Feed" count={feed.length}>
           <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}

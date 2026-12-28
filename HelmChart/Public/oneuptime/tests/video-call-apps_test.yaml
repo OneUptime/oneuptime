@@ -44,6 +44,7 @@ tests:
   - it: passes every app's id and secret to the app
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -61,40 +62,88 @@ tests:
           content:
             name: ZOOM_APP_CLIENT_ID
             value: zoom-client-id
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: ZOOM_APP_CLIENT_SECRET
-            value: zoom-client-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: ZOOM_APP_CLIENT_SECRET
+        template: templates/app.yaml
+      - equal:
+          path: stringData.ZOOM_APP_CLIENT_SECRET
+          value: zoom-client-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: ZOOM_APP_WEBHOOK_SECRET_TOKEN
-            value: zoom-webhook-secret-token
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: ZOOM_APP_WEBHOOK_SECRET_TOKEN
+        template: templates/app.yaml
+      - equal:
+          path: stringData.ZOOM_APP_WEBHOOK_SECRET_TOKEN
+          value: zoom-webhook-secret-token
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_MEET_APP_CLIENT_ID
             value: google-client-id.apps.googleusercontent.com
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_MEET_APP_CLIENT_SECRET
-            value: google-client-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GOOGLE_MEET_APP_CLIENT_SECRET
+        template: templates/app.yaml
+      - equal:
+          path: stringData.GOOGLE_MEET_APP_CLIENT_SECRET
+          value: google-client-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_ID
             value: 6c1a8d3e-1111-4222-8333-944455556666
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET
-            value: ms-client-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET
+        template: templates/app.yaml
+      - equal:
+          path: stringData.MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET
+          value: ms-client-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: passes them to the worker, which keeps every sign-in alive
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -108,11 +157,23 @@ tests:
           content:
             name: ZOOM_APP_CLIENT_ID
             value: zoom-client-id
+        template: templates/worker.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: ZOOM_APP_CLIENT_SECRET
-            value: zoom-client-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: ZOOM_APP_CLIENT_SECRET
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.ZOOM_APP_CLIENT_SECRET
+          value: zoom-client-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: reads an app's values from an existing secret when one is named
     templates:

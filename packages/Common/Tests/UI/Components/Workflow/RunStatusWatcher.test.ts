@@ -16,6 +16,7 @@ describe("isTerminalRunStatus", () => {
     expect(isTerminalRunStatus(WorkflowStatus.WorkflowCountExceeded)).toBe(
       true,
     );
+    expect(isTerminalRunStatus(WorkflowStatus.NotScheduled)).toBe(true);
   });
 
   test("keeps watching while a run is still moving", () => {
@@ -43,6 +44,7 @@ describe("isFailedRunStatus", () => {
     expect(isFailedRunStatus(WorkflowStatus.Error)).toBe(true);
     expect(isFailedRunStatus(WorkflowStatus.Timeout)).toBe(true);
     expect(isFailedRunStatus(WorkflowStatus.WorkflowCountExceeded)).toBe(true);
+    expect(isFailedRunStatus(WorkflowStatus.NotScheduled)).toBe(true);
 
     expect(isFailedRunStatus(WorkflowStatus.Success)).toBe(false);
     expect(isFailedRunStatus(WorkflowStatus.Running)).toBe(false);

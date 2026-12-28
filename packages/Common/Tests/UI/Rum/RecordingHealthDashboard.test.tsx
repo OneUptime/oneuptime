@@ -39,6 +39,18 @@ import { diagnoseRecordingHealth } from "../../../Utils/SessionReplay/SessionRep
  * checked against each other rather than each against a copy of the other.
  */
 
+/* Whether the project is on the Free plan of an install that bills. */
+let isOnFreePlan: boolean = false;
+
+jest.mock("../../../../App/FeatureSet/Dashboard/src/Utils/PayAsYouGo", () => {
+  return {
+    __esModule: true,
+    isProjectOnFreePlan: (): boolean => {
+      return isOnFreePlan;
+    },
+  };
+});
+
 const postMock: MockFunction = getJestMockFunction();
 const getItemMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
@@ -99,6 +111,7 @@ import RecordingHealthDashboard, {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/RecordingHealthDashboard";
 import {
   SessionReplayHealthSnapshot,
+  classifyHealthError,
   clearSessionReplayHealthStore,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/useSessionReplayHealth";
 import {
@@ -458,8 +471,34 @@ describe("RecordingHealthDashboardView hero, load and refresh states", () => {
     );
 
     expect(screen.getByTestId("health-title")).toHaveTextContent(
-      "Recording health is not included in this project's plan",
+      "Nothing is recorded on this project's plan",
     );
+    expect(screen.getByTestId("health-detail")).toHaveTextContent(
+      "Session replay needs the Growth plan. Nothing is billed for it until then, and recording starts by itself once the project is on that plan.",
+    );
+  });
+
+  it("takes a payment answer for the plan's only on the plan below session replay", () => {
+    const upgrade: HTTPErrorResponse = new HTTPErrorResponse(
+      402,
+      { message: "Please upgrade your plan to Growth" },
+      {},
+    );
+    const unpaid: HTTPErrorResponse = new HTTPErrorResponse(
+      402,
+      { message: "Your subscription is unpaid" },
+      {},
+    );
+
+    isOnFreePlan = true;
+    expect(classifyHealthError(upgrade).kind).toBe("plan");
+
+    /* A paid plan goes on recording while its subscription is unpaid. */
+    isOnFreePlan = false;
+    expect(classifyHealthError(unpaid)).toEqual({
+      kind: "other",
+      message: "Your subscription is unpaid",
+    });
   });
 
   it("a failed refresh keeps the last status on screen and says when it was read", () => {

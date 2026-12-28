@@ -93,7 +93,7 @@ Gebruik Hosts voor alle nieuwe Linux-, Windows- en macOS-servers. Server- / VM-m
 
 | Keuze | Wat het biedt | Gebruik het wanneer |
 | --- | --- | --- |
-| [Server- / VM-monitor](/docs/monitor/server-monitor) | Verouderde monitor gevoed door de Infrastructure Agent, met criteria die meldingen of incidenten openen voor CPU, geheugen, schijf of processen. | Je al Server- / VM-monitors hebt draaien en die zo wilt houden. |
+| [Server- / VM-monitor](/docs/monitor/server-monitor) | Verouderde monitor gevoed door de Infrastructure Agent, met criteria die waarschuwingen of incidenten openen voor CPU, geheugen, schijf of processen. | Je al Server- / VM-monitors hebt draaien en die zo wilt houden. |
 | [Hosts](/docs/telemetry/hosts) | Aanbevolen voor alle nieuwe servers: OpenTelemetry Collector beheerd via OpAMP, met statistieken, logs, processen, Host-monitors en koppelingen naar services en traces. | Je een nieuwe server of VM toevoegt of vlootbrede infrastructuurobservability met beheer op afstand wilt. |
 
 Een Server- / VM-monitor gebruikt de geheime sleutel van de monitor; Hosts gebruikt een ingestiesleutel.
@@ -131,7 +131,7 @@ OneUptime bevat zes AI-mogelijkheden voor verschillende taken: vragen stellen, i
 | Functie | Wat het doet | Gebruik het wanneer |
 | --- | --- | --- |
 | [Ask AI](/docs/ai/ask-ai) | Interactieve chat over de logs, statistieken, traces, incidenten en monitors van je project, met bronvermelding. | Je snelle antwoorden en vragen over je actuele operationele gegevens wilt. |
-| [OneUptime AI](/docs/ai/ai-sre) | Onderzoekt nieuwe incidenten en meldingen automatisch over de telemetrie en plaatst bevindingen op de tijdlijn. | Je automatische oorzaakanalyse wilt zodra iets alarmeert. |
+| [OneUptime AI](/docs/ai/ai-sre) | Onderzoekt nieuwe incidenten en waarschuwingen automatisch over de telemetrie en plaatst bevindingen op de tijdlijn. | Je automatische oorzaakanalyse wilt zodra iets alarmeert. |
 | [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | Autonome agents die infrastructuurproblemen diagnosticeren en verhelpen met je runbooks en Runners. | Je begeleide of automatische operationele oplossingen op hosts en clusters wilt. |
 | [Code](/docs/ai/ai-agent) | Koppelt aan je coderepository's, diagnosticeert bugs uit uitzonderingen of incidenten en opent pull requests. | Je wilt dat AI fouten terugvoert tot coderegels en oplossingen opstelt. |
 | [MCP Server](/docs/ai/mcp-server) | Stelt OneUptime-tools via Model Context Protocol beschikbaar aan externe AI-clients zoals Claude, Cursor en VS Code. | Je eigen codeer- of beheerassistent OneUptime moet kunnen lezen en bedienen. |
@@ -141,15 +141,15 @@ De eerste vijf helpen je OneUptime te draaien; AI / LLM Observability bewaakt de
 
 ## Cloud, App Platforms of Serverless?
 
-Alle drie halen telemetrie en inventaris op bij cloudproviders. Kies op basis van de abstractielaag waarop je workload draait.
+Alle drie tonen wat er bij cloudproviders draait. Kies op basis van de abstractielaag waarop je workload draait.
 
 | Weergave | Wat het volgt | Gebruik het wanneer |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | Cloudaccounts (AWS, GCP, Azure), infrastructuurbronnen, IAM-houding en cloudkosten. | Je accountbreed overzicht wilt over VM's, buckets, netwerken en facturatie. |
-| [App Platforms](/docs/telemetry/cloud-environments) | Beheerde uitrolplatformen zoals Vercel, Render, Fly.io, Heroku en Railway. | Je apps draaien op een PaaS waar builds, uitrollen en logs op het platform leven. |
+| [App Platforms](/docs/telemetry/cloud-environments) | De beheerde platformen waarop apps draaien: Amazon ECS en Fargate, Elastic Beanstalk, App Runner, Google Cloud Run, App Engine, Azure Container Apps, Container Instances en App Service. | Je apps draaien op een PaaS waar builds, uitrollen en logs op het platform leven. |
 | [Serverless](/docs/telemetry/serverless-functions) | Function-as-a-Service-workloads zoals AWS Lambda, Cloud Functions en Azure Functions. | Je aanroepen, koude starts, duur en fouten per functie volgt. |
 
-Koppel een cloudaccount één keer en OneUptime vult zowel Cloud als Serverless.
+Koppel een cloudaccount en Cloud toont wat erin staat, ook de functies. Een app op een beheerd platform verschijnt in App Platforms, en een functie in Serverless, zodra de eerste OpenTelemetry-gegevens ervan binnenkomen.
 
 ## Welk databaseproduct moet ik gebruiken?
 
@@ -158,7 +158,7 @@ Databases komen op vijf plekken in OneUptime voor omdat telemetrie, beschikbaarh
 | Product | Wat het controleert | Gebruik het wanneer |
 | --- | --- | --- |
 | [Databases](/docs/telemetry/databases) | Databasetelemetrie: querylatentie, trage queries, verbindingen, locks en doorvoer via OpenTelemetry. | Je diepe prestatie-observability wilt voor PostgreSQL, MySQL, MongoDB of Redis. |
-| [Databasegezondheidsmonitor](/docs/monitor/database-health-monitor) | Controleert bereikbaarheid, replicatievertraging, poolverzadiging en enginestatus volgens schema. | Je meldingen wilt zodra een database onbereikbaar of ongezond wordt. |
+| [Databasegezondheidsmonitor](/docs/monitor/database-health-monitor) | Controleert bereikbaarheid, replicatievertraging, poolverzadiging en enginestatus volgens schema. | Je waarschuwingen wilt zodra een database onbereikbaar of ongezond wordt. |
 | [SQL-monitor](/docs/monitor/sql-monitor) | Voert een eigen SQL-query volgens schema uit en toetst rijen of waarden aan criteria. | Je bedrijfs- of beheerregels direct op queryresultaten wilt controleren. |
 | [Data Observability](/docs/data-observability/index) | Volgt tabelactualiteit, volume, schemawijzigingen en afwijkingen in warehouses en pijplijnen. | Datateams moeten weten wanneer analysetabellen verouderen of stil stukgaan. |
 | [Data Security](/docs/data-security/index) | Ontdekt gevoelige gegevens, bewaakt risicovolle toegangspatronen en handhaaft nalevingsbeleid op gegevensopslag. | Beveiligingsteams blootgestelde PII moeten vinden en databasetoegang moeten controleren. |

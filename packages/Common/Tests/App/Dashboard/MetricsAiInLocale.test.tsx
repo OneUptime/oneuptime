@@ -80,8 +80,23 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getItem: async (): Promise<unknown> => {
         return item;
       },
-      count: async (): Promise<number> => {
-        return rows.length;
+      // The status strip's one grouped count (#12442): the insights by status.
+      countByGroup: async (): Promise<unknown> => {
+        const byStatus: Map<string | null, number> = new Map();
+
+        for (const row of rows as Array<{ status?: string | undefined }>) {
+          const status: string | null = row.status || null;
+          byStatus.set(status, (byStatus.get(status) || 0) + 1);
+        }
+
+        return {
+          groups: Array.from(byStatus.entries()).map(
+            ([status, count]: [string | null, number]) => {
+              return { values: { status: status }, count: count };
+            },
+          ),
+          hasMore: false,
+        };
       },
       getCommonHeaders: (): Record<string, string> => {
         return {};
@@ -358,9 +373,12 @@ describe("Metrics → AI → Insights in German", () => {
     }
 
     // Each status where the list says it, and on the status strip.
-    for (const status of ["Handlungsbedarf", "Korrekturaufgabe", "Erkannt"]) {
+    for (const status of ["Handlungsbedarf", "Korrekturaufgabe", "Notiert"]) {
       expect(screen.getAllByText(status).length).toBeGreaterThan(0);
     }
+
+    // Why the one that is noted does not ask for attention.
+    expect(screen.getAllByText("Kann warten").length).toBeGreaterThan(0);
 
     expect(
       readDropdownOptions(
@@ -382,7 +400,8 @@ describe("Metrics → AI → Insights in German", () => {
     for (const english of [
       "Needs Attention",
       "Fix task",
-      "Detected",
+      "Noted",
+      "Can wait",
       "Seen any time",
       "Last seen: newest first",
     ]) {

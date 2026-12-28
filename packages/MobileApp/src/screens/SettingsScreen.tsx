@@ -258,7 +258,7 @@ function AppearancePicker({
             <AppearanceSwatch preference={option.key} />
             <AppText
               variant="subhead"
-              weight={selected ? "700" : "500"}
+              weight={selected ? "600" : "500"}
               color={
                 selected ? theme.colors.actionPrimary : theme.colors.textPrimary
               }
@@ -583,7 +583,7 @@ export default function SettingsScreen(): React.JSX.Element {
           }}
         >
           {initials ? (
-            <AppText variant="title3" weight="700" tone="inverse">
+            <AppText variant="title3" weight="600" tone="inverse">
               {initials}
             </AppText>
           ) : (
@@ -594,7 +594,7 @@ export default function SettingsScreen(): React.JSX.Element {
             />
           )}
         </View>
-        <View style={{ flex: 1, minWidth: 0, gap: spacing.xxs }}>
+        <View style={{ flex: 1, minWidth: 0, gap: spacing.xs }}>
           <AppText variant="title3" numberOfLines={2}>
             {user?.name || "Your account"}
           </AppText>
@@ -602,13 +602,32 @@ export default function SettingsScreen(): React.JSX.Element {
             {user?.email || "Signed in to OneUptime"}
           </AppText>
           {user?.timezone ? (
-            <AppText
-              testID="settings-account-timezone"
-              variant="caption"
-              tone="tertiary"
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                alignSelf: "flex-start",
+                gap: spacing.xs,
+                marginTop: 2,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 2,
+                borderRadius: radius.pill,
+                backgroundColor: theme.colors.backgroundTertiary,
+              }}
             >
-              Timezone: {user.timezone}
-            </AppText>
+              <Ionicons
+                name="time-outline"
+                size={12}
+                color={theme.colors.textTertiary}
+              />
+              <AppText
+                testID="settings-account-timezone"
+                variant="caption"
+                tone="secondary"
+              >
+                Timezone: {user.timezone}
+              </AppText>
+            </View>
           ) : null}
         </View>
       </View>
@@ -696,7 +715,7 @@ export default function SettingsScreen(): React.JSX.Element {
         {criticalAlerts.isSupported && criticalAlerts.isEnabled ? (
           <ListItem
             testID="settings-row-alarm-sound"
-            title="Alarm sound"
+            title="Alarm Sound"
             value={alarmSoundSummary}
             icon="musical-notes-outline"
             accessibilityHint="Choose the sound critical on-call pages play on this phone."
@@ -791,7 +810,7 @@ export default function SettingsScreen(): React.JSX.Element {
       {calendarFeed.isAvailable ? (
         <ListItem
           testID="settings-row-calendar-feed"
-          title="Calendar feed"
+          title="Calendar Feed"
           subtitle="Subscribe to your on-call shifts from Google, Outlook or Apple Calendar"
           icon="calendar-outline"
           onPress={() => {

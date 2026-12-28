@@ -85,6 +85,22 @@ export interface ComponentProps {
    * transient drawer — every current caller wants the lock.
    */
   disablePageScrollLock?: boolean | undefined;
+  /*
+   * Opt out of moving focus into the panel when it first opens. Used by
+   * non-modal inspector drawers beside an interactive canvas or map
+   * (e.g. EntityDetailPanel) where keyboard focus should stay on the node
+   * the user selected until they move into the drawer.
+   */
+  disableInitialFocus?: boolean | undefined;
+  /*
+   * Called on unmount to decide whether focus should return to the element
+   * that opened the panel. Defaults to true. Return false when the drawer
+   * closed because the user picked an item whose action intentionally moves
+   * focus to a newly created or selected target (e.g. ComponentsModal adding
+   * a workflow step that the canvas focuses next) so restoring focus to the
+   * opener does not steal or cancel that hand-off.
+   */
+  shouldRestoreFocusOnClose?: (() => boolean) | undefined;
 }
 
 // The footer's Close button below md: as wide as its word, never squeezed.
@@ -165,6 +181,15 @@ const SideOver: FunctionComponent<ComponentProps> = (
   const submitButtonIsLoadingRef: React.MutableRefObject<boolean> =
     useRef<boolean>(Boolean(props.submitButtonIsLoading));
   submitButtonIsLoadingRef.current = Boolean(props.submitButtonIsLoading);
+  const disableInitialFocusRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(Boolean(props.disableInitialFocus));
+  disableInitialFocusRef.current = Boolean(props.disableInitialFocus);
+  const shouldRestoreFocusOnCloseRef: React.MutableRefObject<
+    (() => boolean) | undefined
+  > = useRef<(() => boolean) | undefined>(props.shouldRestoreFocusOnClose);
+  shouldRestoreFocusOnCloseRef.current = props.shouldRestoreFocusOnClose;
+  const didFocusEnterPanelRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
   /*
    * The panel is mounted parked off the right edge and flipped into place one
@@ -292,6 +317,7 @@ const SideOver: FunctionComponent<ComponentProps> = (
     }
 
     if (
+      !disableInitialFocusRef.current &&
       !hasOpenModalDialog(document) &&
       isTopmostSideOver() &&
       !(document.activeElement && root.contains(document.activeElement))
@@ -323,7 +349,14 @@ const SideOver: FunctionComponent<ComponentProps> = (
         }) || bodyControls[0];
 
       (firstBodyControl || panel).focus({ preventScroll: true });
+      didFocusEnterPanelRef.current = true;
     }
+
+    const handleFocusIn: () => void = (): void => {
+      didFocusEnterPanelRef.current = true;
+    };
+
+    root.addEventListener("focusin", handleFocusIn);
 
     const handleKeyDown: (event: KeyboardEvent) => void = (
       event: KeyboardEvent,
@@ -383,13 +416,20 @@ const SideOver: FunctionComponent<ComponentProps> = (
     document.addEventListener("keydown", handleKeyDown);
 
     return () => {
+      root.removeEventListener("focusin", handleFocusIn);
       document.removeEventListener("keydown", handleKeyDown);
 
       const previous: HTMLElement | null = previouslyFocusedElementRef.current;
       const active: Element | null = document.activeElement;
+      const allowRestoreFocus: boolean =
+        shouldRestoreFocusOnCloseRef.current === undefined
+          ? true
+          : shouldRestoreFocusOnCloseRef.current();
       const shouldRestoreFocus: boolean =
+        allowRestoreFocus &&
         Boolean(previous?.isConnected) &&
         !hasOpenModalDialog(document) &&
+        (!disableInitialFocusRef.current || didFocusEnterPanelRef.current) &&
         (!active || active === document.body || root.contains(active));
 
       if (shouldRestoreFocus && previous) {

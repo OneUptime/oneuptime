@@ -37,13 +37,13 @@ Malene, etter kategorien velgeren viser dem under:
 
 | Kategori | Maler |
 | --- | --- |
-| Overvåking og APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Overvåking og APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Hendelseshåndtering | Incident Dashboard, Alert Dashboard |
-| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Anbefalt** har Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard og Metrics Dashboard. En mal er et utgangspunkt, ikke en kobling: når dashbordet er opprettet, endrer du det som du vil. Malen oppdaterer det ikke senere.
 
-Hver infrastrukturmal viser bare sin egen slags ressurs, gjennom variabelens [Ressurstype](/docs/dashboards/variables#telemetry-attribute): et Docker Swarm Dashboard i et prosjekt uten swarm forblir tomt, og sier det, i stedet for å vise containerne og loggene til alt annet.
+Hver infrastrukturmal viser bare sin egen slags ressurs, gjennom variabelens [Ressurstype](/docs/dashboards/variables#telemetry-attribute): et Docker Swarm Dashboard i et prosjekt uten swarm forblir tomt, og sier det, i stedet for å vise containerne og loggene til alt annet. Unntaket er listen over endringer i kontoer, grupper og policyer på et Active Directory Dashboard: Den viser sikkerhetshendelsene i hele prosjektet ditt.
 
 ## Rediger og lagre
 
@@ -108,7 +108,7 @@ I visningsmodus angir verktøylinjens tidsintervallvelger vinduet som alle diagr
 
 Lister over hendelser, varsler, monitorer og ressurser viser den nåværende tilstanden sin, uansett tidsintervall.
 
-Ved siden av tidsintervallet leser menyen for automatisk oppdatering hver widget på nytt med 5 sekunders, 10 sekunders, 30 sekunders, 1 minutts, 5 minutters eller 15 minutters mellomrom, med en nedtelling til neste oppdatering. La den være av mens du feilsøker, slik at visningen står stille. Dashbordet åpnes med den automatiske standardoppdateringen sin: av, med mindre noen som redigerer det, velger en annen.
+Ved siden av tidsintervallet leser menyen for automatisk oppdatering hver widget på nytt med 5 sekunders, 10 sekunders, 30 sekunders, 1 minutts, 5 minutters eller 15 minutters mellomrom, med en nedtelling til neste oppdatering. En widget som er rullet ut av syne, leses på nytt når du ruller tilbake til den. Hvis ikke alle lesingene fra forrige oppdatering har kommet tilbake når den neste står for tur, som når serveren er treg, hopper dashbordet over den oppdateringen i stedet for å be om alt to ganger. La den være av mens du feilsøker, slik at visningen står stille. Dashbordet åpnes med den automatiske standardoppdateringen sin: av, med mindre noen som redigerer det, velger en annen.
 
 Tidsintervallvelgeren, variablene og den automatiske oppdateringen vises så snart dashbordet har en widget.
 

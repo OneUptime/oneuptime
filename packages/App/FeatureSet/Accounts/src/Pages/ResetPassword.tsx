@@ -240,6 +240,7 @@ const ResetPasswordPage: (props: ComponentProps) => JSX.Element = (
           requirementsId: passwordRequirementsId,
           passwordTitle: t("common.newPassword"),
           confirmPasswordTitle: t("common.confirmPassword"),
+          showPasswordToggle: true,
         })}
         createOrUpdateApiUrl={apiUrl}
         formType={FormType.Create}

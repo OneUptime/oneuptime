@@ -77,8 +77,8 @@ import MarkdownEditorSheet from "../components/MarkdownEditorSheet";
 import StatePickerSheet from "../components/StatePickerSheet";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
-import GradientButton from "../components/GradientButton";
 import {
+  CommanderActionGrid,
   DetailHeaderIconButton,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
@@ -90,6 +90,7 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
+  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -150,10 +151,12 @@ export default function AlertEpisodeDetailScreen({
     isError: notesError,
     refetch: refetchNotes,
   } = useAlertEpisodeNotes(projectId, episodeId);
-  const { data: members, refetch: refetchMembers } = useAlertEpisodeMembers(
-    projectId,
-    episodeId,
-  );
+  const {
+    data: members,
+    isError: membersError,
+    error: membersFailure,
+    refetch: refetchMembers,
+  } = useAlertEpisodeMembers(projectId, episodeId);
 
   const { successFeedback, errorFeedback } = useHaptics();
   const [changingState, setChangingState] = useState(false);
@@ -781,80 +784,77 @@ export default function AlertEpisodeDetailScreen({
           />
         ) : null}
       </ResponseGuidance>
-      <View
+      <CommanderActionGrid
         testID="alert-episode-commander-actions"
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: spacing.sm,
-          marginBottom: spacing.xl,
-        }}
-      >
-        {states && states.length > 1 ? (
-          <GradientButton
-            testID="alert-episode-change-state-button"
-            label={isResolved ? "Reopen" : "State"}
-            accessibilityLabel={
-              isResolved ? "Reopen alert episode" : "Change alert episode state"
-            }
-            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
-            variant="secondary"
-            size="sm"
-            disabled={changingState}
-            onPress={() => {
-              setStateSheetVisible(true);
-            }}
-          />
-        ) : null}
-        <GradientButton
-          testID="alert-episode-change-severity-button"
-          label="Severity"
-          accessibilityLabel="Change alert episode severity"
-          icon="flame-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setSeveritySheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="alert-episode-manage-owners-button"
-          label="Owners"
-          accessibilityLabel="Manage alert episode owners"
-          icon="people-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setOwnersSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="alert-episode-manage-labels-button"
-          label="Labels"
-          accessibilityLabel="Manage alert episode labels"
-          icon="pricetags-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setLabelsSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="alert-episode-page-oncall-button"
-          label="Page On-Call"
-          accessibilityLabel="Page on-call policy"
-          icon="megaphone-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setPageOnCallSheetVisible(true);
-          }}
-        />
-      </View>
+        items={[
+          ...(states && states.length > 1
+            ? [
+                {
+                  testID: "alert-episode-change-state-button",
+                  label: isResolved ? "Reopen" : "State",
+                  accessibilityLabel: isResolved
+                    ? "Reopen alert episode"
+                    : "Change alert episode state",
+                  icon: (isResolved
+                    ? "refresh-outline"
+                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  disabled: changingState,
+                  onPress: () => {
+                    setStateSheetVisible(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            testID: "alert-episode-change-severity-button",
+            label: "Severity",
+            accessibilityLabel: "Change alert episode severity",
+            icon: "flame-outline",
+            onPress: () => {
+              setSeveritySheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-episode-manage-owners-button",
+            label: "Owners",
+            accessibilityLabel: "Manage alert episode owners",
+            icon: "people-outline",
+            onPress: () => {
+              setOwnersSheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-episode-manage-labels-button",
+            label: "Labels",
+            accessibilityLabel: "Manage alert episode labels",
+            icon: "pricetags-outline",
+            onPress: () => {
+              setLabelsSheetVisible(true);
+            },
+          },
+          {
+            testID: "alert-episode-page-oncall-button",
+            label: "Page On-Call",
+            accessibilityLabel: "Page on-call policy",
+            icon: "megaphone-outline",
+            onPress: () => {
+              setPageOnCallSheetVisible(true);
+            },
+          },
+        ]}
+      />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
+      ) : null}
+      {membersError ? (
+        <QueryErrorNotice
+          message="Could not load the alerts of this episode."
+          retryLabel="Retry alerts"
+          onRetry={refetchMembers}
+          error={membersFailure}
+        />
       ) : null}
       <EpisodeMembersSection
         title="Member Alerts"
@@ -867,7 +867,7 @@ export default function AlertEpisodeDetailScreen({
           });
         }}
       />
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         <ResponseInfoRow
           label="Created"
           value={formatDateTime(episode.createdAt)}
@@ -887,7 +887,6 @@ export default function AlertEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Root Cause"
-        iconName="bulb-outline"
         actionLabel={rootCauseText ? "Edit" : undefined}
         onAction={
           rootCauseText
@@ -907,7 +906,6 @@ export default function AlertEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Remediation Notes"
-        iconName="medkit-outline"
         actionLabel={remediationNotesText ? "Edit" : undefined}
         onAction={
           remediationNotesText
@@ -960,11 +958,7 @@ export default function AlertEpisodeDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection
-          title="Activity Feed"
-          iconName="pulse-outline"
-          count={feed.length}
-        >
+        <ResponseSection title="Activity Feed" count={feed.length}>
           <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}

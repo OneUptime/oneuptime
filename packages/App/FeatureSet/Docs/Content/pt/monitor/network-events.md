@@ -96,7 +96,7 @@ Cada evento também traz:
 Toda sonda escuta syslog na porta 5140, por UDP e por TCP. Por TCP uma mensagem é uma linha, ou vem precedida do seu comprimento, como descreve a RFC 6587. A sonda encaminha ao OneUptime o que ouve a cada poucos segundos, e o OneUptime associa cada mensagem a um dispositivo pelo endereço de onde ela veio:
 
 1. um dispositivo consultado pela sonda cujo nome do host é esse endereço (ou resolve para ele), ou que o lista em **Outros endereços** na sua página de **Configurações**;
-2. na sua própria sonda (personalizada), qualquer dispositivo do projeto com esse endereço, ou com o nome do host que a mensagem traz quando exatamente um dispositivo tem esse nome;
+2. na sua própria sonda (personalizada), qualquer dispositivo do projeto com esse endereço (quando os sites numeram suas redes da mesma forma, só um em um site onde a sonda consulta dispositivos ou é a sonda padrão), ou com o nome do host que a mensagem traz quando exatamente um dispositivo tem esse nome;
 3. caso contrário, na sua própria sonda, a mensagem é guardada para a página de Eventos da rede, em **Enviando syslog ou traps SNMP, ainda não é um dispositivo**, até você dizer a qual dispositivo ela pertence. Uma sonda global a descarta.
 
 Uma linha de um endereço desconhecido que não tem prioridade syslog e não é um evento é tomada por ruído e descartada.
@@ -121,6 +121,8 @@ O receptor de syslog vem ativado por padrão. As configurações dele são vari�
 | `PROBE_SYSLOG_RECEIVER_ENABLED` | Defina como `false` para desativar o receptor de syslog | `true` |
 | `PROBE_SYSLOG_RECEIVER_PORT` | A porta, para UDP e TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | Mensagens encaminhadas por minuto, somando todos os dispositivos | `600` |
+
+Na `probe-1`, a sonda que um OneUptime auto-hospedado executa com o Docker Compose, defina as duas primeiras no `config.env` como `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` e `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` e depois execute `npm start`. Ela usa a rede do próprio servidor e também pode escutar em uma porta abaixo de 1024, como a 514.
 
 Passado o limite, a sonda ainda encaminha as mensagens que lê como eventos de rede, até outro tanto, para que uma enxurrada de linhas rotineiras não tire o lugar daquela que diz que um link caiu. Uma sonda mais antiga que este recurso só escuta quando é iniciada com `PROBE_SYSLOG_RECEIVER_ENABLED=true`, e só por UDP: atualize-a.
 
@@ -246,7 +248,7 @@ Um pipeline pertence ao seu projeto. Para usar um em outro projeto, crie-o lá c
 
 - **Syslog sobre TLS** (RFC 5425). A sonda aceita UDP e TCP sem criptografia; mantenha o caminho entre os dispositivos e a sonda em uma rede em que você confia.
 - **Compartilhar analisadores entre projetos.** Um pipeline ainda não pode ser exportado e importado.
-- **Eventos de traps SNMP além dos quatro padrão.** Os traps próprios de um fabricante são guardados como logs, e os alertas sobre eles são criados com o critério **Trap SNMP recebido (OID do trap)** do [monitor de dispositivos de rede](/docs/monitor/network-device-monitor).
+- **Eventos de traps SNMP além dos quatro padrão.** Os traps próprios de um fabricante são guardados como logs, e os alertas sobre eles são criados com o critério **Trap SNMP recebido (OID do trap)** do [monitor de dispositivos de rede](/docs/monitor/network-device-monitor). Para ter um trap desses nas páginas de eventos, dê nome ao evento dele em um [pipeline de registros](/docs/telemetry/log-pipelines) cujo filtro corresponda a `attributes.snmpTrap.oid`.
 - **Switches Cambium cnMatrix, controladores de mobilidade Aruba e FortiGate em modo CEF.** As mensagens deles são guardadas e pesquisáveis; ainda não se leem eventos nelas.
 - **Um acompanhamento ao vivo.** A página de Eventos mostra o que tinha chegado quando foi aberta; use o botão de atualizar dela, ou o acompanhamento ao vivo de **Registros**.
 
@@ -256,6 +258,6 @@ Se uma página de Eventos ainda mostra os passos de configuração:
 
 - **A sonda está recebendo alguma coisa?** A página de Eventos da rede lista em **Enviando syslog ou traps SNMP, ainda não é um dispositivo** cada endereço que enviou syslog ou traps SNMP no intervalo de tempo. Se o dispositivo estiver lá, ele envia de um endereço que não é o nome do host dele: adicione esse endereço aos **Outros endereços** dele.
 - **Firewalls e Docker.** Permita a porta 5140 do dispositivo para a sonda, e publique a porta se a sonda rodar no Docker. Muitos dispositivos enviam para a porta 514 se nada lhes for dito.
-- **O log da sonda.** Ao iniciar, a sonda registra no log a porta em que escuta, ou que não conseguiu abri-la. Quando descarta mensagens acima de `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, registra quantas, uma vez por minuto.
+- **O log da sonda.** Ao iniciar, a sonda registra no log a porta em que escuta, ou que não conseguiu abri-la. Quando descarta mensagens acima de `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, registra quantas, e qual endereço enviou mais, uma vez por minuto.
 - **Uma sonda global.** Um dispositivo consultado por uma sonda global não consegue enviar syslog para ela a partir de uma rede privada. Execute uma sonda personalizada na rede do dispositivo e escolha-a nas configurações do dispositivo.
 - **Chegam mensagens, mas nenhum evento.** A página diz isso, e cada mensagem está na aba **Registros** do dispositivo. Verifique se o dispositivo envia as mensagens informativas, não só os erros, e se o produto é um dos que estão em [O que o OneUptime lê](#o-que-o-oneuptime-lê); caso contrário, dê nome aos eventos dele em um pipeline de registros.

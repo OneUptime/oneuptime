@@ -121,7 +121,7 @@ Comportamientos de seguridad importantes:
 | La cuarentena informa que la carga de trabajo no se puede poner en cuarentena | Los pods con red del host (`hostNetwork: true`) y los contenedores de sistema propios de NeuVector tienen `cap_quarantine: false` en NeuVector y no se pueden poner en cuarentena. |
 
 :::details NeuVector envía sus alertas, pero no se guarda ninguna
-Lo que envía NeuVector lo guardan los workers en segundo plano: en una instalación autoalojada con `DISABLE_QUEUE_WORKERS=true` en la aplicación y sin un despliegue de workers aparte, las alertas se reciben y nunca se guardan. **Probar conexión** lo muestra como una comprobación **Background workers** fallida. Ponlo en `false`, o ejecuta el despliegue de workers (Helm: `worker.enabled: true`).
+OneUptime guarda lo que envía NeuVector dentro de la misma solicitud que lo trae, haya o no workers en segundo plano: nada se guarda después. Cuando no puede guardar una alerta, responde `503` con `Retry-After`, y **Probar conexión** muestra una comprobación **Security event storage** fallida. En una instalación autoalojada, comprueba que ClickHouse está en marcha y que la aplicación puede llegar a él.
 :::
 
 ## Próximos pasos

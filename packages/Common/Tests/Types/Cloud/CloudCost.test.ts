@@ -14,11 +14,15 @@ import {
   addUtcMonths,
   daysInUtcMonth,
   fromCloudCostDay,
+  getCloudAccountCostSummaryInBasis,
+  getCloudAccountCostSummaryInCurrency,
   getCloudCostChangePercent,
   getCloudCostResourceKey,
+  getCloudCostTotalsCurrency,
   getCloudCostWindow,
   getMostCommonCloudCurrency,
   getPassedCloudBudgetThresholds,
+  isCloudAccountCostSummaryConverted,
   isCloudBudgetThresholdsText,
   isCloudSavingKind,
   projectCloudMonthCost,
@@ -34,8 +38,10 @@ import {
   toCloudBudgetMonth,
   toCloudCostDay,
   totalCloudCosts,
+  totalCloudCostsInBasis,
   totalCloudSavings,
 } from "../../../Types/Cloud/CloudCost";
+import { CloudCostBasis } from "../../../Types/Cloud/CloudCostBasis";
 import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 
 /*
@@ -482,6 +488,344 @@ describe("several accounts' costs as one", () => {
     expect(totals.accountsRead).toBe(0);
     expect(totals.monthToDate).toBe(0);
     expect(totals.currency).toBe("USD");
+  });
+});
+
+/*
+ * An account billed in another currency, counted in US dollars as its
+ * cloud converted it (#12585): its summary keeps those dollars beside its
+ * own figures (inUsd), and figures over several accounts are in the
+ * currency that counts the most of them.
+ */
+describe("several accounts' costs as one, across currencies (#12585)", () => {
+  // An Azure subscription billed in euros, its costs converted by Microsoft.
+  function converted(
+    overrides: Partial<CloudAccountCostSummary> = {},
+  ): CloudAccountCostSummary {
+    return costSummary({
+      currency: "EUR",
+      monthToDate: 92,
+      lastMonth: 460,
+      monthFullDays: 80,
+      lastMonthToDate: 70,
+      projectedMonth: 140,
+      last30Days: 150,
+      topServices: [{ service: "Virtual Machines", amount: 92 }],
+      inUsd: {
+        monthToDate: 100,
+        lastMonth: 530,
+        monthFullDays: 87,
+        lastMonthToDate: 80,
+        projectedMonth: 152,
+        last30Days: 163,
+        topServices: [{ service: "Virtual Machines", amount: 100 }],
+        tagKeys: [{ key: "team", amount: 60 }],
+        bases: {
+          amortized: {
+            monthToDate: 90,
+            lastMonth: 500,
+            monthFullDays: 78,
+            lastMonthToDate: 72,
+            projectedMonth: 137,
+            last30Days: 147,
+            topServices: [{ service: "Virtual Machines", amount: 90 }],
+          },
+        },
+      },
+      ...overrides,
+    });
+  }
+
+  test("an account billed in euros beside one billed in dollars: both counted, in dollars, the euros as their cloud converted them", () => {
+    const totals: CloudCostTotals = totalCloudCosts([
+      costSummary({
+        monthToDate: 40,
+        lastMonth: 100,
+        monthFullDays: 35,
+        lastMonthToDate: 30,
+        projectedMonth: 60,
+        last30Days: 70,
+      }),
+      converted(),
+    ]);
+
+    expect(totals.currency).toBe("USD");
+    expect(totals.accountsRead).toBe(2);
+    expect(totals.accountsInOtherCurrencies).toBe(0);
+    expect(totals.accountsConverted).toBe(1);
+    expect(totals.monthToDate).toBe(140);
+    expect(totals.lastMonth).toBe(630);
+    expect(totals.monthFullDays).toBe(122);
+    expect(totals.lastMonthToDate).toBe(110);
+    expect(totals.projectedMonth).toBe(212);
+    expect(totals.last30Days).toBe(233);
+    // Savings and commitments, which no cloud converts, stay in what most are billed in.
+    expect(totals.billedCurrency).toBe("EUR");
+  });
+
+  test("an account billed in another currency whose cloud gave no dollars is left out, as before", () => {
+    const totals: CloudCostTotals = totalCloudCosts([
+      costSummary({ monthToDate: 40 }),
+      costSummary({ monthToDate: 2 }),
+      converted(),
+      converted({ currency: "GBP", monthToDate: 999, inUsd: undefined }),
+    ]);
+
+    expect(totals.currency).toBe("USD");
+    expect(totals.monthToDate).toBe(142);
+    expect(totals.accountsRead).toBe(3);
+    expect(totals.accountsConverted).toBe(1);
+    expect(totals.accountsInOtherCurrencies).toBe(1);
+    expect(totals.billedCurrency).toBe("USD");
+  });
+
+  test("accounts all billed in one currency are added up in it, as their invoices are: nothing converted", () => {
+    const totals: CloudCostTotals = totalCloudCosts([
+      converted(),
+      converted({ monthToDate: 8 }),
+    ]);
+
+    expect(totals.currency).toBe("EUR");
+    expect(totals.monthToDate).toBe(100);
+    expect(totals.accountsConverted).toBe(0);
+    expect(totals.accountsInOtherCurrencies).toBe(0);
+  });
+
+  test("the currency is the one that counts the most accounts read; of two as many, the one more are billed in; then the first", () => {
+    // One account, in euros and converted: its own currency.
+    expect(getCloudCostTotalsCurrency([converted()])).toBe("EUR");
+    // Billed in euros and pounds, both converted: dollars count both.
+    expect(
+      getCloudCostTotalsCurrency([converted(), converted({ currency: "GBP" })]),
+    ).toBe("USD");
+    // Two in euros not converted outnumber one in dollars, as before.
+    expect(
+      getCloudCostTotalsCurrency([
+        costSummary({}),
+        converted({ inUsd: undefined }),
+        converted({ inUsd: undefined }),
+      ]),
+    ).toBe("EUR");
+    // As many either way: euros, which more are billed in, so nothing is converted.
+    expect(
+      getCloudCostTotalsCurrency([
+        costSummary({}),
+        converted(),
+        converted({ inUsd: undefined }),
+      ]),
+    ).toBe("EUR");
+    // Euros and pounds, neither converted: the first.
+    expect(
+      getCloudCostTotalsCurrency([
+        converted({ inUsd: undefined }),
+        converted({ currency: "GBP", inUsd: undefined }),
+      ]),
+    ).toBe("EUR");
+    // Only accounts read count; a currency in any case is the same one.
+    expect(
+      getCloudCostTotalsCurrency([
+        costSummary({ currency: "usd" }),
+        converted({ state: CloudCostState.Failed }),
+        converted({ state: CloudCostState.Queued }),
+        null,
+      ]),
+    ).toBe("USD");
+    expect(getCloudCostTotalsCurrency([])).toBe("USD");
+  });
+
+  test("on a basis, each account's dollars on that basis", () => {
+    const totals: CloudCostTotals = totalCloudCostsInBasis(
+      [
+        costSummary({
+          monthToDate: 40,
+          bases: {
+            amortized: {
+              monthToDate: 35,
+              lastMonth: 0,
+              monthFullDays: 0,
+              lastMonthToDate: 0,
+              projectedMonth: 0,
+              last30Days: 0,
+              topServices: [],
+            },
+          },
+        }),
+        converted({
+          bases: {
+            amortized: {
+              monthToDate: 83,
+              lastMonth: 0,
+              monthFullDays: 0,
+              lastMonthToDate: 0,
+              projectedMonth: 0,
+              last30Days: 0,
+              topServices: [],
+            },
+          },
+        }),
+      ],
+      CloudCostBasis.Amortized,
+    );
+
+    expect(totals.currency).toBe("USD");
+    expect(totals.monthToDate).toBe(35 + 90);
+    expect(totals.accountsConverted).toBe(1);
+  });
+
+  test("a basis its cloud gave no dollars for leaves the account out on it", () => {
+    const totals: CloudCostTotals = totalCloudCostsInBasis(
+      [
+        costSummary({ monthToDate: 40 }),
+        costSummary({ monthToDate: 2 }),
+        converted({
+          bases: {
+            net: {
+              monthToDate: 80,
+              lastMonth: 0,
+              monthFullDays: 0,
+              lastMonthToDate: 0,
+              projectedMonth: 0,
+              last30Days: 0,
+              topServices: [],
+            },
+          },
+        }),
+      ],
+      CloudCostBasis.Net,
+    );
+
+    expect(totals.currency).toBe("USD");
+    expect(totals.monthToDate).toBe(42);
+    expect(totals.accountsInOtherCurrencies).toBe(1);
+  });
+});
+
+describe("an account's figures in a currency (#12585)", () => {
+  const eur: CloudAccountCostSummary = costSummary({
+    currency: "EUR",
+    monthToDate: 92,
+    lastMonth: 460,
+    topServices: [{ service: "Virtual Machines", amount: 92 }],
+    tagKeys: [{ key: "team", amount: 55 }],
+    latestDay: "2026-11-19",
+    inUsd: {
+      monthToDate: 100,
+      lastMonth: 530,
+      monthFullDays: 87,
+      lastMonthToDate: 80,
+      projectedMonth: 152,
+      last30Days: 163,
+      topServices: [{ service: "Virtual Machines", amount: 100 }],
+      tagKeys: [{ key: "team", amount: 60 }],
+    },
+  });
+
+  test("its own in the currency it is billed in, whatever the case", () => {
+    expect(getCloudAccountCostSummaryInCurrency(eur, "eur")).toBe(eur);
+    expect(isCloudAccountCostSummaryConverted(eur, "EUR")).toBe(false);
+  });
+
+  test("in US dollars, the dollars its cloud converted them to, said to be dollars", () => {
+    const inUsd: CloudAccountCostSummary | null =
+      getCloudAccountCostSummaryInCurrency(eur, "USD");
+
+    expect(inUsd).toMatchObject({
+      state: CloudCostState.Reading,
+      currency: "USD",
+      monthToDate: 100,
+      lastMonth: 530,
+      projectedMonth: 152,
+      topServices: [{ service: "Virtual Machines", amount: 100 }],
+      tagKeys: [{ key: "team", amount: 60 }],
+      latestDay: "2026-11-19",
+      readAt: NOW.toISOString(),
+    });
+    expect(inUsd!.inUsd).toBeUndefined();
+    expect(isCloudAccountCostSummaryConverted(eur, "usd")).toBe(true);
+  });
+
+  test("in any other currency, or in dollars without its cloud's: none - never converted by OneUptime", () => {
+    expect(getCloudAccountCostSummaryInCurrency(eur, "GBP")).toBeNull();
+    expect(
+      getCloudAccountCostSummaryInCurrency({ ...eur, inUsd: undefined }, "USD"),
+    ).toBeNull();
+    // An account billed in dollars has no euros.
+    expect(
+      getCloudAccountCostSummaryInCurrency(costSummary({}), "EUR"),
+    ).toBeNull();
+    expect(isCloudAccountCostSummaryConverted(eur, "GBP")).toBe(false);
+  });
+
+  test("on a basis, its dollars on that basis - none where they were not kept on it", () => {
+    const withBases: CloudAccountCostSummary = {
+      ...eur,
+      bases: {
+        amortized: {
+          monthToDate: 83,
+          lastMonth: 0,
+          monthFullDays: 0,
+          lastMonthToDate: 0,
+          projectedMonth: 0,
+          last30Days: 0,
+          topServices: [],
+        },
+      },
+      inUsd: {
+        ...eur.inUsd!,
+        bases: {
+          amortized: {
+            monthToDate: 90,
+            lastMonth: 0,
+            monthFullDays: 0,
+            lastMonthToDate: 0,
+            projectedMonth: 0,
+            last30Days: 0,
+            topServices: [],
+          },
+        },
+      },
+    };
+    const amortized: CloudAccountCostSummary =
+      getCloudAccountCostSummaryInBasis(withBases, CloudCostBasis.Amortized);
+
+    expect(amortized.monthToDate).toBe(83);
+    expect(
+      getCloudAccountCostSummaryInCurrency(amortized, "USD")!.monthToDate,
+    ).toBe(90);
+    // Its dollars' tags stay the billed ones, as its own do.
+    expect(
+      getCloudAccountCostSummaryInCurrency(amortized, "USD")!.tagKeys,
+    ).toEqual([{ key: "team", amount: 60 }]);
+    // Net has a figure of its own here, and no dollars for it.
+    expect(
+      getCloudAccountCostSummaryInCurrency(
+        getCloudAccountCostSummaryInBasis(
+          {
+            ...withBases,
+            bases: { ...withBases.bases, net: withBases.bases!.amortized! },
+          },
+          CloudCostBasis.Net,
+        ),
+        "USD",
+      ),
+    ).toBeNull();
+  });
+
+  test("its dollars are read back from what was stored, and nothing else", () => {
+    const read: CloudAccountCostSummary | null = readCloudAccountCostSummary(
+      JSON.parse(JSON.stringify(eur)),
+    );
+
+    expect(read!.inUsd).toEqual(eur.inUsd);
+    expect(
+      readCloudAccountCostSummary({ ...eur, inUsd: "100" })!.inUsd,
+    ).toBeUndefined();
+    expect(
+      readCloudAccountCostSummary({ ...eur, inUsd: [100] })!.inUsd,
+    ).toBeUndefined();
+    expect(
+      readCloudAccountCostSummary({ ...eur, inUsd: undefined })!.inUsd,
+    ).toBeUndefined();
   });
 });
 

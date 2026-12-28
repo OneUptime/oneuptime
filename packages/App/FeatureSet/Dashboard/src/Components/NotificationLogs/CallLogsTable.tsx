@@ -2,6 +2,7 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
 import {
   translatableTerm,
   Translator,
+  translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -89,6 +90,16 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
           />
         );
       },
+    },
+    {
+      field: { attempts: true },
+      title: "Attempts",
+      type: FieldType.Number,
+      isHiddenByDefault: true,
+      // A send that never reached the provider is tried again (#12947).
+      headerTooltip: translationKey(
+        "How many tries it took to hand it to Twilio. A try that never reached Twilio, or that Twilio turned away as too many at once, is made again.",
+      ),
     },
   ];
 

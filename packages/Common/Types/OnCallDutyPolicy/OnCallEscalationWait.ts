@@ -79,3 +79,23 @@ export function getOnCallEscalationDueAt(
 
   return new Date(startedAt.getTime() + wholeMinutes * MINUTE_IN_MS);
 }
+
+/*
+ * The wait, in whole minutes from `startedAt`, that runs out at `until` -
+ * or at the first whole minute after it, never before: what a run waits on
+ * a level so it goes on no earlier than a moment set by another
+ * (OnCallUndeliveredLevel's end of a pass, #12945). None, for a moment
+ * already past.
+ */
+export function getOnCallEscalationWaitInMinutesUntil(data: {
+  startedAt: Date;
+  until: Date;
+}): number {
+  const waitInMs: number = data.until.getTime() - data.startedAt.getTime();
+
+  if (!Number.isFinite(waitInMs) || waitInMs <= 0) {
+    return 0;
+  }
+
+  return Math.ceil(waitInMs / MINUTE_IN_MS);
+}

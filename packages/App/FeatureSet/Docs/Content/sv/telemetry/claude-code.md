@@ -210,7 +210,9 @@ Claude Code exporterar inte prompter, svar, verktygsargument eller verktygsutdat
 | `OTEL_LOG_TOOL_CONTENT` | av | Verktygsindata och -utdata, bara på trace-spans |
 | `OTEL_LOG_RAW_API_BODIES` | av | Fullständiga bodies för API-begäranden och -svar (`file:<dir>` skriver dem till disk i stället) |
 
-Vi rekommenderar att du låter dem vara avstängda: mätvärdena och de maskerade händelserna svarar redan på vem som spenderade vad, på vilken modell och med vilken godkännandegrad. Insamling av innehåll flyttar prompter, källkod och verktygsutdata till ett telemetrilager med andra åtkomstkontroller än dina repositorier. Om du slår på det för en utredning begränsar `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` som standard) hur mycket som skickas per post, och tracens **Scrub-regler** och **Drop-filter** under **Spår → Inställningar** maskerar eller släpper det innan det lagras.
+Vi rekommenderar att du låter dem vara avstängda: mätvärdena och de maskerade händelserna svarar redan på vem som spenderade vad, på vilken modell och med vilken godkännandegrad. Insamling av innehåll flyttar prompter, källkod och verktygsutdata till ett telemetrilager med andra åtkomstkontroller än dina repositorier. Om du slår på det för en utredning begränsar `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` som standard) hur mycket som skickas per post.
+
+Vill du maskera eller släppa det innan det lagras, använd reglerna för stället där det kommer in. Händelser är loggar: loggarnas **Scrub-regler** och **Drop-filter** under **Loggar → Inställningar** gäller för dem. Spans har sina egna under **Spår → Inställningar**: `OTEL_LOG_TOOL_CONTENT` lägger sin text bara på spans, och när du skickar traces finns prompter och verktygsdetaljer både på spans och i händelser. En regel på det ena rör inte det andra: se [Rensa känsliga data](/docs/telemetry/drop-filters-and-scrub-rules#rensa-känsliga-data).
 
 ## Mätvärden kommer in som deltan
 

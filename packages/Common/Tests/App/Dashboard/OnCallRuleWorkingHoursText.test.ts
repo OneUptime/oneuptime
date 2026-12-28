@@ -11,7 +11,9 @@ import {
 } from "../../../UI/Utils/TranslateTemplate";
 import {
   OnCallRuleRecord,
+  WORKING_HOURS_HOLIDAYS_NOTE,
   WORKING_HOURS_RANGE_DASH,
+  WORKING_HOURS_ROW_SUMMARY_WITHOUT_HOLIDAYS,
   WORKING_HOURS_SUMMARIES,
   WorkingHoursOfRule,
   WorkingHoursTextOptions,
@@ -20,6 +22,7 @@ import {
   formatClock,
   getWorkingHoursRowSummary,
   getWorkingHoursSummary,
+  hasHolidayCalendar,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallRule/WorkingHoursText";
 import englishLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import germanLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/de.json";
@@ -478,5 +481,97 @@ describe("the rule's row", () => {
       ),
     ).toBeNull();
     expect(getWorkingHoursRowSummary({}, ON_24)).toBeNull();
+  });
+});
+
+/*
+ * Working hours that leave a holiday calendar's holidays out (#12639): the
+ * sentence under the choice says a holiday waits for the next working day,
+ * and the rule's row says it does not page on holidays - whether the rule
+ * was read with the calendar's id or the form holds its pick.
+ */
+describe("working hours that leave a holiday calendar out", () => {
+  const CALENDAR_ID: string = "6a1e0000-0000-4000-8000-0000000000d1";
+
+  const withCalendar: WorkingHoursOfRule = {
+    ...WORKING_WEEK,
+    workingHoursHolidayCalendarId: CALENDAR_ID,
+  };
+
+  test("a rule has a calendar by its id, or by the form's pick", () => {
+    expect(hasHolidayCalendar(withCalendar)).toBe(true);
+    expect(
+      hasHolidayCalendar({
+        ...WORKING_WEEK,
+        workingHoursHolidayCalendar: { _id: CALENDAR_ID },
+      }),
+    ).toBe(true);
+    expect(hasHolidayCalendar(WORKING_WEEK)).toBe(false);
+    expect(
+      hasHolidayCalendar({
+        ...WORKING_WEEK,
+        workingHoursHolidayCalendarId: null,
+        workingHoursHolidayCalendar: null,
+      }),
+    ).toBe(false);
+  });
+
+  test("the sentence under the choice adds that a holiday waits for the next working day", () => {
+    expect(WORKING_HOURS_HOLIDAYS_NOTE).toBe(
+      "On a holiday of the holiday calendar picked, paging starts on the next working day.",
+    );
+    expect(
+      plain(
+        getWorkingHoursSummary(withCalendar, OnCallRuleRecord.Alert, ON_24),
+      ),
+    ).toBe(
+      "Alerts that match this rule outside Mon–Fri 09:00–17:00 (Europe/London) wait, and paging starts at 09:00. On a holiday of the holiday calendar picked, paging starts on the next working day.",
+    );
+  });
+
+  test("the rule's row says it does not page on holidays", () => {
+    expect(plain(getWorkingHoursRowSummary(withCalendar, ON_24))).toBe(
+      "Pages only Mon–Fri 09:00–17:00 (Europe/London), not on holidays",
+    );
+  });
+
+  test("in German, in the Dashboard's own words", () => {
+    const template: unknown = (germanLocale as Locale)[
+      WORKING_HOURS_ROW_SUMMARY_WITHOUT_HOLIDAYS
+    ];
+
+    expect(typeof template).toBe("string");
+    expect(template).not.toBe(WORKING_HOURS_ROW_SUMMARY_WITHOUT_HOLIDAYS);
+    expect(template).toEqual(expect.stringContaining("{{hours}}"));
+
+    expect(
+      plain(
+        getWorkingHoursRowSummary(withCalendar, {
+          translator: german,
+          use12HourFormat: false,
+        }),
+      ),
+    ).toBe(
+      (template as string).replace(
+        "{{hours}}",
+        "Mo–Fr 09:00–17:00 (Europe/London)",
+      ),
+    );
+  });
+
+  test("a rule that pages right away says nothing, calendar or not", () => {
+    expect(
+      getWorkingHoursRowSummary(
+        { ...withCalendar, whenToPage: OnCallRuleWhenToPage.RightAway },
+        ON_24,
+      ),
+    ).toBeNull();
+    expect(
+      getWorkingHoursSummary(
+        { ...withCalendar, whenToPage: OnCallRuleWhenToPage.RightAway },
+        OnCallRuleRecord.Incident,
+        ON_24,
+      ),
+    ).toBeNull();
   });
 });

@@ -126,6 +126,15 @@ enum ProbeCapability {
    * this, and only pings it on any other until the probe is updated.
    */
   SnmpV3Context = "snmpV3Context",
+  /*
+   * The probe asks for an LDAP answer where a Port step requires one
+   * (MonitorStep.requireLdapAnswer, #14359). A probe from before
+   * FIRST_PROBE_VERSION_WITH_LDAP_ANSWER reads the open port alone and says
+   * it is up, whatever the directory behind it does. So the server hands
+   * such a step only to a probe that declares this, and fails it, with a
+   * sentence saying to update the probe, on any other custom probe.
+   */
+  LdapAnswer = "ldapAnswer",
 }
 
 // The first probe release that walks SNMP tables.
@@ -145,9 +154,12 @@ export const FIRST_PROBE_VERSION_WITH_SNMP_TABLES: string = "14.0.18";
  * may never be a release at all: 17.0.1, the number one-time codes were
  * first given, was never released, and they shipped in 17.1.0. So the
  * sentences that tell someone to update a probe (the failure causes, the
- * monitor forms) name no release, and say to update to the latest one,
- * which always has every feature a release has shipped. A number is
- * written down here once its release is out, as one-time codes' is.
+ * monitor forms) never name a feature's first release: they say to update
+ * to the release the OneUptime runs (#13061), which has every capability
+ * that OneUptime checks a probe for, and which every way to start a probe
+ * starts (#12960). A OneUptime that runs no release, a development build,
+ * says the latest one. A number is written down here once its release is
+ * out, as one-time codes' is.
  */
 
 /*
@@ -170,6 +182,13 @@ export const FIRST_PROBE_VERSION_WITH_TOTP_CODES: string = "17.1.0";
  * once it is out.
  */
 export const FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY: string = "17.2.1";
+
+/*
+ * The first probe release that asks for an LDAP answer
+ * (ProbeCapability.LdapAnswer, #14359): the one that main led up to when it
+ * was merged. Write the release here once it is out.
+ */
+export const FIRST_PROBE_VERSION_WITH_LDAP_ANSWER: string = "18.8.0";
 
 // How many capabilities, of how many characters, a request is read for.
 export const MAX_PROBE_CAPABILITIES: number = 32;

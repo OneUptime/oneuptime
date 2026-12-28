@@ -8,6 +8,7 @@ import {
   test,
 } from "@jest/globals";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -17,8 +18,11 @@ import {
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import { AgentKind } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
-import FleetConsoleView from "../../../../App/FeatureSet/Dashboard/src/Components/Fleet/FleetConsoleView";
+import FleetConsoleView, {
+  FLEET_AUTO_REFRESH_INTERVAL_MS,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Fleet/FleetConsoleView";
 import * as FleetDataLoader from "../../../../App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader";
+import { FleetLoadResult } from "../../../../App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader";
 import {
   FLEET_CONSOLE_COPY,
   FLEET_TROUBLESHOOT_STEPS,
@@ -42,6 +46,13 @@ import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectPro
 import { ServerProductOffReason } from "../../../Types/Product/ServerProductOffReason";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
+import { Deferred, deferred } from "./TimeRangeZoomPageHarness";
 
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentUpgradeModal",
@@ -414,5 +425,113 @@ describe("FleetConsoleView component", () => {
     expect(screen.getByText(FLEET_CONSOLE_COPY.emptyTitle)).toBeInTheDocument();
     expect(screen.queryByTestId("fleet-link-probes")).toBeNull();
     expect(screen.queryByTestId("fleet-link-runners")).toBeNull();
+  });
+});
+
+/*
+ * #12692: Auto-refresh reads the whole fleet - every agent, probe and
+ * connection the project has - again every 30 seconds only while the tab
+ * is shown. It ran on a setInterval of its own that skipped hidden ticks by
+ * hand, and started a read on every tick, one still running or not.
+ */
+describe("FleetConsoleView auto-refresh while the tab is hidden", () => {
+  const MINUTE_MS: number = 60 * 1000;
+
+  function fleetAnswer(): FleetLoadResult {
+    return { items: sortFleetItems(sampleFleet()), hadPartialFailure: false };
+  }
+
+  // Draws the console and turns Auto-refresh on; returns the fleet reads.
+  async function drawWithAutoRefresh(): Promise<ReturnType<typeof jest.spyOn>> {
+    const reads: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(FleetDataLoader, "loadProjectFleet")
+      .mockResolvedValue(fleetAnswer());
+
+    renderFleet();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("fleet-table")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("fleet-auto-refresh-toggle"));
+    expect(screen.getByTestId("fleet-auto-refresh-toggle")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    return reads;
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    resetTabVisibility();
+  });
+
+  test("hidden for an hour it reads nothing; shown again, once at once, and again a whole 30 seconds later", async () => {
+    const reads: ReturnType<typeof jest.spyOn> = await drawWithAutoRefresh();
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    // Hidden 10 seconds into the interval, for an hour.
+    await advance(10 * 1000);
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE_MS);
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("visible");
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    // The next read is a whole interval after that one, not sooner.
+    await advance(FLEET_AUTO_REFRESH_INTERVAL_MS - 1_000);
+    expect(reads).toHaveBeenCalledTimes(2);
+    await advance(1_000);
+    expect(reads).toHaveBeenCalledTimes(3);
+
+    // The reads were quiet: the table stayed up through them.
+    expect(screen.getByTestId("fleet-table")).toBeInTheDocument();
+  });
+
+  test("a read that outlasts the 30 seconds is left to land: no read starts on top of it", async () => {
+    const reads: ReturnType<typeof jest.spyOn> = await drawWithAutoRefresh();
+
+    const held: Deferred<FleetLoadResult> = deferred<FleetLoadResult>();
+    reads.mockImplementation((): Promise<FleetLoadResult> => {
+      return held.promise;
+    });
+
+    await advance(FLEET_AUTO_REFRESH_INTERVAL_MS);
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    // Two minutes go by while it runs: not a read among them.
+    await advance(2 * MINUTE_MS);
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    reads.mockResolvedValue(fleetAnswer());
+    await act(async () => {
+      held.resolve(fleetAnswer());
+    });
+
+    // The next 30 seconds read once more, not the four it skipped.
+    await advance(FLEET_AUTO_REFRESH_INTERVAL_MS);
+    expect(reads).toHaveBeenCalledTimes(3);
+  });
+
+  test("with Auto-refresh off nothing is read on a timer", async () => {
+    const reads: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(FleetDataLoader, "loadProjectFleet")
+      .mockResolvedValue(fleetAnswer());
+
+    renderFleet();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("fleet-table")).toBeInTheDocument();
+    });
+
+    await advance(60 * MINUTE_MS);
+    expect(reads).toHaveBeenCalledTimes(1);
   });
 });

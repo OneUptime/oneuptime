@@ -35,8 +35,16 @@ const INSIGHTS_PATH: string = `/dashboard/${PROJECT_ID}/kubernetes/${CLUSTER_ID}
 const NOW: Date = new Date("2026-09-21T12:00:00.000Z");
 
 const CHART_TITLE: string = "Pod CPU Utilization";
-// The inspector's first row: its number, then the series' name.
-const FIRST_SERIES_ROW: RegExp = /^1\.\s*Pod CPU$/;
+/*
+ * A series' name: the chart draws a line a pod, named "namespace/pod"
+ * (#12713), where it drew all of them as one line, "Pod CPU".
+ */
+const SERIES_NAME: RegExp = /[a-z0-9-]+\/[a-z0-9.-]+/;
+/*
+ * The inspector's first row: its number, then the series' name - the pod
+ * highest in the bucket opened, which depends on where the click lands.
+ */
+const FIRST_SERIES_ROW: RegExp = new RegExp(`^1\\.\\s*${SERIES_NAME.source}$`);
 // Shown by the investigation drawer "Investigate this moment" opens.
 const DRAWER_TEXT: string = "The charts this investigation started from";
 
@@ -303,7 +311,7 @@ test.describe("Kubernetes cluster insights: a double-click on an unzoomed chart"
     await doubleClickAt(page, spot);
 
     await expect(inspector(page)).toBeVisible();
-    expect(await textUnder(page, spot)).toMatch(/Pod CPU/);
+    expect(await textUnder(page, spot)).toMatch(SERIES_NAME);
     expect(await selectedText(page)).toBe("");
   });
 
@@ -345,6 +353,10 @@ test.describe("Kubernetes cluster insights: the inspector, used on purpose", () 
 
     const name: Locator = inspector(page).getByText(FIRST_SERIES_ROW);
     await expect(name).toBeVisible();
+    // Its name's first word: the pod's namespace, up to a "/" or a "-".
+    const firstWord: string = ((await name.textContent()) || "")
+      .replace(/^1\.\s*/, "")
+      .match(/^[a-z0-9]+/)![0];
     // The series' own name, past the row number.
     const word: Box = await name.evaluate((span: Element): Box => {
       const text: Node = Array.from(span.childNodes).find((node: Node) => {
@@ -360,7 +372,7 @@ test.describe("Kubernetes cluster insights: the inspector, used on purpose", () 
       delay: 40,
     });
 
-    expect(await selectedText(page)).toBe("Pod");
+    expect(await selectedText(page)).toBe(firstWord);
   });
 
   test("one click on Investigate this moment opens the drawer", async ({

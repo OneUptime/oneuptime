@@ -7,20 +7,18 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import Color from "../../Types/Color";
-import ColumnLength from "../../Types/Database/ColumnLength";
 
 export enum OnCallDutyPolicyFeedEventType {
   UserAdded = "UserAdded",
@@ -90,9 +88,7 @@ export enum OnCallDutyPolicyFeedEventType {
 })
 @CrudApiEndpoint(new Route("/on-call-duty-policy-feed"))
 @OwnedThrough("onCallDutyPolicyId", OnCallDutyPolicy)
-@Entity({
-  name: "OnCallDutyPolicyFeed",
-})
+@TimeOrderedIds()
 @TableMetadata({
   tableName: "OnCallDutyPolicyFeed",
   singularName: "On-Call Policy Feed",
@@ -134,18 +130,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -169,7 +153,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -177,11 +160,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -214,18 +192,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     description: "Relation to the on-call policy this resource belongs to",
     example: "8b9c0d1e-2f3a-4b5c-6d7e-8f9a0b1c2d3e",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyId" })
   public onCallDutyPolicy?: OnCallDutyPolicy = undefined;
 
   @ColumnAccessControl({
@@ -249,18 +215,12 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "On-Call Policy ID",
     description: "ID of the on-call policy this resource belongs to",
     example: "8b9c0d1e-2f3a-4b5c-6d7e-8f9a0b1c2d3e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyId?: ObjectID = undefined;
 
@@ -294,18 +254,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -335,11 +283,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -372,11 +315,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     example:
       "## User Added to On-Call Policy\n\nJohn Doe has been added to the on-call rotation for the weekend shift.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public feedInfoInMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -407,11 +345,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     description: "More information in Markdown",
     example:
       "### Roster Details\n\n- Shift: Weekend (Sat-Sun)\n- Coverage: 24/7\n- Escalation policy applied",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-    unique: false,
   })
   public moreInformationInMarkdown?: string = undefined;
 
@@ -444,11 +377,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     description: "On-Call Policy Feed Event",
     example: "UserAdded",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public onCallDutyPolicyFeedEventType?: OnCallDutyPolicyFeedEventType =
     undefined;
 
@@ -479,13 +407,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     title: "Color",
     description: "Display color for the on-call policy's feed entry",
     example: "#2ecc71",
-  })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: false,
-    unique: false,
-    transformer: Color.getDatabaseTransformer(),
   })
   public displayColor?: Color = undefined;
 
@@ -519,18 +440,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
       "Relation to User who this feed belongs to (if this feed belongs to a User)",
     example: "4d5e6f7a-8b9c-0d1e-2f3a-4b5c6d7e8f9a",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -561,11 +470,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
       "User who this feed belongs to (if this feed belongs to a User)",
     example: "4d5e6f7a-8b9c-0d1e-2f3a-4b5c6d7e8f9a",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -594,11 +498,6 @@ export default class OnCallDutyPolicyFeed extends BaseModel {
     description: "Date and time when the feed was posted",
     type: TableColumnType.Date,
     example: "2024-01-15T14:45:30.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public postedAt?: Date = undefined;
 }

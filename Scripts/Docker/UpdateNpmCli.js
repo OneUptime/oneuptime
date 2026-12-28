@@ -37,6 +37,13 @@
  * Any failure fails the image build. Quietly keeping the old npm would hide
  * exactly the problem this exists to fix.
  *
+ * Before any of that it checks the Node.js it runs on against the oldest
+ * release its line may ship (MINIMUM_NODE_RELEASES). Every Node image runs this
+ * script in the stage it ships, and an image that ships only the node binary
+ * runs it in the stage the binary comes from, so no image builds on an older
+ * release, whatever its floating base tag (node:26-alpine3.24 and the like)
+ * resolved to on that builder.
+ *
  * Usage, as root and before the image's first npm ci:
  *
  *   COPY ./Scripts/Docker/UpdateNpmCli.js /tmp/UpdateNpmCli.js
@@ -65,6 +72,17 @@ const FIELDS_REMOVED_FOR_INSTALL = [
   "workspaces",
   "scripts",
 ];
+
+// The oldest release of each Node.js line an image may ship; a line not listed
+// has no minimum. The base tags float within a line so that a rebuild picks up
+// every new release without anyone moving a pin, and this is the floor under
+// them.
+//
+//  - 26.15.1: before it, JSON.parse() can go on with corrupted memory after it
+//    rejects some deeply nested malformed input, which a remote caller can turn
+//    into code execution (CVE-2026-143945). Node.js 22 and 24 ship an older V8
+//    and are not affected.
+const MINIMUM_NODE_RELEASES = Object.freeze({ 26: "26.15.1" });
 
 /**
  * @param {string} version
@@ -95,6 +113,31 @@ function compareVersions(left, right) {
     }
   }
   return 0;
+}
+
+/**
+ * Refuses a Node.js older than the oldest release its line may ship.
+ * @param {string} version - process.versions.node
+ * @throws {Error} when MINIMUM_NODE_RELEASES names a minimum for the version's
+ *   line and the version is older, or is not a plain release (a prerelease or
+ *   nightly cannot be placed against the minimum).
+ */
+function assertNodeRelease(version) {
+  const major = Number(String(version).split(".")[0]);
+  const minimum = MINIMUM_NODE_RELEASES[major];
+  if (!minimum) {
+    return;
+  }
+  if (!parseVersion(version)) {
+    throw new Error(
+      `Node.js ${version} is not a plain release, so it cannot be checked against ${minimum}, the oldest ${major}.x an image may ship. Build the image on a Node.js release.`,
+    );
+  }
+  if (compareVersions(version, minimum) < 0) {
+    throw new Error(
+      `Node.js ${version} is below ${minimum}, the first ${major}.x release with the fix for CVE-2026-143945 (JSON.parse). Build the image on Node.js ${minimum} or later.`,
+    );
+  }
 }
 
 /**
@@ -483,8 +526,16 @@ function updateNpmCli(options) {
   }
 }
 
-function main() {
-  const options = parseArguments(process.argv.slice(2));
+/**
+ * @param {Array<string>} [argv] - the command-line arguments
+ * @param {string} [nodeVersion] - the Node.js release this runs on
+ */
+function main(
+  argv = process.argv.slice(2),
+  nodeVersion = process.versions.node,
+) {
+  const options = parseArguments(argv);
+  assertNodeRelease(nodeVersion);
   const npmDir =
     options.npmDir ||
     path.join(runCommand("npm", ["root", "-g"]).trim(), "npm");
@@ -502,10 +553,13 @@ if (require.main === module) {
 
 module.exports = {
   FIELDS_REMOVED_FOR_INSTALL,
+  MINIMUM_NODE_RELEASES,
+  assertNodeRelease,
   compareVersions,
   describeDiff,
   diffPackages,
   installedPackages,
+  main,
   manifestForInstall,
   targetVersion,
   parseArguments,

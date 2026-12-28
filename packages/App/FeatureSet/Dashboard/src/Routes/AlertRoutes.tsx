@@ -23,6 +23,7 @@ import AlertsWorkspaceConnectionSlack from "../Pages/Alerts/WorkspaceConnectionS
 
 import AlertsWorkspaceConnectionMicrosoftTeams from "../Pages/Alerts/WorkspaceConnectionMicrosoftTeams";
 import AlertsWorkspaceConnectionMattermost from "../Pages/Alerts/WorkspaceConnectionMattermost";
+import AlertsWorkspaceConnectionMatrix from "../Pages/Alerts/WorkspaceConnectionMatrix";
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 
 import AlertOnCallPolicyExecutionLogs from "../Pages/Alerts/View/OnCallPolicyExecutionLogs";
@@ -273,6 +274,20 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={
+            AlertsRoutePath[PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX] || ""
+          }
+          element={
+            <AlertsWorkspaceConnectionMatrix
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
           path={AlertsRoutePath[PageMap.ALERTS_WORKSPACE_CONNECTIONS] || ""}
           element={
             <WorkspaceConnectionsOverview
@@ -281,6 +296,7 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
                 PageMap.ALERTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS
               }
               mattermostPage={PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST}
+              matrixPage={PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX}
             />
           }
         />

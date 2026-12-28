@@ -56,6 +56,8 @@ Cada uma dessas ações também pode ser concedida separadamente, de criar um ca
 
 Todas as origens abrem casos por padrão, exceto o risco de entidades em projetos criados antes de ele existir: neles, ative primeiro **Casos de risco** ([Risco de entidades](/docs/telemetry/security-entity-risk)). Uma conexão abre casos para **Alta e acima**, a menos que você escolha outro nível; os alertas abaixo dele continuam sendo importados como eventos. **Seus logs** faz o mesmo com as ameaças dos seus logs.
 
+Quando chegam de uma vez mais ameaças do que é possível abrir em casos na hora, as mais graves abrem os seus primeiro e as outras aguardam. O OneUptime passa por elas minuto a minuto, e **Conexões** mostra quantas ainda aguardam e desde quando, sob a **Integridade** de um produto ou em **Seus logs**. No máximo 10.000 aguardam por uma conexão ou por **Seus logs**: além disso, as menos graves não abrem nenhum caso e ficam apenas como eventos. Dos alertas que um produto já tinha quando você o conectou, só os 200 mais graves abrem casos. Em uma conexão ativada, **Importar este intervalo de tempo** abre casos para os alertas que nenhuma consulta leu ainda; os mais antigos ficam apenas como eventos.
+
 ### Como as detecções são agrupadas
 
 Uma detecção é sobre uma entidade: o valor pelo qual a regra dela agrupa, como o endereço IP de uma regra de força bruta, ou o indicador que uma correspondência de inteligência de ameaças cita. Uma detecção sem entidade fica sozinha.
@@ -225,7 +227,7 @@ Os cartões são exibidos para os leitores do caso que também podem ler o repos
 
 ## Prioridades e status dos casos
 
-Cada projeto tem suas próprias prioridades e status de caso, em **Produtos → Eventos de segurança → Configurações → Prioridades de casos** e **Status de casos**. Renomeie-os, mude a cor, arraste-os para outra ordem e adicione os seus, como um status "Triagem" ou uma prioridade "Emergência" acima de **Crítico**. Um nome novo aparece em todo lugar ao mesmo tempo: na fila, nas páginas dos casos e na visão geral, nas notificações, no Slack, no Microsoft Teams e no Mattermost, e nas mensagens dos playbooks.
+Cada projeto tem suas próprias prioridades e status de caso, em **Produtos → Eventos de segurança → Configurações → Prioridades de casos** e **Status de casos**. Renomeie-os, mude a cor, arraste-os para outra ordem e adicione os seus, como um status "Triagem" ou uma prioridade "Emergência" acima de **Crítico**. Um nome novo aparece em todo lugar ao mesmo tempo: na fila, nas páginas dos casos e na visão geral, nas notificações, no Slack, no Microsoft Teams, no Mattermost e no Matrix, e nas mensagens dos playbooks.
 
 Alguns são predefinidos, porque o OneUptime lê o que eles significam. Eles podem ser renomeados e mudar de cor, mas não excluídos nem arquivados, e mantêm sua ordem:
 
@@ -238,7 +240,7 @@ Alguns são predefinidos, porque o OneUptime lê o que eles significam. Eles pod
 | As prioridades Crítico, High, Medium, Low e Informativos | Uma detecção abre seu caso na prioridade da sua gravidade, e um caso que alguém abre começa em Medium |
 
 - A posição de um status decide como conta um caso que está nele, como mostra a coluna **Conta como**: do status reconhecido para baixo, reconhecido; do status contido para baixo, contido; do status fechado para baixo, fechado. Um status que você adiciona fica logo acima do status fechado, e mover um caso para um status que o fecha pede um veredito antes.
-- A posição de uma prioridade é a sua urgência, a mais urgente primeiro: **Para casos de pelo menos**, as escolhas de notificação e as regras do Slack, do Microsoft Teams e do Mattermost leem essa ordem. Uma prioridade que você adiciona vai para o fim, e a coluna **Gravidade da detecção** mostra quais detecções abrem seus casos em cada prioridade predefinida.
+- A posição de uma prioridade é a sua urgência, a mais urgente primeiro: **Para casos de pelo menos**, as escolhas de notificação e as regras do Slack, do Microsoft Teams, do Mattermost e do Matrix leem essa ordem. Uma prioridade que você adiciona vai para o fim, e a coluna **Gravidade da detecção** mostra quais detecções abrem seus casos em cada prioridade predefinida.
 
 Para parar de usar um status ou uma prioridade seus, use **Arquivar** na linha dele. Ninguém pode escolhê-lo de novo, e a API, o Terraform e o MCP o recusam, mas os casos que o têm o mantêm, e você ainda pode filtrar por ele. Os valores arquivados ficam listados na seção recolhida **Status de caso arquivados** ou **Prioridades de caso arquivadas** abaixo da tabela, onde **Desarquivar** traz um de volta. **Excluir** é recusado enquanto houver casos com o valor ou um playbook que parta da prioridade.
 
@@ -287,10 +289,10 @@ O OneUptime avisa as pessoas sobre sete coisas em um caso. Ninguém precisa conf
 | Novo caso de segurança | Todos que podem ver os casos do projeto, quando um caso abre ou sobe, na prioridade que escolheram ou acima dela | E-mail e push, para casos High e Crítico |
 | Caso de segurança atribuído a mim | A pessoa a quem o caso está atribuído e os membros da equipe a que ele está atribuído | E-mail e push |
 | Etapa de playbook aguardando minha aprovação | As pessoas do caso que podem aprovar a etapa: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando nenhuma delas pode aprovar, todos no projeto que podem | E-mail e push |
-| Meta de resposta de caso de segurança | As pessoas que cuidam do caso: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
+| Meta de resposta de caso de segurança | As pessoas que cuidam do caso: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, ou nenhuma dessas pessoas pode vê-lo, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
 | Tarefa de caso de segurança atribuída a mim | A pessoa que recebe uma tarefa do caso, a menos que a tenha pegado ela mesma | E-mail e push |
-| Etapa de caso de segurança deixou de se sustentar | As pessoas que cuidam do caso, quando uma etapa que o OneUptime viu concluída deixa de se sustentar: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
-| O OneUptime AI entregou um caso de segurança às pessoas | As pessoas que cuidam do caso, quando o OneUptime AI para de trabalhar nele e diz por quê: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
+| Etapa de caso de segurança deixou de se sustentar | As pessoas que cuidam do caso, quando uma etapa que o OneUptime viu concluída deixa de se sustentar: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, ou nenhuma dessas pessoas pode vê-lo, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
+| O OneUptime AI entregou um caso de segurança às pessoas | As pessoas que cuidam do caso, quando o OneUptime AI para de trabalhar nele e diz por quê: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, ou nenhuma dessas pessoas pode vê-lo, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
 
 - Só são avisadas sobre um caso as pessoas que podem vê-lo: Proprietários do projeto, Administradores do projeto e os papéis Administrador de segurança, Membro de segurança e Visualizador de segurança. Um papel limitado a alguns rótulos só é avisado sobre os casos com esses rótulos.
 - Ninguém é avisado sobre o que fez: a pessoa que abre um caso manualmente, o atribui ou inicia uma execução não é notificada disso.
@@ -319,9 +321,9 @@ Mensagens de WhatsApp não são enviadas para casos de segurança. Uma notifica�
 
 Uma etapa que aguarda a sua aprovação chega até você no Slack ou no Microsoft Teams como uma mensagem a partir da qual você pode aprová-la, e o e-mail dela diz o que a etapa vai fazer e por quê: veja [Aprovar pelo Slack e pelo Microsoft Teams](#aprovar-pelo-slack-e-pelo-microsoft-teams).
 
-### Publique em canais do Slack, do Microsoft Teams e do Mattermost
+### Publique em canais do Slack, do Microsoft Teams, do Mattermost e do Matrix
 
-Para publicar em um canal, adicione uma regra em **Produtos → Eventos de segurança → Espaço de trabalho → Slack** (ou **Microsoft Teams** ou **Mattermost**). Se nenhum estiver conectado, a única entrada da seção é **Conectar um espaço de trabalho**. Uma regra indica os canais em que publicar (e, no Microsoft Teams, os chats) e, se você quiser, os casos a que ela se aplica:
+Para publicar em um canal, adicione uma regra em **Produtos → Eventos de segurança → Espaço de trabalho → Slack** (ou **Microsoft Teams**, **Mattermost** ou **Matrix**). Se nenhum estiver conectado, a única entrada da seção é **Conectar um espaço de trabalho**. Uma regra indica os canais em que publicar (e, no Microsoft Teams, os chats) e, se você quiser, os casos a que ela se aplica:
 
 | Condição | Corresponde a |
 | --- | --- |
@@ -355,6 +357,8 @@ Qualquer playbook habilitado também pode ser executado manualmente, com **Execu
 - **Somente para estas regras de detecção**: só quando ela veio de uma destas regras.
 
 Um playbook desabilitado não roda nem sozinho nem manualmente.
+
+O OneUptime guarda junto com o caso o que ele tem para iniciar. Se o banco de dados não responder ou o servidor reiniciar justo nesse momento, ele tenta de novo por cerca de 40 minutos, e cada playbook ainda assim começa uma só vez. Um playbook que não pôde ser iniciado aparece na **Linha do tempo** do caso: inicie-o com **Executar playbook**.
 
 ### Etapas
 
@@ -428,6 +432,8 @@ Uma etapa pode esperar até cinco resultados: escolha cada um em **Executar esta
 ### Enviar um webhook
 
 **Enviar um webhook** envia o caso como JSON para a **URL do webhook** da etapa, assinado para que o destinatário possa verificar que ele veio do OneUptime. Um destinatário cujo certificado ele mesmo assinou, ou que sua própria CA assinou, é recusado até que a etapa confie nele: nada é enviado, e a etapa falha dizendo o que mudar. Em **Mais campos**, cole o certificado que o assinou em **Certificado da CA**: o da CA, ou o do próprio destinatário quando ele é autoassinado. A etapa então verifica o certificado do destinatário com ele, nome do host e datas de validade incluídos, então um servidor que só finge ser o destinatário continua sendo recusado. Ative **Permitir certificados autoassinados** só quando não puder colar um: a etapa então não verifica certificado nenhum, e qualquer pessoa no caminho da rede poderia ler o caso e alterar a resposta. Os dois vêm desativados por padrão, e cada um vale apenas para a requisição desta etapa, nunca para outra etapa, outra requisição do OneUptime ou a conexão com um proxy de saída. Um destinatário com um certificado assim costuma estar na sua própria rede, que um playbook só alcança quando um administrador self-hosted permite endereços de rede privada para webhooks: veja [Webhooks e workflows](/docs/self-hosted/private-network-access#webhooks-e-workflows).
+
+Toda requisição traz `X-OneUptime-Signature`: `sha256=` seguido do HMAC-SHA256 do corpo bruto, em hexadecimal, calculado com o segredo da própria etapa. Você vê esse segredo uma única vez: ao salvar uma nova etapa, ou na primeira vez que abre **Segredo de assinatura** no menu da etapa. Dê-o ao destinatário e faça com que ele confira o cabeçalho antes de confiar em uma requisição: [Webhooks](/docs/notifications/notification-methods#webhooks) mostra a verificação em código. Depois disso, **Segredo de assinatura** diz como o segredo termina, e **Rotacionar segredo** cria um novo, que assina todas as requisições a partir de então. Só quem pode editar o playbook pode abri-lo ou rotacioná-lo.
 
 ### Respondendo com o OneUptime
 
@@ -546,7 +552,7 @@ Acima, uma faixa mostra como a segurança está configurada: suas origens, detec
 
 - **Risco de entidades** classifica os usuários, hosts e endereços pela sua pontuação de risco, primeiro os de maior risco, e **Entidades de maior risco** na visão geral mostra o topo dessa mesma lista. Selecione uma entidade para ver por que ela é de risco. Abaixo da lista, **Pesquisar uma entidade** procura qualquer valor em 30 dias de eventos, também um domínio ou um hash de arquivo, e o abre em **Correlacionar**.
 - **Biblioteca de regras** tem regras de detecção prontas, para ameaças de identidade, endpoint, nuvem, rede, web e Kubernetes. Cada uma é uma regra Sigma escrita para os campos para os quais toda origem conectada é normalizada. A linha de cada uma diz o que ela encontra, as táticas e técnicas do MITRE ATT&CK a que está associada, os eventos que ela lê e se algum chegou nos últimos 7 dias (**Recebidos** ou **Não recebidos**), e a sua gravidade. Filtre a lista por categoria, pelos dados que as regras leem e por já tê-las adicionado ou não, ou pesquise nela por nome, técnica do ATT&CK ou gravidade; o endereço da página guarda os filtros. Selecione uma regra para ver os detalhes: como começar a enviar os eventos que ela lê, como ela é executada e a sua regra Sigma. **Adicionar** a cria como uma regra de detecção sua, ativada e abrindo casos em vez de alertas; altere-a em **Regras de detecção** como qualquer outra. As regras marcadas como **Recomendados** encontram ameaças em dados que o OneUptime já tem, e um botão adiciona as que você ainda não tem.
-- **Cobertura ATT&CK** lista as táticas do MITRE ATT&CK, cada uma com quantas das suas técnicas as suas regras habilitadas cobrem e para quantas mais a **Biblioteca de regras** tem regras. Abra uma tática para ver as técnicas dela, ou mude para **Matriz** para ver a matriz inteira. Selecione uma técnica para ver as regras da biblioteca que a cobrem e abrir a **Biblioteca de regras** nelas.
+- **Cobertura ATT&CK** lista as táticas do MITRE ATT&CK, cada uma com quantas das suas técnicas as suas regras habilitadas cobrem e para quantas mais a **Biblioteca de regras** tem regras. Abra uma tática para ver as técnicas dela, ou mude para **Matriz ATT&CK** para ver a matriz inteira. Selecione uma técnica para ver as regras da biblioteca que a cobrem e abrir a **Biblioteca de regras** nelas.
 
 ## Automatizar
 
@@ -574,7 +580,7 @@ A etapa diz por quê, ao lado dela. Na maioria das vezes, o seu app não envia a
 :::
 
 :::details Um playbook não rodou
-Confira se ele está habilitado, se a configuração **Gatilho** dele é a certa (Case Opened roda uma vez, quando um caso abre) e se o caso atende às configurações **Para casos de pelo menos**, **Somente para detecções de** e **Somente para estas regras de detecção** dele. Um caso aberto manualmente não tem detecção, então um playbook limitado a uma origem ou a regras não roda nele.
+Veja primeiro a **Linha do tempo** do caso: um playbook que o OneUptime não conseguiu iniciar aparece ali, e você o inicia com **Executar playbook**. Confira se ele está habilitado, se a configuração **Gatilho** dele é a certa (Case Opened roda uma vez, quando um caso abre) e se o caso atende às configurações **Para casos de pelo menos**, **Somente para detecções de** e **Somente para estas regras de detecção** dele. Um caso aberto manualmente não tem detecção, então um playbook limitado a uma origem ou a regras não roda nele.
 :::
 
 :::details Uma etapa de contenção falhou

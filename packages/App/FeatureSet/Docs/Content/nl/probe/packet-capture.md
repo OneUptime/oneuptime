@@ -51,22 +51,24 @@ Degene die de sonde beheert, zet captures aan waar de sonde draait: het dashboar
 | Hostnetwerk | Laat de sonde de eigen interfaces van de host zien, en een gespiegelde poort. Zonder hostnetwerk ziet de sonde alleen het netwerk van haar container. |
 | De capability `NET_RAW` | Laat tcpdump capturen. Docker geeft deze standaard. De Pod Security-standaard 'restricted' van Kubernetes haalt haar weg, dus voeg haar toe. |
 
+De officiële image van de sonde draait als een andere gebruiker dan root (`65532`) en geeft `NET_RAW` door aan `tcpdump`, dus de container heeft geen root nodig. Laat met een Docker-release vóór 26 `no-new-privileges` weg: dat onthoudt de capability aan elke gebruiker behalve root.
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ Vul **Host of netwerk**, **Poort** en **Protocol** in om de capture te beperken,
 
 ### Controleer de limieten
 
-**Meer velden** bevat **Duur**, **Pakketlimiet** en **Limiet bestandsgrootte (MB)**. De samenvatting zegt wanneer de capture stopt: `Stopt na 1 minuut, 100.000 pakketten of 10 MB, wat het eerst komt.`
+**Meer velden** bevat **Duur**, **Pakketlimiet** en **Limiet bestandsgrootte (MB)**. De samenvatting zegt wanneer de capture stopt: "Stopt na 1 minuut, 100.000 pakketten of 10 MB, wat het eerst komt."
 
 ### Klik op Capture starten
 
@@ -188,10 +190,10 @@ Een filter dat u zelf schrijft, is één regel van hoogstens 500 tekens, gemaakt
 
 | Machtiging | Laat iemand | Wie heeft het standaard |
 | --- | --- | --- |
-| **Start Packet Capture** | Captures starten en stoppen | Projecteigenaar, Projectbeheerder |
-| **Download Packet Capture** | Capturebestanden downloaden | Projecteigenaar, Projectbeheerder |
-| **Delete Packet Capture** | Captures en hun bestanden verwijderen | Projecteigenaar, Projectbeheerder |
-| **Read Packet Capture** | Captures zien: wanneer ze draaiden, op welke sonde en met welk filter | Projecteigenaar, Projectbeheerder, Projectlid, Kijker |
+| **Start Packet Capture** | Captures starten en stoppen | Projecteigenaar, Projectbeheerder, Netwerkbeheerder |
+| **Download Packet Capture** | Capturebestanden downloaden | Projecteigenaar, Projectbeheerder, Netwerkbeheerder |
+| **Delete Packet Capture** | Captures en hun bestanden verwijderen | Projecteigenaar, Projectbeheerder, Netwerkbeheerder |
+| **Read Packet Capture** | Captures zien: wanneer ze draaiden, op welke sonde en met welk filter | Projecteigenaar, Projectbeheerder, Projectlid, Kijker, Netwerkbeheerder, Netwerklid, Netwerkkijker |
 
 Om een team **Start Packet Capture** of **Download Packet Capture** te geven, opent u het onder **Instellingen → Teams** en voegt u de machtiging toe op de pagina **Machtigingen**. Zie [Machtigingen](/docs/permissions/index).
 
@@ -209,6 +211,8 @@ De sonde draait zonder `PROBE_PACKET_CAPTURE_ENABLED=true`. Start haar opnieuw m
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump kon de interface niet openen. Geef de container van de sonde de capability `NET_RAW`: `--cap-add NET_RAW` met Docker, `cap_add` met Docker Compose, `securityContext.capabilities.add` met Kubernetes.
+
+Als de container de capability heeft en de capture toch mislukt, bereikt de capability de sonde niet: haar image is ouder dan release 18.8, of `no-new-privileges` houdt haar tegen met een Docker-release vóór 26. Werk de image bij en laat `no-new-privileges` weg, of draai ook de container als root (`--user root` met Docker, `user: root` met Docker Compose, `securityContext.runAsUser: 0` met Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

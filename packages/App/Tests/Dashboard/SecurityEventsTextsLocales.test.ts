@@ -71,6 +71,7 @@ const DASHBOARD_FILES: Array<string> = [
   "Components/SecurityEvents/SecurityEventConnectionsTable.tsx",
   "Components/SecurityEvents/SecurityEventDetail.tsx",
   "Components/SecurityEvents/SecurityEventDetailPanel.tsx",
+  "Components/SecurityEvents/SecurityEventListHeader.tsx",
   "Components/SecurityEvents/SecurityEventListRow.tsx",
   "Components/SecurityEvents/SecurityEventsFacets.ts",
   "Components/SecurityEvents/SecurityEventsSetupGuide.tsx",

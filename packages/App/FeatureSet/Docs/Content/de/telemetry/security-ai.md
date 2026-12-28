@@ -94,6 +94,8 @@ Ereignisse, Warnungen und Werte von Entitäten kommen von außerhalb des Projekt
 
 Neue Projekte starten mit ihm eingeschaltet; ein vorher angelegtes Projekt behält ihn aus, bis jemand ihn einschaltet. Ein von Hand eröffneter Fall und der Fall des Testangriffs aus **Testangriff senden** werden triagiert, wenn jemand auf **Mit KI triagieren** klickt.
 
+Eine Triage, die beim Eröffnen des Falls nicht starten kann, weil die Datenbank nicht antwortet oder der Server neu startet, startet innerhalb von etwa 40 Minuten. Gelingt es auch dann nicht, sagt es die **Zeitachse** des Falls, und **Mit KI triagieren** startet sie.
+
 ## Einen Fall von Anfang bis Ende bearbeiten
 
 Schalten Sie auf derselben Seite **Fälle von Anfang bis Ende bearbeiten** ein: Dann übernimmt OneUptime AI jeden Fall, den seine Triage als Wahrscheinlich bösartig einschätzt, und bearbeitet ihn im Rahmen dessen, was Sie unter **Was OneUptime AI in einem Fall tun darf** erlauben. Neue Projekte starten mit diesem Schalter eingeschaltet; ein vorher angelegtes Projekt behält ihn aus, bis jemand ihn einschaltet. Projektinhaber und Projektadministrator können ihn ändern.
@@ -157,7 +159,7 @@ Unter **Was OneUptime AI in einem Fall tun darf** auf **Produkte → Sicherheits
 
 Die Einstellungen gelten, solange **Fälle von Anfang bis Ende bearbeiten** eingeschaltet ist, und die Karte weist darauf hin, solange es aus ist. Projektinhaber und Projektadministrator können sie ändern.
 
-**Adressen sperren**, **Konten eindämmen** oder **Hosts eindämmen** auf **Selbstständig** zu setzen, erfordert die Befugnis eines Sicherheits-Administrators, die auch Projektinhaber und Projektadministratoren haben, und OneUptime hält fest, wer es wann getan hat, wie bei einem Playbook-Schritt, dessen Genehmigung ausgeschaltet ist. **Adressen sperren** fragt zuerst nach: **Bestätigen und einschalten** ist die Bestätigung eines Sicherheits-Administrators, und die Zeile sagt danach, wann sie erteilt wurde. Bis ein Sicherheits-Administrator es bestätigt, fragt OneUptime AI nach, bevor es sperrt.
+OneUptime hält fest, wer **Adressen sperren**, **Konten eindämmen** oder **Hosts eindämmen** auf **Selbstständig** gesetzt hat und wann, wie bei einem Playbook-Schritt, dessen Genehmigung ausgeschaltet ist. **Adressen sperren** fragt zuerst nach: Der Projektinhaber oder Projektadministrator, der es umstellt, wählt **Bestätigen und einschalten**, und die Zeile sagt danach, wann es bestätigt wurde. Bis einer von ihnen es bestätigt, fragt OneUptime AI nach, bevor es sperrt.
 
 Was auch immer die Zeilen sagen, OneUptime AI:
 
@@ -182,7 +184,9 @@ OneUptime AI zieht sich nie stillschweigend zurück. Es übergibt den Fall an Me
 - ein ausgeführter Schritt nicht hält, ein gestarteter Schritt nicht abgeschlossen wurde oder eine Person einen seiner Schritte abgelehnt oder rückgängig gemacht hat;
 - es nicht erkennen kann, was als Nächstes zu tun ist, oder alles, was im Fall noch offen ist, eine Person erledigen muss.
 
-Die Zuständigen des Falls erfahren es sofort, oder, wenn niemand zuständig ist, die Personen, die über Fälle seiner Priorität informiert werden: **OneUptime AI hat einen Sicherheitsfall an Menschen übergeben**, unter **Benutzereinstellungen → Benachrichtigungseinstellungen**. Eine Workspace-Benachrichtigungsregel für Sicherheitsfälle postet es in ihrem Kanal in Slack oder Microsoft Teams unter **Von OneUptime AI an Menschen übergebene Fälle**. **Übernehmen** übergibt den Fall, ohne jemanden zu benachrichtigen, denn die Person, die es gedrückt hat, hat ihn.
+Die Zuständigen des Falls erfahren es sofort, oder, wenn niemand zuständig ist oder niemand von ihnen den Fall sehen kann, die Personen, die über Fälle seiner Priorität informiert werden: **OneUptime AI hat einen Sicherheitsfall an Menschen übergeben**, unter **Benutzereinstellungen → Benachrichtigungseinstellungen**. Eine Workspace-Benachrichtigungsregel für Sicherheitsfälle postet es in ihrem Kanal in Slack oder Microsoft Teams unter **Von OneUptime AI an Menschen übergebene Fälle**. **Übernehmen** übergibt den Fall, ohne jemanden zu benachrichtigen, denn die Person, die es gedrückt hat, hat ihn.
+
+Kann OneUptime AI einen Fall nach seiner Triage nicht übernehmen, weil die Datenbank lange nicht antwortet, sagt die **Zeitachse** des Falls auch das: Sehen Sie sich den Fall selbst an oder starten Sie es mit **Mit KI reagieren**.
 
 **Mit KI reagieren** bittet OneUptime AI, den Fall erneut zu bearbeiten, ab dem Stand, an dem der Fall gerade ist.
 
@@ -220,7 +224,7 @@ Ein Fall wird nie zurückgehalten, und Personen werden wie gewohnt alarmiert, we
 
 Die Zeitachse des Falls sagt, warum er nicht zurückgehalten wurde, außer bei einem Fall mit der von Ihnen gewählten oder einer höheren Priorität, einem Fall, den eine Person eröffnet hat, und dem Fall des Testangriffs. Die Benachrichtigungen eines Reaktionsziels werden nie zurückgehalten.
 
-Das Sperren von Adressen und das Eindämmen von Konten und Hosts fragen vorher nach, bis Sie sie unter **Was OneUptime AI in einem Fall tun darf** auf **Selbstständig** setzen, und ein Fall erreicht Personen, sobald OneUptime AI nachfragt. Steht **Adressen sperren** auf **Selbstständig**, von einem Sicherheits-Administrator bestätigt, kann es einen Scanner eindämmen, ohne dass jemand alarmiert wird.
+Das Sperren von Adressen und das Eindämmen von Konten und Hosts fragen vorher nach, bis Sie sie unter **Was OneUptime AI in einem Fall tun darf** auf **Selbstständig** setzen, und ein Fall erreicht Personen, sobald OneUptime AI nachfragt. Steht **Adressen sperren** auf **Selbstständig**, von einem Projektinhaber oder Projektadministrator bestätigt, kann es einen Scanner eindämmen, ohne dass jemand alarmiert wird.
 
 ### Die wöchentliche E-Mail
 
@@ -275,7 +279,7 @@ Prüfen Sie, ob **Fälle von Anfang bis Ende bearbeiten** unter **Produkte → S
 :::
 
 :::details Es fragt vor dem Sperren nach, obwohl Adressen sperren auf Selbstständig steht
-**Selbstständig** für **Adressen sperren** gilt erst, wenn ein Sicherheits-Administrator es bestätigt hat: Die Zeile sagt, wann, oder dass es noch niemand getan hat. Eine geschützte Adresse oder eine Ihrer eigenen wird nie gesperrt: OneUptime AI übergibt den Fall an Menschen. Solange nichts Ihre Sperrliste durchsetzt, überlässt es den Schritt einer Person.
+**Selbstständig** für **Adressen sperren** gilt erst, wenn ein Projektinhaber oder Projektadministrator es bestätigt hat: Die Zeile sagt, wann, oder dass es noch niemand getan hat. Eine geschützte Adresse oder eine Ihrer eigenen wird nie gesperrt: OneUptime AI übergibt den Fall an Menschen. Solange nichts Ihre Sperrliste durchsetzt, überlässt es den Schritt einer Person.
 :::
 
 :::details Die Karte sagt, dass das Projekt kein KI-Guthaben mehr hat oder sein tägliches KI-Limit erreicht hat

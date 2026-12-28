@@ -21,7 +21,7 @@ import {
   CLOUD_RECOMMENDATION_CONNECTION_SELECT,
   readCloudConnectionRecommendationContext,
   readCloudResourceRecommendationContext,
-} from "./RecommendationResourceRegistry";
+} from "./ResourceTypes/CloudResourceRecommendationResource";
 
 /*
  * What a cloud account's recommended monitors are worked out from, read the

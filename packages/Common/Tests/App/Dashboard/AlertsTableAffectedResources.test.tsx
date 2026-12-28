@@ -41,6 +41,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - the filters: picking monitors is still the Monitor chip's job, on the
  *     alert's monitorId.
  *
+ * The Episode column and chip (#13515) came after; the chip asks only
+ * whether an alert is in an episode, and is held here too.
+ *
  * The table is replaced by a recorder so the columns and facets the list
  * builds can be read and run; each cell is then rendered for real. AppLink is
  * a plain anchor so hrefs can be read.
@@ -103,6 +106,8 @@ jest.mock(
   },
 );
 
+let mockFacetSaveState: Record<string, unknown> | undefined = undefined;
+
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/useResourceOwners",
   () => {
@@ -124,7 +129,7 @@ jest.mock(
           mergeFiltersIntoQuery: (query: unknown) => {
             return query;
           },
-          facetSaveState: undefined,
+          facetSaveState: mockFacetSaveState,
           restoreFacetState: () => {},
         };
       },
@@ -185,6 +190,7 @@ import LinkedTo, { LinkedToMatch } from "../../../Types/BaseDatabase/LinkedTo";
 import {
   FilterChipDropdownOption,
   FilterOperator,
+  getFilterChipOptionLabel,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
 import {
   FacetColumnQuery,
@@ -215,12 +221,14 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
 import IncludesNoneOrNull from "../../../Types/BaseDatabase/IncludesNoneOrNull";
 import IsNull from "../../../Types/BaseDatabase/IsNull";
+import NotNull from "../../../Types/BaseDatabase/NotNull";
 import Search from "../../../Types/BaseDatabase/Search";
 import Color from "../../../Types/Color";
 import Dictionary from "../../../Types/Dictionary";
 import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { createTranslator, Translator } from "../../../Types/Translator";
 import {
   ColumnPreference,
   applyColumnPreference,
@@ -262,7 +270,10 @@ const SCREENSHOT_MONITOR: string =
   "oneuptime-test - High Node Memory Utilization";
 const SCREENSHOT_CLUSTER: string = "oneuptime-test";
 
-// The columns the list draws, in order.
+/*
+ * The columns the list draws, in order: Episode, the episode an alert is in
+ * (#13515), came after the Monitor column went.
+ */
 const ALERT_COLUMN_TITLES: Array<string> = [
   "Alert Number",
   "Title",
@@ -271,6 +282,26 @@ const ALERT_COLUMN_TITLES: Array<string> = [
   "Affected Resources",
   "Created",
   "Duration",
+  "Episode",
+  "Labels",
+  "Owners",
+];
+
+/*
+ * Every column the list offers, in order: the ones it draws, and Resolved,
+ * when an alert was resolved (#13650), which it draws once a viewer switches
+ * it on under Columns. It came after the Monitor column went, too.
+ */
+const ALERT_COLUMN_TITLES_OFFERED: Array<string> = [
+  "Alert Number",
+  "Title",
+  "State",
+  "Severity",
+  "Affected Resources",
+  "Created",
+  "Resolved",
+  "Duration",
+  "Episode",
   "Labels",
   "Owners",
 ];
@@ -506,6 +537,7 @@ beforeEach(() => {
   modelTableMock.mockReset();
   resourceOwnersMock.mockReset();
   getListMock.mockReset();
+  mockFacetSaveState = undefined;
 
   /*
    * One named row of whatever is asked for, so a facet that searches a
@@ -530,10 +562,24 @@ afterEach(() => {
 });
 
 describe("the alerts list's columns", () => {
-  test("has no Monitor column: Alert Number, Title, State, Severity, Affected Resources, Created, Duration, Labels and Owners", async () => {
+  test("has no Monitor column: Alert Number, Title, State, Severity, Affected Resources, Created, Resolved, Duration, Episode, Labels and Owners", async () => {
     await renderTable();
 
-    expect(titlesOf(modelTableColumns())).toEqual(ALERT_COLUMN_TITLES);
+    expect(titlesOf(modelTableColumns())).toEqual(ALERT_COLUMN_TITLES_OFFERED);
+  });
+
+  test("draws every column but Resolved until a viewer switches it on", async () => {
+    await renderTable();
+
+    // A viewer who never arranged the columns.
+    expect(
+      titlesOf(
+        applyColumnPreference<Alert>({
+          columns: modelTableColumns(),
+          preference: null,
+        }),
+      ),
+    ).toEqual(ALERT_COLUMN_TITLES);
   });
 
   test("names the monitor in one column only, Affected Resources, and never as a column's own field", async () => {
@@ -594,23 +640,20 @@ describe("the alerts list's Affected Resources column", () => {
     expect(link.querySelector("svg")).not.toBeNull();
   });
 
-  test("a row of the maintainer's screenshot names its monitor once, first, then its Kubernetes cluster", async () => {
+  test("an alert linked to a Kubernetes cluster shows only the cluster, omitting the triggering monitor with no +1 badge", async () => {
     await renderTable();
 
     renderCell("Affected Resources", screenshotAlert());
 
-    expect(linkTexts()).toEqual([SCREENSHOT_MONITOR, SCREENSHOT_CLUSTER]);
+    expect(linkTexts()).toEqual([SCREENSHOT_CLUSTER]);
     expect(linkHrefs()).toEqual([
-      monitorHref(MONITOR_ID),
       viewHref(PageMap.KUBERNETES_CLUSTER_VIEW, CLUSTER_ID),
     ]);
-    // Each one with its own type's icon.
-    for (const link of screen.getAllByRole("link")) {
-      expect(link.querySelector("svg")).not.toBeNull();
-    }
+    expect(screen.queryByTestId("affected-resources-more")).toBeNull();
+    expect(screen.getByRole("link").querySelector("svg")).not.toBeNull();
   });
 
-  test("lists the monitor first, ahead of the service and SLO linked to the alert", async () => {
+  test("an alert linked to concrete resources omits the monitor and shows the primary resource with a +N popover for the rest", async () => {
     await renderTable();
 
     const alert: Alert = new Alert();
@@ -620,11 +663,42 @@ describe("the alerts list's Affected Resources column", () => {
 
     renderCell("Affected Resources", alert);
 
-    expect(linkTexts()).toEqual([
-      "Developer portal",
-      "checkout-api",
-      "Checkout availability",
-    ]);
+    expect(linkTexts()).toEqual(["checkout-api"]);
+    const moreButton: HTMLElement = screen.getByRole("button", {
+      name: "1 more resource",
+    });
+    expect(moreButton).toHaveTextContent("+1");
+
+    fireEvent.click(moreButton);
+    await screen.findByTestId("affected-resources-popover");
+
+    expect(linkTexts()).toEqual(["checkout-api", "Checkout availability"]);
+    expect(screen.queryByText("Developer portal")).toBeNull();
+  });
+
+  test("an active Affected Resources filter promotes the matched resource into the visible primary slot", async () => {
+    mockFacetSaveState = {
+      facetSelections: {
+        affectedResources: [`service:${SERVICE_ID}`],
+      },
+      facetOperators: {
+        affectedResources: "is",
+      },
+    };
+
+    await renderTable();
+
+    const alert: Alert = new Alert();
+    alert.monitor = buildMonitor("Developer portal");
+    alert.kubernetesClusters = [buildCluster(SCREENSHOT_CLUSTER)];
+    alert.services = [buildService("checkout-api")];
+
+    renderCell("Affected Resources", alert);
+
+    expect(linkTexts()).toEqual(["checkout-api"]);
+    fireEvent.click(screen.getByRole("button", { name: "1 more resource" }));
+    await screen.findByTestId("affected-resources-popover");
+    expect(linkTexts()).toEqual(["checkout-api", SCREENSHOT_CLUSTER]);
   });
 
   test("an alert created by hand with no monitor lists what it is linked to, and no monitor", async () => {
@@ -666,20 +740,22 @@ describe("the alerts list's Affected Resources column", () => {
   });
 
   /*
-   * On a phone each row is a card, and with no Monitor column a card names
-   * its monitor only under Affected Resources. The Monitor field showed the
-   * whole name, wrapping; the list cut it short ("oneuptime-test - High Node
-   * Memory Utili..."), and a phone has no pointer to show the rest. In a
-   * card each name runs onto the next line instead (TableCardContext).
+   * On a phone each row is a card, and long resource names run onto the next
+   * line instead of cutting short (TableCardContext). A standalone monitor
+   * alert names its monitor in full.
    */
-  test("on a phone, the card names the monitor in full: its name runs onto the next line, never cut short", async () => {
+  test("on a phone, the card names a standalone alert's monitor in full: its name runs onto the next line, never cut short", async () => {
     await renderTable();
+
+    const monitorOnlyAlert: Alert = new Alert();
+    monitorOnlyAlert._id = ObjectID.generate().toString();
+    monitorOnlyAlert.monitor = buildMonitor(SCREENSHOT_MONITOR);
 
     cleanup();
     render(
       <TableBody<Alert>
         id="alerts-on-a-phone"
-        data={[screenshotAlert()]}
+        data={[monitorOnlyAlert]}
         columns={[asTableColumn(column("Affected Resources"))]}
         selectedItems={[]}
         matchBulkSelectedItemByField={undefined}
@@ -688,7 +764,7 @@ describe("the alerts list's Affected Resources column", () => {
     );
 
     expect(screen.getByText("Affected Resources").tagName).toBe("DT");
-    expect(linkTexts()).toEqual([SCREENSHOT_MONITOR, SCREENSHOT_CLUSTER]);
+    expect(linkTexts()).toEqual([SCREENSHOT_MONITOR]);
 
     for (const link of screen.getAllByRole("link")) {
       expect(link.parentElement?.className).toBe(
@@ -714,19 +790,19 @@ describe("the alerts list's Affected Resources column", () => {
       </table>,
     );
 
-    expect(linkTexts()).toEqual([SCREENSHOT_MONITOR, SCREENSHOT_CLUSTER]);
+    expect(linkTexts()).toEqual([SCREENSHOT_CLUSTER]);
 
-    const monitorItem: HTMLElement = screen.getAllByRole("link")[0]!
+    const clusterItem: HTMLElement = screen.getAllByRole("link")[0]!
       .parentElement as HTMLElement;
 
-    expect(monitorItem.className).toBe(TABLE_LIST_ITEM_CLASS_NAME);
+    expect(clusterItem.className).toBe(TABLE_LIST_ITEM_CLASS_NAME);
 
     // Wider than its column: the whole name shows under the pointer.
-    Object.defineProperty(monitorItem, "scrollWidth", { value: 420 });
-    Object.defineProperty(monitorItem, "clientWidth", { value: 320 });
-    fireEvent.mouseEnter(monitorItem);
+    Object.defineProperty(clusterItem, "scrollWidth", { value: 420 });
+    Object.defineProperty(clusterItem, "clientWidth", { value: 320 });
+    fireEvent.mouseEnter(clusterItem);
 
-    expect(monitorItem).toHaveAttribute("title", SCREENSHOT_MONITOR);
+    expect(clusterItem).toHaveAttribute("title", SCREENSHOT_CLUSTER);
   });
 });
 
@@ -783,7 +859,9 @@ describe("a viewer's saved column layout", () => {
   /*
    * The ids above are what a viewer stored, so they have to be the ids the
    * old column set had: today's columns with the Monitor column back after
-   * Severity, and Affected Resources under its derived id.
+   * Severity, and Affected Resources under its derived id. The Episode
+   * (#13515) and Resolved (#13650) columns came later, so no such layout
+   * holds them.
    */
   test("the ids a layout stored before the change are those of the list with its Monitor column", async () => {
     await renderTable();
@@ -791,6 +869,10 @@ describe("a viewer's saved column layout", () => {
     const columnsBefore: ModelTableColumns<Alert> = [];
 
     for (const current of modelTableColumns()) {
+      if (current.title === "Episode" || current.title === "Resolved") {
+        continue;
+      }
+
       columnsBefore.push(
         current.title === "Affected Resources"
           ? withDerivedId(current)
@@ -893,6 +975,8 @@ describe("a viewer's saved column layout", () => {
       "Affected Resources",
       "Created",
       "Duration",
+      // In no stored order, as it came later (#13515): drawn after Duration.
+      "Episode",
       "Owners",
     ]);
   });
@@ -912,7 +996,7 @@ describe("a viewer's saved column layout", () => {
 });
 
 describe("the alerts list's CSV export", () => {
-  test("writes Affected Resources the way the row draws it: the monitor first, then the cluster", async () => {
+  test("writes Affected Resources the way the row draws it: concrete resources only, omitting the monitor", async () => {
     await renderTable();
 
     expect(
@@ -920,7 +1004,7 @@ describe("the alerts list's CSV export", () => {
         screenshotAlert(),
         asTableColumn(column("Affected Resources")),
       ),
-    ).toBe(`${SCREENSHOT_MONITOR}; ${SCREENSHOT_CLUSTER}`);
+    ).toBe(SCREENSHOT_CLUSTER);
   });
 
   test("has no Monitor column, and its Affected Resources names the monitor", async () => {
@@ -947,10 +1031,11 @@ describe("the alerts list's CSV export", () => {
       "Severity",
       "Affected Resources",
       "Created",
+      "Episode",
       "Labels",
     ]);
     expect((row || "").split(",")[header.indexOf("Affected Resources")]).toBe(
-      `${SCREENSHOT_MONITOR}; ${SCREENSHOT_CLUSTER}`,
+      SCREENSHOT_CLUSTER,
     );
   });
 
@@ -982,38 +1067,47 @@ describe("the alerts list's CSV export", () => {
   /*
    * The file and the cell read the same lists (getAlertAffectedResources),
    * and the file's order is AffectedResourceNames'. One alert linked to one
-   * resource of every kind an alert can have proves the two orders agree.
+   * resource of every concrete kind an alert can have proves the two orders
+   * agree while omitting the triggering monitor.
    */
-  test("the cell and the file list one resource of every kind in the same order, the monitor first", async () => {
+  test("the cell and the file list one resource of every concrete kind in the same order, omitting the monitor", async () => {
     await renderTable();
 
     const alert: Alert = new Alert();
-    alert.monitor = named(Monitor, "1 Monitor");
-    alert.hosts = [named(Host, "2 Host")];
-    alert.kubernetesClusters = [named(KubernetesCluster, "3 Kubernetes")];
-    alert.dockerHosts = [named(DockerHost, "4 Docker host")];
-    alert.podmanHosts = [named(PodmanHost, "5 Podman host")];
-    alert.proxmoxClusters = [named(ProxmoxCluster, "6 Proxmox")];
-    alert.vmwareVCenters = [named(VMwareVCenter, "7 vCenter")];
-    alert.cephClusters = [named(CephCluster, "8 Ceph")];
-    alert.storageArrays = [named(StorageArray, "9 Storage array")];
-    alert.dockerSwarmClusters = [named(DockerSwarmCluster, "10 Swarm")];
-    alert.iotFleets = [named(IoTFleet, "11 IoT fleet")];
-    alert.databaseServers = [named(DatabaseServer, "12 Database")];
-    const service: Service = named(Service, "13 Service");
+    alert.monitor = named(Monitor, "0 Triggering monitor");
+    alert.hosts = [named(Host, "1 Host")];
+    alert.kubernetesClusters = [named(KubernetesCluster, "2 Kubernetes")];
+    alert.dockerHosts = [named(DockerHost, "3 Docker host")];
+    alert.podmanHosts = [named(PodmanHost, "4 Podman host")];
+    alert.proxmoxClusters = [named(ProxmoxCluster, "5 Proxmox")];
+    alert.vmwareVCenters = [named(VMwareVCenter, "6 vCenter")];
+    alert.cephClusters = [named(CephCluster, "7 Ceph")];
+    alert.storageArrays = [named(StorageArray, "8 Storage array")];
+    alert.dockerSwarmClusters = [named(DockerSwarmCluster, "9 Swarm")];
+    alert.iotFleets = [named(IoTFleet, "10 IoT fleet")];
+    alert.databaseServers = [named(DatabaseServer, "11 Database")];
+    const service: Service = named(Service, "12 Service");
     service.serviceColor = new Color("#6366f1");
     alert.services = [service];
-    alert.serviceLevelObjectives = [named(ServiceLevelObjective, "14 SLO")];
+    alert.serviceLevelObjectives = [named(ServiceLevelObjective, "13 SLO")];
 
     renderCell("Affected Resources", alert);
 
-    // The cell lists three and folds the rest behind a button.
-    fireEvent.click(screen.getByRole("button", { name: /more resources/ }));
+    // Primary item on the single row, remaining 12 inside the +12 popover.
+    expect(linkTexts()).toEqual(["1 Host"]);
+
+    const moreButton: HTMLElement = screen.getByRole("button", {
+      name: "12 more resources",
+    });
+    expect(moreButton).toHaveTextContent("+12");
+    fireEvent.click(moreButton);
+    await screen.findByTestId("affected-resources-popover");
 
     const drawn: Array<string> = linkTexts();
 
-    expect(drawn).toHaveLength(14);
-    expect(drawn[0]).toBe("1 Monitor");
+    expect(drawn).toHaveLength(13);
+    expect(drawn[0]).toBe("1 Host");
+    expect(drawn).not.toContain("0 Triggering monitor");
     expect(getAffectedResourceNames(getAlertAffectedResources(alert))).toEqual(
       drawn,
     );
@@ -1205,5 +1299,106 @@ describe("the alerts list's filters", () => {
     expect(request.modelType).toBe(Monitor);
     expect(request.query["_id"]).toBeInstanceOf(Includes);
     expect(options).toHaveLength(1);
+  });
+});
+
+/*
+ * The Episode chip (#13515): whether an alert is in an episode or in none,
+ * on its alertEpisodeId. It asks "is" alone, so the chip draws no operator
+ * to switch to, and a link or saved view holding another one falls back to
+ * "is" (sanitizeFacetSelectionState) instead of lighting a chip that filters
+ * nothing. Its two choices are OneUptime's words, drawn in the reader's.
+ */
+describe("the alerts list's Episode chip", () => {
+  const EPISODE_CHIP_KEY: string = "alertEpisodeMembership";
+
+  const GERMAN_WORDS: Dictionary<string> = {
+    "In an episode": "In einer Episode",
+    "Not in an episode": "Nicht in einer Episode",
+  };
+
+  const GERMAN: Translator = createTranslator(
+    (text: string): string | undefined => {
+      return GERMAN_WORDS[text];
+    },
+    "de",
+  );
+
+  function episodeChipQuery(values: Array<string>): FacetColumnQuery | null {
+    return buildFacetColumnQuery({
+      facet: facet(EPISODE_CHIP_KEY),
+      operator: "is",
+      values: values,
+      existingValue: undefined,
+    });
+  }
+
+  function labelsOf(
+    options: Array<FilterChipDropdownOption>,
+    translator: Translator,
+  ): Array<string> {
+    return options.map((option: FilterChipDropdownOption): string => {
+      return getFilterChipOptionLabel(option, translator);
+    });
+  }
+
+  test("asks only whether an alert is in an episode: 'is' is its one operator", async () => {
+    await renderTable();
+
+    const episodeFacet: ResourceFacet = facet(EPISODE_CHIP_KEY);
+
+    expect(episodeFacet.label).toBe("Episode");
+    expect(episodeFacet.isMultiSelect).toBe(false);
+    expect(episodeFacet.supportedOperators).toEqual(["is"]);
+  });
+
+  test("In an episode finds the alerts with an episode, and Not in an episode those with none", async () => {
+    await renderTable();
+
+    const inAnEpisode: FacetColumnQuery | null = episodeChipQuery(["grouped"]);
+
+    expect(inAnEpisode?.field).toBe("alertEpisodeId");
+    expect(inAnEpisode?.value).toBeInstanceOf(NotNull);
+
+    const inNoEpisode: FacetColumnQuery | null = episodeChipQuery([
+      "ungrouped",
+    ]);
+
+    expect(inNoEpisode?.field).toBe("alertEpisodeId");
+    expect(inNoEpisode?.value).toBeInstanceOf(IsNull);
+
+    // Nothing picked constrains nothing.
+    expect(episodeChipQuery([])).toBeNull();
+  });
+
+  test("its choices, and the one a saved filter holds, are drawn in the reader's words, with nothing read", async () => {
+    await renderTable();
+    getListMock.mockClear();
+
+    const episodeFacet: ResourceFacet = facet(EPISODE_CHIP_KEY);
+    const options: Array<FilterChipDropdownOption> =
+      await episodeFacet.loadOptions!(new ObjectID(PROJECT_ID), "");
+
+    expect(
+      options.map((option: FilterChipDropdownOption): string => {
+        return option.value;
+      }),
+    ).toEqual(["grouped", "ungrouped"]);
+    expect(labelsOf(options, createTranslator(undefined, "en"))).toEqual([
+      "In an episode",
+      "Not in an episode",
+    ]);
+    expect(labelsOf(options, GERMAN)).toEqual([
+      "In einer Episode",
+      "Nicht in einer Episode",
+    ]);
+
+    const saved: Array<FilterChipDropdownOption> =
+      await episodeFacet.resolveOptions!(new ObjectID(PROJECT_ID), [
+        "ungrouped",
+      ]);
+
+    expect(labelsOf(saved, GERMAN)).toEqual(["Nicht in einer Episode"]);
+    expect(getListMock).not.toHaveBeenCalled();
   });
 });

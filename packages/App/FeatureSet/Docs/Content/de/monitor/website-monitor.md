@@ -14,7 +14,7 @@ Ein Website-Monitor prüft, ob eine Webseite antwortet. Bei jeder Prüfung fragt
 
 ## So funktioniert es
 
-Bei jeder Prüfung fragt eine Sonde die URL ab, folgt Weiterleitungen und hält fest, was zurückkam: den Statuscode, die Antwortzeit, die Header und, wenn ein Kriterium ihn braucht, den Body. Eine Anfrage, die fehlschlägt, in ein Zeitlimit läuft, mit einem Status `4xx` oder `5xx` antwortet oder länger als 10 Sekunden dauert, wird erneut versucht, bis zur Zahl der Wiederholungen, die Sie zulassen. Danach prüft OneUptime das Ergebnis anhand der Kriterien des Monitors.
+Bei jeder Prüfung fragt eine Sonde die URL ab, folgt Weiterleitungen und hält fest, was zurückkam: den Statuscode, die Antwortzeit, die Header und, wenn ein Kriterium ihn braucht, den Body. Eine Anfrage, die fehlschlägt, in ein Zeitlimit läuft, mit einem Status `4xx` oder `5xx` antwortet oder länger als 10 Sekunden dauert, wird erneut versucht, bis zur Zahl der Wiederholungen, die Sie zulassen. Das gilt nicht, wenn die Kriterien des Monitors diese Antwort so akzeptieren, wie sie ist. Danach prüft OneUptime das Ergebnis anhand der Kriterien des Monitors.
 
 ```mermaid title="Eine Prüfung einer Website"
 flowchart TB
@@ -28,7 +28,7 @@ flowchart TB
     criteria -->|"2xx oder 3xx"| up["Betriebsbereit"]
 ```
 
-Wenn keines der Kriterien des Monitors den Antworttext liest (ein Filter **Antworttext** oder **JavaScript-Ausdruck**), sendet die Sonde statt eines `GET` eine Anfrage `HEAD` und wiederholt sie als `GET`, wenn der Server `HEAD` ablehnt. In den Zugriffsprotokollen Ihres Servers kann beides auftauchen.
+Wenn keines der Kriterien des Monitors den Antworttext liest (ein Filter **Antworttext** oder **JavaScript-Ausdruck**), sendet die Sonde statt eines `GET` eine Anfrage `HEAD` und wiederholt sie als `GET`, wenn der Server `HEAD` ablehnt. In den Zugriffsprotokollen Ihres Servers kann beides auftauchen. Hat ein Server `HEAD` mit `405` oder `501` beantwortet, sendet dieser Monitor eine Stunde lang gleich `GET`. Ein Monitor, dessen Kriterien nur einen Fehlerstatus als online werten, etwa den `401` einer Seite hinter einer Anmeldung, sendet immer `GET`.
 
 Die Sonde prüft das Zertifikat der Website so, wie ein Browser es tut, auch ob seine ausstellende Stelle es widerrufen hat. Ein widerrufenes Zertifikat lässt die Prüfung wie ein abgelaufenes fehlschlagen: Der Monitor geht offline, und die Fehlerursache sagt, dass das Zertifikat widerrufen wurde. **Selbstsignierte Zertifikate zulassen** schaltet diese Prüfungen für den eigenen Hostnamen des Monitors ab.
 
@@ -37,7 +37,7 @@ Eine Sonde, die ihre eigene Netzwerkverbindung verloren hat, meldet kein Ergebni
 ## Bevor Sie beginnen
 
 - **Eine Rolle, die Monitore erstellen darf**: Projektinhaber, Projektadministrator, Projektmitglied, Monitor-Administrator oder Monitor-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
-- **Eine Sonde, die die Website erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor der Website, lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Eine Website in einem privaten Netzwerk braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk, die private Adressen erreichen darf: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
+- **Eine Sonde, die die Website erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor der Website, lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Die Prüfungen tragen den `User-Agent` `OneUptime-Probe/<version>`, sodass ein Bot-Filter sie am Namen `OneUptime-Probe` einlassen kann. Jeder Client kann diesen Namen senden, gehen Sie also nach den Adressen, wo Sie sie kennen. Eine Website in einem privaten Netzwerk braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk, die private Adressen erreichen darf: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
 
 ## Einen Website-Monitor erstellen
 
@@ -137,9 +137,9 @@ Das Client-Zertifikat wird nur vorgelegt, solange die Anfrage beim Ursprung der 
 
 #### Wiederholungen und Zeitlimits
 
-**Wiederholungen bei Fehlschlag** zählt die Wiederholungen _nach_ dem ersten Versuch, also führt `0` die Prüfung einmal aus und `2` bis zu dreimal. Bleibt das Feld leer, gilt der Standard der Sonde: 3, sofern `PROBE_MONITOR_RETRY_LIMIT` der Sonde nichts anderes sagt. Die Sonde wartet zwischen den Versuchen eine Sekunde, und jeder Versuch bekommt das volle **Anfrage-Zeitlimit (Sekunden)**.
+**Wiederholungen bei Fehlschlag** zählt die Wiederholungen _nach_ dem ersten Versuch, also führt `0` die Prüfung einmal aus und `2` bis zu dreimal. Bleibt das Feld leer, gilt der Standard der Sonde: 3, sofern `PROBE_MONITOR_RETRY_LIMIT` der Sonde nichts anderes sagt. Die Sonde wartet zwischen den Versuchen eine Sekunde. Eine Prüfung muss in 90 % des Überwachungsintervalls passen: Jeder Versuch bekommt das volle **Anfrage-Zeitlimit (Sekunden)** oder die verbleibende Zeit, wenn sie kürzer ist, und ein fehlgeschlagener Versuch wird nur wiederholt, wenn noch Zeit für einen ebenso langen bleibt. Ein Monitor, der jede Minute geprüft wird, bekommt mit dem Standardwert von 60 Sekunden einen einzigen Versuch von 54 Sekunden, wenn nichts antwortet.
 
-Diese Fehler werden wiederholt: Verbindungsfehler, Zeitüberschreitungen, Antworten `4xx` und `5xx` sowie Antworten, die langsamer als 10 Sekunden sind. Diese nicht, weil ein neuer Versuch nichts an ihnen ändert: eine ungültige oder gesperrte URL, mehr als 10 Weiterleitungen und eine Antwort größer als 512 KiB.
+Diese Fehler werden wiederholt: Verbindungsfehler, Zeitüberschreitungen, Antworten `4xx` und `5xx` sowie Antworten, die langsamer als 10 Sekunden sind. Diese nicht, weil ein neuer Versuch nichts an ihnen ändert: eine ungültige oder gesperrte URL, mehr als 10 Weiterleitungen und eine Antwort größer als 512 KiB. Ebenso wenig ein Status `4xx` oder `5xx`, den Ihre Kriterien als online werten, etwa der `401` einer Seite hinter einer Anmeldung oder der `404` einer Adresse, die verschwunden bleiben muss. Eine Antwort, die langsamer als 10 Sekunden ist, wird nur wiederholt, wenn ein Kriterium die Antwortzeit liest.
 
 ## Überwachungskriterien
 
@@ -219,7 +219,7 @@ Um einen Neustart zu überstehen, schalten Sie für den Antworttext-Filter **Die
 :::details Der Monitor ist offline, aber die Website lädt in meinem Browser
 Die Sonde hat eine andere Antwort bekommen als Ihr Browser. Die Ursache des Vorfalls und **Überwachungsprotokolle** am Monitor zeigen, was die Sonde gesehen hat. Häufige Ursachen:
 
-- Eine Firewall oder ein Bot-Filter blockiert die Sonden. Lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu.
+- Eine Firewall oder ein Bot-Filter blockiert die Sonden. Lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Ein Bot-Filter kann die Prüfungen auch an ihrem `User-Agent` einlassen, `OneUptime-Probe/<version>`.
 - Die Website ist nur in Ihrem Netzwerk erreichbar. Verwenden Sie eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) darin.
 - Das Zertifikat ist selbstsigniert oder stammt von einer privaten Zertifizierungsstelle. Schalten Sie **Selbstsignierte Zertifikate zulassen** ein, oder überwachen Sie das Zertifikat eigens mit einem [SSL-Zertifikat-Monitor](/docs/monitor/ssl-certificate-monitor).
 :::

@@ -4,7 +4,7 @@
  * only what the pages ask a server answered (MockApi.js, Data.js). No app,
  * database or Docker stack.
  *
- * The page's first script, Common/Server/Views/Partials/Theme.ejs, runs as it
+ * The page's first script, Common/Views/Partials/Theme.ejs, runs as it
  * runs in production, so what the browser draws before anything else loads
  * is the person's theme: what their browser kept under the theme key, or
  * their device's setting (the spec sets both).
@@ -22,6 +22,7 @@ const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
 const common = path.join(repository, "packages/Common");
@@ -33,10 +34,7 @@ const output = path.join(
 const port = Number(process.env.ACCOUNTS_THEME_FIXTURE_PORT || 4346);
 
 const template = path.join(accounts, "views/index.ejs");
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
 /*
  * What index.ejs loads right after the runtime: left and right follow the
  * page's reading direction, so a Persian page is laid out as production
@@ -45,10 +43,6 @@ const tailwind = path.join(
 const readingDirection = path.join(
   common,
   "UI/Styles/TailwindReadingDirection.js",
-);
-const inter = path.join(
-  common,
-  "Server/Static/Vendor/fonts/InterVariable.woff2",
 );
 const favicon = path.join(
   accounts,
@@ -180,8 +174,8 @@ async function main() {
       return;
     }
 
-    if (url.pathname === "/accounts/assets/fonts/InterVariable.woff2") {
-      send(response, inter, "font/woff2");
+    // Inter, split by script, where the template's partials name it (#12399).
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
 

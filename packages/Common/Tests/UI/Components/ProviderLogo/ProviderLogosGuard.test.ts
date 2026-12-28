@@ -2,6 +2,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 import ProviderLogo, {
   ALL_PROVIDER_LOGOS,
 } from "../../../../Types/ProviderLogo/ProviderLogo";
@@ -41,11 +42,19 @@ const PRODUCT_SOURCES: Array<string> = [
   path.join(PACKAGES, "App", "FeatureSet", "PublicDashboard", "src"),
 ];
 
-// The website names logos too: its guides and its comparisons.
+// The website names logos too: its views and its Rust home catalog.
 const WEBSITE_SOURCES: Array<string> = [
-  path.join(PACKAGES, "Home", "Utils"),
   path.join(PACKAGES, "Home", "Views"),
 ];
+
+const HOME_CATALOG_PATH: string = path.join(
+  REPOSITORY,
+  "rust",
+  "crates",
+  "ou-home",
+  "data",
+  "home-catalog.json.gz",
+);
 
 // The Enterprise Edition's frontends, where ee/ is present (CI removes it for Common Test).
 const EE_SOURCES: Array<string> = fs.existsSync(EE)
@@ -53,11 +62,11 @@ const EE_SOURCES: Array<string> = fs.existsSync(EE)
   : [];
 
 const EMAIL_TEMPLATES: string = path.join(
-  PACKAGES,
-  "App",
-  "FeatureSet",
-  "Notification",
-  "Templates",
+  REPOSITORY,
+  "rust",
+  "crates",
+  "ou-notifications",
+  "templates",
 );
 
 // The registry and its generated tables name every logo: they are not uses.
@@ -196,8 +205,8 @@ interface KeptOnPurpose {
  */
 const PICTURES_KEPT: ReadonlyArray<KeptOnPurpose> = [
   {
-    file: "packages/Common/UI/Components/ProductLogo/ProductLogo.tsx",
-    why: "OneUptime's own logo: the product's brand, which a licence can replace with its own",
+    file: "packages/Common/UI/Components/ProductLogo/OneUptimeLogoImages.ts",
+    why: "OneUptime's own logo and mark, each with its file for a dark background, which ProductLogo draws: the product's brand, which a licence can replace with its own (#12421)",
   },
   {
     file: "packages/App/FeatureSet/Dashboard/src/Pages/Settings/MobileApps.tsx",
@@ -243,6 +252,10 @@ const SVG_DATA_URLS_KEPT: ReadonlyArray<KeptOnPurpose> = [
     file: "packages/Common/UI/Components/QR/QRCodeImage.ts",
     why: "a QR code a camera reads (two-factor setup, Telegram's verification): a picture of data, not an icon, sharp at any size as an SVG (#6638)",
   },
+  {
+    file: "packages/App/FeatureSet/Dashboard/src/Components/FormBuilder/FormShareEmbedSection.tsx",
+    why: "decodes the QR code SVG data URL produced by QRCodeImage so a user can download the form's QR code as an SVG file; never draws an icon",
+  },
 ];
 
 // Drawings a frontend keeps in several colours on purpose.
@@ -262,6 +275,10 @@ const MULTICOLOUR_KEPT: ReadonlyArray<KeptOnPurpose> = [
   {
     file: "packages/App/FeatureSet/Dashboard/src/Components/Dashboard/Components/ValueWidgetView.tsx",
     why: "a value widget's sparkline: two tints of a chart's fill, not a mark",
+  },
+  {
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/CapacityTrend.tsx",
+    why: "a limit's last 30 days on OneUptime Health (#12799): a chart's gridlines, the rule at the point read and the ring of its end dot, not a mark",
   },
 ];
 
@@ -303,6 +320,9 @@ const FRONTEND_SOURCES: Map<string, string> = read(
   [...PRODUCT_SOURCES, ...EE_SOURCES].flatMap(sourceFiles),
 );
 const WEBSITE: Map<string, string> = read(WEBSITE_SOURCES.flatMap(sourceFiles));
+const HOME_CATALOG_TEXT: string = fs.existsSync(HOME_CATALOG_PATH)
+  ? zlib.gunzipSync(fs.readFileSync(HOME_CATALOG_PATH)).toString("utf8")
+  : "";
 
 function relative(file: string): string {
   return path.relative(REPOSITORY, file).split(path.sep).join("/");
@@ -416,6 +436,10 @@ describe("the marks the product ships", () => {
         if (source.includes(reference)) {
           users.push(relative(file));
         }
+      }
+
+      if (HOME_CATALOG_TEXT.includes(`"${logo}"`)) {
+        users.push(relative(HOME_CATALOG_PATH));
       }
 
       expect({ logo, drawnBy: users.length > 0 }).toEqual({

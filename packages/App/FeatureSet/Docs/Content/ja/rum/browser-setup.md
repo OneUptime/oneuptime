@@ -166,7 +166,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 | --- | --- |
 | **許可されたオリジン** | これらのオリジンからのリクエストだけを受け付けます。各オリジンにはスキームと、あればポートを含めます。ホストの先頭には `*.` のワイルドカードを一つだけ使えます。 `https://*.example.com` は `example.com` のすべてのサブドメインに一致しますが、 `example.com` 自体には一致しません。 |
 | **1 分あたりのリクエスト数の上限** | キーを使うすべての訪問者で共有するひとつの上限です。独自に設定しない限り、毎分 6000 リクエストです。 |
-| **固定されたサービス名** | キーが書き込むすべてのデータに `service.name` を強制し、コピーされたキーが、その一つのアプリケーションにしか書き込めないようにします。 |
+| **固定されたサービス名** | キーが書き込むすべてのデータに `service.name` を強制し、コピーされたキーが、その一つのアプリケーションにしか書き込めないようにします。セッションリプレイとプロダクト分析イベントは、レコーダーの `appIdentifier` がこの名前のときだけ受け付けます。 |
 | **有効期限** | この日付を過ぎると、キーは受け付けられなくなります。 |
 | **有効** | オフにすると、漏えいしたキーをすぐに止められます。 |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-同じ `resource` オブジェクトで作成してください。そうすれば、そのログとメトリクスも同じアプリケーションの下に記録されます。
+同じ `resource` オブジェクトで作成してください。そうすれば、そのログとメトリクスも同じアプリケーションの下に記録されます。`temporalityPreference` により、各エクスポートには前回のエクスポート以降に計測されたものだけが入るため、どの計測値も 1 回だけ送られます。
 
 ログのパイプラインは、コードが書いたレコードだけを送ります。知っておく価値のあることが起きる場所で、レコードを書いてください。
 

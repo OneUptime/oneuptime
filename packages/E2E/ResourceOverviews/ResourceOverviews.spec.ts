@@ -441,12 +441,11 @@ test.describe("the Details card ends with the record's ID line", () => {
     await expect(line.getByTestId("detail-id-copy")).toBeVisible();
 
     // Under every row.
-    const lastRow: Box = await boxOf(
+    const [lastRow, lineBox] = (await boxesInOneFrame([
       page.getByTestId("resource-overview-detail-row").last(),
-    );
-    expect((await boxOf(line)).y).toBeGreaterThanOrEqual(
-      lastRow.y + lastRow.height,
-    );
+      line,
+    ])) as [FrameBox, FrameBox];
+    expect(lineBox.y).toBeGreaterThanOrEqual(lastRow.y + lastRow.height);
 
     await expect(
       page.getByTestId("edit-in-settings").getByRole("link"),
@@ -779,14 +778,14 @@ test.describe("a long value wraps inside its row, where it reads", () => {
       }
 
       // Every value inside its card.
-      const body: Box = await boxOf(
+      const values: Array<Locator> = await page
+        .getByTestId("resource-overview-detail-value")
+        .all();
+      const [body, ...valueBoxes] = (await boxesInOneFrame([
         page.getByTestId("resource-overview-details-body"),
-      );
-      const values: Locator = page.getByTestId(
-        "resource-overview-detail-value",
-      );
-      for (let index: number = 0; index < (await values.count()); index++) {
-        const value: Box = await boxOf(values.nth(index));
+        ...values,
+      ])) as [FrameBox, ...Array<FrameBox>];
+      for (const value of valueBoxes) {
         expect(value.x + value.width).toBeLessThanOrEqual(
           body.x + body.width + 0.5,
         );
@@ -1370,9 +1369,12 @@ test.describe("the services tables fit their cards", () => {
     const row: Locator = page
       .getByTestId("database-calling-service-row")
       .first();
-    const name: Box = await boxOf(row.getByRole("rowheader"));
-    for (const cell of await row.getByRole("cell").all()) {
-      const figure: Box = await boxOf(cell);
+    const cells: Array<Locator> = await row.getByRole("cell").all();
+    const [name, ...figures] = (await boxesInOneFrame([
+      row.getByRole("rowheader"),
+      ...cells,
+    ])) as [FrameBox, ...Array<FrameBox>];
+    for (const figure of figures) {
       // On the name's line.
       expect(Math.abs(figure.y - name.y)).toBeLessThanOrEqual(2);
     }

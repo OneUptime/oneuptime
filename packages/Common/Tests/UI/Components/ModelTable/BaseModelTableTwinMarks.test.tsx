@@ -177,7 +177,7 @@ const HELD_KINDS: Array<{
     return a.tableName.localeCompare(b.tableName);
   });
 
-let readSharedNames: jest.SpyInstance;
+let readSharedNames: jest.Spied<typeof UniqueNamesApi.readSharedNames>;
 
 function row(
   modelType: ModelType,
@@ -346,10 +346,9 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  readSharedNames = getJestSpyOn(
-    UniqueNamesApi,
-    "readSharedNames",
-  ).mockResolvedValue(TWINS);
+  readSharedNames = jest
+    .spyOn(UniqueNamesApi, "readSharedNames")
+    .mockResolvedValue(TWINS);
 });
 
 afterEach(() => {

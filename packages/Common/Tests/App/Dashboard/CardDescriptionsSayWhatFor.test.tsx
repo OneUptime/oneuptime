@@ -270,6 +270,20 @@ describe("the cross-project Active lists say what they hold", () => {
   test.each([
     [
       "Active Incidents",
+      "/dashboard/active-incidents",
+      (): ReactElement => {
+        return (
+          <GlobalActiveIncidentsPage
+            {...propsFor(PageMap.ACTIVE_INCIDENTS)}
+            projects={[]}
+          />
+        );
+      },
+      "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.",
+    ],
+    [
+      "Active Incidents, Not acknowledged (the bell's view)",
+      "/dashboard/active-incidents?view=not-acknowledged",
       (): ReactElement => {
         return (
           <GlobalActiveIncidentsPage
@@ -282,6 +296,7 @@ describe("the cross-project Active lists say what they hold", () => {
     ],
     [
       "Active Alerts",
+      "/dashboard/active-alerts",
       (): ReactElement => {
         return (
           <GlobalActiveAlertsPage
@@ -294,7 +309,14 @@ describe("the cross-project Active lists say what they hold", () => {
     ],
   ])(
     "%s, in the header above its all-clear",
-    async (_name: string, page: () => ReactElement, sentence: string) => {
+    async (
+      _name: string,
+      address: string,
+      page: () => ReactElement,
+      sentence: string,
+    ) => {
+      window.history.replaceState(window.history.state, "", address);
+
       render(page());
 
       /*

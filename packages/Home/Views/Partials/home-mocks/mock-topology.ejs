@@ -1,0 +1,282 @@
+<%#
+  The Inventory > Topology page in the Dashboard: 3 large segmented tab cards
+  (Service Map active, Infrastructure, Network), 4 summary tiles, and the
+  Service dependencies ReactFlow-style dotted canvas showing 5 TopologyNodeCard
+  nodes connected by directional caller -> callee arrows with live call rates.
+-%>
+<%
+  const tabCards = [
+    {
+      title: 'Service Map',
+      desc: 'Which services depend on each other?',
+      active: true,
+      cardClass: 'border-indigo-300 bg-indigo-50 ring-1 ring-inset ring-indigo-200',
+      iconTile: 'bg-indigo-600 text-white',
+      titleTone: 'text-indigo-950',
+      descTone: 'text-indigo-700/80',
+      icon: 'M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.933-2.185 2.25 2.25 0 00-3.933 2.185z',
+    },
+    {
+      title: 'Infrastructure',
+      desc: 'What runs where in your infrastructure?',
+      active: false,
+      cardClass: 'border-gray-200 bg-white',
+      iconTile: 'bg-gray-100 text-gray-600',
+      titleTone: 'text-gray-900',
+      descTone: 'text-gray-500',
+      icon: 'M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3m-19.5 0a4.5 4.5 0 01.9-2.7L5.737 5.1a3.375 3.375 0 012.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 01.9 2.7m0 0a3 3 0 01-3 3',
+    },
+    {
+      title: 'Network',
+      desc: 'How are your network devices connected?',
+      active: false,
+      cardClass: 'border-gray-200 bg-white',
+      iconTile: 'bg-gray-100 text-gray-600',
+      titleTone: 'text-gray-900',
+      descTone: 'text-gray-500',
+      icon: 'M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582',
+    },
+  ];
+
+  const summaryTiles = [
+    { label: 'Services', value: '8', valueTone: 'text-gray-950' },
+    { label: 'Dependencies', value: '4', valueTone: 'text-gray-950' },
+    { label: 'Connections', value: '14', valueTone: 'text-gray-950' },
+    { label: 'Need attention', value: '2', valueTone: 'text-amber-700' },
+  ];
+
+  const serviceIcon = 'M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9';
+  const dbIcon = 'M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 0v3.75m-16.5-3.75v3.75';
+  const globeIcon = 'M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582';
+-%>
+<div role="img" aria-label="OneUptime Inventory Topology dashboard showing the Service Map tab selected alongside Infrastructure and Network tabs. Four summary tiles show 8 services, 4 dependencies, 14 connections, and 2 needing attention. The Service dependencies map draws 5 topology node cards connected left to right: api-gateway (Service Go, entry point, 2.4k/min out) calling checkout-api (Service Node.js, 1 active incident, 1.1k/min in, 3.8% errors, 1.94s, running on 8 pods across 3 hosts) and inventory-svc (Service Rust, healthy, 840/min in, 24ms, running on 4 pods), which in turn call orders-db (Database PostgreSQL, some errors, 3.2k/min in, 2.1% errors, 142ms) and stripe-api (External HTTPS, healthy, 420/min in, 180ms).">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Inventory <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="font-medium text-gray-700">Topology</span></div>
+
+      <!-- 3 Large Segmented Tab Cards -->
+      <div class="mt-2.5 grid grid-cols-3 gap-2.5">
+        <% tabCards.forEach(function (tab) { -%>
+        <div class="flex items-start gap-2.5 rounded-xl border p-3 shadow-sm <%= tab.cardClass %>">
+          <span class="flex h-8 w-8 flex-none items-center justify-center rounded-lg <%= tab.iconTile %>">
+            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tab.icon %>" /></svg>
+          </span>
+          <div class="min-w-0">
+            <p class="text-[12.5px] font-semibold leading-tight <%= tab.titleTone %>"><%= tab.title %></p>
+            <p class="mt-0.5 text-[10.5px] leading-snug <%= tab.descTone %>"><%= tab.desc %></p>
+          </div>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- 4 Summary Tiles -->
+      <div class="mt-3 grid grid-cols-4 gap-2.5">
+        <% summaryTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 shadow-sm">
+          <p class="text-[10px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+          <p class="mt-1 text-[20px] font-semibold leading-none tabular-nums <%= tile.valueTone %>"><%= tile.value %></p>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Service dependencies canvas card -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+        <!-- Toolbar -->
+        <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5">
+          <div class="min-w-0">
+            <p class="text-[12.5px] font-semibold text-gray-950">Service dependencies</p>
+            <p class="mt-0.5 truncate text-[10.5px] text-gray-500">Who calls whom, how much, and how healthy those calls are.</p>
+          </div>
+          <div class="flex flex-none items-center gap-1.5 text-[10.5px]">
+            <span class="inline-flex items-center rounded-lg border border-gray-200 bg-gray-100/80 p-0.5">
+              <span class="rounded-md bg-white px-2 py-0.5 font-medium text-gray-900 shadow-sm">Map</span>
+              <span class="px-2 py-0.5 text-gray-500">Table</span>
+            </span>
+            <span class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-1 font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+              <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
+              Needs attention <span class="font-semibold">2</span>
+            </span>
+            <span class="rounded-md border border-gray-200 bg-white px-2 py-1 text-gray-600">Connection labels: <span class="font-medium text-gray-900">Request rate</span></span>
+          </div>
+        </div>
+
+        <!-- Dotted ReactFlow-style canvas -->
+        <div class="bg-slate-50 bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] bg-[size:16px_16px] px-4 py-5">
+          <div class="grid grid-cols-[minmax(0,1fr)_4.5rem_minmax(0,1.08fr)_4.5rem_minmax(0,1fr)] items-stretch">
+            <!-- Column 1: Entry point -->
+            <div class="flex items-center">
+              <div class="w-full rounded-xl border border-slate-200 border-l-4 border-l-indigo-500 bg-white px-3 py-2.5 shadow-sm">
+                <div class="flex items-center gap-2">
+                  <span class="flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                    <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= serviceIcon %>" /></svg>
+                  </span>
+                  <div class="min-w-0">
+                    <p class="truncate text-[12px] font-semibold leading-tight text-gray-950">api-gateway</p>
+                    <p class="truncate text-[10px] text-slate-500">Service · Go</p>
+                  </div>
+                </div>
+                <div class="mt-2 flex items-center gap-1.5 text-[10px] font-medium text-indigo-700">
+                  <span class="h-1.5 w-1.5 flex-none rounded-full bg-indigo-500"></span>
+                  <span>Entry point</span>
+                </div>
+                <div class="mt-1.5 flex items-baseline gap-2.5 text-[10px] tabular-nums text-slate-600">
+                  <span><strong class="font-semibold text-gray-900">2.4k/min</strong> out</span>
+                  <span><strong class="font-semibold text-gray-900">0.4%</strong> err</span>
+                  <span><strong class="font-semibold text-gray-900">48ms</strong></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Connectors: Col 1 -> Col 2 -->
+            <div class="relative">
+              <svg class="h-full w-full" viewBox="0 0 72 248" preserveAspectRatio="none">
+                <path d="M0,124 C32,124 38,58 67,58" fill="none" stroke="#ef4444" stroke-width="2.5" vector-effect="non-scaling-stroke" />
+                <path d="M0,124 C32,124 38,190 67,190" fill="none" stroke="#10b981" stroke-width="2" vector-effect="non-scaling-stroke" />
+              </svg>
+              <svg class="absolute right-0 top-[23.4%] h-2.5 w-2.5 -translate-y-1/2 text-red-500" viewBox="0 0 8 8" fill="currentColor"><path d="M0 0L8 4L0 8Z" /></svg>
+              <svg class="absolute right-0 top-[76.6%] h-2.5 w-2.5 -translate-y-1/2 text-emerald-500" viewBox="0 0 8 8" fill="currentColor"><path d="M0 0L8 4L0 8Z" /></svg>
+              <span class="absolute left-1/2 top-[30%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-red-200 bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-red-700 shadow-sm">1.1k/m</span>
+              <span class="absolute left-1/2 top-[70%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9px] font-medium text-slate-600 shadow-sm">840/m</span>
+            </div>
+
+            <!-- Column 2: Core services -->
+            <div class="grid grid-rows-2 gap-4">
+              <!-- checkout-api (active incident) -->
+              <div class="flex flex-col justify-between rounded-xl border border-red-200 border-l-4 border-l-red-500 bg-white px-3 py-2.5 shadow-sm">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-red-50 text-red-600">
+                      <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= serviceIcon %>" /></svg>
+                    </span>
+                    <div class="min-w-0">
+                      <p class="truncate text-[12px] font-semibold leading-tight text-gray-950">checkout-api</p>
+                      <p class="truncate text-[10px] text-slate-500">Service · Node.js</p>
+                    </div>
+                  </div>
+                  <div class="mt-2 flex items-center gap-1.5 text-[10px] font-semibold text-red-700">
+                    <span class="h-1.5 w-1.5 flex-none rounded-full bg-red-500"></span>
+                    <span>1 active incident</span>
+                  </div>
+                  <div class="mt-1.5 flex items-baseline gap-2.5 text-[10px] tabular-nums text-slate-600">
+                    <span><strong class="font-semibold text-gray-900">1.1k/min</strong> in</span>
+                    <span><strong class="font-semibold text-red-600">3.8%</strong> err</span>
+                    <span><strong class="font-semibold text-gray-900">1.94s</strong></span>
+                  </div>
+                </div>
+                <p class="mt-2 border-t border-slate-100 pt-1.5 text-[9.5px] text-slate-500">Runs on 8 pods · 3 hosts</p>
+              </div>
+
+              <!-- inventory-svc (healthy) -->
+              <div class="flex flex-col justify-between rounded-xl border border-slate-200 border-l-4 border-l-emerald-500 bg-white px-3 py-2.5 shadow-sm">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                      <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= serviceIcon %>" /></svg>
+                    </span>
+                    <div class="min-w-0">
+                      <p class="truncate text-[12px] font-semibold leading-tight text-gray-950">inventory-svc</p>
+                      <p class="truncate text-[10px] text-slate-500">Service · Rust</p>
+                    </div>
+                  </div>
+                  <div class="mt-2 flex items-center gap-1.5 text-[10px] font-medium text-emerald-700">
+                    <span class="h-1.5 w-1.5 flex-none rounded-full bg-emerald-500"></span>
+                    <span>Healthy</span>
+                  </div>
+                  <div class="mt-1.5 flex items-baseline gap-2.5 text-[10px] tabular-nums text-slate-600">
+                    <span><strong class="font-semibold text-gray-900">840/min</strong> in</span>
+                    <span><strong class="font-semibold text-gray-900">0.0%</strong> err</span>
+                    <span><strong class="font-semibold text-gray-900">24ms</strong></span>
+                  </div>
+                </div>
+                <p class="mt-2 border-t border-slate-100 pt-1.5 text-[9.5px] text-slate-500">Runs on 4 pods</p>
+              </div>
+            </div>
+
+            <!-- Connectors: Col 2 -> Col 3 -->
+            <div class="relative">
+              <svg class="h-full w-full" viewBox="0 0 72 248" preserveAspectRatio="none">
+                <!-- checkout-api -> orders-db (high traffic, amber) -->
+                <path d="M0,50 C28,50 40,50 67,50" fill="none" stroke="#f59e0b" stroke-width="3" vector-effect="non-scaling-stroke" />
+                <!-- checkout-api -> stripe-api -->
+                <path d="M0,70 C36,70 36,190 67,190" fill="none" stroke="#10b981" stroke-width="1.75" vector-effect="non-scaling-stroke" />
+                <!-- inventory-svc -> orders-db -->
+                <path d="M0,190 C36,190 36,68 67,68" fill="none" stroke="#94a3b8" stroke-width="1.75" vector-effect="non-scaling-stroke" />
+              </svg>
+              <svg class="absolute right-0 top-[20.2%] h-2.5 w-2.5 -translate-y-1/2 text-amber-500" viewBox="0 0 8 8" fill="currentColor"><path d="M0 0L8 4L0 8Z" /></svg>
+              <svg class="absolute right-0 top-[27.4%] h-2.5 w-2.5 -translate-y-1/2 text-slate-400" viewBox="0 0 8 8" fill="currentColor"><path d="M0 0L8 4L0 8Z" /></svg>
+              <svg class="absolute right-0 top-[76.6%] h-2.5 w-2.5 -translate-y-1/2 text-emerald-500" viewBox="0 0 8 8" fill="currentColor"><path d="M0 0L8 4L0 8Z" /></svg>
+              <span class="absolute left-1/2 top-[13%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-amber-200 bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-amber-800 shadow-sm">3.2k/m</span>
+              <span class="absolute left-1/2 top-[80%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9px] font-medium text-slate-600 shadow-sm">420/m</span>
+            </div>
+
+            <!-- Column 3: Downstream dependencies -->
+            <div class="grid grid-rows-2 gap-4">
+              <!-- orders-db (some errors) -->
+              <div class="flex flex-col justify-between rounded-xl border border-amber-200 border-l-4 border-l-amber-500 bg-white px-3 py-2.5 shadow-sm">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-amber-50 text-amber-600">
+                      <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= dbIcon %>" /></svg>
+                    </span>
+                    <div class="min-w-0">
+                      <p class="truncate text-[12px] font-semibold leading-tight text-gray-950">orders-db</p>
+                      <p class="truncate text-[10px] text-slate-500">Database · PostgreSQL</p>
+                    </div>
+                  </div>
+                  <div class="mt-2 flex items-center gap-1.5 text-[10px] font-semibold text-amber-700">
+                    <span class="h-1.5 w-1.5 flex-none rounded-full bg-amber-500"></span>
+                    <span>Some errors</span>
+                  </div>
+                  <div class="mt-1.5 flex items-baseline gap-2.5 text-[10px] tabular-nums text-slate-600">
+                    <span><strong class="font-semibold text-gray-900">3.2k/min</strong> in</span>
+                    <span><strong class="font-semibold text-amber-700">2.1%</strong> err</span>
+                    <span><strong class="font-semibold text-gray-900">142ms</strong></span>
+                  </div>
+                </div>
+                <p class="mt-2 border-t border-slate-100 pt-1.5 text-[9.5px] text-slate-500">Called by 3 services</p>
+              </div>
+
+              <!-- stripe-api (healthy) -->
+              <div class="flex flex-col justify-between rounded-xl border border-slate-200 border-l-4 border-l-emerald-500 bg-white px-3 py-2.5 shadow-sm">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-sky-50 text-sky-600">
+                      <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= globeIcon %>" /></svg>
+                    </span>
+                    <div class="min-w-0">
+                      <p class="truncate text-[12px] font-semibold leading-tight text-gray-950">stripe-api</p>
+                      <p class="truncate text-[10px] text-slate-500">External · HTTPS</p>
+                    </div>
+                  </div>
+                  <div class="mt-2 flex items-center gap-1.5 text-[10px] font-medium text-emerald-700">
+                    <span class="h-1.5 w-1.5 flex-none rounded-full bg-emerald-500"></span>
+                    <span>Healthy</span>
+                  </div>
+                  <div class="mt-1.5 flex items-baseline gap-2.5 text-[10px] tabular-nums text-slate-600">
+                    <span><strong class="font-semibold text-gray-900">420/min</strong> in</span>
+                    <span><strong class="font-semibold text-gray-900">0.0%</strong> err</span>
+                    <span><strong class="font-semibold text-gray-900">180ms</strong></span>
+                  </div>
+                </div>
+                <p class="mt-2 border-t border-slate-100 pt-1.5 text-[9.5px] text-slate-500">Called by checkout-api</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Footer legend -->
+        <div class="flex items-center justify-between gap-3 border-t border-gray-100 bg-white px-4 py-2 text-[10px] text-gray-500">
+          <div class="flex items-center gap-3.5">
+            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-emerald-500"></span>Healthy</span>
+            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-amber-500"></span>Some errors</span>
+            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-red-500"></span>High error rate</span>
+            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-indigo-500"></span>Entry point</span>
+          </div>
+          <span class="truncate text-gray-400">Arrows point from caller to callee · thicker lines carry more requests</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

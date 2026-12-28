@@ -8,6 +8,7 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import Route from "Common/Types/API/Route";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import RunbookDuplicatePlan from "../../Utils/DuplicatePlans/RunbookDuplicatePlan";
 import PageMap from "../../Utils/PageMap";
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
 import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelActions";
@@ -136,7 +137,7 @@ const Runbooks: FunctionComponent<PageComponentProps> = (): ReactElement => {
         isDeleteable={true}
         isEditable={false}
         isCreateable={true}
-        showDuplicateButton={true}
+        duplicatePlan={RunbookDuplicatePlan}
         /*
          * A new runbook has no steps, and steps are what it runs: land on
          * its Steps page, which asks for the first one, as a new workflow

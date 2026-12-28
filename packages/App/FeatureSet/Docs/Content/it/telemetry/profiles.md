@@ -241,11 +241,12 @@ L'agente Java di Pyroscope carica i profili in formato JFR, che OneUptime non ac
 
 ## Tipi di profilo supportati
 
-Un pprof può dichiarare più tipi di campione; ogni profilo caricato viene memorizzato sotto uno di essi: il tempo CPU (`cpu` in nanosecondi) se lo ha, altrimenti il tempo reale, altrimenti i byte in uso e poi quelli allocati, altrimenti il primo tipo che dichiara. Qualsiasi tipo viene memorizzato e si può consultare; i tipi seguenti hanno raggruppamento, unità ed etichette dedicati in OneUptime:
+Un pprof può dichiarare più tipi di campione; ogni profilo caricato viene memorizzato sotto uno di essi: il tempo CPU (`cpu` in nanosecondi) se lo ha, altrimenti il tempo reale, altrimenti i byte in uso e poi quelli allocati, altrimenti il tipo che indica come predefinito, altrimenti l'ultimo tipo che dichiara. Qualsiasi tipo viene memorizzato e si può consultare; i tipi seguenti hanno raggruppamento, unità ed etichette dedicati in OneUptime:
 
 | Tipo di profilo | Mostrato come | Unità |
 | --- | --- | --- |
-| `cpu`, `samples` | Tempo CPU | nanosecondi |
+| `cpu` | Tempo CPU | nanosecondi |
+| `samples` | Tempo CPU | conteggio |
 | `wall` | Tempo reale | nanosecondi |
 | `inuse_space`, `alloc_space`, `heap` | Memoria (byte) | byte |
 | `inuse_objects`, `alloc_objects` | Memoria (numero di oggetti) | conteggio |
@@ -312,7 +313,7 @@ Il codice nativo compilato senza simboli arriva al profiler solo come indirizzi,
 
 Fate clic su una funzione per aprirne il pannello: la sua quota come **Proprio**, **Totale** e **Il tuo codice**, **Chi la chiama** e **Cosa chiama**, un link al suo file e alla sua riga nel vostro repository quando ne è collegato uno, e **Evidenzia nel flame graph**. Per una funzione di una libreria o del runtime, il pannello nomina la funzione del vostro codice che la chiama, dove una modifica può renderla più economica. Un link sotto le quote imposta un avviso sulla quota della funzione, sopra quanto occupa oggi: vedete [Monitor profili](/docs/monitor/profiles-monitor).
 
-Quando una funzione del vostro codice occupa almeno il 5% del tempo o della memoria del profilo, o la sua quota è cresciuta di 3 punti o più rispetto all'intervallo con cui è confrontata, il pannello offre **Correggi con l'IA**: OneUptime AI avvia un'attività nel repository che contiene la funzione, con il profilo come prova, e apre una pull request da rivedere (vedete [Code](/docs/ai/ai-agent)). OneUptime AI legge i profili anche nelle sue risposte e nelle indagini, quindi potete chiedergli quali funzioni usano più tempo CPU.
+Quando una funzione del vostro codice occupa almeno il 5% del tempo o della memoria del profilo, o la sua quota è cresciuta di 3 punti o più rispetto all'intervallo con cui è confrontata, il pannello offre **Correggi con l'IA**: OneUptime AI avvia un'attività nel repository che contiene la funzione, con il profilo come prova, e apre una pull request da rivedere (vedete [Code](/docs/ai/ai-agent)). Servono almeno 100 campioni nell'intervallo, 20 dei quali della funzione. OneUptime AI legge i profili anche nelle sue risposte e nelle indagini, quindi potete chiedergli quali funzioni usano più tempo CPU.
 
 ### Un singolo profilo
 
@@ -336,22 +337,24 @@ La pagina di una traccia rimanda anche al Profiler sul servizio della traccia, p
 
 ## Trovare e correggere il codice lento con l'IA
 
-Ogni ora OneUptime esamina i profili di ogni servizio alla ricerca del tuo codice che occupa una quota ampia o crescente del tempo del servizio, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request che alleggerisce il codice. Non viene mai unito nulla: il tuo team revisiona ogni pull request.
+Ogni ora OneUptime esamina i profili di ogni servizio alla ricerca del tuo codice che occupa una quota ampia o crescente del tempo del servizio, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno di quelli che persistono e apre una pull request che alleggerisce il codice quando la correzione è attiva. Non viene mai unito nulla: il tuo team revisiona ogni pull request.
 
 Una funzione del tuo codice viene registrata quando il suo servizio ha inviato almeno 500 campioni nell'ultima ora, la funzione almeno 50 di essi, e:
 
 - occupa almeno il 10% del tempo CPU o del tempo reale del servizio nell'ultima ora, oppure
 - la sua quota è cresciuta di 5 punti o più rispetto alla stessa ora del giorno prima, fino ad almeno il 5%.
 
+Ogni ora OneUptime legge a fondo fino a dieci servizi e registra al massimo due funzioni di ciascuno. Se più servizi hanno inviato abbastanza campioni, le ore successive proseguono con quelli letti da più tempo, e un servizio non ancora letto viene per primo.
+
 ### Attivarlo
 
-**Prodotti → Profili → IA → Impostazioni** contiene l'interruttore **Trova e correggi il codice lento**, attivo per i nuovi progetti. Con **Abilita IA** disattivato, il codice lento viene ancora trovato, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
+**Prodotti → Profili → IA → Impostazioni** contiene due interruttori: **Trova il codice lento**, attivo per impostazione predefinita per ogni progetto (di sola lettura; non modifica alcun codice), e **Correggi il codice lento con pull request**, disattivato finché non lo attivi. Con **Abilita IA** disattivato, il codice lento viene ancora trovato, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
 
-OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
+OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), per tutta la telemetria che corregge, una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
 
 ### Regole IA
 
-Senza regole, OneUptime AI analizza subito tutto il codice lento che trova e apre una pull request per ciascuno. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
+Senza regole, OneUptime AI analizza tutto il codice lento che trova e apre una pull request per ciascuno mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
 
 | Passaggio | Cosa decide |
 | --- | --- |
@@ -359,7 +362,7 @@ Senza regole, OneUptime AI analizza subito tutto il codice lento che trova e apr
 | **Indagare** | **Subito**, oppure **Solo se ancora trovato dopo un'attesa**: il codice lento che scompare durante l'attesa non viene analizzato. |
 | **Correzione** | **Non correggere**, **Chiedi prima di correggere** o **Correggi senza chiedere**. Chiedere prima lascia la pull request a una persona: il rilevamento offre **Correggi con l'IA**. |
 
-In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto.
+In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto. Il suo **Contesto IA** contiene [note su ciò a cui corrisponde](/docs/ai/ai-context#le-note-proprie-di-una-regola-ia), che OneUptime AI legge dopo quelle del progetto.
 
 ### Vedere cosa ha fatto
 

@@ -4,12 +4,18 @@ import {
   getChannelName,
   OWNER_FIX_WORDS,
 } from "../Monitor/Overview/WhoIsToldWords";
+import {
+  CUSTOM_SMTP_CONFIGS_PLACE,
+  TWILIO_CONFIG_PLACE,
+} from "../NotificationMethods/OwnSendersFold";
+import { EPISODE_RULES_TAB_QUERY } from "../Rules/EpisodeRulesTabQuery";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import {
   getNumberLocale,
   withDateDisplayLanguage,
 } from "Common/Types/DateLanguage";
+import Dictionary from "Common/Types/Dictionary";
 import ObjectID from "Common/Types/ObjectID";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
@@ -23,6 +29,7 @@ import {
 } from "Common/Types/SetupHealth/SetupHealth";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import { toHeadline } from "Common/UI/Components/Table/EmptyTableMessage";
+import { getRouteToPageAnchor } from "Common/UI/Utils/PageAnchor";
 import {
   composedValue,
   PluralTemplate,
@@ -238,6 +245,8 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   [SetupHealthFix.CreateMonitor]: translationKey("Create Monitor"),
   [SetupHealthFix.IncidentOnCallRules]: translationKey("Set Up Paging"),
   [SetupHealthFix.AlertOnCallRules]: translationKey("Set Up Paging"),
+  [SetupHealthFix.IncidentGroupingRules]: OWNER_FIX_WORDS.groupingRules,
+  [SetupHealthFix.AlertGroupingRules]: OWNER_FIX_WORDS.groupingRules,
   [SetupHealthFix.OnCallGuidedSetup]: translationKey("Set Up Paging"),
   [SetupHealthFix.OnCallPolicy]: translationKey("Open On-Call Policy"),
   [SetupHealthFix.OnCallSchedule]: translationKey("Open On-Call Schedule"),
@@ -245,13 +254,25 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   [SetupHealthFix.ProjectNotificationSettings]: translationKey(
     "Open Notification Channels",
   ),
+  // A project's own Twilio config or mail server that fails (#12937): its table.
+  [SetupHealthFix.ProjectTwilioConfigs]: translationKey("Open Twilio Config"),
+  [SetupHealthFix.ProjectSmtpConfigs]: translationKey(
+    "Open Custom SMTP Configs",
+  ),
   [SetupHealthFix.ProjectBilling]: translationKey("Open Billing"),
   [SetupHealthFix.ServerSettings]: translationKey("Open Server Setup"),
   [SetupHealthFix.StatusPageResources]: translationKey("Add Monitors"),
   [SetupHealthFix.StatusPageDomains]: translationKey("Open Custom Domains"),
+  [SetupHealthFix.DashboardDomains]: translationKey("Open Custom Domains"),
+  [SetupHealthFix.FormDomains]: translationKey("Open Custom Domains"),
   [SetupHealthFix.ProjectOwners]: translationKey("Open Teams"),
   [SetupHealthFix.WorkspaceNotificationRules]: translationKey(
     "Add Notification Rule",
+  ),
+  // A connection or a rule's channel that refuses posts (#12939).
+  [SetupHealthFix.WorkspaceConnection]: translationKey("Connect Again"),
+  [SetupHealthFix.ProjectWorkspaceNotificationRules]: translationKey(
+    "Open Notification Rules",
   ),
   [SetupHealthFix.TelemetryIngestionKey]: translationKey("Open Ingestion Key"),
   // An owner no Created email reaches (#9371): the card's own links' words.
@@ -259,6 +280,8 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   [SetupHealthFix.NetworkDeviceOwners]: OWNER_FIX_WORDS.networkDevice,
   [SetupHealthFix.IncidentOwnerRules]: OWNER_FIX_WORDS.ownerRules,
   [SetupHealthFix.AlertOwnerRules]: OWNER_FIX_WORDS.ownerRules,
+  [SetupHealthFix.IncidentEpisodeOwnerRules]: OWNER_FIX_WORDS.ownerRules,
+  [SetupHealthFix.AlertEpisodeOwnerRules]: OWNER_FIX_WORDS.ownerRules,
   // Fleet runtimes and connections (#11670).
   [SetupHealthFix.ProbeOverview]: translationKey("Open Probe"),
   [SetupHealthFix.RunnerOverview]: translationKey("Open Runner"),
@@ -271,6 +294,11 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   ),
   [SetupHealthFix.DataBiConnections]: translationKey("Open Data Connections"),
   [SetupHealthFix.Fleet]: translationKey("Open Fleet"),
+  // What no monitor alerts on (#12553): its recommended monitors, a click each.
+  [SetupHealthFix.HostRecommendations]: translationKey("Add Monitors"),
+  [SetupHealthFix.KubernetesClusterRecommendations]:
+    translationKey("Add Monitors"),
+  [SetupHealthFix.DockerHostRecommendations]: translationKey("Add Monitors"),
 };
 
 /*
@@ -286,16 +314,25 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
   [SetupHealthFix.IncidentOnCallRules]:
     PageMap.INCIDENTS_SETTINGS_ON_CALL_RULES,
   [SetupHealthFix.AlertOnCallRules]: PageMap.ALERTS_SETTINGS_ON_CALL_RULES,
+  [SetupHealthFix.IncidentGroupingRules]:
+    PageMap.INCIDENTS_SETTINGS_GROUPING_RULES,
+  [SetupHealthFix.AlertGroupingRules]: PageMap.ALERTS_SETTINGS_GROUPING_RULES,
   [SetupHealthFix.OnCallGuidedSetup]: PageMap.ON_CALL_DUTY_GUIDED_SETUP,
   [SetupHealthFix.OnCallPolicy]: PageMap.ON_CALL_DUTY_POLICY_VIEW_ESCALATION,
   [SetupHealthFix.OnCallSchedule]: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_LAYERS,
   [SetupHealthFix.OnCallReadiness]: PageMap.ON_CALL_DUTY_READINESS,
   [SetupHealthFix.ProjectNotificationSettings]:
     PageMap.SETTINGS_NOTIFICATION_SETTINGS,
+  [SetupHealthFix.ProjectTwilioConfigs]: PageMap.SETTINGS_NOTIFICATION_SETTINGS,
+  [SetupHealthFix.ProjectSmtpConfigs]: PageMap.SETTINGS_NOTIFICATION_SETTINGS,
   [SetupHealthFix.ProjectBilling]: PageMap.SETTINGS_BILLING,
   [SetupHealthFix.StatusPageResources]: PageMap.STATUS_PAGE_VIEW_RESOURCES,
   [SetupHealthFix.StatusPageDomains]: PageMap.STATUS_PAGE_VIEW_DOMAINS,
+  [SetupHealthFix.DashboardDomains]: PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS,
+  [SetupHealthFix.FormDomains]: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
   [SetupHealthFix.ProjectOwners]: PageMap.TEAMS,
+  [SetupHealthFix.ProjectWorkspaceNotificationRules]:
+    PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
   [SetupHealthFix.TelemetryIngestionKey]:
     PageMap.SETTINGS_TELEMETRY_INGESTION_KEY_VIEW,
   // Where the card puts an owner no Created email reaches right (#9371).
@@ -303,6 +340,9 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
   [SetupHealthFix.NetworkDeviceOwners]: PageMap.NETWORK_DEVICE_VIEW_OWNERS,
   [SetupHealthFix.IncidentOwnerRules]: PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
   [SetupHealthFix.AlertOwnerRules]: PageMap.ALERTS_SETTINGS_OWNER_RULES,
+  [SetupHealthFix.IncidentEpisodeOwnerRules]:
+    PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
+  [SetupHealthFix.AlertEpisodeOwnerRules]: PageMap.ALERTS_SETTINGS_OWNER_RULES,
   // Fleet runtimes and connections (#11670).
   [SetupHealthFix.ProbeOverview]: PageMap.MONITORS_SETTINGS_PROBE_VIEW,
   [SetupHealthFix.RunnerOverview]: PageMap.RUNBOOKS_RUNNER_VIEW,
@@ -314,6 +354,30 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
     PageMap.SECURITY_EVENTS_CONNECTIONS,
   [SetupHealthFix.DataBiConnections]: PageMap.DATA_OBSERVABILITY_BI_DASHBOARDS,
   [SetupHealthFix.Fleet]: PageMap.INVENTORY_FLEET,
+  [SetupHealthFix.HostRecommendations]: PageMap.HOST_VIEW_RECOMMENDATIONS,
+  [SetupHealthFix.KubernetesClusterRecommendations]:
+    PageMap.KUBERNETES_CLUSTER_VIEW_RECOMMENDATIONS,
+  [SetupHealthFix.DockerHostRecommendations]:
+    PageMap.DOCKER_HOST_VIEW_RECOMMENDATIONS,
+};
+
+/*
+ * The place on its page a fix opens, where it is one table of several: a
+ * project's own Twilio configs and mail servers wait folded under
+ * Notification Settings' More settings, and a link to the place opens the
+ * fold at the table (OwnSendersFold).
+ */
+const FIX_PLACES: Readonly<Partial<Record<SetupHealthFix, string>>> = {
+  [SetupHealthFix.ProjectTwilioConfigs]: TWILIO_CONFIG_PLACE,
+  [SetupHealthFix.ProjectSmtpConfigs]: CUSTOM_SMTP_CONFIGS_PLACE,
+};
+
+// The tab of its page a fix opens, where the page keeps two kinds of rules.
+const FIX_QUERIES: Readonly<
+  Partial<Record<SetupHealthFix, Dictionary<string>>>
+> = {
+  [SetupHealthFix.IncidentEpisodeOwnerRules]: EPISODE_RULES_TAB_QUERY,
+  [SetupHealthFix.AlertEpisodeOwnerRules]: EPISODE_RULES_TAB_QUERY,
 };
 
 const WORKSPACE_RULE_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {
@@ -321,7 +385,32 @@ const WORKSPACE_RULE_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {
   [WorkspaceType.MicrosoftTeams]:
     PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
   [WorkspaceType.Mattermost]: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
+  [WorkspaceType.Matrix]: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
 };
+
+// Where a workspace is connected again, by the finding's subject (#12939).
+const WORKSPACE_CONNECTION_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {
+  [WorkspaceType.Slack]: PageMap.SETTINGS_SLACK_INTEGRATION,
+  [WorkspaceType.MicrosoftTeams]: PageMap.SETTINGS_MICROSOFT_TEAMS_INTEGRATION,
+  [WorkspaceType.Mattermost]: PageMap.SETTINGS_MATTERMOST_INTEGRATION,
+  [WorkspaceType.Matrix]: PageMap.SETTINGS_MATRIX_INTEGRATION,
+};
+
+// The pages a fix opens by the finding's subject, its WorkspaceType.
+function getWorkspaceFixPage(
+  fix: SetupHealthFix,
+  subject: string,
+): PageMap | undefined {
+  if (fix === SetupHealthFix.WorkspaceNotificationRules) {
+    return WORKSPACE_RULE_PAGES[subject as WorkspaceType];
+  }
+
+  if (fix === SetupHealthFix.WorkspaceConnection) {
+    return WORKSPACE_CONNECTION_PAGES[subject as WorkspaceType];
+  }
+
+  return FIX_PAGES[fix];
+}
 
 export interface SetupHealthFixLink {
   route: Route;
@@ -335,24 +424,27 @@ export function getSetupHealthFixLink(data: {
 }): SetupHealthFixLink | null {
   const fix: SetupHealthFix = data.finding.fix;
 
-  const pageMap: PageMap | undefined =
-    fix === SetupHealthFix.WorkspaceNotificationRules
-      ? WORKSPACE_RULE_PAGES[data.finding.subject as WorkspaceType]
-      : FIX_PAGES[fix];
+  const pageMap: PageMap | undefined = getWorkspaceFixPage(
+    fix,
+    data.finding.subject,
+  );
 
   if (!pageMap) {
     return null;
   }
 
-  const route: Route = RouteMap[pageMap] as Route;
   const text: string = FIX_WORDS[fix];
+  const place: string | undefined = FIX_PLACES[fix];
+
+  const page: Route = RouteUtil.getPageRoute(pageMap, {
+    modelId: data.finding.fixRecordId
+      ? new ObjectID(data.finding.fixRecordId)
+      : undefined,
+    query: FIX_QUERIES[fix],
+  });
 
   return {
-    route: data.finding.fixRecordId
-      ? RouteUtil.populateRouteParams(route, {
-          modelId: new ObjectID(data.finding.fixRecordId),
-        })
-      : RouteUtil.populateRouteParams(route),
+    route: place ? getRouteToPageAnchor(page, place) : page,
     text: data.translator.translateText(text) || text,
   };
 }
@@ -369,6 +461,8 @@ const RECORD_PAGES: Readonly<Partial<Record<SetupHealthRecordKind, PageMap>>> =
     [SetupHealthRecordKind.OnCallDutyPolicySchedule]:
       PageMap.ON_CALL_DUTY_SCHEDULE_VIEW,
     [SetupHealthRecordKind.StatusPage]: PageMap.STATUS_PAGE_VIEW,
+    [SetupHealthRecordKind.Dashboard]: PageMap.DASHBOARD_VIEW,
+    [SetupHealthRecordKind.Form]: PageMap.FORM_VIEW,
     [SetupHealthRecordKind.TelemetryIngestionKey]:
       PageMap.SETTINGS_TELEMETRY_INGESTION_KEY_VIEW,
     [SetupHealthRecordKind.Team]: PageMap.TEAM_VIEW,

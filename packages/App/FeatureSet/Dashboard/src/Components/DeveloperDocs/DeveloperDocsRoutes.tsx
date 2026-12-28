@@ -1,7 +1,6 @@
 import PageComponentProps from "../../Pages/PageComponentProps";
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
-import DeveloperDocsPage from "./DeveloperDocsPage";
 import {
   DEVELOPER_DOCS_PAGES,
   DeveloperDocsPageDefinition,
@@ -17,8 +16,22 @@ import {
 } from "./DeveloperDocsResources";
 import { DatabaseBaseModelType } from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Route from "Common/Types/API/Route";
-import React, { ReactElement } from "react";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import React, { lazy, ReactElement, Suspense } from "react";
 import { Route as PageRoute } from "react-router-dom";
+
+/*
+ * The Developer pages download when one is opened (#12616): their guides,
+ * examples and the resources' profiles came with every list and record
+ * page whose routes file draws them - 448 KB of script. Each waits for its
+ * code under its own boundary, so the layout around it stays as it is,
+ * whichever layout that is.
+ */
+const DeveloperDocsPage: React.LazyExoticComponent<
+  typeof import("./DeveloperDocsPage").default
+> = lazy(() => {
+  return import("./DeveloperDocsPage");
+});
 
 /*
  * The path of a list page's Developer page inside the route file mounted at
@@ -112,14 +125,16 @@ export function getDeveloperDocsRoutes(data: {
           key={key}
           path={path}
           element={
-            <DeveloperDocsPage
-              {...data.props}
-              pageRoute={RouteMap[key] as Route}
-              resource={{ ...resource, ...(parent.resourceOptions || {}) }}
-              scope={data.scope}
-              page={page.type}
-              listQuery={parent.query}
-            />
+            <Suspense fallback={<PageSkeleton />}>
+              <DeveloperDocsPage
+                {...data.props}
+                pageRoute={RouteMap[key] as Route}
+                resource={{ ...resource, ...(parent.resourceOptions || {}) }}
+                scope={data.scope}
+                page={page.type}
+                listQuery={parent.query}
+              />
+            </Suspense>
           }
         />
       );

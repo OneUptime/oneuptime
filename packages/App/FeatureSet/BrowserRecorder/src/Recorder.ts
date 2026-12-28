@@ -25,6 +25,7 @@ import {
   SessionReplayConfigResponse,
   SessionReplayConsentState,
   SessionReplayDirective,
+  SessionReplayDisabledReason,
   SessionReplayFidelityNotice,
 } from "Common/Types/Rum/SessionReplay";
 import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
@@ -92,7 +93,11 @@ import CustomSignalDetector, { CustomSignalHit } from "./CustomSignalDetector";
 import Masking, { MaskInputOptionsShape } from "./Masking";
 import NetworkRecorder, { RecordedRequest } from "./NetworkRecorder";
 import OfflineStore from "./OfflineStore";
-import { applyPageMasking, readPageMaskingOptions } from "./PageMasking";
+import {
+  applyPageMasking,
+  applyUsableSelectors,
+  readPageMaskingOptions,
+} from "./PageMasking";
 import PerformanceRecorder, { PerformanceIssue } from "./PerformanceRecorder";
 import RollingBuffer, { BufferedEvent } from "./RollingBuffer";
 import RouteRecorder, { RecordedRoute } from "./RouteRecorder";
@@ -718,11 +723,10 @@ export default class Recorder {
      * The page may ask for more masking than the policy gives - MaskAllText,
      * more blocked elements - never for less (PageMasking.ts). Applied to
      * the config itself, so everything downstream reads the masking that is
-     * actually in force.
+     * actually in force. So is what a selector this browser cannot read hides.
      */
-    this.config = applyPageMasking(
-      options.config,
-      readPageMaskingOptions(this.windowRef),
+    this.config = applyUsableSelectors(
+      applyPageMasking(options.config, readPageMaskingOptions(this.windowRef)),
     );
     this.sessionChangeListener = options.onSessionChange || null;
 
@@ -1241,31 +1245,58 @@ export default class Recorder {
       this.config.captureTrigger === SessionReplayCaptureTrigger.Always &&
       !isSampled
     ) {
-      /*
-       * The hardest no-op in the package to diagnose from outside: no
-       * listener is installed, no chunk is built, no request is made, and it
-       * looks exactly like a broken script tag. Sampling is deterministic in
-       * the session id, so this is not bad luck the customer can reload
-       * their way out of - the same session will never be sampled.
-       */
-      debugWarn(
-        "not-sampled",
-        "Not selected by the sample percentage. Nothing is recorded.",
-        {
-          samplePercentage: this.config.samplePercentage,
-          sessionId: this.identity.sessionId,
-        },
-      );
-
       this.startDecision = "not-sampled";
       this.stopped = true;
 
-      /*
-       * Nothing is recorded on THIS page, but an earlier, sampled page may
-       * have been closed offline with a recording still queued. Uploading it
-       * does not depend on this page's draw.
-       */
-      this.restoreOfflineChunks();
+      const {
+        sessionReplayDisabledDetail: disabledDetail,
+        budgetResetsAt,
+      }: ExtendedReplayConfig = this.extendedConfig;
+
+      if (disabledDetail) {
+        /*
+         * No draw: the server lets no session of this application be
+         * recorded now. What an earlier page kept offline stays there until
+         * a page opens that may record: sent now, it would be refused and
+         * lost.
+         */
+        debugWarn(
+          "config-disabled",
+          "The server says replay is off here. Only product analytics events are sent.",
+          {
+            disabledReason: budgetResetsAt
+              ? SessionReplayDisabledReason.BudgetExhausted
+              : SessionReplayDisabledReason.NotEnabledForApplication,
+            disabledDetail: disabledDetail,
+            budgetResetsAt: budgetResetsAt ?? "not-reported",
+          },
+        );
+      } else {
+        /*
+         * The hardest no-op in the package to diagnose from outside: no
+         * listener is installed, no chunk is built, no request is made, and
+         * it looks exactly like a broken script tag. Sampling is
+         * deterministic in the session id, so this is not bad luck the
+         * customer can reload their way out of - the same session will never
+         * be sampled.
+         */
+        debugWarn(
+          "not-sampled",
+          "Not selected by the sample percentage. Nothing is recorded.",
+          {
+            samplePercentage: this.config.samplePercentage,
+            sessionId: this.identity.sessionId,
+          },
+        );
+
+        /*
+         * Nothing is recorded on THIS page, but an earlier, sampled page may
+         * have been closed offline with a recording still queued. Uploading
+         * it does not depend on this page's draw.
+         */
+        this.restoreOfflineChunks();
+      }
+
       return;
     }
 

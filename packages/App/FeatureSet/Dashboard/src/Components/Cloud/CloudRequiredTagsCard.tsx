@@ -1,7 +1,10 @@
 import CloudRequiredTag from "Common/Models/DatabaseModels/CloudRequiredTag";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { parseCloudTagAllowedValues } from "Common/Types/Cloud/CloudRequiredTags";
+import {
+  getCloudTagAllowedValuesProblem,
+  parseCloudTagAllowedValues,
+} from "Common/Types/Cloud/CloudRequiredTags";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -12,6 +15,7 @@ import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Fields from "Common/UI/Components/Forms/Types/Fields";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -42,7 +46,7 @@ import { CloudAccountRow } from "./UseCloudAccounts";
  * and the account it is for - so its form is one page, with the line that
  * says what it is for folded under More fields. Allowed values are typed
  * as a person writes a list ("payments, search, platform-*") and kept as
- * one value each (parseCloudTagAllowedValues, as the server keeps them).
+ * one value each, or refused as the server refuses them.
  */
 
 export const REQUIRED_TAGS_TITLE: string = translationKey("Required Tags");
@@ -72,7 +76,7 @@ export const TAG_KEY_FIELD_DESCRIPTION: string = translationKey(
 );
 export const ALLOWED_VALUES_FIELD: string = translationKey("Allowed Values");
 export const ALLOWED_VALUES_FIELD_DESCRIPTION: string = translationKey(
-  "Separated by commas or one a line, whatever their case. * and ? make a pattern: prod-* takes prod-eu. Empty: any value.",
+  "Separated by commas or one a line, whatever their case. * and ? make a pattern: prod-* takes prod-eu. Empty: any value. At most 100 values.",
 );
 export const ACCOUNT_FIELD: string = translationKey("Account");
 export const ACCOUNT_FIELD_DESCRIPTION: string = translationKey(
@@ -246,6 +250,15 @@ const CloudRequiredTagsCard: FunctionComponent<ComponentProps> = (
       required: false,
       placeholder: "payments, search, platform-*",
       dataTestId: "cloud-required-tag-values",
+      customValidation: (
+        values: FormValues<RequiredTagFormValues>,
+      ): string | null => {
+        const problem: string | null = getCloudTagAllowedValuesProblem(
+          parseCloudTagAllowedValues(values.allowedValuesText || ""),
+        );
+
+        return problem ? translator.translateText(problem) || problem : null;
+      },
     },
   ];
 

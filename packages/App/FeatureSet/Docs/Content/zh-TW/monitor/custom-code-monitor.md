@@ -223,18 +223,20 @@ return {
 
 | 名稱 | 說明 |
 | --- | --- |
-| `axios` | 以 Promise 為基礎的 HTTP 用戶端：可以呼叫 `axios(...)`，或 `axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request` 和 `create`。請求和回應的大小有上限（各 10 MB），不跟隨重新導向，也不使用探測器的 Proxy。 |
-| `crypto` | `createHash` 和 `createHmac`（先呼叫一次 `update()`，再呼叫 `digest()`）、`randomBytes`、`randomInt` 和 `randomUUID`。它不是 Node.js 的 `crypto` 模組：沒有加密演算法和簽章。 |
+| `axios` | 以 Promise 為基礎的 HTTP 用戶端：可以呼叫 `axios(...)`，或 `axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request` 和 `create`。一次執行的所有請求合計不超過 10 MB，所有回應合計也不超過 10 MB，不跟隨重新導向，也不使用探測器的 Proxy。 |
+| `crypto` | `createHash` 和 `createHmac`（每段資料呼叫一次 `update()`，再呼叫 `digest()`）、`randomBytes`、`randomInt` 和 `randomUUID`。它不是 Node.js 的 `crypto` 模組：沒有加密演算法和簽章。 |
 | `http`、`https` | 只有它們的 `Agent` 類別，用來傳給 `axios`，例如 `httpsAgent: new https.Agent({ rejectUnauthorized: false })`。沒有 `request` 或 `get`。 |
 | `console.log` | 記錄用於除錯的資料。只有 `console.log`，沒有 `console.error` 等其他方法。 |
 | `oneuptime.captureMetric` | 記錄自訂指標。請參閱[自訂指標](#自訂指標)。 |
 | `oneuptime.getTotpCode` | 產生一次性驗證碼密鑰的目前驗證碼：`await oneuptime.getTotpCode("NAME")`。請參閱[使用監控密鑰](#使用監控密鑰)。 |
 | `setTimeout`、`clearTimeout`、`sleep(ms)` | 在指令碼中等待。延遲永遠不會超過指令碼的逾時時間。 |
 
+語言本身是完整的：目前 JavaScript 的所有功能都可以使用，`Intl` 支援所有語言和時區。刻意省略的是 `Temporal`、`WebAssembly`、`Atomics` 和模組（`import`）。`Intl.Segmenter` 用自己的詞典把中文、日文、泰文、寮文、高棉文和緬甸文的文字切分成詞，因此少見的詞的切分位置可能與瀏覽器不同。
+
 ## 注意事項
 
 - **逾時。** 執行超過 60 秒的指令碼會被停止，檢查失敗並回報 "Script execution timed out"。在自行託管的探測器上，可以用 `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` 修改這個上限。
-- **記憶體。** 每次執行都有自己的沙箱，記憶體上限為 128 MB。
+- **記憶體。** 每次執行都有自己的沙箱，記憶體上限為 128 MB。需要超過 2 MB 的執行，其餘部分從探測器為所有指令碼準備的 512 MB 中取得。當其他執行占用這部分記憶體時，它會等到它們結束，這段等待不計入它的時間上限。
 - **重新導向。** `axios` 不跟隨重新導向，因此會重新導向的 URL 會讓請求失敗。請使用最終的 URL。
 
 ## 疑難排解

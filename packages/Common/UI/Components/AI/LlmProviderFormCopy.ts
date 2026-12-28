@@ -416,6 +416,7 @@ export const LlmProviderFormCopy: {
   readonly defaultDescription: string;
   readonly additionalParametersDescription: string;
   readonly responseTimeoutDescription: string;
+  readonly fastModelNameDescription: string;
 } = {
   providerStepTitle: translationKey("Provider"),
   connectionStepTitle: translationKey("Connection"),
@@ -447,9 +448,19 @@ export const LlmProviderFormCopy: {
   /*
    * Under Response Timeout (issue #6438): a slow or self-hosted model can
    * take longer than the default to answer an investigation's long
-   * requests, and every request then runs out of time.
+   * requests, and every request then runs out of time. What a person waits
+   * for has a limit of its own (#20555); the docs name the rest.
    */
   responseTimeoutDescription: translationKey(
-    "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.",
+    "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.",
+  ),
+  /*
+   * Under Fast Model Name (#12383): the calls it takes are the short,
+   * bounded ones (AILogRequest.useFastModel), and empty sends them to the
+   * Model Name, as before. One line under the field (ShortDescriptionsGuard):
+   * the docs list the calls (ai/llm-provider).
+   */
+  fastModelNameDescription: translationKey(
+    "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.",
   ),
 };

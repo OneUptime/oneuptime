@@ -1,0 +1,764 @@
+# ingress.enabled sets up the rest of the chart for the ingress controller in
+# front of OneUptime (#12855), unless the values say otherwise:
+#
+#   - the gateway's Service (<release>-nginx) is internal (ClusterIP) on a new
+#     install, so people come in through the controller alone. An upgrade
+#     keeps a LoadBalancer or NodePort Service as it is (the upgrade suite,
+#     ingress-fronted-gateway-upgrade_test.yaml), and nginx.service.type wins;
+#   - TRUSTED_PROXY_HOPS follows the controller's class: 2 for nginx, traefik
+#     and alb, 3 for gce and gce-internal, whose load balancers add their own
+#     address too; one less when the Ingress forwards to the app itself, and
+#     ingress.extraProxyHops more for proxies in front of the controller. A
+#     class the chart does not know, or a Service of yours, needs an explicit
+#     trustedProxyHops, which always wins. While the gateway's own Service
+#     takes visitors from outside the cluster too, it stays 1: with more,
+#     whoever comes in that way would choose the address OneUptime sees;
+#   - the Ingress gets what the controller of its class needs to serve
+#     OneUptime, under the annotations of ingress.annotations;
+#   - the notes say what is in effect, and ACTION REQUIRED while the gateway
+#     is a second way in, rather than the externalTrafficPolicy note.
+#
+# With ingress.enabled false nothing changes: the other suites pin that
+# render, and gateway-visitor-addresses_test.yaml its notes.
+suite: ingress fronted gateway
+release:
+  name: oneuptime
+  namespace: oneuptime
+set:
+  host: oneuptime.example.com
+tests:
+  # ---------------------------------------------------------------------------
+  # The gateway's Service
+  # ---------------------------------------------------------------------------
+  - it: keeps the gateway a LoadBalancer without an Ingress
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+
+  - it: makes the gateway internal on a new install behind an ingress controller
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: spec.externalTrafficPolicy
+
+  - it: lets nginx.service.type keep a LoadBalancer beside the Ingress
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: LoadBalancer
+      nginx.service.loadBalancerIP: 203.0.113.7
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+      - equal:
+          path: spec.loadBalancerIP
+          value: 203.0.113.7
+
+  - it: lets nginx.service.type ask for a NodePort beside the Ingress
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: NodePort
+    asserts:
+      - equal:
+          path: spec.type
+          value: NodePort
+
+  - it: leaves out what only a Service visitors reach from outside takes, when it made the gateway internal itself
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.externalTrafficPolicy: Local
+      nginx.service.loadBalancerIP: 203.0.113.7
+      nginx.service.loadBalancerClass: service.k8s.aws/nlb
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - notExists:
+          path: spec.externalTrafficPolicy
+      - notExists:
+          path: spec.loadBalancerIP
+      - notExists:
+          path: spec.loadBalancerClass
+
+  - it: still refuses externalTrafficPolicy on a gateway that nginx.service.type makes internal
+    templates:
+      - templates/nginx.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: ClusterIP
+      nginx.service.externalTrafficPolicy: Local
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.service.externalTrafficPolicy applies only to a Service visitors reach from outside the cluster: set nginx.service.type to LoadBalancer or NodePort, or leave externalTrafficPolicy empty."
+
+  - it: lets GKE's load balancer reach the internal gateway through network endpoint groups
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingress.enabled: true
+      ingress.className: gce
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: metadata.annotations["cloud.google.com/neg"]
+          value: '{"ingress": true}'
+
+  - it: keeps the network endpoint group annotation you set on the gateway
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingress.enabled: true
+      ingress.className: gce-internal
+      nginx.service.annotations:
+        cloud.google.com/neg: '{"ingress": true, "exposed_ports": {"80": {}}}'
+    asserts:
+      - equal:
+          path: metadata.annotations["cloud.google.com/neg"]
+          value: '{"ingress": true, "exposed_ports": {"80": {}}}'
+
+  - it: adds no network endpoint group annotation for other classes
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - notExists:
+          path: metadata.annotations["cloud.google.com/neg"]
+
+  # ---------------------------------------------------------------------------
+  # TRUSTED_PROXY_HOPS
+  # ---------------------------------------------------------------------------
+  - it: reads the address one proxy in without an Ingress
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+
+  - it: reads the address two proxies in behind ingress-nginx and the gateway
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: reads it two proxies in behind Traefik
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: traefik
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: reads it two proxies in behind an AWS ALB
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: alb
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: reads it three proxies in behind Google's load balancer, which adds its own address too
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: gce
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "3"
+
+  - it: reads it three proxies in behind Google's internal load balancer
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: gce-internal
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "3"
+
+  - it: takes the class from the kubernetes.io/ingress.class annotation, as GKE does
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.annotations:
+        kubernetes.io/ingress.class: gce
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "3"
+
+  - it: counts no gateway when the Ingress forwards to the app itself
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.enabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+
+  - it: adds the proxies in front of the controller
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.extraProxyHops: 1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "3"
+
+  - it: lets trustedProxyHops win
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: gce
+      trustedProxyHops: 4
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "4"
+
+  - it: lets trustedProxyHops win with 0 too
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      trustedProxyHops: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "0"
+
+  - it: keeps 1 while the gateway's own LoadBalancer takes visitors around the controller
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: LoadBalancer
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+
+  - it: keeps 1 while the gateway's Service has externalIPs
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.externalIPs:
+        - 203.0.113.5
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+
+  - it: sets the same count in the worker
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      ingress.enabled: true
+      ingress.className: gce
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "3"
+
+  - it: asks for trustedProxyHops behind a class it does not know
+    templates:
+      - templates/nginx.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: haproxy
+    asserts:
+      - failedTemplate:
+          errorMessage: 'ingress.className is "haproxy", and the chart does not know how many proxies that ingress controller puts in front of OneUptime, so it cannot set trustedProxyHops: how far into X-Forwarded-For OneUptime reads each visitor''s address. Set ingress.className to your controller''s class if it is one the chart knows (nginx, traefik, alb, gce or gce-internal), or set trustedProxyHops: 2 for a controller that adds the visitor''s address to X-Forwarded-For, as most do, and 1 more for each proxy or CDN in front of it. See "Use your own ingress controller" in the chart''s docs/configuration.md.'
+
+  - it: asks for trustedProxyHops behind the cluster's default class
+    templates:
+      - templates/nginx.yaml
+    set:
+      ingress.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: 'ingress.className is empty, so the cluster''s default ingress class serves the Ingress, and the chart does not know how many proxies that ingress controller puts in front of OneUptime, so it cannot set trustedProxyHops: how far into X-Forwarded-For OneUptime reads each visitor''s address. Set ingress.className to your controller''s class if it is one the chart knows (nginx, traefik, alb, gce or gce-internal), or set trustedProxyHops: 2 for a controller that adds the visitor''s address to X-Forwarded-For, as most do, and 1 more for each proxy or CDN in front of it. See "Use your own ingress controller" in the chart''s docs/configuration.md.'
+
+  - it: asks for one more behind a class it does not know when the Ingress forwards to the app itself
+    templates:
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      nginx.enabled: false
+      ingress.enabled: true
+      ingress.className: haproxy
+    asserts:
+      - failedTemplate:
+          errorMessage: 'ingress.className is "haproxy", and the chart does not know how many proxies that ingress controller puts in front of OneUptime, so it cannot set trustedProxyHops: how far into X-Forwarded-For OneUptime reads each visitor''s address. Set ingress.className to your controller''s class if it is one the chart knows (nginx, traefik, alb, gce or gce-internal), or set trustedProxyHops: 1 for a controller that adds the visitor''s address to X-Forwarded-For, as most do, and 1 more for each proxy or CDN in front of it. See "Use your own ingress controller" in the chart''s docs/configuration.md.'
+
+  - it: renders a class it does not know once trustedProxyHops says
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: haproxy
+      trustedProxyHops: 2
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: asks for trustedProxyHops when the Ingress forwards to a Service of yours
+    templates:
+      - templates/nginx.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.serviceName: oauth2-proxy
+    asserts:
+      - failedTemplate:
+          errorMessage: 'ingress.serviceName is "oauth2-proxy", a Service of yours rather than the chart''s gateway (oneuptime-nginx) or app (oneuptime-app), so the chart cannot tell how many proxies add to X-Forwarded-For before OneUptime reads it. Set trustedProxyHops to that number: how far into X-Forwarded-For OneUptime reads each visitor''s address. See "Use your own ingress controller" in the chart''s docs/configuration.md.'
+
+  - it: renders a Service of yours once trustedProxyHops says
+    templates:
+      - templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.serviceName: oauth2-proxy
+      ingress.servicePort: 4180
+      trustedProxyHops: 3
+    asserts:
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.name
+          value: oauth2-proxy
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.port.number
+          value: 4180
+
+  # ---------------------------------------------------------------------------
+  # The Ingress
+  # ---------------------------------------------------------------------------
+  - it: gives ingress-nginx room for uploads and long requests
+    templates:
+      - templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - equal:
+          path: spec.ingressClassName
+          value: nginx
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-body-size"]
+          value: 50m
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"]
+          value: "300"
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-send-timeout"]
+          value: "300"
+      - equal:
+          path: metadata.annotations["nginx.org/client-max-body-size"]
+          value: 50m
+      - equal:
+          path: metadata.annotations["nginx.org/websocket-services"]
+          value: oneuptime-nginx
+
+  - it: lets your annotations win over the ones it adds
+    templates:
+      - templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.annotations:
+        nginx.ingress.kubernetes.io/proxy-body-size: 200m
+        cert-manager.io/cluster-issuer: letsencrypt
+    asserts:
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-body-size"]
+          value: 200m
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"]
+          value: "300"
+      - equal:
+          path: metadata.annotations["cert-manager.io/cluster-issuer"]
+          value: letsencrypt
+
+  - it: adds nothing for Traefik, which limits neither
+    templates:
+      - templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: traefik
+    asserts:
+      - notExists:
+          path: metadata.annotations
+      - equal:
+          path: spec.ingressClassName
+          value: traefik
+
+  - it: has an ALB send to the internal gateway's pods
+    templates:
+      - templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: alb
+    asserts:
+      - equal:
+          path: metadata.annotations["alb.ingress.kubernetes.io/target-type"]
+          value: ip
+
+  - it: leaves an ALB's target type alone in front of a gateway with a LoadBalancer
+    templates:
+      - templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: alb
+      nginx.service.type: LoadBalancer
+    asserts:
+      - notExists:
+          path: metadata.annotations["alb.ingress.kubernetes.io/target-type"]
+
+  - it: names GKE's class in the annotation it reads, not in spec.ingressClassName
+    templates:
+      - templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: gce
+    asserts:
+      - equal:
+          path: metadata.annotations["kubernetes.io/ingress.class"]
+          value: gce
+      - notExists:
+          path: spec.ingressClassName
+
+  - it: names a rule for host without its port, in lower case
+    templates:
+      - templates/ingress.yaml
+    set:
+      host: OneUptime.Example.com:8080
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - equal:
+          path: spec.rules[0].host
+          value: oneuptime.example.com
+
+  - it: matches every name when host is an IP address
+    templates:
+      - templates/ingress.yaml
+    set:
+      host: 203.0.113.9:8080
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - notExists:
+          path: spec.rules[0].host
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.name
+          value: oneuptime-nginx
+
+  - it: renders a rule for every other name from an ingress.hosts entry without host
+    templates:
+      - templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.hosts:
+        - host: oneuptime.example.com
+        - {}
+    asserts:
+      - equal:
+          path: spec.rules[0].host
+          value: oneuptime.example.com
+      - notExists:
+          path: spec.rules[1].host
+      - equal:
+          path: spec.rules[1].http.paths[0].backend.service.name
+          value: oneuptime-nginx
+
+  # ---------------------------------------------------------------------------
+  # What helm install and helm upgrade say
+  # ---------------------------------------------------------------------------
+  - it: says what is in effect behind an ingress controller, and nothing about externalTrafficPolicy
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - matchRegexRaw:
+          pattern: 'People reach OneUptime through your ingress controller \(ingress class nginx\), and the gateway''s Service, oneuptime-nginx, is internal \(ClusterIP\)\. trustedProxyHops is 2, which the chart set for that class\.'
+      - notMatchRegexRaw:
+          pattern: "OneUptime sees visitors at a node's address"
+      - notMatchRegexRaw:
+          pattern: "ACTION REQUIRED"
+      - notMatchRegexRaw:
+          pattern: "WARNING"
+
+  - it: keeps the first-admin sign-up link in the notes
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - matchRegexRaw:
+          pattern: 'echo "http://oneuptime\.example\.com/accounts/register\?setup='
+
+  - it: says the gateway's own LoadBalancer is a second way in, instead of the externalTrafficPolicy note
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: LoadBalancer
+    asserts:
+      - matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- oneuptime-nginx is a second way in to OneUptime, around your ingress controller\.'
+      - matchRegexRaw:
+          pattern: 'With trustedProxyHops at 1, where the chart keeps it while that Service is open, OneUptime sees everyone who comes through your controller at one address: the 2 your controller needs would let whoever comes in through that Service choose the address OneUptime sees\.'
+      - matchRegexRaw:
+          pattern: 'Then run helm upgrade with nginx\.service\.type=ClusterIP: the chart then sets trustedProxyHops to 2\.'
+      - notMatchRegexRaw:
+          pattern: "OneUptime sees visitors at a node's address"
+      - notMatchRegexRaw:
+          pattern: "This upgrade kept"
+
+  - it: says whoever comes in around the controller chooses the address once trustedProxyHops is raised
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: NodePort
+      trustedProxyHops: 2
+    asserts:
+      - matchRegexRaw:
+          pattern: 'oneuptime-nginx \(NodePort\), takes visitors from outside the cluster too'
+      - matchRegexRaw:
+          pattern: 'With trustedProxyHops at 2, whoever comes in that way writes the X-Forwarded-For entry OneUptime reads as their address, so they choose the address it sees\.'
+      - matchRegexRaw:
+          pattern: 'Then run helm upgrade with nginx\.service\.type=ClusterIP\.'
+
+  - it: says to remove externalIPs to close the second way in
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.externalIPs:
+        - 203.0.113.5
+    asserts:
+      - matchRegexRaw:
+          pattern: 'oneuptime-nginx \(ClusterIP, with externalIPs\)'
+      - matchRegexRaw:
+          pattern: 'Then run helm upgrade without nginx\.service\.externalIPs: the chart then sets trustedProxyHops to 2\.'
+
+  - it: warns when trustedProxyHops is below what the controller needs
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: gce
+      trustedProxyHops: 1
+    asserts:
+      - matchRegexRaw:
+          pattern: 'trustedProxyHops is 1, as your values set it\.'
+      - matchRegexRaw:
+          pattern: 'WARNING -- trustedProxyHops is 1, below the 3 your ingress controller needs, so OneUptime sees everyone who comes through it at one address\.'
+      - matchRegexRaw:
+          pattern: 'Remove trustedProxyHops from your values so the chart sets it, or set it to 3, and run helm upgrade\.'
+
+  - it: says externalTrafficPolicy is left out of the internal gateway
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.externalTrafficPolicy: Local
+    asserts:
+      - matchRegexRaw:
+          pattern: 'nginx\.service\.externalTrafficPolicy is left out of that Service'
+
+  - it: says how custom domains come in through the Ingress
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      statusPage.cnameRecord: status.example.com
+    asserts:
+      - matchRegexRaw:
+          pattern: 'Status pages and dashboards on custom domains reach OneUptime through the Ingress only with a rule for their names: add an entry without host to ingress\.hosts'
+
+  - it: says nothing about custom domains once a rule matches every name
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      statusPage.cnameRecord: status.example.com
+      ingress.hosts:
+        - host: oneuptime.example.com
+        - {}
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Status pages and dashboards on custom domains reach OneUptime through the Ingress"
+
+  - it: points host at the ingress controller when it is localhost
+    templates:
+      - templates/NOTES.txt
+    set:
+      host: localhost
+      ingress.enabled: true
+      ingress.className: traefik
+    asserts:
+      - matchRegexRaw:
+          pattern: 'point that name at your ingress controller, whose address this shows once it has one:\s+kubectl get ingress --namespace oneuptime oneuptime-ingress'

@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -373,7 +371,7 @@ For continuous profiling, most profilers send to the Pyroscope-compatible endpoi
 
 OneUptime serves OTLP/gRPC on the same host as the web app, on port 443 over TLS. Set `OTEL_EXPORTER_OTLP_PROTOCOL` to `grpc` and `OTEL_EXPORTER_OTLP_ENDPOINT` to `https://oneuptime.com:443`, and send the same `x-oneuptime-token` header. In a collector, use the `otlp` exporter with `endpoint: oneuptime.com:443` and the same `headers`.
 
-On a self-hosted installation, gRPC reaches OneUptime only over HTTPS: a plain-HTTP (h2c) connection is refused. If your instance is served over plain HTTP, use OTLP/HTTP.
+A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself, and without TLS on port 4317, the OpenTelemetry default: set `OTEL_EXPORTER_OTLP_ENDPOINT` to `http://your-oneuptime-host:4317`, whose `http://` turns TLS off, or in a collector's `otlp` exporter set `tls.insecure: true`. On port 443 a plain-HTTP (h2c) connection is refused. On Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` publishes port 4317 (see [Send OTLP over gRPC](/docs/installation/docker-compose#send-otlp-over-grpc)), and on Kubernetes, the Helm chart's `nginx.ports.otlpGrpc`.
 
 One of a key's settings applies to OTLP/HTTP only: its **Pinned Service Name**. Data sent over gRPC keeps the `service.name` it was sent with.
 
@@ -390,7 +388,7 @@ OneUptime answers an export as soon as the data is queued, and the data appears 
 | `415` | — | Unsupported `Content-Encoding`. | Use `gzip`, `deflate` or `zstd`, or no compression. |
 | `422` | `PERMISSION_DENIED` | The key is disabled, or it is a Browser key used outside its allowed origins. | Re-enable the key, or send with a Server key. |
 | `429` | `RESOURCE_EXHAUSTED` | The key's **Requests Per Minute Limit** is reached. | Nothing at first: exporters retry after the `Retry-After` time. Raise the limit if it keeps happening. |
-| `503` | `UNAVAILABLE` | OneUptime is starting up, or the ingest queue is unavailable. | Nothing: OTLP exporters retry `503` by themselves. |
+| `503` | `UNAVAILABLE` | OneUptime is starting up, or the ingest queue is unavailable. | Nothing: OTLP exporters retry `503` by themselves, after the `Retry-After` time (5 seconds). |
 
 `401`, `402`, `413`, `415` and `422` are permanent errors for OTLP exporters: the exporter drops the batch and logs the error rather than retrying it.
 
@@ -409,7 +407,7 @@ Each key's page, under **Project Settings → Telemetry & APM → Ingestion Keys
 | **Pinned Service Name** | When set, replaces `service.name` on everything sent with this key over OTLP/HTTP. |
 | **Enabled** | Turn it off to stop accepting data sent with the key at once, without deleting it. |
 | **Expires At** | After this date the key is refused. Empty means it never expires. |
-| **Requests Per Minute Limit** | The most OTLP/HTTP requests per minute the key is accepted for, across every client that uses it. Empty means no limit on a Server key, and 6,000 on a Browser key. |
+| **Requests Per Minute Limit** | The most OTLP requests per minute the key is accepted for, across every client that uses it. Empty means no limit on a Server key, and 6,000 on a Browser key. |
 | **Last Used At** | When data was last accepted with the key. Use it to find keys that are safe to rotate or delete. |
 
 **Reset Secret Key** on the key's page replaces the secret. Every application and collector that sends with the old one is refused until you update it. For Browser keys, rotating a key safely and what each refusal means, see [Ingestion Keys](/docs/telemetry/ingestion-keys).
@@ -437,6 +435,23 @@ The body scan suits plain-text logs such as raw stdout, journald or syslog that 
 
 Detection is on by default. On a self-hosted installation, turn it off by setting `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` on the `app` service — and on the `worker` too, if you run the Helm chart's dedicated worker.
 
+## Running totals and deltas
+
+An OpenTelemetry SDK sends counters and histograms as running totals unless you tell it otherwise: each export holds everything since your process started. With this variable, each export holds what happened since the one before it, a delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime reads both. What differs is what a chart and a [Metrics monitor](/docs/monitor/metrics-monitor) can tell you:
+
+| Metric | As running totals | As deltas |
+| --- | --- | --- |
+| A histogram, such as a request duration | The average, the count and the percentiles of a time range are those of what was measured in it. The lowest and the highest value are read from the buckets. | The same, with the exact lowest and highest value. |
+| A counter, such as orders placed | A chart draws the total since the start. **Convert to per-second rate** in the [Metrics Explorer](/docs/telemetry/metrics-explorer) shows how fast it grows. | **Sum** is how many there were in each step of the chart. |
+
+A web page should send deltas, as in [Browser Setup](/docs/rum/browser-setup#add-logs-and-metrics), because its tab may sleep for hours between two exports. Keep running totals when your collector also sends the metrics to Prometheus, which expects them.
+
 ## Troubleshooting
 
 :::details No data appears, and the exporter logs `401`
@@ -460,7 +475,7 @@ The SDK is probably exporting over gRPC to an HTTP endpoint, or to `localhost`. 
 :::
 
 :::details The collector logs `Exporting failed` with `413`
-A batch is larger than the size limit. Lower the batch size, for example `send_batch_max_size: 1000` on the `batch` processor. If you self-host behind your own proxy, also check that proxy's body-size limit.
+A batch is larger than the size limit. Lower the batch size, for example `max_size: 1000` under `sending_queue.batch` on the exporter. If you self-host behind your own proxy, also check that proxy's body-size limit.
 :::
 
 :::details Data arrives under the wrong service, or under Unknown Service

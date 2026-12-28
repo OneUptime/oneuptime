@@ -11,7 +11,9 @@ import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import PermissionGate from "Common/UI/Utils/PermissionGate";
 import React, {
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -61,7 +63,6 @@ import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import AppLink from "../../../Components/AppLink/AppLink";
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
 import CloudResourceInventoryCards from "../../../Components/Cloud/CloudResourceInventoryCards";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import {
   CloudHealthAssessment,
@@ -87,6 +88,17 @@ import { isCloudHostVmType } from "Common/Types/Cloud/CloudHostLink";
 import { getCloudRightSizingProfile } from "Common/Types/Cloud/CloudRightSizing";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { canCloudResourceHaveSecurityEvents } from "Common/Utils/SecurityEvent/LogParsers/CloudAuditResources";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 /*
  * The Overview of a Cloud Resource - one a cloud connection lists from its
@@ -583,10 +595,12 @@ const CloudMonitoredResourceOverview: FunctionComponent<
           providerResourceId: r.providerResourceId,
           cloudEndpoints: r.cloudEndpoints,
         }) ? (
-          <ResourceSecurityCard
-            kind={SecurityConnectionKind.CloudResource}
-            modelId={modelId}
-          />
+          <Suspense fallback={<></>}>
+            <ResourceSecurityCard
+              kind={SecurityConnectionKind.CloudResource}
+              modelId={modelId}
+            />
+          </Suspense>
         ) : (
           <></>
         )}

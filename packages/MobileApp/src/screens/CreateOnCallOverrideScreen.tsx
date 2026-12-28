@@ -1239,20 +1239,20 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
                               borderColor: isSelected
                                 ? theme.colors.actionPrimary
                                 : theme.colors.borderDefault,
-                              backgroundColor: isSelected
-                                ? theme.colors.actionPrimary
-                                : pressed
-                                  ? theme.colors.backgroundTertiary
+                              backgroundColor: pressed
+                                ? theme.colors.backgroundTertiary
+                                : isSelected
+                                  ? theme.colors.cardAccent
                                   : theme.colors.backgroundElevated,
                             };
                           }}
                         >
                           <AppText
                             variant="subhead"
-                            weight="600"
+                            weight={isSelected ? "600" : "500"}
                             color={
                               isSelected
-                                ? theme.colors.textInverse
+                                ? theme.colors.actionPrimary
                                 : theme.colors.textPrimary
                             }
                           >

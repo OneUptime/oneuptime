@@ -91,7 +91,7 @@ Behåll de valda **Sonder** eller välj andra. En monitor utan sonder kontroller
 
 ### Välj hur ofta kontrollen körs
 
-Välj ett **Övervakningsintervall**, från **Varje minut** till **Varje vecka**. Monitorer av typen Syntetisk monitor, Anpassad JavaScript-kod och SSL-certifikat erbjuds intervall på 5 minuter eller längre.
+Välj ett **Övervakningsintervall**, från **Varje minut** till **Varje vecka**. Monitorer av typen Syntetisk monitor, Anpassad JavaScript-kod och SSL-certifikat erbjuds intervall på 5 minuter eller längre. En sond ger varje kontroll 90 % av intervallet: ett misslyckat försök görs om bara när det finns tid kvar för ett lika långt, och ett försök i en kontroll av typen Webbplats, API, Ping, IP, Port eller SSL-certifikat får bara den tid som är kvar när dess timeout är längre. En sond kontrollerar aldrig en monitor två gånger samtidigt: när en kontroll pågår längre än intervallet börjar nästa så snart den är klar.
 
 ### Skapa monitorn
 
@@ -103,6 +103,8 @@ Alla andra typer utom Manual skapas från steget **Kriterier**.
 ## Börja från en mall eller en länk
 
 En monitormall, och de länkar som skapar en monitor på andra ställen i OneUptime (på ett mätvärdesdiagram, en nätverksenhet eller en detekteringsregel), öppnar **Skapa monitor** med typen vald och resten ifylld. Klicka på **Ändra** för att välja en annan typ. En malls formulär använder samma typväljare: se [Monitormallar](/docs/monitor/monitor-templates).
+
+För att skapa en monitor till, lik en du har, klickar du på **Duplicera** i menyn på dess rad under **Monitorer**, eller på **Duplicera Monitor** på dess sida **Inställningar**. Kopian har originalets inställningar, beroenden och sonder, var och en på eller av som där. Den börjar med övervakningen avstängd, så att den inte larmar två gånger om samma problem. Ägare och kopplingen till en mall stannar hos originalet, och det gör även åtkomsten till [övervakningshemligheter](/docs/monitor/monitor-secrets): välj också kopian på varje hemlighet som dess kontroller använder.
 
 Varje monitortyp har en egen sida med sina inställningar, sina standardkriterier och exempel. Bra ställen att fortsätta till:
 

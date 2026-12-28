@@ -62,25 +62,28 @@ processors:
     attributes:
       - key: service.instance.id
         action: delete
-  batch: {}
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resource]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resource]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -215,7 +218,7 @@ az container create \
     "OTEL_EXPORTER_OTLP_HEADERS=x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN"
 ```
 
-`host` 偵測器的 `host.name`，也就是容器群組的主機名稱，會成為執行個體的名稱。sidecar Collector 在這裡同樣適用，因為容器群組會像 ECS 任務一樣執行多個容器：請使用 [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) 中 `detectors: [env]` 加上 `OTEL_RESOURCE_ATTRIBUTES` 的做法。如果它傳送帶有群組識別的 `container.cpu.utilization` 與 `container.memory.usage`，**CPU** 與 **記憶體** 圖格也會由它填入。
+`host` 偵測器的 `host.name`，也就是容器群組的主機名稱，會成為執行個體的名稱。Sidecar 收集器在這裡同樣適用，因為容器群組會像 ECS 任務一樣執行多個容器：請使用 [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) 中 `detectors: [env]` 加上 `OTEL_RESOURCE_ATTRIBUTES` 的做法。如果它傳送帶有群組識別的 `container.cpu.utilization` 與 `container.memory.usage`，**CPU** 與 **記憶體** 圖格也會由它填入。
 
 :::steps
 1. **Azure portal → Container Instances → + Create**。填寫 **Basics** 分頁：資源群組、名稱、區域與映像檔。

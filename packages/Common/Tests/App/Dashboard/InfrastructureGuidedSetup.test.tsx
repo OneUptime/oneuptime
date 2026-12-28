@@ -72,20 +72,36 @@ jest.mock(
       default: (props: {
         isBare?: boolean;
         onHostConnected?: (host: Host) => void;
+        onHostReporting?: (host: Host) => void;
       }) => {
+        const makeHost: () => Host = (): Host => {
+          const host: Host = new Host();
+          host._id = "11670000-0000-4000-8000-000000000101";
+          host.name = "prod-web-01";
+          return host;
+        };
+
         return (
           <div
             data-testid="mock-add-host-guide"
             data-bare={String(Boolean(props.isBare))}
           >
+            {/* The host's collector registers: no data yet. */}
+            <button
+              type="button"
+              data-testid="mock-host-registered-trigger"
+              onClick={() => {
+                props.onHostConnected?.(makeHost());
+              }}
+            >
+              Simulate host registered
+            </button>
+            {/* Its first data arrives. */}
             <button
               type="button"
               data-testid="mock-host-connected-trigger"
               onClick={() => {
-                const host: Host = new Host();
-                host._id = "11670000-0000-4000-8000-000000000101";
-                host.name = "prod-web-01";
-                props.onHostConnected?.(host);
+                props.onHostReporting?.(makeHost());
               }}
             >
               Simulate host connected
@@ -379,7 +395,18 @@ describe("InfrastructureGuidedSetup component", () => {
       "true",
     );
 
-    // Simulate host collector reporting first metrics.
+    /*
+     * Registered is not verified: a host whose config did not start
+     * registers and never reports, so the step stays open on the guide,
+     * whose last step says why.
+     */
+    fireEvent.click(screen.getByTestId("mock-host-registered-trigger"));
+    expect(
+      screen.queryByTestId("infrastructure-setup-summary-title"),
+    ).toBeNull();
+    expect(screen.getByTestId("mock-add-host-guide")).toBeInTheDocument();
+
+    // Its first metrics arrive: the step is done.
     fireEvent.click(screen.getByTestId("mock-host-connected-trigger"));
 
     await waitFor(() => {

@@ -1,6 +1,7 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import IconProp from "Common/Types/Icon/IconProp";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { AppVersion } from "Common/UI/Config";
 import SetupGuideCard, {
   SetupGuideFrameProps,
   SetupGuideRenderContext,
@@ -44,6 +45,8 @@ const KubernetesDocumentationCard: FunctionComponent<ComponentProps> = (
           apiKey: context.apiKey,
           platform: resolveKubernetesPlatform(context.option),
           clusterName: props.clusterName,
+          // Pin the chart version to the release this OneUptime runs (#13276).
+          serverVersion: AppVersion,
         });
       }}
       translations={KUBERNETES_DOCUMENTATION_TRANSLATIONS}

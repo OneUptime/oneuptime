@@ -91,9 +91,11 @@ De ernst staat vermeld voor gegevens met Beperkt, Vertrouwelijk, Intern en Openb
 | Kaartnummers worden leesbaar opgeslagen (`card-numbers-readable`) | Elke opslag behalve telemetrie | Er zijn volledige kaartnummers in leesbare vorm gevonden. PCI DSS eist dat ze onleesbaar zijn, waar ze ook worden opgeslagen. | Hoog / Hoog / Hoog / Hoog | Tokeniseer kaartnummers bij je betaalprovider, of versleutel ze op veldniveau, en verwijder de leesbare kopieën. |
 | Wachtwoorden worden als platte tekst opgeslagen (`plaintext-passwords`) | Elke opslag behalve telemetrie | Een wachtwoordveld bevat waarden die geen wachtwoordhashes zijn (bcrypt, argon2, scrypt of PBKDF2). | Kritiek / Kritiek / Kritiek / Kritiek | Hash wachtwoorden met bcrypt, scrypt of argon2, migreer de opgeslagen wachtwoorden, en laat elk account zijn wachtwoord opnieuw instellen. |
 | Productiegegevens zijn gekopieerd naar een niet-productieopslag (`production-data-in-non-production`) | Elke opslag behalve telemetrie | Waarden die in een productieopslag zijn gevonden, zijn ook hier gevonden, in een ontwikkel-, test- of stagingopslag. | Hoog / Gemiddeld / — / — | Vervang de kopie door gemaskeerde of synthetische gegevens, en verwijder de echte gegevens uit de niet-productieopslag. |
-| Gevoelige gegevens die 90 dagen niemand heeft gebruikt (`stale-sensitive-data`) | Elke opslag behalve telemetrie | De opslag bevat gevoelige gegevens en is 90 dagen niet gelezen of beschreven. | Gemiddeld / Laag / — / — | Bevestig dat de gegevens niet meer nodig zijn, en archiveer ze daarna met een bewaardatum, of verwijder ze. |
+| Gevoelige gegevens die 90 dagen niemand heeft gebruikt (`stale-sensitive-data`) | Elke opslag behalve telemetrie | De opslag bevat gevoelige gegevens, en in 90 dagen is geen service gezien die hem gebruikt. | Gemiddeld / Laag / — / — | Bevestig dat de gegevens niet meer nodig zijn, en archiveer ze daarna met een bewaardatum, of verwijder ze. |
 | Een nieuwe kolom bevat persoonsgegevens (`new-personal-data-column`) | Elke opslag behalve telemetrie | Een kolom die in de laatste 14 dagen is toegevoegd, heeft een naam die zegt dat ze persoonsgegevens bevat. | Hoog / Hoog / Gemiddeld / Gemiddeld | Bevestig dat de kolom deze gegevens hoort te bevatten, en leg vast waarom. Als dat niet zo is, verwijder de kolom of stop met ernaar schrijven. |
 | Niemand is eigenaar van deze gevoelige opslag (`no-owner`) | Elke opslag | De opslag bevat gevoelige gegevens en heeft geen eigenaar. | Gemiddeld / Laag / — / — | Voeg een eigenaar toe op de pagina **Eigenaren** van de opslag, of een eigenaarsregel die bij zijn tags past. |
+
+Of een opslag nog wordt gebruikt, blijkt uit de traces van je services: de laatste aanroep ervan die ze tonen, is de **Laatste activiteit** op het **Overzicht** van de opslag. `stale-sensitive-data` kan het niet bepalen voor een opslag waarvan nog nooit een aanroep door een service is gezien, en voor geen enkele opslag als je traces een week lang geen aanroep van een database of een externe host hebben getoond.
 
 ### Telemetrie
 
@@ -250,7 +252,7 @@ Feiten vormen een groep, nooit OneUptime AI. Problemen van één controle, op ge
 | Wie ze aanmaakte | De identiteit die ze volgens het wijzigingslogboek van de cloud aanmaakte, voor opslag waarvan de tags niets noemen dat ze maakte |
 | Een naampatroon | Een deel van hun namen dat weinig andere opslag heeft, zoals `static-site-*` |
 
-Een groep bevat minstens twee problemen, een probleem zit in hoogstens één groep, en een probleem blijft in zijn groep zolang zijn opslag het feit van de groep deelt. Zolang **Aan nieuwe problemen werken** aan staat onder **Gegevensbeveiliging → AI**, geeft OneUptime AI elke groep een naam uit haar feiten, zoals 'de module static-site zet toegangslogboeken uit', en een naam die iets zegt wat de feiten niet zeggen, wordt niet bewaard. Anders krijgt een groep de naam van haar feit.
+Een groep bevat minstens twee problemen, een probleem zit in hoogstens één groep, en een probleem blijft in zijn groep zolang zijn opslag het feit van de groep deelt. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Zolang **Aan nieuwe problemen werken** aan staat onder **Gegevensbeveiliging → AI**, geeft OneUptime AI elke groep een naam uit haar feiten, zoals 'de module static-site zet toegangslogboeken uit', en een naam die iets zegt wat de feiten niet zeggen, wordt niet bewaard. Anders krijgt een groep de naam van haar feit.
 
 **Oorzaak oplossen** bij een groep zegt wat het wijzigt, wat het weglaat en waarom, voordat er iets verandert:
 
@@ -283,7 +285,7 @@ De lijst bevat de bevindingen die de controle telt: die minstens gemiddeld zeker
 **Gegevensbeveiliging → Instellingen → Controles** somt elke controle per groep op, met waar ze naar zoekt en de ernst die een falen krijgt voor elke gevoeligheid. Elke controle kan voor het project worden afgesteld, en elke wijziging wordt meteen opgeslagen:
 
 - **De schakelaar** zet de controle uit, als die niet past bij hoe je werkt. De openstaande en geaccepteerde problemen ervan worden opgelost, en zeggen dat de controle niet meer draait.
-- **De ernst** is standaard **Op gevoeligheid**, of één ernst die elk falen van de controle krijgt, wat de opslag ook bevat.
+- **De ernst** is standaard **Op gevoeligheid**, of één ernst die elk falen van de controle krijgt, wat de opslag ook bevat. Die geldt ook voor de open problemen van de controle, en een probleem dat er kritiek door wordt, start dan zijn zaak en zijn waarschuwing (zie [Integraties van Gegevensbeveiliging](/docs/data-security/integrations)).
 
 Om een controle op één opslag stil te zetten, accepteer je het risico op het probleem van die opslag, of markeer je het probleem als geen probleem. Is de bevinding onjuist, in plaats van een probleem dat er niet toe doet, markeer dan liever de bevinding als niet gevoelig (zie [Gevoelige gegevenstypen](/docs/data-security/data-types#niet-gevoelig-en-nooit-gevoelig)).
 

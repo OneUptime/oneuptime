@@ -1,6 +1,9 @@
 import PageComponentProps from "../PageComponentProps";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import { Green, Yellow } from "Common/Types/BrandColors";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -9,6 +12,7 @@ import Text from "Common/Types/Text";
 import { VoidFunction } from "Common/Types/FunctionTypes";
 import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Card from "Common/UI/Components/Card/Card";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -430,6 +434,31 @@ const Settings: FunctionComponent<ComponentProps> = (
             },
           ]}
         />
+      ) : (
+        <></>
+      )}
+
+      {!isLoading ? (
+        <div className="mt-5" data-testid="invoices-metered-billing-note">
+          <Card
+            title="Understanding Metered Line Items"
+            description="Telemetry ingest is billed in $0.01 units from GB ingested and retention days (pro-rated from $0.10/GB for 15-day retention, 7-day minimum). Inspect usage or set daily caps."
+            buttons={[
+              {
+                title: "View Telemetry Usage & Budgets",
+                buttonStyle: ButtonStyleType.NORMAL,
+                icon: IconProp.ChartBar,
+                onClick: () => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.SETTINGS_USAGE_HISTORY] as Route,
+                    ),
+                  );
+                },
+              },
+            ]}
+          />
+        </div>
       ) : (
         <></>
       )}

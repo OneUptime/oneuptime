@@ -79,7 +79,19 @@ export const getPublicResourceGridMatrixWidthInRem: (
   );
 };
 
-// The stack's variant: the grid's box is no wider than its matrix needs.
+/*
+ * The stack's variant: the grid's box is no wider than its matrix needs.
+ *
+ * Its classes, and the matrix's below, are put together from the count of
+ * columns, so the stylesheet is built with each a public grid can name, of
+ * up to 26 columns (RESOURCE_GRID_WIDEST_QUERY_IN_REM; Common/UI/
+ * esbuild-tailwind.js; Common/Tests/UI/
+ * TailwindRuntimeClassesGuard.test.ts holds them to it):
+ *
+ * tailwind-runtime-classes: [@container(max-width:{18.75..237.5..8.75}rem)]:{block,hidden,grid,grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))],-ms-px,border-b,last:border-b-0,static,col-span-full,border-b-0,border-s,border-e-0}
+ * tailwind-runtime-classes: [@container(max-width:{18.75..237.5..8.75}rem)]:{py-2.5,flex,items-center,justify-between,gap-3,min-h-[2.75rem],border-t,px-4,text-start,items-end,px-0,py-0}
+ * tailwind-runtime-classes: [@container_not_(max-width:{18.75..237.5..8.75}rem)]:hidden
+ */
 export const getPublicResourceGridStackVariant: (
   columnCount: number,
 ) => string = (columnCount: number): string => {

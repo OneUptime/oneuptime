@@ -2,12 +2,19 @@ import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import AggregationIntervalUtil from "Common/Types/BaseDatabase/AggregationIntervalUtil";
+import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
 import {
   fillValueWidgetSeriesGaps,
+  getMeanOfValues,
   getValueWidgetSeries,
+  getValueWidgetTrend,
   ValueWidgetPoint,
   ValueWidgetReduce,
+  ValueWidgetTrend,
 } from "Common/Utils/Dashboard/ValueWidgetSeries";
+import getPerSecondPoints, {
+  MetricPerSecondPoint,
+} from "Common/Utils/Metrics/MetricPerSecond";
 
 /*
  * Pure, React-free data helpers for the value widget. Kept out of the .tsx so
@@ -188,6 +195,142 @@ export function getMetricValueWidgetSparkline(data: {
       endDate: data.window.endDate,
     }),
   });
+}
+
+// The time range a widget's results were asked for.
+export interface MetricValueWidgetWindow {
+  startDate: Date;
+  endDate: Date;
+}
+
+export interface MetricValueWidgetReading {
+  // The big number, or null when there is nothing to reduce.
+  value: number | null;
+  // What the sparkline draws, oldest first.
+  points: Array<ValueWidgetPoint>;
+  // The arrow: the second half of the time range against the first.
+  trend: ValueWidgetTrend | null;
+}
+
+export interface GetMetricValueWidgetReadingData {
+  results: Array<AggregatedResult>;
+  aggregationType: AggregationType;
+  // "Convert to per-second rate" (MetricQueryConfigData.transformAsRate).
+  isPerSecond: boolean;
+  // The trend splits THIS range in half. None before the first answer.
+  window: MetricValueWidgetWindow | null;
+}
+
+// The number, the line and the arrow of the values as they were aggregated.
+function getMeasuredReading(
+  data: GetMetricValueWidgetReadingData,
+): MetricValueWidgetReading {
+  return {
+    value: aggregateValues(
+      getNumericValues(collectDataPoints(data.results)),
+      data.aggregationType,
+    ),
+    points: getMetricValueWidgetSparkline({
+      results: data.results,
+      aggregationType: data.aggregationType,
+      window: data.window,
+    }),
+    /*
+     * Each half is reduced the way the big number is - the sum of each half
+     * for a sum or a count, the mean of each for an average - over the
+     * buckets that had a reading, not the drawn zeros: a half of the range
+     * with none still has nothing to compare (getValueWidgetTrend).
+     */
+    trend: data.window
+      ? getValueWidgetTrend({
+          points: getMetricValueWidgetSeries(
+            data.results,
+            data.aggregationType,
+          ),
+          reduce: getMetricValueWidgetReduce(data.aggregationType),
+          isAdditive: isAdditiveAggregation(data.aggregationType),
+          windowStart: data.window.startDate,
+          windowEnd: data.window.endDate,
+          // The interval the server bucketed this window at.
+          bucketWidthMs: getMetricValueWidgetBucketWidthMs(data.window),
+        })
+      : null,
+  };
+}
+
+function toPerSecond(
+  points: Array<ValueWidgetPoint>,
+  measuredPer: AggregationInterval | undefined,
+): Array<ValueWidgetPoint> {
+  return getPerSecondPoints({
+    points: points.map((point: ValueWidgetPoint): MetricPerSecondPoint => {
+      return { x: point.timestamp, y: point.value };
+    }),
+    measuredPer: measuredPer,
+  }).map((point: MetricPerSecondPoint): ValueWidgetPoint => {
+    return { timestamp: point.x, value: point.y };
+  });
+}
+
+/*
+ * What the widget shows of its results: the number, its line and its arrow.
+ *
+ * Converted to a per-second rate, the Sum and the Count of a histogram are
+ * what was measured over the whole range, divided by its length: nothing
+ * measured is 0 per second, since the server names the steps
+ * (AggregatedResult.measuredPer) only for a metric that did report. Anything
+ * else is a counter's reading, and the number is how fast it grew, on
+ * average.
+ */
+export function getMetricValueWidgetReading(
+  data: GetMetricValueWidgetReadingData,
+): MetricValueWidgetReading {
+  const measured: MetricValueWidgetReading = getMeasuredReading(data);
+  const range: MetricValueWidgetWindow | null = data.window;
+
+  if (!data.isPerSecond || !range) {
+    return measured;
+  }
+
+  const measuredPer: AggregationInterval | undefined =
+    data.results[0]?.measuredPer;
+  const seconds: number =
+    (range.endDate.getTime() - range.startDate.getTime()) / 1000;
+
+  if (measuredPer && seconds > 0) {
+    return {
+      value: (measured.value ?? 0) / seconds,
+      points: toPerSecond(measured.points, measuredPer),
+      trend: measured.trend
+        ? {
+            ...measured.trend,
+            firstHalfValue: measured.trend.firstHalfValue / (seconds / 2),
+            secondHalfValue: measured.trend.secondHalfValue / (seconds / 2),
+          }
+        : null,
+    };
+  }
+
+  const growth: Array<ValueWidgetPoint> = toPerSecond(
+    getMetricValueWidgetSeries(data.results, data.aggregationType),
+    undefined,
+  );
+
+  return {
+    value: getMeanOfValues(
+      growth.map((point: ValueWidgetPoint): number => {
+        return point.value;
+      }),
+    ),
+    points: growth,
+    trend: getValueWidgetTrend({
+      points: growth,
+      reduce: getMeanOfValues,
+      windowStart: range.startDate,
+      windowEnd: range.endDate,
+      bucketWidthMs: getMetricValueWidgetBucketWidthMs(range),
+    }),
+  };
 }
 
 /*

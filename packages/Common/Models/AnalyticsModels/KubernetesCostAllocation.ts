@@ -4,10 +4,12 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import Route from "../../Types/API/Route";
 import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { mapKeysDefaultExpression } from "../../Types/AnalyticsDatabase/MapKeysColumn";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import {
@@ -240,6 +242,14 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
 
     const podNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "podName",
+      /*
+       * A pod's name ends in hashes no two pods share: ZSTD(1) keeps it in
+       * 59% of what LZ4 did, the node's name in 42% and the provider id in
+       * 57% (#12232). The names a cluster, a namespace or a controller repeats
+       * over its rows stay on LZ4, which keeps them smaller
+       * (TelemetryColumnCodecs.test.ts lists them).
+       */
+      codec: { codec: "ZSTD", level: 1 },
       title: "Pod Name",
       description: "Name of the pod, when the row is pod- or container-level.",
       required: true,
@@ -274,6 +284,7 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
 
     const nodeNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "nodeName",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Node Name",
       description: "Node the workload ran on during the window.",
       required: true,
@@ -294,6 +305,7 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
 
     const providerIdColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "providerId",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Provider ID",
       description:
         "Cloud provider instance identifier of the node, when known.",
@@ -331,6 +343,7 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
       description: "Label keys extracted from labels",
       required: true,
       defaultValue: [],
+      defaultExpression: mapKeysDefaultExpression("labels"),
       type: TableColumnType.ArrayText,
       skipIndex: {
         name: "idx_label_keys",
@@ -811,9 +824,19 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
        * filters by cluster or fans out across all of a project's clusters).
        */
       shardingKey: "cityHash64(projectId, kubernetesClusterId)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts: retention is set per cluster, and one day
+       * holds every project's clusters. With the setting the longest-lived
+       * row of a part kept the rest of the day on disk as long (#12219).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      /*
+       * Rows expire one at a time, rounded up to the midnight after their
+       * retentionDate. That counts from the window's start, the time the
+       * table is partitioned on, so a day's windows of one retention go
+       * together. See RetentionTtl.
+       */
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_DAY,
       defaultSortColumn: "windowStart",
     });
   }

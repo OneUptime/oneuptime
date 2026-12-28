@@ -101,9 +101,6 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
-  batch:
-    send_batch_size: 512
-    timeout: 5s
   resource:
     attributes:
       - key: iot.fleet.name
@@ -118,12 +115,18 @@ exporters:
     endpoint: "https://oneuptime.com/otlp"
     headers:
       "x-oneuptime-token": "YOUR_TELEMETRY_INGESTION_TOKEN"
+    sending_queue:
+      sizer: items
+      queue_size: 50000
+      batch:
+        flush_timeout: 5s
+        min_size: 512
 
 service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [resource, batch]
+      processors: [resource]
       exporters: [otlphttp]
 ```
 
@@ -145,7 +148,7 @@ docker run -d \
   -p 4317:4317 \
   -p 4318:4318 \
   -v $(pwd)/config.yaml:/etc/otelcol-contrib/config.yaml:ro \
-  otel/opentelemetry-collector-contrib:0.165.0 \
+  otel/opentelemetry-collector-contrib:0.167.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 @tab otelcol-contrib
@@ -195,7 +198,7 @@ OneUptime اعتبارنامه‌های نادرست را در CONNECT با کد
 
 ### تشخیص آفلاین با Last Will
 
-یک MQTT Last Will روی `oneuptime/<fleet>/<device>/status` با محموله `offline` ثبت کنید. اگر دستگاه از کار بیفتد یا از شبکه بیرون بیفتد، OneUptime همان لحظه که نشستش پایان می‌یابد `iot_device_up = 0` را برایش منتشر می‌کند، که الگوی هشدار آماده Device Offline را برمی‌انگیزد و دستگاه را بدون هیچ پرسشی در موجودی از کار افتاده علامت می‌زند. پس از وصل شدن، `online` را در همان تاپیک منتشر کنید تا دستگاه دوباره فعال نشان داده شود. هر خوانشی که دستگاه منتشر می‌کند هم به‌عنوان فعال بودن به حساب می‌آید، پس دستگاهی که پیوسته خوانش می‌فرستد بی‌آنکه دوباره وضعیتش را منتشر کند فعال می‌ماند.
+یک MQTT Last Will روی `oneuptime/<fleet>/<device>/status` با محموله `offline` ثبت کنید. اگر دستگاه از کار بیفتد یا از شبکه بیرون بیفتد، OneUptime همان لحظه که نشستش پایان می‌یابد `iot_device_up = 0` را برایش منتشر می‌کند، که الگوی هشدار آماده Device Offline را برمی‌انگیزد و دستگاه را بدون هیچ پرسشی در موجودی از کار افتاده علامت می‌زند. اگر دستگاه تا آن زمان با همین Last Will دوباره وصل شده باشد، آفلاین گزارش نمی‌شود. پس از وصل شدن، `online` را در همان تاپیک منتشر کنید تا دستگاه دوباره فعال نشان داده شود. هر خوانشی که دستگاه منتشر می‌کند هم به‌عنوان فعال بودن به حساب می‌آید، پس دستگاهی که پیوسته خوانش می‌فرستد بی‌آنکه دوباره وضعیتش را منتشر کند فعال می‌ماند.
 
 ### نمونه‌ها
 
@@ -245,28 +248,41 @@ client.on("connect", () => {
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
 ### محدودیت‌ها و تحویل
 
 - نقطه پایانی فقط خوانش‌ها را می‌پذیرد: اشتراک‌ها رد می‌شوند (یک شکست SUBACK)، و پیام‌های retained نگه داشته نمی‌شوند.
+- نقطه پایانی با MQTT 3.1 و 3.1.1 کار می‌کند. کلاینتی که روی MQTT 5 تنظیم شده باشد در CONNECT با کد بازگشت ۱ رد می‌شود (unacceptable protocol version).
+- به هر کلاینت یک شناسه کلاینت جداگانه بدهید: وقتی کلاینتی وصل می‌شود، اتصال قدیمی‌تری که همان شناسه را دارد بسته می‌شود.
 - دریافت دست‌کم یک‌باره است. QoS 1 را به کار ببرید تا OneUptime هر انتشار را تأیید کند؛ فرستادن دوباره با QoS 1 یا 2 پس از گم شدن یک تأیید می‌تواند نقطه‌های داده تکراری بسازد.
 - انتشاری بیش از 128 KB، یا با بیش از ۱۰۰ متریک، کنار گذاشته می‌شود، و بسته‌ای که بیش از این اعلام کند اتصال را می‌بندد.
+- از `attributes` یک محموله حداکثر ۲۰ مورد نگه داشته می‌شود. موردی که نامش بیش از ۲۵۶ نویسه باشد کنار گذاشته می‌شود، و مقدار بلندتر در ۲۵۶ نویسه بریده می‌شود. OneUptime این را در لاگ ثبت نمی‌کند.
 - انتشاری بیرون از این تاپیک‌ها، یا با محموله بدشکل، پذیرفته و کنار گذاشته می‌شود، چون MQTT 3.1.1 خطایی برای هر پیام ندارد. OneUptime هشداری با دلیل آن در لاگ می‌نویسد (`MQTT: dropped publish to …`).
 - روی نقطه پایانی WebSocket، keepalive در MQTT را زیر ۵ دقیقه نگه دارید. ingress یک WebSocket را که ۳۰۰ ثانیه بیکار بماند می‌بندد، که Last Will و یک هشدار نادرست Device Offline را برمی‌انگیزد. پیش‌فرض‌های کتابخانه‌های کلاینت (۶۰ ثانیه برای `mqtt` و `paho-mqtt`) مناسب‌اند، و نقطه پایانی TCP چنین محدودیتی ندارد.
 
@@ -332,11 +348,11 @@ exporters:
 :::
 
 :::details اتصال MQTT با "bad username or password" رد می‌شود
-OneUptime اعتبارنامه‌های نادرست را در CONNECT با کد بازگشت ۴ رد می‌کند. بررسی کنید که گذرواژه یک کلید دریافت داده معتبر است که غیرفعال یا منقضی نشده، یا برای یک دستگاه ثبت‌شده، راز اعتبارنامه است و **نام کاربری MQTT** آن نام کاربری است. کلیدهای مرورگر از راه MQTT رد می‌شوند.
+OneUptime اعتبارنامه‌های نادرست را در CONNECT با کد بازگشت ۴ رد می‌کند. بررسی کنید که گذرواژه یک کلید دریافت داده معتبر است که غیرفعال یا منقضی نشده، یا برای یک دستگاه ثبت‌شده، راز اعتبارنامه است و **نام کاربری MQTT** آن نام کاربری است. کلیدهای مرورگر از راه MQTT رد می‌شوند. روی یک نمونه خودمیزبان، لاگ OneUptime کلاینت و دلیل را نام می‌برد (`MQTT: CONNECT rejected for client …`).
 :::
 
 :::details دستگاه‌ها در حالی که کار می‌کنند آفلاین می‌شوند
-روی نقطه پایانی WebSocket، ingress اتصالی را که ۳۰۰ ثانیه بیکار بماند می‌بندد، که Last Will و یک هشدار نادرست Device Offline را برمی‌انگیزد. keepalive در MQTT را زیر ۵ دقیقه نگه دارید: پیش‌فرض‌های ۶۰ ثانیه‌ای کتابخانه‌های کلاینت مناسب‌اند.
+روی نقطه پایانی WebSocket، ingress اتصالی را که ۳۰۰ ثانیه بیکار بماند می‌بندد، که Last Will و یک هشدار نادرست Device Offline را برمی‌انگیزد. keepalive در MQTT را زیر ۵ دقیقه نگه دارید: پیش‌فرض‌های ۶۰ ثانیه‌ای کتابخانه‌های کلاینت مناسب‌اند. در `paho-mqtt` حلقهٔ شبکه را هم با `loop_start()` آغاز کنید: بدون آن keepalive فرستاده نمی‌شود، و OneUptime اتصالی را که یک‌ونیم برابر keepalive خود خاموش بماند پایان می‌دهد.
 :::
 
 :::details خوانش‌ها روی نمودارهای ناوگان دیده نمی‌شوند

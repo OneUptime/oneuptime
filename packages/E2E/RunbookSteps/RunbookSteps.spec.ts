@@ -225,13 +225,8 @@ async function tileBoxes(page: Page): Promise<Array<Box>> {
   const tiles: Locator = page
     .getByTestId("runbook-execution-tiles")
     .locator(":scope > div");
-  const boxes: Array<Box> = [];
 
-  for (let index: number = 0; index < (await tiles.count()); index++) {
-    boxes.push(await boxOf(tiles.nth(index)));
-  }
-
-  return boxes;
+  return await boxesInOneFrame(await tiles.all());
 }
 
 test.describe("a runbook's steps, at a laptop's width", () => {

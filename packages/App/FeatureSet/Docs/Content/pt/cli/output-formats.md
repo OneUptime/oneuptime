@@ -149,6 +149,7 @@ Registros e contagens vão para a saída padrão, e erros e avisos para a saída
 | Um `list` que não encontra nada | `No results found.` | `[]` |
 | Um `get` ou um `create` | Uma linha por campo | O registro |
 | Um `count` | O número | O número |
+| Um `count-by-group` | Uma linha por grupo, com sua contagem | `groups` e `hasMore` |
 | Um `update` | Uma linha vazia | `{}` |
 | Um `delete` | `Monitor <id> deleted successfully.` | O `_id` do registro e `"deleted": true` |
 | Um `acknowledge`, `resolve`, `start` ou `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | O `_id` do registro, a `action`, se ele mudou (`changed`) e o `state` dele |

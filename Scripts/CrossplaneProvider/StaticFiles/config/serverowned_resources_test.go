@@ -3,7 +3,8 @@ package config
 // What OneUptime keeps on resources other than monitors (#9985), through
 // their reconciles as serverowned_test.go drives a monitor's: an incident's
 // current state, which its state timeline moves; what a Kubernetes cluster's
-// agent reports and counts; and the end of a monitor status timeline row,
+// agent reports, and what it moves all day, which the kind leaves out
+// (#12475); and the end of a monitor status timeline row,
 // which only a create may give and the next status sets - the replacement
 // kind of fight.
 
@@ -90,13 +91,23 @@ func TestAKubernetesClustersAgentReportsAreOneUptimesAlone(t *testing.T) {
 	r.create("oneuptime_kubernetes_cluster", mg)
 	id := meta.GetExternalName(mg)
 
-	// The kind has them in status.atProvider alone: nothing to copy.
+	// Only OneUptime writes them: spec.forProvider has none of them.
 	for _, field := range []string{"NodeCount", "AgentVersion", "LastSeenAt", "OtelCollectorStatus"} {
 		if _, ok := reflect.TypeOf(v1alpha1.KubernetesClusterParameters{}).FieldByName(field); ok {
 			t.Errorf("spec.forProvider has %s, which only OneUptime writes", field)
 		}
-		if _, ok := reflect.TypeOf(v1alpha1.KubernetesClusterObservation{}).FieldByName(field); !ok {
-			t.Errorf("status.atProvider has no %s", field)
+	}
+	// The agent's version is in status.atProvider alone: nothing to copy.
+	// What the agent moves all day - when it was last seen, its collector's
+	// status, the cluster's node count - the kind leaves out since #12475
+	// (volatile in the spec), as the Terraform resource does: no report is
+	// ever a change to it.
+	if _, ok := reflect.TypeOf(v1alpha1.KubernetesClusterObservation{}).FieldByName("AgentVersion"); !ok {
+		t.Error("status.atProvider has no AgentVersion")
+	}
+	for _, field := range []string{"NodeCount", "LastSeenAt", "OtelCollectorStatus"} {
+		if _, ok := reflect.TypeOf(v1alpha1.KubernetesClusterObservation{}).FieldByName(field); ok {
+			t.Errorf("status.atProvider has %s, which the agent moves all day", field)
 		}
 	}
 
@@ -119,9 +130,6 @@ func TestAKubernetesClustersAgentReportsAreOneUptimesAlone(t *testing.T) {
 	}
 	if updates := api.updates("kubernetes-cluster", id); len(updates) != 0 {
 		t.Errorf("the provider wrote to the cluster: %+v", updates)
-	}
-	if got := mg.Status.AtProvider.NodeCount; got == nil || *got != 4 {
-		t.Errorf("status.atProvider shows %v nodes, want 4", got)
 	}
 	if got := mg.Status.AtProvider.AgentVersion; got == nil || *got != "17.2.0" {
 		t.Errorf("status.atProvider shows the agent version %v, want 17.2.0", got)

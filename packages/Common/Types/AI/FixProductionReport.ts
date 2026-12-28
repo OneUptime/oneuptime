@@ -27,6 +27,12 @@ export interface FixProductionReport {
   deployedAt?: string | undefined;
   deployedVersion?: string | undefined;
   deployedCommitSha?: string | undefined;
+  // Optional regressed-fix action fields (AI-authored PRs only, Issue #13180).
+  pullRequestId?: string | undefined;
+  canRevert?: boolean | undefined;
+  revertPullRequestUrl?: string | undefined;
+  revertAiRunId?: string | undefined;
+  round2AiRunId?: string | undefined;
 }
 
 function readText(value: unknown): string | undefined {
@@ -65,7 +71,7 @@ export function parseFixProductionReport(
     return undefined;
   }
 
-  return {
+  const report: FixProductionReport = {
     status,
     check,
     summary: readText(json["summary"]),
@@ -74,6 +80,38 @@ export function parseFixProductionReport(
     deployedVersion: readText(json["deployedVersion"]),
     deployedCommitSha: readText(json["deployedCommitSha"]),
   };
+
+  const pullRequestId: string | undefined = readText(json["pullRequestId"]);
+
+  if (pullRequestId) {
+    report.pullRequestId = pullRequestId;
+  }
+
+  if (typeof json["canRevert"] === "boolean") {
+    report.canRevert = json["canRevert"];
+  }
+
+  const revertPullRequestUrl: string | undefined = readText(
+    json["revertPullRequestUrl"],
+  );
+
+  if (revertPullRequestUrl) {
+    report.revertPullRequestUrl = revertPullRequestUrl;
+  }
+
+  const revertAiRunId: string | undefined = readText(json["revertAiRunId"]);
+
+  if (revertAiRunId) {
+    report.revertAiRunId = revertAiRunId;
+  }
+
+  const round2AiRunId: string | undefined = readText(json["round2AiRunId"]);
+
+  if (round2AiRunId) {
+    report.round2AiRunId = round2AiRunId;
+  }
+
+  return report;
 }
 
 export default FixProductionReport;

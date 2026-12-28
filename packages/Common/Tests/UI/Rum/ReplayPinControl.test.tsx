@@ -7,11 +7,28 @@ import {
   waitFor,
 } from "@testing-library/react";
 import * as React from "react";
-import { beforeEach, describe, expect, it, jest } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
 import ObjectID from "../../../Types/ObjectID";
 import { setDateDisplayLanguage } from "../../../Types/DateLanguage";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "../../App/Dashboard/SlowLoadHarness";
+import {
+  Deferred,
+  deferred,
+} from "../../App/Dashboard/TimeRangeZoomPageHarness";
 import { REPLAY_CONTROL_HEIGHT_CLASS } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUi";
 
 /*
@@ -99,6 +116,16 @@ beforeEach(() => {
   getListMock.mockReset();
   createMock.mockReset();
   deleteItemMock.mockReset();
+  /*
+   * The pending poll spreads each read by up to 10% either way (#12692);
+   * pinned at the middle, it reads exactly every 15 seconds.
+   */
+  tickOnTheInterval();
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 describe("ReplayPinControl initial load", () => {
@@ -493,6 +520,86 @@ describe("ReplayPinControl pending poll", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+/*
+ * #12692: a pending pin is read again only while its tab is shown. The
+ * poll ran on a setInterval of its own, 240 reads an hour in a tab left
+ * hidden - and a recording stays pending until about ten minutes after its
+ * last activity, so a pin made on a live session waits a long while.
+ */
+describe("ReplayPinControl pending poll while the tab is hidden", () => {
+  const MINUTE_MS: number = 60 * 1000;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("hidden for an hour it reads nothing; shown again, once at once, and again 15 seconds later", async () => {
+    getListMock.mockResolvedValue(listResult([pinRow()]));
+
+    renderControl();
+
+    expect(await screen.findByTestId("replay-pin-status")).toHaveTextContent(
+      PIN_PENDING_COPY,
+    );
+    expect(getListMock).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE_MS);
+    expect(getListMock).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("visible");
+    expect(getListMock).toHaveBeenCalledTimes(2);
+
+    await advance(PENDING_POLL_INTERVAL_MS - 1_000);
+    expect(getListMock).toHaveBeenCalledTimes(2);
+    await advance(1_000);
+    expect(getListMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId("replay-pin-status")).toHaveTextContent(
+      PIN_PENDING_COPY,
+    );
+  });
+
+  it("a read that outlasts the 15 seconds is left to land: no read starts on top of it", async () => {
+    getListMock.mockResolvedValueOnce(listResult([pinRow()]));
+
+    renderControl();
+
+    await screen.findByTestId("replay-pin-status");
+
+    const held: Deferred<unknown> = deferred<unknown>();
+    getListMock.mockImplementation(() => {
+      return held.promise;
+    });
+
+    await advance(PENDING_POLL_INTERVAL_MS);
+    expect(getListMock).toHaveBeenCalledTimes(2);
+
+    // A minute goes by while it runs: not a read among them.
+    await advance(MINUTE_MS);
+    expect(getListMock).toHaveBeenCalledTimes(2);
+
+    getListMock.mockResolvedValue(
+      listResult([pinRow({ materializedAt: new Date() })]),
+    );
+    await act(async () => {
+      held.resolve(listResult([pinRow()]));
+    });
+
+    // The next 15 seconds read once more, not the four it skipped.
+    await advance(PENDING_POLL_INTERVAL_MS);
+    expect(getListMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId("replay-pin-status")).toHaveTextContent("Pinned");
+
+    // Protected now: nothing is pending, so nothing is read again.
+    await advance(10 * MINUTE_MS);
+    expect(getListMock).toHaveBeenCalledTimes(3);
   });
 });
 

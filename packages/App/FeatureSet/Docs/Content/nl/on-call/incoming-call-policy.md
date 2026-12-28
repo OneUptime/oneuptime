@@ -29,9 +29,9 @@ flowchart TB
 | --- | --- |
 | Een Twilio-account, met de Account SID en het Auth Token ervan | De nummers en gesprekken van het beleid lopen erover, en Twilio brengt ze daarop in rekening. |
 | Het abonnement **Growth**, op OneUptime Cloud | Een project heeft het nodig voor een eigen Twilio-configuratie. |
-| Een OneUptime-server die Twilio kan bereiken, als u die zelf host | Twilio stuurt elk gesprek naar `https://<your host>/notification/incoming-call/voice`, en hoe elke belpoging afliep naar `https://<your host>/notification/incoming-call/dial-status/...`. |
+| Een OneUptime-server die Twilio kan bereiken, als u die zelf host | Twilio stuurt elk gesprek naar `https://<your host>/notification/incoming-call/voice`, hoe elke belpoging afliep naar `https://<your host>/notification/incoming-call/dial-status/...`, en dat een gesprek voorbij is naar `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** aan in het project | Het nummer van elke engineer wordt geverifieerd met een code die per sms wordt verstuurd. |
-| Een geverifieerd nummer voor elke engineer | Een regel laat alleen mensen overgaan die in het project een nummer voor inkomende oproepen hebben toegevoegd en geverifieerd. |
+| Een geverifieerd nummer voor elke engineer | Een regel laat een persoon overgaan op het nummer dat die persoon in het project voor inkomende oproepen heeft geverifieerd, of anders op het nummer dat die persoon voor bereikbaarheidsoproepen heeft geverifieerd. Wie geen van beide heeft, wordt overgeslagen. |
 
 ## Een beleid instellen
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Verbindt de<br/>beller door
 ```
 
-Een regel wordt overgeslagen, zonder iemand te laten overgaan, wanneer er op dit moment niemand voor kan worden gebeld: het schema ervan heeft niemand van dienst, de persoon heeft in dit project geen geverifieerd nummer voor inkomende oproepen, of is geen lid van het project meer. Heeft geen enkele regel iemand om te laten overgaan, dan hoort de beller het **Bericht bij niemand beschikbaar**. Staat **Gesprekken aannemen** uit, dan beantwoordt een beleid elk gesprek met "Sorry, this service is currently disabled." en hangt op.
+Een regel wordt overgeslagen, zonder iemand te laten overgaan, wanneer er op dit moment niemand voor kan worden gebeld: het schema ervan heeft niemand van dienst, de persoon heeft in dit project geen geverifieerd nummer, niet voor inkomende oproepen en ook niet voor bereikbaarheidsoproepen, of is geen lid van het project meer. Heeft geen enkele regel iemand om te laten overgaan, dan hoort de beller het **Bericht bij niemand beschikbaar**. Staat **Gesprekken aannemen** uit, dan beantwoordt een beleid elk gesprek met "Sorry, this service is currently disabled." en hangt op.
 
 OneUptime controleert de handtekening van Twilio bij elk verzoek met het Auth Token van de Twilio-configuratie, en weigert een verzoek dat het niet kan verifiëren.
 
@@ -142,7 +142,7 @@ Een nummer dat zijn gesprekken al ergens anders heen stuurt, meldt "Currently ha
 3. Klik op **Reserveren** naast een nummer en bevestig met **Reserveren**. Twilio brengt het nummer in rekening op uw Twilio-account.
 :::
 
-OneUptime stelt de voice-webhook van het nummer in op `https://<your host>/notification/incoming-call/voice`, opgebouwd uit `HOST` en `HTTP_PROTOCOL` op een zelfgehoste installatie. Om een beleid naar een ander Twilio-account te verhuizen, geeft u eerst de nummers ervan vrij: het account kan alleen wijzigen zolang het beleid er geen heeft.
+OneUptime stelt de voice-webhook van het nummer in op `https://<your host>/notification/incoming-call/voice` en de webhook voor wijzigingen van de gespreksstatus op `https://<your host>/notification/incoming-call/ended`, beide opgebouwd uit `HOST` en `HTTP_PROTOCOL` op een zelfgehoste installatie. Om een beleid naar een ander Twilio-account te verhuizen, geeft u eerst de nummers ervan vrij: het account kan alleen wijzigen zolang het beleid er geen heeft.
 
 Om een nummer vrij te geven, klikt u op **Nummer vrijgeven** ernaast en bevestigt u met **Nummer vrijgeven**.
 
@@ -151,12 +151,12 @@ Om een nummer vrij te geven, klikt u op **Nummer vrijgeven** ernaast en bevestig
 
 ## Telefoonnummers van engineers
 
-Een regel laat een persoon overgaan op het nummer dat die persoon in dit project voor inkomende oproepen heeft geverifieerd, en slaat iedereen over die er geen heeft. Iedereen voegt zijn eigen nummer toe:
+Een regel laat een persoon overgaan op het nummer dat die persoon in dit project voor inkomende oproepen heeft geverifieerd. Wie er geen heeft, wordt gebeld op het nummer dat voor bereikbaarheidsoproepen is geverifieerd, onder **Telefoonnummers voor oproepmeldingen**. Wie geen van beide heeft, wordt overgeslagen. Iedereen voegt zijn eigen nummer toe:
 
 :::steps
 1. Open **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers**. **Oproepen en gesprekken** is een sectie van het zijmenu die ingeklapt begint.
-2. Klik in de kaart **Telefoonnummers voor inkomende oproeproutering** op **Telefoonnummer voor inkomende oproeproutering toevoegen** en vul het nummer in met de landcode, zoals `+15551234567`.
-3. Vul de 6-cijferige code die OneUptime per SMS, in de taal waarin u OneUptime gebruikt, naar het nummer stuurt in onder **Verificatiecode**, en klik op **Verifiëren**. **Nieuwe code sturen** stuurt een nieuwe.
+2. De kaart **Telefoonnummer voor inkomende oproepen** zegt welke van uw telefoons overgaat. Klik op **Telefoonnummer toevoegen**, of op **Een ander nummer gebruiken** als nu uw nummer voor bereikbaarheidsoproepen overgaat, en vul het nummer in met de landcode, zoals `+15551234567`.
+3. Vul de 6-cijferige code die OneUptime per SMS, in de taal waarin u OneUptime gebruikt, naar het nummer stuurt in onder **Verificatiecode**, en klik op **Verifiëren**. **Nieuwe code sturen** stuurt een nieuwe. Een nummer dat u al voor bereikbaarheidsoproepen hebt geverifieerd, heeft geen code nodig.
 :::
 
 Iedereen kan één geverifieerd nummer per project hebben. Om het te wijzigen, verwijdert u eerst het oude nummer. Deze nummers staan los van de telefoonnummers onder **Meldingsmethoden**, die oproepen voor bereikbaarheidsdiensten gebruiken. Zie [Meldingsmethoden](/docs/notifications/notification-methods).
@@ -197,8 +197,8 @@ Elk gesprek staat op de pagina **Belogboeken** van het beleid, onder **Basis** i
 | **Gestart**, **Geëscaleerd** | Het gesprek loopt nog: het kwam binnen en een telefoon gaat over, of het ging naar een latere regel. |
 | **Voltooid** | Iemand nam op, en de beller werd doorverbonden. |
 | **Geen antwoord** | Elke escalatieregel is geprobeerd en niemand nam op. De beller hoorde uw **Bericht bij geen antwoord**. |
-| **Beller heeft opgehangen** | De beller hing op terwijl de telefoon van een engineer overging. |
-| **Mislukt** | Niemand kon worden gebeld: geen enkele escalatieregel had een dienstdoende gebruiker met een geverifieerd nummer voor inkomende oproepen (de beller hoorde uw **Bericht bij niemand beschikbaar**), of **Gesprekken aannemen** staat uit. |
+| **Beller heeft opgehangen** | De beller hing op voordat iemand opnam. |
+| **Mislukt** | Niemand kon worden gebeld: geen enkele escalatieregel had een dienstdoende gebruiker met een geverifieerd nummer voor inkomende oproepen of bereikbaarheidsoproepen (de beller hoorde uw **Bericht bij niemand beschikbaar**), of **Gesprekken aannemen** staat uit. |
 
 ## Gemiste oproepen
 
@@ -269,7 +269,11 @@ De berichten van een beleid zijn de velden `greetingMessage`, `noAnswerMessage` 
 :::
 
 :::details Het gesprek wordt aangenomen, maar niemand wordt gebeld
-Het belogboek zegt **Mislukt**. Controleer of **Gesprekken aannemen** aan staat in de **Instellingen** van het beleid, of het bereikbaarheidsschema van elke regel nu iemand van dienst heeft, en of de mensen die de regels laten overgaan een geverifieerd nummer hebben onder **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers**, in dit project. Regels bellen alleen leden van het project.
+Het belogboek zegt **Mislukt**. Controleer of **Gesprekken aannemen** aan staat in de **Instellingen** van het beleid, of het bereikbaarheidsschema van elke regel nu iemand van dienst heeft, en of de mensen die de regels laten overgaan een geverifieerd nummer hebben onder **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers** of, voor bereikbaarheidsoproepen, onder **Gebruikersinstellingen** > **Meldingsmethoden**, in dit project. Regels bellen alleen leden van het project.
+:::
+
+:::details Een beller hing op, en het belogboek zegt dat pas een dag later
+Het nummer is toegevoegd voordat OneUptime Twilio vroeg te melden dat een gesprek voorbij is. Open het nummer in de Twilio Console en zet **Call status changes** op `https://<your host>/notification/incoming-call/ended`, met HTTP POST. Zonder die instelling blijft een gesprek waarvan de beller ophangt terwijl een bericht wordt voorgelezen 26 uur lang op **Gestart** of **Geëscaleerd** staan. Daarna beëindigt OneUptime het in het belogboek en krijgen de eigenaren van het beleid bericht.
 :::
 
 :::details Gesprekken eindigen in de voicemail

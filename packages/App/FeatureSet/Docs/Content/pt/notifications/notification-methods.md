@@ -175,11 +175,11 @@ O endereço do seu webhook é guardado criptografado, e só você o lê de volta
 
 **SMS**, **Chamadas telefônicas**, **WhatsApp** e **Telegram** começam desativados em todo projeto novo, porque cada mensagem custa dinheiro: no OneUptime Cloud ela é paga com o saldo do projeto, e SMS e chamadas passam pela conta Twilio do próprio projeto quando a conta padrão os envia. E-mail, push, Slack, Microsoft Teams, Mattermost e webhooks estão sempre ativados.
 
-Enquanto um canal está desativado, ninguém no projeto pode adicionar um método nele: o cartão dele não tem botão de adicionar, e diz quem pode ativá-lo. Um Proprietário do projeto, um **Administrador de cobrança** ou alguém com **Manage Billing** o ativa, no cartão **Canais de notificação** em **Configurações do projeto → Notificações → Canais de notificação**. Um Administrador do projeto não pode. Em um OneUptime auto-hospedado, SMS e chamadas também precisam de uma conta Twilio ou de um gateway que você mesmo mantém, e o Telegram de um bot que o administrador do servidor conecta; veja [Integração do Twilio](/docs/self-hosted/twilio-integration) e [Gateway de SMS e chamadas](/docs/self-hosted/sms-and-call-gateway).
+Enquanto um canal está desativado, ninguém no projeto pode adicionar um método nele: o cartão dele não tem botão de adicionar, e diz quem pode ativá-lo. Um Proprietário do projeto, um **Administrador de cobrança** ou alguém com **Manage Billing** o ativa, no cartão **Canais de notificação** em **Configurações do projeto → Notificações → Canais de notificação**. Um Administrador do projeto não pode. Em um OneUptime auto-hospedado, SMS e chamadas também precisam de uma conta Twilio ou de um gateway que você mesmo mantém, e o Telegram de um bot que o administrador do servidor conecta; veja [Integração do Twilio](/docs/self-hosted/twilio-integration), [Gateway de SMS e chamadas](/docs/self-hosted/sms-and-call-gateway), [Integração com Telegram](/docs/self-hosted/telegram-integration) e [Integração com WhatsApp](/docs/self-hosted/whatsapp-integration).
 
 ## Exclua um método
 
-Clique em **Excluir** na linha do método. Excluir um método exclui todas as regras de plantão que o usam, então a caixa primeiro conta essas regras e nomeia qualquer gravidade que a exclusão deixaria sem nenhuma regra.
+Clique em **Excluir** na linha do método. Excluir um método exclui todas as regras de plantão que o usam, então a caixa primeiro conta essas regras e nomeia qualquer gravidade que a exclusão deixaria sem nenhuma regra. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## Solução de problemas
 

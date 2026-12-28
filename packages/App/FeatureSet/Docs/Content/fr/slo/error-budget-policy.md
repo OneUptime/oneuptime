@@ -1,12 +1,12 @@
 # Politique de budget d'erreur
 
-Une politique de budget d'erreur écrit ce que votre équipe s'est engagée à faire à mesure que le budget d'erreur d'un SLO diminue, par exemple examiner les changements risqués une fois la moitié dépensée, ou geler les mises en production une fois le budget épuisé. OneUptime place le SLO dans le palier de la politique que son budget a atteint, affiche l'engagement de l'équipe pour ce palier sur les pages du SLO, peut déclencher une alerte ou déclarer un incident quand le SLO entre dans un palier, publie chaque changement de palier dans les canaux Slack, Microsoft Teams ou Mattermost que vous choisissez, et indique à vos pipelines CI/CD s'ils doivent retenir les mises en production. C'est la pratique de politique de budget d'erreur du [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
+Une politique de budget d'erreur écrit ce que votre équipe s'est engagée à faire à mesure que le budget d'erreur d'un SLO diminue, par exemple examiner les changements risqués une fois la moitié dépensée, ou geler les mises en production une fois le budget épuisé. OneUptime place le SLO dans le palier de la politique que son budget a atteint, affiche l'engagement de l'équipe pour ce palier sur les pages du SLO, peut déclencher une alerte ou déclarer un incident quand le SLO entre dans un palier, publie chaque changement de palier dans les canaux Slack, Microsoft Teams, Mattermost ou Matrix que vous choisissez, et indique à vos pipelines CI/CD s'ils doivent retenir les mises en production. C'est la pratique de politique de budget d'erreur du [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
 
 :::cards
 - [Fonctionnement des paliers](#fonctionnement-des-paliers): Quel palier s'applique, et quand le SLO le quitte.
 - [Mettre en place une politique](#mettre-en-place-une-politique): Partir de la politique recommandée, ou écrire vos propres paliers.
 - [Alertes et incidents](#alertes-et-incidents): Alerter votre équipe quand le SLO entre dans un palier.
-- [Publier dans Slack, Microsoft Teams et Mattermost](#publier-dans-slack-microsoft-teams-et-mattermost): Prévenir un canal quand un SLO entre dans un palier ou change de statut, sans alerter personne.
+- [Publier dans Slack, Microsoft Teams, Mattermost et Matrix](#publier-dans-slack-microsoft-teams-mattermost-et-matrix): Prévenir un canal quand un SLO entre dans un palier ou change de statut, sans alerter personne.
 - [Barrière de déploiement](#barrière-de-déploiement): Retenir les mises en production dans la CI/CD tant qu'un palier gèle les déploiements.
 - [Lire le palier par l'API](#lire-le-palier-par-lapi): Vérifier le palier depuis la CI et des scripts.
 :::
@@ -93,7 +93,7 @@ Pour l'appliquer à plusieurs SLO à la fois, sélectionnez-les sur la page **SL
 - La **Vue d'ensemble** du SLO affiche le palier dans lequel il se trouve et ce que l'équipe s'est engagée à y faire, pour que chaque personne qui ouvre le SLO voie l'engagement qui s'applique maintenant. Tant que le palier gèle les déploiements, un badge rouge sous son nom indique depuis quand.
 - Le graphique **Consommation du budget d'erreur** trace une ligne libellée au seuil de chaque palier, à côté de celle du seuil à risque.
 - Le **Fil d'activité** du SLO publie chaque changement de palier : le palier que le SLO a quitté et celui où il est entré, le budget restant, ce que l'équipe s'est engagée à faire dans le nouveau palier, et si le changement a gelé les déploiements ou les a de nouveau autorisés.
-- Les canaux Slack, Microsoft Teams et Mattermost que nomment vos règles reçoivent la même publication : voir [Publier dans Slack, Microsoft Teams et Mattermost](#publier-dans-slack-microsoft-teams-et-mattermost).
+- Les canaux Slack, Microsoft Teams, Mattermost et Matrix que nomment vos règles reçoivent la même publication : voir [Publier dans Slack, Microsoft Teams, Mattermost et Matrix](#publier-dans-slack-microsoft-teams-mattermost-et-matrix).
 - Les **Journaux d'audit** du SLO enregistrent chaque changement de palier, ainsi que chaque gel des déploiements et chaque nouvelle autorisation, comme un changement fait par OneUptime lui-même, et ne les affichent donc qu'avec **Stocker les événements système** activé : voir [Activer les journaux d'audit](/docs/slo/feed-and-audit-logs#activer-les-journaux-daudit). L'ajout, la modification et la suppression d'un palier sont enregistrés au nom de la personne qui les a faits.
 - L'API de lecture du SLO renvoie le palier, et si les déploiements sont autorisés : voir [Lire le palier par l'API](#lire-le-palier-par-lapi) et [Barrière de déploiement](#barrière-de-déploiement).
 
@@ -128,14 +128,14 @@ SLO error budget policy: {{sloName}} — {{policyTier}}
 
 La description intégrée nomme le palier, compare le budget restant au seuil du palier et dit ce que l'équipe s'est engagée à y faire.
 
-## Publier dans Slack, Microsoft Teams et Mattermost
+## Publier dans Slack, Microsoft Teams, Mattermost et Matrix
 
-Une règle peut publier chaque changement de la politique de budget d'erreur d'un SLO dans les canaux Slack, Microsoft Teams ou Mattermost que lit votre équipe, sans alerter personne : quand le SLO entre dans un palier, revient à un palier moins grave ou sort de tous les paliers, et quand ses déploiements sont gelés ou de nouveau autorisés. Chaque règle choisit les SLO et les changements qu'elle publie, et une règle peut aussi publier les changements de statut du SLO : voir [Changements de statut](#changements-de-statut). Connectez d'abord l'espace de travail au projet : voir [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams) ou [Mattermost](/docs/workspace-connections/mattermost).
+Une règle peut publier chaque changement de la politique de budget d'erreur d'un SLO dans les canaux Slack, Microsoft Teams, Mattermost ou Matrix que lit votre équipe, sans alerter personne : quand le SLO entre dans un palier, revient à un palier moins grave ou sort de tous les paliers, et quand ses déploiements sont gelés ou de nouveau autorisés. Chaque règle choisit les SLO et les changements qu'elle publie, et une règle peut aussi publier les changements de statut du SLO : voir [Changements de statut](#changements-de-statut). Connectez d'abord l'espace de travail au projet : voir [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost) ou [Matrix](/docs/workspace-connections/matrix).
 
 :::steps
 ### Ouvrir la section Espace de travail des SLO
 
-Allez dans **SLO** → **Espace de travail** → **Slack**, **Microsoft Teams** ou **Mattermost**. La section **Espace de travail** ne liste que les espaces de discussion que votre projet a connectés.
+Allez dans **SLO** → **Espace de travail** → **Slack**, **Microsoft Teams**, **Mattermost** ou **Matrix**. La section **Espace de travail** ne liste que les espaces de discussion que votre projet a connectés.
 
 ### Créer une règle
 

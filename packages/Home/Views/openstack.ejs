@@ -53,50 +53,12 @@
             </div>
           </div>
 
-          <!-- Hero visual: the triage list -->
+          <!-- The product, on a stage -->
           <div class="mt-16 sm:mt-20">
-            <div class="relative mx-auto max-w-3xl">
-              <div class="rounded-xl bg-gray-900/5 p-1.5 ring-1 ring-gray-900/10">
-                <div class="rounded-lg bg-white shadow-lg overflow-hidden">
-                  <div class="bg-gray-50 px-5 py-3 flex items-center justify-between border-b border-gray-200">
-                    <div class="flex items-center gap-2">
-                      <%- include('./Partials/icons/openstack', {iconClass: 'h-4 w-4'}) %>
-                      <span class="text-sm text-gray-700 font-semibold">Needs attention</span>
-                    </div>
-                    <span class="text-xs text-gray-400">Example data</span>
-                  </div>
-                  <div class="divide-y divide-gray-100">
-                    <div class="flex items-center justify-between gap-3 px-4 py-3">
-                      <div class="min-w-0">
-                        <p class="truncate text-sm font-medium text-gray-900">Compute Service Down</p>
-                        <p class="truncate text-xs text-gray-500">nova-compute on compute-07 · RegionOne</p>
-                      </div>
-                      <span class="flex-shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset bg-rose-50 text-rose-700 ring-rose-200">Critical</span>
-                    </div>
-                    <div class="flex items-center justify-between gap-3 px-4 py-3">
-                      <div class="min-w-0">
-                        <p class="truncate text-sm font-medium text-gray-900">Storage Pool Warning</p>
-                        <p class="truncate text-xs text-gray-500">cinder pool ceph-ssd · 86% full</p>
-                      </div>
-                      <span class="flex-shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset bg-amber-50 text-amber-700 ring-amber-200">Warning</span>
-                    </div>
-                    <div class="flex items-center justify-between gap-3 px-4 py-3">
-                      <div class="min-w-0">
-                        <p class="truncate text-sm font-medium text-gray-900">Instance Stuck Building</p>
-                        <p class="truncate text-xs text-gray-500">web-canary · project payments · 41 min</p>
-                      </div>
-                      <span class="flex-shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset bg-amber-50 text-amber-700 ring-amber-200">Warning</span>
-                    </div>
-                    <div class="flex items-center justify-between gap-3 px-4 py-3">
-                      <div class="min-w-0">
-                        <p class="truncate text-sm font-medium text-gray-900">Router Without Active Agent</p>
-                        <p class="truncate text-xs text-gray-500">router-edge-2 · RegionTwo</p>
-                      </div>
-                      <span class="flex-shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset bg-rose-50 text-rose-700 ring-rose-200">Critical</span>
-                    </div>
-                  </div>
-                  <div class="bg-gray-50 px-5 py-3 text-xs text-gray-500 border-t border-gray-100">Everything else is fine, and one click shows it.</div>
-                </div>
+            <div class="relative mx-auto max-w-5xl rounded-[1.75rem] bg-gradient-to-b from-slate-100 via-slate-50 to-emerald-50/70 p-2 ring-1 ring-inset ring-gray-200/70 sm:p-6 lg:p-10">
+              <%# Drawn at its desktop width, and scaled down on smaller screens the way a screenshot would be. -%>
+              <div class="mx-auto w-[45rem] [zoom:0.4] sm:[zoom:0.75] md:[zoom:0.9] lg:w-auto lg:[zoom:1]">
+                <%- include('./Partials/home-mocks/mock-openstack') -%>
               </div>
             </div>
           </div>

@@ -2,7 +2,6 @@ import "@testing-library/jest-dom";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import * as React from "react";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import MonitorRecordEvidence from "../../../Server/Utils/Monitor/MonitorRecordEvidence";
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import IncomingMonitorRequest from "../../../Types/Monitor/IncomingMonitor/IncomingMonitorRequest";
 import WebhookVerificationProvider from "../../../Types/Monitor/IncomingMonitor/WebhookVerificationProvider";
@@ -238,11 +237,12 @@ describe("the request as the server keeps it for its readers", () => {
    * API hands it to the overview.
    */
   test("offers the link, and still keeps the signature masked", () => {
+    const confirmation: JSONObject = freshConfirmation();
     const readersCopy: IncomingMonitorRequest = JSON.parse(
       JSON.stringify(
-        MonitorRecordEvidence.toStoredLatestRequest({
-          request: request(freshConfirmation()),
-          keepResponseContent: true,
+        request({
+          ...confirmation,
+          Signature: "[REDACTED]",
         }),
       ),
     );
@@ -257,12 +257,11 @@ describe("the request as the server keeps it for its readers", () => {
   });
 
   test("of a monitor that keeps no request content offers nothing", () => {
-    overview(
-      MonitorRecordEvidence.toStoredLatestRequest({
-        request: request(freshConfirmation()),
-        keepResponseContent: false,
-      }),
-    );
+    overview({
+      ...request(freshConfirmation()),
+      requestBody: undefined,
+      requestHeaders: undefined,
+    });
 
     expect(notice()).not.toBeInTheDocument();
   });

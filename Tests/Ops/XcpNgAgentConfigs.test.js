@@ -42,6 +42,7 @@ const {
   RATE_TYPED_AS_COUNTER,
 } = require("./Fixtures/XcpNg/XenOrchestraScrape");
 const { entryForAgentDirectory } = require("./Utils/InstallScriptsCatalog");
+const { agentKindVersion } = require("./Utils/AgentKindVersion");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const AGENT_DIR = "agents/XcpNgAgent";
@@ -59,7 +60,6 @@ const PROCESSORS = [
   "resource",
   "transform/xen-orchestra",
   "filter/xcp-ng-pool-only",
-  "batch",
 ];
 
 function read(relativePath) {
@@ -315,7 +315,7 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
         { key: "pool_name", action: "delete" },
         {
           key: "oneuptime.agent.version",
-          value: composePin(),
+          value: agentKindVersion("XCP_NG_AGENT_VERSION"),
           action: "upsert",
         },
         { key: "service.name", action: "delete" },
@@ -324,7 +324,7 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
     });
     // Quoted, so YAML keeps it the version string the page compares.
     expect(configText()).toContain(
-      `      - key: oneuptime.agent.version\n        value: "${composePin()}"\n        action: upsert\n`,
+      `      - key: oneuptime.agent.version\n        value: "${agentKindVersion("XCP_NG_AGENT_VERSION")}"\n        action: upsert\n`,
     );
     // The Xen Orchestra's name, from inside an OTTL string (the next test).
     expect(config().processors["transform/xen-orchestra"]).toEqual({
@@ -414,9 +414,15 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
   });
 
   test("never splits a scrape across exports", () => {
-    const { batch } = config().processors;
-    expect(batch).toEqual({ timeout: "10s", send_batch_size: 8192 });
-    expect(configText()).toContain("deliberately NO send_batch_max_size");
+    const parsed = config();
+    expect(parsed.processors.batch).toBeUndefined();
+    expect(parsed.exporters.otlp_http.sending_queue.batch).toEqual({
+      sizer: "items",
+      flush_timeout: "10s",
+      min_size: 8192,
+      max_size: 0,
+    });
+    expect(configText()).toContain("deliberately 0 (no cap)");
   });
 
   test("runs one metrics pipeline, in the order each step needs, into OneUptime", () => {
@@ -431,17 +437,42 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
         exporters: ["otlp_http"],
       },
     });
-    // By its type, not the otlphttp alias collector 0.165.0 warns about.
+    /*
+     * By its type, not the otlphttp alias collector 0.165.0 warns about.
+     * Bounded as #11752 bounds the other agents' exporters, with a 64 MiB
+     * byte-sized queue and exporter-level batching (max_size 0 so each
+     * scrape stays whole, #18802).
+     */
     expect(parsed.exporters).toEqual({
       otlp_http: {
         endpoint: "${env:ONEUPTIME_URL}/otlp",
+        compression: "gzip",
+        timeout: "30s",
+        retry_on_failure: {
+          enabled: true,
+          initial_interval: "5s",
+          max_interval: "30s",
+          max_elapsed_time: "120s",
+        },
+        sending_queue: {
+          enabled: true,
+          num_consumers: 4,
+          sizer: "bytes",
+          queue_size: 67108864,
+          batch: {
+            sizer: "items",
+            flush_timeout: "10s",
+            min_size: 8192,
+            max_size: 0,
+          },
+        },
         headers: {
           "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
         },
       },
     });
     expect(parsed.processors.memory_limiter).toEqual({
-      check_interval: "5s",
+      check_interval: "1s",
       limit_mib: 512,
       spike_limit_mib: 128,
     });
@@ -531,6 +562,8 @@ describe("agents/XcpNgAgent/docker-compose.yml", () => {
       "XO_OPENMETRICS_SECRET=${XO_OPENMETRICS_SECRET}",
       "XO_NAME=${XO_NAME:-${XO_ADDRESS:-}}",
       "XO_TLS_SERVER_NAME=${XO_TLS_SERVER_NAME:-}",
+      // The Go runtime's, fixed at the memory limiter's limit (#12456).
+      "GOMEMLIMIT=512MiB",
     ]);
   });
 });
@@ -541,7 +574,9 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
   };
 
   test("runs the resource AI agent image only when its profile is on, hardened, as no root", () => {
-    expect(service().image).toBe("oneuptime/resource-ai-agent:release");
+    expect(service().image).toBe(
+      "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+    );
     // Named by .env, as the collector is: a second Xen Orchestra's agent
     // runs its AI agent under a name of its own.
     expect(service().container_name).toBe(
@@ -573,9 +608,8 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
       read_only: true,
       bind: { create_host_path: false },
     });
-    // The agent's own default (ONEUPTIME_AI_XO_CA_FILE), so the compose file sets none.
-    expect(read("agents/ResourceAIAgent/Executors/XcpNgExecutor.ts")).toContain(
-      `DEFAULT_XO_CA_FILE: string = "${CA_FILE_IN_CONTAINER}"`,
+    expect(read("agents/XcpNgAgent/otel-collector-config.yaml")).toContain(
+      `ca_file: ${CA_FILE_IN_CONTAINER}`,
     );
   });
 
@@ -617,14 +651,14 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
     ]);
   });
 
-  test("names only variables the agent reads", () => {
+  test("names only variables the agent and XCP-ng stack read", () => {
     const sources = [
-      "agents/ResourceAIAgent/Config.ts",
-      "agents/ResourceAIAgent/Executors/XcpNgExecutor.ts",
-      "agents/ResourceAIAgent/Common/Types/ResourceAiAgent/ResourceAiAccess.ts",
-      "agents/ResourceAIAgent/Common/Types/ResourceAiAgent/AiResourceType.ts",
-      "agents/ResourceAIAgent/Common/Types/AI/AgentAiSettings.ts",
-      "agents/ResourceAIAgent/Logger.ts",
+      "rust/crates/ou-agent/src/resource_ai.rs",
+      "rust/crates/ou-runtime/src/lib.rs",
+      "packages/Common/Types/ResourceAiAgent/ResourceAiAccess.ts",
+      "packages/Common/Types/ResourceAiAgent/AiResourceType.ts",
+      "packages/Common/Types/AI/AgentAiSettings.ts",
+      "agents/XcpNgAgent/otel-collector-config.yaml",
     ]
       .filter((file) => {
         return fs.existsSync(path.join(REPO_ROOT, file));
@@ -636,7 +670,11 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
       if (name.startsWith("ONEUPTIME_URL") || name.endsWith("_KEY")) {
         continue;
       }
-      expect({ name, read: sources.includes(`"${name}"`) }).toEqual({
+      expect({
+        name,
+        read:
+          sources.includes(`"${name}"`) || sources.includes(`\${env:${name}`),
+      }).toEqual({
         name,
         read: true,
       });

@@ -63,7 +63,7 @@ Every row carries `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneup
 
 ## Unused tables
 
-Every engine that counts reads says when each table was last read: PostgreSQL's scans, MySQL's performance_schema, SQL Server's seeks, scans and lookups, and the query history of Redshift, ClickHouse and Databricks. A read seen in your services' database spans counts too.
+Every engine that counts reads says when each table was last read: PostgreSQL's scans, MySQL's performance_schema, SQL Server's seeks, scans and lookups, and the query history of Redshift, ClickHouse and Databricks. A read seen in your services' database spans counts too. The samples that Data Security takes of a table do not count.
 
 **Unused Tables** lists the tables nobody has read for 90 days, biggest first, with when each was last written: a table still written but never read costs its writes and its storage. A counter of 0 at a table's first collection means it has not been read since the engine's statistics started, so an unused table shows as unused from the start.
 
@@ -87,7 +87,7 @@ A table's **Owners** tab names the people and teams it belongs to, and a table's
 
 You should not have to do this hundreds of times. **Owner Rules** and **Label Rules** apply to every table as it first appears, matched by its labels, or by a regular expression on its name, schema or database: everything in `finance` goes to the finance team, and everything named `*_pii` gets a label.
 
-A permission scoped to `Owned` reaches only the tables its holder or their teams own, with those tables' checks, activity and reported problems. Owning a database does not make someone an owner of its tables: use an owner rule to give a team a whole database. The **Overview**, **Issues** and the count beside **Overview** count and list only the tables such a permission reaches, as **Tables** and **Checks** do.
+A permission scoped to `Owned` reaches only the tables its holder or their teams own, with those tables' checks, activity and reported problems. Owning a database does not make someone an owner of its tables: use an owner rule to give a team a whole database. A permission scoped to `Owned` or to labels reaches the databases that hold a table it reaches: those it lists, opens, collects, stops watching and changes, and any other answers as a database the project does not have. Removing or deleting a database takes every table of it along, so it needs a permission that reaches all of them. The **Overview**, **Issues** and the count beside **Overview** count and list only the tables such a permission reaches, as **Tables** and **Checks** do.
 
 ## When an alert opens
 

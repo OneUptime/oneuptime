@@ -94,19 +94,22 @@ Genera una risposta testuale da un prompt e da un contesto JSON facoltativo. Il 
 | **Contesto**               | JSON facoltativo che invii di proposito. Viene aggiunto dopo un marcatore esplicito di fine messaggio e trattato come dati non attendibili.                     |
 | **Temperatura**           | Sotto **Altri campi**. La variabilità, da `0` a `1`; il valore predefinito è `0.2`, per un'automazione prevedibile. I modelli Claude attuali, Opus 4.7 e successivi e tutti i modelli Claude 5, scelgono da soli il proprio campionamento: OneUptime omette **Temperatura** dalle loro richieste, quindi su di loro non ha alcun effetto. |
 | **Numero massimo di token di output** | Sotto **Altri campi**. Da `1` a `4096`; il valore predefinito è `1024`.                                                                                          |
+| **Usa strumenti di osservabilità** | Sotto **Altri campi**. Disattivato per impostazione predefinita. Quando è attivo, il modello può eseguire query limitate di sola lettura su log, metriche, tracce, eccezioni, incidenti, SLO e modifiche recenti di questo progetto. |
+| **Numero massimo di passaggi** | Sotto **Altri campi** quando **Usa strumenti di osservabilità** è attivo. Da `1` a `15`; il valore predefinito è `5`. |
+| **Schema JSON di output** | Sotto **Altri campi**. Schema JSON facoltativo. Quando è impostato, la risposta viene analizzata e convalidata secondo lo schema e restituita in **Output strutturato**. |
 
 System Instructions, Prompt e il Context serializzato sono limitati insieme a 50.000 caratteri. Un'immagine incorporata in base64, come lo screenshot di un monitor sintetico nella descrizione di un incidente, viene sostituita da una breve nota come `[image omitted: PNG, 340 KB]` prima della misurazione, perché il modello legge testo, non immagini. Il log dell'esecuzione dice cosa è stato omesso. La richiesta al provider dura al massimo 60 secondi e viene tentata una sola volta. Per progetto possono girare contemporaneamente al massimo tre richieste di IA dei flussi di lavoro.
 
-Restituisce **Risposta** (il testo generato), **Provider** e **Modello** (cosa ha risposto), **Token totali** e **Token di completamento** (l'utilizzo riportato dal provider), **ID del log LLM** (la voce della chiamata nei log IA) ed **Errore**.
+Restituisce **Risposta** (il testo generato), **Output strutturato** (JSON convalidato quando **Schema JSON di output** è impostato), **Provider** e **Modello** (cosa ha risposto), **Token totali** e **Token di completamento** (l'utilizzo riportato dal provider), **Chiamate di strumenti** e **Passaggi usati** (uso degli strumenti di sola lettura e turni del modello), **ID del log LLM** (la voce della chiamata nei log IA) ed **Errore**.
 
-Collega **Successo** ai blocchi che usano la risposta, ed **Errore** a un'alternativa: gli errori di convalida, di accesso, del provider, di budget, di fatturazione e di timeout lo prendono tutti. Il blocco non invia strumenti, quindi il modello non può interrogare OneUptime, chiamare API o modificare dati da solo.
+Collega **Successo** ai blocchi che usano la risposta, ed **Errore** a un'alternativa: gli errori di convalida, di accesso, del provider, di budget, di fatturazione e di timeout lo prendono tutti. Per impostazione predefinita il blocco non invia strumenti; quando **Usa strumenti di osservabilità** è attivo, sono disponibili solo query OneUptime di sola lettura, quindi il modello non può modificare dati o chiamare API esterne da solo.
 
 > [!WARNING]
 > L'output del modello è testo non attendibile. Rivedilo prima che arrivi ai clienti, e non lasciare mai che un testo libero generato dall'IA decida da solo un'azione distruttiva. Vedi [Componenti IA](/docs/workflows/configuration#componenti-ia) per sapere cosa viene inviato al provider, cosa viene registrato e quanto costa.
 
 ## Slack
 
-Pubblica un messaggio in un canale Slack tramite un webhook in entrata.
+Pubblica un messaggio in un canale Slack tramite la connessione Slack del tuo progetto o un webhook in entrata.
 
 | Impostazione                   | Cosa fa                                                                                                                                                                                                      |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -116,7 +119,7 @@ Pubblica un messaggio in un canale Slack tramite un webhook in entrata.
 | **Nuovi tentativi** | In **Altri campi**, facoltativo. Numero di tentativi se la richiesta fallisce con un errore temporaneo (da 0 a 5). Predefinito: 0. |
 | **Ritardo ripetizione (ms)** | In **Altri campi**, facoltativo. Ritardo iniziale in millisecondi prima del primo nuovo tentativo (raddoppia a ogni tentativo). Predefinito: 1000. |
 
-**Successo** scatta quando Slack ha accettato il messaggio ed **Errore** quando l'ha rifiutato, con il motivo di Slack in **Errore**. Questi blocchi pubblicano tramite il webhook delle loro impostazioni, non tramite la connessione Slack del tuo progetto.
+**Successo** scatta quando Slack ha accettato il messaggio ed **Errore** quando l'ha rifiutato, con il motivo di Slack in **Errore**. Con un **Canale Slack connesso**, il blocco pubblica tramite la connessione Slack del tuo progetto; senza, tramite il webhook delle sue impostazioni.
 
 ## Microsoft Teams
 
@@ -126,7 +129,7 @@ Pubblica un messaggio in un canale di Microsoft Teams. Il blocco si chiama **Inv
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Team di Teams connesso** | Facoltativo. Un team dell'area di lavoro Microsoft Teams connessa, oppure un ID team, usato con un canale Teams connesso. |
 | **Canale Teams connesso** | Facoltativo. Un canale dell'area di lavoro Microsoft Teams connessa, oppure un nome o ID di canale. Lascia vuoto per usare un URL webhook in ingresso di Teams sotto. |
-| **URL del webhook in entrata di Teams** | Il webhook del canale in cui pubblicare, un URL `https` su `office.com`, `office365.com`, `logic.azure.com` o `environment.api.powerplatform.com`. La guida di Microsoft mostra come [crearne uno con i Workflows di Teams](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **URL del webhook in entrata di Teams** | Il webhook del canale in cui pubblicare, un URL `https` su `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` o `environment.api.powerplatform.com`. La guida di Microsoft mostra come [crearne uno con i Workflows di Teams](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Testo del messaggio**               | Il testo da inviare. Un messaggio più grande di quanto accetta un webhook in entrata (circa 12.000 caratteri, misurati come vengono inviati) viene tagliato e termina con "… (truncated — see OneUptime for the full text)".                     |
 | **Nuovi tentativi** | In **Altri campi**, facoltativo. Numero di tentativi se la richiesta fallisce con un errore temporaneo (da 0 a 5). Predefinito: 0. |
 | **Ritardo ripetizione (ms)** | In **Altri campi**, facoltativo. Ritardo iniziale in millisecondi prima del primo nuovo tentativo (raddoppia a ogni tentativo). Predefinito: 1000. |
@@ -170,7 +173,7 @@ Sotto **Altri campi**:
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Nickname IRC**                             | Chi invia il messaggio. Predefinito `OneUptime`. Se il nickname è occupato, il blocco lo prova con un trattino basso o un numero aggiunto, e poi con uno al posto dei suoi ultimi caratteri, per un server che non accetta nickname più lunghi. |
 | **Porta**                                 | La porta del server. Predefinita `6697`, o `6667` con **Disattiva TLS** attivo.                                                                                                                                      |
-| **Disattiva TLS**                          | Il blocco si collega via TLS e verifica il certificato del server. Attivalo solo per un server che non offre TLS; qualsiasi password viene allora inviata in chiaro. Per fidarsi di un certificato della tua autorità di certificazione, un'installazione self-hosted imposta invece `NODE_EXTRA_CA_CERTS`. |
+| **Disattiva TLS**                          | Il blocco si collega via TLS e verifica il certificato del server. Attivalo solo per un server che non offre TLS; qualsiasi password viene allora inviata in chiaro. Per fidarsi di un certificato della tua autorità di certificazione, un'installazione self-hosted imposta invece `TRUSTED_CA_CERTIFICATES_FILE` su Docker Compose, o `ssl.trustedCaBundle` su Kubernetes. Entrambi impostano `NODE_EXTRA_CA_CERTS` per OneUptime. |
 | **Chiave del canale**                          | La chiave di un canale che ne ha una (modalità `+k`).                                                                                                                                                              |
 | **Invia senza entrare**                 | Pubblica senza entrare nel canale, così il canale non vede il blocco entrare e uscire. Funziona solo dove il canale accetta messaggi dall'esterno (niente modalità `+n`).                                           |
 | **Password del server**                      | Una password che il server o il tuo bouncer chiedono al collegamento.                                                                                                                                             |
@@ -292,7 +295,7 @@ return {
 
 Un blocco successivo legge il titolo breve come `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Il codice viene eseguito in una sandbox con `args`, `console.log` (scritto nel log dell'esecuzione), `axios` per le richieste HTTP, `crypto` e `sleep`. Non ha file system né processo, e le sue richieste seguono le stesse regole sugli indirizzi del blocco API. Ha 5 secondi per impostazione predefinita; un'installazione self-hosted lo cambia con `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Il codice viene eseguito in una sandbox con `args`, `console.log` (scritto nel log dell'esecuzione), `axios` per le richieste HTTP, `crypto` e `sleep`. Non ha file system né processo, e le sue richieste seguono le stesse regole sugli indirizzi del blocco API. Ha 5 secondi per impostazione predefinita; un'installazione self-hosted lo cambia con `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Il linguaggio in sé è completo, a parte [ciò che manca di proposito](/docs/monitor/custom-code-monitor#moduli-disponibili-nello-script).
 
 **Successo** scatta con il **Valore** restituito, ed **Errore** quando il codice lancia un'eccezione o esaurisce il tempo, con il messaggio in **Errore**. Per script più pesanti, usa invece un [Runbook](/docs/runbooks/index).
 
@@ -722,7 +725,7 @@ Una query è sempre limitata al progetto in cui viene eseguito il flusso di lavo
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Una chiave che non è una colonna viene ignorata invece che rifiutata: il log dell'esecuzione nomina quelle scartate, quindi controlla lì quando un campo non arriva. **Campi da passare**, sui componenti Find e sui trigger, si sceglie da un elenco; il suo **Modifica come JSON** mostra le stesse chiavi di colonna con valori `true`: `{"_id": true, "name": true}`. I campi di un record collegato vanno sotto la sua chiave, come in `{"monitor": {"name": true}}`: `{"monitor": true}` trasmette solo il suo ID.
+Nei componenti Create, una chiave che non è una colonna viene omessa e il log dell'esecuzione la nomina, quindi controlla lì quando un campo non arriva. Un Update con una chiave del genere viene rifiutato, e il log dell'esecuzione nomina la chiave. **Campi da passare**, sui componenti Find e sui trigger, si sceglie da un elenco; il suo **Modifica come JSON** mostra le stesse chiavi di colonna con valori `true`: `{"_id": true, "name": true}`. I campi di un record collegato vanno sotto la sua chiave, come in `{"monitor": {"name": true}}`: `{"monitor": true}` trasmette solo il suo ID.
 
 I **Campi personalizzati** sono un'unica colonna, `customFields`, che contiene il valore di ogni campo personalizzato sotto il nome del campo. I componenti Update modificano solo i campi personalizzati che nomini, e tutti gli altri mantengono il loro valore:
 

@@ -141,6 +141,22 @@ describe("joining the reads", () => {
   });
 
   test("the Compose labels the agent copies onto readings name its project and service", () => {
+    // New agents (container_labels_to_resource_attributes -> container.label.<key>).
+    expect(
+      readContainerLabelsFromAttributes({
+        "resource.container.label.com.docker.compose.project": "shop",
+        "resource.container.label.com.docker.compose.service": "api",
+        "resource.container.label.com.example.secret": "ignored",
+        "resource.container.name": "shop-api-1",
+        "container.label.com.docker.compose.project":
+          "not a resource attribute",
+      }),
+    ).toEqual({
+      "com.docker.compose.project": "shop",
+      "com.docker.compose.service": "api",
+    });
+
+    // Older agents (deprecated container_labels_to_metric_labels -> bare <key>).
     expect(
       readContainerLabelsFromAttributes({
         "resource.com.docker.compose.project": "shop",
@@ -152,13 +168,27 @@ describe("joining the reads", () => {
       "com.docker.compose.project": "shop",
       "com.docker.compose.service": "api",
     });
+
+    // When both are present, container.label.<key> wins.
+    expect(
+      readContainerLabelsFromAttributes({
+        "resource.container.label.com.docker.compose.project": "new-shop",
+        "resource.com.docker.compose.project": "old-shop",
+      }),
+    ).toEqual({
+      "com.docker.compose.project": "new-shop",
+    });
+
     expect(readContainerLabelsFromAttributes({})).toBeNull();
 
     const readings: ContainerHostReadings = joinContainerHostReadings({
       metricPoints: {
         "container.cpu.utilization": [
           point("site-web-1", 1, 5, {
-            "resource.io.podman.compose.project": "site",
+            "resource.container.label.io.podman.compose.project": "site",
+          }),
+          point("legacy-web-1", 1, 5, {
+            "resource.io.podman.compose.project": "legacy",
           }),
         ],
       },
@@ -168,6 +198,9 @@ describe("joining the reads", () => {
     });
     expect(byName(readings, "site-web-1").labels).toEqual({
       "io.podman.compose.project": "site",
+    });
+    expect(byName(readings, "legacy-web-1").labels).toEqual({
+      "io.podman.compose.project": "legacy",
     });
   });
 

@@ -1,0 +1,219 @@
+//! Every migration of this release runs on a database that holds rows (#13041). One that fails on
+//! what a row holds, or on what it lacks, would else be found by the operator whose update stops.
+//!
+//! When a migration runs, each table has three rows: one with a value in every column, the same
+//! again under another id, and one with only what the table asks for. That goes for the tables
+//! and columns of the migrations before it too, which an operator may have used for months.
+
+use ou_db_pg::testing::any_record;
+use ou_db_pg::{run_schema_migrations, rust_schema_migrations, SqlMigration};
+use ou_schema_ir::find_pg_table;
+use ou_testkit::quote_pg_ident;
+use serde_json::{json, Map, Value};
+use sqlx::{AssertSqlSafe, PgPool};
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// A table with its columns: the name and type of each, and whether a row has to give it a value.
+type Table = (String, sqlx::types::Json<Vec<(String, String, bool)>>);
+
+/// The tables that the transaction `$1` or a later one made, or gave another column.
+const CHANGED_TABLES: &str = r#"
+    SELECT t.relname::text, json_agg(json_build_array(
+             c.attname, c.atttypid::regtype, c.attnotnull AND NOT c.atthasdef) ORDER BY c.attnum)
+    FROM pg_class t JOIN pg_attribute c ON c.attrelid = t.oid
+    WHERE t.relkind = 'r' AND t.relnamespace = 'public'::regnamespace
+      -- What the runner keeps for itself.
+      AND t.relname NOT IN ('migrations', 'ou_schema_migrations')
+      AND t.oid IN (SELECT attrelid FROM pg_attribute WHERE xmin::text::bigint >= $1)
+      AND c.attnum > 0 AND NOT c.attisdropped AND c.attidentity = '' AND c.attgenerated = ''
+    GROUP BY t.relname
+    ORDER BY t.relname"#;
+
+/// A value for a column that the schema does not describe.
+fn value_of(kind: &str, id: Uuid) -> Value {
+    match kind {
+        "uuid" => json!(id),
+        "boolean" => json!(true),
+        "bytea" => json!("\\x68656c6c6f"),
+        "smallint" | "integer" | "bigint" | "numeric" | "double precision" => json!(7),
+        "json" | "jsonb" => json!({ "key": "value" }),
+        "date" | "timestamp with time zone" => json!("2026-12-17T10:11:12.345Z"),
+        _ => match kind.strip_suffix("[]") {
+            Some(kind) => json!([value_of(kind, id)]),
+            None => json!(id.to_string()[..6]),
+        },
+    }
+}
+
+/// The rows that `table` gets the `round`th time.
+fn rows_of((table, columns): &Table, round: u128) -> Vec<Map<String, Value>> {
+    // Texts are the first letters of the id.
+    let id = |row: u128| Uuid::from_u128((round * 3 + row) << 104);
+    let row_with = |id: Uuid, is_held: fn(bool) -> bool| -> Map<String, Value> {
+        let described = find_pg_table(table)
+            .map(|table| any_record(table, id, id, |_| true))
+            .unwrap_or_default();
+        let columns = columns.iter().filter(|(name, _, is_asked_for)| {
+            name == "_id" || name != "deletedAt" && is_held(*is_asked_for)
+        });
+        let value = |(name, kind, _): &(String, String, bool)| {
+            let value = described.get(name).cloned();
+            (name.clone(), value.unwrap_or_else(|| value_of(kind, id)))
+        };
+        columns.map(value).collect()
+    };
+    let full = row_with(id(1), |_| true);
+    let mut twin = full.clone();
+    if let Some(of_twin) = twin.get_mut("_id") {
+        *of_twin = json!(id(2));
+    }
+    vec![full, twin, row_with(id(3), |is_asked_for| is_asked_for)]
+}
+
+/// Gives rows to the tables that `since` or a later transaction made or gave another column, and
+/// says how many those are. A row that the table has already, by one of its unique indexes, is
+/// left out.
+async fn fill(pool: &PgPool, since: i64, round: u128) -> TestResult<usize> {
+    let tables: Vec<Table> = sqlx::query_as(CHANGED_TABLES)
+        .bind(since)
+        .fetch_all(pool)
+        .await?;
+    // A row names records of tables that come after its own.
+    let mut sql = "BEGIN; SET LOCAL session_replication_role = replica;\n".to_string();
+    for table in &tables {
+        let name = quote_pg_ident(&table.0);
+        for row in rows_of(table, round) {
+            let columns: Vec<String> = row.keys().map(|column| quote_pg_ident(column)).collect();
+            let (columns, row) = (columns.join(", "), Value::Object(row).to_string());
+            sql.push_str(&format!(
+                "INSERT INTO {name} ({columns}) SELECT {columns} \
+                 FROM jsonb_populate_record(NULL::{name}, '{}') ON CONFLICT DO NOTHING;\n",
+                row.replace('\'', "''")
+            ));
+        }
+    }
+    sql.push_str("COMMIT");
+    sqlx::raw_sql(AssertSqlSafe(sql)).execute(pool).await?;
+    Ok(tables.len())
+}
+
+/// Runs `migrations` one after the other. Before each, the tables that were made or changed since
+/// the transaction `since` get rows. Says how many tables that were.
+async fn run_over_rows(
+    pool: &PgPool,
+    migrations: &[SqlMigration],
+    mut since: i64,
+) -> TestResult<usize> {
+    let mut filled = 0;
+    for (round, migration) in (0..).zip(migrations) {
+        filled += fill(pool, since, round).await?;
+        since = this_transaction(pool).await?;
+        run_schema_migrations(pool, std::slice::from_ref(migration)).await?;
+    }
+    filled += fill(pool, since, migrations.len() as u128).await?;
+    Ok(filled)
+}
+
+async fn this_transaction(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_current_xact_id()::text::bigint")
+        .fetch_one(pool)
+        .await
+}
+
+#[tokio::test]
+async fn every_migration_runs_on_a_database_with_rows() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_baseline_pool().await?);
+    // An earlier release of this server made them as it started.
+    sqlx::raw_sql(AssertSqlSafe(ou_jobs::schema_sql()))
+        .execute(&pool)
+        .await?;
+    let migrations = rust_schema_migrations();
+    let stops = |error| {
+        format!(
+            "{error}\nThe update of an operator who has such a row would stop here. Give the row \
+             what it lacks first, or leave out the rows that the statement cannot take."
+        )
+    };
+    let filled = run_over_rows(&pool, &migrations, 0).await.map_err(stops)?;
+    assert!(filled > 1_200, "only {filled} tables got rows");
+
+    // A run that was cut short, or a database that has the change from the Node release.
+    sqlx::query("DELETE FROM public.ou_schema_migrations")
+        .execute(&pool)
+        .await?;
+    let again = run_schema_migrations(&pool, &migrations).await;
+    let again = again.map_err(|error| format!("a second time: {error}"))?;
+    assert_eq!(again.applied.len(), migrations.len());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_migration_that_a_row_does_not_fit_is_named() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_baseline_pool().await?);
+    let made = r#"DROP TABLE IF EXISTS public."Note"; CREATE TABLE public."Note" (
+        "_id" uuid PRIMARY KEY, "title" text NOT NULL, "about" text, "steps" jsonb)"#;
+    let fits = "";
+    let cases = [
+        (
+            r#"ALTER TABLE public."Note" ADD COLUMN "order" integer"#,
+            fits,
+        ),
+        (
+            r#"ALTER TABLE public."Note" ADD COLUMN "order" integer NOT NULL DEFAULT 1"#,
+            fits,
+        ),
+        (
+            r#"ALTER TABLE public."Note" ADD COLUMN "order" integer NOT NULL"#,
+            r#"column "order" of relation "Note" contains null values"#,
+        ),
+        (
+            r#"ALTER TABLE public."Note" ADD CONSTRAINT "said" CHECK ("about" <> '') NOT VALID;
+               ALTER TABLE public."Note" VALIDATE CONSTRAINT "said""#,
+            fits,
+        ),
+        (
+            r#"ALTER TABLE public."Note" ADD CONSTRAINT "said" CHECK ("about" IS NOT NULL) NOT VALID;
+               ALTER TABLE public."Note" VALIDATE CONSTRAINT "said""#,
+            r#"check constraint "said" of relation "Note" is violated by some row"#,
+        ),
+        (
+            r#"CREATE UNIQUE INDEX CONCURRENTLY "one" ON public."Note" ("_id", "title")"#,
+            fits,
+        ),
+        (
+            r#"CREATE UNIQUE INDEX CONCURRENTLY "one" ON public."Note" ("title")"#,
+            r#"could not create unique index "one""#,
+        ),
+        (
+            r#"ALTER TABLE public."Note" ALTER COLUMN "about" TYPE uuid USING "about"::uuid"#,
+            "invalid input syntax for type uuid",
+        ),
+        (
+            r#"UPDATE public."Note" SET "about" = jsonb_array_length("steps")::text"#,
+            "cannot get array length of a non-array",
+        ),
+    ];
+    for (n, (sql, why)) in (1_i64..).zip(cases) {
+        let migration = |timestamp: i64, name: &str, sql: &str| SqlMigration {
+            timestamp,
+            name: format!("{name}{n}"),
+            sql: sql.to_string(),
+            non_transactional: sql.contains("CONCURRENTLY"),
+        };
+        let migrations = [migration(1, "Make", made), migration(2, "Change", sql)];
+        // The tables of the baseline need no rows here.
+        let since = this_transaction(&pool).await?;
+        let said = match run_over_rows(&pool, &migrations, since).await {
+            Ok(_) => String::new(),
+            Err(error) => error.to_string(),
+        };
+        assert_eq!(said.is_empty(), why.is_empty(), "{sql}: {said}");
+        if !why.is_empty() {
+            assert!(said.contains(&format!("'Change{n}' failed")), "{said}");
+            assert!(said.contains(why), "{said}");
+        }
+    }
+    Ok(())
+}

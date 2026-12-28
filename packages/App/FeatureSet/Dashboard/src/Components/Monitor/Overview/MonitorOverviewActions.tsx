@@ -1,8 +1,14 @@
 import MonitorChangeStatusMenu from "./MonitorChangeStatusMenu";
 import { HERO_ICON_BUTTON_CLASS_NAME } from "./MonitorOverviewHeroButton";
+import MonitorQuickActionsMenu from "./MonitorQuickActionsMenu";
+import MonitorTestForm from "../../Form/Monitor/MonitorTest";
+import Probe from "Common/Models/DatabaseModels/Probe";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
+import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
+import { ButtonSize } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -10,6 +16,7 @@ import { useWriteDatesInSentenceLanguage } from "Common/UI/Utils/SentenceLanguag
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { MonitorOverviewMoreActionKey } from "Common/Utils/Monitor/MonitorOverviewPresentationUtil";
+import MonitorTestAvailabilityUtil from "Common/Utils/Monitor/MonitorTestAvailabilityUtil";
 import React, {
   FunctionComponent,
   MutableRefObject,
@@ -42,6 +49,8 @@ export const MONITOR_OVERVIEW_REFRESHED_AT_TEST_ID: string =
   "monitor-overview-refreshed-at";
 export const MONITOR_OVERVIEW_REFRESH_ANNOUNCEMENT_TEST_ID: string =
   "monitor-overview-refresh-announcement";
+export const MONITOR_OVERVIEW_TEST_MONITOR_TEST_ID: string =
+  "monitor-overview-test-monitor";
 
 /*
  * When what is on screen loaded, as a clock time in the reader's zone. The
@@ -101,6 +110,14 @@ export interface ComponentProps {
   currentStatusId?: string | undefined;
   // Told after Change status recorded a new status.
   onStatusChanged?: (() => void) | undefined;
+  // Told after Pause/Resume Monitoring saved from the ⋯ menu.
+  onMonitoringChanged?: (() => void) | undefined;
+  // For the hero's Test Monitor CTA on probeable monitors.
+  monitorType?: MonitorType | undefined;
+  monitorSteps?: MonitorSteps | undefined;
+  probes?: Array<Probe> | undefined;
+  disabledProbeIds?: Array<string> | undefined;
+  probeLoadError?: string | undefined;
 }
 
 const MonitorOverviewActions: FunctionComponent<ComponentProps> = (
@@ -152,6 +169,27 @@ const MonitorOverviewActions: FunctionComponent<ComponentProps> = (
     props.onRefresh();
   };
 
+  const disabledProbeIdSet: Set<string> = new Set(props.disabledProbeIds || []);
+  const attachedProbes: Array<Probe> = props.probes || [];
+  const enabledProbeIds: Array<string> = attachedProbes
+    .map((probe: Probe): string => {
+      return probe._id?.toString() || "";
+    })
+    .filter((id: string): boolean => {
+      return Boolean(id) && !disabledProbeIdSet.has(id);
+    });
+
+  const canTestMonitor: boolean = Boolean(
+    props.monitorType &&
+      props.monitorSteps &&
+      !props.probeLoadError &&
+      MonitorTestAvailabilityUtil.isAvailable({
+        monitorType: props.monitorType,
+        monitorSteps: props.monitorSteps,
+        attachedProbeCount: attachedProbes.length,
+      }),
+  );
+
   return (
     <div
       role="group"
@@ -177,6 +215,22 @@ const MonitorOverviewActions: FunctionComponent<ComponentProps> = (
             slots={{ time: <LoadedAtTime loadedAt={props.lastLoadedAt} /> }}
           />
         </span>
+      ) : (
+        <></>
+      )}
+
+      {canTestMonitor && props.monitorSteps && props.monitorType ? (
+        <MonitorTestForm
+          key={`hero-test-${props.monitorId.toString()}`}
+          monitorId={props.monitorId}
+          monitorSteps={props.monitorSteps}
+          monitorType={props.monitorType}
+          probes={attachedProbes}
+          preferredProbeIds={enabledProbeIds}
+          buttonSize={ButtonSize.Normal}
+          isTitleHiddenOnPhone={true}
+          dataTestId={MONITOR_OVERVIEW_TEST_MONITOR_TEST_ID}
+        />
       ) : (
         <></>
       )}
@@ -213,6 +267,15 @@ const MonitorOverviewActions: FunctionComponent<ComponentProps> = (
           monitorId={props.monitorId}
           currentStatusId={props.currentStatusId}
           onStatusChanged={props.onStatusChanged}
+        />
+      ) : props.moreActions.length > 0 ? (
+        <MonitorQuickActionsMenu
+          key={props.monitorId.toString()}
+          monitorId={props.monitorId}
+          moreActions={props.moreActions}
+          onMonitoringChanged={
+            props.onMonitoringChanged || props.onStatusChanged
+          }
         />
       ) : (
         <></>

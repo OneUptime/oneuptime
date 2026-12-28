@@ -501,6 +501,8 @@ describe("one place for each branding setting", () => {
   const SAID_IN_WORDS: Record<string, Array<string>> = {
     theme: [
       "Components/StatusPage/StatusPageCustomCodeCopy.ts",
+      "Components/StatusPage/StatusPageLivePreviewModel.ts",
+      "Components/StatusPage/StatusPageLivePreviewSanitizer.ts",
       "Components/StatusPage/StatusPageVisualThemeCopy.ts",
       "Pages/StatusPages/View/Branding.tsx",
     ],
@@ -515,7 +517,12 @@ describe("one place for each branding setting", () => {
    * give it no form field.
    */
   const READ_TO_NAME_IT: Record<string, Array<string>> = {
-    defaultLanguage: ["Components/StatusPage/StatusPageSubscriberList.tsx"],
+    defaultLanguage: [
+      "Components/StatusPage/StatusPageLivePreview.tsx",
+      "Components/StatusPage/StatusPageSubscriberList.tsx",
+    ],
+    enabledLanguages: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    faviconFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
     logoFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
     darkThemeLogoFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
     logoAltText: ["Components/StatusPage/StatusPageLivePreview.tsx"],

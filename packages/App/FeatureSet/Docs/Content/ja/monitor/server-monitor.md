@@ -16,7 +16,7 @@
 
 エージェントはシステムサービスとして動作します。30 秒ごとにレポートを収集し、モニターのシークレットキーで署名して OneUptime の URL に送信します。OneUptime は数値をモニターのメトリクスとして保存し、レポートをモニターの条件と照合します。
 
-無応答は別途チェックされます。OneUptime は毎分、3 分以上報告がないすべての サーバー / VM モニターの **オンライン状態** 条件を再評価し、条件が許容する時間（既定では 3 分）より長く無応答のサーバーをオフラインと見なします。**オンライン状態** 条件のないモニターは、エージェントが無応答になっただけではオフラインになりません。この無応答に数えられるのは OneUptime がデータを受信していた時間だけです。OneUptime 自身が再起動、アップグレード、遅延の解消をしていた時間は数えられません。詳しくは [OneUptime がデータを受信していないとき](/docs/monitor/when-oneuptime-is-not-receiving) を参照してください。
+無応答は別途チェックされます。OneUptime は毎分、3 分以上報告がないすべての サーバー / VM モニターの **オンライン状態** 条件を再評価し、条件が許容する時間（既定では 3 分）より長く無応答のサーバーをオフラインと見なします。**オンライン状態** 条件のないモニターは、エージェントが無応答になっただけではオフラインになりません。その間、ほかの条件が開いたものは開いたままです。ディスクがいっぱいになったことのインシデントは、無応答ではなく、その後の報告によって解決されます。この無応答に数えられるのは OneUptime がデータを受信していた時間だけです。OneUptime 自身が再起動、アップグレード、遅延の解消をしていた時間は数えられません。詳しくは [OneUptime がデータを受信していないとき](/docs/monitor/when-oneuptime-is-not-receiving) を参照してください。
 
 ```mermaid title="Server / VM モニターがデータを得る仕組み"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - プロジェクト内の サーバー / VM モニター。
 - モニターを編集する権限。シークレットキーと、それを含むセットアップコマンドは、モニターを編集できるユーザーにだけ表示されます。
 - サーバー上の root 権限（Linux、macOS）または管理者権限（Windows）。エージェントは自身をシステムサービスとしてインストールします。
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - サーバーから OneUptime の URL への送信方向の HTTPS（直接、または HTTP プロキシ経由）。
 
 ## エージェントを接続する
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-起動するとエージェントは OneUptime でシークレットキーを確認し、すぐに最初のレポートを送信します。OneUptime に接続できない間は、5 秒後に再試行し、その後は毎回 2 倍の間隔で、最大 5 分ごとに試行を続けます。
+起動するとエージェントは OneUptime でシークレットキーを確認し、すぐに最初のレポートを送信します。OneUptime に接続できない間は、5 秒後に再試行し、その後は毎回 2 倍の間隔で、最後はおよそ一分ごとに試行を続けます。
 
 ### 報告されていることを確認する
 
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## エージェントリファレンス
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### コマンド
 
@@ -205,9 +212,11 @@ Linux と macOS では `sudo` を付けて、Windows では管理者の **コマ
 | 負荷 | 1 分、5 分、15 分のロードアベレージ |
 | ネットワーク | 各インターフェースについて、送受信したバイト数とパケット数、送受信のエラーとドロップ、加えて確立済みと待ち受け中の接続 |
 | ホスト | オペレーティングシステム、プラットフォームとバージョン、カーネルのバージョンとアーキテクチャ、稼働時間、起動時刻、仮想化、プロセス数 |
-| プロセス | 実行中の各プロセスの名前、PID、コマンド、CPU（%）、メモリ、状態、スレッド、ユーザー、開始時刻。保護された Windows プロセスなど、コマンドラインを読み取れないプロセスはコマンドなしで報告されます |
+| プロセス | CPU、次にメモリの使用量が多い最大 100 個のプロセスと、モニターのプロセスのフィルターが指定するその他のプロセスの名前、PID、コマンド、CPU（%）、メモリ、状態、スレッド、ユーザー、開始時刻。保護された Windows プロセスなど、コマンドラインを読み取れないプロセスはコマンドなしで報告されます |
 
 オペレーティングシステムが提供しない値は省略され、レポートにない値に対する条件は満たされません。欠けている値は 0 ではありません。モニターの **メトリクス** タブでは、可用性、CPU、メモリ、ディスク使用量とディスク I/O、ロードアベレージ、スワップ、ネットワークトラフィックとエラー、接続、稼働時間、プロセス数がグラフ表示されます。
+
+macOS では、1 つのディスクのボリュームが空き容量を共有するため、`/` などの各ボリュームの使用量はディスク全体の使用量になります。macOS の `df` は、そのボリュームのファイルだけを使用済みとして数えます。
 
 ## 監視条件
 
@@ -229,6 +238,8 @@ Linux と macOS では `sudo` を付けて、Windows では管理者の **コマ
 | サーバープロセスの PID | この PID のプロセスが実行中かどうか | 実行中, 実行中でない |
 
 **ディスクパス** には、`/`、`/mnt/data`、`C:\`、`/dev/sda1` のようなマウントポイントまたはデバイスを指定します。空のままにすると `/` になります。`*` を入力すると、エージェントが報告するすべてのディスクをチェックします。しきい値を超えたディスクごとに個別のアラートが作成されるため、2 台目のディスクがいっぱいになっても 1 台目の未解決アラートに隠れません。大文字と小文字の違いや末尾の `/` または `\` は関係なく、デバイスはそこからマウントされたディスクを表します。エージェントが報告するどのディスクも指さないパスは一致しません。エージェントがサーバーのプロセスを読み取れない場合、レポートにはプロセスの一覧がなく、プロセスのフィルターは、プロセスが実行中であることを確認するものも、実行中でないことを確認するものも一致しません。
+
+プロセスのフィルターは、レポートに含まれる 100 個だけでなく、サーバー上のすべてのプロセスをチェックします。エージェントは起動時と、その後 5 分ごとに、モニターのプロセスのフィルターが指定する名前、コマンドライン、PID を OneUptime に問い合わせ、それぞれについて残りのプロセスの中で見つかったプロセスを 1 つずつレポートに追加します。エージェントが最後に問い合わせた後に追加または変更されたフィルターは、次の問い合わせまでレポートに含まれるプロセスだけをチェックします。その中のプロセスは実行中とされ、それ以外のプロセスは実行中かどうかがわからないため、どちらの条件も満たされません。バージョン 18.3.0 以前のエージェントは問い合わせないため、報告する 100 個以外のプロセスは実行中でないとみなされます。すべてのプロセスをチェックするには、エージェントをアップグレードしてください。
 
 ### 一定期間にわたって評価する
 
@@ -262,7 +273,7 @@ Linux と macOS では `sudo` を付けて、Windows では管理者の **コマ
 
 :::details エージェントが報告しない
 - サービスが実行中か確認します：`sudo oneuptime-infrastructure-agent status`。
-- ログを読みます：`sudo oneuptime-infrastructure-agent logs -n 50`。`Metrics successfully pushed to OneUptime server` という行は、OneUptime がレポートを受け取ったことを示すだけで、受け入れたことは示しません。OneUptime はシークレットキーを確認する前に応答するためです。受け入れられたことは、モニターの **メトリクス** タブにサーバーのグラフが表示されることで分かります。
+- ログを読みます：`sudo oneuptime-infrastructure-agent logs -n 50`。`Metrics successfully pushed to OneUptime server` という行は、OneUptime がシークレットキーを確認し、レポートを受け入れたことを示します。OneUptime がそのレポートを処理すると、モニターの **メトリクス** タブにサーバーのグラフが表示されます。
 - エージェントは起動時にシークレットキーを確認し、OneUptime に拒否されると `Secret key is invalid` をログに記録して終了します。キーを、モニターの **設定** ページの **サーバーモニターのシークレットキーをリセット** にあるものと比べてください。OneUptime に接続できない間は、エージェントは `The secret key could not be verified with OneUptime yet` をログに記録して再試行します。
 - サーバーが HTTPS で OneUptime の URL に到達でき、ファイアウォールが送信方向の接続をブロックしていないことを確認します。
 :::

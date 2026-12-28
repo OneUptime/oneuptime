@@ -153,6 +153,6 @@ En enkelt map må være op til 50 MB, og hele anmodningen også. Upload store ma
 
 :::cards
 - [Browseropsætning](/docs/rum/browser-setup): Send browserspor og -undtagelser med OpenTelemetry-web-SDK'et.
-- [Undtagelse-monitor](/docs/monitor/exceptions-monitor): Få en alarm, når nye undtagelser opstår.
+- [Undtagelse-monitor](/docs/monitor/exceptions-monitor): Få en advarsel, når nye undtagelser opstår.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Endpoints, nøgler og grænser for al telemetri.
 :::

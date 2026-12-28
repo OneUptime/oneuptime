@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Hva LogQL dekker
 
-- **Loggspørringer**: strømvelgere med `=`, `!=`, `=~` og `!~`; linjefiltre `|=`, `!=`, `|~` og `!~`, med `or`; parserne `json` og `logfmt`; etikettfiltre på tekst, tall, varigheter og størrelser, med `and`, `or` og `__error__`; `line_format` med `{{.label}}`; `drop`, `keep` og `decolorize`.
+- **Loggspørringer**: strømvelgere med `=`, `!=`, `=~` og `!~`; linjefiltre `|=`, `!=`, `|~` og `!~`, med `or`; parserne `json` og `logfmt`; etikettfiltre på tekst, tall, varigheter og størrelser, med `and`, `or` og `__error__`; `line_format` med `{{.label}}` og `{{__line__}}`; `drop`, `keep` og `decolorize`.
 - **Målingsspørringer**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` og `absent_over_time`; over en etikett tatt med `unwrap` (med `duration()` eller `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` og `quantile_over_time`; og `offset`.
 - **Rundt dem**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` og `bottomk`, med `by` eller `without`; aritmetikk, sammenligninger (med `bool`), `and`, `or` og `unless`, med `on`, `ignoring`, `group_left` og `group_right`; `sort`, `sort_desc`, `label_replace` og `vector()`.
 
-Parserne `pattern`, `regexp` og `unpack`, `label_format`, `json` med navngitte felt, `ip()`-filtre og `line_format`-maler utover `{{.label}}` er ikke tilgjengelige ennå. En spørring som bruker en av dem, avvises med en melding som nevner den.
+Parserne `pattern`, `regexp` og `unpack`, `label_format`, `json` og `logfmt` med navngitte felt eller flagg, `drop` og `keep` med en verdi, `ip()`-filtre og `line_format`-maler utover `{{.label}}` og `{{__line__}}` er ikke tilgjengelige ennå. En spørring som bruker en av dem, avvises med en melding som nevner den.
 
 ## API-et
 
@@ -110,6 +110,8 @@ API-et besvarer rutene i HTTP-API-et til Loki, med `GET` eller `POST`, under `/a
 
 Tider er nanosekunder siden 1970, Unix-sekunder eller RFC 3339, og et intervall er timen før `end` hvis ikke noe annet er sagt. En loggspørring svarer med `limit` linjer, 100 som standard, de nyeste først med mindre `direction=forward`. Svarene er i formatet til Loki, og feil er ren tekst, slik Loki skriver dem. `/loki/api/v1/status/buildinfo` svarer som en Loki 3-server.
 
+Svar på målingsspørringer blir tatt vare på i noen få sekunder. En målingsspørring der tidspunktet er nå, eller der intervallet slutter nå, regnes ut høyst én gang hvert 15. sekund og deles av alle som stiller den og har lov til å lese de samme tjenestene; et intervall på mer enn en time regnes ut høyst hvert 30. sekund, på mer enn et døgn hvert 45. og på en uke eller mer hvert 60. Derfor deler de som ser på et dashbord ett svar, og det nyeste punktet kan være så mange sekunder gammelt. En målingsspørring om et tidligere tidspunkt eller intervall svarer for nøyaktig det tidspunktet den spør om, og en loggspørring leser linjene sine hver gang. En målingsspørring som besvares med et svar det er tatt vare på, teller med i de 12 000 forespørslene i minuttet, men ikke i de 1 200.
+
 ## Grenser
 
 Hver spørring er begrenset, slik at et dashbord med mange paneler ikke kan overbelaste OneUptime:
@@ -120,10 +122,13 @@ Hver spørring er begrenset, slik at et dashbord med mange paneler ikke kan over
 | Logger en loggspørring leser når filtre etter parserne forkaster noen | 20 000 |
 | Logger en målingsspørring leser selv når ClickHouse ikke kan telle dem | 100 000 |
 | Serier en målingsspørring svarer med | 500 |
+| Etiketter eller verdier én liste kan ha | 10 000 |
+| Logger en liste over etiketter, verdier eller serier lages av, de nyeste først | 10 000 000 eller 2 GB |
 | Punkter i én serie i en intervallspørring | 11 000 |
 | Logger én lesing gir tilbake | 64 MB |
 | Tid en lesing kan ta | 30 sekunder |
-| Spørringer et prosjekt kan sende hvert minutt | 1 200 |
+| Forespørsler et prosjekt kan sende hvert minutt | 12 000 |
+| Forespørsler hvert minutt som ikke besvares med et svar det er tatt vare på | 1 200 |
 
 En målingsspørring der rørledningen bare er linjefiltre, som `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, telles der loggene ligger, så den leser ingen linjer i det hele tatt.
 
@@ -138,7 +143,7 @@ Velgeren finner logger uten å nevne en verdi, som `{service_name=~".*"}`. Legg 
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Prosjektets dashbord og klienter sendte mer enn 1 200 spørringer til API-et dette minuttet. Panelene lastes igjen neste minutt; oppdater dashbord sjeldnere for å holde deg under grensen.
+Prosjektets dashbord og klienter sendte mer enn 1 200 forespørsler dette minuttet som ikke ble besvart med et svar det er tatt vare på, eller mer enn 12 000 i alt. Panelene lastes igjen neste minutt; oppdater dashbord sjeldnere for å holde deg under grensen.
 :::
 
 ## Neste steg

@@ -831,7 +831,7 @@ export default function OnCallCalendarFeedScreen(): React.JSX.Element {
         </View>
 
         <View style={{ marginTop: spacing.md }}>
-          <SectionHeader title="Manage your link" iconName="key-outline" />
+          <SectionHeader title="Manage your link" />
           <Card testID="feed-manage-card">
             <AppText variant="subhead" tone="secondary">
               Pause syncing at any time, or generate a replacement if this

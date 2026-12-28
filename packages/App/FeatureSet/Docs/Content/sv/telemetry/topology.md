@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Bara det som var aktivt ritas.** En vy visar de tjänster och resurser som skickade data under tidsintervallet, och de anslutningar som sågs under det. Slå på **Visa inaktiva** för att också rita de tysta.
-- **Anrop räknas över ett nyligt fönster.** OneUptime letar efter anrop mellan tjänster var 10:e minut, och trafiksiffrorna täcker de senaste 15 minuterna, inte hela tidsintervallet.
+- **Anrop räknas över ett nyligt fönster.** OneUptime letar efter anrop mellan tjänster var 10:e minut, och trafiksiffrorna täcker de senaste 15 minuterna, inte hela tidsintervallet. En anslutning utan anrop i dem ligger kvar på kartan, i grått, och säger det.
 - **Nätverksvyn är live.** Den visar dina enheter som de är anslutna nu, så den har inget tidsintervall.
 
 ## Innan du börjar
@@ -84,7 +84,7 @@ Klicka på en pil för att se dess begärandefrekvens, felfrekvens och genomsnit
 
 ## Öppna en resurs egen karta
 
-Ett vCenter, en XCP-ng-pool, ett Kubernetes-kluster, en värd, en Docker- eller Podman-värd, ett Docker Swarm-, Proxmox- eller Ceph-kluster och en lagringsarray har var sin egen sida **Topologi**. Den ritar just den resursen i detalj utifrån dess eget inventarie: vad som ligger i vad, varje del färgad efter hur den mår, och varje öppen incident och varje öppet larm på den del det gäller.
+Ett vCenter, en XCP-ng-pool, ett Kubernetes-kluster, en värd, en Docker- eller Podman-värd, ett Docker Swarm-, Proxmox- eller Ceph-kluster, ett OpenStack-moln och en lagringsarray har var sin egen sida **Topologi**. Den ritar just den resursen i detalj utifrån dess eget inventarie: vad som ligger i vad, varje del färgad efter hur den mår, och varje öppen incident och varje öppet larm på den del det gäller.
 
 - **Läs det som ett träd.** Resursen står överst, och varje dels delar ritas till höger om den, förbundna med den genom en linje som blir röd eller orange där något kräver uppmärksamhet. Delar med problem inuti öppnas av sig själva, den runda knappen på en del öppnar eller stänger den, och piltangenterna rör sig genom kartan.
 - **Hitta det som kräver uppmärksamhet.** **Kräver uppmärksamhet** behåller bara delarna med problem och vägen till var och en, och sökningen hittar en del var som helst i resursen.

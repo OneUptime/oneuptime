@@ -489,10 +489,15 @@ describe("the column, in every language", () => {
       expect(bodyRows.length).toBeGreaterThan(0);
 
       for (const row of bodyRows) {
+        /*
+         * The column's own cell, after the event's: a row whose event has
+         * no WhatsApp template has no WhatsApp switch, so counting switches
+         * would read the column after it.
+         */
         const name: string =
-          within(row)
-            .getAllByRole("switch")
-            [MATTERMOST_COLUMN]!.getAttribute("aria-label") || "";
+          within(row.children[MATTERMOST_COLUMN + 1] as HTMLElement)
+            .getByRole("switch")
+            .getAttribute("aria-label") || "";
 
         expect({
           language,

@@ -66,6 +66,7 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/AskAiPanelLayout";
 import { PAGE_START_ALIGN_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/TitleDirection";
 import * as LazyChartWidgetModule from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/Widgets/LazyChartWidget";
+import { ASK_AI_POLL_INTERVAL_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/useAiChat";
 import AskAI from "../../../../App/FeatureSet/Dashboard/src/Components/Header/AskAI";
 import AICopilot from "../../../../App/FeatureSet/Dashboard/src/Pages/AICopilot/AICopilot";
 import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";
@@ -2249,36 +2250,45 @@ describe("the composer asks only what there is to choose", () => {
 describe("closing Ask AI loses nothing", () => {
   test("closed while it answers, a way back says when the answer is ready", async () => {
     jest.useFakeTimers();
-    server.messages.set(CONVERSATION_ID, workingConversation());
-    await renderAt();
-    await toggle({ conversationId: CONVERSATION_ID });
+    // The poll's ticks are spread a little; this one lands on its interval.
+    const random: SpyInstance<() => number> = jest
+      .spyOn(Math, "random")
+      .mockReturnValue(0.5);
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    });
+    try {
+      server.messages.set(CONVERSATION_ID, workingConversation());
+      await renderAt();
+      await toggle({ conversationId: CONVERSATION_ID });
 
-    const resume: HTMLElement = screen.getByTestId("ask-ai-resume");
-    expect(resume).toHaveTextContent("Ask AI is answering…");
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      });
 
-    // The answer comes in while the panel is closed.
-    server.messages.set(CONVERSATION_ID, answeredConversation());
-    await act(async () => {
-      jest.advanceTimersByTime(1500);
-    });
-    await settle();
+      const resume: HTMLElement = screen.getByTestId("ask-ai-resume");
+      expect(resume).toHaveTextContent("Ask AI is answering…");
 
-    expect(screen.getByTestId("ask-ai-resume")).toHaveTextContent(
-      "Ask AI has answered",
-    );
+      // The answer comes in while the panel is closed: the next poll reads it.
+      server.messages.set(CONVERSATION_ID, answeredConversation());
+      await act(async () => {
+        jest.advanceTimersByTime(ASK_AI_POLL_INTERVAL_MS);
+      });
+      await settle();
 
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("ask-ai-resume-open"));
-    });
-    await settle();
+      expect(screen.getByTestId("ask-ai-resume")).toHaveTextContent(
+        "Ask AI has answered",
+      );
 
-    expect(askAi()).not.toBeNull();
-    expect(screen.getByTestId("ai-chat-answer-text")).toBeInTheDocument();
-    expect(screen.queryByTestId("ask-ai-resume")).not.toBeInTheDocument();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("ask-ai-resume-open"));
+      });
+      await settle();
+
+      expect(askAi()).not.toBeNull();
+      expect(screen.getByTestId("ai-chat-answer-text")).toBeInTheDocument();
+      expect(screen.queryByTestId("ask-ai-resume")).not.toBeInTheDocument();
+    } finally {
+      random.mockRestore();
+    }
   });
 
   test("the way back can be dismissed", async () => {

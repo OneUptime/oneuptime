@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import Project from "Common/Models/DatabaseModels/Project";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
@@ -11,6 +12,7 @@ import GlobalConfigUtil from "Common/UI/Utils/GlobalConfig";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionUtil from "Common/UI/Utils/Permission";
+import ProductEvents from "Common/UI/Utils/ProductEvents";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Realtime from "Common/UI/Utils/Realtime";
 import UserUtil from "Common/UI/Utils/User";
@@ -34,8 +36,14 @@ import EventName from "../../App/FeatureSet/Dashboard/src/Utils/EventName";
  * App.tsx does, so the header's Search, the phone menu's and the keys open
  * it (PaletteOnPhonesAndDesktops.spec.ts): its Glossary, its docs search
  * and the project's people are answered here, Ask AI's and a new tab's
- * openings are counted, and ?as=admin (a Project Admin, the default) or
- * ?as=reader (who reads services and nothing else) is who is searching.
+ * openings are counted, as are the searches it reports found nothing, and
+ * ?as=admin (a Project Admin, the default) or ?as=reader (who reads
+ * services and nothing else) is who is searching. ?docs=held holds every
+ * docs search's answer until the spec gives it
+ * (window.__answerHeldDocsSearches), and ?members=held holds every teammate
+ * search's answer until the spec gives it
+ * (window.__answerHeldMemberSearches), as a slow server would, so what
+ * Search does while it still searches is looked at for as long as needed.
  *
  * The header's reads are answered here, with nothing sent: the counts, the
  * current on-call lookup, whether the signed-in person (Morgan Lee) has
@@ -85,6 +93,12 @@ export const mountsPalette = isHeaderMode && query.get("palette") === "true";
 
 // Who is searching: a Project Admin, or someone who reads services alone.
 const searchesAsReader = mountsPalette && query.get("as") === "reader";
+
+// ?docs=held: the docs search answers only when the spec says so.
+const holdsDocsSearches = mountsPalette && query.get("docs") === "held";
+
+// ?members=held: the teammate search answers only when the spec says so.
+const holdsMemberSearches = mountsPalette && query.get("members") === "held";
 
 /*
  * The project's people, as POST /team-member/search-members answers a
@@ -145,10 +159,45 @@ function installPaletteFixture(counted) {
   counted.opened = [];
   counted.askAiRequests = [];
   counted.memberSearches = [];
+  counted.searchesFoundNothing = [];
+  // ?docs=held: the docs searches asked and not answered yet, by address.
+  counted.heldDocsSearches = [];
+  const heldDocsAnswers = [];
+
+  window.__answerHeldDocsSearches = () => {
+    counted.heldDocsSearches = [];
+    heldDocsAnswers.splice(0).forEach((answer) => {
+      answer();
+    });
+  };
+
+  // ?members=held: the teammate searches asked and not answered yet, by text.
+  counted.heldMemberSearches = [];
+  const heldMemberAnswers = [];
+
+  window.__answerHeldMemberSearches = () => {
+    counted.heldMemberSearches = [];
+    heldMemberAnswers.splice(0).forEach((answer) => {
+      answer();
+    });
+  };
 
   GlobalEvents.addEventListener(EventName.AI_CHAT_TOGGLE, (event) => {
     if (event && event.detail) {
       counted.askAiRequests.push(event.detail);
+    }
+  });
+
+  /*
+   * A search Search reports as one that found nothing: once its pages,
+   * records and docs have all been searched and its list has stayed empty
+   * (CommandPalette's SEARCH_FOUND_NOTHING_SETTLE_MS), or when Ask AI is
+   * taken in place of a match. Off Cloud, as here, the report holds how
+   * long the words were, never the words.
+   */
+  ProductEvents.subscribe((name, properties) => {
+    if (name === ProductEventName.SearchFoundNothing) {
+      counted.searchesFoundNothing.push(properties);
     }
   });
 
@@ -182,7 +231,17 @@ function installPaletteFixture(counted) {
 
     // The docs search: nothing, so a question is offered to Ask AI.
     if (url.includes("/search/")) {
-      return json({ results: [] });
+      if (!holdsDocsSearches) {
+        return json({ results: [] });
+      }
+
+      counted.heldDocsSearches.push(url);
+
+      return new Promise((resolve) => {
+        heldDocsAnswers.push(() => {
+          resolve(json({ results: [] }));
+        });
+      });
     }
 
     return new Response("{}", { status: 404 });
@@ -201,6 +260,8 @@ function installPaletteFixture(counted) {
   PermissionUtil.getProjectPermissions = () => {
     return null;
   };
+
+  return { heldMemberAnswers };
 }
 
 function makeProject(id = PROJECT_ID, name = PROJECT_NAME) {
@@ -220,8 +281,10 @@ export function installHeaderFixture() {
   };
   window.__headerFixture = counted;
 
+  let heldMemberAnswers = [];
+
   if (mountsPalette) {
-    installPaletteFixture(counted);
+    ({ heldMemberAnswers } = installPaletteFixture(counted));
   }
 
   GlobalEvents.addEventListener(EventName.COMMAND_PALETTE_TOGGLE, () => {
@@ -305,7 +368,7 @@ export function installHeaderFixture() {
         .toLowerCase();
       counted.memberSearches.push(text);
 
-      return new HTTPResponse(
+      const response = new HTTPResponse(
         200,
         {
           members: PROJECT_PEOPLE.filter((person) => {
@@ -317,6 +380,18 @@ export function installHeaderFixture() {
         },
         {},
       );
+
+      if (!holdsMemberSearches) {
+        return response;
+      }
+
+      counted.heldMemberSearches.push(text);
+
+      return new Promise((resolve) => {
+        heldMemberAnswers.push(() => {
+          resolve(response);
+        });
+      });
     }
 
     // Product events and anything else: taken, with nothing to say.

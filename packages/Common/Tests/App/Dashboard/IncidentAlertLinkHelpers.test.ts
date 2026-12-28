@@ -33,11 +33,13 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 });
 
 import {
+  IncidentAlertLinkDropdownConfig,
   LINK_OPTIONS_LIMIT,
   createIncidentAlertLink,
   fetchAlertLinkOptions,
   fetchIncidentLinkOptions,
   getAlertOptionLabel,
+  getIncidentAlertLinkDropdownConfig,
   getIncidentOptionLabel,
   isAlreadyLinkedError,
   lockUnlessAllowed,
@@ -298,6 +300,80 @@ describe("the incident alert link helpers", () => {
       });
 
       await expect(fetchAlertLinkOptions()).rejects.toThrow("Forbidden");
+    });
+
+    test("getIncidentAlertLinkDropdownConfig searches by title and number and formats server results without UUID fallback", () => {
+      const incidentConfig: IncidentAlertLinkDropdownConfig =
+        getIncidentAlertLinkDropdownConfig(Incident);
+      expect(incidentConfig.searchFields).toEqual([
+        "title",
+        "incidentNumberWithPrefix",
+      ]);
+      expect(incidentConfig.extraSelect).toEqual({
+        incidentNumber: true,
+        incidentNumberWithPrefix: true,
+      });
+      expect(incidentConfig.sort).toEqual({ createdAt: SortOrder.Descending });
+
+      const numberedIncident: Incident = makeIncident({
+        id: INCIDENT_ID,
+        title: "Checkout outage",
+        incidentNumber: 42,
+        incidentNumberWithPrefix: "INC-42",
+      });
+      expect(
+        incidentConfig.formatOption(
+          { value: INCIDENT_ID, label: "Checkout outage" },
+          numberedIncident,
+        ),
+      ).toEqual({
+        value: INCIDENT_ID,
+        label: "INC-42: Checkout outage",
+        isUserContent: true,
+      });
+
+      const blankIncident: Incident = makeIncident({
+        id: INCIDENT_ID,
+        title: "   ",
+      });
+      expect(
+        incidentConfig.formatOption(
+          { value: INCIDENT_ID, label: INCIDENT_ID },
+          blankIncident,
+        ),
+      ).toEqual({
+        value: INCIDENT_ID,
+        label: "Untitled",
+        isUserContent: false,
+      });
+
+      const alertConfig: IncidentAlertLinkDropdownConfig =
+        getIncidentAlertLinkDropdownConfig(Alert);
+      expect(alertConfig.searchFields).toEqual([
+        "title",
+        "alertNumberWithPrefix",
+      ]);
+      expect(alertConfig.extraSelect).toEqual({
+        alertNumber: true,
+        alertNumberWithPrefix: true,
+      });
+
+      const numberedAlert: Alert = makeAlert({
+        id: ALERT_ID,
+        title: "High error rate",
+        alertNumber: 63,
+        alertNumberWithPrefix: "ALT-63",
+      });
+      expect(
+        alertConfig.formatOption(
+          { value: ALERT_ID, label: "High error rate" },
+          numberedAlert,
+        ),
+      ).toEqual({
+        value: ALERT_ID,
+        label: "ALT-63: High error rate",
+        isUserContent: true,
+      });
     });
   });
 

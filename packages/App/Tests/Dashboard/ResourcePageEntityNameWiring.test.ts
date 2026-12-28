@@ -763,9 +763,16 @@ describe("Host pages", () => {
       "resource.host.name": "host.name || host.hostIdentifier!",
     });
 
-    // The page must load the name it displays (and the OS, for Android's sessions).
+    /*
+     * The page must load the name it displays (and the OS, for Android's
+     * sessions, and how the host is collected: a host a probe polls without
+     * an agent sends no logs, and the page says so, #13649).
+     */
     expect(source).toMatch(
-      /select: \{ hostIdentifier: true, name: true, osType: true, \}/,
+      /select: \{ hostIdentifier: true, name: true, osType: true, collectionMethod: true, \}/,
+    );
+    expect(source).toContain(
+      "host.collectionMethod === HostCollectionMethod.Probe",
     );
   });
 

@@ -31,6 +31,23 @@
                 <port>9234</port>
             </server>
         </raft_configuration>
+        <!-- Least-privilege HTTP readiness probe for embedded Keeper: mounts
+             only GET /ready so Docker healthchecks verify Keeper Raft leader
+             election before the App starts ON CLUSTER DDL, without exposing
+             Keeper's dashboard, command or storage APIs. -->
+        <http_control>
+            <port>9182</port>
+            <readiness>
+                <endpoint>/ready</endpoint>
+            </readiness>
+            <handlers>
+                <rule>
+                    <handler>
+                        <type>ready</type>
+                    </handler>
+                </rule>
+            </handlers>
+        </http_control>
     </keeper_server>
 
     <!-- Point this server at its own embedded Keeper for replication metadata. -->

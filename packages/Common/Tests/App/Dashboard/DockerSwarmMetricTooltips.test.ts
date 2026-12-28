@@ -76,13 +76,19 @@ const AGENT_COLLECTOR_CONFIG: string = readRepoFile(
   "DockerSwarmAgent",
   "otel-collector-config.yaml",
 );
-const METRICS_INGEST: string = readRepoFile(
-  "packages",
-  "App",
-  "FeatureSet",
-  "Telemetry",
-  "Services",
-  "OtelMetricsIngestService.ts",
+const CONTAINER_STATS_PERCENT_UNIT: string = readRepoFile(
+  "rust",
+  "crates",
+  "ou-telemetry",
+  "src",
+  "container_stats_percent_unit.rs",
+);
+const METRIC_CATALOG: string = readRepoFile(
+  "rust",
+  "crates",
+  "ou-telemetry",
+  "src",
+  "metric_catalog.rs",
 );
 const INSIGHTS_PAGE: string = readDashboardFile(
   "Pages",
@@ -170,7 +176,6 @@ const TITLED: Array<[string, string]> = [
 ];
 
 const RAW_METRIC_NAME: RegExp = /\bcontainer\.[a-z_.]+/;
-const WHITESPACE: RegExp = /\s+/g;
 const EVERY_CONTAINER_CLAIM: RegExp = /every container is drawn/i;
 const RANKED_BY_MAX: RegExp = /rankBy: "max" as const/;
 const TASKS_WANTED_FIRST: RegExp = /^Tasks Swarm wants running/;
@@ -440,27 +445,12 @@ describe("the Stacks list: a service count, not a health check", () => {
 });
 
 describe("the Clusters list reads the counts cached on the cluster row", () => {
-  const LOGS_INGEST: string = readRepoFile(
-    "packages",
-    "App",
-    "FeatureSet",
-    "Telemetry",
-    "Services",
-    "OtelLogsIngestService.ts",
-  ).replace(WHITESPACE, " ");
-  const CLUSTER_SERVICE: string = readRepoFile(
-    "packages",
-    "Common",
-    "Server",
-    "Services",
-    "DockerSwarmClusterService.ts",
-  ).replace(WHITESPACE, " ");
-
-  // The counts are derived from one inventory batch, right after its upsert.
-  const counts: string = between(
-    LOGS_INGEST,
-    "const sawKind: Set<string> = new Set(",
-    "await DockerSwarmClusterService.updateLastSeen(",
+  const SCHEMA_SQL: string = readRepoFile(
+    "rust",
+    "crates",
+    "ou-db-pg",
+    "baseline",
+    "schema.sql",
   );
 
   function taskIsRunning(currentState: string): boolean | null {
@@ -476,13 +466,7 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
     return parsed!.resource.isReady;
   }
 
-  test("each count is the snapshot's own rows of that kind", () => {
-    expect(counts).toContain('extras.nodeCount = countOf("Node");');
-    expect(counts).toContain('return r.kind === "Node" && r.isReady === true;');
-    expect(counts).toContain('extras.serviceCount = countOf("Service");');
-    expect(counts).toContain('extras.taskCount = countOf("Task");');
-    expect(counts).toContain('return r.kind === "Task" && r.isReady === true;');
-
+  test("each count description names the latest inventory snapshot", () => {
     for (const text of [
       T.clusterListNodes,
       T.clusterListServices,
@@ -494,7 +478,7 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
     }
   });
 
-  test("a change in any count is written at once, not held back by the heartbeat throttle", () => {
+  test("the DockerSwarmCluster table defines all five cached count columns", () => {
     for (const field of [
       "nodeCount",
       "readyNodeCount",
@@ -502,7 +486,7 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
       "taskCount",
       "runningTaskCount",
     ]) {
-      expect(CLUSTER_SERVICE).toContain(`${field}: extra?.${field} ?? null,`);
+      expect(SCHEMA_SQL).toContain(`"${field}" integer`);
     }
   });
 
@@ -546,16 +530,7 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
 });
 
 describe("CPU and memory texts match what the rows actually carry", () => {
-  const flush: string = between(
-    METRICS_INGEST,
-    "private static async flushDockerSwarmTaskMetrics",
-    "private static bufferDockerSnapshotMetric",
-  );
-
-  test("ingest mirrors CPU/memory onto Task rows only, so the Nodes and Services lists have no usage columns", () => {
-    expect(flush).toContain('kind: "Task"');
-    expect(flush).not.toMatch(/kind: "(Node|Service)"/);
-
+  test("Nodes and Services lists hide usage columns while Tasks shows them", () => {
     for (const page of ["Nodes.tsx", "Services.tsx"]) {
       expect(readDashboardFile("Pages", "DockerSwarm", "View", page)).toContain(
         "showResourceMetrics={false}",
@@ -648,32 +623,15 @@ describe("CPU and memory texts match what the rows actually carry", () => {
    * Task buffer sees it, and cpuValueToPercent takes a "%" as it is: the
    * row holds the percent, and the texts say what 100% is.
    */
-  test("task CPU names its scale, now that ingest mirrors docker_stats' percent as it is", () => {
-    const metricLoopUnit: string = between(
-      METRICS_INGEST,
-      "const metricUnit: string =",
-      ";\n",
+  test("task CPU names its scale, now that Rust telemetry keeps docker_stats' percent unit as %", () => {
+    expect(CONTAINER_STATS_PERCENT_UNIT).toContain(
+      'pub const CONTAINER_CPU_UTILIZATION_METRIC: &str = "container.cpu.utilization";',
     );
-    expect(metricLoopUnit).toContain(
-      "ContainerStatsPercentUnit.getStoredUnit(",
+    expect(CONTAINER_STATS_PERCENT_UNIT).toContain("pub fn stored_unit<'a>(");
+    expect(CONTAINER_STATS_PERCENT_UNIT).toContain(
+      "pub fn keeps_stored_percent_unit(",
     );
-    expect(metricLoopUnit).toContain("scopeName: scopeName");
-
-    const taskBuffer: string = between(
-      METRICS_INGEST,
-      "this.bufferDockerSwarmTaskMetric({",
-      "});",
-    );
-    expect(taskBuffer).toContain("metricUnit,");
-
-    const cpuToPercent: string = between(
-      METRICS_INGEST,
-      "private static cpuValueToPercent(",
-      "\n  }\n",
-    );
-    expect(cpuToPercent).toContain(
-      'if (unit === "%") {\n      return rawValue;',
-    );
+    expect(METRIC_CATALOG).toContain("keeps_stored_percent_unit");
 
     for (const text of [T.taskCpu, T.taskCpuColumn]) {
       expect(text).toMatch(/100% is one full CPU core/);

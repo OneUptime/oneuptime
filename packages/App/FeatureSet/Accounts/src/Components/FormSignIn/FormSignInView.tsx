@@ -163,6 +163,7 @@ const FormSignInView: FunctionComponent<ComponentProps> = (
                   required: true,
                   autoComplete: "new-password",
                   isOwnCredential: true,
+                  showPasswordToggle: true,
                   disableSpellCheck: true,
                 },
               ]}
@@ -305,6 +306,7 @@ const FormSignInView: FunctionComponent<ComponentProps> = (
                 required: true,
                 autoComplete: "current-password",
                 isOwnCredential: true,
+                showPasswordToggle: true,
                 disableSpellCheck: true,
               },
             ]}

@@ -15,12 +15,17 @@ import { describe, expect, test } from "@jest/globals";
  * nothing else.
  */
 
-interface Transformer {
-  to: (value: unknown) => unknown;
-  from: (value: unknown) => unknown;
-}
-
-const transformer: Transformer = URL.getDatabaseTransformer() as Transformer;
+const transformer: {
+  to: (value: unknown) => string | null;
+  from: (value: unknown) => URL | null;
+} = {
+  to: (value: unknown): string | null => {
+    return URL.toDatabase(value as URL);
+  },
+  from: (value: unknown): URL | null => {
+    return URL.fromDatabase(value as string);
+  },
+};
 
 /*
  * Values the old character-allowlist Hostname accepted and the current
@@ -196,11 +201,6 @@ describe("URL — leniency does not touch valid values", () => {
   test("an empty stored value is still null, not a malformed URL", () => {
     expect(transformer.from("")).toBeNull();
     expect(transformer.from(null)).toBeNull();
-  });
-
-  test("undefined is still passed through untouched on write", () => {
-    // A column the caller never set must stay undefined so its DEFAULT applies.
-    expect(transformer.to(undefined)).toBeUndefined();
   });
 });
 

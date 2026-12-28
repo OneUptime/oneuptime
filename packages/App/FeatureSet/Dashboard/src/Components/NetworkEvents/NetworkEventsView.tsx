@@ -73,6 +73,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   Fragment,
   FunctionComponent,
@@ -379,30 +380,23 @@ const NetworkEventsView: FunctionComponent<ComponentProps> = (
   /*
    * The set-up guide waits for the first message by itself: someone who has
    * just pasted the lines into a device sees the page turn into its events
-   * without touching it. Only while the tab is looked at.
+   * without touching it. It looks quietly every NETWORK_EVENTS_SETUP_POLL_IN_MS
+   * while the guide shows, paused while the tab is hidden (#12692): none
+   * while it is hidden, one on coming back, and none while the last look -
+   * or a load of the page's own - is still running.
    */
-  useEffect(() => {
-    if (!showSetupGuide) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "hidden"
-      ) {
+  useVisibilityAwareInterval(
+    (): Promise<void> | void => {
+      if (isLoading) {
         return;
       }
 
-      load(view, { quiet: true }).catch(() => {
+      return load(view, { quiet: true }).catch(() => {
         // handled inside.
       });
-    }, NETWORK_EVENTS_SETUP_POLL_IN_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [showSetupGuide, scopeKey]);
+    },
+    showSetupGuide ? NETWORK_EVENTS_SETUP_POLL_IN_MS : null,
+  );
 
   const kindOptions: Array<FilterButtonOption> = [
     { label: KIND_FILTER_LABELS.all, value: ALL_KINDS, badge: counts?.total },

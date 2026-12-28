@@ -9,7 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -22,15 +21,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @EnableMCP()
@@ -80,9 +70,12 @@ import {
 })
 @CrudApiEndpoint(new Route("/incident-internal-note"))
 @OwnedThrough("incidentId", Incident)
-@Entity({
-  name: "IncidentInternalNote",
-})
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
 @TableMetadata({
   tableName: "IncidentInternalNote",
   singularName: "Incident Internal Note",
@@ -119,18 +112,6 @@ export default class IncidentInternalNote extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -154,7 +135,6 @@ export default class IncidentInternalNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -162,11 +142,6 @@ export default class IncidentInternalNote extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -198,18 +173,6 @@ export default class IncidentInternalNote extends BaseModel {
     title: "Incident",
     description: "Relation to Incident in which this resource belongs",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -233,18 +196,12 @@ export default class IncidentInternalNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Incident ID",
     description: "Relation to Incident ID in which this resource belongs",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -277,18 +234,6 @@ export default class IncidentInternalNote extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -318,11 +263,6 @@ export default class IncidentInternalNote extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -361,11 +301,6 @@ export default class IncidentInternalNote extends BaseModel {
     example:
       "## Root Cause Analysis\n\nInvestigated the database connection timeout. Found that the connection pool was exhausted due to a memory leak in the authentication service.\n\n**Action Items:**\n- Applied hotfix to authentication service\n- Increased connection pool size from 10 to 20\n- Added monitoring alerts for connection pool usage",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public note?: string = undefined;
 
   @ColumnAccessControl({
@@ -403,25 +338,6 @@ export default class IncidentInternalNote extends BaseModel {
     description: "Files attached to this note",
     required: false,
   })
-  @ManyToMany(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-    },
-  )
-  @JoinTable({
-    name: "IncidentInternalNoteFile",
-    joinColumn: {
-      name: "incidentInternalNoteId",
-      referencedColumnName: "_id",
-    },
-    inverseJoinColumn: {
-      name: "fileId",
-      referencedColumnName: "_id",
-    },
-  })
   public attachments?: Array<File> = undefined;
 
   @ColumnAccessControl({
@@ -438,7 +354,6 @@ export default class IncidentInternalNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -448,11 +363,6 @@ export default class IncidentInternalNote extends BaseModel {
     title: "Are Owners Notified",
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 
@@ -477,7 +387,6 @@ export default class IncidentInternalNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.LongText,
     title: "Posted from Slack Message ID",
@@ -486,10 +395,6 @@ export default class IncidentInternalNote extends BaseModel {
     required: false,
     example: "C1234567890:1234567890.123456",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public postedFromSlackMessageId?: string = undefined;
 
@@ -528,11 +433,6 @@ export default class IncidentInternalNote extends BaseModel {
     type: TableColumnType.Date,
     example: "2026-10-08T10:07:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public postedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -561,10 +461,6 @@ export default class IncidentInternalNote extends BaseModel {
       authorUserId: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
       postedAt: "2026-10-08T10:07:00.000Z",
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public savedFromChatMessage?: JSONObject = undefined;
 }

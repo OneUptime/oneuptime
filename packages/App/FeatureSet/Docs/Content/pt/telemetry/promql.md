@@ -73,7 +73,7 @@ O OneUptime armazena as métricas do jeito do OpenTelemetry. O PromQL as lê com
 | Um atributo de recurso `service.name` | O rótulo `resource_service_name`, e `job` |
 | Um atributo de recurso `service.instance.id` | O rótulo `resource_service_instance_id`, e `instance` |
 
-- **Pontos e hifens viram sublinhados** nos nomes de métricas e de rótulos. Para se referir a uma métrica ou a um rótulo exatamente como está armazenado, coloque o nome entre aspas, como faz o Prometheus 3: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Pontos e hifens viram sublinhados** nos nomes de métricas e de rótulos. Para se referir a uma métrica ou a um rótulo exatamente como está armazenado, coloque o nome entre aspas, como faz o Prometheus 3: `{"http.requests", "http.route"="/checkout"}`.
 - **A unidade faz parte do nome**, como o Prometheus 3 e o OpenTelemetry Collector a escrevem: `s` acrescenta `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` e `%` `_percent`; um gauge em `1` termina em `_ratio` e um contador em `_total`, e uma unidade entre chaves, como `{request}`, não acrescenta nada. O nome sem a unidade também encontra a métrica, e **Adicionar um nome de métrica** lista cada métrica com ela.
 - **Os contadores delta são somados** a partir do início do intervalo de tempo da consulta, então `rate()` e `increase()` os leem como qualquer outro contador.
 - **Os histogramas exponenciais** têm `_count` e `_sum`, mas não têm buckets.
@@ -125,6 +125,8 @@ A API responde às rotas da API HTTP do Prometheus, com `GET` ou `POST`, em `/ap
 
 Os horários são em segundos Unix ou RFC 3339, as durações são em segundos ou uma duração como `15s`, e as respostas vêm no formato do Prometheus. `/api/v1/status/buildinfo` responde como um servidor Prometheus 3; as regras e os alertas vêm vazios, porque o OneUptime alerta com [monitores](/docs/monitor/metrics-monitor).
 
+As respostas são guardadas por alguns segundos. Uma consulta cujo horário é agora, ou cujo intervalo termina agora, é calculada no máximo uma vez a cada 15 segundos e compartilhada por todos que a fazem e podem ler os mesmos serviços; um intervalo de mais de uma hora é calculado no máximo a cada 30 segundos, de mais de um dia a cada 45, e de uma semana ou mais a cada 60. Assim, quem vê um painel compartilha uma resposta, e o ponto mais recente dela pode ter esse tanto de segundos. Uma consulta de um horário ou intervalo anterior responde exatamente pelo horário que pede. Uma consulta atendida por uma resposta guardada conta para as 12.000 requisições por minuto, mas não para as 1.200.
+
 ## O que o PromQL cobre
 
 - **Seletores** com todos os operadores de correspondência (`=`, `!=`, `=~`, `!~`), intervalos, `offset`, `@` (com `start()` e `end()`) e subconsultas.
@@ -143,11 +145,14 @@ Toda consulta tem limites, para que um painel com muitos gráficos não sobrecar
 | Pontos em uma série de uma consulta de intervalo | 11.000 |
 | Amostras que uma consulta pode ler e manter | 5.000.000 |
 | Pontos de métrica que um seletor pode ler | 1.000.000 |
+| Métricas, rótulos ou valores que uma lista pode conter | 10.000 |
+| Pontos de métrica com que se monta uma lista de rótulos ou valores, os mais recentes primeiro | 10.000.000 ou 2 GB |
 | Tempo que uma leitura pode levar | 30 segundos |
 | Tempo que a avaliação pode levar | 30 segundos |
 | Quanto tempo para trás um seletor procura a amostra mais recente de uma série | 5 minutos |
 | O passo de uma subconsulta, quando a consulta não o informa | 1 minuto |
-| Consultas que um projeto pode enviar por minuto | 1.200 |
+| Requisições que um projeto pode enviar por minuto | 12.000 |
+| Requisições por minuto não atendidas por uma resposta guardada | 1.200 |
 
 ## Solução de problemas
 
@@ -164,7 +169,7 @@ A consulta pede mais do que uma leitura pode conter. Adicione filtros de rótulo
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Os painéis, o Grafana e os scripts do projeto enviaram juntos mais de 1.200 consultas à API neste minuto. Os gráficos voltam a carregar no minuto seguinte; atualize os painéis com menos frequência para ficar abaixo disso.
+Os painéis, o Grafana e os scripts do projeto enviaram juntos neste minuto mais de 1.200 requisições não atendidas por uma resposta guardada, ou mais de 12.000 no total. Os gráficos voltam a carregar no minuto seguinte; atualize os painéis com menos frequência para ficar abaixo disso.
 :::
 
 ## Próximos passos

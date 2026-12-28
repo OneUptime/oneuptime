@@ -25,7 +25,7 @@ flowchart TB
     ack["Sie bestätigen"] -.->|"stoppt den Rest"| third
 ```
 
-Die meisten Nachrichten können den Alarm bestätigen: E-Mails, SMS und Nachrichten über WhatsApp, Telegram, Slack, Microsoft Teams und Mattermost enthalten einen Bestätigungslink, und ein Anruf bittet Sie, die 1 zu drücken. Können Sie einen Alarm nicht übernehmen, können Sie ihn über dieselben Nachrichten eskalieren, und ein Anruf bittet Sie, die 2 zu drücken: Die Richtlinie alarmiert sofort ihre nächste Stufe, und Sie werden dazu nicht mehr alarmiert. Siehe [Eine Alarmierung eskalieren](/docs/on-call/escalation-rules#eine-alarmierung-eskalieren). Jeder Alarm an Sie steht unter **Benutzereinstellungen → Bereitschaftsprotokolle**, wo **Zeitachse anzeigen** jede gesendete Nachricht zeigt und was aus ihr wurde, so wie ihr Benachrichtigungsprotokoll es angibt: **Zugestellt** für eine SMS, die ihr Netzbetreiber zugestellt hat, **Gelesen** für eine WhatsApp-Nachricht, die Sie geöffnet haben, und **Wird angerufen**, solange ein Anruf noch klingelt.
+Die meisten Nachrichten können den Alarm bestätigen: E-Mails, SMS und Nachrichten über WhatsApp, Telegram, Slack, Microsoft Teams und Mattermost enthalten einen Bestätigungslink, und ein Anruf bittet Sie, die 1 zu drücken. Können Sie einen Alarm nicht übernehmen, können Sie ihn über dieselben Nachrichten eskalieren, und ein Anruf bittet Sie, die 2 zu drücken: Die Richtlinie alarmiert sofort ihre nächste Stufe, und Sie werden dazu nicht mehr alarmiert. Siehe [Eine Alarmierung eskalieren](/docs/on-call/escalation-rules#eine-alarmierung-eskalieren). Jeder Alarm an Sie steht unter **Benutzereinstellungen → Alarmierung und Anrufe → Bereitschaftsprotokolle**, wo **Zeitachse anzeigen** jede gesendete Nachricht zeigt und was aus ihr wurde, so wie ihr Benachrichtigungsprotokoll es angibt: **Zugestellt** für eine SMS, die ihr Netzbetreiber zugestellt hat, **Gelesen** für eine WhatsApp-Nachricht, die Sie geöffnet haben, und **Wird angerufen**, solange ein Anruf noch klingelt.
 
 ### Was ein Anruf sagt
 
@@ -44,9 +44,11 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Drücken Sie eine Taste, die der Anruf nicht angeboten hat, etwa 3, # oder *, sagt der Anruf „That key does nothing.“ und fragt erneut nach einer Taste. Das geschieht höchstens zweimal, so oft, wie er die Tasten nennt, wenn Sie keine drücken; danach beendet eine falsche Taste den Anruf, und der Alarm bleibt unbestätigt. Die Tasten 1 und 2 funktionieren wie bisher.
+Drücken Sie eine Taste, die der Anruf nicht angeboten hat, etwa 3, # oder *, sagt der Anruf „That key does nothing.“ und fragt erneut nach einer Taste. Das geschieht höchstens zweimal, so oft, wie er die Tasten nennt, wenn Sie keine drücken; danach beendet eine falsche Taste den Anruf, und der Alarm bleibt unbestätigt. Die Tasten 1 und 2 funktionieren wie bisher. Ein Anruf über Ihr eigenes [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) bietet auch die 3 an, die das behebt, worum es in der Alarmierung geht.
 
 Der Anruf nennt Ihr Projekt. Ein Anruf, der zu keinem Projekt gehört, etwa ein Verifizierungscode, nennt OneUptime oder den Namen, unter dem Ihre selbst gehostete Installation läuft. Ein Titel mit mehr als etwa 100 Zeichen wird nach einem ganzen Wort gekürzt, und OneUptime bewahrt den vollständigen Titel. Die Buchstaben einer Nummer wie `INC-42` werden einzeln gesprochen, damit die Stimme sie nie als Wort liest.
+
+Ein Projektinhaber oder Projektadministrator kann festlegen, was Anrufe anstelle des Titels sagen, in **Nachricht für Anrufe**, eingeklappt unter **Weitere Einstellungen** auf **Projekteinstellungen → Benachrichtigungen → Benachrichtigungskanäle**. Eine Nachricht kann `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` und `{{description}}` des Vorfalls oder der Warnung sagen: Mit `{{severity}} on {{resourcesAffected}}. {{title}}.` sagt der Anruf oben nach den Tasten und noch einmal mit ihnen „Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe.“ Alles andere, was der Anruf sagt, von wem er kommt bis zu den Tasten und der Verabschiedung, bleibt das von OneUptime, in der Sprache des Anrufs; die Nachricht wird gesprochen, wie Sie sie schreiben. Ein Satz, der etwas nennt, das der Vorfall oder die Warnung nicht hat, etwa eine Beschreibung, wird übersprungen, und bleibt nichts zu sagen, sagt der Anruf den Titel. Ein Anruf sagt bis zu 150 Zeichen der Nachricht und bis zu 100 eines einzelnen Werts, gekürzt nach einem ganzen Wort, und lässt Webadressen weg. Die Karte zeigt beim Schreiben den Anruf für einen Beispielvorfall. Über die API ist die Nachricht das Feld `callMessageTemplate` des Projekts.
 
 Ein Anruf ist in der Sprache, in der Sie OneUptime nutzen, wenn das Twilio-Konto, über das er läuft, mit einer der Stimmen von OneUptime spricht: alles, was er sagt, die Antworten auf Ihre Tasten eingeschlossen, mit einer Stimme Ihrer Sprache, einer Frauenstimme, wenn die Stimme des Kontos eine Frauenstimme ist, und einer Männerstimme, wenn sie eine Männerstimme ist. Die Tasten bleiben dieselben: 1 zum Bestätigen, 2 zum Eskalieren. Ein Anruf über ein Konto, das seine Standardstimme behält, ist auf Englisch, ebenso ein Anruf an jemanden, der OneUptime auf Persisch nutzt, das keine Stimme spricht: siehe [Die Stimme, mit der Anrufe sprechen](/docs/self-hosted/twilio-integration#die-stimme-mit-der-anrufe-sprechen).
 
@@ -54,12 +56,12 @@ Auch der Anruf, der Ihre Telefonnummer verifiziert, ist in Ihrer Sprache: Er sag
 
 ## Ein Ablauf für alles
 
-**Benutzereinstellungen → Wie ich erreichbar bin** öffnet sich mit Ihrem Ablauf: nummerierten Schritten, die jede Warnung der Reihe nach versucht, für Vorfälle, Warnungen und Episoden jedes Schweregrads. Jeder Schritt ist ein Zeitpunkt, etwa sofort oder nach 5 Minuten, mit den verifizierten Methoden, die dann zusammen hinausgehen. Ein späterer Schritt geht nur hinaus, wenn bis dahin noch niemand die Warnung bestätigt hat.
+**Benutzereinstellungen → Wie ich erreichbar bin** öffnet sich mit Ihrem Ablauf: nummerierten Schritten, die jede Warnung der Reihe nach versucht, für Vorfälle, Warnungen und Episoden jedes Schweregrads. Jeder Schritt ist ein Zeitpunkt, etwa sofort oder nach 5 Minuten, mit den Methoden, die dann zusammen hinausgehen. Ein späterer Schritt geht nur hinaus, wenn bis dahin noch niemand die Warnung bestätigt hat.
 
 :::steps
 ### Eine Möglichkeit hinzufügen, Sie zu erreichen
 
-Klicken Sie bei einem Schritt auf **Hinzufügen**, um eine Ihrer verifizierten Methoden zum Zeitpunkt dieses Schritts zu senden, oder auf **Schritt hinzufügen**, um nach dem letzten Schritt einen neuen zu beginnen. Eine Nummer oder Adresse, die noch auf ihren Code wartet, steht unter **Noch nicht verifiziert**, mit **Verifizieren**. Ohne die Seite zu verlassen, schickt **Telefon hinzufügen** unter den Schritten Ihrer Nummer einen Code, und sobald sie verifiziert ist, alarmiert die Nummer Sie per SMS und per Telefonanruf; **Diesen Browser verwenden** und **App herunterladen** fügen Push auf dieselbe Weise hinzu.
+Klicken Sie bei einem Schritt auf **Hinzufügen**, um eine Ihrer verifizierten Methoden zum Zeitpunkt dieses Schritts zu senden, oder auf **Schritt hinzufügen**, um nach dem letzten Schritt einen neuen zu beginnen. Eine Nummer oder Adresse, die noch auf ihren Code wartet, steht unter **Noch nicht verifiziert**, mit **Verifizieren**. Eine Nummer für SMS oder Anrufe, die ein Administrator für Sie hinzugefügt hat, kann schon vor Ihrer Verifizierung auf einem Schritt stehen, markiert als **Nicht verifiziert**, wenn Ihr Server das erlaubt: siehe [Regeln eines Teammitglieds](#regeln-eines-teammitglieds). Ohne die Seite zu verlassen, schickt **Telefon hinzufügen** unter den Schritten Ihrer Nummer einen Code, und sobald sie verifiziert ist, alarmiert die Nummer Sie per SMS und per Telefonanruf; **Diesen Browser verwenden** und **App herunterladen** fügen Push auf dieselbe Weise hinzu.
 
 ### Festlegen, wann sie verwendet wird
 
@@ -70,7 +72,7 @@ Klicken Sie auf den Zeitpunkt eines Schritts, etwa **Sofort**, und wählen Sie e
 Klicken Sie auf **Änderungen speichern**, das erscheint, sobald sich etwas geändert hat. Das schreibt dieselben Regeln in jede Karte jedes Tabs: die Regeln, die Sie jeder Karte von Hand hinzufügen würden.
 :::
 
-**Ihre Alarmierungen testen**, am Fuß der Seite, sendet Ihnen einen Testalarm durch sie.
+**Ihre Alarmierungen testen**, am Fuß der Seite, sendet Ihnen einen Testalarm durch sie. Unter **Schweregrad** wählen Sie, welche davon Sie testen: die für Vorfälle, Vorfallsepisoden, Warnungen oder Warnungsepisoden eines Schweregrads.
 
 Kann Ihr Server gerade keine E-Mails, SMS oder Telefonanrufe senden, ist ein Schritt dieser Art mit **Wird gerade nicht gesendet** markiert, und die Seite sagt einmal, wer es einrichten kann.
 
@@ -95,7 +97,7 @@ Ein Schweregrad, den Ihr Projekt archiviert hat, steht nach den anderen, markier
 
 ## Die Regeln, mit denen Sie starten
 
-Jede Methode, die Sie verifizieren, erhält eine Regel auf jeder Karte jedes Tabs, die gesendet wird, sobald Sie alarmiert werden. Ihre Anmelde-E-Mail hat sie seit dem Tag Ihres Beitritts, damit ein Alarm Sie immer erreicht. Verifizieren Sie eine Telefonnummer für SMS, und jeder Alarm schickt Ihnen auch eine SMS. Hat Ihr Projekt einen Standardablauf, folgt eine Methode, die Sie verifizieren, stattdessen ihm: siehe [Der Standardablauf](#der-standardablauf).
+Jede Methode, die Sie verifizieren, erhält eine Regel auf jeder Karte jedes Tabs, die gesendet wird, sobald Sie alarmiert werden. Ihre Anmelde-E-Mail hat sie seit dem Tag Ihres Beitritts, damit ein Alarm Sie immer erreicht. Verifizieren Sie eine Telefonnummer für SMS, und jeder Alarm schickt Ihnen auch eine SMS. Ein Schweregrad, den Sie bewusst ausgeschaltet haben, bleibt aus. Hat Ihr Projekt einen Standardablauf, folgt eine Methode, die Sie verifizieren, stattdessen ihm: siehe [Der Standardablauf](#der-standardablauf).
 
 Das ist ein sicherer Start und meist zu viel. Kürzen Sie es auf das, was jeder Schweregrad verdient:
 
@@ -115,9 +117,9 @@ Mit einem Standardablauf erhält eine Methode, die Sie verifizieren, eine Regel 
 
 Um ihn Mitgliedern zu geben, die bereits Regeln haben, verwendet ein Administrator **Standardablauf anwenden** auf der Seite Einsatzbereitschaft: siehe [Den Standardablauf anwenden](/docs/on-call/readiness#den-standardablauf-anwenden). Jedes von ihnen erhält eine E-Mail.
 
-Um ihm selbst zu folgen, klicken Sie auf **Mit dem Standardablauf beginnen**, neben **Für einige Schweregrade anders**. Ihre Schritte werden die des Standardablaufs, mit Ihren eigenen verifizierten Methoden: Ein Weg, den Sie nicht verifiziert haben, wird ausgelassen und genannt, und an seiner Stelle behalten Sie Ihre eigenen Schritte. Nichts ändert sich, bevor Sie auf **Änderungen speichern** klicken.
+Um ihm selbst zu folgen, klicken Sie auf **Mit dem Standardablauf beginnen**, neben **Für einige Schweregrade anders**. Ihre Schritte werden die des Standardablaufs, mit Ihren eigenen verifizierten Methoden oder einer Nummer, die als **Nicht verifiziert** markiert ist, wenn Ihr Server das erlaubt: Ein Weg, der Sie noch nicht erreichen kann, wird ausgelassen und genannt, und an seiner Stelle behalten Sie Ihre eigenen Schritte. Nichts ändert sich, bevor Sie auf **Änderungen speichern** klicken.
 
-**Telefon für Personen im Bereitschaftsdienst**, daneben, verlangt von allen im Bereitschaftsdienst eine verifizierte Nummer für SMS, Telefonanrufe oder WhatsApp. Solange Sie keine haben, sagt diese Seite es über **Telefon hinzufügen**, und Einsatzbereitschaft und Einrichtungsstatus nennen Sie. Niemand wird ausgesperrt.
+**Telefon für Personen im Bereitschaftsdienst**, daneben, verlangt von allen im Bereitschaftsdienst eine verifizierte Nummer für SMS, Telefonanrufe oder WhatsApp oder eine Nummer für SMS oder Anrufe, die als **Nicht verifiziert** markiert ist, wenn Ihr Server das erlaubt. Solange Sie keine haben, sagt diese Seite es über **Telefon hinzufügen**, und Einsatzbereitschaft und Einrichtungsstatus nennen Sie. Niemand wird ausgesperrt.
 
 ## Eine Regel hinzufügen
 
@@ -128,7 +130,7 @@ Gehen Sie zu **Benutzereinstellungen → Wie ich erreichbar bin**, öffnen Sie d
 
 ### Die Methode wählen
 
-Klicken Sie auf **Benachrichtigungsregel hinzufügen**. Wählen Sie unter **Benachrichtigungsmethode** eine Ihrer verifizierten Methoden; eine Methode, die Sie nicht verifiziert haben, wird nicht angeboten.
+Klicken Sie auf **Benachrichtigungsregel hinzufügen**. Wählen Sie unter **Benachrichtigungsmethode** eine Ihrer verifizierten Methoden; eine Methode, die Sie nicht verifiziert haben, wird nicht angeboten, außer einer Nummer für SMS oder Anrufe, die ein Administrator hinzugefügt hat, wenn Ihr Server das erlaubt: Unter ihrem Namen steht **Vom Administrator hinzugefügt · Aktiv (Nicht verifiziert)**.
 
 ### Den Klang eines Push wählen
 
@@ -165,7 +167,7 @@ Ein Schweregrad, den Ihr Projekt später hinzufügt, erhält innerhalb weniger M
 Ein Alarm, der trotzdem keine Regel findet, geht dennoch an Ihre verifizierten Methoden, und Sie erhalten darüber eine E-Mail; siehe [Wenn keine Regel passt](/docs/notifications/index#wenn-keine-regel-passt).
 
 :::details Einen Schweregrad bewusst ausschalten
-Die API kann eine Opt-out-Regel speichern, mit gesetztem `isOptOut` und ohne Methode: Sie werden dann für diese Art von Alarm und diesen Schweregrad gar nicht alarmiert, und nichts springt ein. Die Zeile zeigt **Stummgeschaltet – Benachrichtigungen für diese Regel sind aus**, und sie zu löschen schaltet die Alarme wieder ein. Auch ein später hinzugefügter Schweregrad bleibt stumm, wenn jede Regel, die Sie auf diesem Tab haben, eine Opt-out-Regel ist.
+Die API kann eine Opt-out-Regel speichern, mit gesetztem `isOptOut` und ohne Methode: Sie werden dann für diese Art von Alarm und diesen Schweregrad gar nicht alarmiert, und nichts springt ein. Die Zeile zeigt **Stummgeschaltet – Benachrichtigungen für diese Regel sind aus**, und sie zu löschen schaltet die Alarme wieder ein. Solange sie besteht, erhält eine Methode, die Sie später verifizieren, dort keine Regel. Auch ein später hinzugefügter Schweregrad bleibt stumm, wenn jede Regel, die Sie auf diesem Tab haben, eine Opt-out-Regel ist.
 :::
 
 :::details Den Rückfall für ein ganzes Projekt ausschalten
@@ -175,6 +177,8 @@ Ein Projektinhaber oder jemand mit **Manage Billing** kann über die API `disabl
 ## Regeln eines Teammitglieds
 
 Projektinhaber und Projektadministratoren können dieselbe Seite für jeden im Projekt ansehen und ändern: Unter **Benutzer** öffnen sie die Person und dann **Wie ich erreichbar bin** im Abschnitt **Bereitschaft**. **Einsatzbereitschaft** daneben zeigt, ob jeder Schweregrad die Person erreicht. Wenn jemand anderes Ihre Regeln hinzufügt, ändert oder löscht, erhalten Sie darüber eine E-Mail, und jede Änderung steht im Audit-Log des Projekts.
+
+Daneben, unter **Benachrichtigungsmethoden**, können sie auch eine Nummer für SMS oder Anrufe für die Person hinzufügen. Nur ihr Inhaber kann sie verifizieren, aber der Admin eines selbst gehosteten Servers kann erlauben, dass ein Alarm sie schon vorher erreicht: siehe [Telefonnummern der Teammitglieder verifizieren](/docs/self-hosted/twilio-integration#5-telefonnummern-der-teammitglieder-verifizieren). Die Nummer kann dann ohne Warten auf einem Schritt stehen, markiert als **Nicht verifiziert**, wo sie gewählt wird und in ihrem Schritt, und sobald ihr Inhaber sie verifiziert, verschwindet die Markierung, und die Schritte, die sie nennen, bleiben, wie sie sind. Ist diese Einstellung aus, wie immer in OneUptime Cloud, erreicht ein Alarm eine Nummer erst, wenn sie verifiziert ist, und ein Schritt, der noch eine nicht verifizierte Nummer nennt, ist ebenfalls als **Nicht verifiziert** markiert, mit dem Grund, warum er nicht gesendet wird.
 
 ## Fehlerbehebung
 

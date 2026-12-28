@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Die Kosten kommen aus der eigenen Abrechnung Ihrer Cloud.** AWS Cost Explorer, Azure Cost Management und der Abrechnungsexport von Google Cloud nach BigQuery, in der Währung, in der das Konto abgerechnet wird, jeweils abgerechnet, amortisiert und netto gespeichert: siehe [Abgerechnet, amortisiert und netto](#abgerechnet-amortisiert-und-netto). Jeder Wert gilt für einen Tag, in UTC-Tagen, wie Ihre Cloud sie abrechnet.
+- **Die Kosten kommen aus der eigenen Abrechnung Ihrer Cloud.** AWS Cost Explorer, Azure Cost Management und der Abrechnungsexport von Google Cloud nach BigQuery, in der Währung, in der das Konto abgerechnet wird, jeweils abgerechnet, amortisiert und netto gespeichert: siehe [Abgerechnet, amortisiert und netto](#abgerechnet-amortisiert-und-netto). Wo Ihre Cloud auch angibt, was ein Kostenposten in US-Dollar ausmachte, wird das ebenfalls gespeichert: siehe [Konten in mehreren Währungen](#konten-in-mehreren-währungen). Jeder Wert gilt für einen Tag, in UTC-Tagen, wie Ihre Cloud sie abrechnet.
 - **Eine Cloud meldet die letzten ein, zwei Tage verspätet.** Jeder Lesevorgang liest die letzte Woche erneut, in den ersten Tagen eines Monats den ganzen letzten Monat, sodass sich die Kosten eines Tages festigen, während Ihre Cloud ihn abschließt. Der erste Lesevorgang einer Verbindung reicht bis zum Anfang des vorletzten Monats zurück.
 - **Die Hochrechnung des Monats folgt dem Tempo der letzten Woche.** Sie ist, was der Monat bisher gekostet hat, und jeder noch kommende Tag mit dem Durchschnitt der letzten sieben vollen Tage.
 - **Die Einsparungen kommen aus dem eigenen Empfehlungsdienst Ihrer Cloud.** AWS Cost Optimization Hub, Azure Advisor und der Recommender von Google Cloud: eine kleinere Größe, eine Ressource im Leerlauf, eine lohnende Zusage, jeweils mit dem, was sie im Monat einsparen würde. Eine Empfehlung, die Sie in der Konsole Ihrer Cloud umsetzen oder verwerfen, verschwindet beim nächsten Lesevorgang.
@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management antwortet für jedes Abonnement, mit der Ressource, für die jede Kostenposition anfällt, und das Lesen kostet nichts. Wenn es für ein Abonnement nicht antworten kann, sagt die Seite **Kosten** des Kontos, warum.
 
-Cost Management begrenzt, wie schnell die Kosten eines Mandanten gelesen werden, für alle, die sie lesen, gleich: Jede Abfrage kostet eine Abfrageverarbeitungseinheit (QPU) für jeden Monat an Daten, den sie liest, und ein Mandant hat 12 QPU alle 10 Sekunden, 60 pro Minute und 600 pro Stunde. OneUptime liest die Abonnements eines Mandanten nacheinander innerhalb von zwei Dritteln jedes Kontingents, wartet so lange, wie Cost Management es verlangt, wenn es eine Abfrage abweist, und macht beim nächsten Lesevorgang dort weiter, wo es aufgehört hat. Ein noch nicht gelesenes Abonnement zeigt **In der Warteschlange** und wann es gelesen wird; eines mit Werten behält sie in der Zwischenzeit. Seine amortisierten Kosten werden bei jedem Lesevorgang gelesen und seine tatsächlichen Kosten einmal am Tag, daher fragt der erste Lesevorgang eines Abonnements Cost Management zweimal und braucht doppelt so viele Abfrageeinheiten: Die ersten Werte eines großen Mandanten brauchen einige Lesevorgänge mehr.
+Cost Management begrenzt, wie schnell die Kosten eines Mandanten gelesen werden, für alle, die sie lesen, gleich: Jede Abfrage kostet eine Abfrageverarbeitungseinheit (QPU) für jeden Monat an Daten, den sie liest, und ein Mandant hat 12 QPU alle 10 Sekunden, 60 pro Minute und 600 pro Stunde. OneUptime liest die Abonnements eines Mandanten nacheinander innerhalb von zwei Dritteln jedes Kontingents, wartet so lange, wie Cost Management es verlangt, wenn es eine Abfrage abweist, und macht beim nächsten Lesevorgang dort weiter, wo es aufgehört hat. Ein noch nicht gelesenes Abonnement zeigt **In der Warteschlange** und wann es gelesen wird; eines mit Werten behält sie in der Zwischenzeit. Ein Abonnement, das für einen Lesevorgang zu groß ist, wird einige Tage auf einmal gelesen, die neuesten zuerst, und jeder Lesevorgang macht dort weiter, wo der letzte aufgehört hat, bis jeder Tag gelesen ist. Seine amortisierten Kosten werden bei jedem Lesevorgang gelesen und seine tatsächlichen Kosten einmal am Tag, daher fragt der erste Lesevorgang eines Abonnements Cost Management zweimal und braucht doppelt so viele Abfrageeinheiten: Die ersten Werte eines großen Mandanten brauchen einige Lesevorgänge mehr.
 
 Die Reservierungen und Sparpläne des Mandanten werden mit **Reservations Reader** und **Savings plan Reader** gelesen, die Azure auf der eigenen Ebene des Mandanten vergibt, wo nur ein globaler Administrator mit erhöhtem Zugriff sie gewähren darf. Der Einrichtungsbefehl versucht es und sagt es, wenn er es nicht darf. Um sie später als globaler Administrator mit erhöhtem Zugriff zu gewähren:
 
@@ -118,6 +118,20 @@ Jede Kostenposition wird auf drei Arten gespeichert, und **Cloud → Ausgaben �
 Der Umschalter über den Werten ändert die Basis auf der Seite, und OneUptime merkt sich Ihre Wahl für dieses Projekt in Ihrem Browser. Die eigene Basis des Projekts, mit der die Seiten öffnen und die Budgets beobachten, steht unter **Cloud → Einstellungen → Kosteneinstellungen**. Ein Budget kann eine eigene Basis beobachten: Bearbeiten Sie es und legen Sie **Kostenbasis** fest.
 
 Kosten, die gelesen wurden, bevor die drei gespeichert wurden, zeigen auf jeder Basis ihren abgerechneten Wert. Jede Verbindung liest ihre Kosten einmal erneut, so weit zurück wie ein erster Lesevorgang, damit sich jede Basis füllt.
+
+## Konten in mehreren Währungen
+
+OneUptime rechnet nie selbst einen Kostenposten um. Jeder Kostenposten wird in der Währung gespeichert, in der Ihre Cloud ihn abrechnet, und, wo Ihre Cloud angibt, was er in US-Dollar ausmachte, auch in diesen:
+
+- AWS Cost Explorer gibt Kosten in US-Dollar an, gleich in welcher Währung die Rechnung bezahlt wird. Ein Konto in den AWS-Regionen in China wird in chinesischen Yuan abgerechnet, ohne US-Dollar.
+- Azure Cost Management gibt unter einem Microsoft Customer Agreement US-Dollar neben der Abrechnungswährung an. Ein Abonnement unter einem Enterprise Agreement oder mit nutzungsbasierter Bezahlung gibt womöglich nur seine Abrechnungswährung an.
+- Der Abrechnungsexport von Google Cloud gibt den Wechselkurs jedes Kostenpostens an, der ihn in US-Dollar zurückrechnet.
+
+Werte über mehrere Konten stehen in der Währung, die die meisten von ihnen zählt. Jedes Konto zählt in der Währung, in der es abgerechnet wird, und auch in US-Dollar, wenn seine Cloud sie angibt: Konten, die alle in Euro abgerechnet werden, summieren sich in Euro, wie ihre Rechnungen, und Konten in mehreren Währungen in US-Dollar, wenn ihre Clouds genug davon angeben. Ein Hinweis sagt dann, dass in einer anderen Währung abgerechnete Kosten in US-Dollar gezeigt werden, wie ihre Cloud sie umgerechnet hat: zu den Kursen Ihrer Cloud, die etwas von denen Ihrer Rechnung abweichen können. Die eigene Seite eines Kontos zeigt seine Kosten wie abgerechnet.
+
+Ein Konto, das in der Währung der Werte nicht gezählt werden kann, ist darunter mit seiner Währung aufgeführt. Einsparungen und Zusagen summieren sich in der Währung, in der die meisten Konten abgerechnet werden, da keine Cloud sie umrechnet. Ein Budget zählt die Konten, die in seiner Währung abgerechnet werden, und ein Budget in US-Dollar auch die, deren Cloud ihre Kosten umgerechnet hat. Ein Bericht antwortet in derselben Währung wie die Seiten und nennt die Konten, die er in US-Dollar zählt.
+
+Kosten, die gelesen wurden, bevor ihre US-Dollar gespeichert wurden, werden einmal erneut gelesen, so weit zurück wie ein erster Lesevorgang, sodass sich die US-Dollar füllen.
 
 ## Wege, weniger auszugeben
 
@@ -178,7 +192,7 @@ Zusagen lösen Warnungen aus, über Bereitschaftsrichtlinien alarmiert wie jede 
 - **Warnen bei Auslastung unter**: zunächst 80 %, der letzten 7 Tage einer Zusage, sobald sie eine Woche gelaufen ist. Die Warnung wird aufgelöst, wenn ihre Nutzung zurück ist.
 - **Warnen bei Abdeckung unter**: zunächst 60 %, der Ausgaben, die die Zusagen einer Art eines Kontos abdecken könnten, nachdem sie mehr abgedeckt haben. Sie wird aufgelöst, wenn die Abdeckung zurück ist. Leer löst die Abdeckung keine Warnung aus.
 
-**Bei Zusagen warnen** schaltet sie alle aus, und **Warnungsschweregrad**, **Bereitschaftsrichtlinien** und **Eigentümer** legen fest, wie schwer sie sind, wer alarmiert wird und wem sie gehören. Jede Warnung sagt, was die Zusage abdeckt und was sie bezahlt hat, und verweist auf ihren Verlängerungsplan. Eine Warnung wird von selbst aufgelöst, wenn ihre Zusage endet, sich verlängert oder nicht mehr aufgelistet wird.
+**Bei Zusagen warnen** schaltet sie alle aus, und **Warnungsschweregrad**, **Bereitschaftsrichtlinien** und **Eigentümer** legen fest, wie schwer sie sind, wer alarmiert wird und wem sie gehören. Jede Warnung sagt, was die Zusage abdeckt und was sie bezahlt hat, und verweist auf ihren Verlängerungsplan. Eine Warnung wird von selbst aufgelöst, wenn ihre Zusage endet, sich verlängert oder nicht mehr aufgelistet wird. Wird ein Cloud-Konto gelöscht, werden die Warnungen zu seinen Zusagen und zu seiner Abdeckung innerhalb einer Stunde ebenfalls aufgelöst. Werden sie wieder eingeschaltet, warnt eine Zusage, die einen dieser Tage erreicht hat, erneut, und ebenso ein Konto, dessen Abdeckung noch darunter liegt.
 
 ## Einsparungen umsetzen
 
@@ -191,7 +205,7 @@ Wählen Sie unter **Cloud → Ausgaben → Einsparungen** bei einer Einsparung *
 
 ### Ein Eigentümer genehmigt sie
 
-Eine Person, die als Eigentümer der Ressource eingetragen ist, oder ein Mitglied eines Teams, dem sie gehört, und die sie auch bearbeiten darf, genehmigt die Änderung. Eine Ressource ohne Eigentümer genehmigt ein Projektinhaber oder Projektadministrator. Wenn Sie sie selbst genehmigen dürfen, setzt **Anwenden** sie sofort um, in Ihrem Namen. Andernfalls wartet sie unter **Wartet auf Genehmigung**, bis ein Eigentümer sie mit **Genehmigen** genehmigt oder mit **Ausblenden** und einem Grund verwirft.
+Eine Person, die als Eigentümer der Ressource eingetragen ist, oder ein Mitglied eines Teams, dem sie gehört, und die sie auch bearbeiten darf, genehmigt die Änderung. Eine Ressource ohne Eigentümer genehmigt ein Projektinhaber, Projektadministrator oder Cloud-Administrator. Wenn Sie sie selbst genehmigen dürfen, setzt **Anwenden** sie sofort um, in Ihrem Namen. Andernfalls wartet sie unter **Wartet auf Genehmigung**, bis ein Eigentümer sie mit **Genehmigen** genehmigt oder mit **Ausblenden** und einem Grund verwirft. Solange sie wartet, zählt das Seitenmenü sie neben **Einsparungen**, zusammen mit jeder anderen Änderung, die auf Genehmigung wartet.
 
 ### OneUptime setzt sie um
 
@@ -222,12 +236,14 @@ Wählen Sie die Arbeitstage, die Zeit, zu der sie starten, und die Zeit, zu der 
 
 Wenn die Arbeitszeit endet, stoppt ein Zeitplan jede laufende Ressource, die sein Tag auswählt und die bekanntermaßen keine Produktion ist, über die Verbindung ihres Kontos, und wenn sie beginnt, startet er nur das wieder, was er gestoppt hat: Eine Ressource, die jemand von Hand gestoppt hat, bleibt gestoppt. **Ressourcen anzeigen** listet auf, was ein Zeitplan jetzt auswählt und warum er welche weiterlaufen lässt. Er stoppt EC2-Instanzen und RDS-Datenbanken auf AWS, virtuelle Maschinen auf Azure und Compute-Engine-Instanzen auf Google Cloud. AWS startet eine Datenbank, die sieben Tage gestoppt war, von selbst wieder.
 
+Ein Start kann fehlschlagen: Die Cloud hat vielleicht gerade keinen Platz für die Instanz oder antwortet nicht. Während der Arbeitszeit versucht es der Zeitplan alle fünf Minuten erneut, und **Cloud → Ausgaben → Zeitpläne** sagt, wie viele nicht gestartet sind. Die Eigentümer der Ressource bekommen eine E-Mail mit dem letzten Grund, wenn sie nach drei Versuchen immer noch nicht läuft, und sofort, wenn nur ein Mensch es beheben kann, zum Beispiel weil der Rolle der Verbindung die Berechtigung fehlt. Läuft sie wieder, bekommen sie noch eine. Bei einer Ressource, die es nicht mehr gibt, wird es nicht noch einmal versucht. Was einmal gestartet wurde, bleibt so, wie Sie es lassen: Stoppen Sie es während der Arbeitszeit von Hand, bleibt es gestoppt.
+
 Ein Zeitplan stoppt nie Produktion und nie eine Ressource, deren Umgebung nichts angibt. Eine Ressource ist bekanntermaßen keine Produktion, wenn:
 
 - eines ihrer Tags das sagt, unter einem Schlüssel wie `environment`, `env`, `stage`, `tier` oder `deployment.environment`, mit einem Wort wie `dev`, `test`, `qa`, `staging` oder `sandbox`;
 - oder ihr Konto unter **Umgebung** in den **Einstellungen** des Kontos als **Nicht-Produktion** markiert ist.
 
-Eine OneUptime-Beschriftung macht eine Ressource für einen Zeitplan nie zur Nicht-Produktion. Eine umbenannte Beschriftung ändert jede Ressource, die sie trägt, auf einmal, daher wird eine Beschriftung wie `Staging` oder `env: dev` nur dort gelesen, wo eine Person die Änderung genehmigt, wie bei **Anwenden**. Produktion gewinnt: Ein Tag, das `prod`, `production` oder `live` sagt, ein als **Produktion** markiertes Konto oder eine Beschriftung wie `Production` oder `env: prod` lässt eine Ressource weiterlaufen, egal was sonst etwas sagt. Der Name einer Ressource wird dafür nie gelesen. Jeder Stopp liest die Ressource unmittelbar vorher erneut. Schalten Sie einen Zeitplan aus, stoppt er nichts mehr und startet das, was er gestoppt hat, wenn seine Arbeitszeit beginnt; löschen Sie ihn, wird das, was er gestoppt hat, sofort gestartet.
+Eine OneUptime-Beschriftung macht eine Ressource für einen Zeitplan nie zur Nicht-Produktion. Eine umbenannte Beschriftung ändert jede Ressource, die sie trägt, auf einmal, daher wird eine Beschriftung wie `Staging` oder `env: dev` nur dort gelesen, wo eine Person die Änderung genehmigt, wie bei **Anwenden**. Produktion gewinnt: Ein Tag, das `prod`, `production` oder `live` sagt, ein als **Produktion** markiertes Konto oder eine Beschriftung wie `Production` oder `env: prod` lässt eine Ressource weiterlaufen, egal was sonst etwas sagt. Der Name einer Ressource wird dafür nie gelesen. Jeder Stopp liest die Ressource unmittelbar vorher erneut. Schalten Sie einen Zeitplan aus, stoppt er nichts mehr und startet das, was er gestoppt hat, wenn seine Arbeitszeit beginnt; löschen Sie ihn, wird das, was er gestoppt hat, sofort gestartet. Schalten Sie ihn außerhalb der Arbeitszeit wieder ein oder geben Sie ihm ein anderes Tag, ein anderes Konto oder eine andere Art von Ressourcen zum Stoppen, stoppt er wie ein neuer Zeitplan innerhalb von fünf Minuten, was er auswählt. Sonst läuft eine Ressource, die jemand außerhalb der Arbeitszeit von Hand startet, bis die Arbeitszeit das nächste Mal endet.
 
 ## KI-Regeln für Einsparungen
 
@@ -255,7 +271,7 @@ Sein **Zeitraum** ist ein Monat, ein Quartal oder ein Jahr, und sein **Betrag** 
 Die Personen und Teams unter **Benachrichtigen** werden per E-Mail und Chat informiert, sobald die Ausgaben einen Anteil unter 100 % überschreiten, ohne Warnung, sodass für Ausgaben innerhalb des Budgets niemand alarmiert wird. **Team der Kostengruppe informieren** informiert zusätzlich das Team, zu dem die Kostengruppe gehört. Ab 100 % wird eine Warnung ausgelöst, sie sind ihre Eigentümer, und die **Bereitschaftsrichtlinien** werden alarmiert. Ein Budget ohne Personen, die es informieren kann, löst bei jedem Anteil eine Warnung aus.
 :::
 
-Ein Budget wird nach jedem Lesevorgang der Kosten und jede Stunde geprüft. Sobald die Ausgaben des Zeitraums einen Anteil überschreiten, werden die zu benachrichtigenden Personen informiert, oder ab 100 % wird eine Warnung ausgelöst, einmal für den höchsten, wenn ein Lesevorgang mehrere auf einmal überschreitet, und ein neuer Zeitraum löst die Warnungen des letzten Zeitraums auf. Ein nach Monaten aufgeteiltes Jahr wird Monat für Monat geprüft, am Anteil dieses Monats. Ein Budget zählt nur die Konten, die in seiner Währung abgerechnet werden, auf seiner Basis: Ein amortisiertes Budget wird nicht durch eine im Voraus gekaufte Zusage ausgelöst, die ein abgerechnetes Budget am Tag ihres Kaufs zählt.
+Ein Budget wird nach jedem Lesevorgang der Kosten und jede Stunde geprüft. Sobald die Ausgaben des Zeitraums einen Anteil überschreiten, werden die zu benachrichtigenden Personen informiert, oder ab 100 % wird eine Warnung ausgelöst, einmal für den höchsten, wenn ein Lesevorgang mehrere auf einmal überschreitet, und ein neuer Zeitraum löst die Warnungen des letzten Zeitraums auf. Wird ein Budget ausgeschaltet oder gelöscht, werden seine Warnungen ebenfalls aufgelöst, und ebenso, wenn die Kostengruppe gelöscht wird, die es zählt. Ein Budget, das innerhalb seines Zeitraums geändert wird, auf einen anderen Betrag oder andere Kosten, richtet sich nach dem, was es jetzt ist: Eine Warnung, die nicht mehr zutrifft, wird aufgelöst, und sobald die Ausgaben einen Anteil des neuen Betrags überschreiten, wird erneut informiert. Ein nach Monaten aufgeteiltes Jahr wird Monat für Monat geprüft, am Anteil dieses Monats. Ein Budget zählt die Konten, die in seiner Währung abgerechnet werden, und ein Budget in US-Dollar auch die, deren Cloud ihre Kosten umgerechnet hat, auf seiner Basis: Ein amortisiertes Budget wird nicht durch eine im Voraus gekaufte Zusage ausgelöst, die ein abgerechnetes Budget am Tag ihres Kaufs zählt.
 
 Ein Zeitraum überschreitet das Budget voraussichtlich, wenn das, was er bisher gekostet hat, der Rest dieses Monats im Tempo der letzten vollen Woche und die späteren Monate eines Quartals oder Jahres laut [Prognose](#prognosen) zusammen mehr ergeben als das Budget.
 
@@ -321,7 +337,7 @@ Ausgaben sind nur so gut zugeordnet wie die Tags, die sie tragen. Legen Sie unte
 :::steps
 ### Ein Tag vorschreiben
 
-Wählen Sie **Tag vorschreiben** und geben Sie den **Tag-Schlüssel** ein. Unter **Erlaubte Werte** listen Sie die Werte auf, die es annehmen darf, durch Kommas getrennt, oder lassen Sie das Feld leer, um jeden Wert zuzulassen. Wählen Sie ein **Konto**, um das Tag nur in einem Konto vorzuschreiben. Eine **Beschreibung** unter **Weitere Felder** sagt in den E-Mails dazu, wofür das Tag gedacht ist.
+Wählen Sie **Tag vorschreiben** und geben Sie den **Tag-Schlüssel** ein. Unter **Erlaubte Werte** listen Sie bis zu 100 Werte auf, die es annehmen darf, durch Kommas getrennt, oder lassen Sie das Feld leer, um jeden Wert zuzulassen. Wählen Sie ein **Konto**, um das Tag nur in einem Konto vorzuschreiben. Eine **Beschreibung** unter **Weitere Felder** sagt in den E-Mails dazu, wofür das Tag gedacht ist.
 
 ### Die Abdeckung lesen
 
@@ -373,17 +389,19 @@ Der Befehl setzt das Tag in einem Schritt, aus der eigenen Shell Ihrer Cloud: `a
 - **Kostenbasis**: abgerechnet, amortisiert oder netto. Leer ist es die des Projekts, mit der Kosten öffnet. Der Bericht sagt immer, auf welcher Basis er steht.
 - **Zeitplan**: jede Woche oder jeden Monat, an einem Tag und zu einer Uhrzeit in einer Zeitzone, nach denselben Regeln wie die Zusammenfassungen in Slack und Microsoft Teams. Ein neuer wöchentlicher Bericht geht nächsten Montag um 09:00 in Ihrer Zeitzone hinaus, ein monatlicher am 1., und spätere Berichte behalten diesen Tag und diese Uhrzeit das ganze Jahr.
 
-Die E-Mail sagt, was der Zeitraum gegenüber dem Zeitraum davor gekostet hat, die Budgets, auf die er angerechnet wird (jeder Monat bis heute, auf der eigenen Basis des Budgets), die Dienste, die am stärksten gestiegen und gesunken sind, die Gruppen einer Kostenansicht und was keine Gruppe übernimmt, die ungewöhnlichen Tage, die größten ausstehenden Einsparungen und wie viel der Ausgaben Zusagen abdecken. Ihre Zahlen sind als CSV angehängt. **Kosten öffnen** öffnet **Kosten** auf genau den Tagen, der Basis und der Ansicht des Berichts, sodass die Zahlen des Berichts und die der Seite dieselben sind. Konten, die in einer anderen Währung abgerechnet werden, fehlen in den Zahlen, und der Bericht nennt sie.
+Die E-Mail sagt, was der Zeitraum gegenüber dem Zeitraum davor gekostet hat, die Budgets für das, was der Bericht umfasst (jedes über seinen eigenen Zeitraum bis dahin), die Dienste, die am stärksten gestiegen und gesunken sind, die Gruppen einer Kostenansicht und was keine Gruppe übernimmt, die ungewöhnlichen Tage, die größten ausstehenden Einsparungen und wie viel der Ausgaben Zusagen abdecken. Ihre Zahlen sind als CSV angehängt. **Kosten öffnen** öffnet **Kosten** auf genau den Tagen, der Basis und der Ansicht des Berichts, sodass die Zahlen des Berichts und die der Seite dieselben sind. Seine Zahlen stehen in derselben Währung wie die Seiten: Er nennt die Konten, die er in US-Dollar zählt, wie ihre Cloud sie umgerechnet hat, und die, die er auslässt.
+
+Ein Bericht über jedes Konto nennt die Budgets für jedes Konto, einer über ein Konto oder eine Kostengruppe deren eigene, und einer über eine Kostenansicht die für jedes Konto und die für ihre Gruppen. Jedes Budget steht darin so, wie seine eigene Seite es am letzten Tag des Berichts zeigt: sein Monat, Quartal oder Jahr bis dahin oder, bei einem nach Monaten aufgeteilten Jahr, dieser Monat gegenüber seinem Anteil, auf der eigenen Basis des Budgets. Das Budget eines Filters steht in keinem Bericht.
 
 Ein Slack- oder Microsoft Teams-Kanal bekommt eine kurze Nachricht: die Summe und ihre Veränderung, das Budget, die ersten Zeilen der Listen des Berichts und **Kosten öffnen**.
 
 ### Wer einen Bericht bekommt
 
 - Personen und Teams des Projekts bekommen ihn per E-Mail über ihre Benachrichtigungseinstellungen, in denen jede Person Cloud-Kostenberichte ausschalten kann. Jede Person bekommt die Zahlen, die sie lesen darf: Wer nur über Labels Zugriff hat, bekommt nur seine Konten, und wer die Cloud-Kosten des Projekts nicht mehr lesen darf, wird ausgelassen.
-- **E-Mail-Adressen** außerhalb des Projekts, etwa die Ihrer Buchhaltung, sowie Slack- und Microsoft Teams-Kanäle erfordern die Berechtigung Cloud-Administrator, Projektadministrator oder Projektinhaber, weil OneUptime nicht wissen kann, wer sie liest. Sie bekommen den Bericht so, wie die Person, die sie hinzugefügt hat, ihn lesen darf, und bekommen ihn nicht mehr, wenn diese Person die Berechtigung verliert. Ein API-Schlüssel kann sie nicht festlegen.
+- **E-Mail-Adressen** außerhalb des Projekts, etwa die Ihrer Buchhaltung, sowie Slack- und Microsoft Teams-Kanäle erfordern die Berechtigung Cloud-Administrator, Projektadministrator oder Projektinhaber, weil OneUptime nicht wissen kann, wer sie liest. Sie bekommen den Bericht so, wie die Person, die sie hinzugefügt hat, ihn lesen darf, und bekommen ihn nicht mehr, wenn diese Person die Berechtigung verliert. Ein API-Schlüssel kann sie nicht festlegen. Ohne die Berechtigung können Sie den Rest des Berichts trotzdem ändern und Adressen und Kanäle entfernen. Verliert die Person, die sie hinzugefügt hat, die Berechtigung, kann jemand, der sie hat, sie erneut speichern.
 - Wer die anderen Cloud-Datensätze anlegen darf, ab Cloud-Mitglied, kann Berichte anlegen, ändern und löschen. Ein Cloud-Betrachter kann sie lesen.
 
-Ein Bericht geht an höchstens 200 Personen, 25 Adressen und 10 Kanäle jeder Art. **Letzter Versand** sagt, wann er zuletzt hinausging, und wen er ausgelassen hat und warum.
+Ein Bericht geht an höchstens 200 Personen, 25 Adressen und 10 Kanäle jeder Art. **Letzter Versand** sagt, wann er zuletzt hinausging, und wen er ausgelassen hat und warum. Ein Bericht, der zum fälligen Zeitpunkt nicht gelesen werden kann oder nicht alle erreicht hat, wird jede Minute erneut versucht, bis der nächste fällig ist, und niemand bekommt ihn zweimal. **Letzter Versand** sagt **Nicht gesendet**, solange er niemanden erreicht hat, und **Vorschau** listet auf, was schiefging.
 
 ### Ein Abschnitt für jedes Team
 
@@ -453,7 +471,7 @@ Seine Cloud hat noch keine Kosten zu liefern. Schalten Sie bei AWS Cost Explorer
 :::
 
 :::details Ein Konto zeigt In der Warteschlange
-Seine Kosten warten, bis sie an der Reihe sind: Azure Cost Management begrenzt, wie schnell die Kosten eines Mandanten gelesen werden. Das Konto zeigt, wann sie gelesen werden, beim ersten Lesevorgang der Verbindung ab dann, und es ist nichts zu tun. Ein Konto, das schon Werte hat, behält sie in der Zwischenzeit.
+Seine Kosten warten, bis sie an der Reihe sind: Azure Cost Management begrenzt, wie schnell die Kosten eines Mandanten gelesen werden. Das Konto zeigt, wann sie gelesen werden, beim ersten Lesevorgang der Verbindung ab dann, und es ist nichts zu tun. Ein Konto, das schon Werte hat, behält sie in der Zwischenzeit. Ein großes Abonnement wird über einige Lesevorgänge einige Tage auf einmal gelesen, und jeder macht dort weiter, wo der letzte aufgehört hat.
 :::
 
 :::details Kosten pro Ressource zeigt Nicht eingerichtet
@@ -473,7 +491,11 @@ Eine Zusage, die sich selbst verlängert oder deren Verlängerung zum Start bei 
 :::
 
 :::details Die Werte lassen ein Konto aus
-Die Werte stehen in der Währung, in der die meisten Ihrer Konten abgerechnet werden. Ein Konto, das in einer anderen abgerechnet wird, ist darunter mit seiner Währung aufgeführt, und ein Budget zählt nur die Konten, die in seiner eigenen abgerechnet werden.
+Die Werte stehen in der Währung, die die meisten Ihrer Konten zählt: siehe [Konten in mehreren Währungen](#konten-in-mehreren-währungen). Ein Konto, das darin nicht gezählt werden kann, ist darunter mit seiner Währung aufgeführt: bei Werten in US-Dollar ein in einer anderen Währung abgerechnetes Konto, dessen Cloud keine US-Dollar dazu angibt.
+:::
+
+:::details Kosten in US-Dollar weichen von der Rechnung ab
+Sie sind die eigene Umrechnung jedes Kostenpostens durch Ihre Cloud, zu ihren Kursen, nicht der Wechselkurs Ihrer Rechnung. Die eigene Seite eines Kontos zeigt seine Kosten wie abgerechnet.
 :::
 
 :::details Eine Einsparung hat kein Anwenden

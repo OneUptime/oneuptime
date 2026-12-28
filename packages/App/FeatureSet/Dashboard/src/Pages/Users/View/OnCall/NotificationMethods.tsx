@@ -420,6 +420,13 @@ const UserViewNotificationMethods: FunctionComponent<
 
   const baseRoute: string = `/user-notification-method-admin/user/${userId.toString()}`;
 
+  // The kind can hold a space ("Microsoft Teams"), which a Route refuses (#18759).
+  const getMethodRoute: (method: AdminMethodWire) => string = (
+    method: AdminMethodWire,
+  ): string => {
+    return `${baseRoute}/${encodeURIComponent(method.methodType)}/${method.methodId}`;
+  };
+
   const loadMethods: () => Promise<void> = async (): Promise<void> => {
     try {
       setIsLoading(true);
@@ -516,18 +523,18 @@ const UserViewNotificationMethods: FunctionComponent<
       }
 
       setShowAddModal(false);
-      await loadMethods();
 
       /*
-       * The readiness tiles on the section's other page count verified methods,
-       * and the one just added is not verified — but "1 unverified" is exactly
-       * the state the admin needs to see, and a cached summary would show
-       * neither. `refresh` skips the service's 60s cache for the same reason
-       * the Recheck button does.
+       * Await readiness alongside loadMethods so switching immediately to
+       * How to Reach Me never renders the pre-add method choices while the
+       * refresh is still in flight. `refresh` skips the service's 60s cache.
        */
-      context.reloadReadiness(true).catch(() => {
-        // The readiness surface owns its own error state.
-      });
+      await Promise.all([
+        loadMethods(),
+        context.reloadReadiness(true).catch(() => {
+          // The readiness surface owns its own error state.
+        }),
+      ]);
     } catch (err) {
       setAddError(API.getFriendlyMessage(err));
     } finally {
@@ -551,7 +558,7 @@ const UserViewNotificationMethods: FunctionComponent<
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.put<JSONObject>({
           url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `${baseRoute}/${methodToReplace.methodType}/${methodToReplace.methodId}`,
+            getMethodRoute(methodToReplace),
           ),
           data: {
             value: values.value || "",
@@ -564,16 +571,18 @@ const UserViewNotificationMethods: FunctionComponent<
       }
 
       setMethodToReplace(null);
-      await loadMethods();
+
+      await Promise.all([
+        loadMethods(),
+        context.reloadReadiness(true).catch(() => {
+          // The readiness surface owns its own error state.
+        }),
+      ]);
 
       Toast.success(
         translator.translateText("Notification method updated") ||
           "Notification method updated",
       );
-
-      context.reloadReadiness(true).catch(() => {
-        // The readiness surface owns its own error state.
-      });
     } catch (err) {
       setReplaceError(API.getFriendlyMessage(err));
     } finally {
@@ -591,7 +600,7 @@ const UserViewNotificationMethods: FunctionComponent<
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.get<JSONObject>({
           url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `${baseRoute}/${method.methodType}/${method.methodId}/deletion-impact`,
+            `${getMethodRoute(method)}/deletion-impact`,
           ),
           headers: ModelAPI.getCommonHeaders(),
         });
@@ -627,7 +636,7 @@ const UserViewNotificationMethods: FunctionComponent<
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.delete<JSONObject>({
           url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `${baseRoute}/${methodToDelete.methodType}/${methodToDelete.methodId}`,
+            getMethodRoute(methodToDelete),
           ),
           headers: ModelAPI.getCommonHeaders(),
         });
@@ -638,11 +647,13 @@ const UserViewNotificationMethods: FunctionComponent<
 
       setMethodToDelete(null);
       setDeletionPreview(null);
-      await loadMethods();
 
-      context.reloadReadiness(true).catch(() => {
-        // The readiness surface owns its own error state.
-      });
+      await Promise.all([
+        loadMethods(),
+        context.reloadReadiness(true).catch(() => {
+          // The readiness surface owns its own error state.
+        }),
+      ]);
     } catch (err) {
       setDeleteError(API.getFriendlyMessage(err));
     } finally {
@@ -663,7 +674,7 @@ const UserViewNotificationMethods: FunctionComponent<
         const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
           await API.post<JSONObject>({
             url: URL.fromString(APP_API_URL.toString()).addRoute(
-              `${baseRoute}/${resendMethod.methodType}/${resendMethod.methodId}/resend-verification-code`,
+              `${getMethodRoute(resendMethod)}/resend-verification-code`,
             ),
             data: {},
             headers: ModelAPI.getCommonHeaders(),
@@ -1112,6 +1123,40 @@ const UserViewNotificationMethods: FunctionComponent<
               <p className="mt-2 font-medium text-red-700">
                 {translator.translateTemplate(
                   "{{name}} will have no verified notification method left, so nothing will be able to page them until they add one.",
+                  { name: firstName },
+                )}
+              </p>
+            ) : (
+              <></>
+            )}
+
+            {/*
+             * The same, when verified methods are left but each is a number
+             * or an email address whose last pages were not delivered: the
+             * server counts those as reaching nobody, as On-Call Readiness
+             * does (#13085, #13086), and says NotReachable with methods left.
+             * An older server never does.
+             */}
+            {deletionPreview.verifiedMethodCountAfterDeletion > 0 &&
+            deletionPreview.reachability === "NotReachable" ? (
+              <p className="mt-2 font-medium text-red-700">
+                {translator.translateTemplate(
+                  "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.",
+                  { name: firstName },
+                )}
+              </p>
+            ) : (
+              <></>
+            )}
+
+            {/*
+             * And when what is left is on channels that the project or the
+             * server has switched off (#18734). An older server never says so.
+             */}
+            {deletionPreview.reachability === "ChannelsSwitchedOff" ? (
+              <p className="mt-2 font-medium text-red-700">
+                {translator.translateTemplate(
+                  "The only methods left that could reach {{name}} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.",
                   { name: firstName },
                 )}
               </p>

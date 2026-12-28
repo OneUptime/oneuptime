@@ -29,11 +29,11 @@ Klik på **Opret Runbook**, angiv et **Navn** og eventuelt en **Beskrivelse** af
 
 ### Tilføj trin
 
-Under **Kom i gang med din runbook** vælger du typen af det første trin; under det sidste trin tilbyder **Tilføj endnu et trin** de samme syv typer. Hvert trin åbner med sin **Titel** og det, dets type kræver; resten, f.eks. dets **Beskrivelse** og timeouts, er foldet sammen under **Flere felter**. Når runbooket har et trin, tilføjer **Tilføj trin** øverst på kortet et Manual-trin.
+Under **Kom i gang med din runbook** vælger du typen af det første trin. Når runbooket har et trin, åbner **Tilføj trin** under det sidste trin de samme syv typer, hver med, hvad den gør: vælg en for at tilføje den til sidst. Hvert trin åbner med sin **Titel** og det, dets type kræver; resten, f.eks. dets **Beskrivelse** og timeouts, er foldet sammen under **Flere felter**.
 
 ### Sæt trinnene i rækkefølge
 
-Trin kører **i rækkefølge**. Du ændrer rækkefølgen ved at trække et trin i grebet til venstre i dets overskrift; med tastaturet sætter du fokus på grebet, trykker på mellemrum, flytter trinnet med piletasterne og trykker på mellemrum igen.
+Trin kører **i rækkefølge**. Du ændrer rækkefølgen med knapperne **Flyt op** og **Flyt ned** i et trins overskrift eller ved at trække et trin i grebet til venstre i dets overskrift; med tastaturet sætter du fokus på grebet, trykker på mellemrum, flytter trinnet med piletasterne og trykker på mellemrum igen.
 
 ### Gem trinnene
 
@@ -74,7 +74,7 @@ Brug det til det, kun et menneske kan kontrollere eller gøre: "Bekræft i load 
 
 ### JavaScript
 
-Et stykke JavaScript, der kører i en `isolated-vm`-sandkasse på en [runbook-agent](/docs/runbooks/agents), ikke på OneUptime Worker: på en af dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere), når trinnet ikke vælger nogen.
+Et stykke JavaScript, der kører i JavaScript-sandkassen på en [runbook-agent](/docs/runbooks/agents), ikke på OneUptime Worker: på en af dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere), når trinnet ikke vælger nogen.
 
 | Felt | Hvad det gør | Standard |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ En server, hvis certifikat den selv har signeret, eller som din egen CA har sign
 Når mange trin kalder tjenester, som din egen CA har signeret, så gem dens certifikat i en [runbook-variabel](/docs/runbooks/variables), og skriv kun `{{global.variables.INTERNAL_CA}}` i **CA-certifikat**. Trinnet læser variablen, hver gang det kører, så når CA'en skifter, ændrer du variablen én gang. En almindelig variabel er nok, da et certifikat ikke er en hemmelighed; en hemmelig virker også og skjules i det, trinnet registrerer. En variabel, der ikke findes, eller som ikke indeholder et certifikat, får trinnet til at fejle, før noget sendes, og fejlen nævner variablen. Så længe **Tillad selvsignerede certifikater** er slået til, læser trinnet ikke variablen.
 
 > [!TIP]
-> For i stedet at stole på din egen CA i alle anmodninger på én gang, monitorer inklusive, sætter en selvhostet installation `NODE_EXTRA_CA_CERTS` på sine containere.
+> For i stedet at stole på din egen CA for alle forespørgsler på én gang, monitorer medregnet, sætter en selvhostet installation `TRUSTED_CA_CERTIFICATES_FILE` på Docker Compose eller `ssl.trustedCaBundle` på Kubernetes. Se [Stol på din egen certifikatudsteder](/docs/self-hosted/private-network-access#stol-på-din-egen-certifikatudsteder).
 
 Gennem API'et og Terraform er kontakten trinkonfigurationens `allowSelfSignedCertificates`, `true` eller `false`, og CA-certifikatet er dens `caCertificate`: PEM'en som tekst eller én variabelreference alene. En gemning afvises, når `caCertificate` er ingen af delene eller indeholder en privat nøgle.
 
@@ -144,7 +144,7 @@ Et bash-script, der køres med `bash -c <script>` på en [runbook-agent](/docs/r
 | **Timeout for kørsel** | Hvor længe Runneren lader scriptet køre, før den dræber det med `SIGKILL`. Hæv den for trin, der med god grund tager minutter. | 30 sekunder |
 | **Timeout for overtagelse** | Hvor længe Workeren venter på, at Runneren overtager jobbet. | 2 minutter |
 
-Scriptet kører i Runnerens container med de værktøjer, dens image leveres med, f.eks. `curl`, `wget` og `ssh`-klienten, og med netværksadgangen fra den vært, det kører på. For eksempel for at kontrollere en tjeneste, som kun dit netværk kan nå:
+Scriptet kører i Runnerens container med netværksadgangen fra den vært, det kører på. For eksempel for at kontrollere en tjeneste, som kun dit netværk kan nå:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Et trin kører som imagets bruger `node` (UID 1000), hvis hjemmemappe er `/home/node`: montér de nøgler og den kubeconfig, dine trin bruger, på `/home/node/.ssh` og `/home/node/.kube`, så den bruger kan læse dem. Imaget har Debians grundlæggende kommandoer samt `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` og `xz`.
 
 Hvis den valgte Runner er offline, når kørslen når dette trin, venter trinnet op til **claim timeout** (2 minutter som standard) og fejler derefter på grund af timeout. Tilføj en agent under **Runbooks → Runbook-agenter**, før du regner med et Bash-trin.
 
@@ -220,6 +222,8 @@ Bed AI om at analysere, opsummere eller beslutte noget midt i kørslen. Svaret b
 | **Medtag udløserkontekst** | Når den er slået til, ser AI'en, hvad der startede kørslen: den tilknyttede hændelse, advarsel eller vedligeholdelseshændelse (beskrivelse, alvorlighed, nuværende tilstand, berørte monitorer, grundårsag, tilstandstidslinje og offentlige noter), eller hvem der kørte runbooket manuelt. |
 
 For at holde et menneske med i løkken slår du **Kræv godkendelse** til på trinnet efter et AI-trin: AI'en analyserer, en person læser svaret, og det afhjælpende trin kører først, når personen godkender det.
+
+Når projektet har aktiveret [Eksterne MCP-servere](/docs/ai/external-mcp-servers), kan et AI-trin vise og kalde deres skrivebeskyttede værktøjer – både værktøjer, serveren markerer som skrivebeskyttede, og værktøjer, en Projektadministrator har markeret som skrivebeskyttede – under kørslen. Værktøjer, der kan ændre noget, kaldes aldrig i et AI-trin, fordi der ikke er noget godkendelseskort pr. kald; læg ændringer i et senere trin med **Kræv godkendelse** slået til, eller godkend dem i Spørg AI.
 
 **Hvad AI'en aldrig ser.** Et AI-trins svar gemmes som trinoutput på udførelsen, og udførelser kan læses af alle med læsetilladelse til runbooks, et bredere publikum end hændelsens. Derfor udelader udløserkonteksten **private interne noter** og **kanalbeskeder fra Slack og Microsoft Teams**. Outputtet fra tidligere trin scannes for hemmeligheder (tokens, nøgler, loginoplysninger), som maskeres, før det sendes til modellen. Indlejrede billeder og lange kodede data, f.eks. et skærmbillede indsat i en hændelses beskrivelse, udelades også med en kort note i stedet.
 

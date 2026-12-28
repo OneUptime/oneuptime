@@ -1,23 +1,24 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
-import nodePath from "path";
 import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import {
-  DEFAULT_INSIGHT_SORT,
+  ALL_FILTER_VALUE,
   INSIGHT_SEEN_WITHIN_OPTIONS,
   INSIGHT_SORT_OPTIONS,
   InsightSeenWithinValue,
   InsightSortValue,
+  PRODUCT_FIRST_VIEW,
+  WHAT_ASKS_FIRST_VIEW,
   getInsightSeenWithinFilter,
   getInsightSort,
+  getUnsaidStatus,
   parseInsightSeenWithin,
   parseInsightSort,
 } from "../../FeatureSet/Dashboard/src/Components/AIInsights/InsightListOrdering";
 
 /*
- * The insights inbox's order and time range. Two things here fail silently
- * when they drift:
+ * The insights inbox's order and time range, and what it opens with. Two
+ * things here fail silently when they drift:
  *
  *  - offset pagination over an order tied across a page skips rows, and a
  *    busy project's live insights all share one lastSeenAt (one stamp per
@@ -70,23 +71,25 @@ describe("sort", () => {
     expect(sort["lastSeenAt"]).toBe(SortOrder.Descending);
   });
 
-  test("the default is the order the list always had", () => {
-    expect(DEFAULT_INSIGHT_SORT).toBe(InsightSortValue.LastSeenNewest);
-    expect(getInsightSort(DEFAULT_INSIGHT_SORT)).toEqual({
-      lastSeenAt: SortOrder.Descending,
-      _id: SortOrder.Descending,
-    });
+  test("the most severe first breaks ties on recency before the id", () => {
+    const sort: Record<string, SortOrder> = getInsightSort(
+      InsightSortValue.MostSevere,
+    ) as Record<string, SortOrder>;
+
+    expect(Object.keys(sort)).toEqual(["severity", "lastSeenAt", "_id"]);
+    expect(sort["severity"]).toBe(SortOrder.Descending);
+    expect(sort["lastSeenAt"]).toBe(SortOrder.Descending);
   });
 
-  test("a URL value that is not one of ours falls back to the default", () => {
-    expect(parseInsightSort(null)).toBe(DEFAULT_INSIGHT_SORT);
-    expect(parseInsightSort(undefined)).toBe(DEFAULT_INSIGHT_SORT);
-    expect(parseInsightSort("")).toBe(DEFAULT_INSIGHT_SORT);
-    expect(parseInsightSort("severity")).toBe(DEFAULT_INSIGHT_SORT);
-    expect(parseInsightSort("DETECTIONS")).toBe(DEFAULT_INSIGHT_SORT);
+  test("a URL value that is not one of ours is the order the list opens with", () => {
+    for (const otherwise of Object.values(InsightSortValue)) {
+      for (const unknown of [null, undefined, "", "loudest", "DETECTIONS"]) {
+        expect(parseInsightSort(unknown, otherwise)).toBe(otherwise);
+      }
 
-    for (const value of Object.values(InsightSortValue)) {
-      expect(parseInsightSort(value)).toBe(value);
+      for (const value of Object.values(InsightSortValue)) {
+        expect(parseInsightSort(value, otherwise)).toBe(value);
+      }
     }
   });
 
@@ -103,10 +106,31 @@ describe("sort", () => {
   });
 
   test("the URL values never change", () => {
+    expect(InsightSortValue.MostSevere).toBe("severity");
     expect(InsightSortValue.LastSeenNewest).toBe("lastSeen");
     expect(InsightSortValue.LastSeenOldest).toBe("lastSeenOldest");
     expect(InsightSortValue.FirstSeenNewest).toBe("firstSeen");
     expect(InsightSortValue.MostDetections).toBe("detections");
+  });
+});
+
+describe("what the list opens with", () => {
+  test("AI Insights with what asks for attention, the most severe first; a product's list with all of its insights, the last seen first", () => {
+    expect(WHAT_ASKS_FIRST_VIEW).toEqual({
+      status: "ActionRequired",
+      sort: InsightSortValue.MostSevere,
+    });
+    expect(PRODUCT_FIRST_VIEW).toEqual({
+      status: ALL_FILTER_VALUE,
+      sort: InsightSortValue.LastSeenNewest,
+    });
+  });
+
+  test("an address without a status means the first view, and every status once it says anything else", () => {
+    expect(getUnsaidStatus(WHAT_ASKS_FIRST_VIEW, false)).toBe("ActionRequired");
+    expect(getUnsaidStatus(WHAT_ASKS_FIRST_VIEW, true)).toBe(ALL_FILTER_VALUE);
+    expect(getUnsaidStatus(PRODUCT_FIRST_VIEW, false)).toBe(ALL_FILTER_VALUE);
+    expect(getUnsaidStatus(PRODUCT_FIRST_VIEW, true)).toBe(ALL_FILTER_VALUE);
   });
 });
 
@@ -152,24 +176,8 @@ describe("seen within", () => {
      * The filter bar has ONE unfilteredValue for all of its filters; the
      * time range is "not filtering" exactly when it carries that value.
      */
-    expect(InsightSeenWithinValue.AnyTime).toBe("All");
-
-    const pageSource: string = fs.readFileSync(
-      nodePath.join(
-        __dirname,
-        "..",
-        "..",
-        "FeatureSet",
-        "Dashboard",
-        "src",
-        "Pages",
-        "AIInsights",
-        "Insights.tsx",
-      ),
-      "utf8",
-    );
-
-    expect(pageSource).toContain('const ALL_FILTER_VALUE: string = "All";');
+    expect(InsightSeenWithinValue.AnyTime).toBe(ALL_FILTER_VALUE);
+    expect(ALL_FILTER_VALUE).toBe("All");
   });
 
   test("a URL value that is not one of ours means any time", () => {

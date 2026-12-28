@@ -87,14 +87,14 @@ Alle filters die u instelt, moeten overeenkomen voordat een span wordt geteld. D
 - **ERROR** — De bewerking heeft een fout ondervonden
 - **UNSET** — Er is geen foutstatus ingesteld. Dit is de standaardstatus van OpenTelemetry
 
-UNSET betekent niet dat er gegevens ontbreken. OpenTelemetry-instrumentatie stelt ERROR in wanneer een bewerking mislukt en laat geslaagde spans op UNSET staan, dus bij een gezonde dienst zijn de meeste spans UNSET. OneUptime toont ze in het groen als "Unset (no error)". Het vastleggen van een uitzondering verandert de status van een span niet, dus een UNSET-span kan toch uitzonderingen bevatten; die worden bij de span vermeld. Filter op ERROR om meldingen te ontvangen bij fouten. Selecteer zowel OK als UNSET om alle spans te tellen die niet zijn mislukt.
+UNSET betekent niet dat er gegevens ontbreken. OpenTelemetry-instrumentatie stelt ERROR in wanneer een bewerking mislukt en laat geslaagde spans op UNSET staan, dus bij een gezonde dienst zijn de meeste spans UNSET. OneUptime toont ze in het groen als "Unset (no error)". Het vastleggen van een uitzondering verandert de status van een span niet, dus een UNSET-span kan toch uitzonderingen bevatten; die worden bij de span vermeld. Filter op ERROR om waarschuwingen te ontvangen bij fouten. Selecteer zowel OK als UNSET om alle spans te tellen die niet zijn mislukt.
 
 Als u wilt dat geslaagde verzoeken als OK worden weergegeven, voeg dan onder **Traces > Instellingen > Pipelines** een trace-pipeline toe met de filtervoorwaarde **Status = Niet ingesteld** en een **Status-hertoewijzer** die waarden van `http.response.status_code`, zoals `200`, toewijst aan Ok.
 
 ## Hoe hij wordt geëvalueerd
 
 - **Elke minuut.** Een traces-monitor wordt niet door sondes gecontroleerd, dus hij heeft geen interval om in te stellen en geen pagina **Sondes en interval**.
-- **Eén getal per evaluatie.** De monitor telt de spans die aan elk filter voldoen en binnen het **Tijdvenster** vóór de evaluatie zijn begonnen. Met **Laatste 5 minuten** kijkt elke evaluatie vijf minuten terug, dus de vensters van opeenvolgende evaluaties overlappen.
+- **Eén getal per evaluatie.** De monitor telt de spans die aan elk filter voldoen en binnen het **Tijdvenster** vóór de evaluatie zijn begonnen. Met **Laatste 5 minuten** kijkt elke evaluatie vijf minuten terug, dus de vensters van opeenvolgende evaluaties overlappen. Een span telt volgens zijn begin, maar komt pas binnen als hij is afgelopen: kies een venster dat langer is dan de traagste verzoeken die u wilt opmerken.
 - **Geen spans is een aantal van 0.** Een service die geen traces meer stuurt, levert 0 op, en daar zoekt **Verzoeken blijven weg** naar.
 - **De onderbreking van OneUptime zelf is geen stilte.** Zolang het tijdvenster tijd bevat waarin OneUptime zelf geen gegevens ontving (het startte opnieuw, werd geüpgraded of werkte een achterstand weg), wacht de controle: de status verandert niet, en er wordt geen incident of waarschuwing geopend of opgelost. Zie [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criteria van boven naar beneden.** Het eerste criterium dat overeenkomt, beslist, dus zet het ernstigste bovenaan.
@@ -107,7 +107,7 @@ Met **Groeperen op attributen** ingesteld telt de monitor de overeenkomende span
 
 Een apparaat dat geen spans meer verstuurt, laat in het venster geen span achter om een groep van te maken. Daarom telt een gegroepeerde monitor waarvan de regel ook bij nul spans kan overeenkomen, zoals **Minder dan** `1`, ook elke groep die in de week voor het venster spans verstuurde en erin geen, als 0. Een groep die langer dan die week stil is, valt weg, en haar waarschuwing wordt opgelost.
 
-Als geen van de groepen een span verstuurt, is de hele app stil geworden, niet één apparaat: geen enkele groep waarschuwt, en de open waarschuwingen blijven open tot er spans binnenkomen. Een niet-gegroepeerde monitor, zoals **App Stopped Reporting**, waarschuwt daarvoor. Per controle worden hoogstens 100 groepen beoordeeld, de stille eerst.
+Als geen van de groepen een span verstuurt, is de hele app stil geworden, niet één apparaat: geen enkele groep waarschuwt, en de open waarschuwingen blijven open tot er spans binnenkomen. Een niet-gegroepeerde monitor, zoals **App Stopped Reporting**, waarschuwt daarvoor. Elke groep wordt bij elke controle beoordeeld, tot 10.000 die spans hebben verstuurd en 10.000 die stil zijn geworden. Zijn het er meer, dan gaat bij die controle voor de overige niets open of dicht, en het logboek van de monitor meldt hoeveel het er zijn: maak de filters van de monitor nauwer, of groepeer op attributen met minder waarden.
 
 ## Criteria
 
@@ -124,7 +124,7 @@ De criteria van een traces-monitor hebben één **Filtertype**: **Aantal spans**
 | **Afwijkend laag** | onder dat bereik ligt |
 | **Afwijkend** | buiten dat bereik ligt, in welke richting ook |
 
-De anomaliecondities hebben geen **Waarde**. Kies een **Gevoeligheid** (Laag, Gemiddeld, de standaard, of Hoog) en, in de eigen criteria, een **Baseline-venster** van 14 (de standaard), 28, 60 of 90 dagen. OneUptime zet het aantal om in een tempo per minuut en vergelijkt dat met vensters van dezelfde lengte rond hetzelfde tijdstip in eerdere weken, zo ver als het **Baseline-venster** teruggaat; wat er nu gebeurt, hoort nooit bij die vergelijking. De baseline omvat alleen de services en span-statussen van de monitor: de filters op spannaam en attributen horen er niet bij. Minuten zonder spans tellen ook mee, dus een service die vaak stil is, telt niet als ongewoon laag omdat hij stil is. Een venster telt alleen als ongewoon hoog ten opzichte van de vensters met spans, en alleen met minstens 20, 10 of 5 spans bij de gevoeligheid Laag, Gemiddeld of Hoog, zodat noch de gebruikelijke piek van een taak noch de eerste paar spans van een stille service het laten afgaan. Zolang de services van de monitor geen twee weken geschiedenis hebben, is het criterium nog aan het leren en gaat het niet af.
+De anomaliecondities hebben geen **Waarde**. Kies een **Gevoeligheid** (Laag, Gemiddeld, de standaard, of Hoog) en, in de eigen criteria, een **Baseline-venster** van 14 (de standaard), 28, 60 of 90 dagen. OneUptime zet het aantal om in een tempo per minuut en vergelijkt dat met vensters van dezelfde lengte rond hetzelfde tijdstip in eerdere weken, zo ver als het **Baseline-venster** teruggaat; wat er nu gebeurt, hoort nooit bij die vergelijking. De baseline telt met alle filters van de monitor, ook met de filters op spannaam en attributen. Een monitor met een daarvan heeft de opgeslagen spans van meer dan twee weken nodig: waar die korter worden bewaard, blijft het criterium leren en gaat het nooit af. Minuten zonder spans tellen ook mee, dus een service die vaak stil is, telt niet als ongewoon laag omdat hij stil is. Een venster telt alleen als ongewoon hoog ten opzichte van de vensters met spans, en alleen met minstens 20, 10 of 5 spans bij de gevoeligheid Laag, Gemiddeld of Hoog, zodat noch de gebruikelijke piek van een taak noch de eerste paar spans van een stille service het laten afgaan. Zolang de services van de monitor geen twee weken geschiedenis hebben, is het criterium nog aan het leren en gaat het niet af.
 
 Een traces-monitor die in Monitor maken is aangemaakt, begint met de regel van wat u onder **Waarover moet deze monitor je informeren?** hebt gekozen:
 
@@ -133,7 +133,7 @@ Een traces-monitor die in Monitor maken is aangemaakt, begint met de regel van w
 | **Te veel mislukte verzoeken** | **Span-status** **Fout**, **Meer dan** `10` in **Laatste 5 minuten** | Maakt een waarschuwing, die zichzelf oplost |
 | **Verzoeken blijven weg** | **Precies** `0` in **Laatste 10 minuten** | Meldt een incident, dat zichzelf oplost |
 
-Een traces-monitor die via de API of Terraform zonder criteria is aangemaakt, begint met deze criteria:
+Een traces-monitor die via de API of Terraform is aangemaakt, heeft alleen de criteria die u hem geeft. Zonder criteria wordt hij nooit beoordeeld en blijft hij in de status waarin hij begon. Deze twee zijn een begin:
 
 | Criterium | Filter | Effect |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ Het vastleggen van een uitzondering verandert de status van een span niet. Filte
 :::
 
 :::details Een anomaliecriterium gaat nooit af
-Het is nog aan het leren: de services van de monitor hebben binnen het **Baseline-venster** nog geen twee weken geschiedenis.
+Het is nog aan het leren: de services van de monitor hebben binnen het **Baseline-venster** nog geen twee weken geschiedenis, of de monitor filtert op spannaam of attribuut en zijn spans worden niet langer dan twee weken bewaard. Bij een monitor met **Groeperen op attributen** komen anomaliecondities nooit overeen; gebruik daar een drempel.
 :::
 
 ## Volgende stappen

@@ -690,7 +690,11 @@ const XcpNgPoolOverview: FunctionComponent<
                       </span>
                       <InfoTooltip
                         label="Connection"
-                        text={XCP_NG_PAGE_DESCRIPTIONS.connection}
+                        text={
+                          pool.collectionMethod === XcpNgCollectionMethod.Probe
+                            ? XCP_NG_PAGE_DESCRIPTIONS.connectionOfProbe
+                            : XCP_NG_PAGE_DESCRIPTIONS.connection
+                        }
                       />
                     </span>
                     {/*

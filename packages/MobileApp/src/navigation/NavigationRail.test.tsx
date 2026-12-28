@@ -12,7 +12,9 @@ import {
 import type { BottomTabNavigationOptions } from "@react-navigation/bottom-tabs";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { Ionicons } from "@expo/vector-icons";
 import MainTabNavigator from "./MainTabNavigator";
+import { lightColors } from "../theme";
 import type { MainTabParamList } from "./types";
 import { NAVIGATION_RAIL_WIDTH } from "../layout/windowLayout";
 import { WindowLayoutProvider } from "../layout/WindowLayoutProvider";
@@ -236,6 +238,30 @@ describe("A wide window puts the destinations on a rail", () => {
       expect(screen.getByLabelText(name)).toBeTruthy();
     }
     expect(screen.getByLabelText("Inbox")).toBeTruthy();
+  });
+
+  test("the open destination's icon sits on the rail's indicator; the others are bare", async () => {
+    /*
+     * Down the side of a wide window a filled glyph alone is easy to lose,
+     * so the rail adds Material's indicator behind it. The bottom bar does
+     * not (MainTabNavigator.test.tsx).
+     */
+    setWindowSize(TEST_WINDOWS.innerScreen);
+    await renderTabs();
+
+    const glyph: (name: keyof typeof Ionicons.glyphMap) => string = (
+      name: keyof typeof Ionicons.glyphMap,
+    ): string => {
+      const value: string | number = Ionicons.glyphMap[name];
+      return typeof value === "string" ? value : String.fromCodePoint(value);
+    };
+
+    expect(screen.getByText(glyph("home")).parent).toHaveStyle({
+      backgroundColor: lightColors.cardAccent,
+    });
+    expect(screen.getByText(glyph("home-outline")).parent).toHaveStyle({
+      backgroundColor: "transparent",
+    });
   });
 
   test("and still takes the reader where it says", async () => {

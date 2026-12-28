@@ -94,10 +94,13 @@ interface AggregateRequest {
 }
 
 // Jest 28 typing: Mock<ReturnType, Args>.
-type AggregateMock = jest.Mock<Promise<AggregatedResult>, [AggregateRequest]>;
+type AggregateMock = jest.Mock<
+  (...args: [AggregateRequest]) => Promise<AggregatedResult>
+>;
 type GetListMock = jest.Mock<
-  Promise<{ data: Array<Record<string, unknown>>; count: number }>,
-  [Record<string, unknown>]
+  (
+    ...args: [Record<string, unknown>]
+  ) => Promise<{ data: Array<Record<string, unknown>>; count: number }>
 >;
 
 const aggregateMock: AggregateMock =

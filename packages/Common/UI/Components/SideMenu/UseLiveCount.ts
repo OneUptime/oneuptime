@@ -52,7 +52,11 @@ export interface UseLiveCountOptions {
   getTenantId: () => ObjectID | null | undefined;
   // Counts again, keeping the count on show while it does.
   recount: () => Promise<void>;
-  // For tests: how close together two counts may come.
+  /*
+   * How close together two counts may come: LIVE_ROWS_MIN_INTERVAL_IN_MS,
+   * unless the menu asks for a calmer pace for a table that changes all the
+   * time in an outage, as the Monitors menu does (#12671).
+   */
   minIntervalInMs?: number | undefined;
 }
 

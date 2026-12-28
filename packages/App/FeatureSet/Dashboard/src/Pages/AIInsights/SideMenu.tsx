@@ -22,6 +22,15 @@ const DashboardSideMenu: FunctionComponent = (): ReactElement => {
         />
         <SideMenuItem
           link={{
+            title: "Autonomy",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.AI_INSIGHTS_CLOSED_LOOP] as Route,
+            ),
+          }}
+          icon={IconProp.ShieldCheck}
+        />
+        <SideMenuItem
+          link={{
             title: "Settings",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.AI_INSIGHTS_SETTINGS] as Route,

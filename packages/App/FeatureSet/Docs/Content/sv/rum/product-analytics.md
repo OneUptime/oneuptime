@@ -11,6 +11,11 @@ Produktanalys räknar de människor som använder en RUM-applikation, hur deras 
 - [Kvarhållning av användare](#kvarhållning-av-användare): Vem som kom tillbaka, kohort för kohort.
 :::
 
+## Innan du börjar
+
+- En RUM-applikation med [Sessionsuppspelning](/docs/telemetry/session-replay): dess inspelare spelar in de sessioner som sidorna här räknar och skickar händelserna.
+- **Growth-planen, på OneUptime Cloud.** På en lägre plan öppnas inte sidorna här, och ingen session spelas in. De händelser din app skickar tas fortfarande emot och finns här när projektet har planen. En självhostad server behöver ingen plan.
+
 ## Hur personer räknas
 
 En applikations sidomeny har ett avsnitt **Produktanalys**: **Användare**, **Sessioner**, **Händelser**, **Trattar**, **Kvarhållning av användare**, **Användarflöden** och **Analysinställningar**. **Användare** och **Sessioner** räknar de sessioner som Sessionsuppspelning spelar in, så de börjar när applikationens inspelare gör det, och en session som uppspelningspolicyn inte spelar in räknas inte. På en installation som uppgraderats från en version utan Produktanalys kopierar uppgraderingen in de sessioner som Sessionsuppspelning fortfarande sparade, så de börjar med den äldsta inspelning som sparas. Varje session räknas för en person, eller för ingen:

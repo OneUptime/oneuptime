@@ -54,29 +54,31 @@ Onde um caminho abaixo indicar `{statusPageIdOrDomain}`, você pode enviar o ID 
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | A página em resumo: o status geral, o status de cada recurso e se uma manutenção em andamento o afeta, os incidentes ativos, e a manutenção em andamento e por vir. |
 | `/uptime/{statusPageId}` | `POST` | Percentuais de disponibilidade por recurso e por grupo, para um intervalo de datas. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Os incidentes que a página lista, com as suas notas públicas e mudanças de estado. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Um incidente. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Os episódios de incidentes que a página lista. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Um episódio. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Um incidente. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Os episódios de incidentes que a página lista. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Um episódio. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Os eventos de manutenção que a página lista, com as suas notas públicas e mudanças de estado. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Um evento de manutenção. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Um evento de manutenção. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Os avisos que a página lista. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Um aviso. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Um aviso. |
 
 Os endpoints seguem as próprias configurações da página, no cartão **O que sua página de status mostra** (veja [Escolher o que aparece na página](/docs/status-pages/index#escolher-o-que-aparece-na-página)):
 
 - Uma lista desligada recusa o seu endpoint, por exemplo com `Incidents are not enabled on this status page.`
-- Cada lista volta até onde indica a configuração **Mostrar … dias de histórico** (14 por padrão). A lista de incidentes inclui também todo incidente ainda não resolvido, e a de manutenção programada todo evento que ainda vai acontecer ou está em andamento.
-- Pelo ID, um incidente, episódio, evento ou aviso é retornado qualquer que seja a sua idade, então um link para um mais antigo continua funcionando. Um que a página não mostra de jeito nenhum, como um incidente num monitor que não está na página, volta como uma lista vazia, e um episódio como `404`.
+- Cada lista volta até onde indica a configuração **Mostrar … dias de histórico** (14 por padrão). A lista de incidentes inclui também todo incidente ainda não resolvido, a de episódios todo episódio ainda não resolvido, e a de manutenção programada todo evento que ainda vai acontecer ou está em andamento.
+- Pelo ID, um incidente, episódio, evento ou aviso é retornado qualquer que seja a sua idade, então um link para um mais antigo continua funcionando. Um que a página não mostra de jeito nenhum, como um incidente num monitor que não está na página, volta como uma lista vazia, assim como um episódio privado ou oculto das páginas de status. Um episódio do qual nenhum incidente está na página recebe `404`.
 
 **Quais incidentes uma página retorna.** O endpoint de incidentes retorna os incidentes nos monitores da página, menos os limitados a outras páginas de status, e menos todo incidente não limitado a esta página se a página só mostrar os incidentes limitados a ela (veja [Uma página de status por público](/docs/status-pages/one-status-page-per-audience)). A quais páginas um incidente está limitado nunca faz parte da resposta.
 
-**Como uma página organiza os seus incidentes.** A visão geral e as listas de incidentes e de episódios informam o modo da página em `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, ou `None` na visão geral de uma página que não mostra nem incidentes nem episódios. Enquanto a página mostra tanto incidentes quanto episódios, cada episódio em `episodes` e `activeEpisodes` traz `incidents`: os incidentes dele que a página mostra, os mais recentes primeiro, cada um com o seu `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` e `monitors`. Um incidente lido pelo ID traz então `partOfEpisodes`: cada episódio do qual ele faz parte, com o seu `_id` e `title`. No modo agrupado por episódio, com **Mostrar incidentes agrupados por episódio** ligado, a página desenha um episódio como um único cartão e deixa os incidentes dele fora dos cartões de incidentes, e um episódio sem nenhum incidente que a página mostra fica fora das listas; `incidents` e `activeIncidents` continuam trazendo todos os incidentes que a página mostra, então um leitor que ignora os episódios não perde nenhum. Sempre que um incidente ou um episódio cita os seus `monitors`, eles são apenas os da própria página.
+**Como uma página organiza os seus incidentes.** A visão geral e as listas de incidentes e de episódios informam o modo da página em `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, ou `None` na visão geral de uma página que não mostra nem incidentes nem episódios. Enquanto a página mostra tanto incidentes quanto episódios e **Mostrar incidentes relacionados nos episódios** está ativado, cada episódio em `episodes` e `activeEpisodes` traz `incidents`: os incidentes dele que a página mostra, os mais recentes primeiro, cada um com o seu `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` e `monitors`. Um incidente lido pelo ID traz então `partOfEpisodes`: cada episódio do qual ele faz parte, com o seu `_id` e `title`. No modo agrupado por episódio, com **Mostrar incidentes agrupados por episódio** ligado, a página desenha um episódio como um único cartão e deixa os incidentes dele fora dos cartões de incidentes, e um episódio sem nenhum incidente que a página mostra fica fora das listas; `incidents` e `activeIncidents` continuam trazendo todos os incidentes que a página mostra, então um leitor que ignora os episódios não perde nenhum. Sempre que um incidente ou um episódio cita os seus `monitors`, eles são apenas os da própria página. Quando **Mostrar incidentes relacionados nos episódios** está desativado, `incidents` é omitido (nenhum título de incidente individual é enviado no episódio); enquanto **Mostrar incidentes agrupados por episódio** estiver ativado, cada episódio traz `incidentIds` em seu lugar para que os leitores ainda possam agrupar esses incidentes no cartão do episódio.
 
 ## Ler a visão geral
 
 A visão geral é uma requisição para a página inteira. São os mesmos dados que a página de status desenha, e eles têm no máximo 15 segundos.
 
 Os dias das barras de disponibilidade são dias UTC, a menos que você indique um fuso horário: acrescente `?timezone=Asia/Shanghai` a um `GET`, ou envie `{"timezone": "Asia/Shanghai"}` como corpo de um `POST`, e `uptimeDailyAggregate` e `monitorGroupUptimeDailyAggregate` são divididos nos dias desse fuso, como a página de status pede para cada visitante. Um fuso que o servidor não conhece vale UTC, e os dois dizem no seu `timezone` em qual fuso foram divididos.
+
+`monitorStatusTimelines` contém as mudanças de status dos monitores da página no período das barras de disponibilidade, as mais recentes primeiro, no máximo 10.000: numa página cujos monitores oscilam, a maior parte da resposta. A página de status não desenha nada a partir delas e pede a visão geral sem elas, e você também pode: acrescente `?monitorStatusTimelines=false` a um `GET`, ou envie `{"monitorStatusTimelines": false}` como corpo de um `POST`. As barras e as porcentagens de disponibilidade são lidas de `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` e `monitorGroupMergedDowntime`, que o servidor mede a partir de cada mudança de status.
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ O status geral é o pior status atual dos monitores e grupos de monitores da pá
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | O status atual de cada grupo de monitores da página e os monitores dentro dele. |
 | `notMonitoredResourceIds` | Os IDs dos recursos que a página mostra como **Não monitorado**: um monitor com o monitoramento desligado, ou um grupo de monitores cujos monitores estão todos com ele desligado. A lista inclui também os recursos de `notMonitoredYetResourceIds`. Eles não decidem nenhum status, e um grupo assim não tem entrada em `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Os IDs dos recursos que a página mostra como **Ainda não monitorado**: um monitor que nada verificou ainda, ainda no status operacional em que todo monitor começa, ou um grupo de monitores em que nenhum monitor foi verificado ainda. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | A partir de que as barras de disponibilidade são desenhadas, e as regras de cor das barras da página. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | A partir de que as barras de disponibilidade são desenhadas, e as regras de cor das barras da página. |
+| `monitorStatusTimelines` | As mudanças de status dos monitores da página no período das barras de disponibilidade, as mais recentes primeiro, no máximo 10.000. Omitidas quando você pede a visão geral sem elas. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Os incidentes não resolvidos que a página mostra, as suas notas públicas e mudanças de estado, e os estados de incidente do projeto. |
 | `timelineIncidents` | Os incidentes dentro da janela das barras de disponibilidade, inclusive os resolvidos, para as dicas das barras. |
-| `timelineEpisodes` | Em uma página que mostra episódios, mas não incidentes, o que as dicas das barras e a caixa de diálogo de cada dia listam no lugar deles: cada episódio por trás de um incidente dentro da janela das barras de disponibilidade, só com o `declaredAt` e os `monitors` da página de cada um dos seus incidentes que a página mostraria por si só. Vazio em todas as outras páginas. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | O mesmo para os episódios de incidentes. Cada episódio traz `monitors`, os monitores da página nos quais estão os seus incidentes mostrados, e, enquanto a página também mostra incidentes, `incidents`. |
+| `timelineEpisodes` | Em uma página que mostra episódios mas não incidentes — ou uma página que agrupa incidentes por episódio com **Mostrar incidentes relacionados nos episódios** desativado — o que as dicas e os diálogos diários das barras listam no lugar desses incidentes agrupados: cada episódio por trás de um incidente na janela das barras, com apenas `declaredAt` e os `monitors` da página de cada incidente que a página mostraria isoladamente. Vazio em todas as outras páginas. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | O mesmo para episódios de incidentes. Cada episódio traz `monitors`, os monitores da página afetados pelos incidentes exibidos, e, enquanto a página também exibe incidentes, `incidents` (ou `incidentIds` quando agrupado com **Mostrar incidentes relacionados nos episódios** desativado). |
 | `incidentListMode` | Como a página organiza os seus incidentes e episódios: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` ou `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | Os eventos de manutenção que ainda vão acontecer ou estão em andamento, as suas notas públicas e mudanças de estado. |
 | `timelineScheduledMaintenanceEvents` | Os eventos de manutenção dentro da janela das barras de disponibilidade que já começaram, em andamento ou encerrados, para as dicas das barras e a caixa de diálogo de cada dia: os que a página mostra e que incluem um dos seus monitores, cada um só com os monitores da página. |
@@ -343,7 +346,7 @@ O tempo conta como indisponibilidade quando o seu status de monitor é um dos st
 
 ## Incidentes, episódios, manutenção e avisos
 
-Os endpoints de lista respondem a `GET` além de `POST`; os de um único item e os de episódios respondem a `POST`.
+Cada um destes endpoints, tanto os de lista como os de um único item, responde a `GET` além de `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ Os endpoints de lista respondem a `GET` além de `POST`; os de um único item e 
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -407,7 +410,7 @@ Um erro responde com um código de status e um corpo JSON que diz o motivo:
 | `400` | A requisição pede algo que a página não mostra, como uma lista desligada, ou o intervalo de disponibilidade passa de 90 dias ou termina antes de começar. |
 | `401` | A página é privada, e a requisição não tem sessão conectada nem senha para ela. Um ID bem formado que não pertence a nenhuma página de status também recebe `401`. |
 | `403` | A lista de IPs permitidos da página não inclui o endereço do chamador. |
-| `404` | O ID não está bem formado, nenhum domínio personalizado verificado corresponde, ou a página está arquivada. Um episódio que a página não mostra também recebe `404`. |
+| `404` | O ID não está bem formado, nenhum domínio personalizado verificado corresponde, ou a página está arquivada. Um episódio do qual nenhum incidente está na página também recebe `404`. |
 
 ## Outras formas de ler uma página de status
 

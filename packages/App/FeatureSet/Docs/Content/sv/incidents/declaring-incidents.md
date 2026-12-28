@@ -108,7 +108,7 @@ Flaggan **Should be visible on status page?** (`isVisibleOnStatusPage`) finns in
 
 ### Detaljer — dina anpassade incidentfält
 
-Det här steget visas bara när minst ett anpassat incidentfält har **Visa vid skapande** påslaget under **Incidenter → Inställningar → Anpassade fält** — eller, när du deklarerar från en mall, när mallens **Anpassade fält vid skapande** frågar efter ett. Det frågar efter de fälten, i deras **Ordning** — ordningen de har dragits i på den inställningssidan — med den inmatning som deras typ kräver: en rullgardinsmeny, ett tal, ett datum, ett ja/nej-reglage, lång text eller formaterad text i Markdown-redigeraren. Det utelämnas också för någon som inte kan läsa projektets anpassade incidentfält: på OneUptime Cloud kräver det abonnemanget **Growth** eller högre och en roll som kan visa anpassade incidentfält.
+Det här steget visas bara när minst ett anpassat incidentfält har **Visa vid skapande** påslaget under **Incidenter → Inställningar → Fält och arbetsflöde → Anpassade fält** — eller, när du deklarerar från en mall, när mallens **Anpassade fält vid skapande** frågar efter ett. Det frågar efter de fälten, i deras **Ordning** — ordningen de har dragits i på den inställningssidan — med den inmatning som deras typ kräver: en rullgardinsmeny, ett tal, ett datum, ett ja/nej-reglage, lång text eller formaterad text i Markdown-redigeraren. Det utelämnas också för någon som inte kan läsa projektets anpassade incidentfält: på OneUptime Cloud kräver det abonnemanget **Growth** eller högre och en roll som kan visa anpassade incidentfält.
 
 - Ett fält som är markerat som **Obligatoriskt vid skapande** måste fyllas i innan du kan deklarera. Ett obligatoriskt ja/nej-fält — en bekräftelse till exempel — måste vara påslaget.
 - En 0 eller ett reglage som är avstängt är ett svar och sparas som ett.
@@ -125,7 +125,7 @@ Det här steget visas bara när minst ett anpassat incidentfält har **Visa vid 
 
 Det här är det enda stället där en jourpolicy kopplas direkt till en incident. Allvarlighetsgrader har ingen jourpolicy — allvarlighetsgraden är en etikett, och den påverkar bara larmningen som *matchningskriterium* i en jourregel. Regler som är konfigurerade under **Incidenter → Regler → Jourregler** lägger till sina policyer ovanpå det du väljer här; den slutliga uppsättningen som körs är unionen av båda, utan dubbletter. En incident som deklareras i ett senare tillstånd kör ingen av dem — se [Deklarerad redan bekräftad eller löst](#deklarerad-redan-bekräftad-eller-löst). I ett projekt som låter incidenter som deklareras för hand börja som bekräftade är det just att du inte väljer någon policy här som gör att din incident börjar som bekräftad, och en rad under fältet säger det så länge ingen är vald: välj en så larmas dess personer.
 
-Själva rollerna konfigureras under **Incidenter → Inställningar → Incidentroller**. Ett nytt projekt har en, Incidentansvarig; lägg där till Responder, Communications Lead eller vad din process annars behöver. Väljer du ingen som Incidentansvarig blir du det när incidenten deklareras.
+Själva rollerna konfigureras under **Incidenter → Inställningar → Fält och arbetsflöde → Incidentroller**. Ett nytt projekt har en, Incidentansvarig; lägg där till Responder, Communications Lead eller vad din process annars behöver. Väljer du ingen som Incidentansvarig blir du det när incidenten deklareras.
 
 ### Vem som äger den
 
@@ -143,7 +143,7 @@ Fortsätter du att deklarera samma sorts incident — samma titelmönster, samma
 3. Ändra det som är annorlunda den här gången, gå sedan igenom stegen och deklarera som vanligt.
 :::
 
-Har ditt projekt inga mallar än får du i stället en dialog **Inga incidentmallar**, med en knapp **Create Template** som tar dig till **Incidenter → Inställningar → Incidentmallar**.
+Har ditt projekt inga mallar än får du i stället en dialog **Inga incidentmallar**, med en knapp **Create Template** som tar dig till **Incidenter → Inställningar → Mallar och anteckningar → Incidentmallar**.
 
 Mallar byggs med en egen guide i fyra steg — **Mallinformation**, **Incidentdetaljer**, **Berörda resurser**, **Jour** — plus stegen **Anpassade fält** och **Anpassade fält vid skapande** efter **Berörda resurser** när ditt projekt har anpassade incidentfält. Mallens **Inledande incidenttillstånd**, **Ägare** och **Etiketter** finns under **Fler fält** i slutet av **Incidentdetaljer**. **Berörda resurser** frågar som deklarationsformuläret gör — **Monitorer**, sedan **Ändra övervakningsstatus till**, sedan **Andra påverkade resurser**, med **Begränsa till dessa statussidor** under **Fler fält** — förutom att en mall alltid frågar efter monitorstatusen: den gäller också monitorerna som väljs när en incident deklareras från mallen. Det här är fälten:
 
@@ -283,6 +283,12 @@ I ordning:
 
 Därifrån är incidenten live: den räknas in i märket **Aktiva incidenter** i sidomenyn för Incidenter (varje tillstånd ovanför ditt lösta tillstånd räknas som aktivt), den visas på statussidorna som visar någon av dess monitorer (bara de valda, om du begränsade den), och dess **Tillståndstidslinje** börjar registrera. Dess monitorer sätts i dess status från **Ändra övervakningsstatus till**, och när den deklarerades för hand pausas deras kontroller tills den är löst: se [Övervakning medan en incident är öppen](#övervakning-medan-en-incident-är-öppen).
 
+### När många incidenter öppnas samtidigt, eller en server stoppar
+
+Reglerna, larmningarna och grupperingen körs direkt, på servern som tog emot skapandet. Det som kommer efter dem körs i ett bakgrundsjobb: incidentens Slack- och Microsoft Teams-kanaler och dess meddelande **Incident skapad**, videosamtal, dess SLA, påminnelser och OneUptime AI. Varje arbetare kör ett fast antal sådana jobb åt gången (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard). I en storm av larm väntar resten på sin tur i kön. Ett projekt med färre nya incidenter går först, så att ett projekts storm inte håller tillbaka ett annat projekts kanaler. Larmningar väntar aldrig i den här kön. En incident som är löst innan dess jobb körs får ingen egen kanal; dess meddelande **Incident skapad** går ändå till kanalerna som dina regler anger.
+
+Stoppar servern som tog emot skapandet innan reglerna och larmningarna är klara (en driftsättning eller en krasch) tar jobbet över ungefär en minut senare. Det kör varje steg som inte blev klart, och ingenting körs två gånger. Ägare och etiketter som redan har lagts till läggs inte till igen. En policy som redan har larmat larmar inte igen, och en policy som aldrig kördes larmar ändå. Det ändrar också statusen för incidentens monitorer och pausar deras kontroller, med behörigheterna hos den som deklarerade incidenten. Misslyckas ett enskilt steg medan servern kör vidare, till exempel för att databasen inte svarade ett ögonblick, kör jobbet det steget några sekunder senare. En incident vars sekretessregler inte kunde läsas är privat, och ingen kanal får veta om den, tills de har lästs.
+
 ### Deklarerad redan bekräftad eller löst
 
 Att välja ett senare **Inledande tillstånd** — på formuläret, via en malls **Inledande incidenttillstånd**, med `currentIncidentStateId` från API:t, Terraform eller ett arbetsflöde, eller genom att be [Fråga AI](/docs/ai/ask-ai) om en incident som redan är bekräftad eller löst — registrerar en incident som någon redan hanterar, eller som redan är över. Det gör också att för hand deklarera en incident som inte larmar någon, i ett projekt som låter sådana incidenter börja som bekräftade ([Incidenter som deklareras för hand](/docs/incidents/states-and-severities#incidenter-som-deklareras-för-hand)). Den behandlas inte som en ny nödsituation:
@@ -295,7 +301,7 @@ flowchart TB
     over --> quiet["Ingen gruppering,<br/>runbooks, AI,<br/>kanal eller SLA"]
 ```
 
-- **Vid eller efter ditt bekräftade tillstånd** — **Bekräftad**, eller varje tillstånd som står under det i **Incidenter → Inställningar → Incidentstatus** — körs ingen jourpolicy, så ingen larmas. Incidenten nämner fortfarande sina policyer, de du valde och de som jourregler lägger till, och dess flöde säger varför på en rad: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Dess SLA, om en regel ger den en, börjar redan som besvarad. Allt annat nedan körs som för varje ny incident.
+- **Vid eller efter ditt bekräftade tillstånd** — **Bekräftad**, eller varje tillstånd som står under det i **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentstatus** — körs ingen jourpolicy, så ingen larmas. Incidenten nämner fortfarande sina policyer, de du valde och de som jourregler lägger till, och dess flöde säger varför på en rad: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Dess SLA, om en regel ger den en, börjar redan som besvarad. Allt annat nedan körs som för varje ny incident.
 - **Vid eller efter ditt lösta tillstånd** — **Löst**, eller varje tillstånd som står under det — är incidenten över, så dessutom körs inget som reagerar på en pågående incident:
   - den grupperas inte i en episod, som skulle kunna larma igen;
   - ingen runbook-regel och ingen AI-regel agerar på den;
@@ -303,7 +309,7 @@ flowchart TB
   - ingen Slack- eller Microsoft Teams-kanal skapas för den;
   - dess monitorer behåller sin status och fortsätter att övervakas, vad **Ändra övervakningsstatus till** än säger;
   - ingen SLA startas för den.
-- **Vad som fortfarande händer:** sekretess-, ägar-, etikett- och jourregler körs, dess ägare läggs till och meddelas att den har skapats, posten **Incident skapad** skrivs i dess flöde och publiceras i Slack- och Microsoft Teams-kanalerna som dina regler nämner, och statussidans prenumeranter meddelas när **Meddela statussideprenumeranter** är påslaget och incidenten visas på deras statussida. En incident som redan är över är fortfarande en nyhet för dem.
+- **Vad som fortfarande händer:** sekretess-, ägar-, etikett- och jourregler körs, dess ägare läggs till och meddelas att den har skapats, posten **Incident skapad** skrivs i dess flöde och publiceras i Slack- och Microsoft Teams-kanalerna som dina regler nämner, och statussidans prenumeranter meddelas när **Meddela statussideprenumeranter** är påslaget och incidenten visas på deras statussida. En incident som redan är över är fortfarande en nyhet för dem, och deras meddelande säger att den är över.
 
 Larm, larmepisoder och incidentepisoder följer samma regel: en som skapas redan bekräftad larmar ingen, och en som skapas löst grupperas inte heller, åtgärdas inte och utreds inte av AI, och får ingen egen kanal. En incident eller ett larm i skapandetillståndet — standarden, och varje sådan som en monitor öppnar — sätter igång allt som tidigare.
 

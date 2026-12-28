@@ -65,6 +65,7 @@ import { joinWithArrowsOn } from "Common/Types/DirectionArrow";
 import { getChartGridStepSeconds } from "../NetworkDevice/ChartGridStep";
 import {
   HEALTH_COLORS,
+  NO_CALLS_LATELY,
   SERVICE_MAP_TOLERATED_ERROR_RATE,
   formatCallRate,
   formatDurationMs,
@@ -567,11 +568,11 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
        */}
       <TimeRangeZoomProvider zoom={zoom}>
         <div className="space-y-6">
-          {hasLatestMetrics ? (
-            <div>
-              <h3 className="text-sm font-semibold text-gray-900">
-                {translateString("Latest window (~15 min)") || ""}
-              </h3>
+          <div>
+            <h3 className="text-sm font-semibold text-gray-900">
+              {translateString("Latest window (~15 min)") || ""}
+            </h3>
+            {hasLatestMetrics ? (
               <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-sm text-gray-600">
                 <span>
                   {formatCallRate(
@@ -597,10 +598,15 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
                   })}
                 </span>
               </div>
-            </div>
-          ) : (
-            <></>
-          )}
+            ) : (
+              <p
+                className="mt-2 text-sm text-gray-500"
+                data-testid="edge-no-calls"
+              >
+                {translateString(NO_CALLS_LATELY)}
+              </p>
+            )}
+          </div>
 
           {!historyAvailable ? (
             <p

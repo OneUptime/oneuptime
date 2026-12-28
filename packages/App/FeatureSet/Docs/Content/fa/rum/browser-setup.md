@@ -166,7 +166,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 | --- | --- |
 | **مبداهای مجاز** | درخواست‌ها فقط از این مبدأها پذیرفته می‌شوند، هر کدام با طرح نشانی و پورتش اگر داشته باشد. یک میزبان می‌تواند با یک نویسه عام `*.` آغاز شود: `https://*.example.com` همه زیردامنه‌های `example.com` را در بر می‌گیرد، اما خود `example.com` را نه. |
 | **محدودیت درخواست در دقیقه** | یک سقف برای همه بازدیدکنندگانی که از کلید استفاده می‌کنند: ۶۰۰۰ درخواست در دقیقه، مگر اینکه سقف خودتان را بگذارید. |
-| **نام سرویس سنجاق‌شده** | `service.name` را روی هر چیزی که کلید می‌نویسد تحمیل می‌کند تا نسخه کپی‌شده فقط بتواند در همان یک برنامه بنویسد. |
+| **نام سرویس سنجاق‌شده** | `service.name` را روی هر چیزی که کلید می‌نویسد تحمیل می‌کند تا نسخه کپی‌شده فقط بتواند در همان یک برنامه بنویسد. بازپخش‌های نشست و رویدادهای تحلیل محصول فقط وقتی پذیرفته می‌شوند که `appIdentifier` ضبط‌کننده همین نام باشد. |
 | **تاریخ انقضا** | پس از این تاریخ کلید دیگر پذیرفته نمی‌شود. |
 | **فعال** | خاموشش کنید تا کلیدی که لو رفته فوراً از کار بیفتد. |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-آن‌ها را با همان شیء `resource` بسازید تا لاگ‌ها و متریک‌هایشان هم زیر همان برنامه ثبت شوند.
+آن‌ها را با همان شیء `resource` بسازید تا لاگ‌ها و متریک‌هایشان هم زیر همان برنامه ثبت شوند. با `temporalityPreference`، هر صدور آنچه را از صدور قبلی تاکنون اندازه‌گیری شده در خود دارد، پس هر اندازه‌گیری یک بار فرستاده می‌شود.
 
 خط لوله لاگ فقط رکوردهایی را می‌فرستد که کدتان می‌نویسد، پس هر جا چیزی رخ می‌دهد که ارزش دانستن دارد، یکی بنویسید:
 

@@ -101,24 +101,33 @@ describe("scheduled maintenance view page", () => {
   test("derives the default from the shared helper", () => {
     expect(source).toContain(HELPER_IMPORT);
     expect(source).toContain(
-      "const notifyStatusPageSubscribersByDefault: boolean = PublicNoteSubscriberNotificationDefault.shouldNotifyForScheduledMaintenance( scheduledMaintenance, );",
+      "const notifyStatusPageSubscribersByDefault: boolean = PublicNoteSubscriberNotificationDefault.shouldNotifyForScheduledMaintenance( isCurrentEventLoaded ? loadedEvent?.item : undefined, );",
     );
   });
 
   test("derives the default only once the current event has loaded", () => {
+    const loadedFlagAt: number = indexOfOrFail(
+      source,
+      "const isCurrentEventLoaded: boolean = loadedEvent?.modelId === modelIdString;",
+    );
     const derivedAt: number = indexOfOrFail(
       source,
       "const notifyStatusPageSubscribersByDefault: boolean",
+    );
+    const heroPostUpdateAt: number = indexOfOrFail(
+      source,
+      "const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({",
     );
     const eventAt: number = indexOfOrFail(
       source,
       "const scheduledMaintenance: ScheduledMaintenance | undefined = loadedEvent?.item;",
     );
 
+    expect(loadedFlagAt).toBeLessThan(derivedAt);
+    expect(derivedAt).toBeLessThan(heroPostUpdateAt);
     expect(indexOfOrFail(source, "if (!isCurrentEventLoaded) {")).toBeLessThan(
       eventAt,
     );
-    expect(eventAt).toBeLessThan(derivedAt);
     expect(derivedAt).toBeLessThan(
       indexOfOrFail(source, "<ChangeScheduledMaintenanceState "),
     );

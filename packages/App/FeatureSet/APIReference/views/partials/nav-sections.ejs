@@ -1,7 +1,8 @@
 <%#
-   The sidebar's link tree. Rendered twice - once in the desktop rail, once in
-   the mobile drawer - from the same `navSections` the pager and the command
-   palette read, so the three cannot drift apart.
+   The sidebar's link tree. Rendered once in #reference-sidebar (the mobile
+   drawer borrows that same <nav> while open, #12112) from the same
+   `navSections` the pager and the search index read, so they cannot drift
+   apart.
 
    Locals: navSections, lang, currentPage, idPrefix.
 
@@ -57,16 +58,9 @@
             <div class="relative" data-ref-nav-group data-ref-nav-ungrouped="true">
                <div class="absolute inset-y-0 start-[0.3125rem] w-px bg-line" aria-hidden="true"></div>
                <ul role="list" aria-labelledby="<%= idPrefix %>-<%= section.id %>-heading">
-                  <% group.items.forEach(function(item){ %>
-                  <li data-ref-nav-item data-ref-nav-text="<%= (item.name + ' ' + item.slug).toLowerCase() %>">
-                     <a class="nav-link group flex items-center gap-2 rounded-e-md py-1.5 ps-5 pe-3 text-sm transition-colors"
-                        href="/reference/<%= lang %>/<%= item.slug %>"
-                        data-nav-slug="<%= item.slug %>"
-                        aria-current="<%= item.slug === currentPage ? 'page' : 'false' %>">
-                        <span class="truncate"<% if (item.isEnglishName) { %> dir="ltr"<% } %>><%= item.name %></span>
-                     </a>
-                  </li>
-                  <% }); %>
+<% group.items.forEach(function(item){ -%>
+<li data-ref-nav-item data-ref-nav-text="<%= (item.name + ' ' + item.slug).toLowerCase() %>"><a class="nav-link group flex items-center gap-2 rounded-e-md py-1.5 ps-5 pe-3 text-sm transition-colors" href="/reference/<%= lang %>/<%= item.slug %>" data-nav-slug="<%= item.slug %>" aria-current="<%= item.slug === currentPage ? 'page' : 'false' %>"><span class="truncate"<% if (item.isEnglishName) { %> dir="ltr"<% } %>><%= item.name %></span></a></li>
+<% }); -%>
                </ul>
             </div>
             <% } else {
@@ -92,16 +86,9 @@
                      <div class="relative mt-1">
                         <div class="absolute inset-y-0 start-[0.6875rem] w-px bg-line" aria-hidden="true"></div>
                         <ul role="list" aria-labelledby="<%= groupBtnId %>" class="pb-1.5">
-                           <% group.items.forEach(function(item){ %>
-                           <li data-ref-nav-item data-ref-nav-text="<%= (item.name + ' ' + item.slug + ' ' + group.title).toLowerCase() %>">
-                              <a class="nav-link group flex items-center gap-2 rounded-e-md py-1.5 ps-6 pe-3 text-sm transition-colors"
-                                 href="/reference/<%= lang %>/<%= item.slug %>"
-                                 data-nav-slug="<%= item.slug %>"
-                                 aria-current="<%= item.slug === currentPage ? 'page' : 'false' %>">
-                                 <span class="truncate"<% if (item.isEnglishName) { %> dir="ltr"<% } %>><%= item.name %></span>
-                              </a>
-                           </li>
-                           <% }); %>
+<% group.items.forEach(function(item){ -%>
+<li data-ref-nav-item data-ref-nav-text="<%= (item.name + ' ' + item.slug + ' ' + group.title).toLowerCase() %>"><a class="nav-link group flex items-center gap-2 rounded-e-md py-1.5 ps-6 pe-3 text-sm transition-colors" href="/reference/<%= lang %>/<%= item.slug %>" data-nav-slug="<%= item.slug %>" aria-current="<%= item.slug === currentPage ? 'page' : 'false' %>"><span class="truncate"<% if (item.isEnglishName) { %> dir="ltr"<% } %>><%= item.name %></span></a></li>
+<% }); -%>
                         </ul>
                      </div>
                   </div>

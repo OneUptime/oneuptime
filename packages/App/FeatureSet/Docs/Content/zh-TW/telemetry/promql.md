@@ -73,7 +73,7 @@ OneUptime 以 OpenTelemetry 的方式儲存指標。PromQL 依照 Prometheus 本
 | 資源屬性 `service.name` | 標籤 `resource_service_name`，以及 `job` |
 | 資源屬性 `service.instance.id` | 標籤 `resource_service_instance_id`，以及 `instance` |
 
-- **指標名稱和標籤名稱中的點和連字號會變成底線。** 若要依儲存時的原樣指定指標或標籤，請像 Prometheus 3 那樣為名稱加上引號：`{"http.server.request.duration", "http.route"="/checkout"}`。
+- **指標名稱和標籤名稱中的點和連字號會變成底線。** 若要依儲存時的原樣指定指標或標籤，請像 Prometheus 3 那樣為名稱加上引號：`{"http.requests", "http.route"="/checkout"}`。
 - **單位是名稱的一部分**，與 Prometheus 3 和 OpenTelemetry Collector 的寫法相同：`s` 加上 `_seconds`，`By` 加上 `_bytes`，`By/s` 加上 `_bytes_per_second`，`%` 加上 `_percent`；單位為 `1` 的儀表以 `_ratio` 結尾，計數器以 `_total` 結尾，而像 `{request}` 這樣寫在大括號裡的單位什麼也不加。不帶單位的名稱同樣能找到指標，**新增指標名稱** 會列出帶單位的每個指標。
 - **Delta 計數器會從查詢時間範圍的起點開始累加**，因此 `rate()` 和 `increase()` 會像讀取其他任何計數器一樣讀取它們。
 - **指數直方圖** 有 `_count` 和 `_sum`，但沒有桶。
@@ -125,6 +125,8 @@ curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
 
 時間使用 Unix 秒數或 RFC 3339，時長使用秒數或 `15s` 這樣的時長，回應採用 Prometheus 的格式。`/api/v1/status/buildinfo` 以 Prometheus 3 伺服器的身分回應；規則和警示為空，因為 OneUptime 是透過 [監測器](/docs/monitor/metrics-monitor) 發出警示。
 
+回應會保留幾秒鐘。時間為現在或範圍在現在結束的查詢，最多每 15 秒求值一次，由所有傳送該查詢且有權讀取相同服務的呼叫端共用；超過一小時的範圍最多每 30 秒求值一次，超過一天的每 45 秒一次，一週或更長的每 60 秒一次。因此，檢視同一儀表板的人共用一個回應，其中最新的點可能已是這麼多秒之前的資料。更早時間或範圍的查詢，會依其請求的時間精確回應。由保留的回應作答的查詢計入每分鐘 12,000 個請求的上限，但不計入 1,200 個的上限。
+
 ## 支援的 PromQL 功能
 
 - **選擇器**：支援所有比對器（`=`、`!=`、`=~`、`!~`）、範圍、`offset`、`@`（以及 `start()` 和 `end()`）和子查詢。
@@ -143,11 +145,14 @@ Prometheus 的原生直方圖函式（例如 `histogram_count()`）無法使用�
 | 範圍查詢中單一序列的資料點 | 11,000 |
 | 單一查詢可讀取並保留的樣本 | 5,000,000 |
 | 單一選擇器可讀取的指標資料點 | 1,000,000 |
+| 單一清單可包含的指標、標籤或值 | 10,000 |
+| 產生標籤或值清單所用的指標資料點，從最新的開始 | 10,000,000 或 2 GB |
 | 一次讀取的最長時間 | 30 秒 |
 | 求值的最長時間 | 30 秒 |
 | 選擇器回溯尋找序列最新樣本的時長 | 5 分鐘 |
 | 子查詢未指定步長時的預設步長 | 1 分鐘 |
-| 一個專案每分鐘可以傳送的查詢 | 1,200 |
+| 一個專案每分鐘可以傳送的請求 | 12,000 |
+| 每分鐘不由保留的回應作答的請求 | 1,200 |
 
 ## 疑難排解
 
@@ -164,7 +169,7 @@ Prometheus 的原生直方圖函式（例如 `histogram_count()`）無法使用�
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-這個專案的儀表板、Grafana 和指令碼在這一分鐘內總共向 API 傳送了超過 1,200 個查詢。面板會在下一分鐘重新載入；請降低儀表板的重新整理頻率，以免超出上限。
+這個專案的儀表板、Grafana 和指令碼在這一分鐘內總共傳送了超過 1,200 個未由保留的回應作答的請求，或總共超過 12,000 個請求。面板會在下一分鐘重新載入；請降低儀表板的重新整理頻率，以免超出上限。
 :::
 
 ## 後續步驟

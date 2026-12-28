@@ -30,7 +30,6 @@ import MonitoringIntervalUtil, {
 } from "../../../Utils/Monitor/MonitoringIntervalUtil";
 import MonitoringOff from "../../../Utils/Monitor/MonitoringOff";
 import NotOperationalMonitorQuery from "../../../Utils/Monitor/NotOperationalMonitorQuery";
-import MonitoringIntervalValidator from "../../../Server/Utils/Monitor/MonitoringIntervalValidator";
 
 /*
  * THE MOBILE APP'S COPY OF THE MONITOR RULES SAYS WHAT THE WEB'S SAYS
@@ -330,34 +329,23 @@ const INTERVAL_INPUTS: Array<string | null | undefined> = [
 ];
 
 /*
- * The values a monitor's interval column can hold for an input: what a
- * write stores now (MonitoringIntervalValidator, which refuses what nobody
- * reads), and what the upgrade left in a row written before that
- * (NormalizeMonitoringInterval: rewritten when understood, left as it was
- * otherwise).
+ * The value a monitor's interval column holds for an input: the cron it is
+ * read as, or, in a row older than that, what was typed.
  */
-function storedIntervals(
+function storedInterval(
   input: string | null | undefined,
-): Array<string | null | undefined> {
+): string | null | undefined {
   const normalization: MonitoringIntervalNormalization =
     MonitoringIntervalUtil.normalize(input);
-  const stored: Array<string | null | undefined> = [
-    normalization.status === MonitoringIntervalNormalizationStatus.Normalized
-      ? normalization.cron
-      : input,
-  ];
 
-  try {
-    stored.push(MonitoringIntervalValidator.validateAndNormalize(input));
-  } catch {
-    // Refused: no write stores it.
-  }
-
-  return stored;
+  return normalization.status ===
+    MonitoringIntervalNormalizationStatus.Normalized
+    ? normalization.cron
+    : input;
 }
 
 const STORED_INTERVALS: Array<string | null | undefined> = Array.from(
-  new Set<string | null | undefined>(INTERVAL_INPUTS.flatMap(storedIntervals)),
+  new Set<string | null | undefined>(INTERVAL_INPUTS.map(storedInterval)),
 );
 
 const MONITOR_TYPES: Array<string> = Object.values(
@@ -591,17 +579,13 @@ describe("the app reads a monitor's interval as the web does", () => {
     /*
      * The one reading the app leaves out, on purpose: it reads the column
      * as cron only, because nothing else is ever left in it that the web
-     * reads (MonitoringIntervalValidator on every write, and the upgrade's
-     * NormalizeMonitoringInterval for older rows).
+     * reads.
      */
     for (const label of ["5m", "Every 5 minutes", "hourly", "1 day"]) {
-      const stored: string | null =
-        MonitoringIntervalValidator.validateAndNormalize(label);
+      const stored: string | null = MonitoringIntervalUtil.toCronOrNull(label);
 
       expect(stored).not.toBe(label);
-      expect(MOBILE_FIRST_CHECK.readMonitoringInterval(stored)).toBe(
-        MonitoringIntervalUtil.toCronOrNull(label),
-      );
+      expect(MOBILE_FIRST_CHECK.readMonitoringInterval(stored)).toBe(stored);
     }
   });
 });
@@ -665,6 +649,12 @@ const STATUSES: Array<MonitorRowStatusFields["currentMonitorStatus"]> = [
   undefined,
 ];
 
+// Why no probe of a monitor can check it, and that one can.
+const NO_PROBE_CAN_CHECK_REASONS: Array<string | null> = [
+  null,
+  "None of its probes has a browser.",
+];
+
 function rowsOf(options: {
   monitorTypes: Array<unknown>;
   createdAgo: Array<number | null>;
@@ -677,37 +667,40 @@ function rowsOf(options: {
     for (const disableActiveMonitoring of flags) {
       for (const isNoProbeEnabledOnThisMonitor of [false, true]) {
         for (const isAllProbesDisconnectedFromThisMonitor of [false, true]) {
-          for (const pause of [
-            {},
-            { disableActiveMonitoringBecauseOfManualIncident: true },
-            {
-              disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
-            },
-          ]) {
-            for (const firstMeasuredAt of [
-              null,
-              "2026-11-01T00:00:00.000Z",
-              undefined,
+          for (const noProbeCanCheckReason of NO_PROBE_CAN_CHECK_REASONS) {
+            for (const pause of [
+              {},
+              { disableActiveMonitoringBecauseOfManualIncident: true },
+              {
+                disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
+              },
             ]) {
-              for (const currentMonitorStatus of STATUSES) {
-                for (const monitorType of options.monitorTypes) {
-                  for (const ago of options.createdAgo) {
-                    for (const monitoringInterval of options.intervals) {
-                      rows.push({
-                        isArchived,
-                        disableActiveMonitoring,
-                        isNoProbeEnabledOnThisMonitor,
-                        isAllProbesDisconnectedFromThisMonitor,
-                        ...pause,
-                        firstMeasuredAt,
-                        currentMonitorStatus,
-                        monitorType: monitorType as MonitorType,
-                        createdAt:
-                          ago === null
-                            ? undefined
-                            : new Date(NOW.getTime() - ago).toISOString(),
-                        monitoringInterval: monitoringInterval as string,
-                      });
+              for (const firstMeasuredAt of [
+                null,
+                "2026-11-01T00:00:00.000Z",
+                undefined,
+              ]) {
+                for (const currentMonitorStatus of STATUSES) {
+                  for (const monitorType of options.monitorTypes) {
+                    for (const ago of options.createdAgo) {
+                      for (const monitoringInterval of options.intervals) {
+                        rows.push({
+                          isArchived,
+                          disableActiveMonitoring,
+                          isNoProbeEnabledOnThisMonitor,
+                          isAllProbesDisconnectedFromThisMonitor,
+                          noProbeCanCheckReason,
+                          ...pause,
+                          firstMeasuredAt,
+                          currentMonitorStatus,
+                          monitorType: monitorType as MonitorType,
+                          createdAt:
+                            ago === null
+                              ? undefined
+                              : new Date(NOW.getTime() - ago).toISOString(),
+                          monitoringInterval: monitoringInterval as string,
+                        });
+                      }
                     }
                   }
                 }
@@ -1084,6 +1077,7 @@ interface StoredMonitor {
   disableActiveMonitoring: boolean;
   isNoProbeEnabledOnThisMonitor: boolean;
   isAllProbesDisconnectedFromThisMonitor: boolean;
+  noProbeCanCheckReason: string | null;
   disableActiveMonitoringBecauseOfManualIncident: boolean;
   monitorType: MonitorType;
   firstMeasuredAt: string | null;
@@ -1109,34 +1103,40 @@ for (const isArchived of [false, true]) {
   for (const disableActiveMonitoring of [false, true]) {
     for (const isNoProbeEnabledOnThisMonitor of [false, true]) {
       for (const isAllProbesDisconnectedFromThisMonitor of [false, true]) {
-        for (const disableActiveMonitoringBecauseOfManualIncident of [
-          false,
-          true,
-        ]) {
-          for (const monitorType of [
-            MonitorType.Website,
-            MonitorType.IncomingRequest,
-            MonitorType.Manual,
+        for (const noProbeCanCheckReason of NO_PROBE_CAN_CHECK_REASONS) {
+          for (const disableActiveMonitoringBecauseOfManualIncident of [
+            false,
+            true,
           ]) {
-            for (const firstMeasuredAt of [null, "2026-11-01T00:00:00.000Z"]) {
-              if (monitorType === MonitorType.Manual && !firstMeasuredAt) {
-                continue;
-              }
+            for (const monitorType of [
+              MonitorType.Website,
+              MonitorType.IncomingRequest,
+              MonitorType.Manual,
+            ]) {
+              for (const firstMeasuredAt of [
+                null,
+                "2026-11-01T00:00:00.000Z",
+              ]) {
+                if (monitorType === MonitorType.Manual && !firstMeasuredAt) {
+                  continue;
+                }
 
-              for (const ago of [MINUTE, 2 * HOUR]) {
-                for (const currentMonitorStatus of STORED_STATUSES) {
-                  STORED_MONITORS.push({
-                    isArchived,
-                    disableActiveMonitoring,
-                    isNoProbeEnabledOnThisMonitor,
-                    isAllProbesDisconnectedFromThisMonitor,
-                    disableActiveMonitoringBecauseOfManualIncident,
-                    monitorType,
-                    firstMeasuredAt,
-                    createdAt: new Date(NOW.getTime() - ago).toISOString(),
-                    monitoringInterval: "*/5 * * * *",
-                    currentMonitorStatus,
-                  });
+                for (const ago of [MINUTE, 2 * HOUR]) {
+                  for (const currentMonitorStatus of STORED_STATUSES) {
+                    STORED_MONITORS.push({
+                      isArchived,
+                      disableActiveMonitoring,
+                      isNoProbeEnabledOnThisMonitor,
+                      isAllProbesDisconnectedFromThisMonitor,
+                      noProbeCanCheckReason,
+                      disableActiveMonitoringBecauseOfManualIncident,
+                      monitorType,
+                      firstMeasuredAt,
+                      createdAt: new Date(NOW.getTime() - ago).toISOString(),
+                      monitoringInterval: "*/5 * * * *",
+                      currentMonitorStatus,
+                    });
+                  }
                 }
               }
             }
@@ -1196,6 +1196,7 @@ describe("the queries the app sends ask for what the web's do", () => {
 const NOT_CHECKED_KINDS: Array<string> = [
   MonitorRowStatusKind.NoProbeEnabled,
   MonitorRowStatusKind.ProbesDisconnected,
+  MonitorRowStatusKind.NoProbeCanCheck,
   MonitorRowStatusKind.PausedBeforeFirstCheck,
   MonitorRowStatusKind.NoResultsYet,
   MonitorRowStatusKind.WaitingForData,
@@ -1269,7 +1270,8 @@ describe("a monitor is filed where the web and the counts put it", () => {
       if (
         isWebOperational &&
         !monitor.isNoProbeEnabledOnThisMonitor &&
-        !monitor.isAllProbesDisconnectedFromThisMonitor
+        !monitor.isAllProbesDisconnectedFromThisMonitor &&
+        !monitor.noProbeCanCheckReason
       ) {
         expect(health).toBe("healthy");
       }
@@ -1289,6 +1291,7 @@ describe("a monitor is filed where the web and the counts put it", () => {
       disableActiveMonitoring: false,
       isNoProbeEnabledOnThisMonitor: false,
       isAllProbesDisconnectedFromThisMonitor: false,
+      noProbeCanCheckReason: null,
       disableActiveMonitoringBecauseOfManualIncident: false,
       monitorType: MonitorType.Website,
       firstMeasuredAt: null,

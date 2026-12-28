@@ -1,0 +1,74 @@
+# migrate.enabled: false behind PgBouncer outside session mode is refused
+# (#12890).
+#
+# With migrate.enabled: false every pod applies the migrations when it starts,
+# through PgBouncer when it is on, and the pods take turns at them through
+# Postgres session-level advisory locks. In transaction (or statement) mode
+# PgBouncer runs a client's statements on different server connections, where
+# such a lock does not hold, so two pods could apply the same migration at
+# once. Session mode keeps a client on one server connection; the migrate Job
+# connects to Postgres directly, so with migrate.enabled: true either mode is
+# fine.
+suite: migrate.enabled false behind PgBouncer
+templates:
+  - templates/migrate-on-boot-guard.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: refuses migrate.enabled false behind PgBouncer in transaction mode, the pool mode's default
+    set:
+      migrate.enabled: false
+      pgbouncer.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "migrate.enabled is false, so every OneUptime pod applies the migrations when it starts, through PgBouncer, and pgbouncer.poolMode is transaction. The pods take turns at the migrations through Postgres session-level advisory locks, and in transaction mode PgBouncer runs a client's statements on different server connections, where such a lock does not hold: two pods could apply the same migration at once. Set migrate.enabled back to true (the default: one migrate Job applies the migrations, connecting to Postgres directly), or set pgbouncer.poolMode to session."
+
+  - it: refuses it in statement mode too
+    set:
+      migrate.enabled: false
+      pgbouncer.enabled: true
+      pgbouncer.poolMode: statement
+    asserts:
+      - failedTemplate:
+          errorMessage: "migrate.enabled is false, so every OneUptime pod applies the migrations when it starts, through PgBouncer, and pgbouncer.poolMode is statement. The pods take turns at the migrations through Postgres session-level advisory locks, and in statement mode PgBouncer runs a client's statements on different server connections, where such a lock does not hold: two pods could apply the same migration at once. Set migrate.enabled back to true (the default: one migrate Job applies the migrations, connecting to Postgres directly), or set pgbouncer.poolMode to session."
+
+  - it: refuses it when a scale profile is what turns PgBouncer on
+    set:
+      migrate.enabled: false
+      scale: large
+    asserts:
+      - failedTemplate:
+          errorMessage: "migrate.enabled is false, so every OneUptime pod applies the migrations when it starts, through PgBouncer, and pgbouncer.poolMode is transaction. The pods take turns at the migrations through Postgres session-level advisory locks, and in transaction mode PgBouncer runs a client's statements on different server connections, where such a lock does not hold: two pods could apply the same migration at once. Set migrate.enabled back to true (the default: one migrate Job applies the migrations, connecting to Postgres directly), or set pgbouncer.poolMode to session."
+
+  - it: lets migrate.enabled false through PgBouncer in session mode, where a session keeps its server connection
+    set:
+      migrate.enabled: false
+      pgbouncer.enabled: true
+      pgbouncer.poolMode: session
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets migrate.enabled false through without PgBouncer
+    set:
+      migrate.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets transaction mode through with the migrate Job, which connects to Postgres directly
+    set:
+      pgbouncer.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: does not mind with no deployments, where no pod applies the migrations
+    set:
+      migrate.enabled: false
+      pgbouncer.enabled: true
+      deployment.disableDeployments: true
+    asserts:
+      - hasDocuments:
+          count: 0

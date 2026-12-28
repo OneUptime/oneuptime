@@ -94,19 +94,22 @@ Generer ett tekstsvar ut fra en prompt og valgfri JSON-kontekst. Blokken bruker 
 | **Kontekst**               | Valgfri JSON som du bevisst sender med. Den legges til etter en tydelig markør for slutten av meldingen og behandles som upålitelige data.                         |
 | **Temperatur**           | Under **Flere felt**. Variasjon fra `0` til `1`; standardverdien er `0.2`, for forutsigbar automatisering. Nåværende Claude-modeller, Opus 4.7 og nyere og alle Claude 5-modeller, velger sin egen sampling: OneUptime utelater **Temperatur** fra forespørslene deres, så den har ingen virkning på dem. |
 | **Maksimalt antall utdatatokener** | Under **Flere felt**. Fra `1` til `4096`; standardverdien er `1024`.                                                                                             |
+| **Bruk observerbarhetsverktøy** | Under **Flere felt**. Av som standard. Når den er på, kan modellen kjøre avgrensede skrivebeskyttede spørringer mot dette prosjektets logger, målinger, spor, unntak, hendelser, SLOs og nylige endringer. |
+| **Maksimalt antall trinn** | Under **Flere felt** når **Bruk observerbarhetsverktøy** er på. Fra `1` til `15`; standard er `5`. |
+| **Utdata-JSON-skjema** | Under **Flere felt**. Valgfritt JSON-skjema. Når det er angitt, tolkes og valideres svaret mot skjemaet og returneres i **Strukturert utdata**. |
 
 System Instructions, Prompt og den serialiserte Context er til sammen begrenset til 50 000 tegn. Et bilde som er innebygd i dem som base64, som et skjermbilde fra en syntetisk monitor i beskrivelsen av en hendelse, erstattes av en kort merknad som `[image omitted: PNG, 340 KB]` før de måles, fordi modellen leser tekst, ikke bilder. Kjøringens logg sier hva som ble utelatt. Forespørselen til leverandøren varer høyst 60 sekunder og forsøkes én gang. Høyst tre AI-forespørsler fra arbeidsflyter kan kjøre samtidig per prosjekt.
 
-Den returnerer **Svar** (den genererte teksten), **Leverandør** og **Modell** (det som svarte), **Tokener totalt** og **Fullføringstokener** (forbruket slik leverandøren rapporterte det), **LLM-logg-ID** (kallets oppføring i AI-loggene) og **Feil**.
+Den returnerer **Svar** (den genererte teksten), **Strukturert utdata** (validert JSON når **Utdata-JSON-skjema** er angitt), **Leverandør** og **Modell** (det som svarte), **Tokener totalt** og **Fullføringstokener** (forbruket slik leverandøren rapporterte det), **Verktøykall** og **Brukte trinn** (skrivebeskyttet verktøybruk og modellrunder), **LLM-logg-ID** (kallets oppføring i AI-loggene) og **Feil**.
 
-Koble **Suksess** til blokkene som bruker svaret, og **Feil** til en reserveløsning: feil i validering, tilgang, leverandør, budsjett, fakturering og tidsavbrudd tar alle den veien. Blokken sender ingen verktøy, så modellen kan ikke selv spørre OneUptime, kalle API-er eller endre data.
+Koble **Suksess** til blokkene som bruker svaret, og **Feil** til en reserveløsning: feil i validering, tilgang, leverandør, budsjett, fakturering og tidsavbrudd tar alle den veien. Som standard sender blokken ingen verktøy; når **Bruk observerbarhetsverktøy** er på, er kun skrivebeskyttede OneUptime-spørringer tilgjengelige, slik at modellen ikke selv kan endre data eller kalle eksterne API-er.
 
 > [!WARNING]
 > Modellens utdata er upålitelig tekst. Gå gjennom den før den når kunder, og la aldri fri AI-tekst alene avgjøre en destruktiv handling. Se [AI-komponenter](/docs/workflows/configuration#ai-komponenter) for hva som sendes til leverandøren, hva som logges, og hva det koster.
 
 ## Slack
 
-Post en melding i en Slack-kanal via en innkommende webhook.
+Post en melding i en Slack-kanal via prosjektets Slack-tilkobling eller en innkommende webhook.
 
 | Innstilling                    | Hva den gjør                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -116,7 +119,7 @@ Post en melding i en Slack-kanal via en innkommende webhook.
 | **Nye forsøk** | Under **Flere felt**, valgfritt. Antall nye forsøk hvis forespørselen feiler med en midlertidig feil (0 til 5). Standard er 0. |
 | **Forsinkelse ved nytt forsøk (ms)** | Under **Flere felt**, valgfritt. Innledende forsinkelse i millisekunder før første nye forsøk (dobles for hvert forsøk). Standard er 1000. |
 
-**Suksess** utløses når Slack tok imot meldingen, og **Feil** når Slack avviste den, med Slacks årsak i **Feil**. Disse blokkene poster gjennom webhooken i innstillingene sine, ikke gjennom prosjektets Slack-tilkobling.
+**Suksess** utløses når Slack tok imot meldingen, og **Feil** når Slack avviste den, med Slacks årsak i **Feil**. Er **Tilkoblet Slack-kanal** angitt, poster blokken gjennom prosjektets Slack-tilkobling, ellers gjennom webhooken i innstillingene sine.
 
 ## Microsoft Teams
 
@@ -126,7 +129,7 @@ Post en melding i en Microsoft Teams-kanal. Blokken heter **Send melding til Tea
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Tilkoblet Teams-team** | Valgfritt. Et team fra det tilkoblede Microsoft Teams-arbeidsområdet ditt, eller en team-ID, brukt med en tilkoblet Teams-kanal. |
 | **Tilkoblet Teams-kanal** | Valgfritt. En kanal fra det tilkoblede Microsoft Teams-arbeidsområdet ditt, eller et kanalnavn eller ID. La stå tomt for å bruke en Teams Incoming Webhook URL nedenfor. |
-| **Teams-webhook-URL for innkommende meldinger** | Webhooken for kanalen det skal postes til, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com`. Microsofts veiledning viser hvordan du [oppretter en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **Teams-webhook-URL for innkommende meldinger** | Webhooken for kanalen det skal postes til, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` eller `environment.api.powerplatform.com`. Microsofts veiledning viser hvordan du [oppretter en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Meldingstekst**               | Teksten som skal sendes. En melding som er større enn det en innkommende webhook tar imot (omtrent 12 000 tegn, målt slik den sendes), kuttes og slutter med "… (truncated — see OneUptime for the full text)".                                |
 | **Nye forsøk** | Under **Flere felt**, valgfritt. Antall nye forsøk hvis forespørselen feiler med en midlertidig feil (0 til 5). Standard er 0. |
 | **Forsinkelse ved nytt forsøk (ms)** | Under **Flere felt**, valgfritt. Innledende forsinkelse i millisekunder før første nye forsøk (dobles for hvert forsøk). Standard er 1000. |
@@ -170,7 +173,7 @@ Under **Flere felt**:
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Kallenavn**                             | Hvem meldingen er fra. Standard er `OneUptime`. Er kallenavnet opptatt, prøver blokken det med en understrek eller et tall lagt til, og deretter med et slikt tegn i stedet for de siste tegnene, for en server som ikke tar et lengre kallenavn. |
 | **Port**                                 | Porten til serveren. Standard er `6697`, eller `6667` med **Slå av TLS** slått på.                                                                                                                                |
-| **Slå av TLS**                          | Blokken kobler til over TLS og sjekker sertifikatet til serveren. Slå dette på bare for en server som ikke tilbyr TLS; et eventuelt passord sendes da ukryptert. For å stole på et sertifikat fra din egen sertifikatutsteder setter en selvhostet installasjon i stedet `NODE_EXTRA_CA_CERTS`. |
+| **Slå av TLS**                          | Blokken kobler til over TLS og sjekker sertifikatet til serveren. Slå dette på bare for en server som ikke tilbyr TLS; et eventuelt passord sendes da ukryptert. For å stole på et sertifikat fra din egen sertifiseringsinstans setter en selvhostet installasjon i stedet `TRUSTED_CA_CERTIFICATES_FILE` på Docker Compose, eller `ssl.trustedCaBundle` på Kubernetes. Begge setter `NODE_EXTRA_CA_CERTS` for OneUptime. |
 | **Kanalnøkkel**                          | Nøkkelen til en kanal som har en (modus `+k`).                                                                                                                                                                     |
 | **Send uten å bli med**                 | Poster uten å gå inn i kanalen, slik at kanalen ikke ser blokken komme og gå. Virker bare der kanalen tar imot meldinger utenfra (ingen modus `+n`).                                                               |
 | **Serverpassord**                      | Et passord som serveren eller bounceren din ber om ved tilkobling.                                                                                                                                                 |
@@ -292,7 +295,7 @@ return {
 
 En senere blokk leser den korte tittelen som `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Koden kjører i en sandkasse med `args`, `console.log` (skrevet til kjøringens logg), `axios` for HTTP-forespørsler, `crypto` og `sleep`. Den har ikke noe filsystem og ingen prosess, og forespørslene dens følger de samme adressereglene som API-blokken. Den har 5 sekunder som standard; en selvhostet installasjon endrer det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Koden kjører i en sandkasse med `args`, `console.log` (skrevet til kjøringens logg), `axios` for HTTP-forespørsler, `crypto` og `sleep`. Den har ikke noe filsystem og ingen prosess, og forespørslene dens følger de samme adressereglene som API-blokken. Den har 5 sekunder som standard; en selvhostet installasjon endrer det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Selve språket er komplett, bortsett fra [det som med vilje er utelatt](/docs/monitor/custom-code-monitor#moduler-som-er-tilgjengelige-i-skriptet).
 
 **Suksess** utløses med den returnerte **Verdi**, og **Feil** når koden kaster en feil eller går tom for tid, med meldingen i **Feil**. For tyngre skript bruker du heller en [Runbook](/docs/runbooks/index).
 
@@ -722,7 +725,7 @@ En spørring er alltid begrenset til prosjektet arbeidsflyten kjører i. Du kan 
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-En nøkkel som ikke er en kolonne, ignoreres i stedet for å bli avvist — kjøringens logg nevner de som ble droppet, så se der når et felt ikke lander. **Felt som sendes videre**, på Find-komponentene og triggerne, velges fra en liste; **Rediger som JSON** der viser de samme kolonnenøklene med verdien `true`: `{"_id": true, "name": true}`. Feltene til en relatert post står under nøkkelen dens, som i `{"monitor": {"name": true}}`: `{"monitor": true}` sender bare ID-en dens videre.
+I Create-komponentene utelates en nøkkel som ikke er en kolonne, og kjøringens logg nevner den, så se der når et felt ikke lander. En Update med en slik nøkkel avvises, og kjøringens logg nevner nøkkelen. **Felt som sendes videre**, på Find-komponentene og triggerne, velges fra en liste; **Rediger som JSON** der viser de samme kolonnenøklene med verdien `true`: `{"_id": true, "name": true}`. Feltene til en relatert post står under nøkkelen dens, som i `{"monitor": {"name": true}}`: `{"monitor": true}` sender bare ID-en dens videre.
 
 **Egendefinerte felt** er én kolonne, `customFields`, som rommer verdien til hvert egendefinerte felt under navnet på feltet. Update-komponentene endrer bare de egendefinerte feltene du nevner, og alle andre beholder verdien sin:
 

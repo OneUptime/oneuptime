@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Il piano | Un prezzo per utente al mese, fatturato mensilmente o annualmente. Ogni persona del progetto è una postazione. |
 | Telemetria | $0.10 per GB acquisito, con 15 giorni di conservazione. Una conservazione più lunga costa di più, e una conservazione inferiore a 7 giorni si paga come 7 giorni: vedi [Quanto costa la conservazione](/docs/telemetry/data-retention#quanto-costa-la-conservazione). |
-| Session replay | $2 per GB, con 15 giorni di conservazione. |
+| Session replay | $2 per GB, con 15 giorni di conservazione. Solo dal piano Growth in su: con un piano inferiore non viene registrato nulla e non viene fatturato nulla. |
 | Monitor attivi | $1 per monitor al mese. Ogni monitor tranne uno manuale è attivo, anche quando è disattivato. |
 | SMS, chiamate, WhatsApp e Telegram | Pagati con il saldo del progetto man mano che ogni messaggio viene inviato. |
 | OneUptime AI | Pagata con i crediti IA del progetto, a meno che non giri sul tuo provider LLM. |
@@ -65,6 +65,8 @@ Fai clic su **Salva modifiche**. Un piano a pagamento viene fatturato dal moment
 
 Le chiavi API funzionano solo dal piano Growth in su, e sotto il piano Scale le connessioni SCIM si limitano a rimuovere persone. Un piano che le ferma dice quante prima che tu lo scelga, e la pagina **Fatturazione** mostra **Non incluso in questo piano** finché sono ferme. Non si elimina nulla: tornano a funzionare con un piano che le include.
 
+Gli override della conservazione ancora impostati continuano ad applicarsi sotto il piano Scale, e la telemetria si paga per i giorni che fissano. Puoi [rimuoverli](/docs/telemetry/data-retention#quando-il-piano-o-la-licenza-non-include-più-le-sostituzioni) su ogni piano.
+
 > [!NOTE]
 > Hai acquistato OneUptime tramite un rivenditore o un marketplace cloud (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace o Vercel Marketplace)? La pagina **Fatturazione** lo dice. Un rivenditore cambia il piano per te, e un marketplace addebita il piano e l'utilizzo del progetto sulla tua fattura cloud.
 
@@ -92,7 +94,7 @@ La scheda **Dettagli aziendali / Indirizzo di fatturazione** contiene ciò che l
 | Passaggio | Campi |
 | --- | --- |
 | **Indirizzo di fatturazione** | **Dettagli aziendali / Indirizzo di fatturazione**: la ragione sociale dell'azienda, l'indirizzo e la partita IVA o il codice fiscale. **Paese**: il tuo paese di fatturazione. |
-| **Fatture** | **Email amministrazione / contabilità**: dove vanno fatture, ricevute e avvisi di fatturazione, più indirizzi separati da virgole. **Invia le fatture via email**: inviare lì ogni fattura appena viene emessa. |
+| **Fatture** | **Email amministrazione / contabilità**: dove vanno fatture, ricevute e avvisi di fatturazione, più indirizzi separati da virgole. **Invia le fatture via email**: inviare lì ogni fattura appena viene emessa, e quella di una ricarica una volta pagata. |
 
 ## Fatture
 
@@ -113,7 +115,7 @@ Quando la tua banca sta ancora elaborando un pagamento, OneUptime lo segnala: al
 | **Giorno** | Il giorno dell'invio. |
 | **Servizio** | Il servizio, oppure l'host, il cluster o l'altra risorsa, che l'ha inviata. |
 | **Dati acquisiti (in GB)** | Quanto è arrivato. |
-| **Conservazione dei dati (in giorni)** | Per quanto tempo viene conservata. |
+| **Conservazione dei dati (in giorni)** | Per quanto tempo viene conservata: la media, quando una parte viene conservata più a lungo del resto. Ogni record si paga per i giorni in cui viene conservato. |
 | **Costo totale** | Quanto è costata, in dollari statunitensi. |
 
 L'utilizzo di un giorno compare quando il giorno è finito, entro le 08:00 UTC circa del giorno dopo. Filtra per **Prodotto**, **Giorno** o **Servizio** per trovare che cosa è cresciuto.
@@ -171,6 +173,8 @@ Su OneUptime Cloud, queste impostazioni di amministrazione richiedono un piano. 
 | Override della conservazione | Scale |
 | Log di audit | Enterprise |
 
+Anche la [Riproduzione delle sessioni](/docs/telemetry/session-replay) e l'[Analisi del prodotto](/docs/rum/product-analytics) richiedono il piano Growth.
+
 ## Disdire il piano
 
 Per non pagare più le postazioni, passa il progetto al piano gratuito. Nella scheda **Annulla piano**, fai clic su **Passa al piano gratuito**: OneUptime dice cosa smette di funzionare con il piano gratuito, e cambia il piano del progetto quando fai di nuovo clic su **Passa al piano gratuito**. Come ogni cambio di piano, serve un Proprietario del progetto o **Manage Billing**, e un metodo di pagamento.
@@ -179,7 +183,7 @@ Per non pagare più le postazioni, passa il progetto al piano gratuito. Nella sc
 - **L'utilizzo viene ancora fatturato.** Il pagamento a consumo continua con il piano gratuito: la telemetria che inviano i tuoi servizi, e ogni monitor che non è un monitor manuale. Smetti di inviare telemetria ed elimina i monitor che non ti servono più per fermare anche questi addebiti.
 - **Domande sulla tua fattura?** Fai clic su **Contatta l'assistenza** nella stessa scheda per scrivere a support@oneuptime.com.
 
-Eliminare il progetto ferma ogni fatturazione, e rimuove per sempre tutto ciò che contiene: vedi [Eliminare il progetto](/docs/configuration/project-settings#eliminare-il-progetto). Un progetto acquistato tramite un rivenditore si disdice con il rivenditore, e uno acquistato tramite un marketplace cloud sul marketplace.
+Eliminare il progetto ferma ogni fatturazione, e rimuove per sempre tutto ciò che contiene, la telemetria entro un giorno: vedi [Eliminare il progetto](/docs/configuration/project-settings#eliminare-il-progetto). Un progetto acquistato tramite un rivenditore si disdice con il rivenditore, e uno acquistato tramite un marketplace cloud sul marketplace.
 
 ## Risoluzione dei problemi
 
@@ -189,6 +193,13 @@ Un progetto con il piano Free ha bisogno di un metodo di pagamento prima di crea
 
 :::details Un banner rosso dice che ci sono fatture non pagate
 Un progetto con fatture non pagate diventa inattivo, e viene eliminato se restano non pagate. Apri **Fatture** e fai clic su **Paga la fattura** su ognuna ancora da saldare.
+:::
+
+:::details Un banner rosso dice che l'acquisto su un marketplace è terminato
+L'acquisto su AWS Marketplace, Microsoft Marketplace o Google Cloud Marketplace che pagava il progetto è stato annullato. Il progetto è inattivo: non vi viene monitorato nulla e tutto ciò che contiene viene conservato. Un Proprietario del progetto o qualcuno con **Manage Billing** può continuare a usarlo in due modi. Funziona di nuovo subito, e ciò che ha utilizzato prima non viene fatturato di nuovo.
+
+- **Paga con carta.** Nella pagina **Fatturazione**, aggiungi un metodo di pagamento, fai clic su **Paga con carta** nella scheda **Piano attuale**, scegli un piano e fai clic su **Salva modifiche**. Da quel momento il piano viene addebitato sulla carta.
+- **Acquista di nuovo OneUptime** su uno di questi marketplace e scegli questo progetto quando configuri l'acquisto.
 :::
 
 :::details Cambia piano apre Add a Payment Method

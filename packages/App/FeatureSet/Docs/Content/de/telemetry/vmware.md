@@ -117,7 +117,7 @@ Laden Sie den Collector, die Konfiguration und die Unit herunter und installiere
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime schreibt außerdem die Auslagerungsraten, nach denen es jede VM und je
 
 ### Betriebszustand von VMs
 
-Der Receiver sendet keine Metrik für den Betriebszustand einer VM. Er sendet `vcenter.vm.cpu.*` **nur für eingeschaltete VMs**; OneUptime leitet den Zustand daher aus dem ab, was in jeder Erfassung ankam: Eine VM, die CPU-Metriken gemeldet hat, ist **Eingeschaltet**; eine, die nur Speicher- und Festplattennutzung gemeldet hat, ist **Ausgeschaltet** (oder angehalten: vSphere unterscheidet die beiden hier nicht). VM-Vorlagen haben keinen Betriebszustand. Dies liest **eine ganze Erfassung auf einmal**, weshalb der mitgelieferte Processor `batch` eine große `send_batch_size` und mit Absicht kein `send_batch_max_size` hat: Eine auf zwei Exporte verteilte Erfassung würde die Inventarzählwerte auf null setzen und VMs „aus“ schalten. Behalten Sie die Batch-Einstellungen bei, wie sie ausgeliefert werden.
+Der Receiver sendet keine Metrik für den Betriebszustand einer VM. Er sendet `vcenter.vm.cpu.*` **nur für eingeschaltete VMs**; OneUptime leitet den Zustand daher aus dem ab, was in jeder Erfassung ankam: Eine VM, die CPU-Metriken gemeldet hat, ist **Eingeschaltet**; eine, die nur Speicher- und Festplattennutzung gemeldet hat, ist **Ausgeschaltet** (oder angehalten: vSphere unterscheidet die beiden hier nicht). VM-Vorlagen haben keinen Betriebszustand. Dies liest **eine ganze Erfassung auf einmal**, weshalb das mitgelieferte `sending_queue.batch` des Exporters eine große `min_size` und mit Absicht `max_size: 0` (keine Obergrenze) hat: Eine auf zwei Exporte verteilte Erfassung würde die Inventarzählwerte auf null setzen und VMs „aus“ schalten. Behalten Sie die Batch-Einstellungen bei, wie sie ausgeliefert werden.
 
 ## Das vCenter in OneUptime
 
@@ -447,7 +447,7 @@ Führen Sie die Installationsbefehle erneut aus: Sie laden das Release, das dies
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ Entfernen Sie dann die Berechtigung des Benutzers `oneuptime` im vCenter, wenn S
 
 ## KI-Agent
 
-Die `docker-compose.yml` des Agents führt außerdem den **VMware-KI-Agent** aus, `oneuptime-vmware-ai-agent` (Image `oneuptime/resource-ai-agent:release`). Während OneUptime AI einen Vorfall oder eine Warnung auf diesem vCenter untersucht, führt sie darüber lesende `govc`-Befehle aus — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — und wendet, nur wenn Sie es erlauben, Korrekturen an, etwa eine VM wieder einzuschalten. Er registriert sich wie der Collector als das vCenter namens `VMWARE_VCENTER_NAME` und erscheint in OneUptime auf der Seite **KI → KI-Agent** des vCenter.
+Die `docker-compose.yml` des Agents führt außerdem den **VMware-KI-Agent** aus, `oneuptime-vmware-ai-agent` (Image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Während OneUptime AI einen Vorfall oder eine Warnung auf diesem vCenter untersucht, führt sie darüber lesende `govc`-Befehle aus — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — und wendet, nur wenn Sie es erlauben, Korrekturen an, etwa eine VM wieder einzuschalten. Er registriert sich wie der Collector als das vCenter namens `VMWARE_VCENTER_NAME` und erscheint in OneUptime auf der Seite **KI → KI-Agent** des vCenter.
 
 - **KI-Untersuchungen sind standardmäßig aktiviert.** Sobald der Agent verbunden ist, untersucht OneUptime AI Vorfälle und Warnungen auf diesem vCenter mit ihm, und die Seite **Übersicht** des vCenter zeigt den Status des Agents an. Zum Beenden setzen Sie `ONEUPTIME_AI_INVESTIGATION=false` dort, wo der Agent läuft (**Ändern** unter **Was die KI tun darf** auf der Seite des KI-Agents zeigt, wie), oder lassen den Agent weg.
 - **Die vSphere-Rolle ist die harte Grenze.** Untersuchungen melden sich als der Benutzer **Read-Only** des Collectors an (`VCENTER_USERNAME` / `VCENTER_PASSWORD`), der lesen kann und sonst nichts. Korrekturen brauchen einen eigenen Benutzer des KI-Agents, dessen Rolle VMs ein- und ausschalten und zurücksetzen darf (`VirtualMachine.Interact.PowerOn`, `PowerOff` und `Reset`), nur auf den Ordnern zugewiesen, die die KI korrigieren darf, und gesetzt als `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`.
@@ -531,7 +531,7 @@ Das Log liest sich wie das des Containers, daher gelten die Einträge unten. Ein
 :::
 
 :::details Das vCenter wird als getrennt angezeigt
-Ein vCenter wird als getrennt angezeigt, wenn OneUptime 15 Minuten lang nichts von ihm empfangen hat; OneUptime prüft alle 5 Minuten, und Zeit, in der es selbst keine Daten empfing, zählt nicht. Prüfen Sie, ob der Collector läuft, ob seine Logs keine Exportfehler zeigen und ob eine Erfassung innerhalb von `VCENTER_COLLECTION_INTERVAL` abgeschlossen wird (siehe den Eintrag zu großen Inventaren unten). Mit seinen nächsten Daten wird das vCenter wieder als verbunden angezeigt.
+Ein vCenter wird als getrennt angezeigt, wenn OneUptime 15 Minuten lang nichts von ihm empfangen hat; OneUptime prüft alle 5 Minuten, und Zeit, in der es selbst keine Daten empfing, zählt nicht. Prüfen Sie, ob der Collector läuft, ob seine Logs keine Exportfehler zeigen und ob eine Erfassung innerhalb von `VCENTER_COLLECTION_INTERVAL` abgeschlossen wird (siehe den Eintrag zu großen Inventaren unten). Mit seinen nächsten Daten wird das vCenter wieder als verbunden angezeigt. Ein vCenter, das eine [Sonde](/docs/telemetry/vmware-agentless) seltener als alle 5 Minuten erfasst, wird erst als getrennt angezeigt, wenn zwei Erfassungen hintereinander fehlen.
 :::
 
 :::details x509- oder TLS-Fehler
@@ -547,7 +547,7 @@ Die Rolle Read-Only wurde auf dem vCenter-Objekt ohne **Propagate to children** 
 :::
 
 :::details Jede VM wird als ausgeschaltet angezeigt
-Der Betriebszustand einer VM wird aus `vcenter.vm.cpu.*`-Datenpunkten abgeleitet, die in derselben Erfassung ankommen wie ihre Speicher- und Festplatten-Datenpunkte (siehe [Betriebszustand von VMs](#betriebszustand-von-vms)). Haben Sie den Processor `batch` geändert und ein `send_batch_max_size` hinzugefügt, wird ein großes Inventar auf mehrere Exporte verteilt, und die CPU-Datenpunkte landen in einer anderen Anfrage als der Rest: Stellen Sie die mitgelieferten Batch-Einstellungen wieder her.
+Der Betriebszustand einer VM wird aus `vcenter.vm.cpu.*`-Datenpunkten abgeleitet, die in derselben Erfassung ankommen wie ihre Speicher- und Festplatten-Datenpunkte (siehe [Betriebszustand von VMs](#betriebszustand-von-vms)). Haben Sie `sending_queue.batch` geändert und eine `max_size` ungleich null gesetzt, wird ein großes Inventar auf mehrere Exporte verteilt, und die CPU-Datenpunkte landen in einer anderen Anfrage als der Rest: Stellen Sie die mitgelieferten Batch-Einstellungen wieder her.
 :::
 
 :::details Ein Host zeigt Reagiert nicht oder Keine Nutzung gemeldet

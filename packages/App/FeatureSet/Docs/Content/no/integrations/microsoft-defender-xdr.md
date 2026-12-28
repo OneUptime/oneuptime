@@ -186,7 +186,7 @@ Hver forespørsel i en test har en frist på 20 sekunder. En test importerer ald
 - `Microsoft Defender XDR alerts request failed (HTTP ...)`: Graph nektet å vise varslene. Meldingen navngir feilkoden fra Graph og et hint:
   - `403` (`Authorization_RequestDenied`): `SecurityAlert.Read.All` eller administratorsamtykket for den mangler, eller leieren har ingen lisens for Defender XDR. Samtykke bruker noen minutter på å tre i kraft.
   - `401` (`InvalidAuthenticationToken`) etter at et token er utstedt: **Sky** passer vanligvis ikke til leieren.
-  - `429` (`TooManyRequests`): Graph begrenser appen, og den neste pollen leser det samme vinduet på nytt. Meldingen kan ikke sitere Graphs `Retry-After`, fordi HTTP-klienten i OneUptime ikke beholder svarhoder ved en feil. Hvis det fortsetter, øker du **Henteintervall (minutter)**.
+  - `429` (`TooManyRequests`): Graph begrenser appen, og den neste pollen leser det samme vinduet på nytt. Når Graph sier hvor lenge man skal vente, gjør meldingen det også: `it asked to retry after ... seconds`. Hvis det fortsetter, øker du **Henteintervall (minutter)**.
   - `5xx`: et problem på Graphs side. Den neste pollen prøver igjen.
   - `400`: Graph ville ikke kjøre spørringen, som OneUptime bygger, ikke innstillingene dine. Kopier meldingen til OneUptimes brukerstøtte.
 - `Microsoft Defender XDR alerts request returned ...`: Graph svarte `200`, men med noe koblingen ikke kunne bruke: et innhold som ikke er JSON, ingen liste `value` eller en `@odata.nextLink` som ikke er en `https://`-lenke på Graph-verten for skyen din. En slik lenke avvises, slik at tokenet aldri sendes noe annet sted. Det rapporteres i stedet for å bli tatt som et tomt vindu, slik at markøren aldri går forbi varsler som ingen har lest.

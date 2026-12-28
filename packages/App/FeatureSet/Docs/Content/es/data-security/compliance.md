@@ -40,7 +40,7 @@ El alcance de un almacén sale de los datos encontrados en él, así que cambia 
 
 ```mermaid title="Cómo se decide un requisito"
 flowchart TB
-    start["Un requisito<br/>del marco"] --> evaluated{"¿Se ha leído o escaneado<br/>algún almacén del alcance?"}
+    start["Un requisito<br/>del marco"] --> evaluated{"¿Pueden sus comprobaciones<br/>valorar algún almacén del alcance?"}
     evaluated -->|"No"| none["Sin evaluar"]
     evaluated -->|"Sí"| open{"¿Hay un problema abierto<br/>de sus comprobaciones en<br/>un almacén del alcance?"}
     open -->|"Sí"| failing["No se cumple"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **Un requisito se cumple** cuando ningún problema abierto de las comprobaciones asociadas a él está en un almacén del alcance del marco, y **no se cumple** cuando alguno lo está.
-- **No se evalúa** mientras no se haya leído la configuración ni escaneado el contenido de ningún almacén del alcance.
+- **No se evalúa** mientras no se haya leído la configuración ni escaneado el contenido de ningún almacén del alcance, o mientras ninguna de sus comprobaciones pueda saber nada de los que sí. El artículo 5(1)(e) del RGPD, limitación del plazo de conservación, no se evalúa hasta que se haya visto a uno de tus servicios usar un almacén del alcance.
 - **Seguridad de datos cumple por sí misma dos requisitos**: el artículo 30 del RGPD, registro de las actividades de tratamiento, e ISO 27001 A.5.12, clasificación de la información. Se cumplen en cuanto se han leído o escaneado todos los almacenes del alcance, y no se cumplen mientras falte alguno.
 - **Está desactivado** cuando todos los almacenes del alcance pertenecen a un recurso que desactivó el requisito (consulta [En la página de un recurso](#en-la-página-de-un-recurso)).
 - **La puntuación** es la proporción de los requisitos evaluados de un marco que se cumplen, como porcentaje entero: uno desactivado no cuenta ni a favor ni en contra. Un marco sin nada evaluado no tiene puntuación.

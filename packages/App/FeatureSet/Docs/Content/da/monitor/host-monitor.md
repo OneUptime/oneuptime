@@ -4,7 +4,7 @@ En værts-monitor overvåger én maskine – dens CPU, hukommelse, diske, belast
 
 :::cards
 - [Opret monitoren](#opret-en-værts-monitor): Seks trin i dashboardet.
-- [Skabeloner](#færdige-advarselsskabeloner): Ti færdige advarsler for en tavs eller genstartet vært, CPU, hukommelse, swap, disk, inodes, belastning, processer og mislykkede systemd-units.
+- [Skabeloner](#færdige-advarselsskabeloner): Elleve færdige advarsler for en tavs eller genstartet vært, CPU, hukommelse, swap, disk, inodes, belastning, processer, mislykkede systemd-units og stoppede Windows-tjenester.
 - [Metrikker](#indsamlede-metrikker): De værtsmetrikker, du kan advare på, og deres enheder.
 - [Vært eller Server / VM?](#værts-monitor-eller-server-vm-monitor): Hvilken af de to maskinmonitorer du skal bruge.
 - [Flere diske](#værter-med-flere-diske): Én monitor til alle diske, én hændelse pr. disk.
@@ -96,7 +96,7 @@ Klik på **Opret monitor**. OneUptime åbner monitorens side og evaluerer den hv
 
 ## Færdige advarselsskabeloner
 
-Listen under **Hvad der skal advares om** tilbyder ti skabeloner. Hver bygger en komplet monitor: en forespørgsel, et kriterium, der udløses, og et, der genopretter. Tærsklerne er udgangspunkter, du kan redigere.
+Listen under **Hvad der skal advares om** tilbyder elleve skabeloner. Hver bygger en komplet monitor: en forespørgsel, et kriterium, der udløses, og et, der genopretter. Tærsklerne er udgangspunkter, du kan redigere.
 
 Et kriterium udløses kun, når betingelsen gælder i hvert minut af dets vindue, og det genopretter 10 % forbi tærsklen, så en værdi, der svæver ved grænsen, ikke blafrer.
 
@@ -112,10 +112,11 @@ Et kriterium udløses kun, når betingelsen gælder i hvert minut af dets vindue
 | High Load Average (1m) | Advarsel | `system.cpu.load_average.1m`, Avg, seneste 5 minutter | Over 4 | Ved eller under 3,6 |
 | High Process Count | Advarsel | `system.processes.count`, Max, seneste 5 minutter | Over 2000 | Ved eller under 1800 |
 | Systemd Unit Failed | Advarsel | `systemd.unit.state` med `systemd.unit.active_state = failed`, Max pr. `resource.systemd.unit.name`, seneste 5 minutter | Over 0 | Ved eller under 0 |
+| Windows Service Stopped | Advarsel | `windows.service.status` med `startup_mode = auto_start`, Max pr. `name`, seneste 5 minutter | Ikke 4 (kører) | Ved 4 |
 
 **Alvorlighed** er den etiket, vælgeren viser. Hændelsen og advarslen, som en skabelon opretter, starter på dit projekts mest alvorlige hændelses- og advarselsalvorlighed; ændr dem i kriterierne.
 
-- **Host Stopped Reporting** udløses, når der ikke kommer noget fra værten i ti minutter: maskinen er nede eller utilgængelig, eller dens collector er stoppet, har mistet sin rute til OneUptime eller har fået sit token tilbagekaldt. Den løser sig selv, når data kommer tilbage. Når data stopper, har de andre skabeloner intet at sammenligne og beholder deres seneste status, så det er denne skabelon, der giver dig besked.
+- **Host Stopped Reporting** udløses, når der ikke kommer noget fra værten i ti minutter: maskinen er nede eller utilgængelig, eller dens collector er stoppet, har mistet sin rute til OneUptime eller har fået sit token tilbagekaldt. Den løser sig selv, når data kommer tilbage. Når data stopper, har de andre skabeloner intet at sammenligne og beholder deres seneste status, så det er denne skabelon, der giver dig besked. For en vært, som en [sonde læser](/docs/telemetry/hosts-agentless) sjældnere end hvert 5. minut, udløses den, når to målinger i træk mangler, og et tjek mellem to målinger ændrer intet.
 - **Host Restarted** udløses ved den første rapport efter en opstart: værten har kørt i mindre end ti minutter. Den læser `system.uptime` fra collectorens scraper `system`, som OneUptimes standardkonfigurationer slår til, og løser sig selv omkring et kvarter efter opstarten, når hver værdi i dens vindue på fem minutter er mindst elleve minutter. En vært, der er nede, udløser i stedet **Host Stopped Reporting**.
 - **CPU** er optaget tid (`user` plus `system`), det samme tal, som værtens **Oversigt** viser i diagrammer. Iowait og steal er udeladt.
 - **Hukommelse** udelader buffere og sidecache, så en vært, der mest indeholder cache, ikke udløser den.
@@ -125,6 +126,7 @@ Et kriterium udløses kun, når betingelsen gælder i hvert minut af dets vindue
 - **Belastningsgennemsnit** er en rå længde af kørselskøen, ikke divideret med antallet af kerner: 4 er mætning på en vært med 2 kerner og rutine på en med 32, så hæv den på store værter.
 - **Antal processer** sammenligner den største enkelte procestilstand (`running`, `sleeping`, …), ikke værtens samlede antal, så det vil ikke svare til en procesliste. Scraperen for processer rapporterer på Linux, macOS og BSD, men ikke på Windows.
 - **Systemd Unit Failed** åbner én advarsel pr. systemd-tjeneste i tilstanden `failed`, fra collectorens receiver `systemd`, som OneUptimes standardkonfiguration læser på Linux-værter med systemd. Den løser sig selv, når unitten kører igen, eller når `systemctl reset-failed` rydder den.
+- **Windows Service Stopped** åbner én advarsel pr. tjeneste med starttypen **Automatisk**, der ikke har kørt i fem minutter, fra collectorens receiver `windows_service`, som OneUptimes standardkonfiguration læser på Windows-værter. Den løser sig selv, når tjenesten kører igen eller sættes til **Manuel** eller **Deaktiveret**. Tjenester, der stopper af sig selv, såsom opdateringsprogrammer, er udeladt: monitorens filter på `name` nævner dem og kan udvides med andre, du ikke vil høre om.
 
 ## Android-enheder
 
@@ -220,7 +222,7 @@ En monitor, som du ikke bygger ud fra en skabelon, starter med to kriterier:
 | 2 | Tjek, om _monitornavn_ er online | Den første forespørgsel har data | Markerer monitoren som **I drift**. |
 
 > [!IMPORTANT]
-> En værdi på `0` er data, så en metrik, der ofte er nul, som genstarter eller fejl, gør ikke monitoren offline. For at få en advarsel om en værdi skal du starte fra en skabelon eller tilføje et kriterium med en tærskel. Når der slet ikke kommer data, og intet kriterium passer, beholder monitoren sin status, og åbne hændelser forbliver åbne: stilhed er ikke en bedring. Tid, hvor OneUptime selv ikke modtog data, tæller aldrig som manglende data: en kontrol, hvis vindue indeholder den, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
+> En værdi på `0` er data, så en metrik, der ofte er nul, som genstarter eller fejl, gør ikke monitoren offline. For at få en advarsel om en værdi skal du starte fra en skabelon eller tilføje et kriterium med en tærskel. Når der slet ikke kommer data, og intet kriterium passer, beholder monitoren sin status, og åbne hændelser forbliver åbne: stilhed er ikke en bedring. Det samme gælder én ressource, der bliver tavs, mens andre rapporterer, indtil den rapporterer igen, arkiveres eller har været tavs i 24 timer. Tid, hvor OneUptime selv ikke modtog data, tæller aldrig som manglende data: en kontrol, hvis vindue indeholder den, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
 
 ## Værter med flere diske
 
@@ -268,6 +270,7 @@ Forespørgslen har ingen **Gruppér efter**. Hver kontrol læser så kun den mes
 ## Næste trin
 
 :::cards
+- [Værter uden agent](/docs/telemetry/hosts-agentless): Overvåg Linux-, Windows-, SNMP- eller bare-metal-BMC-værter fra en sonde uden en agent.
 - [OpenTelemetry-collector på værten](/docs/telemetry/host-otel-collector): Installér og konfigurér den collector, denne monitor læser.
 - [Server- / VM-monitor](/docs/monitor/server-monitor): Monitoren til maskiner, som en agent sender til.
 - [Metrik-monitor](/docs/monitor/metrics-monitor): Advar på enhver metrik på tværs af værter og tjenester.

@@ -162,6 +162,7 @@ Cada item de `monitor_steps` é uma coisa a verificar:
 | `monitor_destination` | string | Site, API, Ping, IP, Porta, Certificado SSL, NTP | A URL, o nome de host ou o endereço IP a verificar. Precisa de `monitor_destination_type`. |
 | `monitor_destination_type` | string | os mesmos | `URL`, `Hostname` ou `IP`, conforme o que o tipo de monitor aceita: uma URL para monitores de site, API e certificado SSL; um nome de host ou um endereço IP para monitores Ping, IP, Porta e NTP. |
 | `port` | number | Porta, NTP | A porta TCP a verificar, como `443`. Para NTP, a porta UDP em que o servidor de hora responde: `123` quando não definida. |
+| `require_ldap_answer` | bool | Porta | Exigir uma [resposta LDAP](/docs/monitor/port-monitor#servidores-de-diretório) depois que a porta aceitou a conexão. |
 | `request_type` | string | Site, API | O método HTTP: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` ou `PATCH`. O servidor usa `GET` quando não está definido. |
 | `request_headers` | map(string) | Site, API | Os cabeçalhos a enviar: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | O corpo da requisição, como texto. |
@@ -380,7 +381,7 @@ Os valores de `check_on` que cada tipo de monitor mais usa. O editor de critéri
 | Site / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | Porta | `Is Online`, `Response Time (in ms)` (o tempo total de conexão do painel), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| Certificado SSL | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
+| Certificado SSL | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Supports Post-Quantum Key Exchange`, `Expires In Days`, `Expires In Hours` |
 | Requisição recebida | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | E-mail recebido | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | Servidor | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (com `disk_path`), `Server Process Name` |

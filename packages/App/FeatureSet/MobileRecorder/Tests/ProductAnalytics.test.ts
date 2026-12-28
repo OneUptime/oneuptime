@@ -52,7 +52,7 @@ interface HostState {
 }
 
 type Answer =
-  | { status: number; headers?: Record<string, string> }
+  | { status: number; headers?: Record<string, string>; body?: unknown }
   | "network-error"
   | "never";
 
@@ -230,7 +230,7 @@ describe("MobileProductAnalytics", (): void => {
           );
         }
 
-        return response(answer.status, {}, answer.headers ?? {});
+        return response(answer.status, answer.body ?? {}, answer.headers ?? {});
       },
     );
   });
@@ -1062,19 +1062,42 @@ describe("MobileProductAnalytics", (): void => {
     });
 
     it.each([
-      [204, "not-enabled", "product-analytics-not-enabled"],
-      [400, "refused", "invalid-session-id"],
-      [403, "origin-not-allowed", "origin-not-allowed"],
+      [204, "not-enabled", "product-analytics-not-enabled", undefined],
+      [400, "refused", "invalid-session-id", undefined],
+      [
+        403,
+        "origin-not-allowed",
+        "origin-not-allowed",
+        "Origin https://shop.example.com is not allowed for this browser ingestion key.",
+      ],
+      /* A server before the reasons of a key: it was the origin's. */
+      [403, "origin-not-allowed", "", undefined],
+      [
+        403,
+        "refused",
+        "key-disabled",
+        "This telemetry ingestion key has been disabled.",
+      ],
+      [
+        403,
+        "refused",
+        "mobile-key-not-allowed-here",
+        "Mobile ingestion keys can send session replays only from their own app's React Native recorder.",
+      ],
+      [401, "refused", "", "Invalid service token"],
+      [404, "refused", "", undefined],
     ])(
-      "stops for good on a %d, saying why",
+      "stops for good on a %d, saying why: %s, %s",
       async (
         status: number,
         stopReason: string,
         reason: string,
+        message: string | undefined,
       ): Promise<void> => {
         answers.push({
           status: status,
           headers: { "x-oneuptime-replay-reason": reason },
+          body: message === undefined ? undefined : { message: message },
         });
 
         const channel: MobileProductAnalytics = await startChannel();
@@ -1091,7 +1114,10 @@ describe("MobileProductAnalytics", (): void => {
         expect(channel.getDiagnostics().state).toBe(stopReason);
         expect(diagnostics).toContainEqual({
           code: "analytics-stopped",
-          details: { status: status, reason: reason },
+          details:
+            message === undefined
+              ? { status: status, reason: reason }
+              : { status: status, reason: reason, message: message },
         });
       },
     );

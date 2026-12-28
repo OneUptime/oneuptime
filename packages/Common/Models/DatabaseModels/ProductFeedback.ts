@@ -1,8 +1,6 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -11,7 +9,6 @@ import {
   DocsFeedbackReason,
   ProductFeedbackKind,
 } from "../../Types/ProductFeedback/ProductFeedback";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * WHAT PEOPLE TOLD ONEUPTIME (issue #6832): one row per answer - "How easy
@@ -49,10 +46,6 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "What people told OneUptime about how it went: the question at the end of a guided setup, Give feedback, Was this clear? and the first-week check-in.",
 })
-@Entity({
-  name: "ProductFeedback",
-})
-@Index(["kind", "createdAt"])
 export default class ProductFeedback extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -66,11 +59,6 @@ export default class ProductFeedback extends BaseModel {
     title: "Kind",
     description:
       "How the answer was given: setup_flow (the end of a guided setup), general (Give feedback), explanation (Was this clear?), check_in (the first-week check-in) or docs_page (Was this page helpful? on a docs page).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public kind?: ProductFeedbackKind = undefined;
 
@@ -86,11 +74,6 @@ export default class ProductFeedback extends BaseModel {
     description:
       "What the answer is about, as the code names it: the guided setup (website_down), the explanation (how_oneuptime_works, term.criteria), first_week, help, or the docs page (monitor/website-monitor).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public topic?: string = undefined;
 
   @ColumnAccessControl({
@@ -104,10 +87,6 @@ export default class ProductFeedback extends BaseModel {
     title: "Score",
     description:
       "How easy it was, from 1 (very hard) to 5 (very easy). Only for the question at the end of a guided setup.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.SmallPositiveNumber,
   })
   public score?: number = undefined;
 
@@ -123,10 +102,6 @@ export default class ProductFeedback extends BaseModel {
     description:
       "Thumbs up on Was this clear?, or Yes to the first-week check-in; false for thumbs down or Not yet.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isPositive?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -140,10 +115,6 @@ export default class ProductFeedback extends BaseModel {
     title: "Details",
     description:
       "What the person wrote, if anything: what got in the way, or what they were trying to do and what happened.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public details?: string = undefined;
 
@@ -164,11 +135,6 @@ export default class ProductFeedback extends BaseModel {
     description:
       "What went wrong, for a no to Was this page helpful? on a docs page: unclear, missing, wrong or not_found.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public reason?: DocsFeedbackReason = undefined;
 
   @ColumnAccessControl({
@@ -183,11 +149,6 @@ export default class ProductFeedback extends BaseModel {
     description:
       "The page the answer was given on, as a route with no ids: /dashboard/:projectId/monitors/:id.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public page?: string = undefined;
 
   @ColumnAccessControl({
@@ -200,11 +161,6 @@ export default class ProductFeedback extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Product Version",
     description: "The OneUptime version the answer was given on.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public productVersion?: string = undefined;
 }

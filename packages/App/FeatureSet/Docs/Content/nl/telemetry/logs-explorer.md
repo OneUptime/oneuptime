@@ -112,7 +112,7 @@ Opgeslagen weergaven horen bij het project, dus iedereen erin ziet dezelfde weer
 
 ## Uw logboeken in grafieken zetten
 
-Zet de lijst op **Analyses** om logboeken in grafieken te zetten in plaats van te lezen. Kies een tijdreeks, een toplijst of een tabel, en wat die meet: elk logboek geteld, de unieke waarden van één veld, of de som, het gemiddelde, de mediaan, P90, P95, P99, het minimum of het maximum van een numeriek attribuut, zoals de P95 van `duration_ms`. Groepeer op ernst, service, trace, span of een willekeurig attribuut, en daarna op een tweede veld. Een toplijst of een tabel toont de bovenste 5, 10, 25 of 50 groepen.
+Zet de lijst op **Analyses** om logboeken in grafieken te zetten in plaats van te lezen. Kies een tijdreeks, een toplijst of een tabel, en wat die meet: elk logboek geteld, de unieke waarden van één veld, of de som, het gemiddelde, de mediaan, P90, P95, P99, het minimum of het maximum van een numeriek attribuut, zoals de P95 van `duration_ms`. Groepeer op ernst, service, trace, span of een willekeurig attribuut. Een tijdreeks of een tabel kan ook op een tweede veld worden gegroepeerd. Een toplijst of een tabel toont de bovenste 5, 10, 25 of 50 groepen.
 
 Een numeriek attribuut wordt alleen gelezen waar de waarde een getal is: een geheel getal of een decimaal getal, met of zonder teken, in wetenschappelijke notatie of niet, zoals `42`, `-7`, `3.14` of `1e3`. Een logboek zonder het attribuut, of met iets anders erin, zoals `12ms` of `n/a`, wordt weggelaten in plaats van als 0 gelezen. Een percentiel wordt berekend uit maximaal 8.192 waarden per punt, dus een punt met meer logboeken heeft een nauwe schatting in plaats van de exacte waarde.
 
@@ -137,7 +137,7 @@ Selecteer een topfout om te zien wat er rond die fout gebeurde: wanneer hij optr
 
 ## Fout-, ontbrekende en luidruchtige logs vinden en oplossen met AI
 
-Elk uur doorzoekt OneUptime de logs van het afgelopen uur van elke service op fouten die ze steeds opnieuw logt, storingen die ze niet logt en regels die haar logs overspoelen, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request die het oplost. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
+Elk uur doorzoekt OneUptime de logs van het afgelopen uur van elke service op fouten die ze steeds opnieuw logt, storingen die ze niet logt en regels die haar logs overspoelen, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan dat aanhoudt en opent een pull request die het oplost wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
 
 OneUptime legt drie soorten bevindingen vast:
 
@@ -147,19 +147,21 @@ OneUptime legt drie soorten bevindingen vast:
 | **Ontbrekende logging** | Minstens 20 spans van een bewerking zijn in het uur mislukt, 5% of meer ervan, terwijl minstens 100 logs van de service een trace-ID dragen, en geen van de 20 meest recente mislukte verzoeken van de bewerking heeft een logregel geschreven. Of een service stuurde in het uur 500 of meer logs en 100 of meer spans, en minder dan 1% van haar logs draagt een trace-ID. | Logt de storing waar die gebeurt, of laat de logs van de service de trace-ID dragen. |
 | **Luidruchtige log** | Eén bericht dat onder Error wordt gelogd, is in het uur 25% of meer van de regels van een service, zo'n 10.000 regels of meer. | Logt de regel minder: op Debug, eenmaal per batch, of helemaal niet. |
 
+Elk uur leest OneUptime voor elk soort probleem tot drie services grondig: drie met foutlogs, drie met mislukte verzoeken, drie waarvan de logs geen trace-ID dragen en drie met veel logs. In elk daarvan bekijkt het de twee meest voorkomende fouten en de twee bewerkingen die het vaakst falen. Hebben meer services een probleem, dan gaan de volgende uren verder met de services die het langst geleden zijn gelezen, en een service die nog niet is gelezen komt eerst.
+
 Een bevinding bewaart een bericht als zijn patroon: de delen die van regel tot regel veranderen, zoals getallen en ID's, worden gemaskeerd. De pull request wordt gevraagd met dat patroon, nooit met een regel zoals die werd gelogd, en OneUptime AI krijgt de opdracht nooit geheimen of persoonsgegevens te loggen, en geen logregels naar de pull request te kopiëren.
 
 OneUptime AI opent de pull request voor een foutlog pas zelf als het de schuldige code vindt. Een fout die van elders komt, zoals een afhankelijkheid die plat ligt, krijgt geen pull request, tenzij iemand er een vraagt met **Oplossen met AI**.
 
 ### Inschakelen
 
-**Logboeken → AI → Instellingen** bevat de schakelaar **Fout-, ontbrekende en luidruchtige logs vinden en oplossen**, die voor nieuwe projecten aan staat. Staat **AI inschakelen** uit, dan worden fout-, ontbrekende en luidruchtige logs nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
+**Logboeken → AI → Instellingen** bevat twee schakelaars: **Fout-, ontbrekende en luidruchtige logs vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Fout-, ontbrekende en luidruchtige logs oplossen met pull requests**, uit totdat u deze aanzet. Staat **AI inschakelen** uit, dan worden fout-, ontbrekende en luidruchtige logs nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
 OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), voor alle telemetrie die het oplost samen, één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 
-Zonder regel onderzoekt OneUptime AI elk probleem dat het in uw logs vindt meteen en opent een pull request voor elk probleem dat het kan oplossen. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
+Zonder regel onderzoekt OneUptime AI elk probleem in uw logs en opent voor elk probleem dat het kan oplossen een pull request zolang oplossen aan staat. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
 
 | Stap | Wat die beslist |
 | --- | --- |
@@ -167,7 +169,7 @@ Zonder regel onderzoekt OneUptime AI elk probleem dat het in uw logs vindt metee
 | **Onderzoeken** | **Meteen**, of **Alleen als het na een wachttijd nog gevonden wordt**: een probleem dat tijdens de wachttijd verdwijnt, wordt niet onderzocht. |
 | **Herstel** | **Niet herstellen**, **Eerst om goedkeuring vragen** of **Herstellen zonder te vragen**. Eerst vragen laat de pull request aan een persoon over: de bevinding biedt **Oplossen met AI** aan. |
 
-Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de LLM-provider die OneUptime AI ervoor mag gebruiken. Is er niets gekozen, dan mag het ze allemaal gebruiken, en de standaard-LLM-provider van het project.
+Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de LLM-provider die OneUptime AI ervoor mag gebruiken. Is er niets gekozen, dan mag het ze allemaal gebruiken, en de standaard-LLM-provider van het project. De **AI-context** van de regel bevat [notities over waar hij op van toepassing is](/docs/ai/ai-context#de-eigen-notities-van-een-ai-regel), die OneUptime AI na die van het project leest.
 
 ### Zien wat het deed
 

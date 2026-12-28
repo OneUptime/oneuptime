@@ -15,7 +15,7 @@ import React, {
   useState,
 } from "react";
 import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
-import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
+import { findFirstWithFleetBaselines } from "../../Components/Recommendations/FleetBaselineDetection";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
@@ -188,21 +188,26 @@ const CloudMonitoredResources: FunctionComponent<
         })}
         onFetchSuccess={(data: Array<CloudResource>) => {
           onResourcesFetched(data);
-          const supportedProvider: string | undefined = data.find(
-            (row: CloudResource): boolean => {
-              return Boolean(
-                row.cloudProvider &&
-                  FleetAlertPolicyBuilder.getBaselineRecommendations({
-                    resourceType:
-                      MonitorRecommendationResourceType.CloudResource,
-                    context: { cloudProvider: row.cloudProvider as string },
-                  }).length > 0,
-              );
+          // Which provider's alerts to offer, asked once the rows are in (#12704).
+          void findFirstWithFleetBaselines<CloudResource>({
+            resourceType: MonitorRecommendationResourceType.CloudResource,
+            rows: data,
+            contextOf: (row: CloudResource) => {
+              return row.cloudProvider
+                ? { cloudProvider: row.cloudProvider as string }
+                : null;
             },
-          )?.cloudProvider as string | undefined;
-          if (supportedProvider && supportedProvider !== detectedProvider) {
-            setDetectedProvider(supportedProvider);
-          }
+          })
+            .then((row: CloudResource | undefined) => {
+              const supportedProvider: string | undefined =
+                row?.cloudProvider as string | undefined;
+              if (supportedProvider && supportedProvider !== detectedProvider) {
+                setDetectedProvider(supportedProvider);
+              }
+            })
+            .catch(() => {
+              // No banner: the list works without it.
+            });
         }}
         isDeleteable={true}
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}

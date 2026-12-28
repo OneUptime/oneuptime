@@ -1555,3 +1555,104 @@ describe("a row's look", () => {
     }
   });
 });
+
+describe("TLS certificate failure surfacing (#13012)", () => {
+  test("surfaces certificate order error and danger tone for failed and expired domains", async () => {
+    domains = [
+      {
+        id: domainId(1),
+        fullDomain: "status-failed.acme.com",
+        state: "failed",
+      },
+      {
+        id: domainId(2),
+        fullDomain: "status-expired.acme.com",
+        state: "expired",
+      },
+      { id: domainId(3), fullDomain: "status-dns.acme.com", state: "dns" },
+    ];
+
+    await renderList();
+
+    const failedRow: HTMLElement = rowFor("status-failed.acme.com");
+
+    expect(
+      within(failedRow).getByTestId(PUBLIC_ADDRESS_TEST_IDS.notLive),
+    ).toHaveAttribute("data-tone", "danger");
+    expect(
+      within(failedRow).getByTestId(PUBLIC_ADDRESS_TEST_IDS.certificateError),
+    ).toHaveTextContent("CAA record forbids letsencrypt.org");
+
+    const expiredRow: HTMLElement = rowFor("status-expired.acme.com");
+
+    expect(
+      within(expiredRow).getByTestId(PUBLIC_ADDRESS_TEST_IDS.notLive),
+    ).toHaveAttribute("data-tone", "danger");
+
+    // DNS waiting keeps its calm warning tone.
+    const dnsRow: HTMLElement = rowFor("status-dns.acme.com");
+
+    expect(
+      within(dnsRow).getByTestId(PUBLIC_ADDRESS_TEST_IDS.notLive),
+    ).toHaveAttribute("data-tone", "warning");
+    expect(
+      within(dnsRow).queryByTestId(PUBLIC_ADDRESS_TEST_IDS.certificateError),
+    ).toBeNull();
+  });
+
+  test("surfaces a renewal failure warning and error detail on a live domain whose renewal failed", async () => {
+    domains = [
+      {
+        id: domainId(1),
+        fullDomain: "status-renew.acme.com",
+        state: "renewal",
+      },
+    ];
+
+    await renderList();
+
+    const renewRow: HTMLElement = rowFor("status-renew.acme.com");
+
+    expect(renewRow).toHaveAttribute("data-live", "true");
+    expect(
+      within(renewRow).getByTestId(PUBLIC_ADDRESS_TEST_IDS.renewalWarning),
+    ).toHaveTextContent(CUSTOM_DOMAIN_STATUS[CustomDomainState.RenewalFailed]);
+    expect(
+      within(renewRow).getByTestId(PUBLIC_ADDRESS_TEST_IDS.certificateError),
+    ).toHaveTextContent("Timeout during connect");
+  });
+
+  test("shares the fetched certificate map via onCertificatesRead without extra requests", async () => {
+    domains = [
+      {
+        id: domainId(1),
+        fullDomain: "status-expired.acme.com",
+        state: "expired",
+      },
+    ];
+
+    const received: Array<ReadonlyMap<string, CustomDomainCertificate>> = [];
+
+    await act(async (): Promise<void> => {
+      render(
+        <PublicAddresses
+          kind={currentKind.kind}
+          parentId={new ObjectID(PARENT_ID)}
+          oneUptimeUrl={URL.fromString(currentKind.oneUptimeUrl)}
+          customDomainsRoute={new Route(currentKind.customDomainsRoute)}
+          exampleDomain={currentKind.example}
+          onCertificatesRead={(
+            certs: ReadonlyMap<string, CustomDomainCertificate>,
+          ): void => {
+            received.push(certs);
+          }}
+        />,
+      );
+    });
+    await flush();
+
+    expect(received).toHaveLength(1);
+    expect(received[0]!.get(domainId(1))?.expiresAt).toBeInstanceOf(Date);
+    expect(apiGetMock).toHaveBeenCalledTimes(1);
+  });
+});

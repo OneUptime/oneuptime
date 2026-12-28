@@ -232,6 +232,7 @@ OneUptime 也可以把找到的內容傳送到 Google SecOps，讓您的團隊�
 | 安全性事件 | UDM 事件類型 |
 | --- | --- |
 | 登入 | `USER_LOGIN` |
+| 登出 | `USER_LOGOUT` |
 | 程序啟動、開啟、注入或結束 | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | 提升了自身權限的程序 | `PROCESS_PRIVILEGE_ESCALATION` |
 | 其他任何程序活動 | `PROCESS_UNCATEGORIZED` |
@@ -247,7 +248,7 @@ OneUptime 也可以把找到的內容傳送到 Google SecOps，讓您的團隊�
 
 ### 新增目標
 
-開啟 **產品 → 安全事件 → 連線**。在 **傳送到你的 SIEM** 下按一下 **新增目的地**，在 **SIEM** 下選擇 Google SecOps，然後按一下 **下一步**。選擇 **地區**，像上方的連接器一樣填寫 **執行個體資源名稱**，並把金鑰貼到 **服務帳戶 JSON** 中。
+開啟 **產品 → 安全事件 → 連線**。在 **傳送到你的 SIEM** 下按一下 **新增目的地**，在 **SIEM** 下選擇 Google SecOps，然後按一下 **下一步**。選擇 **地區**，像上方的連接器一樣填寫 **執行個體資源名稱**，並把金鑰貼到 **服務帳戶 JSON** 中。已儲存的憑證只會傳送到輸入時指定的位址：變更位址時會要求再次輸入。
 
 ### 傳送測試事件
 
@@ -260,7 +261,10 @@ OneUptime 也可以把找到的內容傳送到 Google SecOps，讓您的團隊�
 
 - 目標只傳送儲存之後到達的事件，絕不傳送專案的歷史記錄，並且每分鐘傳送一次新事件。
 - OneUptime 從 Google SecOps 匯入的警示絕不會被傳送回去。
-- 當 Google SecOps 沒有回應或拒絕一批事件時，目標會保留其位置，並在下一次執行時重試。其 **狀態** 會顯示 **失敗**，**檢視錯誤** 會顯示 Google SecOps 的回覆。
+- Google SecOps 拒絕的事件會在 **檢視錯誤** 中列出，**狀態** 會顯示 **部分事件未傳送**。OneUptime 會在五分鐘後重新傳送，之後間隔逐漸拉長，最長持續 7 天；同時最多有 200 個事件在等待。
+- 當 Google SecOps 沒有回應，或者拒絕設定或所有事件時，目標會保留其位置，並在下一次執行時重試。其 **狀態** 會顯示 **失敗**，**檢視錯誤** 會顯示 Google SecOps 的回覆。一小時後，你的安全性管理員（沒有安全性管理員時為專案擁有者）會收到一封電子郵件。
+- 到達已超過一天但仍未能傳送的事件不再傳送。**檢視錯誤** 會顯示有多少個這樣的事件以及它們何時到達。
+- 發生超過一天後才到達的事件不傳送，例如來自曾處於離線狀態的筆記型電腦的事件。**檢視錯誤** 會顯示有多少個這樣的事件以及它們何時到達。
 
 ## 疑難排解
 
@@ -305,6 +309,7 @@ OneUptime 也可以把找到的內容傳送到 Google SecOps，讓您的團隊�
 - `Google SecOps alerts fetch returned ...`：Chronicle 傳回了 `200`，但內文不是可讀的偵測警示流：為空、不是 JSON，或是解析器無法識別的結構。它被特意報告出來，而不是被算作空時間窗：把無法讀取的內文當作「沒有警示」，會讓游標越過遺漏的內容。
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`：Chronicle 接受了請求並執行了它，然後在傳回的內文中拒絕了查詢（`validSnapshotQuery` 或 `validBaselineQuery` 為 false，或存在 `queryValidationErrors`）。這是 Google 的拒絕，其中任何地方都沒有 HTTP 狀態碼。
 - `timed out after 60 seconds with no response`：在用戶端放棄之前，Google 的 OAuth 端點和 Chronicle 都沒有回應（連線測試對每個請求使用 20 秒期限，並用這個數字報告同樣的措辭）。沒有任何內容傳回，所以訊息不歸咎於任何一方；請檢查 OneUptime 工作程序的傳出流量以及租用戶。
+- `Google SecOps detections search did not complete: Could not reach data source: ...`，或者 `token exchange` 等其他步驟的同樣訊息：請求沒有得到回應：無法解析的名稱、OneUptime 不信任的證書，或者被拒絕的位址。沒有偵測到達。請檢查 OneUptime 應用程式和工作程序能否透過 HTTPS（經由你使用的任何代理）存取 `oauth2.googleapis.com` 和你所在區域的 Chronicle 主機，例如 `us-chronicle.googleapis.com`。
 - 與以上都不符合的訊息並非來自 Google。以欄位名稱（`Region`、`Instance resource name` 或 `Service account JSON`）開頭的訊息，表示儲存的設定未通過驗證：請編輯連線，或用 **更新憑證** 替換金鑰。從早期 Google SecOps 連接器移轉過來、儲存的設定已無法通過當前規則的連線，在被編輯之前都會落在這裡。否則，失敗發生在 OneUptime 一側：通常是偵測已經到達，而把它們寫入遙測儲存時失敗了。
 :::
 
@@ -329,10 +334,10 @@ OneUptime 也可以把找到的內容傳送到 Google SecOps，讓您的團隊�
 
 Google SecOps 過去有自己的連線卡片、API 和輪詢器。現在它是 Security Event Connections 的一個提供者，升級會替你移轉現有的連線。
 
-- **連線會自動移轉。** 升級後的版本執行資料移轉時，每個 Google SecOps 連線都會以提供者 `google-secops` 複製到 Security Event Connections 中。它會保留自己的 ID、名稱、**地區**、**執行個體資源名稱**、服務帳號金鑰、**已啟用** 狀態、輪詢間隔、**要匯入的資料** 選擇、輪詢游標、Last Polled、Last Successful Poll、Last Event Imported 和 Last Error，所以輪詢會從停下的地方繼續。連接器保留了早期連接器匯入時使用的 `Google` / `Google SecOps` 身分，所以已匯入的偵測會被計為 **已匯入**，而不會被儲存兩次。
+- **連線會自動移轉。** 升級後的版本執行資料遷移時，每個 Google SecOps 連線都會以提供者 `google-secops` 複製到 Security Event Connections 中。它會保留自己的 ID、名稱、**地區**、**執行個體資源名稱**、服務帳號金鑰、**已啟用** 狀態、輪詢間隔、**要匯入的資料** 選擇、輪詢游標、Last Polled、Last Successful Poll、Last Event Imported 和 Last Error，所以輪詢會從停下的地方繼續。連接器保留了早期連接器匯入時使用的 `Google` / `Google SecOps` 身分，所以已匯入的偵測會被計為 **已匯入**，而不會被儲存兩次。
 - **最近的執行歷史也會一起移轉。** 每個連線最近的 500 次執行會被複制到 **診斷** 中它的執行歷史裡。仍在排入佇列或執行中的執行會以失敗狀態複製，並附帶 `This operation was still in progress when Google SecOps moved to Security Event Connections, so its outcome was not recorded here. Check the imported security events before running it again.`
 - **早期的資料列會被停用，而不是刪除。** 因此，在滾動部署期間仍在執行的舊工作程序無法再次輪詢同一個執行個體。還原到帶有早期連接器的版本時，需要重新啟用這些資料列。
-- **無法移轉的連線會留在原處。** 沒有儲存金鑰的連線，或者其金鑰無法用這臺伺服器的 `ENCRYPTION_SECRET` 解密的連線，會被跳過，並在工作程序日誌中列出名稱；請在 **產品 → 安全事件 → 連線** 下重新新增它。儲存的設定已無法通過當前驗證的連線仍會被移轉，但在你編輯它之前，它的輪詢會失敗，並帶有指明相應欄位的訊息。因臨時資料庫錯誤而中斷的連線，會在下一次工作程序啟動、移轉再次執行時被移轉，輪詢會從複製過來的游標處繼續。
+- **無法移轉的連線會留在原處。** 沒有儲存金鑰的連線，或者其金鑰無法用這臺伺服器的 `ENCRYPTION_SECRET` 解密的連線，會被跳過，並在工作程序日誌中列出名稱；請在 **產品 → 安全事件 → 連線** 下重新新增它。儲存的設定已無法通過當前驗證的連線仍會被移轉，但在你編輯它之前，它的輪詢會失敗，並帶有指明相應欄位的訊息。因臨時資料庫錯誤而中斷的連線，會在下一次工作程序啟動、遷移再次執行時被移轉，輪詢會從複製過來的游標處繼續。
 - **API 路由已更改。** `/google-secops-connection` 和 `/google-secops-connection-run` 路由（包括 `/google-secops-connection/test` 和 `/google-secops-connection/:connectionId/run`）被提供者為 `google-secops` 的 `/security-event-connection` 和 `/security-event-connection-run` 取代；對應的操作是 `/security-event-connection/test` 和 `/security-event-connection/:connectionId/run`。早期的頂層欄位移入 `config` 和 `secrets`：
 
   ```json

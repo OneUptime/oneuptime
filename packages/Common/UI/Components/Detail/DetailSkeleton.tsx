@@ -97,6 +97,12 @@ const DetailSkeleton: FunctionComponent<ComponentProps> = (
   const columnCount: number = getDetailColumnCount(props.columns);
   const isSingleColumn: boolean = columnCount <= 1;
 
+  /*
+   * The compact cells' spans and columns are put together from the column
+   * count, so the stylesheet is built with each (Common/UI/esbuild-tailwind.js):
+   * tailwind-runtime-classes: sm:col-span-{1..12} sm:grid-cols-{1..12}
+   */
+
   const cells: Array<ReactElement> = props.isCompact
     ? spans.map((span: number | undefined, index: number): ReactElement => {
         return (

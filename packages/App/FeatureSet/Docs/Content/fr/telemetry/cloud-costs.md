@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Les coûts viennent de la facturation de votre cloud.** AWS Cost Explorer, Azure Cost Management et l'export de facturation de Google Cloud vers BigQuery, dans la devise dans laquelle le compte est facturé, chacun conservé facturé, amorti et net : voir [Facturé, amorti et net](#facturé-amorti-et-net). Chaque montant est celui d'un jour, en jours UTC, comme votre cloud les facture.
+- **Les coûts viennent de la facturation de votre cloud.** AWS Cost Explorer, Azure Cost Management et l'export de facturation de Google Cloud vers BigQuery, dans la devise dans laquelle le compte est facturé, chacun conservé facturé, amorti et net : voir [Facturé, amorti et net](#facturé-amorti-et-net). Quand votre cloud dit aussi à combien un coût est revenu en dollars américains, cela est conservé aussi : voir [Comptes dans plusieurs devises](#comptes-dans-plusieurs-devises). Chaque montant est celui d'un jour, en jours UTC, comme votre cloud les facture.
 - **Un cloud signale le dernier jour ou deux en retard.** Chaque lecture reprend la dernière semaine, et tout le mois dernier dans les premiers jours d'un mois, si bien que le coût d'un jour se stabilise à mesure que votre cloud le clôt. La première lecture d'une connexion remonte au début de l'avant-dernier mois.
 - **La projection du mois suit le rythme de la dernière semaine.** C'est ce que le mois a coûté jusqu'ici, avec chaque jour restant à la moyenne des sept derniers jours complets.
 - **Les économies viennent du moteur de recommandation de votre cloud.** AWS Cost Optimization Hub, Azure Advisor et le Recommender de Google Cloud : une taille plus petite, une ressource inactive, un engagement qui vaut la peine, chacun avec ce qu'il ferait économiser par mois. Une recommandation que vous appliquez ou rejetez dans la console de votre cloud disparaît à la lecture suivante.
@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management répond pour chaque abonnement, avec la ressource à laquelle correspond chaque coût, et sa lecture ne coûte rien. Quand il ne peut pas répondre pour un abonnement, les **Coûts** du compte disent pourquoi.
 
-Cost Management limite la vitesse de lecture des coûts d'un locataire, la même pour tous ceux qui les lisent : chaque requête coûte une unité de traitement de requête (QPU) par mois de données lu, et un locataire dispose de 12 QPU toutes les 10 secondes, 60 par minute et 600 par heure. OneUptime lit les abonnements d'un locataire l'un après l'autre en restant sous les deux tiers de chaque quota, attend aussi longtemps que Cost Management le demande quand il refuse une requête, et reprend à la lecture suivante là où il s'est arrêté. Un abonnement pas encore lu indique **En file d'attente**, avec le moment où il est lu ; un abonnement qui a déjà des montants les garde entre-temps. Son coût amorti est lu à chaque lecture et son coût réel une fois par jour, donc la première lecture d'un abonnement interroge Cost Management deux fois et consomme deux fois plus d'unités de requête : les premiers montants d'un grand locataire demandent quelques lectures de plus.
+Cost Management limite la vitesse de lecture des coûts d'un locataire, la même pour tous ceux qui les lisent : chaque requête coûte une unité de traitement de requête (QPU) par mois de données lu, et un locataire dispose de 12 QPU toutes les 10 secondes, 60 par minute et 600 par heure. OneUptime lit les abonnements d'un locataire l'un après l'autre en restant sous les deux tiers de chaque quota, attend aussi longtemps que Cost Management le demande quand il refuse une requête, et reprend à la lecture suivante là où il s'est arrêté. Un abonnement pas encore lu indique **En file d'attente**, avec le moment où il est lu ; un abonnement qui a déjà des montants les garde entre-temps. Un abonnement trop grand pour une seule lecture est lu quelques jours à la fois, les plus récents d'abord, et chaque lecture reprend là où la précédente s'est arrêtée jusqu'à ce que tous les jours soient lus. Son coût amorti est lu à chaque lecture et son coût réel une fois par jour, donc la première lecture d'un abonnement interroge Cost Management deux fois et consomme deux fois plus d'unités de requête : les premiers montants d'un grand locataire demandent quelques lectures de plus.
 
 Les réservations et les plans d'économies du locataire sont lus avec **Reservations Reader** et **Savings plan Reader**, qu'Azure accorde au niveau du locataire lui-même, où seul un administrateur général disposant d'un accès élevé peut les accorder. La commande de configuration essaie, et le signale si elle ne le peut pas. Pour les accorder plus tard, en tant qu'administrateur général disposant d'un accès élevé :
 
@@ -118,6 +118,20 @@ Chaque coût est conservé de trois façons, et **Cloud → Dépenses → Coûts
 Le sélecteur au-dessus des montants change la base sur la page, et OneUptime retient votre choix pour ce projet, dans votre navigateur. La base propre au projet, celle sur laquelle les pages s'ouvrent et que surveillent les budgets, se trouve dans **Cloud → Paramètres → Paramètres de coûts**. Un budget peut surveiller sa propre base : modifiez-le et définissez **Base de coût**.
 
 Les coûts lus avant que les trois soient conservés affichent leur montant facturé sur chaque base. Chaque connexion relit ses coûts une fois, aussi loin qu'une première lecture, pour que chaque base se remplisse.
+
+## Comptes dans plusieurs devises
+
+OneUptime ne convertit jamais un coût lui-même. Chaque coût est conservé dans la devise dans laquelle votre cloud le facture et, quand votre cloud dit à combien il est revenu en dollars américains, dans ceux-ci aussi :
+
+- AWS Cost Explorer donne les coûts en dollars américains, quelle que soit la devise dans laquelle la facture est payée. Un compte des régions AWS en Chine est facturé en yuans chinois, sans dollars américains.
+- Azure Cost Management donne des dollars américains à côté de la devise de facturation sous un Microsoft Customer Agreement. Un abonnement sous Enterprise Agreement ou payé à l'utilisation peut ne donner que sa devise de facturation.
+- L'export de facturation de Google Cloud donne le taux de change de chaque coût, qui le ramène en dollars américains.
+
+Les montants de plusieurs comptes sont dans la devise qui en compte le plus. Chaque compte est compté dans la devise dans laquelle il est facturé, et aussi en dollars américains quand son cloud les donne : des comptes tous facturés en euros s'additionnent en euros, comme leurs factures, et des comptes facturés dans plusieurs devises s'additionnent en dollars américains quand leurs clouds en donnent assez. Une note dit alors que les coûts facturés dans une autre devise sont affichés en dollars américains, tels que leur cloud les a convertis : aux taux de votre cloud, qui peuvent différer un peu de ceux de votre facture. La page propre d'un compte affiche ses coûts tels que facturés.
+
+Un compte qui ne peut pas être compté dans la devise des montants est listé en dessous, avec sa devise. Les économies et les engagements s'additionnent dans la devise dans laquelle la plupart des comptes sont facturés, car aucun cloud ne les convertit. Un budget compte les comptes facturés dans sa devise, et un budget en dollars américains aussi ceux dont le cloud a converti les coûts. Un rapport répond dans la même devise que les pages, et nomme les comptes qu'il compte en dollars américains.
+
+Les coûts lus avant que leurs dollars américains soient conservés sont relus une fois, aussi loin qu'une première lecture, pour que les dollars américains se remplissent.
 
 ## Moyens de dépenser moins
 
@@ -178,7 +192,7 @@ Les engagements lèvent des alertes, appelées via les politiques d'astreinte co
 - **Alerter quand l'utilisation est inférieure à** : 80 % pour commencer, sur les 7 derniers jours d'un engagement, une fois qu'il a tourné une semaine. L'alerte se résout quand son utilisation revient.
 - **Alerter quand la couverture passe sous** : 60 % pour commencer, des dépenses que les engagements d'un type d'un compte pourraient couvrir, après en avoir couvert plus. Elle se résout quand la couverture revient. Vide, la couverture ne lève aucune alerte.
 
-**Alerter sur les engagements** les désactive toutes, et **Gravité de l'alerte**, **Politiques d'astreinte** et **Propriétaires** disent leur gravité, qui est appelé et à qui elles appartiennent. Chaque alerte dit ce que l'engagement couvre et ce qu'il a payé, et renvoie à son plan de renouvellement. Une alerte se résout d'elle-même quand son engagement se termine, se renouvelle ou n'est plus listé.
+**Alerter sur les engagements** les désactive toutes, et **Gravité de l'alerte**, **Politiques d'astreinte** et **Propriétaires** disent leur gravité, qui est appelé et à qui elles appartiennent. Chaque alerte dit ce que l'engagement couvre et ce qu'il a payé, et renvoie à son plan de renouvellement. Une alerte se résout d'elle-même quand son engagement se termine, se renouvelle ou n'est plus listé. Supprimer un compte cloud résout aussi, dans l'heure, les alertes de ses engagements et de sa couverture. Une fois les alertes réactivées, un engagement qui a atteint l'un de ces jours alerte de nouveau, tout comme un compte dont la couverture est encore en dessous.
 
 ## Appliquer des économies
 
@@ -191,7 +205,7 @@ Dans **Cloud → Dépenses → Économies**, choisissez **Appliquer** sur une é
 
 ### Un propriétaire l'approuve
 
-Une personne désignée comme propriétaire de la ressource, ou membre d'une équipe qui la possède, et qui peut aussi la modifier, approuve la modification. Une ressource sans propriétaire est approuvée par un Propriétaire du projet ou un Administrateur du projet. Si vous pouvez l'approuver vous-même, **Appliquer** l'effectue aussitôt, en votre nom. Sinon, elle attend dans **En attente d'approbation** qu'un propriétaire choisisse **Approuver**, ou **Masquer** avec un motif.
+Une personne désignée comme propriétaire de la ressource, ou membre d'une équipe qui la possède, et qui peut aussi la modifier, approuve la modification. Une ressource sans propriétaire est approuvée par un Propriétaire du projet, un Administrateur du projet ou un Administrateur du cloud. Si vous pouvez l'approuver vous-même, **Appliquer** l'effectue aussitôt, en votre nom. Sinon, elle attend dans **En attente d'approbation** qu'un propriétaire choisisse **Approuver**, ou **Masquer** avec un motif. Tant qu'elle attend, le menu latéral la compte à côté de **Économies**, avec toute autre modification en attente d'approbation.
 
 ### OneUptime l'effectue
 
@@ -222,12 +236,14 @@ Choisissez les jours ouvrés, l'heure à laquelle elles démarrent et celle à l
 
 À la fin des heures de travail, un planning arrête, par la connexion de son compte, chaque ressource en marche que sa balise choisit et qui est connue comme hors production, et à leur début il ne redémarre que ce qu'il a arrêté : une ressource que quelqu'un a arrêtée à la main reste arrêtée. **Voir les ressources** liste ce qu'un planning choisit maintenant, et pourquoi il en laisse en marche. Il arrête les instances EC2 et les bases de données RDS sur AWS, les machines virtuelles sur Azure et les instances Compute Engine sur Google Cloud. AWS redémarre de lui-même une base de données arrêtée depuis sept jours.
 
+Un démarrage peut échouer : le cloud n'a peut-être pas de place pour l'instance à ce moment-là, ou ne répond pas. Tant que durent les heures de travail, le planning réessaie toutes les cinq minutes, et **Cloud → Dépenses → Plannings** dit combien n'ont pas démarré. Les propriétaires de la ressource reçoivent un e-mail avec la dernière raison lorsqu'elle ne fonctionne toujours pas après trois essais, et aussitôt lorsque seule une personne peut y remédier, par exemple parce que l'autorisation manque au rôle de la connexion. Ils en reçoivent un autre lorsqu'elle fonctionne à nouveau. Une ressource qui n'existe plus n'est pas réessayée. Ce qui a démarré une fois reste comme vous le laissez : arrêtez-le à la main pendant les heures de travail, et il reste arrêté.
+
 Un planning n'arrête jamais la production, ni une ressource dont rien n'indique l'environnement. Une ressource est connue comme hors production quand :
 
 - l'une de ses balises le dit, sous une clé comme `environment`, `env`, `stage`, `tier` ou `deployment.environment`, avec un mot comme `dev`, `test`, `qa`, `staging` ou `sandbox` ;
 - ou son compte est marqué **Hors production** dans **Environnement** des **Paramètres** du compte.
 
-Une étiquette OneUptime ne rend jamais une ressource hors production pour un planning. Renommer une étiquette change d'un coup chaque ressource qui la porte, donc une étiquette comme `Staging` ou `env: dev` n'est lue que là où une personne approuve la modification, comme avec **Appliquer**. La production l'emporte : une balise qui dit `prod`, `production` ou `live`, un compte marqué **Production**, ou une étiquette comme `Production` ou `env: prod` garde une ressource en marche, quoi que dise le reste. Le nom d'une ressource n'est jamais lu pour cela. Chaque arrêt relit la ressource juste avant d'être effectué. Désactivez un planning et il n'arrête plus rien, et redémarre ce qu'il a arrêté au début de ses heures de travail ; supprimez-le et ce qu'il a arrêté est redémarré aussitôt.
+Une étiquette OneUptime ne rend jamais une ressource hors production pour un planning. Renommer une étiquette change d'un coup chaque ressource qui la porte, donc une étiquette comme `Staging` ou `env: dev` n'est lue que là où une personne approuve la modification, comme avec **Appliquer**. La production l'emporte : une balise qui dit `prod`, `production` ou `live`, un compte marqué **Production**, ou une étiquette comme `Production` ou `env: prod` garde une ressource en marche, quoi que dise le reste. Le nom d'une ressource n'est jamais lu pour cela. Chaque arrêt relit la ressource juste avant d'être effectué. Désactivez un planning et il n'arrête plus rien, et redémarre ce qu'il a arrêté au début de ses heures de travail ; supprimez-le et ce qu'il a arrêté est redémarré aussitôt. Réactivez-le en dehors des heures de travail, ou donnez-lui une autre balise, un autre compte ou un autre type de ressource à arrêter, et il arrête en moins de cinq minutes ce qu'il choisit, comme le fait un nouveau planning. Sinon, une ressource que quelqu'un démarre à la main en dehors des heures de travail reste en marche jusqu'à la prochaine fin de ces heures.
 
 ## Règles IA d'économies
 
@@ -255,7 +271,7 @@ Sa **Période** est un mois, un trimestre ou une année, et son **Montant** est 
 Les personnes et équipes à **Notifier** sont prévenues par e-mail et par chat quand les dépenses franchissent une part en dessous de 100 %, sans alerte : personne n'est alerté pour des dépenses dans le budget. **Prévenir l'équipe du groupe de coûts** prévient aussi l'équipe à laquelle appartient le groupe de coûts. À partir de 100 %, une alerte est créée, elles en sont propriétaires, et les **Politiques d'astreinte** sont alertées. Un budget sans personne à prévenir crée une alerte à chaque part.
 :::
 
-Un budget est vérifié après chaque lecture des coûts et toutes les heures. Quand les dépenses de la période franchissent une part, les personnes à prévenir sont prévenues, ou à partir de 100 % une alerte est créée, une fois pour la plus haute quand une lecture en franchit plusieurs à la fois, et une nouvelle période résout les alertes de la précédente. Une année répartie par mois est vérifiée un mois à la fois, par rapport à la part de ce mois. Un budget ne compte que les comptes facturés dans sa devise, sur sa base : un budget amorti n'est pas déclenché par un engagement acheté d'avance, qu'un budget facturé compte le jour de son achat.
+Un budget est vérifié après chaque lecture des coûts et toutes les heures. Quand les dépenses de la période franchissent une part, les personnes à prévenir sont prévenues, ou à partir de 100 % une alerte est créée, une fois pour la plus haute quand une lecture en franchit plusieurs à la fois, et une nouvelle période résout les alertes de la précédente. Désactiver ou supprimer un budget résout aussi ses alertes, tout comme supprimer le groupe de coûts qu'il compte. Un budget modifié au cours de sa période, pour un autre montant ou d'autres coûts, suit ce qu'il est désormais : une alerte qui n'a plus lieu d'être est résolue, et les personnes sont prévenues de nouveau quand les dépenses franchissent chaque part du nouveau montant. Une année répartie par mois est vérifiée un mois à la fois, par rapport à la part de ce mois. Un budget compte les comptes facturés dans sa devise, et un budget en dollars américains aussi ceux dont le cloud a converti les coûts, sur sa base : un budget amorti n'est pas déclenché par un engagement acheté d'avance, qu'un budget facturé compte le jour de son achat.
 
 Une période est en route pour dépasser le budget quand ce qu'elle a coûté jusqu'ici, le reste de ce mois au rythme de la dernière semaine complète, et les mois suivants d'un trimestre ou d'une année selon la [prévision](#prévisions) dépassent ensemble le budget.
 
@@ -321,7 +337,7 @@ Les dépenses ne sont bien réparties que si elles portent les bonnes étiquette
 :::steps
 ### Exiger une étiquette
 
-Choisissez **Exiger une étiquette** et saisissez sa **Clé d'étiquette**. Sous **Valeurs autorisées**, listez les valeurs qu'elle peut prendre, séparées par des virgules, ou laissez vide pour accepter n'importe quelle valeur. Choisissez un **Compte** pour n'exiger l'étiquette que dans ce compte. Une **Description**, sous **Plus de champs**, dit dans les e-mails à quoi sert l'étiquette.
+Choisissez **Exiger une étiquette** et saisissez sa **Clé d'étiquette**. Sous **Valeurs autorisées**, listez jusqu'à 100 valeurs qu'elle peut prendre, séparées par des virgules, ou laissez vide pour accepter n'importe quelle valeur. Choisissez un **Compte** pour n'exiger l'étiquette que dans ce compte. Une **Description**, sous **Plus de champs**, dit dans les e-mails à quoi sert l'étiquette.
 
 ### Lire la couverture
 
@@ -373,17 +389,19 @@ La commande pose l'étiquette en une étape, depuis le shell de votre cloud : `a
 - **Base de coût** : facturé, amorti ou net. Vide, c'est celle du projet, sur laquelle Coûts s'ouvre. Le rapport dit toujours sur quelle base il est.
 - **Planification** : chaque semaine ou chaque mois, à un jour et une heure dans un fuseau horaire, selon les mêmes règles que les résumés Slack et Microsoft Teams. Un nouveau rapport hebdomadaire part lundi prochain à 09:00 dans votre fuseau horaire, un mensuel le 1er, et les rapports suivants gardent ce jour et cette heure toute l'année.
 
-L'e-mail dit ce que la période a coûté face à la période précédente, les budgets qu'elle entame (chaque mois en cours, sur la base propre au budget), les services qui ont le plus augmenté et le plus baissé, les groupes d'une vue de coûts et ce qu'aucun groupe ne prend, les jours inhabituels, les plus grandes économies en attente et la part des dépenses que couvrent les engagements. Ses chiffres sont joints en CSV. **Ouvrir Coûts** ouvre **Coûts** sur exactement les jours, la base et la vue du rapport, pour que les chiffres du rapport et ceux de la page soient les mêmes. Les comptes facturés dans une autre devise sont laissés hors des chiffres, et le rapport les nomme.
+L'e-mail dit ce que la période a coûté face à la période précédente, les budgets de ce que couvre le rapport (chacun sur sa propre période jusque-là), les services qui ont le plus augmenté et le plus baissé, les groupes d'une vue de coûts et ce qu'aucun groupe ne prend, les jours inhabituels, les plus grandes économies en attente et la part des dépenses que couvrent les engagements. Ses chiffres sont joints en CSV. **Ouvrir Coûts** ouvre **Coûts** sur exactement les jours, la base et la vue du rapport, pour que les chiffres du rapport et ceux de la page soient les mêmes. Ses chiffres sont dans la même devise que les pages : il nomme les comptes qu'il compte en dollars américains, tels que leur cloud les a convertis, et ceux qu'il laisse de côté.
+
+Un rapport sur tous les comptes nomme les budgets de tous les comptes, un rapport sur un compte ou un groupe de coûts nomme les siens, et un rapport sur une vue de coûts nomme ceux de tous les comptes et ceux de ses groupes. Chaque budget y figure tel que sa propre page le montre le dernier jour du rapport : son mois, son trimestre ou son année jusque-là ou, pour une année répartie par mois, ce mois face à sa part, sur la base propre au budget. Le budget d'un filtre ne figure dans aucun rapport.
 
 Un canal Slack ou Microsoft Teams reçoit un court message : le total et son évolution, le budget, les premières lignes des listes du rapport, et **Ouvrir Coûts**.
 
 ### Qui reçoit un rapport
 
 - Les personnes et les équipes du projet le reçoivent par e-mail, selon leurs paramètres de notification, où chacun peut désactiver les rapports de coûts cloud. Chaque personne reçoit les chiffres qu'elle peut lire : quelqu'un dont l'accès est limité par des étiquettes ne reçoit que ses comptes, et quelqu'un qui ne peut plus lire les coûts cloud du projet est laissé de côté.
-- Les **Adresses e-mail** hors du projet, comme celle de votre comptable, et les canaux Slack et Microsoft Teams exigent la permission Administrateur du cloud, ou Administrateur du projet ou Propriétaire du projet, car OneUptime ne peut pas savoir qui les lit. Ils reçoivent le rapport tel que la personne qui les a ajoutés peut le lire, et ne le reçoivent plus si cette personne perd la permission. Une clé d'API ne peut pas les définir.
+- Les **Adresses e-mail** hors du projet, comme celle de votre comptable, et les canaux Slack et Microsoft Teams exigent la permission Administrateur du cloud, ou Administrateur du projet ou Propriétaire du projet, car OneUptime ne peut pas savoir qui les lit. Ils reçoivent le rapport tel que la personne qui les a ajoutés peut le lire, et ne le reçoivent plus si cette personne perd la permission. Une clé d'API ne peut pas les définir. Sans cette permission, vous pouvez tout de même modifier le reste du rapport et retirer des adresses et des canaux. Si la personne qui les a ajoutés la perd, quelqu'un qui l'a peut les enregistrer à nouveau.
 - Quiconque peut créer les autres enregistrements Cloud, à partir de Membre du cloud, peut créer, modifier et supprimer des rapports. Un Lecteur du cloud peut les lire.
 
-Un rapport va au plus à 200 personnes, 25 adresses et 10 canaux de chaque sorte. **Dernier envoi** dit quand il est parti pour la dernière fois, qui il a laissé de côté et pourquoi.
+Un rapport va au plus à 200 personnes, 25 adresses et 10 canaux de chaque sorte. **Dernier envoi** dit quand il est parti pour la dernière fois, qui il a laissé de côté et pourquoi. Un rapport qui ne peut pas être lu à l'échéance, ou qui n'est pas parvenu à tout le monde, est retenté chaque minute jusqu'à l'échéance du suivant, et personne ne le reçoit deux fois. **Dernier envoi** indique **Non envoyé** tant qu'il n'est parvenu à personne, et **Aperçu** énumère ce qui n'a pas fonctionné.
 
 ### Une section pour chaque équipe
 
@@ -453,7 +471,7 @@ Son cloud n'a pas encore de coûts à fournir. Sur AWS, activez Cost Explorer ; 
 :::
 
 :::details Un compte indique En file d'attente
-Ses coûts attendent leur tour : Azure Cost Management limite la vitesse de lecture des coûts d'un locataire. Le compte indique quand ils sont lus, à la première lecture de la connexion à partir de ce moment, et il n'y a rien à faire. Un compte qui a déjà des montants les garde entre-temps.
+Ses coûts attendent leur tour : Azure Cost Management limite la vitesse de lecture des coûts d'un locataire. Le compte indique quand ils sont lus, à la première lecture de la connexion à partir de ce moment, et il n'y a rien à faire. Un compte qui a déjà des montants les garde entre-temps. Un grand abonnement est lu quelques jours à la fois, sur quelques lectures, chacune reprenant là où la précédente s'est arrêtée.
 :::
 
 :::details Coûts par ressource indique Non configuré
@@ -473,7 +491,11 @@ Un engagement qui se renouvelle de lui-même, ou dont le renouvellement est en f
 :::
 
 :::details Les montants laissent un compte de côté
-Les montants sont dans la devise dans laquelle la plupart de vos comptes sont facturés. Un compte facturé dans une autre est listé en dessous avec sa devise, et un budget ne compte que les comptes facturés dans la sienne.
+Les montants sont dans la devise qui compte le plus de vos comptes : voir [Comptes dans plusieurs devises](#comptes-dans-plusieurs-devises). Un compte qui ne peut pas y être compté est listé en dessous avec sa devise : pour des montants en dollars américains, un compte facturé dans une autre devise dont le cloud ne donne pas de dollars américains à côté.
+:::
+
+:::details Les coûts en dollars américains diffèrent de la facture
+Ils sont la propre conversion de chaque coût par votre cloud, à ses taux, pas le taux de change de votre facture. La page propre d'un compte affiche ses coûts tels que facturés.
 :::
 
 :::details Une économie n'a pas d'Appliquer

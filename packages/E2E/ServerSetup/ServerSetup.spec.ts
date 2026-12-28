@@ -69,6 +69,12 @@ const CHOICES: Array<{ row: string; choice: string; fix: string }> = [
     choice: "This server is backed up",
     fix: "server-setup-backups-guide-0",
   },
+  // Who is told when the server's email stops working (#12787).
+  {
+    row: "outage-notifications",
+    choice: "Not needed",
+    fix: "server-setup-outage-notifications-route",
+  },
 ];
 
 // The server's own Kubernetes page (#9438), at the page's origin.
@@ -344,9 +350,10 @@ for (const device of DEVICES) {
         await expect(
           checklist.getByTestId("server-setup-required-progress"),
         ).toHaveText("0 of 3 done");
+        // Who is told when the server's email stops is recommended too (#12787).
         await expect(
           checklist.getByTestId("server-setup-recommended-progress"),
-        ).toHaveText("1 of 4 done");
+        ).toHaveText("1 of 5 done");
 
         for (const row of ["email", "https", "signups"]) {
           await expect(
@@ -361,6 +368,7 @@ for (const device of DEVICES) {
           "probes",
           "backups",
           "update-checks",
+          "outage-notifications",
         ]) {
           await expect(
             checklist

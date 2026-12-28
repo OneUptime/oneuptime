@@ -20,7 +20,7 @@ iPhones and iPads with iOS or iPadOS 16.4 or later, and Android phones and table
 :::
 
 :::details Does it work with a self-hosted OneUptime?
-Yes. Enter your OneUptime's `https://` address when the app starts, or tap **Change Server** on the sign-in screen. By default your server sends pages to phones through OneUptime's push relay, so it needs no Apple, Google or Expo account: see [Push Notifications](/docs/self-hosted/push-notifications).
+Yes. On the sign-in screen, tap **Using self-hosted? Change server** and enter your OneUptime's `https://` address. By default your server sends pages to phones through OneUptime's push relay, so it needs no Apple, Google or Expo account: see [Push Notifications](/docs/self-hosted/push-notifications).
 :::
 
 :::details Can I use it with several projects?

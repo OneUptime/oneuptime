@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-连接字符串：`postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`。OneUptime 会读取 `pg_class`、`pg_stat_user_tables` 和 `pg_attribute`：表的插入、更新或删除计数器发生变化时，表即为已更改；扫描计数器发生变化时，表即为已读取。
+需要 PostgreSQL 10 或更高版本。连接字符串：`postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`。OneUptime 会读取 `pg_class`、`pg_stat_user_tables` 和 `pg_attribute`：表的插入、更新或删除计数器发生变化时，表即为已更改；扫描计数器发生变化时，表即为已读取。
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` 让 OneUptime 能够看到两次采集之间的写入和读取；即使没有它，`information_schema.TABLES` 仍会说明每个表最后一次更改的时间。指定一个数据库则仅监视该数据库，或将其留空（并授予 `*.*` 而非 `orders.*` 上的权限）以监视登录可读取的除服务器自身以外的所有数据库。
+需要 MySQL 5.7 或更高版本，或 MariaDB 10.1 或更高版本。`performance_schema` 让 OneUptime 能够看到两次采集之间的写入和读取；即使没有它，`information_schema.TABLES` 仍会说明每个表最后一次更改的时间。指定一个数据库则仅监视该数据库，或将其留空（并授予 `*.*` 而非 `orders.*` 上的权限）以监视登录可读取的除服务器自身以外的所有数据库。
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle 通过其自有协议读取，无需安装 Oracle 客户端：`oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`。该登录只能看到它有权读取的表：为每个要监控的表授予 `READ`，这样它可以查询这些表，但永远不能锁定或更改它们。`SELECT_CATALOG_ROLE` 让 OneUptime 读取每个表的大小，`ALL_TAB_MODIFICATIONS` 给出每个表自上次统计以来的插入、更新和删除，以及最后一次变化的时间。
+需要 Oracle Database 12.1 或更高版本。Oracle 通过其自有协议读取，无需安装 Oracle 客户端：`oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`。该登录只能看到它有权读取的表：为每个要监控的表授予 `READ`，这样它可以查询这些表，但永远不能锁定或更改它们。`SELECT_CATALOG_ROLE` 让 OneUptime 读取每个表的大小，`ALL_TAB_MODIFICATIONS` 给出每个表自上次统计以来的插入、更新和删除，以及最后一次变化的时间。
 @tab Amazon Athena
 一个 Glue 数据库就是一个数据库。它的表和视图、列和统计信息，以及每个 Iceberg 表的最后一次提交都来自 Glue Data Catalog 的 API，不读取任何数据，也不产生费用。检查作为 Athena 查询在你指定的工作组中运行。使用一个 IAM 用户或角色的密钥连接，它需要能调用 `glue:GetDatabase` 和 `glue:GetTables`，并且为了检查，能在工作组中以对表数据的读取权限运行 Athena 查询：
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB 通过其自有驱动读取：`mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`，或带副本集主机列表的 `mongodb://`。路径中指定的数据库是唯一被监控的；未指定时，监控该登录可读取的每个数据库，用 `{ role: "read", db: "orders" }` 代替 `readAnyDatabase` 可将其限制为一个。每个集合的文档、大小和写入来自 `$collStats`，最后一次收到文档的时间来自其最新的 `_id`。字段来自其验证器的 JSON 模式，否则来自其最新 100 个文档的字段名称和类型，均在数据库内计算，任何值都不会离开数据库。有从节点时在从节点上读取文档，自定义检查是 JSON 格式的聚合管道。
+需要 MongoDB 4.4 或更高版本。MongoDB 通过其自有驱动读取：`mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`，或带副本集主机列表的 `mongodb://`。路径中指定的数据库是唯一被监控的；未指定时，监控该登录可读取的每个数据库，用 `{ role: "read", db: "orders" }` 代替 `readAnyDatabase` 可将其限制为一个。每个集合的文档、大小和写入来自 `$collStats`，最后一次收到文档的时间来自其最新的 `_id`。字段来自其验证器的 JSON 模式，否则来自其最新 100 个文档的字段名称和类型，均在数据库内计算，任何值都不会离开数据库。有从节点时在从节点上读取文档，自定义检查是 JSON 格式的聚合管道。
 @tab Microsoft Dataverse
 OneUptime 以应用身份登录到环境。在 Microsoft Entra ID 中注册一个应用，并为它创建客户端密钥。接着把它作为应用程序用户添加到环境中：在 Power Platform admin center 中打开该环境，然后依次选择 **Settings** > **Users + permissions** > **Application users** > **New app user**。为它分配一个能够读取你所监视的表的安全角色。
 
@@ -161,6 +161,20 @@ Web API 每五分钟提供每个表的定义、行数和最新的 `modifiedon`�
 检查以只读 SQL 的形式在环境的 TDS 端点上运行，端口为 1433 或 5558，并以同一个应用身份登录。除非管理员已将其关闭，否则该端点处于开启状态。如果该端点启用了用户级访问控制，该应用的角色需要 **Allow user to access TDS endpoint** 权限。它的 SQL 不支持正则表达式、`WITH` 和采样，因此 Dataverse 上的检查会读取每一行。
 :::
 
+## 到 PostgreSQL、Redshift 和 MySQL 的 TLS
+
+连接字符串决定 OneUptime 是否使用 TLS，以及检查什么。只要 PostgreSQL 或 Redshift 的字符串要求 TLS，OneUptime 就会检查证书以及证书中写明的主机，因此与 `psql` 不同，`sslmode=require` 和 `sslmode=verify-full` 一样严格。
+
+| PostgreSQL 和 Redshift | MySQL 和 MariaDB | 作用 |
+| --- | --- | --- |
+| `sslmode=require`、`sslmode=verify-ca` 或 `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | 通过 TLS 连接，并且只连接到证书受信任且写明了连接字符串中主机的数据库。 |
+| | `ssl-mode=VERIFY_CA` 加 `ssl-ca` | 通过 TLS 连接，并且只连接到证书由 `ssl-ca` 中的颁发机构签发的数据库，不论证书写明的是哪个主机。 |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | 通过 TLS 连接，并接受任何证书。处在 OneUptime 与数据库之间的人可能读到密码和数据，因此只应在你信任的网络中使用。 |
+| `sslmode=disable` | `ssl-mode=DISABLED` | 不使用 TLS 连接。 |
+| 以上都没有 | 以上都没有 | 数据库提供 TLS 时使用 TLS，接受任何证书；否则不使用 TLS 连接。 |
+
+由公共证书颁发机构签发的证书是受信任的。如果证书由你自己的颁发机构签发，请通过探测器连接，并用探测器上的路径指明包含该颁发机构证书的文件：在 PostgreSQL 或 Redshift 的字符串中加上 `sslrootcert=/path/to/ca.pem`，或在 MySQL 的字符串中加上 `ssl-ca=/path/to/ca.pem`。如果你自己运行 OneUptime，也可以改为一次性为所有连接[信任你自己的证书颁发机构](/docs/self-hosted/private-network-access#信任你自己的证书颁发机构)。
+
 ## 读取的内容和频率
 
 | 内容 | 时间 |
@@ -177,7 +191,7 @@ Web API 每五分钟提供每个表的定义、行数和最新的 `modifiedon`�
 
 - **编辑详情** 用于重命名数据库。数据安全显示相同的名称。
 - **更改连接** 为数据库指定新的登录、另一个探测器或 Database Agent。已保存的连接字符串不会再次显示：将该字段留空即可保留它。将数据库改为通过 Database Agent 读取时，会删除其已保存的连接字符串，除非数据安全使用它对数据库的内容进行采样。
-- **概览** 上的 **停止监控** 会暂时停止读取数据库，并保留它的表及其历史记录。**重新监控** 会重新开始。
+- **概览** 上的 **停止监控** 会暂时停止读取数据库，并保留它的表及其历史记录。**重新监控** 会重新开始。在再次读取之前，它的表显示 **未监控** 而不是新鲜度：没有表会被视为延迟，数据产品则按其他表来判断。
 - **从数据可观测性中移除** 会停止读取数据库，并清除它的表、这些表的检查及其历史记录。数据安全会保留该数据库、其连接以及扫描发现的内容，并且该数据库会再次出现在 **可连接的数据库** 中。
 - **删除数据库** 会从 OneUptime 中删除数据库，连同数据可观测性和数据安全为其保留的内容。确认对话框会先列出将被删除的内容。
 

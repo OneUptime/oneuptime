@@ -33,6 +33,10 @@ enum ComponentID {
   WorkflowRun = "workflow-run",
   RunbookRun = "runbook-run",
   Sleep = "sleep",
+  // Human-in-the-loop approval gate integrated with the Unified Approval Inbox.
+  RequestApproval = "request-approval",
+  // Post-action production health verification using canary scoring and live telemetry.
+  VerifyProductionHealth = "verify-production-health",
   /*
    * The pictures a record's Markdown shows, with their bytes, ready to attach
    * to an email (Components/MarkdownFiles, #11256).

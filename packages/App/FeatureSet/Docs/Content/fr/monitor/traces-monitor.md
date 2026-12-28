@@ -94,7 +94,7 @@ Si vous souhaitez que les requêtes réussies s'affichent comme OK, ajoutez un p
 ## Comment il est évalué
 
 - **Chaque minute.** Un moniteur de traces n'est pas vérifié par des sondes ; il n'a donc pas d'intervalle à régler ni de page **Sondes et intervalle**.
-- **Un seul nombre par évaluation.** Le moniteur compte les spans qui correspondent à chaque filtre et ont commencé dans la **Fenêtre de temps** précédant l'évaluation. Avec **Dernières 5 minutes**, chaque évaluation remonte cinq minutes en arrière, si bien que les fenêtres d'évaluations successives se chevauchent.
+- **Un seul nombre par évaluation.** Le moniteur compte les spans qui correspondent à chaque filtre et ont commencé dans la **Fenêtre de temps** précédant l'évaluation. Avec **Dernières 5 minutes**, chaque évaluation remonte cinq minutes en arrière, si bien que les fenêtres d'évaluations successives se chevauchent. Un span compte selon son début, mais n'arrive qu'une fois terminé : choisissez une fenêtre plus longue que les requêtes les plus lentes que vous voulez repérer.
 - **Aucun span, c'est un décompte de 0.** Un service qui cesse d'envoyer des traces produit 0, ce que recherche **Les requêtes s'arrêtent**.
 - **L'indisponibilité d'OneUptime lui-même n'est pas un silence.** Tant que la fenêtre de temps contient une période où OneUptime lui-même ne recevait pas de données – il redémarrait, était mis à jour ou rattrapait un retard –, la vérification attend : le statut ne change pas, et aucun incident ni aucune alerte n'est ouvert ni résolu. Voir [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Les critères de haut en bas.** Le premier critère qui correspond décide ; placez donc le plus grave en premier.
@@ -107,7 +107,7 @@ Quand **Regrouper par attributs** est défini, le moniteur compte les spans corr
 
 Un appareil qui cesse d'envoyer des spans ne laisse dans la fenêtre aucun span dont faire un groupe. Un moniteur regroupé dont la règle peut correspondre en l'absence de span, comme **Moins de** `1`, compte donc aussi pour 0 chaque groupe qui a envoyé des spans dans la semaine précédant la fenêtre et aucun dans celle-ci. Un groupe silencieux depuis plus longtemps que cette semaine disparaît, et son alerte se résout.
 
-Quand aucun des groupes n'envoie de span, c'est toute l'application qui s'est tue, pas un appareil : aucun groupe n'alerte, et les alertes ouvertes restent ouvertes jusqu'à l'arrivée de spans. Un moniteur non regroupé, comme **App Stopped Reporting**, alerte dans ce cas. Au plus 100 groupes sont évalués à chaque vérification, les silencieux en premier.
+Quand aucun des groupes n'envoie de span, c'est toute l'application qui s'est tue, pas un appareil : aucun groupe n'alerte, et les alertes ouvertes restent ouvertes jusqu'à l'arrivée de spans. Un moniteur non regroupé, comme **App Stopped Reporting**, alerte dans ce cas. Chaque groupe est évalué à chaque vérification, jusqu'à 10 000 qui ont envoyé des spans et 10 000 qui se sont tus. Quand il y en a davantage, rien ne s'ouvre ni ne se résout pour les autres à cette vérification, et le journal du moniteur indique combien ils sont : resserrez les filtres du moniteur, ou regroupez par des attributs qui ont moins de valeurs.
 
 ## Critères
 
@@ -124,7 +124,7 @@ Les critères d'un moniteur de traces ont un seul **Type de filtre** : **Nombre 
 | **Anormalement bas** | en dessous de cette plage |
 | **Anormal** | hors de cette plage, dans un sens ou dans l'autre |
 
-Les conditions d'anomalie ne prennent pas de **Valeur**. Choisissez une **Sensibilité** – Faible, Moyen (la valeur par défaut) ou Élevé – et, dans les critères personnalisés, une **Fenêtre de référence** de 14 (la valeur par défaut), 28, 60 ou 90 jours. OneUptime convertit le décompte en taux par minute et le compare à des fenêtres de même durée autour de la même heure des semaines précédentes, aussi loin que remonte la **Fenêtre de référence** ; ce qui se passe maintenant n'entre jamais dans cette comparaison. La référence ne couvre que les services et les statuts de span du moniteur : ses filtres de nom de span et d'attributs n'en font pas partie. Les minutes sans spans comptent aussi : un service souvent silencieux ne passe donc pas pour anormalement bas parce qu'il se tait. Une fenêtre ne passe pour anormalement haute que face aux fenêtres qui contenaient des spans, et seulement avec au moins 20, 10 ou 5 spans en sensibilité Faible, Moyen ou Élevé, de sorte que ni la rafale habituelle d'une tâche ni les premiers spans d'un service silencieux ne le déclenchent. Tant que les services du moniteur n'ont pas deux semaines d'historique, le critère est encore en apprentissage et ne se déclenche pas.
+Les conditions d'anomalie ne prennent pas de **Valeur**. Choisissez une **Sensibilité** – Faible, Moyen (la valeur par défaut) ou Élevé – et, dans les critères personnalisés, une **Fenêtre de référence** de 14 (la valeur par défaut), 28, 60 ou 90 jours. OneUptime convertit le décompte en taux par minute et le compare à des fenêtres de même durée autour de la même heure des semaines précédentes, aussi loin que remonte la **Fenêtre de référence** ; ce qui se passe maintenant n'entre jamais dans cette comparaison. La référence compte avec tous les filtres du moniteur, y compris ceux de nom de span et d'attributs. Un moniteur qui a l'un d'eux a besoin des spans stockés de plus de deux semaines : là où ils sont conservés moins longtemps, le critère reste en apprentissage et ne se déclenche jamais. Les minutes sans spans comptent aussi : un service souvent silencieux ne passe donc pas pour anormalement bas parce qu'il se tait. Une fenêtre ne passe pour anormalement haute que face aux fenêtres qui contenaient des spans, et seulement avec au moins 20, 10 ou 5 spans en sensibilité Faible, Moyen ou Élevé, de sorte que ni la rafale habituelle d'une tâche ni les premiers spans d'un service silencieux ne le déclenchent. Tant que les services du moniteur n'ont pas deux semaines d'historique, le critère est encore en apprentissage et ne se déclenche pas.
 
 Un moniteur de traces créé dans « Créer un moniteur » commence avec la règle correspondant à ce que vous avez choisi sous **De quoi ce moniteur doit-il vous informer ?** :
 
@@ -133,7 +133,7 @@ Un moniteur de traces créé dans « Créer un moniteur » commence avec la règ
 | **Trop de requêtes en échec** | **Statut du span** **Erreur**, **Plus de** `10` sur **Dernières 5 minutes** | Crée une alerte, qui se résout d'elle-même |
 | **Les requêtes s'arrêtent** | **Exactement** `0` sur **Dernières 10 minutes** | Déclare un incident, qui se résout de lui-même |
 
-Un moniteur de traces créé via l'API ou Terraform sans critères commence avec ces critères :
+Un moniteur de traces créé via l'API ou Terraform n'a que les critères que vous lui donnez. Sans critère, il n'est jamais évalué et garde le statut avec lequel il a commencé. Ces deux-ci sont un point de départ :
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ L'enregistrement d'une exception ne modifie pas le statut d'un span. Filtrez sur
 :::
 
 :::details Un critère d'anomalie ne se déclenche jamais
-Il est encore en apprentissage : les services du moniteur n'ont pas encore deux semaines d'historique dans la **Fenêtre de référence**.
+Il est encore en apprentissage : les services du moniteur n'ont pas encore deux semaines d'historique dans la **Fenêtre de référence**, ou le moniteur filtre par nom de span ou par attribut et ses spans ne sont pas conservés plus de deux semaines. Sur un moniteur avec **Regrouper par attributs**, les conditions d'anomalie ne correspondent jamais ; utilisez-y un seuil.
 :::
 
 ## Étapes suivantes

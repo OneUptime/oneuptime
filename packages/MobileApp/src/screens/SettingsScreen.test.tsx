@@ -467,7 +467,7 @@ describe("Settings groups", () => {
     await fireEvent.press(
       within(screen.getByTestId("settings-section-oncall")).getByRole(
         "button",
-        { name: "Calendar feed" },
+        { name: "Calendar Feed" },
       ),
     );
 
@@ -874,7 +874,7 @@ describe("Appearance", () => {
       within(screen.getByTestId("settings-appearance-system")).getByText(
         "System",
       ),
-    ).toHaveStyle({ color: lightColors.actionPrimary, fontWeight: "700" });
+    ).toHaveStyle({ color: lightColors.actionPrimary, fontWeight: "600" });
     expect(
       within(screen.getByTestId("settings-appearance-light")).getByText(
         "Light",

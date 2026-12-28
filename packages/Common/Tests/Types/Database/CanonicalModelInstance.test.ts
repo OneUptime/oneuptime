@@ -12,7 +12,6 @@ import { getOwnerOnlyColumns } from "../../../Types/Database/AccessControl/Owner
 import Dictionary from "../../../Types/Dictionary";
 import { JSONObject } from "../../../Types/JSON";
 import { describe, expect, test } from "@jest/globals";
-import { getMetadataArgsStorage } from "typeorm";
 
 /*
  * WHY THIS FILE EXISTS - do not delete these as "obvious" assertions.
@@ -134,57 +133,18 @@ describe("column metadata does not depend on which instance asked first", () => 
  * responses, selects, permissions - so assert it for all of them at once.
  */
 describe("every database model supports canonical-instance enumeration", () => {
-  test("all models are no-arg constructible and declare no column that a fresh instance lacks", () => {
-    const columnsByTarget: Map<unknown, Array<string>> = new Map();
-
-    const record: (target: unknown, propertyName: string) => void = (
-      target: unknown,
-      propertyName: string,
-    ): void => {
-      const list: Array<string> = columnsByTarget.get(target) || [];
-      list.push(propertyName);
-      columnsByTarget.set(target, list);
-    };
-
-    for (const column of getMetadataArgsStorage().columns) {
-      record(column.target, column.propertyName);
-    }
-
-    for (const relation of getMetadataArgsStorage().relations) {
-      record(relation.target, relation.propertyName);
-    }
-
+  test("all models are no-arg constructible", () => {
     const constructFailures: Array<string> = [];
-    const missingKeys: Array<string> = [];
 
     for (const modelType of AllModelTypes) {
-      let instance: BaseModel | null = null;
-
       try {
-        instance = new modelType();
+        new modelType();
       } catch (err) {
         constructFailures.push(`${modelType.name}: ${(err as Error).message}`);
-        continue;
-      }
-
-      const ownKeys: Set<string> = new Set(Object.keys(instance));
-
-      // inherited columns count too, so walk the constructor chain
-      let ctor: unknown = modelType;
-
-      while (ctor && ctor !== Function.prototype) {
-        for (const propertyName of columnsByTarget.get(ctor) || []) {
-          if (!ownKeys.has(propertyName)) {
-            missingKeys.push(`${modelType.name}.${propertyName}`);
-          }
-        }
-
-        ctor = Object.getPrototypeOf(ctor);
       }
     }
 
     expect(constructFailures).toEqual([]);
-    expect(missingKeys).toEqual([]);
     expect(AllModelTypes.length).toBeGreaterThan(400);
   });
 });

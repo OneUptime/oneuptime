@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -17,12 +16,12 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @EnableMCP()
@@ -72,10 +71,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/scheduled-maintenance-state-timeline"))
 @OwnedThrough("scheduledMaintenanceId", ScheduledMaintenance)
-@Entity({
-  name: "ScheduledMaintenanceStateTimeline",
-})
-@Index(["scheduledMaintenanceId", "startsAt"])
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
+@TimeOrderedIds()
 @TableMetadata({
   tableName: "ScheduledMaintenanceStateTimeline",
   icon: IconProp.List,
@@ -113,18 +115,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -148,7 +138,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -156,11 +145,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -193,18 +177,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     description: "Relation to Maintenance Event this resource belongs to",
     example: "c9d0e1f2-a3b4-5678-90ab-cdef01234567",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -228,18 +200,12 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Scheduled Maintenance ID",
     description: "ID of Scheduled Maintenance this resource belongs to",
     example: "c9d0e1f2-a3b4-5678-90ab-cdef01234567",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
@@ -273,18 +239,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -314,11 +268,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -358,18 +307,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     description: "The state the maintenance event changes to",
     example: "d0e1f2a3-b4c5-6789-01ab-cdef12345678",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenanceState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceStateId" })
   public scheduledMaintenanceState?: ScheduledMaintenanceState = undefined;
 
   @ColumnAccessControl({
@@ -400,18 +337,12 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
       Permission.EditScheduledMaintenanceStateTimeline,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Scheduled Maintenance State ID",
     description: "ID of the state the maintenance event changes to",
     example: "d0e1f2a3-b4c5-6789-01ab-cdef12345678",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceStateId?: ObjectID = undefined;
 
@@ -458,11 +389,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     defaultValue: StatusPageSubscriberNotificationStatus.Pending,
     example: "Success",
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    default: StatusPageSubscriberNotificationStatus.Pending,
-  })
   public subscriberNotificationStatus?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -497,10 +423,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     example:
       "Maintenance notification sent to 152 subscribers. Scheduled maintenance window: 2024-01-16 02:00-04:00 UTC",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public subscriberNotificationStatusMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -531,10 +453,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     description: "Should subscribers be notified about this state change?",
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public shouldStatusPageSubscribersBeNotified?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -551,7 +469,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -562,14 +479,8 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     description: "Are owners notified of state change?",
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isOwnerNotified?: boolean = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -598,14 +509,8 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     example: "2024-01-16T04:00:00.000Z",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public endsAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -640,11 +545,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     description:
       "When did this status change? Correct this when the recorded time is wrong - every measurement derived from this timeline is recomputed from the corrected value.",
     example: "2024-01-16T02:00:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public startsAt?: Date = undefined;
 }

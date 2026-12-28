@@ -94,7 +94,7 @@ Hvis du vil have vellykkede forespørgsler vist som OK, skal du tilføje en trac
 ## Sådan evalueres den
 
 - **Hvert minut.** En trace-monitor tjekkes ikke af sonder, så den har intet interval at angive og ingen side **Sonder og interval**.
-- **Ét tal pr. evaluering.** Monitoren tæller de spans, der matcher alle filtre og startede inden for **Tidsvindue** før evalueringen. Med **Seneste 5 minutter** kigger hver evaluering fem minutter tilbage, så vinduerne for på hinanden følgende evalueringer overlapper.
+- **Ét tal pr. evaluering.** Monitoren tæller de spans, der matcher alle filtre og startede inden for **Tidsvindue** før evalueringen. Med **Seneste 5 minutter** kigger hver evaluering fem minutter tilbage, så vinduerne for på hinanden følgende evalueringer overlapper. Et span tæller efter, hvornår det startede, men ankommer først, når det er slut: Vælg et vindue, der er længere end de langsomste anmodninger, du vil opdage.
 - **Ingen spans er et antal på 0.** En tjeneste, der holder op med at sende traces, giver 0, og det er det, **Forespørgsler udebliver** leder efter.
 - **OneUptimes egen nedetid er ikke stilhed.** Så længe tidsvinduet rummer tid, hvor OneUptime selv ikke modtog data (det genstartede, blev opgraderet eller indhentede et efterslæb), venter tjekket: statussen ændres ikke, og ingen hændelse eller advarsel åbnes eller løses. Se [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterier fra top til bund.** Det første kriterium, der matcher, afgør det, så sæt det alvorligste øverst.
@@ -107,7 +107,7 @@ Når **Gruppér efter attributter** er angivet, tæller monitoren de matchende s
 
 En enhed, der holder op med at sende spans, efterlader intet span i vinduet at danne en gruppe af. Derfor tæller en grupperet monitor, hvis regel også kan matche ved nul spans, såsom **Færre end** `1`, også hver gruppe, der sendte spans i ugen før vinduet og ingen i det, som 0. En gruppe, der har været stille i længere end den uge, falder ud, og dens advarsel løses.
 
-Når ingen af grupperne sender et span, er hele appen blevet stille, ikke én enhed: ingen gruppe advarer, og de åbne advarsler forbliver åbne, indtil der ankommer spans. En ugrupperet monitor, såsom **App Stopped Reporting**, advarer om det. Højst 100 grupper vurderes i ét tjek, de stille først.
+Når ingen af grupperne sender et span, er hele appen blevet stille, ikke én enhed: ingen gruppe advarer, og de åbne advarsler forbliver åbne, indtil der ankommer spans. En ugrupperet monitor, såsom **App Stopped Reporting**, advarer om det. Hver gruppe vurderes ved hvert tjek, op til 10.000, der har sendt spans, og 10.000, der er blevet stille. Er der flere, åbnes eller løses intet for resten ved det tjek, og monitorens log siger, hvor mange de er: indsnævr monitorens filtre, eller gruppér efter attributter med færre værdier.
 
 ## Kriterier
 
@@ -124,7 +124,7 @@ En trace-monitors kriterier har én **Filtertype**: **Antal spans**, antallet af
 | **Unormalt lav** | under det interval |
 | **Unormal** | uden for det interval, i begge retninger |
 
-Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. OneUptime omregner antallet til en rate pr. minut og sammenligner den med vinduer af samme længde omkring samme tidspunkt i tidligere uger, så langt tilbage som **Baseline-vindue** rækker; det, der sker nu, indgår aldrig i sammenligningen. Baselinen dækker kun monitorens tjenester og span-statusser: dens filtre på span-navn og attributter indgår ikke. Minutter uden spans tæller også med, så en tjeneste, der ofte er stille, ikke regnes for usædvanligt lav, fordi den er stille. Et vindue regnes kun for usædvanligt højt i forhold til de vinduer, der indeholdt spans, og kun med mindst 20, 10 eller 5 spans ved følsomheden Lav, Middel eller Høj, så hverken et jobs sædvanlige udbrud eller en stille tjenestes første få spans udløser det. Indtil monitorens tjenester har to ugers historik, er kriteriet stadig ved at lære og udløses ikke.
+Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. OneUptime omregner antallet til en rate pr. minut og sammenligner den med vinduer af samme længde omkring samme tidspunkt i tidligere uger, så langt tilbage som **Baseline-vindue** rækker; det, der sker nu, indgår aldrig i sammenligningen. Baselinen tæller med alle monitorens filtre, også dens filtre på span-navn og attributter. En monitor med et af dem har brug for mere end to ugers gemte spans: gemmes de kortere, bliver kriteriet ved med at lære og udløses aldrig. Minutter uden spans tæller også med, så en tjeneste, der ofte er stille, ikke regnes for usædvanligt lav, fordi den er stille. Et vindue regnes kun for usædvanligt højt i forhold til de vinduer, der indeholdt spans, og kun med mindst 20, 10 eller 5 spans ved følsomheden Lav, Middel eller Høj, så hverken et jobs sædvanlige udbrud eller en stille tjenestes første få spans udløser det. Indtil monitorens tjenester har to ugers historik, er kriteriet stadig ved at lære og udløses ikke.
 
 En trace-monitor, der er oprettet i Opret monitor, starter med reglen for det, du valgte under **Hvad skal denne monitor fortælle dig om?**:
 
@@ -133,7 +133,7 @@ En trace-monitor, der er oprettet i Opret monitor, starter med reglen for det, d
 | **For mange fejlede forespørgsler** | **Span-status** **Fejl**, **Mere end** `10` i **Seneste 5 minutter** | Opretter en advarsel, som løser sig selv |
 | **Forespørgsler udebliver** | **Præcis** `0` i **Seneste 10 minutter** | Erklærer en hændelse, som løser sig selv |
 
-En trace-monitor, der er oprettet via API'et eller Terraform uden kriterier, starter med disse kriterier:
+En trace-monitor, der er oprettet via API'et eller Terraform, har kun de kriterier, du giver den. Uden kriterier bliver den aldrig vurderet og forbliver i den status, den startede i. Disse to er en begyndelse:
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ At registrere en undtagelse ændrer ikke et spans status. Filtrér på **Fejl**,
 :::
 
 :::details Et anomalikriterium udløses aldrig
-Det er stadig ved at lære: monitorens tjenester har endnu ikke to ugers historik inden for **Baseline-vindue**.
+Det er stadig ved at lære: monitorens tjenester har endnu ikke to ugers historik inden for **Baseline-vindue**, eller monitoren filtrerer på span-navn eller attribut, og dens spans gemmes ikke i mere end to uger. På en monitor med **Gruppér efter attributter** matcher anomalibetingelser aldrig; brug en tærskel der.
 :::
 
 ## Næste skridt

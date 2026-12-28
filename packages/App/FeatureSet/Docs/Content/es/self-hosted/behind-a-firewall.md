@@ -21,6 +21,7 @@ El envío nunca necesita acceso entrante: OneUptime se conecta hacia fuera con t
 | Alguien vincula su cuenta de Telegram | Telegram | Sí, o sondea Telegram y no permitas nada |
 | Alguien hace clic en un botón de un mensaje de Slack o Microsoft Teams | Slack o Microsoft | No: ninguno de los dos publica direcciones fijas |
 | WhatsApp informa de que un mensaje se entregó o se leyó | Meta | No: Meta no publica direcciones fijas |
+| El servicio de correo del servidor informa de que un correo rebotó, se marcó como spam o se entregó | Amazon SNS, SendGrid, Mailgun, Postmark o Resend | Solo donde el servicio de correo publica las direcciones desde las que envía |
 
 Un servidor autoalojado habla directamente con estos proveedores, nunca a través de los servidores de OneUptime, así que no hay ninguna lista de direcciones de OneUptime que permitir.
 
@@ -79,6 +80,10 @@ Cuando una persona de guardia pulsa 1 durante una llamada para reconocer el avis
 
 Las alertas y su reconocimiento no necesitan nada entrante. Meta envía los acuses de entrega y de lectura a `/api/notification/whatsapp/webhook`; sin ellos, el registro de WhatsApp de OneUptime no puede mostrar si un mensaje se entregó, se leyó o falló después de que Meta lo aceptara. Meta firma cada petición y no publica direcciones fijas.
 
+### Correo electrónico
+
+Enviar correo no necesita nada entrante. Para leer los rebotes y las quejas de spam, el servicio de correo del servidor los envía a `POST /api/notification/email/events/<mail service>`, como `/api/notification/email/events/sendgrid`; sin ellos, un correo que rebotó después de que el servicio de correo lo aceptara se queda en **Éxito** en el Registro de correos. Cada servicio de correo firma sus eventos, y OneUptime rechaza cualquier evento que no esté firmado con lo que guardaste: consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#leer-los-rebotes-y-las-quejas-de-spam).
+
 ### Slack y Microsoft Teams
 
 Los botones, los menús y los comandos de sus mensajes llaman a tu servidor desde direcciones que ninguno de los dos publica. Las rutas, y cómo publicarlas, están en [Integración con Slack](/docs/self-hosted/slack-integration) e [Integración con Microsoft Teams](/docs/self-hosted/microsoft-teams-integration).
@@ -86,6 +91,8 @@ Los botones, los menús y los comandos de sus mensajes llaman a tu servidor desd
 ## Próximos pasos
 
 :::cards
+- [Integración con Telegram](/docs/self-hosted/telegram-integration): Conecta un bot de Telegram con sondeo sin configuración o con un webhook.
+- [Integración con WhatsApp](/docs/self-hosted/whatsapp-integration): Conecta Meta WhatsApp Business con webhooks de entrega opcionales.
 - [Integración de Twilio](/docs/self-hosted/twilio-integration): SMS y llamadas a través de tu propia cuenta de Twilio.
 - [Notificaciones push](/docs/self-hosted/push-notifications): El relé de push, y a qué llegan tu servidor y los teléfonos.
 - [Visión general de las aplicaciones](/docs/mobile-desktop-apps/index): Conecta la aplicación OneUptime On-Call a tu servidor.

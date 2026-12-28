@@ -57,7 +57,7 @@ För att ändra eller ta bort en variabel senare öppnar du dialogrutan igen: ä
 
 ### Telemetry Attribute
 
-Ange **Attributnyckel**, till exempel `service.name`, `host.name` eller `k8s.namespace.name`; fältet föreslår nycklarna som din telemetri har. Väljaren erbjuder upp till 100 värden för den nyckeln, lästa från dina mätvärden från det senaste dygnet, så en ny tjänst dyker upp i den utan att du redigerar instrumentpanelen.
+Ange **Attributnyckel**, till exempel `service.name`, `host.name` eller `k8s.namespace.name`; fältet föreslår nycklarna som din telemetri har. Väljaren erbjuder värdena för den nyckeln, lästa från dina mätvärden från det senaste dygnet, så en ny tjänst dyker upp i den utan att du redigerar instrumentpanelen. Den visar de första 100 efter namn; skriv en del av ett namn för att hitta de andra.
 
 Det här är den vanligaste källan, eftersom den inte behöver någon egen lista: värdena är de som du redan skickar.
 

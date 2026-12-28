@@ -189,14 +189,14 @@ describe("an update's dialog", () => {
         3,
       );
 
-      expect(screen.getByTestId("modal-description")).toHaveTextContent(
+      expect(screen.getByTestId("side-over-description")).toHaveTextContent(
         expected,
       );
       expect(screen.getAllByText(wordIn(language, "Before"))).toHaveLength(3);
       expect(screen.getAllByText(wordIn(language, "After"))).toHaveLength(3);
       // The description that was empty before the change.
       expect(screen.getAllByText(wordIn(language, "empty"))).toHaveLength(1);
-      expect(screen.getByTestId("modal-footer-close-button")).toHaveTextContent(
+      expect(screen.getByTestId("side-over-footer")).toHaveTextContent(
         wordIn(language, "Close"),
       );
 
@@ -333,7 +333,7 @@ describe("a created, deleted or downloaded entry's dialog", () => {
         ],
       });
 
-      expect(screen.getByTestId("modal-description")).toHaveTextContent(
+      expect(screen.getByTestId("side-over-description")).toHaveTextContent(
         wordIn(language, description),
       );
 
@@ -357,7 +357,7 @@ describe("a created, deleted or downloaded entry's dialog", () => {
     drawDialog({ language: "de", action: "Update", changes: THREE_CHANGES });
 
     expect(
-      within(screen.getByTestId("modal-description")).getByText(
+      within(screen.getByTestId("side-over-description")).getByText(
         "3 Felder geändert",
       ),
     ).toBeInTheDocument();
@@ -370,7 +370,7 @@ describe("a session's dialog", () => {
     (language: string) => {
       drawDialog({ language, action: "SignIn", changes: SESSION_SIGN_IN });
 
-      expect(screen.getByTestId("modal-description")).toHaveTextContent(
+      expect(screen.getByTestId("side-over-description")).toHaveTextContent(
         wordIn(language, AUDIT_LOG_CHANGES_DESCRIPTIONS.signIn),
       );
 
@@ -404,7 +404,7 @@ describe("a session's dialog", () => {
     (language: string) => {
       drawDialog({ language, action: "SessionTimeout", changes: [] });
 
-      expect(screen.getByTestId("modal-description")).toHaveTextContent(
+      expect(screen.getByTestId("side-over-description")).toHaveTextContent(
         wordIn(language, AUDIT_LOG_CHANGES_DESCRIPTIONS.sessionEnd),
       );
       expect(

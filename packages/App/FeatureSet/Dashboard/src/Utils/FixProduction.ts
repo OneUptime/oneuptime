@@ -87,6 +87,56 @@ export const FIX_PRODUCTION_CHECK_LABELS: Record<
       "Not verified as applied",
     ),
   },
+  // Slow code found in a service's profiles (#13177).
+  [FixProductionCheck.Profile]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey("Faster in production"),
+    [FixProductionStatus.Regressed]: translationKey("Still slow after the fix"),
+  },
+  // Log issues: error log patterns, noisy logs, missing logging (#13177).
+  [FixProductionCheck.LogPattern]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey("Fixed in production"),
+    [FixProductionStatus.Regressed]: translationKey(
+      "Still happening after the fix",
+    ),
+  },
+  // Metric health: cardinality, histogram buckets, missing metrics, drift (#13177).
+  [FixProductionCheck.MetricHealth]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey("Improved in production"),
+    [FixProductionStatus.Regressed]: translationKey(
+      "No improvement after the fix",
+    ),
+  },
+  // Frontend RUM UX regressions: frustration, Web Vitals, funnels (#13208).
+  [FixProductionCheck.RumUx]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey("Improved in production"),
+    [FixProductionStatus.Regressed]: translationKey(
+      "No improvement after the fix",
+    ),
+  },
+  // FinOps-to-Code right-sizing verification (#13211).
+  [FixProductionCheck.CostOptimization]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey(
+      "Savings verified in production",
+    ),
+    [FixProductionStatus.Regressed]: translationKey(
+      "Cost or reliability regressed",
+    ),
+  },
+  // Self-improving AI app golden-eval & prompt/tool/routing verification (#13210).
+  [FixProductionCheck.LlmQuality]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey(
+      "AI quality improved in production",
+    ),
+    [FixProductionStatus.Regressed]: translationKey(
+      "AI quality or latency regressed",
+    ),
+  },
 };
 
 // The fields of a verdict its words are chosen by.
@@ -106,4 +156,46 @@ export function getFixProductionVerdictTone(
   production: FixProductionWords,
 ): AITaskTone {
   return getFixProductionTone(production.status);
+}
+
+export interface RegressedFixActionsState {
+  showActions: boolean;
+  showRevertAction: boolean;
+  showRound2Action: boolean;
+}
+
+/*
+ * Whether a FixProductionVerdict card should display regressed-fix actions
+ * (Open Revert PR / Try Round-2 Fix): only on full (non-compact) cards for
+ * regressed AI fix PRs that carry their pullRequestId.
+ */
+export function getRegressedFixActionsState(data: {
+  status: FixProductionStatus;
+  pullRequestId?: string | undefined;
+  canRevert?: boolean | undefined;
+  revertPullRequestUrl?: string | undefined;
+  revertAiRunId?: string | undefined;
+  isCompact?: boolean | undefined;
+}): RegressedFixActionsState {
+  if (
+    data.isCompact ||
+    data.status !== FixProductionStatus.Regressed ||
+    !data.pullRequestId
+  ) {
+    return {
+      showActions: false,
+      showRevertAction: false,
+      showRound2Action: false,
+    };
+  }
+
+  const showRevertAction: boolean = Boolean(
+    data.revertPullRequestUrl || data.revertAiRunId || data.canRevert !== false,
+  );
+
+  return {
+    showActions: true,
+    showRevertAction,
+    showRound2Action: true,
+  };
 }

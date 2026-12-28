@@ -57,7 +57,7 @@ Die **Quelle** entscheidet, woher die Werte einer Variablen kommen und welche Wi
 
 ### Telemetry Attribute
 
-Legen Sie den **Attributschlüssel** fest, etwa `service.name`, `host.name` oder `k8s.namespace.name`; das Feld schlägt die Schlüssel vor, die Ihre Telemetrie trägt. Die Auswahl bietet bis zu 100 Werte dieses Schlüssels an, gelesen aus Ihren Metriken des letzten Tages, sodass ein neuer Dienst darin auftaucht, ohne dass Sie das Dashboard bearbeiten.
+Legen Sie den **Attributschlüssel** fest, etwa `service.name`, `host.name` oder `k8s.namespace.name`; das Feld schlägt die Schlüssel vor, die Ihre Telemetrie trägt. Die Auswahl bietet die Werte dieses Schlüssels an, gelesen aus Ihren Metriken des letzten Tages, sodass ein neuer Dienst darin auftaucht, ohne dass Sie das Dashboard bearbeiten. Sie zeigt die ersten 100 nach Namen; geben Sie einen Teil eines Namens ein, um die übrigen zu finden.
 
 Das ist die häufigste Quelle, weil sie keine eigene Liste braucht: Die Werte sind die, die Sie ohnehin senden.
 

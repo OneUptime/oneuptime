@@ -7,6 +7,14 @@ const VIEWPORT: { width: number; height: number } = {
   height: 1000,
 };
 
+/*
+ * INCOMING_CALL_POLICIES_FIXTURE_PORT moves the fixture off 4214: the
+ * server and this config alike
+ * (Tests/Ops/E2EConfigsReadTheirFixturePorts.test.js).
+ */
+const port: string =
+  process.env["INCOMING_CALL_POLICIES_FIXTURE_PORT"] || "4214";
+
 export default defineConfig({
   testDir: "./IncomingCallPolicies",
   testMatch: "**/*.spec.ts",
@@ -25,7 +33,7 @@ export default defineConfig({
     },
   ],
   use: {
-    baseURL: "http://127.0.0.1:4214",
+    baseURL: `http://127.0.0.1:${port}`,
     timezoneId: "UTC",
     locale: "en-GB",
     trace: "retain-on-failure",
@@ -34,7 +42,7 @@ export default defineConfig({
   webServer: {
     command: "node IncomingCallPolicies/Fixture/server.js",
     cwd: path.resolve(__dirname),
-    url: "http://127.0.0.1:4214",
+    url: `http://127.0.0.1:${port}`,
     timeout: 300000,
     reuseExistingServer: false,
   },

@@ -87,8 +87,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Ogni job etichetta le sue serie con `scrape_endpoint: <endpoint>`**, così OneUptime sa di quali oggetti un batch è l'elenco completo: è così che un oggetto eliminato esce dall'inventario. Lascia le etichette come sono fornite.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **La latenza per volume e per host mantiene tre dimensioni** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); una regola di `metric_relabel_configs` scarta la ripartizione per QoS, coda, SAN e tempo di servizio, che moltiplica il numero di serie di un array grande. La ripartizione per l'intero array viene mantenuta.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **Nessun `send_batch_max_size`.** OneUptime ricostruisce l'inventario da un'intera raccolta, quindi il processor `batch` non ne divide mai una.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **Nessun limite di dimensione del batch (`max_size: 0`).** OneUptime ricostruisce l'inventario da un'intera raccolta, quindi `sending_queue.batch` dell'esportatore non ne divide mai una.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "Questo è l'`otel-collector-config.yaml` completo che l'agente esegue; il file `.env` fornisce i valori `${env:...}`:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

@@ -23,25 +23,56 @@ never offered, a viewer who reads statuses but cannot move them, a project with
 no incidents yet, a phone-width screen (tiles without captions), a tablet (two
 tiles to a line, each caption whole), dark mode and German (the rows fit the
 card at 1280px), the title taking the room a fitting table has, and a refused
-move's reason wrapping inside its row. On the incident's page: the status and
-owners at the top of the card, **Write Postmortem** with **Start from
-Template** and **Generate with AI** beside it as white bordered buttons while
-nothing is written (stacked at full width on a phone; for a viewer, Write
-Postmortem alone, locked, with why under it, and no Add owners),
-**Edit Postmortem Note** with the two folded into the **⋯** once it is, and
-the status moved from the card. **Add owners**, beside the owners or beside
-"No owners yet." (`owners=none`), opens the Add owners list right there: a
-pick writes the incident's owner row, the card names it at once and the list
-stays open; `fail=owner-add` says why in the list; the list is whole on a
-phone. On the settings page: the statuses in order
+move's reason wrapping inside its row. On the incident's page, the postmortem written together (#12070): the
+status, owners and the facts it is written from (severity, when it started,
+time to acknowledge and to resolve, how long it lasted) at the top of the
+card; the live postmortem in the real editor, over an in-memory copy of the
+server's shared document (`Fixture/LiveDocument.js`, in place of the
+realtime connection); the comment threads beside it, the one on words
+highlighted in it; **Version History** comparing a version with the
+postmortem now and restoring one; and, while nothing is written, **Start
+with**'s Postmortem Sections, Apply Template and Generate with AI as white
+bordered buttons, and no discussion beside it until **Comments** asks for
+one. Selected words bring the menu over them (bold, italic, strikethrough,
+code, link, Comment) in place of a toolbar. A link (#13701): a click shows the
+card under it, whose address opens it in a new tab, cut loose from the page,
+beside **Edit Link** and **Remove Link**; Ctrl+click (⌘+click on a Mac), a
+middle click or Alt+Enter opens it at once; a viewer opens it with a click.
+`collaborator=bob` has Bob Jones join: his picture shows
+beside the save status, his cursor in his colour with his name, and the
+sentence he types arrives as he types it. Words selected and **Comment**
+pressed open a thread on them; `@` lists the project's people; `/` lists the
+blocks, the incident's timeline first, which goes in as a table of its state
+changes and notes. A viewer (`role=viewer`) reads it all, View only, with no
+toolbar. **Add owners**, beside the owners or beside "No owners yet."
+(`owners=none`), opens the Add owners list right there: a pick writes the
+incident's owner row, the card names it at once and the list stays open;
+`fail=owner-add` says why in the list; the list is whole on a phone. The
+status moves from its pill, and the page fits a phone, dark mode and German.
+**Full Screen** (#12705) puts the postmortem alone over the window, under a
+bar that names the incident and keeps who is there, the saving, the comments
+and the **⋯**: what is typed full screen is saved for everyone; Esc typed in
+the postmortem brings it back to the page, the caret still in it, and an Esc
+that closes the `/` list or the **⋯** does only that; **Exit Full Screen**
+hands the focus back to **Full Screen**; the page behind is covered and
+inert; the comments stay beside the postmortem as it scrolls; the words
+being read stay where they were on the screen, going in and coming out; a
+viewer reads it full screen too; and it fits a phone and dark mode.
+On the settings page: the statuses in order
 with what each counts as, the built-in ones marked on their name's line, a
 status of the project's own and an archived one.
 
 Screenshots are saved under `output/playwright/postmortems-ui/` at the
 repository root: `list.png`, `list-not-started.png`, `row-status-menu.png`,
 `bulk-dialog.png`, `list-empty.png`, `list-phone.png`, `list-dark.png`,
-`list-german.png`, `tab-written.png`, `tab-empty.png`, `tab-empty-phone.png`,
-`tab-write-dialog.png`, `tab-phone.png`, `tab-owners-add-list.png`,
+`list-german.png`, `tab-written.png`, `tab-live-collaboration.png`,
+`tab-selection-menu.png`, `tab-link-card.png`, `tab-comment.png`,
+`tab-mention.png`,
+`tab-slash-menu.png`, `tab-history.png`, `tab-full-screen.png`,
+`tab-full-screen-slash-menu.png`, `tab-full-screen-scrolled.png`,
+`tab-full-screen-phone.png`, `tab-full-screen-dark.png`,
+`tab-empty.png`, `tab-phone.png`, `tab-dark.png`, `tab-german.png`,
+`tab-owners-add-list.png`,
 `tab-owners-added.png`, `tab-owners-add-list-phone.png`, `settings.png` and
 `settings-custom.png`. The records in them
 are made up. These screenshots verify the production UI; they do not

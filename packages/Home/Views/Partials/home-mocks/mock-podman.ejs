@@ -1,0 +1,264 @@
+<%#
+  A rootless Podman host's overview page in the Dashboard: podman-edge-02
+  reporting Healthy with 11 rootless containers on RHEL 9.4, five golden
+  metric tiles, synced Avg CPU & Peak Memory sparklines with 100% uptime,
+  and top CPU and memory consumers side by side.
+-%>
+<%
+  const specChips = [
+    '11 containers',
+    'Linux',
+    'RHEL 9.4 · Podman 5.2 (rootless)',
+  ];
+
+  const goldenTiles = [
+    {
+      title: 'Avg CPU',
+      value: '26%',
+      sublabel: 'across containers',
+      percent: 26,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-blue-50 text-blue-600 ring-blue-200',
+      icon: 'M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z',
+    },
+    {
+      title: 'Peak CPU',
+      value: '54%',
+      sublabel: 'busiest container',
+      percent: 54,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-sky-50 text-sky-600 ring-sky-200',
+      icon: 'M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z',
+    },
+    {
+      title: 'Avg Memory',
+      value: '48%',
+      sublabel: 'of limit or host memory',
+      percent: 48,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-violet-50 text-violet-600 ring-violet-200',
+      icon: 'M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375',
+    },
+    {
+      title: 'Peak Memory',
+      value: '71%',
+      sublabel: 'hottest container',
+      percent: 71,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-amber-50 text-amber-600 ring-amber-200',
+      icon: 'M15.362 5.214A8.252 8.252 0 0112 21 8.25 8.25 0 016.038 7.048 8.287 8.287 0 009 9.6a8.983 8.983 0 013.361-6.867 8.21 8.21 0 003 2.48z',
+    },
+    {
+      title: 'Processes',
+      value: '129',
+      sublabel: 'incl. threads',
+      percent: null,
+      bar: '',
+      iconBg: 'bg-slate-50 text-slate-600 ring-slate-200',
+      icon: 'M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25H12',
+    },
+  ];
+
+  const topCpu = [
+    { name: 'api-edge-gw', pct: 54, bar: 'bg-blue-500', detail: '1.08 cores' },
+    { name: 'catalog-cache', pct: 31, bar: 'bg-blue-500', detail: '0.62 cores' },
+    { name: 'envoy-sidecar', pct: 19, bar: 'bg-blue-500', detail: '0.38 cores' },
+    { name: 'otel-collector', pct: 12, bar: 'bg-blue-500', detail: '0.24 cores' },
+  ];
+
+  const topMem = [
+    { name: 'catalog-cache', pct: 71, bar: 'bg-amber-500', detail: '1.42 / 2.0 GiB', valueTone: 'font-semibold text-amber-700' },
+    { name: 'api-edge-gw', pct: 52, bar: 'bg-violet-500', detail: '532 / 1024 MiB', valueTone: 'text-gray-700' },
+    { name: 'postgres-replica', pct: 44, bar: 'bg-violet-500', detail: '1.76 / 4.0 GiB', valueTone: 'text-gray-700' },
+    { name: 'envoy-sidecar', pct: 18, bar: 'bg-emerald-500', detail: '92 / 512 MiB', valueTone: 'text-gray-700' },
+  ];
+
+  const chevron = 'M8.25 4.5l7.5 7.5-7.5 7.5';
+-%>
+<div role="img" aria-label="OneUptime Podman host overview for podman-edge-02 (podman-edge-02.acme.internal): Connected and Healthy, 11 containers on Linux RHEL 9.4 running rootless Podman 5.2. Golden metrics show 26% Avg CPU, 54% Peak CPU, 48% Avg Memory, 71% Peak Memory and 129 processes. Container resource usage shows 100% uptime with synced Avg CPU and Peak Memory sparklines, alongside Top CPU Consumers and Top Memory Consumers.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[11.5px] text-gray-500">
+        <span>Project</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span>Podman</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span class="font-medium text-gray-700">podman-edge-02</span>
+      </div>
+
+      <!-- Resource Hero -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="bg-gradient-to-br from-sky-50 via-white to-white px-4 py-3.5">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 items-start gap-3">
+              <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-sky-50 text-sky-600 ring-1 ring-inset ring-sky-200">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" /></svg>
+              </span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[15px] font-semibold text-gray-950">podman-edge-02</span>
+                  <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected
+                  </span>
+                  <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>Healthy
+                  </span>
+                </div>
+                <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500">
+                  <span class="font-mono text-gray-600">podman-edge-02.acme.internal</span>
+                  <span class="text-gray-300">·</span>
+                  <span>Last seen 7 seconds ago</span>
+                </p>
+              </div>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+                Auto-refresh: 30s
+              </span>
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                Past 1 hour
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 border-t border-gray-100 bg-gray-50/60 px-4 py-2">
+          <% specChips.forEach(function (chip) { -%>
+          <span class="rounded-md bg-white px-2 py-0.5 text-[10.5px] font-medium text-gray-700 ring-1 ring-inset ring-gray-200"><%= chip %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 5 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-5 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white p-3">
+          <div class="flex items-center justify-between gap-1">
+            <span class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.title %></span>
+            <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md ring-1 ring-inset <%= tile.iconBg %>">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tile.icon %>" /></svg>
+            </span>
+          </div>
+          <p class="mt-2 text-[18px] font-semibold leading-none tabular-nums text-gray-950"><%= tile.value %></p>
+          <p class="mt-1 truncate text-[10px] text-gray-500"><%= tile.sublabel %></p>
+          <% if (tile.percent !== null) { -%>
+          <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.bar %>" style="width: <%= tile.percent %>%;"></div>
+          </div>
+          <% } else { -%>
+          <div class="mt-2.5 flex items-center gap-1.5 text-[9.5px] text-gray-400">
+            <span class="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500"></span>All rootless
+          </div>
+          <% } -%>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Container resource usage (compact 2-chart row) -->
+      <div class="mt-3 rounded-xl border border-gray-200 bg-white px-4 py-3">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Container resource usage</p>
+            <p class="text-[10px] text-gray-400">Synced across all 11 containers · Past 1 hour</p>
+          </div>
+          <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+            <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>100% uptime
+          </span>
+        </div>
+        <div class="mt-2.5 grid grid-cols-2 gap-3">
+          <div class="rounded-lg border border-gray-100 bg-gray-50/50 px-3 py-2">
+            <div class="flex items-center justify-between text-[10.5px]">
+              <span class="inline-flex items-center gap-1.5 font-medium text-gray-700"><span class="h-2 w-2 rounded-full bg-blue-500"></span>Avg CPU</span>
+              <span class="font-mono font-semibold tabular-nums text-gray-900">26%</span>
+            </div>
+            <svg class="mt-1.5 h-[56px] w-full" viewBox="0 0 260 60" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="podmanMockCpuGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.2" />
+                  <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              <line x1="0" y1="20" x2="260" y2="20" stroke="#e5e7eb" stroke-dasharray="2,3" stroke-width="1" />
+              <line x1="0" y1="40" x2="260" y2="40" stroke="#e5e7eb" stroke-dasharray="2,3" stroke-width="1" />
+              <path d="M0,42 L26,38 L52,41 L78,35 L104,37 L130,33 L156,36 L182,31 L208,35 L234,33 L260,34 L260,60 L0,60 Z" fill="url(#podmanMockCpuGrad)" />
+              <polyline fill="none" stroke="#3b82f6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,42 26,38 52,41 78,35 104,37 130,33 156,36 182,31 208,35 234,33 260,34" />
+            </svg>
+          </div>
+          <div class="rounded-lg border border-gray-100 bg-gray-50/50 px-3 py-2">
+            <div class="flex items-center justify-between text-[10.5px]">
+              <span class="inline-flex items-center gap-1.5 font-medium text-gray-700"><span class="h-2 w-2 rounded-full bg-violet-500"></span>Peak Memory</span>
+              <span class="font-mono font-semibold tabular-nums text-amber-700">71%</span>
+            </div>
+            <svg class="mt-1.5 h-[56px] w-full" viewBox="0 0 260 60" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="podmanMockMemGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.18" />
+                  <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              <line x1="0" y1="20" x2="260" y2="20" stroke="#e5e7eb" stroke-dasharray="2,3" stroke-width="1" />
+              <line x1="0" y1="40" x2="260" y2="40" stroke="#e5e7eb" stroke-dasharray="2,3" stroke-width="1" />
+              <path d="M0,25 L26,24 L52,23 L78,22 L104,23 L130,21 L156,20 L182,19 L208,18 L234,18 L260,17 L260,60 L0,60 Z" fill="url(#podmanMockMemGrad)" />
+              <polyline fill="none" stroke="#8b5cf6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,25 26,24 52,23 78,22 104,23 130,21 156,20 182,19 208,18 234,18 260,17" />
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom 2-column row: Top CPU & Top Memory Consumers -->
+      <div class="mt-3 grid grid-cols-2 gap-3">
+        <!-- Top CPU Consumers -->
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+            <p class="text-[12px] font-semibold text-gray-950">Top CPU Consumers</p>
+            <span class="text-[10px] text-gray-400">By limit share</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% topCpu.forEach(function (ctr) { -%>
+            <div class="px-4 py-2">
+              <div class="flex items-center justify-between gap-2 text-[11px]">
+                <span class="truncate font-mono font-medium text-gray-900"><%= ctr.name %></span>
+                <span class="flex-none font-mono text-[10px] tabular-nums text-gray-700"><%= ctr.pct %>%</span>
+              </div>
+              <div class="mt-1 flex items-center gap-2">
+                <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full <%= ctr.bar %>" style="width: <%= ctr.pct %>%;"></div>
+                </div>
+                <span class="flex-none font-mono text-[9.5px] tabular-nums text-gray-400"><%= ctr.detail %></span>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Top Memory Consumers -->
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+            <p class="text-[12px] font-semibold text-gray-950">Top Memory Consumers</p>
+            <span class="text-[10px] text-gray-400">By limit share</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% topMem.forEach(function (ctr) { -%>
+            <div class="px-4 py-2">
+              <div class="flex items-center justify-between gap-2 text-[11px]">
+                <span class="truncate font-mono font-medium text-gray-900"><%= ctr.name %></span>
+                <span class="flex-none font-mono text-[10px] tabular-nums <%= ctr.valueTone %>"><%= ctr.pct %>%</span>
+              </div>
+              <div class="mt-1 flex items-center gap-2">
+                <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full <%= ctr.bar %>" style="width: <%= ctr.pct %>%;"></div>
+                </div>
+                <span class="flex-none font-mono text-[9.5px] tabular-nums text-gray-400"><%= ctr.detail %></span>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

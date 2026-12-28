@@ -14,7 +14,7 @@ import {
   ServiceMonitorDefaultMissing,
   ServiceMonitorDefaults,
   pickServiceMonitorDefaults,
-} from "Common/Utils/GuidedSetup/ServiceMonitorRecords";
+} from "Common/Utils/GuidedSetup/ServiceMonitorDefaults";
 
 /*
  * Why a member whose role may not create monitors cannot add the

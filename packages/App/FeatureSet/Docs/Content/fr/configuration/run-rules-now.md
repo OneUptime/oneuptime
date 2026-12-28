@@ -17,6 +17,7 @@ flowchart TB
 - **Règles d'étiquettes** et **Règles de propriétaire**, pour chaque ressource qui en a : moniteurs, incidents, épisodes d'incident, alertes, épisodes d'alerte, événements de maintenance, pages de statut, services, hôtes, clusters Kubernetes, hôtes Docker, clusters Docker Swarm, hôtes Podman, clusters Proxmox, clouds OpenStack, vCenter VMware, pools XCP-ng, clusters Ceph, baies de stockage, bases de données, magasins de données, tables, pipelines, files d'attente, flottes IoT, fonctions serverless, ressources cloud, applications RUM, tableaux de bord, politiques d'astreinte, plannings d'astreinte, politiques d'appels entrants, flux de travail, runbooks, équipements réseau et SLO.
 - **Règles de confidentialité**, pour les incidents, les alertes, les épisodes d'incident et les épisodes d'alerte.
 - **Règles de moniteurs** sur une page de statut. Elles resynchronisent déjà la page chaque fois qu'une règle est enregistrée ; en exécuter une la resynchronise immédiatement.
+- **Règles de groupes de moniteurs** sur une page de statut, lorsque le projet a activé les groupes de moniteurs. Comme les règles de moniteurs, elles resynchronisent la page chaque fois qu'une règle est enregistrée ; en exécuter une la resynchronise immédiatement.
 - **Règles de moniteurs** sur un SLO. Elles resynchronisent déjà le SLO chaque fois qu'une règle est enregistrée ; en exécuter une resynchronise immédiatement les moniteurs du SLO. Voir [Moniteurs et règles de moniteurs](/docs/slo/monitor-rules).
 
 Les règles qui déclenchent une action au lieu de décrire une ressource (**Règles d'astreinte**, **Règles de runbook**, **Règles IA** et **Règles de regroupement**) ne peuvent pas être exécutées sur des enregistrements existants. Les exécuter appellerait des personnes, lancerait des runbooks, démarrerait des corrections ou réorganiserait des épisodes pour des incidents déjà terminés.
@@ -70,7 +71,7 @@ Sélectionnez des règles dans le tableau, ouvrez le menu des actions groupées 
 - **La règle est appliquée de la même façon qu'à la création**, y compris les étiquettes et les propriétaires hérités des moniteurs, hôtes et services d'un incident. Quand la ressource a un fil d'activité, le fil indique quelle règle l'a modifiée.
 - **Les règles désactivées ne s'exécutent pas.** Activez d'abord la règle.
 - **Les règles de moniteurs des pages de statut** ajoutent les moniteurs auxquels elles correspondent et retirent ceux qu'elles avaient ajoutés et auxquels elles ne correspondent plus. Les moniteurs ajoutés à la main à la page ne sont jamais touchés.
-- **Une seule exécution couvre jusqu'à 100 000 ressources.** Sur un projet plus grand, l'exécution s'arrête et l'indique ; exécutez de nouveau la règle pour continuer.
+- **Une seule exécution couvre jusqu'à 100 000 ressources.** Sur un projet plus grand, l'exécution s'y arrête et l'indique : choisissez **Continuer** dans la boîte de dialogue pour poursuivre avec le reste. Les règles lancées depuis le menu des actions groupées parcourent tout le projet.
 
 ## Étapes suivantes
 

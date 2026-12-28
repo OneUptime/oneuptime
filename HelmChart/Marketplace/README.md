@@ -15,7 +15,7 @@ Marketplace (`aws-eks-addon`), which buyers add from the EKS console. Nothing
 in it is billed; it is built, pushed and added here the same way.
 
 The billing itself is the Enterprise Edition's usage job
-(`ee/Server/Marketplace`): every 15 minutes it notes how many users the
+(`ee/Rust/ou-ee`): every 15 minutes it notes how many users the
 installation has, reports each hour to the marketplace at the most users seen,
 and the marketplace accepting the reports is what licenses the Enterprise
 features - no license key.
@@ -27,7 +27,8 @@ features - no license key.
 | `build.py`                 | Builds one edition: `python3 build.py --marketplace aws\|azure\|google-cloud\|aws-eks-addon --version X.Y.Z --out DIR`                                                                                                                                                                                  |
 | `images.json`              | The images every edition ships, by the key the chart resolves them by, with the third-party versions pinned                                                                                                                                                                                             |
 | `editions.json`            | Each marketplace's registry and its own settings. Replace a placeholder as soon as the portal shows the real value                                                                                                                                                                                      |
-| `mirror-images.sh`         | Copies an edition's images into its marketplace's registry (`crane`), and builds the ones Google gets built: PostgreSQL without gosu, which Google's vulnerability scan refuses (Docker Buildx)                                                                                                         |
+| `mirror-images.sh`         | Copies an edition's images into its marketplace's registry (`crane`), and builds the ones `BUILT_IMAGES` in `build.py` names (Docker Buildx): third-party Alpine datastores refreshed with `apk upgrade --no-cache` on Microsoft and Google Cloud (`alpine-upgrade.Dockerfile`), and PostgreSQL without `gosu` on Google Cloud (`google-cloud/postgres.Dockerfile`) |
+| `alpine-upgrade.Dockerfile`| Shared Dockerfile (`apk upgrade --no-cache`) used when mirroring third-party Alpine datastore images to Microsoft and Google Cloud |
 | `azure/`                   | The CNAB manifest template, the Azure portal's create experience and the ARM template                                                                                                                                                                                                                   |
 | `google-cloud/`            | The deployer's Dockerfile (`deployer.Dockerfile`, written out as `Dockerfile`), `schema.yaml`, the `Application` resource and its icon (`logo.png`), the tester, PostgreSQL's Dockerfile (`postgres.Dockerfile`), and the [user guide](google-cloud/README.md) Google's review requires                 |
 | `test_build.py`            | Unit tests of `build.py`                                                                                                                                                                                                                                                                                |
@@ -60,4 +61,4 @@ preview live (`azure-go-live`).
 
 How to release, test and submit each edition - and which steps only a
 maintainer may take - is in the runbook:
-[SELF_HOSTED_RELEASING.md](../../packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md).
+[self-hosted-marketplace.md](../../Docs/releasing/self-hosted-marketplace.md).

@@ -87,8 +87,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Varje jobb sätter etiketten `scrape_endpoint: <endpoint>` på sina serier**, så att OneUptime vet vilka objekt en batch är den fullständiga listan över: så försvinner ett borttaget objekt ur inventariet. Behåll etiketterna som de levereras.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **Latens per volym och per värd behåller tre dimensioner** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); en regel i `metric_relabel_configs` tar bort uppdelningen efter QoS, kö, SAN och tjänstetid, som mångdubblar antalet serier för en stor array. Uppdelningen för hela arrayen behålls.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **Ingen `send_batch_max_size`.** OneUptime bygger upp inventariet på nytt från en hel skrapning, så processorn `batch` delar aldrig upp en.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **Ingen övre gräns för batchstorlek (`max_size: 0`).** OneUptime bygger upp inventariet på nytt från en hel skrapning, så exportörens `sending_queue.batch` delar aldrig upp en.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "Det här är hela `otel-collector-config.yaml` som agenten kör; `.env`-filen ger värdena `${env:...}`:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

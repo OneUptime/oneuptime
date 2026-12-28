@@ -34,7 +34,7 @@ Connectez-vous en tant qu'administrateur principal et choisissez **Tableau de bo
 :::tabs
 @tab SAML
 - Cliquez sur **Ajouter un fournisseur SAML**.
-- Saisissez un **Nom**, l'**URL de connexion** et l'**Émetteur** de votre fournisseur d'identité, puis collez le **Certificat public**. Tout le reste est prérempli sous **Plus de champs** : la **Méthode de signature** (`RSA-SHA256`), la **Méthode de hachage** (`SHA256`) et une description (`Sign in with` suivi du nom). Ne les modifiez que si votre IdP l'exige. L'enregistrement ouvre la page du fournisseur.
+- Saisissez un **Nom**, l'**URL de connexion** et l'**Émetteur** de votre fournisseur d'identité, puis collez le **Certificat public**. Tout le reste est prérempli sous **Plus de champs** : la **Méthode de signature** (`RSA-SHA256`), la **Méthode de hachage** (`SHA256`) et une description (`Sign in with` suivi du nom). Ces deux méthodes ne sont qu'une note pour vous : chaque réponse indique comment elle est signée, et OneUptime la vérifie avec le certificat. L'enregistrement ouvre la page du fournisseur.
 @tab OpenID Connect
 - Cliquez sur **Ajouter un fournisseur OIDC**.
 - Saisissez un **Nom**, l'**URL de l'émetteur**, ainsi que l'**ID client** et le **Secret client** de l'application que vous avez enregistrée dans votre IdP. Coller l'URL de découverte de l'IdP dans **URL de l'émetteur** fonctionne aussi. Tout le reste est prérempli sous **Plus de champs** : l'**URL de découverte** (l'émetteur suivi de `/.well-known/openid-configuration`), les **Portées** (`openid email profile`), les noms de revendications `email` et `name`, et une description (`Sign in with` suivi du nom). Ne les modifiez que si votre IdP l'exige. L'enregistrement ouvre la page du fournisseur.

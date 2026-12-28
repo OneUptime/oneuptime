@@ -48,7 +48,7 @@ Varje nytt projekt börjar med tre larmtillstånd, i den här ordningen:
 | **Bekräftad**    | `2`     | `isAcknowledgedState` | `#ffbf53` | Någon tar hand om det, och larmningen upphör.   |
 | **Löst**         | `3`     | `isResolvedState`     | `#2ab57d` | Larmet är över och räknas inte längre som aktivt. |
 
-De tre flaggade tillstånden har taggen **Inbyggd** på inställningssidan. Du kan byta namn på dem, ge dem en annan färg och dra dem, men de behåller sin ordning, skapat före bekräftat före löst, och de kan inte tas bort: Deras **Ta bort** förblir låst och säger varför.
+De tre flaggade tillstånden har taggen **Inbyggd** på inställningssidan. Du kan byta namn på dem, ge dem en annan färg och dra dem, men de behåller sin ordning, skapat före bekräftat före löst, och de kan inte tas bort: Deras **Ta bort** förblir låst och säger varför. De behåller även sina flaggor: en ändring som skickas genom API:t, Terraform eller ett arbetsflöde och som skulle ta bort en flagga, eller ge den till ett andra tillstånd, avvisas med orsaken.
 
 ## Vad varje flagga gör
 
@@ -65,7 +65,7 @@ Ett tillstånd som du lägger till är ett steg som ditt team går igenom och so
 :::steps
 ### Öppna listan över tillstånd
 
-Gå till **Larm → Inställningar → Larmstatus**. Kortet **Larmstatusar** listar dina tillstånd i deras ordning. Varje rad visar färg och namn, vad ett larm i det **Räknas som**, och beskrivningen.
+Gå till **Larm → Inställningar → Statusar och allvarlighetsgrad → Larmstatus**. Kortet **Larmstatusar** listar dina tillstånd i deras ordning. Varje rad visar färg och namn, vad ett larm i det **Räknas som**, och beskrivningen.
 
 ### Skapa tillståndet
 
@@ -91,7 +91,7 @@ Varje tillståndsändring för ett larm kontrolleras mot listan, vem som än gö
 - **Ett byte till tillståndet som det redan är i nekas**: "Alert state cannot be same as previous state."
 - **Väljare erbjuder bara tillstånden efter det nuvarande**, så ingen erbjuds ett byte som skulle nekas.
 
-Larmepisoder hålls till samma lista, med egna meddelanden ("Episode cannot transition to …"). Det enda steget tillbaka uppåt i listan är OneUptimes eget: en grupperingsregel som öppnar en nyligen löst episod igen. För att rätta till ett tillstånd som satts av misstag tar du bort dess rad på larmets sida **Tillståndstidslinje**; larmet går tillbaka till tillståndet i dess senaste återstående rad.
+Larmepisoder hålls till samma lista, med egna meddelanden ("Episode cannot transition to …"). Det enda steget tillbaka uppåt i listan är OneUptimes eget: en grupperingsregel som öppnar en nyligen löst episod igen. För att rätta till ett tillstånd som satts av misstag tar du bort dess rad på larmets sida **Tillståndstidslinje**; larmet går tillbaka till tillståndet i dess senaste återstående rad. Är larmet då inte längre bekräftat fortsätter larmningen där den stannade: varje jourpolicy larmar sin nästa nivå, och personer vars regler fortfarande har något att skicka får det.
 
 ## Standardallvarlighetsgraderna
 
@@ -106,7 +106,7 @@ Incidenter börjar med tre allvarlighetsgrader och larm med två. När mallen i 
 
 ## Redigera allvarlighetsgrader
 
-Gå till **Larm → Inställningar → Larmallvar**. Kortet **Allvarlighetsgrader för larm** listar dem med den allvarligaste först; dra en rad för att ändra dess rang. **Skapa Larmallvar** lägger till en sist i listan, som den minst allvarliga, med samma **Namn**, **Beskrivning** och **Färg** som ett tillstånd.
+Gå till **Larm → Inställningar → Statusar och allvarlighetsgrad → Larmallvar**. Kortet **Allvarlighetsgrader för larm** listar dem med den allvarligaste först; dra en rad för att ändra dess rang. **Skapa Larmallvar** lägger till en sist i listan, som den minst allvarliga, med samma **Namn**, **Beskrivning** och **Färg** som ett tillstånd.
 
 Rangen avgör vilken allvarlighetsgrad som vinner där OneUptime jämför dem: En episods allvarlighetsgrad stiger till den hos det allvarligaste larmet som ansluter till den. Allvarlighetsgrader har inga flaggor och inget borttagningslås: Vilken allvarlighetsgrad som helst kan tas bort, även de två förifyllda.
 
@@ -142,7 +142,7 @@ Sidhuvudet erbjuder **Bekräfta** och **Lös** medan larmet inte är bekräftat 
 Ett larm är bekräftat från det ögonblick det flyttas till ditt bekräftade tillstånd, eller till ett tillstånd efter det, ett löst inräknat. Därefter:
 
 - **Jouren slutar larma för det.** Dess jourpolicyer larmar inte nästa nivå.
-- **Bekräfta erbjuds inte längre**, varken i sidhuvudet eller i Slack och Microsoft Teams, där en ny bekräftelse nekas med "Alert is already acknowledged." eller "Alert is already resolved." Den som svarar på sitt larmanrop efter det får larmanropet bekräftat, och larmet stannar där det är.
+- **Bekräfta erbjuds inte längre**, varken i sidhuvudet eller i Slack och Microsoft Teams, där en knapp som trycks in för sent säger vem som kom först och när, till exempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den som svarar på sitt larmanrop efter det får larmanropet bekräftat, och larmet stannar där det är.
 - **Tiden till bekräftelse sätts**, från det första sådana bytet: den första rutan i **Översikt**, och en mätning som slutar när **Larmet bekräftas**.
 
 ## Vad lösning gör
@@ -167,7 +167,7 @@ Att ange den kräver behörighet att redigera larmet, utöver behörigheten att 
 Larmets sida **Tillståndstidslinje** är en förteckning över varje tillstånd det har varit i. Dess kort ritar dem som en tidslinje: ett band med varje tillstånd så långt som det varade, och under det varje ändring med den senaste först. **Tabell** i kortets rubrik listar dem i stället som rader, med **Larmstatus**, **Börjar den**, **Slutar den** och **Varaktighet**.
 
 - **Visa orsak** visar rotorsaken som registrerades med den ändringen.
-- **Visa loggar** visar vad OneUptime registrerade när larmet ändrades, till exempel monitorkontrollen som orsakade det.
+- **Visa loggar** visar vad OneUptime registrerade när larmet ändrades, till exempel monitorkontrollen som orsakade det. När ändringen är mer än 90 dagar gammal visas bara sammanfattningen av den kontrollen, om inte en server i egen drift behåller kontroller i sin helhet längre: se [Datalagring](/docs/telemetry/data-retention).
 
 Rader kan läggas till och tas bort, men inte redigeras, och ett larm behåller alltid minst en. Tar du bort den senaste raden sätts larmet tillbaka i tillståndet från raden före den.
 

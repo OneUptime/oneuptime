@@ -8,6 +8,7 @@ import {
   test,
 } from "@jest/globals";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -60,6 +61,7 @@ import DashboardVariableSelector from "../../../../App/FeatureSet/PublicDashboar
 import DashboardVariable, {
   DashboardVariableType,
 } from "../../../Types/Dashboard/DashboardVariable";
+import { ATTRIBUTE_VALUES_LIMIT } from "../../../Types/Telemetry/AttributeSuggestionLimits";
 import DashboardVariableInterpolation, {
   ResolvedVariableValue,
 } from "../../../Utils/Dashboard/VariableInterpolation";
@@ -394,6 +396,50 @@ describe("Public dashboard variable selector", () => {
       const select: HTMLElement = await waitForOptions();
 
       expect(optionLabels(select)).toEqual(["All", "prod", "staging"]);
+    });
+
+    test("of more values than the picker lists, typing finds the others (issue #20427)", async () => {
+      const firstHosts: Array<string> = Array.from(
+        { length: ATTRIBUTE_VALUES_LIMIT },
+        (_: unknown, place: number): string => {
+          return `host-${String(place).padStart(3, "0")}`;
+        },
+      );
+      apiPostMock.mockImplementation(
+        async (request: {
+          data: { searchText?: string };
+        }): Promise<unknown> => {
+          return {
+            data: {
+              values: request.data.searchText ? ["host-149"] : firstHosts,
+            },
+          };
+        },
+      );
+      const state: ViewerState = renderViewer([telemetryVariable({})]);
+      const select: HTMLElement = await waitForOptions();
+
+      jest.useFakeTimers();
+      try {
+        fireEvent.change(select, { target: { value: "149" } });
+        await act(async (): Promise<void> => {
+          jest.advanceTimersByTime(1000);
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+      fireEvent.click(screen.getByRole("option", { name: "host-149" }));
+
+      expect(
+        apiPostMock.mock.calls.map((call: Array<unknown>): unknown => {
+          return (call[0] as { data: unknown }).data;
+        }),
+      ).toEqual([
+        { attributeKey: ATTRIBUTE_KEY },
+        { attributeKey: ATTRIBUTE_KEY, searchText: "149" },
+      ]);
+      expect(shown(getSelect())).toBe("host-149");
+      expect(state.variables[0]!.selectedValue).toBe("host-149");
     });
 
     test("a failed fetch leaves the control usable and still showing the default", async () => {

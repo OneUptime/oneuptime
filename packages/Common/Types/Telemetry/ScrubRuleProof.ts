@@ -1,4 +1,4 @@
-import { sha256Hex } from "../AutoRemediation/RemediationPlanFingerprint";
+import { sha256Hex } from "../../Utils/DataSecurity/Sha256Hex";
 import LogScrubPatternType from "../Log/LogScrubPatternType";
 import { readScopeId } from "./ScrubRuleScope";
 import { readScrubRuleKeys, toComparedScrubRuleKey } from "./ScrubRuleKeys";

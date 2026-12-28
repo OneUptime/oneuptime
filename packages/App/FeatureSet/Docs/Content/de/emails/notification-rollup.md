@@ -69,6 +69,9 @@ Nie verzögert und nie mitgezählt:
 | Zustand der Instanz | Warnungen zu Postgres, Valkey und ClickHouse an Instanz-Administratoren |
 | Abonnenten von Statusseiten | Jede E-Mail, die Ihre Statusseite an Ihre eigenen Abonnenten sendet |
 | SLA-Verletzungen | Ein Vorfall, dessen Eigentümer Sie sind, verpasst seine SLA-Frist für Reaktion oder Lösung |
+| Sicherheitsfälle | Ein Fall mit Priorität Kritisch, ein Schritt, der auf Ihre Genehmigung wartet, ein Reaktionsziel, das gleich verfehlt wird oder verfehlt ist |
+| Genehmigung öffentlicher Notizen | Eine öffentliche Notiz, die auf Ihre Genehmigung wartet |
+| Cloud-Kostenberichte | Jeder Bericht, der an Sie oder an ein Team geht, dem Sie angehören, mit seiner Datei |
 
 Betroffen sind nur E-Mails. SMS, Anrufe, Push-Benachrichtigungen, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost und Webhooks werden sofort zugestellt, genau wie vorher — auch für die Benachrichtigungen, deren E-Mail zurückgehalten wurde.
 
@@ -82,6 +85,8 @@ Betroffen sind nur E-Mails. SMS, Anrufe, Push-Benachrichtigungen, WhatsApp, Tele
 | Zusätzliche Verzögerung einer zurückgehaltenen Benachrichtigung | Im ungünstigsten Fall etwa sechs Minuten. |
 
 Die stündliche Obergrenze setzt die Datenbank durch, nicht ein Timer, daher hält sie auch bei einem Sturm, der stundenlang dauert.
+
+Nimmt der Mailserver eine Zusammenfassungs-E-Mail nicht an, geht nichts verloren: Ihre Benachrichtigungen bleiben in der Warteschlange und gehen fünf Minuten später mit der nächsten Zusammenfassung hinaus, zusammen mit allem, was seither zurückgehalten wurde. OneUptime versucht es einen Tag lang weiter, oder eine Stunde lang, wenn der Mailserver die E-Mail selbst ablehnt.
 
 ## Die Zusammenfassung für sich selbst ausschalten
 

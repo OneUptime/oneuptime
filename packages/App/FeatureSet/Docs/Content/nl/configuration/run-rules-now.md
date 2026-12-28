@@ -17,6 +17,7 @@ flowchart TB
 - **Labelregels** en **Eigenaarsregels**, voor elke resource die ze heeft: monitoren, incidenten, incidentepisodes, waarschuwingen, waarschuwingsepisodes, onderhoudsgebeurtenissen, statuspagina's, services, hosts, Kubernetes-clusters, Docker-hosts, Docker Swarm-clusters, Podman-hosts, Proxmox-clusters, OpenStack-clouds, VMware vCenters, XCP-ng-pools, Ceph-clusters, storage-arrays, databases, gegevensopslagen, tabellen, pipelines, wachtrijen, IoT-vloten, serverless functies, cloudresources, RUM-applicaties, dashboards, dienstbeleid, dienstroosters, beleid voor inkomende oproepen, workflows, runbooks, netwerkapparaten en SLO's.
 - **Privacyregels**, voor incidenten, waarschuwingen, incidentepisodes en waarschuwingsepisodes.
 - **Monitorregels** op een statuspagina. Die synchroniseren de pagina al opnieuw telkens wanneer een regel wordt opgeslagen; er een uitvoeren synchroniseert haar meteen.
+- **Monitorgroepregels** op een statuspagina, waar het project monitorgroepen heeft ingeschakeld. Net als monitorregels synchroniseren die de pagina al opnieuw telkens wanneer een regel wordt opgeslagen; er een uitvoeren synchroniseert haar meteen.
 - **Monitorregels** op een SLO. Die synchroniseren de SLO al opnieuw telkens wanneer een regel wordt opgeslagen; er een uitvoeren synchroniseert de monitoren van de SLO meteen. Zie [Monitoren en monitorregels](/docs/slo/monitor-rules).
 
 Regels die een actie uitvoeren in plaats van een resource te beschrijven (**Bereikbaarheidsregels**, **Runbook-regels**, **AI-regels** en **Groeperingsregels**) kunnen niet op bestaande records worden uitgevoerd. Ze uitvoeren zou mensen oproepen, runbooks starten, herstelacties starten of episodes herschikken voor incidenten die al voorbij zijn.
@@ -70,7 +71,7 @@ Selecteer regels in de tabel, open het menu met bulkacties en kies **Nu uitvoere
 - **De regel wordt op dezelfde manier toegepast als bij het aanmaken**, inclusief labels en eigenaren die worden overgenomen van de monitoren, hosts en services van een incident. Als de resource een activiteitenfeed heeft, legt de feed vast welke regel hem heeft gewijzigd.
 - **Uitgeschakelde regels worden niet uitgevoerd.** Schakel de regel eerst in.
 - **Monitorregels van statuspagina's** voegen de monitoren toe waarop ze van toepassing zijn en verwijderen de monitoren die ze eerder hebben toegevoegd en waarop ze niet meer van toepassing zijn. Monitoren die met de hand aan de pagina zijn toegevoegd, worden nooit aangeraakt.
-- **Eén uitvoering bestrijkt maximaal 100.000 resources.** Bij een groter project stopt de uitvoering en meldt ze dat; voer de regel opnieuw uit om door te gaan.
+- **Eén uitvoering bestrijkt maximaal 100.000 resources.** Bij een groter project stopt de uitvoering daar en meldt ze dat: kies **Doorgaan** in het dialoogvenster om met de rest door te gaan. Regels die vanuit het menu met bulkacties worden uitgevoerd, gaan door het hele project.
 
 ## Volgende stappen
 

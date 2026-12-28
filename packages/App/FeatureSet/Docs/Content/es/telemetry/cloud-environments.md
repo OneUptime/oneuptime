@@ -126,7 +126,7 @@ La página de una aplicación tiene una **Vista general** con sus solicitudes, e
 
 Un número que la aplicación nunca envió no se muestra como 0. Los mosaicos de solicitudes, tasa de errores y latencia de una aplicación que no ha enviado trazas muestran **No se recibieron trazas**, y el mosaico **Instancias** de una aplicación en ejecución cuya telemetría no nombra ninguna instancia muestra **No reportado**. Hasta que la aplicación envíe trazas, registros, una instancia y una versión, su **Vista general** empieza con una **Comprobación de la configuración**: una fila por cada tipo de telemetría, **Recibido**, **No recibido** o **Necesita configuración**, y qué añadir.
 
-Una aplicación que no envía nada durante 30 días se elimina con sus revisiones, igual que una revisión que ninguna instancia informa durante 30 días, salvo que la aplicación todavía la ejecute. En un OneUptime autoalojado, `CLOUD_APP_RETENTION_DAYS` fija esos 30.
+Una aplicación que no envía nada durante 30 días se elimina con sus revisiones, igual que una revisión que ninguna instancia informa durante 30 días, salvo que la aplicación todavía la ejecute. Los días se cuentan hacia atrás desde la última telemetría del entorno, así que un entorno que ha dejado de enviar conserva sus aplicaciones. En un OneUptime autoalojado, `CLOUD_APP_RETENTION_DAYS` fija esos 30.
 
 ## Qué no es un entorno en la nube
 
@@ -148,7 +148,7 @@ Cada página de plataforma recoge estos pasos con los comandos y las pantallas d
 ### Poner los atributos de la nube en su telemetría
 
 :::tabs
-@tab Sidecar collector
+@tab Colector sidecar
 Un segundo contenedor en la tarea, la instancia o la réplica. La aplicación exporta a `localhost:4318`, y el procesador `resourcedetection` del colector pone `cloud.*` en todo lo que pasa por él. El colector guarda el token y, en ECS, envía además la CPU y la memoria de cada tarea:
 
 ```yaml title="collector.yaml"
@@ -164,27 +164,31 @@ El SDK de la aplicación exporta directamente a OneUptime. Active en el SDK el d
 ### Exportar OTLP a OneUptime
 
 :::tabs
-@tab Sidecar collector
+@tab Colector sidecar
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
 ```
 

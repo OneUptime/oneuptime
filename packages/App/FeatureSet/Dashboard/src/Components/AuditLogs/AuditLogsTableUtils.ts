@@ -6,7 +6,12 @@ import {
   AUDIT_LOG_STATUS_PAGE_SESSION_RESOURCE_TYPE,
 } from "Common/Types/AuditLog/AuditLogStatusPageSession";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import Query from "Common/Types/BaseDatabase/Query";
+import AuditLogAction from "Common/Types/AuditLog/AuditLogAction";
+import UserType from "Common/Types/UserType";
+import OneUptimeDate from "Common/Types/Date";
+import { JSONObject } from "Common/Types/JSON";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import type { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
@@ -753,6 +758,309 @@ export const AUDIT_LOG_WORKFLOW_RAN_AS_FILTER_OPTIONS: Array<DropdownOption> = [
   },
   { label: translationKey("Custom Role"), value: WorkflowRunAs.CustomRole },
 ];
+
+export const AUDIT_LOG_USER_TYPE_FILTER_OPTIONS: Array<DropdownOption> = [
+  { label: translationKey("User"), value: UserType.User },
+  { label: translationKey("Master Admin"), value: UserType.MasterAdmin },
+  { label: translationKey("API Key"), value: UserType.API },
+  { label: translationKey("Workflow"), value: UserType.Workflow },
+  { label: translationKey("System"), value: "System" },
+];
+
+export type AuditLogQuickPreset =
+  | "all"
+  | "auth"
+  | "deletes"
+  | "api-automation"
+  | "last-24h";
+
+export interface AuditLogActorFilter {
+  label: string;
+  userId?: ObjectID | undefined;
+  userEmail?: string | undefined;
+  apiKeyId?: ObjectID | undefined;
+  workflowId?: ObjectID | undefined;
+  userType?: string | undefined;
+}
+
+export interface ActorLink {
+  page: PageMap;
+  modelId?: ObjectID | undefined;
+}
+
+export const getActorLink: (
+  entry: Pick<AuditLog, "userType" | "userId" | "apiKeyId" | "workflowId">,
+) => ActorLink | null = (
+  entry: Pick<AuditLog, "userType" | "userId" | "apiKeyId" | "workflowId">,
+): ActorLink | null => {
+  const userType: string = entry.userType || "System";
+
+  if (userType === "API") {
+    if (entry.apiKeyId) {
+      return {
+        page: PageMap.SETTINGS_APIKEY_VIEW,
+        modelId: entry.apiKeyId,
+      };
+    }
+    return null;
+  }
+
+  if (userType === "Workflow") {
+    if (entry.workflowId) {
+      return {
+        page: PageMap.WORKFLOW_VIEW,
+        modelId: entry.workflowId,
+      };
+    }
+    return null;
+  }
+
+  if (entry.userId) {
+    return {
+      page: PageMap.USER_VIEW,
+      modelId: entry.userId,
+    };
+  }
+
+  return null;
+};
+
+export const getActorCredentialLink: (
+  entry: Pick<AuditLog, "userType" | "mcpClientName">,
+) => ActorLink | null = (
+  entry: Pick<AuditLog, "userType" | "mcpClientName">,
+): ActorLink | null => {
+  if (entry.userType === "API" || entry.userType === "Workflow") {
+    return null;
+  }
+
+  if (entry.mcpClientName) {
+    return {
+      page: PageMap.SETTINGS_MCP_SERVER,
+    };
+  }
+
+  return null;
+};
+
+export const buildActorFilterFromEntry: (
+  entry: Pick<
+    AuditLog,
+    | "userType"
+    | "userId"
+    | "userName"
+    | "userEmail"
+    | "apiKeyId"
+    | "apiKeyName"
+    | "workflowId"
+    | "workflowName"
+  >,
+  fallbackLabel: string,
+) => AuditLogActorFilter = (
+  entry: Pick<
+    AuditLog,
+    | "userType"
+    | "userId"
+    | "userName"
+    | "userEmail"
+    | "apiKeyId"
+    | "apiKeyName"
+    | "workflowId"
+    | "workflowName"
+  >,
+  fallbackLabel: string,
+): AuditLogActorFilter => {
+  const userType: string = entry.userType || "System";
+
+  if (userType === "API") {
+    return {
+      label: entry.apiKeyName || fallbackLabel,
+      ...(entry.apiKeyId
+        ? { apiKeyId: entry.apiKeyId }
+        : { userType: UserType.API }),
+    };
+  }
+
+  if (userType === "Workflow") {
+    return {
+      label: entry.workflowName || fallbackLabel,
+      ...(entry.workflowId
+        ? { workflowId: entry.workflowId }
+        : { userType: UserType.Workflow }),
+    };
+  }
+
+  const isSystem: boolean =
+    userType === "System" &&
+    !entry.userEmail &&
+    !entry.userName &&
+    !entry.apiKeyName;
+
+  if (isSystem) {
+    return {
+      label: fallbackLabel,
+      userType: "System",
+    };
+  }
+
+  return {
+    label: entry.userName || entry.userEmail || fallbackLabel,
+    ...(entry.userId
+      ? { userId: entry.userId }
+      : entry.userEmail
+        ? { userEmail: entry.userEmail }
+        : { userType: userType }),
+  };
+};
+
+const AUTH_SESSION_ACTIONS: Array<string> = [
+  AuditLogAction.SignIn,
+  AuditLogAction.SignInFailed,
+  AuditLogAction.SignOut,
+  AuditLogAction.SessionTimeout,
+  AuditLogAction.SessionRevoked,
+];
+
+export const applyAuditLogPresetAndActorFilter: (data: {
+  baseQuery: Query<AuditLog>;
+  preset: AuditLogQuickPreset;
+  presetSince?: Date | undefined;
+  actorFilter?: AuditLogActorFilter | null | undefined;
+}) => Query<AuditLog> = (data: {
+  baseQuery: Query<AuditLog>;
+  preset: AuditLogQuickPreset;
+  presetSince?: Date | undefined;
+  actorFilter?: AuditLogActorFilter | null | undefined;
+}): Query<AuditLog> => {
+  if (data.preset === "all" && !data.actorFilter) {
+    return data.baseQuery;
+  }
+
+  const nextQuery: Query<AuditLog> = { ...data.baseQuery };
+
+  if (data.preset === "auth") {
+    nextQuery.action = new Includes(AUTH_SESSION_ACTIONS) as never;
+  } else if (data.preset === "deletes") {
+    nextQuery.action = AuditLogAction.Delete;
+  } else if (data.preset === "api-automation") {
+    nextQuery.userType = new Includes([
+      UserType.API,
+      UserType.Workflow,
+      "System",
+    ]) as never;
+  } else if (data.preset === "last-24h") {
+    const since: Date =
+      data.presetSince || OneUptimeDate.addRemoveHours(new Date(), -24);
+    nextQuery.createdAt = new GreaterThanOrEqual(since) as never;
+  }
+
+  if (data.actorFilter) {
+    if (data.actorFilter.userId) {
+      nextQuery.userId = data.actorFilter.userId;
+    } else if (data.actorFilter.userEmail) {
+      nextQuery.userEmail = data.actorFilter.userEmail;
+    } else if (data.actorFilter.apiKeyId) {
+      nextQuery.apiKeyId = data.actorFilter.apiKeyId;
+    } else if (data.actorFilter.workflowId) {
+      nextQuery.workflowId = data.actorFilter.workflowId;
+    } else if (data.actorFilter.userType) {
+      nextQuery.userType = data.actorFilter.userType;
+    }
+  }
+
+  return nextQuery;
+};
+
+const CSV_FORMULA_PREFIX: RegExp = /^[=+\-@\t\r]/;
+
+const escapeCsvCell: (value: string) => string = (value: string): string => {
+  const safe: string = CSV_FORMULA_PREFIX.test(value) ? `'${value}` : value;
+
+  if (
+    safe.includes('"') ||
+    safe.includes(",") ||
+    safe.includes("\n") ||
+    safe.includes("\r")
+  ) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+
+  return safe;
+};
+
+export const serializeAuditLogEntry: (entry: AuditLog) => JSONObject = (
+  entry: AuditLog,
+): JSONObject => {
+  return {
+    id: entry.id?.toString() || null,
+    createdAt: entry.createdAt
+      ? OneUptimeDate.toString(new Date(entry.createdAt))
+      : null,
+    action: entry.action || null,
+    resourceType: entry.resourceType || null,
+    resourceId: entry.resourceId?.toString() || null,
+    resourceName: entry.resourceName || null,
+    userType: entry.userType || "System",
+    userId: entry.userId?.toString() || null,
+    userName: entry.userName || null,
+    userEmail: entry.userEmail || null,
+    apiKeyId: entry.apiKeyId?.toString() || null,
+    apiKeyName: entry.apiKeyName || null,
+    workflowId: entry.workflowId?.toString() || null,
+    workflowName: entry.workflowName || null,
+    mcpClientName: entry.mcpClientName || null,
+    changes: entry.changes || [],
+  };
+};
+
+export const formatAuditLogsAsCsv: (
+  items: ReadonlyArray<AuditLog>,
+) => string = (items: ReadonlyArray<AuditLog>): string => {
+  const headers: Array<string> = [
+    "Timestamp",
+    "Action",
+    "Resource Type",
+    "Resource Name",
+    "Resource ID",
+    "Actor Type",
+    "Actor",
+    "User Email",
+    "Changes",
+  ];
+
+  const rows: Array<string> = [headers.join(",")];
+
+  for (const item of items) {
+    const actor: string =
+      item.userType === "API"
+        ? item.apiKeyName || "API Key"
+        : item.userType === "Workflow"
+          ? item.workflowName || "Workflow"
+          : item.userName || item.userEmail || item.userType || "System";
+
+    const cells: Array<string> = [
+      item.createdAt ? OneUptimeDate.toString(new Date(item.createdAt)) : "",
+      item.action || "",
+      item.resourceType || "",
+      item.resourceName || "",
+      item.resourceId?.toString() || "",
+      item.userType || "System",
+      actor,
+      item.userEmail || "",
+      Array.isArray(item.changes) ? JSON.stringify(item.changes) : "",
+    ];
+
+    rows.push(cells.map(escapeCsvCell).join(","));
+  }
+
+  return rows.join("\n");
+};
+
+export const formatAuditLogsAsJson: (
+  items: ReadonlyArray<AuditLog>,
+) => string = (items: ReadonlyArray<AuditLog>): string => {
+  return JSON.stringify(items.map(serializeAuditLogEntry), null, 2);
+};
 
 export interface AuditLogsQueryOptions {
   projectId: ObjectID | null;

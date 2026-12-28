@@ -5,7 +5,9 @@ import {
   WorkflowHistoryKeyEvent,
   getWorkflowHistoryShortcut,
   getWorkflowHistoryShortcutKeys,
+  isWorkflowSaveShortcut,
   shouldWorkflowHandleHistoryShortcut,
+  shouldWorkflowHandleSaveShortcut,
 } from "../../../../UI/Components/Workflow/WorkflowHistoryShortcuts";
 
 /*
@@ -270,5 +272,58 @@ describe("whether the builder takes the shortcut", () => {
         page: null,
       }),
     ).toBe(true);
+  });
+});
+
+describe("Cmd/Ctrl+S save shortcut", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  test("matches Cmd+S, Ctrl+S, and non-Latin KeyS", () => {
+    expect(isWorkflowSaveShortcut({ key: "s", metaKey: true })).toBe(true);
+    expect(isWorkflowSaveShortcut({ key: "S", ctrlKey: true })).toBe(true);
+    expect(
+      isWorkflowSaveShortcut({ key: "ы", code: "KeyS", ctrlKey: true }),
+    ).toBe(true);
+  });
+
+  test("ignores bare S, Alt+Cmd+S, Shift+Cmd+S, and other keys", () => {
+    expect(isWorkflowSaveShortcut({ key: "s" })).toBe(false);
+    expect(
+      isWorkflowSaveShortcut({ key: "s", metaKey: true, altKey: true }),
+    ).toBe(false);
+    expect(
+      isWorkflowSaveShortcut({ key: "S", metaKey: true, shiftKey: true }),
+    ).toBe(false);
+    expect(isWorkflowSaveShortcut({ key: "d", metaKey: true })).toBe(false);
+  });
+
+  test("handles Cmd/Ctrl+S on the builder page, but not while a modal dialog is open", () => {
+    document.body.innerHTML = `<div id="canvas"></div>`;
+
+    expect(
+      shouldWorkflowHandleSaveShortcut({
+        event: {
+          key: "s",
+          metaKey: true,
+          target: document.getElementById("canvas"),
+        },
+        page: document,
+      }),
+    ).toBe(true);
+
+    document.body.innerHTML = `<div id="canvas"></div><div role="dialog" aria-modal="true"></div>`;
+
+    expect(
+      shouldWorkflowHandleSaveShortcut({
+        event: {
+          key: "s",
+          metaKey: true,
+          target: document.getElementById("canvas"),
+        },
+        page: document,
+      }),
+    ).toBe(false);
   });
 });

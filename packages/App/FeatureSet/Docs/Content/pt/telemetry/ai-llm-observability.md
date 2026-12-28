@@ -280,7 +280,7 @@ Cada modelo tem o próprio preço, seja qual for a forma do seu id: `gpt-4o-2024
 
 Os tokens que um span informa como lidos do cache de prompts do provedor ou gravados nele recebem as tarifas de cache do provedor, as gravações pela tarifa de 5 minutos, e um modelo que cobra mais por um prompt longo, como o Claude Haiku 5.5 acima de 100.000 tokens, recebe o preço pelo comprimento do prompt. As estimativas são preços de tabela: descontos de lote, modos rápidos e acréscimos regionais não são aplicados.
 
-Para definir você mesmo o preço de um modelo (uma tarifa negociada, um modelo com fine-tuning ou um modelo que você hospeda), adicione-o na aba **Preços**, em **Preços personalizados de LLM**: um **Prefixo do modelo**, um **Preço de entrada (USD por 1M de tokens)** e um **Preço de saída (USD por 1M de tokens)**. Vence o prefixo correspondente mais longo entre os seus preços e a lista embutida; em caso de empate, vence o seu preço. O seu preço vale para cada token de entrada, em cache ou não. Um preço se aplica às chamadas que chegam cerca de um minuto depois de você salvá-lo; as chamadas já armazenadas mantêm o custo.
+Para definir você mesmo o preço de um modelo (uma tarifa negociada, um modelo com fine-tuning ou um modelo que você hospeda), adicione-o na aba **Preços**, em **Preços personalizados de LLM**: um **Prefixo do modelo**, um **Preço de entrada (USD por 1M de tokens)** e um **Preço de saída (USD por 1M de tokens)**. Vence o prefixo correspondente mais longo entre os seus preços e a lista embutida; em caso de empate, vence o seu preço. O seu preço vale para cada token de entrada, em cache ou não. Um preço se aplica às chamadas que chegam alguns segundos depois de você salvá-lo; as chamadas já armazenadas mantêm o custo.
 
 ## Orçamentos de custo diários
 
@@ -347,7 +347,7 @@ O OneUptime lê as convenções GenAI do OpenTelemetry, e as grafias que o OpenL
 | Motivo de término | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Erro | `error.type` |
 
-Um span conta como chamada de IA quando carrega qualquer um desses valores, ou qualquer atributo que comece com `gen_ai.`, `llm.` ou `traceloop.`. O total de tokens é entrada mais saída quando nenhum total é informado. As chaves `gen_ai.usage.total_tokens` e `gen_ai.usage.cost` não fazem parte das convenções, que não definem nenhuma das duas; o OneUptime as lê porque instrumentações comuns as enviam.
+Um span conta como chamada de IA quando nomeia um provedor, um modelo, uma operação, um agente ou uma ferramenta com uma dessas chaves, ou carrega qualquer atributo que comece com `gen_ai.`, `llm.`, `openinference.` ou `traceloop.`. Um `session.id` ou um `error.type` sozinho não basta, porque spans comuns também os carregam. O total de tokens é entrada mais saída quando nenhum total é informado. As chaves `gen_ai.usage.total_tokens` e `gen_ai.usage.cost` não fazem parte das convenções, que não definem nenhuma das duas; o OneUptime as lê porque instrumentações comuns as enviam.
 
 O provedor é guardado com o nome das convenções, seja qual for a grafia que chega: `az.ai.openai` e `azure_openai` como `azure.ai.openai`, `az.ai.inference` como `azure.ai.inference`, `OpenAI` como `openai`. Uma chamada que um SDK da OpenAI chama de `openai`, mas envia a um endpoint do Azure OpenAI ou do Microsoft Foundry, pelo seu `server.address` ou pelo `gen_ai.openai.api_base` do OpenLLMetry, é guardada como `azure.ai.openai`. **Chamadas** mostra o provedor pelo nome, e a chamada de um deployment do Azure mostra o deployment pedido com, embaixo, o modelo que a atendeu e define seu preço.
 
@@ -366,6 +366,8 @@ A visualização da conversa lê as mensagens de uma chamada, nesta ordem, de:
 - os arrays de mensagens em `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` e `output.value`.
 
 Quando o span de uma chamada não tem prompt ou não tem resposta, eles são lidos dos registros de log que carregam os ids de trace e de span da chamada: os mesmos eventos, enviados pelo sinal de logs, com o nome no atributo `event.name` do registro ou no seu campo de nome do evento. Um registro com o id do trace e sem id de span vai para a única chamada ao modelo do trace, ou para a chamada durante a qual foi enviado, e fica de fora quando isso não é uma só chamada. O que o span registra prevalece, então uma chamada registrada das duas formas mostra cada mensagem uma vez.
+
+As mensagens do modelo em `gen_ai.output.messages` que não dizem por que terminaram são os pedaços de uma só resposta e aparecem como uma só. Quando um cliente cortou um prompt ou uma resposta, como o Gemini CLI faz depois de 10.000 caracteres, a conversa mostra as mensagens antes do corte e diz que falta o resto.
 
 ## Solução de problemas
 

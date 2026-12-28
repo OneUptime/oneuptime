@@ -42,6 +42,7 @@ export function getDevicePollingFormFields(
         "How often the probe polls this device. Minimum 1 minute; walks of large devices can take tens of seconds.",
       fieldType: FormFieldSchemaType.Number,
       required: false,
+      validation: { minValue: 1 },
       placeholder: "5",
     },
     {

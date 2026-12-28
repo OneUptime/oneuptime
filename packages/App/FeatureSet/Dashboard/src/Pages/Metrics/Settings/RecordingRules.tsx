@@ -15,14 +15,28 @@ import MetricRecordingRule from "Common/Models/DatabaseModels/MetricRecordingRul
 import RecordingRuleDefinition, {
   RecordingRuleDefinitionUtil,
 } from "Common/Types/Metrics/RecordingRuleDefinition";
-import { getOutputMetricNameFromRuleName } from "Common/Types/Metrics/RecordingRuleOutputMetricName";
-import { getRecordingRuleAdvancedSummary } from "../../../Components/Metrics/RecordingRule/RecordingRuleForm";
+import {
+  getOutputMetricNameFromRuleName,
+  isOutputMetricNameTakenRefusal,
+} from "Common/Types/Metrics/RecordingRuleOutputMetricName";
+import {
+  getRecordingRuleAdvancedSummary,
+  OUTPUT_METRIC_NAME_IS_ONE_RULES_HELP,
+} from "../../../Components/Metrics/RecordingRule/RecordingRuleForm";
+import useSharedOutputMetricNames, {
+  SharedOutputMetricNames,
+} from "../../../Components/Metrics/RecordingRule/UseSharedOutputMetricNames";
 import MetricRecordingRuleDefinitionEditor from "../../../Components/Metrics/RecordingRule/MetricRecordingRuleDefinitionEditor";
-import { METRIC_RECORDING_RULES_TABLE_ID } from "../../../Components/Metrics/RecordingRule/RecordingRulesRoute";
+import { METRIC_RECORDING_RULES } from "../../../Components/Metrics/RecordingRule/RecordingRulesRoute";
 import ProjectUtil from "Common/UI/Utils/Project";
 import React, { FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  LOG_RECORDING_RULE_EVALUATION_LAG_IN_SECONDS,
+  LOG_RECORDING_RULE_MAX_CATCH_UP_IN_MINUTES,
+} from "Common/Utils/Telemetry/LogRecordingRuleWindow";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 const documentationMarkdown: string = `
 A recording rule makes a new metric out of the metrics you already have, one point a minute, such as an error rate from a count of errors and a count of requests. Chart it, put it on a dashboard, or alert on it, like any other metric.
@@ -35,9 +49,13 @@ A recording rule makes a new metric out of the metrics you already have, one poi
 
 The metric's name is made from the rule's name ("HTTP 5xx error rate" writes \`http_5xx_error_rate\`), unless you select **Edit** beside it and type your own.
 
+${OUTPUT_METRIC_NAME_IS_ONE_RULES_HELP}
+
 ## When Points Are Written
 
-Every minute, each enabled rule is worked out for the minute before. A result that is not a number, such as a division by zero, a missing source or an overflow, writes nothing, so dashboards and alerts see a gap rather than a wrong value.
+Each 1-minute bucket is worked out ${LOG_RECORDING_RULE_EVALUATION_LAG_IN_SECONDS}${NO_BREAK_SPACE}seconds after it ends, so late points still land in it. A rule remembers the last minute it wrote: after a restart or other downtime it catches up on the minutes it missed, up to ${LOG_RECORDING_RULE_MAX_CATCH_UP_IN_MINUTES}${NO_BREAK_SPACE}minutes back, and never writes a minute twice. A result that is not a number, such as a division by zero, a missing source or an overflow, writes nothing, so dashboards and alerts see a gap rather than a wrong value.
+
+With no group by, a source's Sum or Count of a minute with no points is 0. Any other aggregation of such a minute has no value, nor has a grouped rule's, so a rule that reads it writes nothing for that minute rather than a made-up 0.
 
 ## How Points Are Labelled
 
@@ -59,6 +77,9 @@ const MetricRecordingRules: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const sharedNames: SharedOutputMetricNames = useSharedOutputMetricNames(
+    METRIC_RECORDING_RULES,
+  );
   return (
     <ModelTable<MetricRecordingRule>
       modelType={MetricRecordingRule}
@@ -67,10 +88,10 @@ const MetricRecordingRules: FunctionComponent<
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
       }}
-      id={METRIC_RECORDING_RULES_TABLE_ID}
+      id={METRIC_RECORDING_RULES.tableId}
       name="Metrics > Settings > Recording Rules"
       // Also the key of its filter in the address, which a rule's link sets (RecordingRulesRoute).
-      userPreferencesKey={METRIC_RECORDING_RULES_TABLE_ID}
+      userPreferencesKey={METRIC_RECORDING_RULES.tableId}
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
@@ -90,6 +111,9 @@ const MetricRecordingRules: FunctionComponent<
         description:
           "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.",
       }}
+      // Rules that shared an output metric name before one was refused (#18721).
+      topContent={sharedNames.notice}
+      onFetchSuccess={sharedNames.readRules}
       helpContent={{
         title: "How Recording Rules Work",
         description:
@@ -119,6 +143,7 @@ const MetricRecordingRules: FunctionComponent<
           placeholder: "e.g. http.error_rate",
           description:
             "The name the new derived metric will be written under. Must be unique per project.",
+          ownsServerError: isOutputMetricNameTakenRefusal,
         }),
         // On Edit, a rule's output metric can still be renamed.
         {
@@ -130,6 +155,7 @@ const MetricRecordingRules: FunctionComponent<
           required: true,
           placeholder: "e.g. http.error_rate",
           doNotShowWhenCreating: true,
+          ownsServerError: isOutputMetricNameTakenRefusal,
         },
         {
           field: { definition: true },
@@ -249,6 +275,12 @@ const MetricRecordingRules: FunctionComponent<
               <code className="text-sm font-mono text-gray-700">{expr}</code>
             );
           },
+        },
+        {
+          field: { computedUntil: true },
+          title: "Computed Until",
+          type: FieldType.DateTime,
+          noValueMessage: "Not run yet",
         },
         {
           field: { isEnabled: true },

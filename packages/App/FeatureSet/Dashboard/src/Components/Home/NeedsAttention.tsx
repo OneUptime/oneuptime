@@ -1,5 +1,7 @@
 import { HomeOverviewData } from "./HomeOverviewData";
 import { getHomeListRoute } from "./HomeListRoute";
+import { HomeOwnerFacets } from "./HomeOwnerFilter";
+import { OWNERS_CLEAR_HEADLINE } from "./ProjectHealth";
 import { formatRelativeTime, toDate } from "./HomeRelativeTime";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "./HomeRowCard";
 import { STATUS_LABELS } from "../AIInsights/InsightPresentation";
@@ -68,6 +70,7 @@ import React, {
   useState,
 } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { getUnresolvedExceptionsListQuery } from "../../Utils/ExceptionsCoveringTimeRange";
 
 /*
  * What is wrong in the project right now, by name: the open incidents, the
@@ -84,6 +87,13 @@ import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparato
  * taller. A list keeps its rows at the top; a state with nothing to list -
  * all clear, nothing monitored yet, or a list that could not be loaded - is
  * the product's empty state, in the middle of the card.
+ *
+ * Filtered by owner (#12701), it lists what the Owner chip matches, and
+ * each View all opens its list with the same chip set. The products' open
+ * work has no owners and Setup is the project's own setup, so neither is
+ * listed then. With nothing open among what the filter matches, it says so,
+ * and that what the filter leaves out is not listed - never that nothing
+ * needs attention.
  */
 
 export enum AttentionGroupKey {
@@ -163,6 +173,20 @@ export const NOTHING_MONITORED_DESCRIPTION: string = translationKey(
 
 export const UNAVAILABLE_DESCRIPTION: string = translationKey(
   "Use Try again above to load it.",
+);
+
+export const NEEDS_ATTENTION_DESCRIPTION: string = translationKey(
+  "What is open in this project right now, most urgent first. Open a row to respond.",
+);
+
+// The card's description while Home is filtered by owner (#12701).
+export const OWNERS_NEEDS_ATTENTION_DESCRIPTION: string = translationKey(
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.",
+);
+
+// Nothing open matches the owner filter: what the list leaves out.
+export const OWNERS_ALL_CLEAR_DESCRIPTION: string = translationKey(
+  "Anything the filter leaves out is not listed here.",
 );
 
 const OCCURRENCE_COUNT_TEMPLATE: PluralTemplate = {
@@ -800,6 +824,8 @@ export const getAttentionGroups: (
         },
       ),
       viewAll: PageMap.EXCEPTIONS_UNRESOLVED,
+      // Every one counted, whenever last seen, of every class (#13131).
+      viewAllQuery: getUnresolvedExceptionsListQuery(),
     },
     {
       key: AttentionGroupKey.AiInsights,
@@ -843,6 +869,13 @@ export interface ComponentProps {
    * non-monitor products like Kubernetes, Logs, Hosts, or Security Events (#11668).
    */
   activeProductsCount?: number | undefined;
+  /*
+   * Home is filtered by owner (#12701): the rows are what the Owner chip
+   * matches, and each View all opens its list with the same chip set
+   * (`ownerFacets`).
+   */
+  isFilteredByOwner?: boolean | undefined;
+  ownerFacets?: HomeOwnerFacets | null | undefined;
 }
 
 // Where the Setup section opens: Setup health, saying it came from Home.
@@ -945,53 +978,58 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
               className="h-9 w-1 flex-none rounded-full"
               style={getPillDotStyle(getPillColors(row.accentColor))}
             ></span>
-            <span className="min-w-0 flex-1">
-              {/*
-               * Cut short at its own end: an English title on an Arabic
-               * page loses its end, not its start (LineDirection).
-               */}
-              <span
-                className={`block truncate text-sm font-medium text-gray-900${
-                  titleDirection
-                    ? ` ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
-                    : ""
-                }`}
-                dir={titleDirection}
-              >
-                {row.title || translator.translateText("Untitled")}
+            <span className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+              <span className="min-w-0 flex-1">
+                {/*
+                 * Cut short at its own end: an English title on an Arabic
+                 * page loses its end, not its start (LineDirection).
+                 */}
+                <span
+                  className={`block truncate text-sm font-medium text-gray-900${
+                    titleDirection
+                      ? ` ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
+                      : ""
+                  }`}
+                  dir={titleDirection}
+                >
+                  {row.title || translator.translateText("Untitled")}
+                </span>
+                {row.subtitle || row.time ? (
+                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-gray-500">
+                    {row.subtitle ? (
+                      <span className="truncate">{row.subtitle}</span>
+                    ) : (
+                      <></>
+                    )}
+                    {row.subtitle && row.time ? (
+                      <span aria-hidden="true">
+                        <InlineSeparator markOnly />
+                      </span>
+                    ) : (
+                      <></>
+                    )}
+                    {row.time ? renderTime(row.time) : <></>}
+                  </span>
+                ) : (
+                  <></>
+                )}
               </span>
-              {row.subtitle || row.time ? (
-                <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-gray-500">
-                  {row.subtitle ? (
-                    <span className="truncate">{row.subtitle}</span>
-                  ) : (
-                    <></>
-                  )}
-                  {row.subtitle && row.time ? (
-                    <span aria-hidden="true">
-                      <InlineSeparator markOnly />
-                    </span>
-                  ) : (
-                    <></>
-                  )}
-                  {row.time ? renderTime(row.time) : <></>}
+              {row.pill ? (
+                <span
+                  data-testid="home-attention-row-pill"
+                  className="inline-flex flex-none self-start sm:self-center"
+                >
+                  <Pill
+                    text={row.pill.text}
+                    isUserContent={row.pill.isUserContent}
+                    color={row.pill.color}
+                    size={PillSize.Small}
+                  />
                 </span>
               ) : (
                 <></>
               )}
             </span>
-            {row.pill ? (
-              <span className="max-sm:hidden flex-none sm:inline-flex">
-                <Pill
-                  text={row.pill.text}
-                  isUserContent={row.pill.isUserContent}
-                  color={row.pill.color}
-                  size={PillSize.Small}
-                />
-              </span>
-            ) : (
-              <></>
-            )}
           </span>
           <Icon
             icon={IconProp.ChevronRight}
@@ -1088,8 +1126,8 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
               >
                 <span className="h-9 w-1 flex-none rounded-full bg-gray-200"></span>
                 <span className="flex-1 space-y-2">
-                  <span className="block h-4 w-2/3 animate-pulse rounded bg-gray-100"></span>
-                  <span className="block h-3 w-1/3 animate-pulse rounded bg-gray-100"></span>
+                  <span className="block h-4 w-2/3 motion-safe:animate-pulse rounded bg-gray-100"></span>
+                  <span className="block h-3 w-1/3 motion-safe:animate-pulse rounded bg-gray-100"></span>
                 </span>
               </div>
             );
@@ -1115,7 +1153,10 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
       );
     }
 
-    const setupCount: number = props.setupHealthCount || 0;
+    // The project's setup is no one owner's: not listed while filtered.
+    const setupCount: number = props.isFilteredByOwner
+      ? 0
+      : props.setupHealthCount || 0;
 
     /*
      * Nothing open, and something in the setup needs a look: the card is
@@ -1128,6 +1169,24 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
           className="divide-y divide-gray-100 border-t border-gray-100"
         >
           {renderSetupSection(setupCount)}
+        </div>
+      );
+    }
+
+    if (groups.length === 0 && props.isFilteredByOwner) {
+      return (
+        <div
+          data-testid="home-attention-empty"
+          data-state="owners-clear"
+          className={CENTERED_STATE_CLASS_NAME}
+        >
+          <TableEmptyState
+            kind={TableEmptyStateKind.AllClear}
+            title={OWNERS_CLEAR_HEADLINE}
+            description={OWNERS_ALL_CLEAR_DESCRIPTION}
+            isCompact={true}
+            dataTestId="home-attention-empty-state"
+          />
         </div>
       );
     }
@@ -1278,7 +1337,11 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
                   </span>
                 </div>
                 <AppLink
-                  to={getHomeListRoute(group.viewAll, group.viewAllQuery)}
+                  to={getHomeListRoute(
+                    group.viewAll,
+                    group.viewAllQuery,
+                    props.isFilteredByOwner ? props.ownerFacets : null,
+                  )}
                   className="flex-none text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
                 >
                   <span
@@ -1315,7 +1378,11 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
       <Card
         fillHeight={true}
         title={NEEDS_ATTENTION_TITLE}
-        description="What is open in this project right now, most urgent first. Open a row to respond."
+        description={
+          props.isFilteredByOwner
+            ? OWNERS_NEEDS_ATTENTION_DESCRIPTION
+            : NEEDS_ATTENTION_DESCRIPTION
+        }
         rightElement={
           props.data && totalOpen > 0 ? (
             <span

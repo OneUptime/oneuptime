@@ -43,9 +43,24 @@ import {
   EnterpriseSettingsPage,
   getEnterpriseSettingsPageRoute,
 } from "@oneuptime/admin-dashboard/Enterprise/EnterprisePlugins";
+import {
+  AdminPaletteWords,
+  buildAdminPageCommands,
+} from "@oneuptime/admin-dashboard/Components/CommandPalette/AdminPageSearchIndex";
 import SettingsSideMenu from "@oneuptime/admin-dashboard/Pages/Settings/SideMenu";
+import { PaletteCommand } from "Common/UI/Components/CommandPalette/Types";
 
 const WHITE_LABEL_WORDS: RegExp = /white.?label/i;
+
+// Every name in English, as written: the palette is handed the reader's words (#13121).
+const AS_WRITTEN: AdminPaletteWords = {
+  text: (english: string): string => {
+    return english;
+  },
+  key: (_key: string, english: string): string => {
+    return english;
+  },
+};
 
 const setBrandingEnvironment: (value: string | null) => void = (
   value: string | null,
@@ -169,6 +184,47 @@ describe("core's Settings side menu with the Enterprise plugin", () => {
       authentication.compareDocumentPosition(entry) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+});
+
+describe("Admin Dashboard Cmd+K command palette with the Enterprise plugin", () => {
+  test("never leaks White Label in Cmd+K while white-labelling is not allowed", () => {
+    setBrandingEnvironment(null);
+
+    const commands: Array<PaletteCommand> = buildAdminPageCommands({
+      navigate: jest.fn(),
+      words: AS_WRITTEN,
+      enterpriseSettingsPages: EnterprisePlugins.SettingsPages,
+    });
+
+    const ids: Array<string> = commands.map((command: PaletteCommand) => {
+      return command.id;
+    });
+    const titles: Array<string> = commands.map((command: PaletteCommand) => {
+      return command.title;
+    });
+
+    expect(ids).not.toContain("admin-ee-settings-white-label");
+    expect(titles.join(" ")).not.toMatch(WHITE_LABEL_WORDS);
+  });
+
+  test("indexes White Label in Cmd+K when the license allows white-labelling", () => {
+    setBrandingEnvironment('{"productName":"Acme"}');
+
+    const commands: Array<PaletteCommand> = buildAdminPageCommands({
+      navigate: jest.fn(),
+      words: AS_WRITTEN,
+      enterpriseSettingsPages: EnterprisePlugins.SettingsPages,
+    });
+
+    const whiteLabelCommand: PaletteCommand | undefined = commands.find(
+      (command: PaletteCommand) => {
+        return command.id === "admin-ee-settings-white-label";
+      },
+    );
+
+    expect(whiteLabelCommand).toBeDefined();
+    expect(whiteLabelCommand?.title).toBe("White Label");
   });
 });
 

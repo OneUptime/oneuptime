@@ -14,18 +14,16 @@ import {
   summarizeServices,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/TraceDetailPresentation";
 import {
-  TraceInsightsSpanInput,
-  TraceInsightsTrace,
-  TraceInsightsTraces,
+  TraceSummary,
+  TracesInsights,
   UNKNOWN_TRACE_NAME,
-  getSlowestTraces,
-  summarizeRecentTraces,
-  summarizeTrace,
-} from "../../../../App/FeatureSet/Dashboard/src/Utils/TraceInsightsTraces";
+  parseTracesInsights,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/TelemetryInsights";
 import { WaterfallSpan } from "../../../../App/FeatureSet/Dashboard/src/Utils/TraceWaterfall";
 import { SpanStatus } from "../../../Models/AnalyticsModels/Span";
 import Service from "../../../Models/DatabaseModels/Service";
 import Color from "../../../Types/Color";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
 import { ResolvedTelemetryEntity } from "../../../UI/Utils/Telemetry/TelemetryEntityNames";
@@ -103,22 +101,25 @@ const makeSpan: (
   } as unknown as WaterfallSpan;
 };
 
-const makeInsightsSpan: (
-  overrides: Partial<TraceInsightsSpanInput>,
-) => TraceInsightsSpanInput = (
-  overrides: Partial<TraceInsightsSpanInput>,
-): TraceInsightsSpanInput => {
+// What the server says of a trace whose root span has this name.
+const toldTrace: (name: string | null) => JSONObject = (
+  name: string | null,
+): JSONObject => {
   return {
     traceId: "trace-1",
-    spanId: "span-1",
-    parentSpanId: "",
-    name: "GET /orders",
-    primaryEntityId: CHECKOUT_ID,
-    startTime: new Date("2026-10-01T10:00:00.000Z"),
+    name,
+    serviceId: CHECKOUT_ID,
+    startTime: "2026-10-01T10:00:00.000Z",
+    statusCode: SpanStatus.Error,
     durationNano: 1000,
-    statusCode: SpanStatus.Unset,
-    ...overrides,
   };
+};
+
+// The trace as the Insights tab lists it.
+const listedTrace: (name: string | null) => TraceSummary = (
+  name: string | null,
+): TraceSummary => {
+  return parseTracesInsights({ slowest: [toldTrace(name)] }).slowest[0]!;
 };
 
 const hostEntity: ResolvedTelemetryEntity = {
@@ -371,31 +372,28 @@ describe("a span row's entity with no translator", () => {
 });
 
 describe("a trace's name on the Insights tab", () => {
-  test("a trace whose first span has a name keeps it", () => {
-    const trace: TraceInsightsTrace | undefined = summarizeTrace("trace-1", [
-      makeInsightsSpan({ name: "POST /pay" }),
-    ]);
+  test("a trace that has a name keeps it", () => {
+    const trace: TraceSummary = listedTrace("POST /pay");
 
-    expect(trace?.name).toBe("POST /pay");
-    expect(trace?.isNameless).toBe(false);
+    expect(trace.name).toBe("POST /pay");
+    expect(trace.isNameless).toBe(false);
   });
 
-  test("a trace with no name says so, and carries the key for the view to look up", () => {
-    const trace: TraceInsightsTrace | undefined = summarizeTrace("trace-1", [
-      makeInsightsSpan({ name: "" }),
-    ]);
+  test.each([[""], [null]])(
+    "a trace with no name (%p) says so, and carries the key for the view to look up",
+    (name: string | null) => {
+      const trace: TraceSummary = listedTrace(name);
 
-    expect(trace?.name).toBe(UNKNOWN_TRACE_NAME);
-    expect(trace?.isNameless).toBe(true);
-  });
+      expect(trace.name).toBe(UNKNOWN_TRACE_NAME);
+      expect(trace.isNameless).toBe(true);
+    },
+  );
 
   test("REGRESSION: a span a person named Unknown is a name, not the fallback", () => {
-    const trace: TraceInsightsTrace | undefined = summarizeTrace("trace-1", [
-      makeInsightsSpan({ name: UNKNOWN_TRACE_NAME }),
-    ]);
+    const trace: TraceSummary = listedTrace(UNKNOWN_TRACE_NAME);
 
-    expect(trace?.name).toBe(UNKNOWN_TRACE_NAME);
-    expect(trace?.isNameless).toBe(false);
+    expect(trace.name).toBe(UNKNOWN_TRACE_NAME);
+    expect(trace.isNameless).toBe(false);
   });
 
   test("any name a span can carry is kept exactly", () => {
@@ -412,11 +410,9 @@ describe("a trace's name on the Insights tab", () => {
     ]);
 
     for (const name of names) {
-      const trace: TraceInsightsTrace | undefined = summarizeTrace("trace-1", [
-        makeInsightsSpan({ name }),
-      ]);
+      const trace: TraceSummary = listedTrace(name);
 
-      if (trace?.isNameless !== !name) {
+      if (trace.isNameless !== !name) {
         throw new Error(`${JSON.stringify(name)} read as nameless wrongly`);
       }
 
@@ -426,63 +422,21 @@ describe("a trace's name on the Insights tab", () => {
     }
   });
 
-  test("the root span names the trace, whichever span came first", () => {
-    const trace: TraceInsightsTrace | undefined = summarizeTrace("trace-1", [
-      makeInsightsSpan({ spanId: "child", parentSpanId: "root", name: "" }),
-      makeInsightsSpan({ spanId: "root", name: "GET /" }),
-    ]);
+  test("the failing and the slowest lists both keep whether a trace has a name", () => {
+    const traces: TracesInsights = parseTracesInsights({
+      recentErrors: [toldTrace("GET /orders"), toldTrace("")],
+      slowest: [toldTrace(""), toldTrace("GET /orders")],
+    });
 
-    expect(trace?.name).toBe("GET /");
-    expect(trace?.isNameless).toBe(false);
-  });
-
-  test("a nameless root makes the trace nameless, whatever its children are called", () => {
-    const trace: TraceInsightsTrace | undefined = summarizeTrace("trace-1", [
-      makeInsightsSpan({ spanId: "root", name: "" }),
-      makeInsightsSpan({
-        spanId: "child",
-        parentSpanId: "root",
-        name: "SELECT",
-      }),
-    ]);
-
-    expect(trace?.isNameless).toBe(true);
-  });
-
-  test("no spans is no trace", () => {
-    expect(summarizeTrace("trace-1", [])).toBeUndefined();
-  });
-
-  test("the recent, failing and slowest lists all keep whether a trace has a name", () => {
-    const traces: TraceInsightsTraces = summarizeRecentTraces([
-      makeInsightsSpan({
-        traceId: "named",
-        spanId: "a",
-        statusCode: SpanStatus.Error,
-        durationNano: 10,
-      }),
-      makeInsightsSpan({
-        traceId: "nameless",
-        spanId: "b",
-        name: "",
-        statusCode: SpanStatus.Error,
-        durationNano: 20,
-      }),
-    ]);
-
-    const isNameless: (list: Array<TraceInsightsTrace>) => Array<boolean> = (
-      list: Array<TraceInsightsTrace>,
+    const isNameless: (list: Array<TraceSummary>) => Array<boolean> = (
+      list: Array<TraceSummary>,
     ): Array<boolean> => {
-      return list.map((trace: TraceInsightsTrace): boolean => {
+      return list.map((trace: TraceSummary): boolean => {
         return trace.isNameless;
       });
     };
 
-    expect(isNameless(traces.allTraces)).toEqual([false, true]);
-    expect(isNameless(traces.errorTraces)).toEqual([false, true]);
-    expect(isNameless(getSlowestTraces(traces.allTraces, 2))).toEqual([
-      true,
-      false,
-    ]);
+    expect(isNameless(traces.recentErrors)).toEqual([false, true]);
+    expect(isNameless(traces.slowest)).toEqual([true, false]);
   });
 });

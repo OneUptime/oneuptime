@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { StyleSheet, type TextStyle, type ViewStyle } from "react-native";
 import { act, render, screen, fireEvent } from "@testing-library/react-native";
 import { Ionicons } from "@expo/vector-icons";
-import ListFilters from "./ListFilters";
+import ListFilters, { QUICK_CHIP_HEIGHT } from "./ListFilters";
 import { ThemeProvider, darkColors, lightColors } from "../theme";
 import { radius } from "../theme/tokens";
 
@@ -140,6 +140,14 @@ test("filters can still be reset while the result count is unavailable", async (
   expect(onReset).toHaveBeenCalledTimes(1);
 });
 
+/**
+ * The capsule a chip draws inside its 48-point touch row: the chip's look,
+ * as opposed to the area that answers to a finger.
+ */
+function capsuleOf(chip: RenderedElement): RenderedElement {
+  return chip.children[0] as RenderedElement;
+}
+
 describe("How the chips are drawn", () => {
   test("chips wrap onto new lines so no filter is hidden past the screen edge", async () => {
     await render(
@@ -172,7 +180,22 @@ describe("How the chips are drawn", () => {
     }
   });
 
-  test("the selected chip is a filled accent pill with a check and inverse label", async () => {
+  test("each chip draws a compact capsule inside its touch row", async () => {
+    await render(
+      <ListFilters options={OPTIONS} selected="all" onSelect={jest.fn()} />,
+    );
+
+    for (const chip of screen.getAllByRole("button")) {
+      expect(capsuleOf(chip)).toHaveStyle({
+        minHeight: QUICK_CHIP_HEIGHT,
+        borderRadius: radius.pill,
+      });
+      expect(QUICK_CHIP_HEIGHT).toBeLessThan(48);
+      expect(flat(chip).backgroundColor).toBeUndefined();
+    }
+  });
+
+  test("the selected chip is a soft accent capsule with an accent label", async () => {
     await render(
       <ListFilters options={OPTIONS} selected="active" onSelect={jest.fn()} />,
     );
@@ -180,25 +203,23 @@ describe("How the chips are drawn", () => {
     const chip: RenderedElement = screen.getByRole("button", {
       name: "Active only",
     });
-    expect(chip).toHaveStyle({
-      backgroundColor: lightColors.actionPrimary,
+    expect(capsuleOf(chip)).toHaveStyle({
+      backgroundColor: lightColors.cardAccent,
       borderColor: lightColors.actionPrimary,
       borderRadius: radius.pill,
     });
     expect(screen.getByText("Active")).toHaveStyle({
-      color: lightColors.textInverse,
+      color: lightColors.actionPrimary,
+      fontWeight: "600",
     });
-    const check: RenderedElement = screen.getByText(glyphFor("checkmark"));
-    expect(flat(check).color).toBe(lightColors.textInverse);
-    expect(check.parent).toBe(chip);
   });
 
-  test("only the selected chip carries the check", async () => {
+  test("a single choice needs no check: the fill marks it", async () => {
     await render(
       <ListFilters options={OPTIONS} selected="active" onSelect={jest.fn()} />,
     );
 
-    expect(screen.getAllByText(glyphFor("checkmark"))).toHaveLength(1);
+    expect(screen.queryByText(glyphFor("checkmark"))).toBeNull();
   });
 
   test("unselected chips are outlined on the card surface with primary text", async () => {
@@ -207,7 +228,7 @@ describe("How the chips are drawn", () => {
     );
 
     for (const name of ["All states", "Resolved only"]) {
-      expect(screen.getByRole("button", { name })).toHaveStyle({
+      expect(capsuleOf(screen.getByRole("button", { name }))).toHaveStyle({
         backgroundColor: lightColors.backgroundElevated,
         borderColor: lightColors.borderDefault,
         borderWidth: 1,
@@ -228,7 +249,7 @@ describe("How the chips are drawn", () => {
 
     await holdDown(chip);
 
-    expect(chip).toHaveStyle({
+    expect(capsuleOf(chip)).toHaveStyle({
       backgroundColor: lightColors.backgroundTertiary,
     });
   });
@@ -243,7 +264,9 @@ describe("How the chips are drawn", () => {
 
     await holdDown(chip);
 
-    expect(chip).toHaveStyle({ backgroundColor: lightColors.actionPrimary });
+    expect(capsuleOf(chip)).toHaveStyle({
+      backgroundColor: lightColors.cardAccent,
+    });
   });
 
   test("pressing a chip reports its key", async () => {
@@ -303,14 +326,17 @@ describe("In dark mode", () => {
       </ThemeProvider>,
     );
 
-    expect(screen.getByRole("button", { name: "Active only" })).toHaveStyle({
-      backgroundColor: darkColors.actionPrimary,
+    expect(
+      capsuleOf(screen.getByRole("button", { name: "Active only" })),
+    ).toHaveStyle({
+      backgroundColor: darkColors.cardAccent,
     });
-    /* A light fill in dark mode needs the dark inverse label. */
     expect(screen.getByText("Active")).toHaveStyle({
-      color: darkColors.textInverse,
+      color: darkColors.actionPrimary,
     });
-    expect(screen.getByRole("button", { name: "All states" })).toHaveStyle({
+    expect(
+      capsuleOf(screen.getByRole("button", { name: "All states" })),
+    ).toHaveStyle({
       backgroundColor: darkColors.backgroundElevated,
       borderColor: darkColors.borderDefault,
     });

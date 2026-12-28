@@ -144,6 +144,7 @@ Prenumerera i inställningarna **Permissions & events** för din GitHub App på:
 
 | Händelse | Behövs för |
 | --- | --- |
+| **Check suite** | CI-resultatet för en korrigerings pull request så snart dess CI är klar. GitHub erbjuder bara den här händelsen till en app med behörigheten **Checks** |
 | **Issue comment** | `@mention`-kommandon i issues och pull requests |
 | **Issues** | att tilldela en issue till appen, och utlösaretiketten |
 | **Pull request** | en granskning som begärts av appen, och produktionsgranskningar av pull requests när de öppnas och ändras |

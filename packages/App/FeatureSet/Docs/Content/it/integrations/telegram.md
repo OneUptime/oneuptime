@@ -106,6 +106,7 @@ Telegram limita la velocità con cui un bot invia, soprattutto verso un gruppo. 
 ## Prossimi passi
 
 :::cards
+- [Integrazione Telegram](/docs/self-hosted/telegram-integration): Collega un bot Telegram su un server self-hosted per gli avvisi personali di reperibilità.
 - [Componenti del flusso di lavoro](/docs/workflows/components#telegram): Ogni impostazione del passo e cosa significano le sue uscite.
 - [Discord](/docs/integrations/discord): La stessa idea, in un canale Discord.
 - [Esecuzioni del flusso di lavoro](/docs/workflows/runs-and-logs): Leggi cosa ha fatto ogni esecuzione del flusso di lavoro.

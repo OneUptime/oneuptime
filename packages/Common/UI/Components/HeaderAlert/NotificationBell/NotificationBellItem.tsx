@@ -125,6 +125,7 @@ const NotificationBellItem: (props: ComponentProps) => ReactElement = (
         <button
           type="button"
           data-testid={`notification-bell-item-${item.id}`}
+          data-notification-bell-action="true"
           className={`flex min-w-0 flex-1 items-start gap-2 rounded-lg py-2 ps-3 pe-1 text-start cursor-pointer ${colors.hoverBgColor} transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 [@media(pointer:coarse)]:min-h-11`}
           onClick={open}
           title={item.tooltip}
@@ -154,11 +155,18 @@ const NotificationBellItem: (props: ComponentProps) => ReactElement = (
     <button
       type="button"
       data-testid={`notification-bell-item-${item.id}`}
+      data-notification-bell-action="true"
       className={`flex w-full ${item.description ? "items-start" : "items-center"} gap-2 text-start cursor-pointer ${colors.bgColor} ${colors.hoverBgColor} border ${colors.borderColor} py-2 px-3 rounded-lg transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 [@media(pointer:coarse)]:min-h-11`}
       onClick={open}
       title={item.tooltip}
     >
       {content}
+      <span
+        aria-hidden="true"
+        className={`flex-shrink-0 ms-auto text-gray-400 ${item.description ? "mt-0.5" : ""}`}
+      >
+        <Icon icon={IconProp.ChevronRight} className="h-4 w-4" />
+      </span>
     </button>
   );
 };

@@ -94,6 +94,8 @@ Abre **Productos → Eventos de seguridad → IA → Ajustes** y activa **Clasif
 
 Los proyectos nuevos empiezan con la opción activada; un proyecto creado antes la mantiene desactivada hasta que alguien la activa. Un caso abierto a mano, y el caso del ataque de prueba de **Enviar un ataque de prueba**, se clasifican cuando alguien hace clic en **Clasificar con IA**.
 
+Una clasificación que no puede empezar al abrirse el caso, porque la base de datos no responde o el servidor se reinicia, empieza en unos 40 minutos como máximo. Si aun así no puede, la **Cronología** del caso lo dice, y **Clasificar con IA** la inicia.
+
 ## Gestionar un caso de principio a fin
 
 En la misma página, activa **Gestionar los casos de principio a fin**: así OneUptime AI se hace cargo de cada caso que su clasificación lee como Probablemente malicioso y lo gestiona, dentro de lo que permitas en **Qué puede hacer OneUptime AI en un caso**. Los proyectos nuevos empiezan con la opción activada; un proyecto creado antes la mantiene desactivada hasta que alguien la activa. Propietario del proyecto y Administrador del proyecto pueden cambiarla.
@@ -157,7 +159,7 @@ En **Qué puede hacer OneUptime AI en un caso**, en **Productos → Eventos de s
 
 Los ajustes se aplican mientras **Gestionar los casos de principio a fin** está activado, y la tarjeta lo indica mientras está desactivado. Propietario del proyecto y Administrador del proyecto pueden cambiarlos.
 
-Poner **Bloquear direcciones**, **Contener cuentas** o **Contener hosts** en **Por su cuenta** requiere la autoridad de un Administrador de seguridad, que también tienen los Propietarios del proyecto y los Administradores del proyecto, y OneUptime guarda quién lo hizo y cuándo, como con un paso de playbook cuya aprobación está desactivada. **Bloquear direcciones** pregunta primero: **Confirmar y activar** es la confirmación de un Administrador de seguridad, y la fila indica después cuándo se dio. Hasta que un Administrador de seguridad lo confirme, OneUptime AI pregunta antes de bloquear.
+OneUptime guarda quién puso **Bloquear direcciones**, **Contener cuentas** o **Contener hosts** en **Por su cuenta** y cuándo, como con un paso de playbook cuya aprobación está desactivada. **Bloquear direcciones** pregunta primero: el Propietario del proyecto o el Administrador del proyecto que lo cambia elige **Confirmar y activar**, y la fila indica después cuándo se confirmó. Hasta que uno de ellos lo confirme, OneUptime AI pregunta antes de bloquear.
 
 Digan lo que digan las filas, OneUptime AI:
 
@@ -182,7 +184,9 @@ OneUptime AI nunca se retira en silencio. Deriva el caso a personas, y dice por 
 - un paso que dio no se sostiene, un paso que inició no terminó, o una persona rechazó o deshizo un paso que dio;
 - no puede determinar qué hacer a continuación, o todo lo que queda en el caso le toca hacerlo a una persona.
 
-Las personas del caso se enteran enseguida o, cuando nadie está en él, las personas a las que se avisa de los casos de su prioridad: **OneUptime AI derivó un caso de seguridad a personas**, en **Ajustes de usuario → Ajustes de notificaciones**. Una regla de notificación del espacio de trabajo para casos de seguridad lo publica en su canal de Slack o Microsoft Teams en **Casos derivados a personas por OneUptime AI**. **Tomar el control** pasa el caso sin avisar a nadie, ya que la persona que lo pulsó se queda con él.
+Las personas del caso se enteran enseguida o, cuando nadie está en él o ninguna de esas personas puede verlo, las personas a las que se avisa de los casos de su prioridad: **OneUptime AI derivó un caso de seguridad a personas**, en **Ajustes de usuario → Ajustes de notificaciones**. Una regla de notificación del espacio de trabajo para casos de seguridad lo publica en su canal de Slack o Microsoft Teams en **Casos derivados a personas por OneUptime AI**. **Tomar el control** pasa el caso sin avisar a nadie, ya que la persona que lo pulsó se queda con él.
+
+Si OneUptime AI no puede hacerse cargo de un caso después de su clasificación, porque la base de datos no responde durante mucho tiempo, la **Cronología** del caso también lo dice: revisa tú el caso, o inícialo con **Responder con IA**.
 
 **Responder con IA** pide a OneUptime AI que vuelva a gestionar el caso, desde donde está.
 
@@ -220,7 +224,7 @@ Un caso nunca se retiene, y se alerta a las personas como siempre, cuando:
 
 La cronología del caso indica por qué no se retuvo, salvo en un caso con la prioridad que elegiste o una superior, un caso que abrió una persona y el caso del ataque de prueba. Los avisos de un objetivo de respuesta nunca se retienen.
 
-Bloquear direcciones y contener cuentas y hosts preguntan antes hasta que los pones en **Por su cuenta** en **Qué puede hacer OneUptime AI en un caso**, y un caso llega a las personas en cuanto OneUptime AI pregunta. Con **Bloquear direcciones** en **Por su cuenta**, confirmado por un Administrador de seguridad, puede contener un escáner sin alertar a nadie.
+Bloquear direcciones y contener cuentas y hosts preguntan antes hasta que los pones en **Por su cuenta** en **Qué puede hacer OneUptime AI en un caso**, y un caso llega a las personas en cuanto OneUptime AI pregunta. Con **Bloquear direcciones** en **Por su cuenta**, confirmado por un Propietario del proyecto o un Administrador del proyecto, puede contener un escáner sin alertar a nadie.
 
 ### El correo semanal
 
@@ -275,7 +279,7 @@ Comprueba que **Gestionar los casos de principio a fin** está activado en **Pro
 :::
 
 :::details Pregunta antes de bloquear, aunque Bloquear direcciones está en Por su cuenta
-**Por su cuenta** para **Bloquear direcciones** cuenta una vez que un Administrador de seguridad lo ha confirmado: la fila dice cuándo, o que nadie lo ha hecho aún. Una dirección protegida, o una de las tuyas, nunca se bloquea: OneUptime AI deriva el caso a personas. Mientras nada aplique tu lista de bloqueo, deja el paso en manos de una persona.
+**Por su cuenta** para **Bloquear direcciones** cuenta una vez que un Propietario del proyecto o un Administrador del proyecto lo ha confirmado: la fila dice cuándo, o que nadie lo ha hecho aún. Una dirección protegida, o una de las tuyas, nunca se bloquea: OneUptime AI deriva el caso a personas. Mientras nada aplique tu lista de bloqueo, deja el paso en manos de una persona.
 :::
 
 :::details La tarjeta dice que el proyecto se quedó sin créditos de IA, o que alcanzó su límite diario de IA

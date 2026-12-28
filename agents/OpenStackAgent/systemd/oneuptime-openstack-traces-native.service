@@ -26,6 +26,14 @@ ExecStart=/opt/oneuptime-openstack-traces/otelcol-contrib --config=/opt/oneuptim
 Restart=always
 RestartSec=10
 TimeoutStopSec=30
+# The memory the Docker install gives the traces collector (docker-compose.traces.yml).
+# GOMEMLIMIT, the Go runtime's soft limit, is the memory limiter's limit_mib (256) in
+# otel-collector-traces.yaml, so the collector collects garbage harder as it nears it.
+# MemoryMax is a quarter above it: the limiter sheds load first, and this stops a
+# collector that cannot keep up before it takes the machine's memory. Raise the three
+# together.
+Environment=GOMEMLIMIT=256MiB
+MemoryMax=320M
 # It takes spans from this machine and talks to OneUptime, so it runs as a throwaway
 # unprivileged user and writes nothing.
 DynamicUser=yes

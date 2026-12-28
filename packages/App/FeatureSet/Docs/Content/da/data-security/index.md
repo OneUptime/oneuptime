@@ -83,7 +83,7 @@ Et datalagers **Tidslinje** fortæller, hvad der er sket med det, og hvem der gj
 | Hvad | Hvornår |
 | --- | --- |
 | Find nye datalagre | Hvert 15. minut |
-| Læs en cloudforbindelses konfiguration | Én gang om dagen og inden for en time, efter at CloudTrail har registreret en ændring af et AWS-datalagers adgang, kryptering, backup eller deling |
+| Læs en cloudforbindelses konfiguration | Én gang om dagen og inden for en time, efter at CloudTrail har registreret en ændring af adgang, kryptering, backup eller deling for et datalager i en af dens AWS-konti, men tidligst 3 timer efter den kontos seneste læsning. I en AWS-organisation læses kun de konti, der har en sådan ændring |
 | Tag prøver af et datalagers indhold | Hver 24. time, eller så ofte som **Scan hver (timer)** angiver |
 | Tag prøver af hver tjenestes telemetri | Hver time, af den seneste time |
 | Spørge en søgeklynge, du selv driver, om den svarer uden loginoplysninger | Ved hver af dens indholdsscanninger |

@@ -1,4 +1,5 @@
 import {
+  ElementHandle,
   expect,
   Locator,
   Page,
@@ -7,6 +8,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -244,12 +246,53 @@ async function drawn(locator: Locator): Promise<DrawnBox> {
   });
 }
 
-// The criteria box's inside: its sides less its borders.
-async function insideOf(
-  box: Locator,
-): Promise<{ left: number; right: number }> {
-  const frame: DrawnBox = await drawn(box);
+async function drawnMany(locators: Array<Locator>): Promise<Array<DrawnBox>> {
+  if (locators.length === 0) {
+    return [];
+  }
 
+  const handles: Array<ElementHandle<Element>> = [];
+
+  try {
+    for (const locator of locators) {
+      handles.push((await locator.elementHandle()) as ElementHandle<Element>);
+    }
+
+    return await locators[0]!
+      .page()
+      .evaluate((elements: Array<Element>): Array<DrawnBox> => {
+        return elements.map((element: Element): DrawnBox => {
+          const style: CSSStyleDeclaration = getComputedStyle(element);
+          const box: DOMRect = element.getBoundingClientRect();
+
+          return {
+            left: box.left,
+            right: box.right,
+            width: box.width,
+            borderTop: parseFloat(style.borderTopWidth),
+            borderRight: parseFloat(style.borderRightWidth),
+            borderBottom: parseFloat(style.borderBottomWidth),
+            borderLeft: parseFloat(style.borderLeftWidth),
+            radius: parseFloat(style.borderTopLeftRadius),
+            shadow: style.boxShadow,
+            background: style.backgroundColor,
+            borderLeftColor: style.borderLeftColor,
+            borderRightColor: style.borderRightColor,
+            marginInlineStart: parseFloat(style.marginInlineStart),
+          };
+        });
+      }, handles);
+  } finally {
+    await Promise.all(
+      handles.map((handle: ElementHandle<Element>): Promise<void> => {
+        return handle.dispose();
+      }),
+    );
+  }
+}
+
+// The criteria box's inside: its sides less its borders.
+function insideOfFrame(frame: DrawnBox): { left: number; right: number } {
   return {
     left: frame.left + frame.borderLeft,
     right: frame.right - frame.borderRight,
@@ -305,10 +348,16 @@ test.describe("The criteria editor on a phone", () => {
   }) => {
     test.setTimeout(180000);
     const box: Locator = await openCriteria(page);
-    const criteria: DrawnBox = await drawn(box);
+    const [criteria, ...stepFrames] = await drawnMany([
+      box,
+      ...STEP_CARDS.map((title: string): Locator => {
+        return stepCardFrame(page, title);
+      }),
+    ]);
 
-    for (const title of STEP_CARDS) {
-      const frame: DrawnBox = await drawn(stepCardFrame(page, title));
+    for (let index: number = 0; index < STEP_CARDS.length; index++) {
+      const title: string = STEP_CARDS[index]!;
+      const frame: DrawnBox = stepFrames[index]!;
 
       expect([
         title,
@@ -320,8 +369,8 @@ test.describe("The criteria editor on a phone", () => {
       // As wide as the criteria's box: the page card's content, edge to edge.
       expect([title, Math.round(frame.left), Math.round(frame.right)]).toEqual([
         title,
-        Math.round(criteria.left),
-        Math.round(criteria.right),
+        Math.round(criteria!.left),
+        Math.round(criteria!.right),
       ]);
     }
 
@@ -375,12 +424,26 @@ test.describe("The criteria editor on a phone", () => {
       });
     expect(framesBetween).toEqual([]);
 
-    const inside: { left: number; right: number } = await insideOf(box);
+    const bandLocators: Array<Locator> = bands(box);
+    const sections: Array<Locator> = await sectionFrames(box).all();
+    expect(sections).toHaveLength(3);
+
+    const [boxFrame, ...partFrames] = await drawnMany([
+      box,
+      ...bandLocators,
+      ...sections,
+    ]);
+    const inside: { left: number; right: number } = insideOfFrame(boxFrame!);
+    const drawnBands: Array<DrawnBox> = partFrames.slice(
+      0,
+      bandLocators.length,
+    );
+    const drawnSections: Array<DrawnBox> = partFrames.slice(
+      bandLocators.length,
+    );
 
     // Every band reaches the box's sides.
-    for (const band of bands(box)) {
-      const drawnBand: DrawnBox = await drawn(band);
-
+    for (const drawnBand of drawnBands) {
       expect(Math.abs(drawnBand.left - inside.left)).toBeLessThanOrEqual(1);
       expect(Math.abs(drawnBand.right - inside.right)).toBeLessThanOrEqual(1);
       expect([
@@ -393,12 +456,7 @@ test.describe("The criteria editor on a phone", () => {
     }
 
     // So do Filters, Actions and Settings.
-    const sections: Array<Locator> = await sectionFrames(box).all();
-    expect(sections).toHaveLength(3);
-
-    for (const section of sections) {
-      const drawnSection: DrawnBox = await drawn(section);
-
+    for (const drawnSection of drawnSections) {
       expect(Math.abs(drawnSection.left - inside.left)).toBeLessThanOrEqual(1);
       expect(Math.abs(drawnSection.right - inside.right)).toBeLessThanOrEqual(
         1,
@@ -441,11 +499,14 @@ test.describe("The criteria editor on a phone", () => {
   }) => {
     test.setTimeout(180000);
     const box: Locator = await openCriteria(page);
-    const inside: { left: number; right: number } = await insideOf(box);
     const alertForm: Locator = box.getByTestId("monitor-criteria-alert-form");
 
     // The title field: the criteria's width less its 12px sides.
-    const title: DrawnBox = await drawn(alertForm.getByRole("textbox").first());
+    const [boxFrame, title] = (await drawnMany([
+      box,
+      alertForm.getByRole("textbox").first(),
+    ])) as [DrawnBox, DrawnBox];
+    const inside: { left: number; right: number } = insideOfFrame(boxFrame);
     expect(title.width).toBeGreaterThanOrEqual(inside.right - inside.left - 26);
     expect(title.width).toBeGreaterThanOrEqual(280);
 
@@ -470,17 +531,19 @@ test.describe("The criteria editor on a phone", () => {
 
     await expectNoSidewaysScroll(page);
 
-    const testButton: DrawnBox = await drawn(
+    const [testButton, target] = (await boxesInOneFrame([
       page.getByTestId("test-monitor-button"),
-    );
-    const target: DrawnBox = await drawn(stepCardFrame(page, "Monitor Target"));
+      stepCardFrame(page, "Monitor Target"),
+    ])) as [FrameBox, FrameBox];
 
     /*
      * Its box took back a margin the button has only from md up: on a phone
      * it pulled the button 12px past the left edge of everything else.
      */
-    expect(Math.abs(testButton.left - target.left)).toBeLessThanOrEqual(1);
-    expect(testButton.right).toBeLessThanOrEqual(target.right + 1);
+    expect(Math.abs(testButton.x - target.x)).toBeLessThanOrEqual(1);
+    expect(testButton.x + testButton.width).toBeLessThanOrEqual(
+      target.x + target.width + 1,
+    );
   });
 
   test("dark mode: the criteria's box is framed in the dark grey, its bar blue, its bands on dark ground", async ({
@@ -520,11 +583,10 @@ test.describe("The criteria editor on a phone", () => {
 
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
 
-    const inside: { left: number; right: number } = await insideOf(box);
+    const [boxFrame, ...drawnBands] = await drawnMany([box, ...bands(box)]);
+    const inside: { left: number; right: number } = insideOfFrame(boxFrame!);
 
-    for (const band of bands(box)) {
-      const drawnBand: DrawnBox = await drawn(band);
-
+    for (const drawnBand of drawnBands) {
       expect(Math.abs(drawnBand.left - inside.left)).toBeLessThanOrEqual(1);
       expect(Math.abs(drawnBand.right - inside.right)).toBeLessThanOrEqual(1);
     }
@@ -573,10 +635,16 @@ test.describe("The criteria editor on a phone", () => {
 
     await expect(headers.first()).toBeVisible({ timeout: 30000 });
 
-    const content: DrawnBox = await drawn(dialog.getByTestId("modal-content"));
+    const [content, ...stepFrames] = await drawnMany([
+      dialog.getByTestId("modal-content"),
+      ...STEP_CARDS.map((title: string): Locator => {
+        return stepCardFrame(page, title);
+      }),
+    ]);
 
-    for (const title of STEP_CARDS) {
-      const frame: DrawnBox = await drawn(stepCardFrame(page, title));
+    for (let index: number = 0; index < STEP_CARDS.length; index++) {
+      const title: string = STEP_CARDS[index]!;
+      const frame: DrawnBox = stepFrames[index]!;
 
       expect([title, frame.borderLeft, frame.borderTop, frame.radius]).toEqual([
         title,
@@ -585,8 +653,8 @@ test.describe("The criteria editor on a phone", () => {
         0,
       ]);
       // Inside the dialog's padding, not past it.
-      expect(frame.left).toBeGreaterThan(content.left);
-      expect(frame.right).toBeLessThan(content.right);
+      expect(frame.left).toBeGreaterThan(content!.left);
+      expect(frame.right).toBeLessThan(content!.right);
     }
 
     await expectNoSidewaysScroll(page);
@@ -603,15 +671,21 @@ test.describe("The criteria editor from sm up", () => {
       test.setTimeout(180000);
       await page.setViewportSize({ width: width, height: 1000 });
       const box: Locator = await openCriteria(page);
-      const criteria: DrawnBox = await drawn(box);
+      const [criteria, ...stepFrames] = await drawnMany([
+        box,
+        ...STEP_CARDS.map((title: string): Locator => {
+          return stepCardFrame(page, title);
+        }),
+      ]);
 
       /*
        * Cards inside the page's card, from sm up, before: a border all
        * round, 12px corners and a shadow. Now a rule above each, and the
        * section as wide as the criteria's box - the page card's content.
        */
-      for (const title of STEP_CARDS) {
-        const frame: DrawnBox = await drawn(stepCardFrame(page, title));
+      for (let index: number = 0; index < STEP_CARDS.length; index++) {
+        const title: string = STEP_CARDS[index]!;
+        const frame: DrawnBox = stepFrames[index]!;
 
         expect([
           title,
@@ -628,8 +702,8 @@ test.describe("The criteria editor from sm up", () => {
           Math.round(frame.right),
         ]).toEqual([
           title,
-          Math.round(criteria.left),
-          Math.round(criteria.right),
+          Math.round(criteria!.left),
+          Math.round(criteria!.right),
         ]);
       }
 

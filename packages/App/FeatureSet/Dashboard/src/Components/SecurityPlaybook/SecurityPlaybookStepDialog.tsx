@@ -837,7 +837,7 @@ export function getStepSettingsFields(
       field: { url: true },
       title: "Webhook URL",
       description:
-        "The case is posted to it as JSON, signed so the receiver can check it came from OneUptime.",
+        "The case is posted to it as JSON, signed so the receiver can check it came from OneUptime. The step's menu has the secret, under Signing Secret.",
       fieldType: FormFieldSchemaType.URL,
       stepId: "settings",
       placeholder: "https://example.com/hooks/security",

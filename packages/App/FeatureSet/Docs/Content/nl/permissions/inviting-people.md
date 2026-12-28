@@ -84,7 +84,7 @@ Na het accepteren zit de persoon meteen in het project, met de machtigingen van 
 | --- | --- |
 | **Gebruiker** | Naam en e-mailadres. Tot de persoon accepteert, de naam die u voor die persoon typte, als die er is. |
 | **Teams** | Elk team van het project waarin die persoon zit of waarvoor die is uitgenodigd. |
-| **Status** | **Lid** zodra die persoon is toegetreden, met het aantal nog niet geaccepteerde uitnodigingen voor andere teams. **Uitnodiging verzonden** tot dan, of **E-mail niet verzonden** als de maildienst de laatste uitnodigingsmail heeft geweigerd. Op een zelfgehoste server die nog geen e-mail kan versturen, in plaats daarvan **Uitgenodigd**: de uitnodiging wordt aangemaakt, maar er gaat geen e-mail uit. |
+| **Status** | **Lid** zodra die persoon is toegetreden, met het aantal nog niet geaccepteerde uitnodigingen voor andere teams. **Uitnodiging verzonden** tot dan, **E-mail niet verzonden** als de maildienst de laatste uitnodigingsmail heeft geweigerd, of **E-mail onbestelbaar** als de eigen mailserver van die persoon hem heeft geweigerd. Op een zelfgehoste server die nog geen e-mail kan versturen, in plaats daarvan **Uitgenodigd**: de uitnodiging wordt aangemaakt, maar er gaat geen e-mail uit. |
 
 Filter de lijst op **Gebruiker**, **Status** of **Team**. Klik op een rij om de pagina van die persoon te openen:
 
@@ -162,6 +162,10 @@ Op een zelfgehoste server die nog geen e-mail kan versturen, kan registreren ook
 
 :::details Iemand toont E-mail niet verzonden
 De maildienst heeft de laatste uitnodigingsmail geweigerd, dus er is niets bij die persoon aangekomen. Wijs **E-mail niet verzonden** aan, of tik erop, om de reden te zien, zoals het tabblad **E-mail** van de **Meldingslogboeken** van het project die geeft. Controleer het uitgenodigde adres, en open zodra e-mail werkt bij **Gebruikers** het rijmenu van de persoon, **⋯**, en klik op **Uitnodiging opnieuw verzenden**: zodra de mail verstuurd is, staat die persoon weer als **Uitnodiging verzonden**. Op een zelfgehoste server kan de beheerder van de server die persoon in plaats daarvan de uitnodigingslink sturen: een hoofdbeheerder klikt in hetzelfde menu op **Uitnodigingslink ophalen**.
+:::
+
+:::details Iemand toont E-mail onbestelbaar
+De maildienst heeft de laatste uitnodigingsmail verstuurd, en de eigen mailserver van die persoon heeft hem definitief geweigerd, zoals hij doet bij een adres dat niet bestaat of een opgeheven mailbox. Wijs **E-mail onbestelbaar** aan, of tik erop, om het antwoord van die server te zien, zoals het tabblad **E-mail** van de **Meldingslogboeken** van het project het geeft. Controleer het uitgenodigde adres, open dan bij **Gebruikers** het rijmenu van de persoon, **⋯**, en klik op **Uitnodiging opnieuw verzenden**: zodra de mail verstuurd is, staat die persoon weer als **Uitnodiging verzonden**. Is het adres verkeerd, klik dan in hetzelfde menu op **Verwijderen uit project**, en nodig het juiste adres uit.
 :::
 
 :::details Gebruiker uitnodigen meldt dat gebruikers via SCIM Push Groups worden beheerd

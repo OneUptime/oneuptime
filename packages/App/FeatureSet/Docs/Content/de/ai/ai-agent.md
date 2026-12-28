@@ -73,7 +73,7 @@ Um nachzufassen, schreiben Sie in das Feld unten, das sichtbar bleibt, während 
 
 Wer ein Repository lesen darf, liest seine Aufgaben. Die KI bitten, antworten und eine Aufgabe stoppen erfordern die Berechtigung, das Repository zu bearbeiten, ebenso das Ansehen des Diffs einer Änderung: Alle anderen sehen, welche Dateien sich geändert haben. Die Aufgaben, die OneUptime selbst startet (unten), stehen ebenfalls in ihrem Repository, als Unterhaltungen, in denen Sie antworten können.
 
-Eine Aufgabe zu einem privaten Vorfall oder einer privaten Warnung, die aus seiner Untersuchung oder aus einer seiner Korrekturen gestartet wurde, lesen samt ihren Antworten und ihrem Pull Request nur die, die den Datensatz lesen dürfen, und, sobald der Datensatz gelöscht ist, nur Projektinhaber und Projektadministratoren. Für alle anderen lassen die Listen, Filter, Suchen und Zählungen des Repositorys sie weg. Siehe [Private Vorfälle, Warnungen und Episoden](/docs/permissions/index#private-vorfälle-warnungen-und-episoden).
+Eine Aufgabe zu einem privaten Vorfall oder einer privaten Warnung, die aus seiner Untersuchung oder aus einer seiner Korrekturen gestartet wurde, lesen samt ihren Antworten und ihrem Pull Request nur die, die den Datensatz lesen dürfen, und, sobald der Datensatz gelöscht ist, nur Projektinhaber und Projektadministratoren. Eine Aufgabe zu einer Ausnahme, zu einem KI-Einblick oder zu den Protokollen, den Traces oder der Leistung eines Dienstes lesen die, die den Dienst oder die andere Ressource lesen dürfen, um die es darin geht, und, sobald die Ausnahme oder der Einblick gelöscht ist, nur Projektinhaber und Projektadministratoren. Dasselbe gilt für eine Aufgabe, deren Anfrage oder Antworten eine Ausnahme, einen Monitor oder die Protokolle oder ein Leistungsprofil eines Dienstes tragen. Was OneUptime AI später am Pull Request einer dieser Aufgaben tut, etwa eine Prüfung oder eine Überarbeitung, lesen dieselben Personen. Für alle anderen lassen die Listen, Filter, Suchen und Zählungen des Repositorys sie weg. Siehe [Private Vorfälle, Warnungen und Episoden](/docs/permissions/index#private-vorfälle-warnungen-und-episoden).
 
 Ebenso eine Aufgabe, die einen privaten Vorfall oder eine private Warnung enthält: eine, die damit als Kontext angefragt wurde, eine, der eine Antwort ihn hinzugefügt hat, und die Aufgabe einer Maßnahme aus einem Postmortem. Eine Aufgabe, die mehrere enthält, lesen nur die, die jeden davon lesen dürfen. Der Dialog, der einer Anfrage einen Vorfall oder eine Warnung hinzufügt, sagt das.
 
@@ -100,7 +100,7 @@ flowchart TB
 6. Auf einem eigenen Runner baut und testet der Code-Agent seine Änderung so, wie es die `AGENTS.md` des Repositorys beschreibt, bevor etwas committet wird, und repariert, was fehlschlägt (siehe [Prüfung vor dem Pull Request](#prüfung-vor-dem-pull-request)).
 7. Der Runner committet, pusht den Branch, öffnet den Pull Request (bei einer Anfrage nur, wenn sie Code geändert hat) und löscht den Arbeitsbereich.
 
-Die Seite, auf der die Aufgabe gestartet wurde, zeigt ihren Live-Status. Jede Aufgabe steht in ihrem Repository unter **Produkte → Code**: Ihre Seite ist ihre Unterhaltung, und das **Protokoll** jedes Durchgangs hat eine Zeile für jede Datei, die der Runner gelesen oder geschrieben hat, und jeden Befehl, den er ausgeführt hat.
+Die Seite, auf der die Aufgabe gestartet wurde, zeigt ihren Live-Status. Jede Aufgabe steht in ihrem Repository unter **Produkte → Code**: Ihre Seite ist ihre Unterhaltung, und das **Protokoll** jedes Durchgangs hat eine Zeile für jeden LLM-Aufruf, jede Datei, die der Runner gelesen oder geschrieben hat, und jeden Befehl, den er ausgeführt hat.
 
 Eine Ausführung macht so viele LLM-Aufrufe und Abfragen der Produktionstelemetrie, wie ihre Arbeit braucht, innerhalb ihres Zeitlimits: 120 Minuten, sofern das Projekt kein eigenes festlegt. Das Projekt kann jede Ausführung unter **Limits pro Ausführung** enger begrenzen, unter **Weitere Einstellungen** auf **Projekteinstellungen → KI → KI-Funktionen**; eine Ausführung, die ein Limit erreicht, endet mit einer Zusammenfassung der bisherigen Arbeit. Ein Runner von vor diesem Release stoppt eine Ausführung weiterhin bei 40 LLM-Aufrufen und 100.000 Ausgabe-Token: Aktualisieren Sie ihn, um diese Grenzen aufzuheben. Korrekturläufe zählen außerdem zu den täglichen KI-Limits des Projekts, wenn das Projekt sie festlegt.
 
@@ -322,7 +322,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=<your-oneuptime-url> \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 ### Ihn für das Repository auswählen
@@ -382,7 +382,11 @@ Die Aufgabe schlägt fehl und nennt den Server, der die Anmeldedaten abgelehnt h
 
 ## Datenschutz
 
-Der Klon Ihres Repositorys liegt in einem Arbeitsbereich im Container des Runners und wird gelöscht, wenn der Lauf endet, ob erfolgreich oder nicht. Der Runner besitzt nie den API-Schlüssel Ihres LLM-Anbieters: Der OneUptime-Server führt die LLM-Aufrufe für ihn aus, und auch die Abfragen der Produktionstelemetrie. OneUptime behält Ihr Repository nicht und trainiert nicht mit Ihrem Code. Das Protokoll der Aufgabe behält die ersten 300 Zeichen der Ausgabe jedes Schritts, damit Sie prüfen können, was der Runner getan hat, und das kann Codeausschnitte enthalten. Betreiben Sie einen selbst gehosteten Runner mit Ihrem eigenen LLM-Anbieter (lokales Ollama eingeschlossen), verlässt Ihr Code Ihre Infrastruktur nie.
+Der Klon Ihres Repositorys liegt in einem Arbeitsbereich im Container des Runners und wird gelöscht, wenn der Lauf endet, ob erfolgreich oder nicht. Der Runner besitzt nie den API-Schlüssel Ihres LLM-Anbieters: Der OneUptime-Server führt die LLM-Aufrufe für ihn aus, und auch die Abfragen der Produktionstelemetrie. OneUptime behält Ihr Repository nicht und trainiert nicht mit Ihrem Code.
+
+Damit Sie prüfen können, was die KI getan hat, behält das **Protokoll** jedes Durchgangs Teile Ihres Codes: jede Nachricht, die an das Modell ging, was das Modell geantwortet hat, und was jedes Werkzeug bekommen und zurückgegeben hat. Es behält davon jeweils bis zu 20.000 Zeichen und bis zu 10.000 von dem, was ein Werkzeug bekommen hat. Nur Project Owner und Project Admins können diesen Text lesen. Alle anderen, die die Aufgabe öffnen können, sehen jeden Schritt ohne ihn, und die KI-Protokolle enthalten ihn nie. Das Protokoll wird mit seiner Aufgabe gelöscht: 90 Tage nach der letzten Nachricht der Aufgabe, sofern der Admin einer selbst gehosteten Installation keine andere Zeit festlegt. Was länger bleibt, steht unter [Datenaufbewahrung](/docs/telemetry/data-retention).
+
+Betreiben Sie OneUptime, den Runner und das Modell selbst (zum Beispiel mit Ollama), verlässt Ihr Code Ihre Infrastruktur nie.
 
 ## Nächste Schritte
 

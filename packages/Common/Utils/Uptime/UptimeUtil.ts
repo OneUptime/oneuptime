@@ -704,7 +704,13 @@ export default class UptimeUtil {
     number: number;
     precision: UptimePrecision;
   }): number {
-    const { number, precision } = data;
+    const { precision } = data;
+
+    /*
+     * The average of figures such as 90.1 can lie below the figure that it is, by the last bits
+     * of its number. A second in ten years is more of a percent than this.
+     */
+    const number: number = data.number + 1e-9;
 
     if (precision === UptimePrecision.NO_DECIMAL) {
       return Math.floor(number);
@@ -722,7 +728,7 @@ export default class UptimeUtil {
       return Math.floor(number * 1000) / 1000;
     }
 
-    return number;
+    return data.number;
   }
 
   public static calculateUptimePercentage(

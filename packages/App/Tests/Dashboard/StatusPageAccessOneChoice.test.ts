@@ -10,6 +10,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { STATUS_PAGE_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -40,7 +41,7 @@ const DASHBOARD_SRC: string = path.join(
   "Dashboard",
   "src",
 );
-const COMMON_ROOT: string = path.join(APP_ROOT, "..", "Common");
+const REPO_ROOT: string = path.join(APP_ROOT, "..", "..");
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
 const OTHER_LOCALES: Array<string> = [...STATUS_PAGE_LANGUAGES];
@@ -253,20 +254,48 @@ describe("one place for the choice", () => {
     );
   });
 
-  test("the server asks for the password by the same rule, in the read check and in the master-page answer", () => {
-    const service: string = readSource(
-      path.join(COMMON_ROOT, "Server", "Services", "StatusPageService.ts"),
+  test("the Rust server checks master password access and serves the master-password route", () => {
+    const rustStatusPages: string = readRustModuleSource(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "status_pages_forms",
+      ),
     );
-    const api: string = readSource(
-      path.join(COMMON_ROOT, "Server", "API", "StatusPageAPI.ts"),
+    const rustPlatformState: string = readRustModuleSource(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "state",
+      ),
+    );
+    const rustPgStore: string = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "pg_store.rs",
+      ),
+      "utf8",
     );
 
-    expect(service).toContain("isStatusPageMasterPasswordRequired({");
-    expect(api).toContain(
-      "item.enableMasterPassword = isStatusPageMasterPasswordRequired({",
+    expect(rustStatusPages).toContain("post(status_page_master_password)");
+    expect(rustStatusPages).toContain("async fn status_page_master_password(");
+    expect(rustStatusPages).toContain("verify_and_upgrade_master_password(");
+    expect(rustPlatformState).toContain(
+      "pub fn verify_and_upgrade_master_password(",
     );
-    expect(api).toContain("delete item.masterPassword;");
-    expect(api).toContain("delete item.masterPasswordSalt;");
+    expect(rustPlatformState).toContain("ou_crypto::verify_password(");
+    expect(rustPlatformState).toContain("ou_crypto::password_needs_upgrade(");
+    expect(rustPgStore).toContain('sp."enableMasterPassword"');
   });
 });
 

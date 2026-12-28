@@ -1320,10 +1320,15 @@ test.describe("the overview's rows of cards", () => {
     cells: Array<CellBox>;
   }
 
-  async function gridBoxes(page: Page, testId: string): Promise<GridBoxes> {
-    return page
-      .getByTestId(testId)
-      .evaluate((container: Element): GridBoxes => {
+  async function allGridBoxes(
+    page: Page,
+    testIds: ReadonlyArray<string>,
+  ): Promise<Array<GridBoxes>> {
+    return page.evaluate((ids: ReadonlyArray<string>): Array<GridBoxes> => {
+      return ids.map((testId: string): GridBoxes => {
+        const container: Element = document.querySelector(
+          `[data-testid="${testId}"]`,
+        ) as Element;
         const grid: Element = container.firstElementChild as Element;
         const box: DOMRect = grid.getBoundingClientRect();
 
@@ -1353,6 +1358,7 @@ test.describe("the overview's rows of cards", () => {
           }),
         };
       });
+    }, testIds);
   }
 
   // The cells by the line they sit on, top to bottom.
@@ -1403,9 +1409,16 @@ test.describe("the overview's rows of cards", () => {
             theme || "light"
           }`;
           let previousBottom: number | null = null;
+          const grids: Array<GridBoxes> = await allGridBoxes(
+            page,
+            ROWS.map((row: (typeof ROWS)[number]): string => {
+              return row.testId;
+            }),
+          );
 
-          for (const row of ROWS) {
-            const grid: GridBoxes = await gridBoxes(page, row.testId);
+          for (let rowIndex: number = 0; rowIndex < ROWS.length; rowIndex++) {
+            const row: (typeof ROWS)[number] = ROWS[rowIndex]!;
+            const grid: GridBoxes = grids[rowIndex]!;
             const lines: Array<Array<CellBox>> = linesOf(grid.cells);
             const across: number = row.columnsAt[width]!;
 
@@ -1555,11 +1568,11 @@ test.describe("the overview's rows of cards", () => {
 test.describe("the overview's top card", () => {
   // Where a box comes to rest, for each of the pipeline's four cells.
   async function cellBoxes(page: Page): Promise<Array<Box>> {
-    const boxes: Array<Box> = [];
-    for (const key of STAGE_KEYS) {
-      boxes.push(await boxOf(stage(page, key)));
-    }
-    return boxes;
+    return boxesOf(
+      STAGE_KEYS.map((key: (typeof STAGE_KEYS)[number]): Locator => {
+        return stage(page, key);
+      }),
+    );
   }
 
   test("one card in both themes, at a laptop's width and a phone's: the band, then four cells on one hairline grid, nothing running off the page", async ({
@@ -1590,18 +1603,21 @@ test.describe("the overview's top card", () => {
       await expectNoSidewaysScroll(page, { tolerance: 1 });
       expect(await overflowOf(topCard(page))).toBeLessThanOrEqual(0);
 
-      const card: Box = await boxOf(topCard(page));
-      const cells: Array<Box> = await cellBoxes(page);
+      const [card, ...pipelineBoxes] = await boxesOf([
+        topCard(page),
+        ...STAGE_KEYS.map((key: (typeof STAGE_KEYS)[number]): Locator => {
+          return stage(page, key);
+        }),
+        ...STAGE_KEYS.map((key: (typeof STAGE_KEYS)[number]): Locator => {
+          return page.getByTestId(`security-pipeline-${key}-figure`);
+        }),
+      ]);
+      const cells: Array<Box> = pipelineBoxes.slice(0, STAGE_KEYS.length);
+      const figures: Array<Box> = pipelineBoxes.slice(STAGE_KEYS.length);
       for (const cell of cells) {
-        expect(cell.x).toBeGreaterThanOrEqual(card.x - 0.5);
+        expect(cell.x).toBeGreaterThanOrEqual(card!.x - 0.5);
         expect(cell.x + cell.width).toBeLessThanOrEqual(
-          card.x + card.width + 0.5,
-        );
-      }
-      const figures: Array<Box> = [];
-      for (const key of STAGE_KEYS) {
-        figures.push(
-          await boxOf(page.getByTestId(`security-pipeline-${key}-figure`)),
+          card!.x + card!.width + 0.5,
         );
       }
       const arrows: Locator = page.getByTestId("security-pipeline-arrow");
@@ -4825,23 +4841,18 @@ test.describe("a case", () => {
       await expect(caseHeader(page)).toBeVisible({ timeout: 30000 });
       await pageAtRest(page);
 
-      const [header, actions] = (await boxesOf([
-        caseHeader(page),
-        page.getByTestId("security-case-actions"),
-      ])) as [Box, Box];
       const titleLocator: Locator = page.getByTestId("security-case-title");
-      const [title, chips] = (await boxesOf([
-        titleLocator,
-        titleLocator.locator("xpath=preceding-sibling::div[1]"),
-      ])) as [Box, Box];
-      const buttons: Array<Box> = [];
-
-      for (const button of await page
+      const buttonLocators: Array<Locator> = await page
         .getByTestId("security-case-actions")
         .getByRole("button")
-        .all()) {
-        buttons.push(await boxOf(button));
-      }
+        .all();
+      const [header, actions, title, chips, ...buttons] = (await boxesOf([
+        caseHeader(page),
+        page.getByTestId("security-case-actions"),
+        titleLocator,
+        titleLocator.locator("xpath=preceding-sibling::div[1]"),
+        ...buttonLocators,
+      ])) as [Box, Box, Box, Box, ...Array<Box>];
 
       // The actions on the first row, beside the pills and level with them.
       expect(actions.y + actions.height, pathname).toBeLessThanOrEqual(
@@ -4887,30 +4898,26 @@ test.describe("a case", () => {
     await expect(caseHeader(page)).toBeVisible({ timeout: 30000 });
     await pageAtRest(page);
 
-    const [header, actions] = (await boxesOf([
-      caseHeader(page),
-      page.getByTestId("security-case-actions"),
-    ])) as [Box, Box];
     const titleLocator: Locator = page.getByTestId("security-case-title");
-    const [title, chips, more] = (await boxesOf([
-      titleLocator,
-      titleLocator.locator("xpath=preceding-sibling::div[1]"),
-      page.getByTestId("security-case-more"),
-    ])) as [Box, Box, Box];
-    const buttons: Array<Box> = [];
-
-    for (const action of [
+    const actionNames: Array<string> = [
       "Assign to Me",
       "Run Playbook",
       "Declare Incident",
       "Close Case",
-    ]) {
-      buttons.push(
-        await boxOf(
-          caseHeader(page).getByRole("button", { name: action, exact: true }),
-        ),
-      );
-    }
+    ];
+    const [header, actions, title, chips, more, ...buttons] = (await boxesOf([
+      caseHeader(page),
+      page.getByTestId("security-case-actions"),
+      titleLocator,
+      titleLocator.locator("xpath=preceding-sibling::div[1]"),
+      page.getByTestId("security-case-more"),
+      ...actionNames.map((action: string): Locator => {
+        return caseHeader(page).getByRole("button", {
+          name: action,
+          exact: true,
+        });
+      }),
+    ])) as [Box, Box, Box, Box, Box, ...Array<Box>];
 
     // The buttons under the title, at the right, all four on one row.
     expect(actions.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
@@ -4954,21 +4961,27 @@ test.describe("a case", () => {
       const figures: Locator = page.getByRole("group", {
         name: "Case figures",
       });
-      const stepBoxes: Array<Box> = [];
-      const figureBoxes: Array<Box> = [];
-
-      for (const step of await steps.getByRole("listitem").all()) {
-        stepBoxes.push(await boxOf(step));
-      }
+      const stepLocators: Array<Locator> = await steps
+        .getByRole("listitem")
+        .all();
       /*
        * The figures are the bar's cells: the row across its foot - the
        * case's record line (#10461) - is no figure, and spans every column.
        */
-      for (const figure of await figures
+      const figureLocators: Array<Locator> = await figures
         .locator(`:scope > div:not(${CASE_FIGURES_FOOTER})`)
-        .all()) {
-        figureBoxes.push(await boxOf(figure));
-      }
+        .all();
+      const allStepAndFigureBoxes: Array<Box> = await boxesOf([
+        ...stepLocators,
+        ...figureLocators,
+      ]);
+      const stepBoxes: Array<Box> = allStepAndFigureBoxes.slice(
+        0,
+        stepLocators.length,
+      );
+      const figureBoxes: Array<Box> = allStepAndFigureBoxes.slice(
+        stepLocators.length,
+      );
 
       // No word of a step's name or a figure's label split across two lines.
       const brokenWords: Array<string> = await page.evaluate(
@@ -6643,17 +6656,27 @@ test.describe("detections", () => {
       await expect(chipButton(page, STATUS_CHIP)).toHaveText("Status");
 
       // The chips: one height, each whole inside the card.
-      const card: Box = await boxOf(cardTitled(page, "Rule Library"));
-      const chips: Array<Box> = [];
-      for (const chip of [CATEGORY_CHIP, DATA_CHIP, STATUS_CHIP]) {
-        chips.push(
-          await boxOf(page.getByTestId(chip).getByTestId("filter-chip")),
-        );
-      }
+      const chipLocators: Array<Locator> = [
+        CATEGORY_CHIP,
+        DATA_CHIP,
+        STATUS_CHIP,
+      ].map((chip: string): Locator => {
+        return page.getByTestId(chip).getByTestId("filter-chip");
+      });
+      const [card, ...restBoxes] = await boxesOf(
+        width >= 1024
+          ? [
+              cardTitled(page, "Rule Library"),
+              ...chipLocators,
+              page.getByTestId("rule-library-count"),
+            ]
+          : [cardTitled(page, "Rule Library"), ...chipLocators],
+      );
+      const chips: Array<Box> = restBoxes.slice(0, chipLocators.length);
       for (const box of chips) {
         expect(Math.abs(box.height - chips[0]!.height)).toBeLessThanOrEqual(1);
-        expect(box.x).toBeGreaterThanOrEqual(card.x);
-        expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+        expect(box.x).toBeGreaterThanOrEqual(card!.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(card!.x + card!.width);
       }
 
       if (width >= 1024) {
@@ -6663,7 +6686,7 @@ test.describe("detections", () => {
         }
         expect(chips[1]!.x).toBeGreaterThan(chips[0]!.x + chips[0]!.width);
         expect(chips[2]!.x).toBeGreaterThan(chips[1]!.x + chips[1]!.width);
-        const count: Box = await boxOf(page.getByTestId("rule-library-count"));
+        const count: Box = restBoxes[chipLocators.length]!;
         expect(count.x).toBeGreaterThan(chips[2]!.x + chips[2]!.width);
       }
 
@@ -8149,10 +8172,26 @@ test.describe("detection rules and threat intel", () => {
     ).toHaveCount(0);
 
     // Three tiles a row beside the side menu, none wider than the card.
-    const tiles: Array<Box> = [];
-    for (const list of RECOMMENDED_THREAT_INTEL_LISTS) {
-      tiles.push(await boxOf(page.getByTestId(`threat-intel-list-${list.id}`)));
-    }
+    const tileLocators: Array<Locator> = RECOMMENDED_THREAT_INTEL_LISTS.map(
+      (list: (typeof RECOMMENDED_THREAT_INTEL_LISTS)[number]): Locator => {
+        return page.getByTestId(`threat-intel-list-${list.id}`);
+      },
+    );
+    const actionLocators: Array<Locator> = RECOMMENDED_THREAT_INTEL_LISTS.map(
+      (list: (typeof RECOMMENDED_THREAT_INTEL_LISTS)[number]): Locator => {
+        return page
+          .getByTestId(`threat-intel-list-added-${list.id}`)
+          .or(page.getByTestId(`threat-intel-list-add-${list.id}`));
+      },
+    );
+    const tileAndActionBoxes: Array<Box> = await boxesOf([
+      ...tileLocators,
+      ...actionLocators,
+    ]);
+    const tiles: Array<Box> = tileAndActionBoxes.slice(0, tileLocators.length);
+    const actionBoxes: Array<Box> = tileAndActionBoxes.slice(
+      tileLocators.length,
+    );
     expect(
       new Set(
         tiles.map((tile: Box): number => {
@@ -8166,14 +8205,9 @@ test.describe("detection rules and threat intel", () => {
      * whichever a tile says (Added once sat beside the terms while Add List
      * dropped a line below them).
      */
-    const ends: Array<number> = [];
-    for (const list of RECOMMENDED_THREAT_INTEL_LISTS) {
-      const action: Locator = page
-        .getByTestId(`threat-intel-list-added-${list.id}`)
-        .or(page.getByTestId(`threat-intel-list-add-${list.id}`));
-      const box: Box = await boxOf(action);
-      ends.push(box.y + box.height / 2);
-    }
+    const ends: Array<number> = actionBoxes.map((box: Box): number => {
+      return box.y + box.height / 2;
+    });
     expect(Math.max(...ends) - Math.min(...ends)).toBeLessThanOrEqual(2);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
     await screenshot(page, "threat-intel-desktop", { fullPage: false });
@@ -10227,19 +10261,21 @@ test.describe("the Overview's Riskiest Entities", () => {
       timeout: 30000,
     });
 
-    const scoreEnds: Array<number> = [];
-    for (const row of await rows.all()) {
-      const score: Box = await boxOf(row.locator(".tabular-nums"));
-      scoreEnds.push(Math.round(score.x + score.width));
-    }
+    const rowLocators: Array<Locator> = await rows.all();
+    const first: Locator = rows.first();
+    const [pill, ...scoreBoxes] = await boxesOf([
+      first.getByTestId("entity-risk-level"),
+      ...rowLocators.map((row: Locator): Locator => {
+        return row.locator(".tabular-nums");
+      }),
+    ]);
+    const scoreEnds: Array<number> = scoreBoxes.map((score: Box): number => {
+      return Math.round(score.x + score.width);
+    });
     expect(new Set(scoreEnds).size).toBe(1);
     // The level's pill before the score, on its line.
-    const first: Locator = rows.first();
-    const [pill, score] = (await boxesOf([
-      first.getByTestId("entity-risk-level"),
-      first.locator(".tabular-nums"),
-    ])) as [Box, Box];
-    expect(pill.x + pill.width).toBeLessThanOrEqual(score.x);
+    const score: Box = scoreBoxes[0]!;
+    expect(pill!.x + pill!.width).toBeLessThanOrEqual(score.x);
 
     /*
      * Its kind, its score and its bar are the row's link, as its value is:
@@ -10382,11 +10418,13 @@ test.describe("the Overview's Riskiest Entities", () => {
     );
     await expectNoSidewaysScroll(page, { tolerance: 1 });
     // A long value is cut short to its line, never wider than the card.
-    const card: Box = await boxOf(riskiestCard(page));
-    for (const link of await riskiestCard(page).getByRole("link").all()) {
-      const linkBox: Box = await boxOf(link);
+    const links: Array<Locator> = await riskiestCard(page)
+      .getByRole("link")
+      .all();
+    const [card, ...linkBoxes] = await boxesOf([riskiestCard(page), ...links]);
+    for (const linkBox of linkBoxes) {
       expect(linkBox.x + linkBox.width).toBeLessThanOrEqual(
-        card.x + card.width,
+        card!.x + card!.width,
       );
     }
     await screenshot(page, "overview-riskiest-entities-phone");

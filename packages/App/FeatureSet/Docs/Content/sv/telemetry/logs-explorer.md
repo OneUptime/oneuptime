@@ -112,7 +112,7 @@ Sparade vyer hör till projektet, så alla i det ser samma vyer, och varje vy st
 
 ## Visa dina loggar i diagram
 
-Växla listan till **Analyser** för att visa loggar i diagram i stället för att läsa dem. Välj en tidsserie, en topplista eller en tabell, och vad den mäter: varje logg räknad, de unika värdena i ett fält, eller summan, genomsnittet, medianen, P90, P95, P99, minimum eller maximum av ett numeriskt attribut, som P95 av `duration_ms`. Gruppera efter allvarlighetsgrad, tjänst, spår, span eller valfritt attribut, och sedan efter ett andra fält. En topplista eller en tabell visar de översta 5, 10, 25 eller 50 grupperna.
+Växla listan till **Analyser** för att visa loggar i diagram i stället för att läsa dem. Välj en tidsserie, en topplista eller en tabell, och vad den mäter: varje logg räknad, de unika värdena i ett fält, eller summan, genomsnittet, medianen, P90, P95, P99, minimum eller maximum av ett numeriskt attribut, som P95 av `duration_ms`. Gruppera efter allvarlighetsgrad, tjänst, spår, span eller valfritt attribut. En tidsserie eller en tabell kan också grupperas efter ett andra fält. En topplista eller en tabell visar de översta 5, 10, 25 eller 50 grupperna.
 
 Ett numeriskt attribut läses bara där värdet är ett tal: ett heltal eller ett decimaltal, med eller utan tecken, i vetenskaplig notation eller inte, som `42`, `-7`, `3.14` eller `1e3`. En logg utan attributet, eller med något annat i det, som `12ms` eller `n/a`, utelämnas i stället för att läsas som 0. En percentil beräknas utifrån upp till 8 192 värden per punkt, så en punkt med fler loggar har en nära uppskattning i stället för det exakta värdet.
 
@@ -137,7 +137,7 @@ Välj ett av de vanligaste felen för att se vad som hände runt det: när det i
 
 ## Hitta och åtgärda felloggar, saknade och brusiga loggar med AI
 
-Varje timme går OneUptime igenom varje tjänsts loggar från den senaste timmen efter fel som den loggar om och om igen, misslyckanden som den inte loggar och rader som översvämmar dess loggar, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Varje timme går OneUptime igenom varje tjänsts loggar från den senaste timmen efter fel som den loggar om och om igen, misslyckanden som den inte loggar och rader som översvämmar dess loggar, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd som håller i sig och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 OneUptime registrerar tre sorters fynd:
 
@@ -147,19 +147,21 @@ OneUptime registrerar tre sorters fynd:
 | **Saknad loggning** | Minst 20 av en operations spans misslyckades under timmen, 5 % eller fler av dem, medan minst 100 av tjänstens loggar bär ett spår-id, och ingen av operationens 20 senaste misslyckade förfrågningar skrev en loggrad. Eller en tjänst skickade 500 loggar eller fler och 100 spans eller fler under timmen, och färre än 1 % av dess loggar bär ett spår-id. | Loggar misslyckandet där det sker, eller får tjänstens loggar att bära spår-id:t. |
 | **Brusig logg** | Ett meddelande som loggas under Error utgör 25 % eller mer av en tjänsts rader under timmen, omkring 10 000 rader eller fler. | Loggar raden mindre: med Debug, en gång per omgång eller inte alls. |
 
+Varje timme läser OneUptime upp till tre tjänster noggrant för varje sorts problem: tre med felloggar, tre med misslyckade förfrågningar, tre vars loggar inte bär ett spår-id och tre med många loggar. I varje tittar den på de två vanligaste felen och de två operationer som misslyckas mest. Har fler tjänster ett problem fortsätter de följande timmarna med dem som lästes för längst sedan, och en tjänst som ännu inte har lästs kommer först.
+
 Ett fynd sparar ett meddelande som dess mönster: de delar som ändras från rad till rad, till exempel tal och id:n, maskeras. Pull requesten begärs med det mönstret, aldrig med en rad som den loggades, och OneUptime AI uppmanas att aldrig logga hemligheter eller personuppgifter, eller kopiera loggrader till pull requesten.
 
 OneUptime AI öppnar bara själv pull requesten för en fellogg när den hittar den skyldiga koden. Ett fel som kommer från något annat håll, till exempel ett beroende som ligger nere, får ingen pull request om inte någon ber om en med **Åtgärda med AI**.
 
 ### Slå på det
 
-**Loggar → AI → Inställningar** har reglaget **Hitta och åtgärda felloggar, saknade och brusiga loggar**, som är på för nya projekt. När **Aktivera AI** är av hittas felloggar, saknade och brusiga loggar fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
+**Loggar → AI → Inställningar** har två reglage: **Hitta felloggar, saknade och brusiga loggar**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Åtgärda felloggar, saknade och brusiga loggar med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas felloggar, saknade och brusiga loggar fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
 OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telemetri den åtgärdar tillsammans, en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje problem den hittar i dina loggar och öppnar en pull request för vart och ett den kan åtgärda. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI varje problem i dina loggar och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |
@@ -167,7 +169,7 @@ Utan regler undersöker OneUptime AI direkt varje problem den hittar i dina logg
 | **Utreda** | **Direkt**, eller **Bara om fortfarande hittad efter en väntetid**: ett problem som försvinner under väntetiden undersöks inte. |
 | **Åtgärd** | **Åtgärda inte**, **Fråga innan något åtgärdas** eller **Åtgärda utan att fråga**. Att fråga först lämnar pull requesten till en person: fyndet erbjuder **Åtgärda med AI**. |
 
-Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör.
+Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör. Regelns **AI-kontext** är [anteckningar om det den matchar](/docs/ai/ai-context#en-ai-regels-egna-anteckningar), som OneUptime AI läser efter projektets.
 
 ### Se vad den gjorde
 

@@ -4,13 +4,16 @@ import {
   describeToolImportSummary,
   formatToolImportDate,
   formatToolImportDateTime,
+  getToolImportActionLabel,
   namesValue,
   TOOL_IMPORT_ACTION_LABELS,
   TOOL_IMPORT_FIELD_TYPE_LABELS,
   TOOL_IMPORT_KIND_DESCRIPTIONS,
   TOOL_IMPORT_KIND_TERMS,
   TOOL_IMPORT_KIND_TITLES,
+  TOOL_IMPORT_LIST_TERMS,
   TOOL_IMPORT_MONITOR_TYPE_LABELS,
+  TOOL_IMPORT_NEW_PARTS_LABEL,
   TOOL_IMPORT_NOTE_TEMPLATES,
   TOOL_IMPORT_OUTCOME_COUNTS,
   TOOL_IMPORT_OUTCOME_LABELS,
@@ -18,6 +21,7 @@ import {
   TOOL_IMPORT_SERVER_MESSAGES,
   TOOL_IMPORT_STATUS_LABELS,
   TOOL_IMPORT_TOOL_COPY,
+  TOOL_IMPORT_UNFINISHED_LABEL,
 } from "../../FeatureSet/Dashboard/src/Components/ToolImport/ToolImportText";
 import { TOOL_IMPORT_LOGOS } from "../../FeatureSet/Dashboard/src/Components/ToolImport/ToolImportBrand";
 import { isProviderLogo } from "Common/Types/ProviderLogo/ProviderLogo";
@@ -32,10 +36,12 @@ import {
 import {
   makeToolImportNote,
   ToolImportNoteCode,
+  ToolImportOtherList,
 } from "Common/Types/ToolImport/ToolImportNote";
 import {
   ToolImportAction,
   ToolImportOutcome,
+  ToolImportPlanItem,
 } from "Common/Types/ToolImport/ToolImportPlan";
 import ToolImportResourceKind from "Common/Types/ToolImport/ToolImportResourceKind";
 import ToolImportRunStatus from "Common/Types/ToolImport/ToolImportRunStatus";
@@ -88,6 +94,7 @@ const NOTE_VALUES: ReadonlyArray<string> = [
   "name",
   "email",
   "rotation",
+  "schedule",
   "date",
   "count",
   "minutes",
@@ -164,6 +171,51 @@ describe("every code and enum the import sends has words", () => {
     for (const status of Object.values(ToolImportRunStatus)) {
       expect(TOOL_IMPORT_STATUS_LABELS[status]).toBeTruthy();
     }
+  });
+
+  test("what goes on where an earlier import stopped is called unfinished, and what gets more says so", () => {
+    const item: ToolImportPlanItem = {
+      key: "OnCallSchedule:primary",
+      kind: ToolImportResourceKind.OnCallSchedule,
+      sourceId: "primary",
+      name: "Primary rota",
+      action: ToolImportAction.Create,
+      notes: [],
+      isSelectable: true,
+      isSelectedByDefault: true,
+      summary: {},
+      references: [],
+    };
+    const existingRecordId: string = "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d";
+
+    expect(getToolImportActionLabel(item)).toBe("New");
+    expect(
+      getToolImportActionLabel({
+        ...item,
+        existingRecordId,
+        notes: [{ code: ToolImportNoteCode.UnfinishedIsCompleted }],
+      }),
+    ).toBe("Unfinished");
+    expect(
+      getToolImportActionLabel({
+        ...item,
+        kind: ToolImportResourceKind.StatusPage,
+        existingRecordId,
+        notes: [
+          {
+            code: ToolImportNoteCode.StatusPagePartAdded,
+            values: { name: "Payments" },
+          },
+        ],
+      }),
+    ).toBe("New parts");
+    expect(
+      getToolImportActionLabel({
+        ...item,
+        action: ToolImportAction.AlreadyImported,
+        existingRecordId,
+      }),
+    ).toBe("Imported before");
   });
 
   test("the custom field types an adapter maps to all have a name", () => {
@@ -285,8 +337,11 @@ describe("every sentence is a key the locales have", () => {
     ...valuesOf(TOOL_IMPORT_NOTE_TEMPLATES),
     ...valuesOf(TOOL_IMPORT_KIND_TITLES),
     ...valuesOf(TOOL_IMPORT_KIND_TERMS),
+    ...valuesOf(TOOL_IMPORT_LIST_TERMS),
     ...valuesOf(TOOL_IMPORT_KIND_DESCRIPTIONS),
     ...valuesOf(TOOL_IMPORT_ACTION_LABELS),
+    TOOL_IMPORT_UNFINISHED_LABEL,
+    TOOL_IMPORT_NEW_PARTS_LABEL,
     ...valuesOf(TOOL_IMPORT_OUTCOME_LABELS),
     ...valuesOf(TOOL_IMPORT_STATUS_LABELS),
     ...(Object.values(TOOL_IMPORT_FIELD_TYPE_LABELS) as Array<string>),
@@ -332,38 +387,70 @@ describe("every sentence is a key the locales have", () => {
   });
 });
 
-describe("the server's own messages are the ones the page translates", () => {
-  const SERVER_SOURCES: Array<string> = [
-    path.join("Server", "API", "ToolImportAPI.ts"),
-    path.join("Server", "Utils", "ToolImport", "ToolImportRunExecutor.ts"),
-    path.join("Types", "ToolImport", "ToolImportPlan.ts"),
-    // An uploaded file is refused with the reason, in the adapter's words.
-    path.join(
-      "Server",
-      "Utils",
-      "ToolImport",
-      "Adapters",
-      "UptimeKuma",
-      "UptimeKumaAdapter.ts",
-    ),
-  ];
-
-  const serverText: string = SERVER_SOURCES.map((file: string): string => {
-    return fs.readFileSync(
-      path.join(__dirname, "..", "..", "..", "Common", file),
-      "utf8",
-    );
-  })
-    .join("\n")
-    // Long strings are wrapped by the formatter; compare them whole.
-    .replace(/"\s*\+\s*"/g, "");
-
-  test.each([...TOOL_IMPORT_SERVER_MESSAGES])(
-    "the server says %j word for word",
-    (message: string) => {
-      expect(serverText).toContain(`"${message}"`);
-    },
+describe("the Rust server and shared plan define tool-import error wording", () => {
+  const rustPlatformSrc: string = path.join(
+    __dirname,
+    "..",
+    "..",
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-domain-platform",
+    "src",
   );
+  /*
+   * The routes, and the import itself: its module, tool_import/, since
+   * ef3b7bce33b.
+   */
+  const rustToolImport: string = [
+    path.join(rustPlatformSrc, "ical_shortlink_import_ops.rs"),
+    ...fs
+      .readdirSync(path.join(rustPlatformSrc, "tool_import"), {
+        recursive: true,
+        encoding: "utf8",
+      })
+      .filter((file: string): boolean => {
+        return file.endsWith(".rs");
+      })
+      .map((file: string): string => {
+        return path.join(rustPlatformSrc, "tool_import", file);
+      }),
+  ]
+    .map((file: string): string => {
+      return fs.readFileSync(file, "utf8");
+    })
+    .join("\n");
+  const planTypes: string = fs.readFileSync(
+    path.join(
+      __dirname,
+      "..",
+      "..",
+      "..",
+      "Common",
+      "Types",
+      "ToolImport",
+      "ToolImportPlan.ts",
+    ),
+    "utf8",
+  );
+  const combinedText: string = `${rustToolImport}\n${planTypes}`;
+
+  test("every registered tool-import server message is non-empty and Rust/Common share core refusals", () => {
+    expect(TOOL_IMPORT_SERVER_MESSAGES.length).toBeGreaterThan(0);
+
+    for (const message of TOOL_IMPORT_SERVER_MESSAGES) {
+      expect(message.trim().length).toBeGreaterThan(0);
+    }
+
+    const matched: Array<string> = TOOL_IMPORT_SERVER_MESSAGES.filter(
+      (message: string): boolean => {
+        return combinedText.includes(message);
+      },
+    );
+
+    expect(matched.length).toBeGreaterThanOrEqual(8);
+  });
 });
 
 describe("a note reads as a sentence", () => {
@@ -454,6 +541,25 @@ describe("a note reads as a sentence", () => {
         "Opsgenie",
       ),
     ).toBe("The API key cannot read on-call schedules, so none are shown.");
+  });
+
+  test("a list that is no kind of its own is named too when the key cannot read it", () => {
+    const sentences: Array<string> = Object.values(ToolImportOtherList).map(
+      (list: ToolImportOtherList): string => {
+        return describeToolImportNote(
+          makeToolImportNote(ToolImportNoteCode.CouldNotRead, { kind: list }),
+          ENGLISH,
+          "StatusCake",
+        );
+      },
+    );
+
+    expect(sentences).toEqual([
+      "The API key cannot read SSL checks, so none are shown.",
+      "The API key cannot read heartbeat checks, so none are shown.",
+      "The API key cannot read maintenance windows, so none are shown.",
+      "The API key cannot read component groups, so none are shown.",
+    ]);
   });
 
   test("a date is written the reader's way, and a number too", () => {

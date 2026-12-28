@@ -69,6 +69,9 @@ Nunca atrasado e nunca contado:
 | Saúde da instância | Avisos de Postgres, Valkey e ClickHouse para os administradores da instância |
 | Assinantes de páginas de status | Todo e-mail que sua página de status envia aos seus próprios assinantes |
 | Violações de SLA | Um incidente do qual você é proprietário que perde o prazo de SLA de resposta ou de resolução |
+| Casos de segurança | Um caso Crítico, uma etapa aguardando sua aprovação, uma meta de resposta prestes a ser perdida, ou perdida |
+| Aprovação de notas públicas | Uma nota pública aguardando sua aprovação |
+| Relatórios de custos de nuvem | Cada relatório enviado a você ou a uma equipe da qual você faz parte, com o arquivo |
 
 Só o e-mail é afetado. SMS, chamadas telefônicas, notificações push, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost e webhooks são entregues imediatamente, exatamente como antes, inclusive para as notificações cujo e-mail foi retido.
 
@@ -82,6 +85,8 @@ Só o e-mail é afetado. SMS, chamadas telefônicas, notificações push, WhatsA
 | Atraso adicional de uma notificação retida | Cerca de seis minutos, no pior caso. |
 
 O teto por hora é imposto pelo banco de dados, não por um temporizador, então ele vale mesmo durante uma tempestade que dure horas.
+
+Quando o servidor de e-mail não aceita um e-mail de resumo, nada se perde: as notificações dele continuam na fila e saem no próximo resumo, cinco minutos depois, junto com o que foi retido desde então. O OneUptime continua tentando por um dia, ou por uma hora quando o servidor de e-mail recusa o próprio e-mail.
 
 ## Desativar o resumo para você
 

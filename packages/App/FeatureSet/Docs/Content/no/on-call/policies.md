@@ -36,7 +36,7 @@ En policy tilkaller ingen før noe kjører den. Hver hendelse, hvert varsel og h
 | --- | --- | --- |
 | Selve posten | Feltet **Vaktpolicy** når en hendelse eller et varsel opprettes, en hendelsesmal, eller den sammenslåtte delen **Vakt** i kriteriene til en monitor | [Opprette en hendelse](/docs/incidents/declaring-incidents) |
 | Vaktregler | **Hendelser → Regler → Vaktregler** og **Varsler → Regler → Vaktregler** legger til policyene fra hver regel som passer | [Vaktregler for hendelser](/docs/incidents/settings#vaktregler-for-hendelser) |
-| Grupperingsregler | En grupperingsregel kjører policyene sine når den åpner en episode | [Varselepisoder og grupperingsregler](/docs/alerts/episodes) |
+| Grupperingsregler | En grupperingsregel kjører policyene sine når den åpner eller gjenåpner en episode | [Varselepisoder og grupperingsregler](/docs/alerts/episodes) |
 | Manuelt | **Kjør vaktpolicy**, i menyen **Handlinger** i en feed, eller på en melding i Slack eller Microsoft Teams | [Hendelsens feed](/docs/incidents/notes-owners-and-feed#hendelsens-feed) |
 | Chat og arbeidsflyter | `/oneuptime page` i Slack eller Microsoft Teams, og steget **Page an On-Call Policy** i en arbeidsflyt | [Paging](/docs/workflows/components#paging) |
 
@@ -55,7 +55,7 @@ En policy som flere regler legger til, kjører én gang. En alvorlighetsgrad kj�
 
 **Grunnleggende** er åpen; de andre seksjonene starter sammenslått til du klikker på dem.
 
-- **Oversikt** viser **Detaljer for vaktpolicy**, deretter **Policyen i korte trekk**: hvor mange nivåer og mottakere policyen har, hvor lang tid det går til det siste nivået, og hvor ofte den gjentas. **Mottakernes beredskap** sier om alle den kan tilkalle, kan nås nå, og **Vaktpolicyens feed** viser hva som er endret: personer, team og vaktplaner som er lagt til eller fjernet, overstyringer og overleveringer samt en vaktregel som tilkaller den på andre tidspunkter, siden en oppgradering av OneUptime flyttet regelens arbeidstid over til dagene den nevner. Reglene for Slack, Microsoft Teams og Mattermost publiserer dem i kanalene dine, et vaktskifte i én linje: se [Vaktmeldinger](/docs/workspace-connections/slack#vaktmeldinger).
+- **Oversikt** viser **Detaljer for vaktpolicy**, deretter **Policyen i korte trekk**: hvor mange nivåer og mottakere policyen har, hvor lang tid det går til det siste nivået, og hvor ofte den gjentas. **Mottakernes beredskap** sier om alle den kan tilkalle, kan nås nå, og **Vaktpolicyens feed** viser hva som er endret: personer, team og vaktplaner som er lagt til eller fjernet, overstyringer og overleveringer samt en vaktregel som tilkaller den på andre tidspunkter, siden en oppgradering av OneUptime flyttet regelens arbeidstid over til dagene den nevner. Reglene for Slack, Microsoft Teams, Mattermost og Matrix publiserer dem i kanalene dine, et vaktskifte i én linje: se [Vaktmeldinger](/docs/workspace-connections/slack#vaktmeldinger).
 - **Eiere** er personene og teamene som er ansvarlige for policyen. Når en tilkalling fra den ikke finner noen regel for noen, eller ikke kan leveres, får de en e-post; en policy uten eiere sender i stedet e-post til Prosjekteiere.
 - **Varslingslogger** viser hver melding policyen har sendt, med en fane per kanal.
 - **Brukeroverstyringer** dekker for folk bare i denne policyen. Se [Brukeroverstyringer](/docs/on-call/user-overrides).
@@ -93,7 +93,7 @@ En hendelses **Hendelsesroller** viser hvem som jobber med den. En policy kan f�
 
 Alle som policyen deretter varsler om en hendelse eller en hendelsesepisode, får den rollen i den, på hvert nivå og hver gang den varsler på nytt, så lenge de er medlem av prosjektet. Den den varsler som observatør, får den ikke. Den som allerede har rollen, beholder den som den er, og en rolle for bare én person, som **Hendelsesleder**, går til den første som varsles så lenge ingen har den. Hendelsens feed nevner policyen som la dem til, og de får ingen egen melding om rollen: varselet har allerede fortalt dem om hendelsen.
 
-Slik vises den som har vakt i teamet som eier en tjeneste, på tjenestens hendelser. Opprett en rolle som "Tjenesteeier" under **Hendelser → Innstillinger → Hendelsesroller**, velg den i policyen som varsler betalingsteamet, og la betalingsmonitorene kjøre den policyen, fra kriteriene sine eller en vaktregel. Den som har vakt for betalinger, står da som hendelsens "Tjenesteeier", og den som endrer statusen først ved å bekrefte den, blir likevel dens **Hendelsesleder**, også når en policy ga vedkommende en annen rolle da den varslet.
+Slik vises den som har vakt i teamet som eier en tjeneste, på tjenestens hendelser. Opprett en rolle som "Tjenesteeier" under **Hendelser → Innstillinger → Felt og arbeidsflyt → Hendelsesroller**, velg den i policyen som varsler betalingsteamet, og la betalingsmonitorene kjøre den policyen, fra kriteriene sine eller en vaktregel. Den som har vakt for betalinger, står da som hendelsens "Tjenesteeier", og den som endrer statusen først ved å bekrefte den, blir likevel dens **Hendelsesleder**, også når en policy ga vedkommende en annen rolle da den varslet.
 
 Kortets rad **Rolle for dem den varsler** viser hvilken rolle policyen gir, og **Flere innstillinger** nevner den mens den er slått sammen. Å arkivere rollen hindrer ikke policyen i å gi den, og arkiveringsdialogen for rollen regner policyen med blant det som bruker den: velg **Ingen rolle** for å stoppe. Å slette rollen setter policyen tilbake til **Ingen rolle**.
 
@@ -113,7 +113,7 @@ En policy som er startet manuelt, er en som er startet med **Kjør vaktpolicy**,
 
 ## Test en policy
 
-**Test denne policyen**, i eskaleringsreglene til en policy, kaller opp det første nivået som en test, uten en hendelse bak: det står TEST i hver melding, og ingen statusside, abonnent eller kanal får beskjed. Slå på **Gå gjennom hvert eskaleringsnivå** for å kalle opp hvert nivå etter tur, høyst 2 minutter fra hverandre, til noen bekrefter. Før noe sendes, viser dialogen hvem testen kaller opp og hvordan, og hva den koster på OneUptime Cloud.
+**Test denne policyen**, i eskaleringsreglene til en policy, kaller opp det første nivået som en test, uten en hendelse bak: det står TEST i hver melding, og ingen statusside, abonnent eller kanal får beskjed. Slå på **Gå gjennom hvert eskaleringsnivå** for å kalle opp hvert nivå etter tur, høyst 2 minutter fra hverandre, til noen bekrefter. Under **Alvorlighetsgrad** velger du hva testen står for: en hendelse, en hendelsesepisode, et varsel eller en varselepisode med en av alvorlighetsgradene. Den når hver person slik deres **Slik når man meg** sier for det. Før noe sendes, viser dialogen hvem testen kaller opp og hvordan, og hva den koster på OneUptime Cloud.
 
 **Send testoppkall** forblir slått av så lenge testen ikke ville nådd noen: alle den kaller opp, har valgt bort alvorlighetsgraden, har ingen regel for den og ingenting å falle tilbake på, eller har bare metoder som ikke er verifisert eller er slått av i prosjektet. En linje under listen sier hvorfor. Kan bare et senere nivå nås, tilbyr linjen **Gå gjennom hvert eskaleringsnivå** med ett klikk.
 
@@ -121,7 +121,7 @@ Den som kalles opp, bekrefter testen fra hvilken som helst av meldingene sine: l
 
 ### Hold en beredskapsøvelse for en monitor
 
-**Hold en beredskapsøvelse**, på kortet **Når den går ned** for en monitor, øver på en av feilene dens: en hendelse eller et varsel som et av kriteriene åpner, eller hendelsen som en hendelsesregel for varsler oppretter fra et slikt varsel. Den tester hver vaktpolicy som den feilen ville kalt opp, hver slik **Test denne policyen** tester den, og ingenting offentlig skjer: ingen hendelse eller varsel opprettes, og ingen statusside, abonnent eller kanal får beskjed. Før noe sendes, nevner dialogen feilen, hver policy og hvem den policyen kaller opp nå. For en opprettet hendelse nevner den også regelen og hvor lenge varselet først står åpent: øvelsen tester hendelsens policyer med en gang, uten den ventetiden.
+**Hold en beredskapsøvelse**, på kortet **Når den går ned** for en monitor, øver på en av feilene dens: en hendelse eller et varsel som et av kriteriene åpner, eller hendelsen som en hendelsesregel for varsler oppretter fra et slikt varsel. Den tester hver vaktpolicy som den feilen ville kalt opp, hver slik **Test denne policyen** tester den, og ingenting offentlig skjer: ingen hendelse eller varsel opprettes, og ingen statusside, abonnent eller kanal får beskjed. Når en grupperingsregel åpner en episode for den hendelsen eller det varselet, testes også episodens policyer. En policy som bare episoden kaller opp, følger det hver persons **Slik når man meg** sier for episoder, og dialogen sier det. Før noe sendes, nevner dialogen feilen, hver policy og hvem den policyen kaller opp nå. For en opprettet hendelse nevner den også regelen og hvor lenge varselet først står åpent: øvelsen tester hendelsens policyer med en gang, uten den ventetiden.
 
 En øvelse kaller opp hver policys første nivå. Under **Flere felt** kan du slå på **Gå gjennom hvert eskaleringsnivå** for å kalle opp hver policys nivåer etter tur, høyst 2 minutter fra hverandre, til noen bekrefter: dialogen viser da hvert nivå hver policy når, og hva gjennomgangen høyst koster. Når ingen på de første nivåene kan nås, men et senere nivå kan, tilbyr linjen under listen **Gå gjennom hvert eskaleringsnivå** med ett klikk.
 
@@ -147,12 +147,12 @@ flowchart TB
 
 | Status | Hva den betyr |
 | --- | --- |
-| **Venter** | En vaktregel satt til **Bare i arbeidstiden** lar kjøringen vente til arbeidstiden begynner: den sier når tilkallingen starter, og tilkaller ingen fram til da. Den avsluttes uten å tilkalle hvis hendelsen eller varselet blir bekreftet eller løst først. Den begynner å tilkalle straks hvis hendelsen eller varselet endrer seg og nå samsvarer med en vaktregel som tilkaller med en gang. |
+| **Venter** | En vaktregel satt til **Bare i arbeidstiden** lar kjøringen vente til arbeidstiden begynner: den sier når tilkallingen starter, og tilkaller ingen fram til da. Den avsluttes uten å tilkalle hvis hendelsen eller varselet blir bekreftet eller løst først. Den begynner å tilkalle straks hvis hendelsen eller varselet endrer seg og nå samsvarer med en vaktregel som tilkaller med en gang. En kjøring som har gått gjennom alle eskaleringsreglene uten å nå noen mens en vaktplan den tilkaller via, var utenfor vakttid, venter også, til [vakttidene](/docs/on-call/schedules#vakttider) til vaktplanen begynner, og tilkaller så igjen fra den første regelen. |
 | **Planlagt**, **Startet** | Kjøringen settes opp. En som fortsatt står her etter 5 minutter, ble ikke ferdig med å starte: den går videre til **Utføres** og tilkaller derfra starten stoppet. En direkte tilkalling eller en testtilkalling som fortsatt står her, stoppes som **Feil**. |
 | **Utføres** | Kjøringen tilkaller. OneUptime fører den et steg videre hvert minutt. Et steg som feiler et øyeblikk, for eksempel fordi databasen ikke kunne nås, prøves igjen et minutt senere, så 2 og 4 minutter senere, og deretter hvert 5. minutt. |
 | **Utførelse fullført** | Noen bekreftet, hendelsen eller varselet ble løst, alle regler og gjentakelser ble brukt, eller policyen ble arkivert. |
 | **Utførelse fullført - ingen varslet** | Kjøringen gikk gjennom alle regler og tilkalte ingen: som regel en vaktplan der ingen har vakt, eller et nivå uten mottakere. |
-| **Feil** | Kjøringen mislyktes: et steg feilet på en måte et nytt forsøk ikke kan rette, for eksempel en slettet eskaleringsregel, eller feilet 10 forsøk på rad over omtrent 37 minutter. **Vis statusmelding** sier hvorfor. |
+| **Feil** | Kjøringen mislyktes: et steg feilet 10 forsøk på rad over omtrent 37 minutter, uansett årsak. **Vis statusmelding** sier hvorfor. En slettet eskaleringsregel avslutter ikke kjøringen: den neste regelen varsler. |
 
 Du finner utførelseslogger tre steder:
 
@@ -160,13 +160,15 @@ Du finner utførelseslogger tre steder:
 - under **Vakt → Avansert → Utførelseslogger**, for alle policyer, der direkte tilkallinger fra arbeidsflyter og chat står som **Direkte tilkalling**;
 - på siden **Vaktutførelser** for en hendelse eller et varsel.
 
-Hver rad viser hva som startet kjøringen, når, **Status** og hvem som bekreftet. **Vis tidslinje** åpner **Tidslinje for utførelsen**: hver eskaleringsregel, hvem den tilkalte, gjennom hvilken vaktplan, og hvordan hver tilkalling endte. **Varslet via** viser hvordan hver tilkalling nådde personen: telefonanrop, SMS, e-post, push-varsling og så videre. En vaktplan der ingen har vakt, viser **Ingen hadde vakt** i stedet for en person. Et nivå som ikke tilkalte noen, sier hvorfor, med **Gikk videre med en gang** under: policyen ventet ikke på det. En person som en annen policy eller en direkte tilkalling allerede tilkalte, viser **Allerede kalt opp**: se [Når flere policyer tilkaller](#når-flere-policyer-tilkaller). I OneUptime Cloud krever utførelseslogger abonnementet **Growth**.
+Hver rad viser hva som startet kjøringen, når, **Status** og hvem som bekreftet. **Vis tidslinje** åpner **Tidslinje for utførelsen**: hver eskaleringsregel, hvem den tilkalte, gjennom hvilken vaktplan, og hvordan hver tilkalling endte. **Varslet via** viser hvordan hver tilkalling nådde personen: telefonanrop, SMS, e-post, push-varsling og så videre. En vaktplan der ingen har vakt, viser **Ingen hadde vakt** i stedet for en person. Et nivå som ikke tilkalte noen, sier hvorfor, med **Gikk videre med en gang** under: policyen ventet ikke på det. Det samme gjør et nivå der ingen av tilkallingene ble levert, som viser **Ingen vakttilkalling på dette nivået ble levert**. En person som en annen policy eller en direkte tilkalling allerede tilkalte, viser **Allerede kalt opp**: se [Når flere policyer tilkaller](#når-flere-policyer-tilkaller). I OneUptime Cloud krever utførelseslogger abonnementet **Growth**.
 
 ## Arkiver eller slett en policy
 
 Arkivering tar en policy ut av drift og beholder alt: åpne **Innstillinger** for policyen og klikk på **Arkiver** på arkivkortet, eller velg policyer i listen og velg **Arkiver**.
 
 - En arkivert policy tilkaller ingen. Hendelser og varsler som bruker den, hopper over den, og en kjøring som fortsatt eskalerer, stopper ved neste steg.
+- Ingen har vakt for den. Personene den tilkalte, får ingen meldinger om vaktene sine for den, **Vakt → Beredskap** utelater alle som ingen annen policy tilkaller, og [vakttiden](/docs/on-call/readiness#brukerens-vakttid) deres for den slutter. Alt dette starter igjen når den fjernes fra arkivet.
+- Regler, maler, budsjetter og monitorkriterier som har den, beholder den. Den kan ikke legges til andre før den er fjernet fra arkivet.
 - Den forlater listen **Vaktpolicyer** og flyttes til **Vakt → Avansert → Arkiverte policyer**, der **Fjern fra arkivet** setter den i drift igjen. Den beholder navnet sitt: den som oppretter en ny policy med det navnet, blir bedt om å fjerne denne fra arkivet i stedet.
 
 **Slett policy**, under **Avansert**, sletter policyen sammen med eskaleringsreglene og brukeroverstyringene. Sletting fra listen spør først og foreslår å arkivere i stedet.
@@ -209,6 +211,8 @@ OneUptime fører kjørende policyer et steg videre én gang i minuttet, så et n
 
 :::details Neste nivå ble tilkalt med en gang, uten å vente
 Nivået før hadde ingen å tilkalle: ingen mottakere, ingen med vakt i vaktplanene eller ingen som kunne nås. Et nivå som ikke tilkaller noen, har ingen ventetid, så neste nivå tilkalles så snart policyen når det. **Vis tidslinje** viser hvorfor det nivået ikke tilkalte noen.
+
+Eller hver tilkalling nivået før sendte, ble meldt som ikke levert, for eksempel en SMS operatøren ikke kunne levere, og personene der hadde ikke noe mer å sende: Ingen kunne se tilkallingen for å bekrefte den. Feeden til hendelsen eller varselet sier det, etter en linje for hver tilkalling som mislyktes, og **Hvem fikk beskjed** på hendelsen eller varselet sier hvorfor hver av dem mislyktes. Se [Slik varsler nivåene folk](/docs/on-call/escalation-rules#slik-varsler-nivåene-folk).
 :::
 
 :::details En hendelse viser en policy som ikke tilkalte noen

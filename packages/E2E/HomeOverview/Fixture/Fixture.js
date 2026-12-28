@@ -28,8 +28,10 @@
  *               many: busy, with 9 open incidents (more than a group shows)
  *   ?role=      owner (default) | viewer (may read, may create nothing)
  *   ?fail=      comma separated:
- *                 overview   every Incident list fails, so Home's batch does
- *                 overview-once  only the FIRST Incident list fails
+ *                 overview   every read of the open incidents fails - in
+ *                            Home's one request for its open work
+ *                            (#12710) - so Home's batch does
+ *                 overview-once  only the FIRST such read fails
  *                 resources  every Status Page count fails
  *                 upcoming   the upcoming maintenance list fails
  *   ?lang=      de reads the German locale file, fa the Persian one (the
@@ -73,9 +75,10 @@
  * Home's Explore OneUptime open it as they do in the product (#6819).
  *
  * Every read is recorded on window.__homeOverviewFixture: listRequests,
- * countRequests, apiRequests, paletteToggles (Search) and unhandled:
- * anything the fixture does not model. The spec asserts `unhandled` is
- * empty.
+ * countRequests, apiRequests, homeOverviewRequests (what each of Home's one
+ * requests for its open work asked for, #12710), paletteToggles (Search)
+ * and unhandled: anything the fixture does not model. The spec asserts
+ * `unhandled` is empty.
  */
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -143,7 +146,21 @@ import Color from "Common/Types/Color";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
-import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
+import SloStatus, {
+  SLO_STATUSES_AT_RISK,
+} from "Common/Types/ServiceLevelObjective/SloStatus";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import {
+  DASHBOARD_HOME_OVERVIEW_ROUTE,
+  HOME_ATTENTION_LIST_LIMIT,
+  HomeOverviewPart,
+  HomeOverviewTotal,
+  readDashboardHomeOverviewRequest,
+} from "Common/Types/Dashboard/DashboardHomeOverview";
+import NotOperationalMonitorQuery from "Common/Utils/Monitor/NotOperationalMonitorQuery";
+import ResolvedStateUtil from "Common/Utils/ResolvedState";
+import ScheduledMaintenanceStartUtil from "Common/Utils/ScheduledMaintenanceStart";
+import { StateListType } from "Common/Utils/StateListType";
 import API from "Common/UI/Utils/API/API";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -1623,9 +1640,282 @@ function handleMember(method, url) {
   return null;
 }
 
+/*
+ * ---------------------------------------------------------------------------
+ * Home's open work, in one request (#12710)
+ * ---------------------------------------------------------------------------
+ *
+ * Home reads its five parts and two totals in one POST to
+ * /api/dashboard/home-overview, which the server answers in
+ * DashboardHomeOverviewAPI. It is answered here as the server answers it,
+ * from the tables above: each part with the server's query, columns, order,
+ * first HOME_ATTENTION_LIST_LIMIT rows and the count of every row that
+ * matches, scoped to the states the server's own rules pick
+ * (ResolvedStateUtil, ScheduledMaintenanceStartUtil); each total with its
+ * count; and a name the server does not know refused. The rows go back as
+ * the server sends them (BaseModel.toJSONArray), through JSON.
+ *
+ * ?fail=overview fails every read of the open incidents, so the request
+ * fails, as the server's does when a part fails; ?fail=overview-once only
+ * the first.
+ *
+ * Each request is recorded on homeOverviewRequests: what it asked for.
+ */
+fixture.homeOverviewRequests = [];
+
+const EMPTY_HOME_PART = { items: [], count: 0 };
+
+function modelsOf(modelType) {
+  return table(modelType).map((record) => {
+    return make(modelType, record);
+  });
+}
+
+// Each part, read as the server reads it (HOME_OVERVIEW_PART_READS).
+const HOME_OVERVIEW_PART_READS = {
+  [HomeOverviewPart.ActiveIncidents]: () => {
+    const stateIds = ResolvedStateUtil.getUnresolvedStateIds({
+      list: StateListType.IncidentState,
+      states: modelsOf(IncidentState),
+    });
+
+    if (stateIds.length === 0) {
+      return null;
+    }
+
+    return {
+      modelType: Incident,
+      query: {
+        projectId: projectObjectId,
+        currentIncidentStateId: new Includes(stateIds),
+      },
+      select: {
+        _id: true,
+        title: true,
+        incidentNumber: true,
+        incidentNumberWithPrefix: true,
+        isPrivate: true,
+        declaredAt: true,
+        createdAt: true,
+        currentIncidentState: { _id: true, name: true, color: true },
+        incidentSeverity: { _id: true, name: true, color: true },
+      },
+      sort: { createdAt: SortOrder.Descending },
+    };
+  },
+
+  [HomeOverviewPart.ActiveAlerts]: () => {
+    const stateIds = ResolvedStateUtil.getUnresolvedStateIds({
+      list: StateListType.AlertState,
+      states: modelsOf(AlertState),
+    });
+
+    if (stateIds.length === 0) {
+      return null;
+    }
+
+    return {
+      modelType: Alert,
+      query: {
+        projectId: projectObjectId,
+        currentAlertStateId: new Includes(stateIds),
+      },
+      select: {
+        _id: true,
+        title: true,
+        alertNumber: true,
+        alertNumberWithPrefix: true,
+        createdAt: true,
+        currentAlertState: { _id: true, name: true, color: true },
+        alertSeverity: { _id: true, name: true, color: true },
+      },
+      sort: { createdAt: SortOrder.Descending },
+    };
+  },
+
+  [HomeOverviewPart.NotOperationalMonitors]: () => {
+    return {
+      modelType: Monitor,
+      query: {
+        projectId: projectObjectId,
+        ...NotOperationalMonitorQuery.getQuery(projectObjectId),
+      },
+      select: {
+        _id: true,
+        name: true,
+        monitorType: true,
+        currentMonitorStatus: { _id: true, name: true, color: true },
+      },
+      sort: { name: SortOrder.Ascending },
+    };
+  },
+
+  [HomeOverviewPart.OngoingMaintenance]: () => {
+    const stateIds = ScheduledMaintenanceStartUtil.getInProgressStateIds({
+      states: modelsOf(ScheduledMaintenanceState),
+    });
+
+    if (stateIds.length === 0) {
+      return null;
+    }
+
+    return {
+      modelType: ScheduledMaintenance,
+      query: {
+        projectId: projectObjectId,
+        currentScheduledMaintenanceStateId: new Includes(stateIds),
+      },
+      select: {
+        _id: true,
+        title: true,
+        startsAt: true,
+        endsAt: true,
+        currentScheduledMaintenanceState: {
+          _id: true,
+          name: true,
+          color: true,
+        },
+      },
+      sort: { startsAt: SortOrder.Ascending },
+    };
+  },
+
+  [HomeOverviewPart.SlosNeedingAttention]: () => {
+    return {
+      modelType: ServiceLevelObjective,
+      query: {
+        projectId: projectObjectId,
+        isEnabled: true,
+        isArchived: false,
+        sloStatus: new Includes([...SLO_STATUSES_AT_RISK]),
+      },
+      select: {
+        _id: true,
+        name: true,
+        sloStatus: true,
+        targetPercentage: true,
+        currentSliPercentage: true,
+        errorBudgetRemainingPercentage: true,
+      },
+      sort: { errorBudgetRemainingPercentage: SortOrder.Ascending },
+    };
+  },
+};
+
+// The totals: the project's, never narrowed (HOME_OVERVIEW_TOTAL_READS).
+const HOME_OVERVIEW_TOTAL_READS = {
+  [HomeOverviewTotal.TotalMonitors]: {
+    modelType: Monitor,
+    query: { projectId: projectObjectId, isArchived: false },
+  },
+  [HomeOverviewTotal.TotalSlos]: {
+    modelType: ServiceLevelObjective,
+    query: { projectId: projectObjectId, isArchived: false },
+  },
+};
+
+function rowsMatching(modelType, query) {
+  return table(modelType).filter((record) => {
+    return matches(record, query);
+  });
+}
+
+// A part's first rows and how many match, as the server's readPage answers.
+function readHomeOverviewPart(part) {
+  const read = HOME_OVERVIEW_PART_READS[part]();
+
+  if (!read) {
+    return EMPTY_HOME_PART;
+  }
+
+  if (read.modelType === Incident) {
+    if (failures.has("overview")) {
+      throw fail(500, "Incidents could not be read. The API is restarting.");
+    }
+    if (failures.has("overview-once") && !hasFailedIncidentList) {
+      hasFailedIncidentList = true;
+      throw fail(500, "Incidents could not be read. The API is restarting.");
+    }
+  }
+
+  const rows = sortRecords(rowsMatching(read.modelType, read.query), read.sort);
+
+  return {
+    items: BaseModel.toJSONArray(
+      rows.slice(0, HOME_ATTENTION_LIST_LIMIT).map((record) => {
+        return projectRecord(read.modelType, record, read.select);
+      }),
+      read.modelType,
+    ),
+    count: rows.length,
+  };
+}
+
+function answerHomeOverview(options) {
+  let read;
+
+  try {
+    read = readDashboardHomeOverviewRequest(options.data);
+  } catch (err) {
+    // An owner filter that does not read is refused, as the server does.
+    return fail(400, err instanceof Error ? err.message : String(err));
+  }
+
+  fixture.homeOverviewRequests.push({
+    parts: [...read.request.parts],
+    totals: [...read.request.totals],
+    signals: [...read.request.signals],
+    owners: read.request.owners ? serialize(read.request.owners) : null,
+    tenantId: (options.headers && options.headers["tenantid"]) || "",
+  });
+
+  if (read.unknownNames.length > 0) {
+    return fail(
+      400,
+      `Home has no part, total or signal named ${read.unknownNames.join(", ")}.`,
+    );
+  }
+
+  /*
+   * The owner filter (#12729) and the products' signals (#12726) are not
+   * modelled: no scenario has owners or uses those products.
+   */
+  if (read.request.owners) {
+    fixture.unhandled.push({ kind: "home-overview-owners" });
+  }
+  for (const signal of read.request.signals) {
+    fixture.unhandled.push({ kind: "home-overview-signal", signal });
+  }
+
+  const answer = {};
+
+  try {
+    for (const part of read.request.parts) {
+      answer[part] = readHomeOverviewPart(part);
+    }
+  } catch (err) {
+    // A part that fails fails the request, as the server's does.
+    if (err instanceof HTTPErrorResponse) {
+      return err;
+    }
+    throw err;
+  }
+
+  for (const total of read.request.totals) {
+    const totalRead = HOME_OVERVIEW_TOTAL_READS[total];
+    answer[total] = rowsMatching(totalRead.modelType, totalRead.query).length;
+  }
+
+  return ok(answer);
+}
+
 async function handleApi(method, options) {
   const url = options.url.toString();
   fixture.apiRequests.push({ method, url });
+
+  if (method === "POST" && url.endsWith(DASHBOARD_HOME_OVERVIEW_ROUTE)) {
+    return answerHomeOverview(options);
+  }
 
   const welcomeResponse = handleWelcome(method, url, options);
 

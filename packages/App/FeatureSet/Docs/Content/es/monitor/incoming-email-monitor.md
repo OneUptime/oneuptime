@@ -202,7 +202,7 @@ Un monitor que nunca ha recibido un correo cuenta su hora de creación como el �
 | --------------------- | ------------------------------------- |
 | **Se evalúa como verdadero** | La expresión devuelve un valor verdadero |
 
-La expresión se ejecuta en un sandbox sin campos de correo vinculados, así que no puede leer el asunto, el remitente, el cuerpo ni el destinatario del mensaje que activó la comprobación. Use los tipos de filtro **Asunto del correo electrónico**, **Dirección del remitente del correo electrónico**, **Cuerpo del correo electrónico** y **Dirección del destinatario del correo electrónico** para comparar el contenido del correo.
+La expresión puede leer el correo que activó la comprobación: se rellenan `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` y `{{emailHeaders}}`. Para comparar solo uno de ellos, los tipos de filtro **Asunto del correo electrónico**, **Dirección del remitente del correo electrónico**, **Cuerpo del correo electrónico** y **Dirección del destinatario del correo electrónico** no necesitan ninguna expresión.
 
 ## Configuraciones de ejemplo
 

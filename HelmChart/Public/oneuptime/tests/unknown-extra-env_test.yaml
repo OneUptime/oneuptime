@@ -1,0 +1,67 @@
+# An extraEnv entry that names no setting OneUptime reads (#12879) is in the
+# pod spec and does nothing: PROVISON_SSL=true leaves HTTPS off. NOTES.txt
+# names each, with where it is set, and the chart-findings ConfigMap gives
+# them to OneUptime Health. files/setting-names.txt lists every setting
+# OneUptime reads (npm run generate-settings makes it from
+# packages/Common/Server/Config/Settings.ts); a name ending with * there is a
+# family of names, and NAME_FILE is read in place of NAME.
+suite: extraEnv names OneUptime does not read
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: names a misspelt setting in extraEnv, a service's extraEnv and a probe's, and where each is set
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      extraEnv:
+        - name: PROVISON_SSL
+          value: "true"
+      app:
+        extraEnv:
+          - name: LOG_LEVL
+            value: DEBUG
+      probes:
+        one:
+          extraEnv:
+            - name: PROBE_MONITORING_WORKERS
+              value: "2"
+            - name: SSL_PROVISION
+              value: "true"
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nWARNING -- extraEnv names a setting OneUptime does not read: PROVISON_SSL \(extraEnv\), LOG_LEVL \(app\.extraEnv\), SSL_PROVISION \(probes\.one\.extraEnv\)\n'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: 'npm run config -- check --kubernetes --namespace oneuptime, run\nin a OneUptime checkout, names the setting each probably means\.'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|unknown-extra-env\|extraEnv names a setting OneUptime does not read: PROVISON_SSL \(extraEnv\), LOG_LEVL \(app\.extraEnv\), SSL_PROVISION \(probes\.one\.extraEnv\)\. '
+
+  - it: says nothing of a setting OneUptime reads, a family's name or a secret read from a file
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://collector:4318
+        - name: DATABASE_PASSWORD_FILE
+          value: /run/secrets/database-password
+      app:
+        extraEnv:
+          - name: DISABLE_INSTANCE_CHECK_IN
+            value: "true"
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'extraEnv names a setting OneUptime does not read'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'unknown-extra-env'

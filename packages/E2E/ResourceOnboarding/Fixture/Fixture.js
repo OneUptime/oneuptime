@@ -49,6 +49,7 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import KubernetesLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/Layout";
@@ -509,6 +510,23 @@ ModelAPI.count = async (options) => {
     return 0;
   }
   return data.length;
+};
+
+/*
+ * A list's summary strip reads its numbers in one grouped count (#12442):
+ * the Databases strip, once the list has a database, by discovery source
+ * and engine-metrics status. Answered from the records the count reads.
+ */
+ModelAPI.countByGroup = async (options) => {
+  const modelName = tableName(options.modelType);
+  fixture.countRequests.push({ modelName, query: serialize(options.query) });
+
+  const data = rows(options.modelType, options.query);
+  if (!data) {
+    fixture.unhandled.push({ kind: "countByGroup", modelName });
+    return { groups: [], hasMore: false };
+  }
+  return countByGroupOf({ records: data, groupBy: options.groupBy });
 };
 
 ModelAPI.getItem = async (options) => {

@@ -1,0 +1,325 @@
+{
+ "about": "Node's answers: Common's CodeRepositoryUtil.parseCommitAuthorsWithFiles on each text, and Home's readShippedBlogHistory on each folder (a history, null, or the error it throws, its folder written {folder}).",
+ "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+ "logArguments": [
+  "log",
+  "--no-merges",
+  "--pretty=format:%x1e%an%x1f%ae%x1f%cI",
+  "--name-only"
+ ],
+ "parse": [
+  [
+   "",
+   []
+  ],
+  [
+   "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\nposts/p/img.png\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/q/README.md",
+   [
+    {
+     "authorName": "Ann Writer",
+     "authorEmail": "ann@example.com",
+     "committedAt": "2026-10-10T09:00:00Z",
+     "files": [
+      "posts/p/README.md",
+      "posts/p/img.png"
+     ]
+    },
+    {
+     "authorName": "Bob",
+     "authorEmail": "bob@example.com",
+     "committedAt": "2026-10-04T09:00:00Z",
+     "files": [
+      "posts/q/README.md"
+     ]
+    }
+   ]
+  ],
+  [
+   "\n\u001e  Spaced Name \u001f b@x.com \u001f 2026-10-04T09:00:00Z \n  posts/q/README.md  \r\n\n",
+   [
+    {
+     "authorName": "Spaced Name",
+     "authorEmail": "b@x.com",
+     "committedAt": "2026-10-04T09:00:00Z",
+     "files": [
+      "posts/q/README.md"
+     ]
+    }
+   ]
+  ],
+  [
+   "orphan/file.md\n",
+   [
+    {
+     "authorName": "orphan/file.md",
+     "authorEmail": "",
+     "committedAt": "",
+     "files": []
+    }
+   ]
+  ],
+  [
+   "\u001eOnly Name\n",
+   [
+    {
+     "authorName": "Only Name",
+     "authorEmail": "",
+     "committedAt": "",
+     "files": []
+    }
+   ]
+  ],
+  [
+   "\u001e\u001f\u001f\n",
+   [
+    {
+     "authorName": "",
+     "authorEmail": "",
+     "committedAt": "",
+     "files": []
+    }
+   ]
+  ],
+  [
+   "\u001eA\u001fa@x\u001fd\u001fextra\nf",
+   [
+    {
+     "authorName": "A",
+     "authorEmail": "a@x",
+     "committedAt": "d",
+     "files": [
+      "f"
+     ]
+    }
+   ]
+  ],
+  [
+   "\u001e Ann \u001fa@x\u001fd\nposts/a/README.md \n　\n",
+   [
+    {
+     "authorName": "Ann",
+     "authorEmail": "a@x",
+     "committedAt": "d",
+     "files": [
+      "posts/a/README.md"
+     ]
+    }
+   ]
+  ],
+  [
+   "\u001eA\u001fa@x\u001f2026-01-01T00:00:00+05:30\r\nposts/a/README.md\r\nposts/b/x.png\r\n",
+   [
+    {
+     "authorName": "A",
+     "authorEmail": "a@x",
+     "committedAt": "2026-01-01T00:00:00+05:30",
+     "files": [
+      "posts/a/README.md",
+      "posts/b/x.png"
+     ]
+    }
+   ]
+  ],
+  [
+   "\u001e \n\u001e\n\u001eC\u001fc@x\u001fd\n",
+   [
+    {
+     "authorName": "C",
+     "authorEmail": "c@x",
+     "committedAt": "d",
+     "files": []
+    }
+   ]
+  ]
+ ],
+ "folders": [
+  {
+   "name": "whole",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts\n",
+   "log": [
+    "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "commits": [
+     {
+      "authorName": "Ann Writer",
+      "authorEmail": "ann@example.com",
+      "committedAt": "2026-10-10T09:00:00Z",
+      "files": [
+       "posts/p/README.md"
+      ]
+     },
+     {
+      "authorName": "Bob",
+      "authorEmail": "bob@example.com",
+      "committedAt": "2026-10-04T09:00:00Z",
+      "files": [
+       "posts/p/README.md"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "sha256",
+   "commit": "  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  ",
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+   "log": [
+    "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": {
+    "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "commits": [
+     {
+      "authorName": "Ann Writer",
+      "authorEmail": "ann@example.com",
+      "committedAt": "2026-10-10T09:00:00Z",
+      "files": [
+       "posts/p/README.md"
+      ]
+     },
+     {
+      "authorName": "Bob",
+      "authorEmail": "bob@example.com",
+      "committedAt": "2026-10-04T09:00:00Z",
+      "files": [
+       "posts/p/README.md"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "two-members",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+   "log": [
+    "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T0",
+    "9:00:00Z\nposts/p/README.md\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "commits": [
+     {
+      "authorName": "Ann Writer",
+      "authorEmail": "ann@example.com",
+      "committedAt": "2026-10-10T09:00:00Z",
+      "files": [
+       "posts/p/README.md"
+      ]
+     },
+     {
+      "authorName": "Bob",
+      "authorEmail": "bob@example.com",
+      "committedAt": "2026-10-04T09:00:00Z",
+      "files": [
+       "posts/p/README.md"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "not-utf8",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+   "log": [
+    "\u001eAnn ÿ\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "commits": [
+     {
+      "authorName": "Ann �",
+      "authorEmail": "ann@example.com",
+      "committedAt": "2026-10-10T09:00:00Z",
+      "files": [
+       "posts/p/README.md"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "no-commit",
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+   "log": [
+    "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": null
+  },
+  {
+   "name": "no-format",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "log": [
+    "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": null
+  },
+  {
+   "name": "no-log",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+   "node": null
+  },
+  {
+   "name": "nothing",
+   "node": null
+  },
+  {
+   "name": "other-format",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "format": "log\n--format=COMMIT_START%x1f%an%x1f%ae%x1f%cI\n--name-only\n--\nposts\n",
+   "log": [
+    "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": {
+    "error": "The blog's history in {folder} was read with other git log arguments than Home's."
+   }
+  },
+  {
+   "name": "bad-hash",
+   "commit": "not-a-hash",
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+   "log": [
+    "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": {
+    "error": "The blog's history in {folder} is read to \"not-a-hash\", which is not a commit hash."
+   }
+  },
+  {
+   "name": "upper-hash",
+   "commit": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+   "log": [
+    "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": {
+    "error": "The blog's history in {folder} is read to \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\", which is not a commit hash."
+   }
+  },
+  {
+   "name": "not-gzip",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+   "logRaw": "not-gzip",
+   "node": {
+    "error": "incorrect header check"
+   }
+  },
+  {
+   "name": "commit-is-a-folder",
+   "commitIsFolder": true,
+   "format": "log\n--no-merges\n--pretty=format:%x1e%an%x1f%ae%x1f%cI\n--name-only\n--\nposts",
+   "log": [
+    "\u001eAnn Writer\u001fann@example.com\u001f2026-10-10T09:00:00Z\nposts/p/README.md\n\n\u001eBob\u001fbob@example.com\u001f2026-10-04T09:00:00Z\nposts/p/README.md\n"
+   ],
+   "node": {
+    "error": "EISDIR: illegal operation on a directory, read '{folder}/commit'"
+   }
+  }
+ ]
+}

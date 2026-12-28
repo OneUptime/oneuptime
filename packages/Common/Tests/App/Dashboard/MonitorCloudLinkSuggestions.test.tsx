@@ -38,6 +38,8 @@ import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import MonitorCloudLinkSuggestions, {
   MONITOR_CLOUD_LINK_SUGGESTIONS_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorCloudLinkSuggestions";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 import {
   CLOUD_RESOURCE_SUGGESTIONS_ROUTE,
   getCloudLinkSuggestionReason,
@@ -79,18 +81,35 @@ const DIRECT: CloudEndpointSuggestion = {
   via: "shop.example.com",
 };
 
-let getSpy: jest.SpyInstance<any, any>;
-let gateSpy: jest.SpyInstance<any, any>;
+// The server's answer: the suggestions it ranked, in the JSON it sends.
+function suggestionsAnswer(
+  suggestions: Array<CloudEndpointSuggestion>,
+): HTTPResponse<JSONObject> {
+  return new HTTPResponse<JSONObject>(
+    200,
+    {
+      suggestions: suggestions.map(
+        (suggestion: CloudEndpointSuggestion): JSONObject => {
+          return { ...suggestion };
+        },
+      ),
+    },
+    {},
+  );
+}
+
+let getSpy: jest.Spied<typeof API.get>;
+let gateSpy: jest.Spied<typeof PermissionGate.checkColumnUpdate>;
 
 beforeEach(() => {
   goTo(`/dashboard/${PROJECT_ID}/monitors/${MONITOR_ID.toString()}`);
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  getSpy = getJestSpyOn(API, "get").mockResolvedValue({
-    data: { suggestions: [SUGGESTION] },
-  });
-  gateSpy = getJestSpyOn(PermissionGate, "checkColumnUpdate").mockReturnValue({
+  getSpy = jest
+    .spyOn(API, "get")
+    .mockResolvedValue(suggestionsAnswer([SUGGESTION]));
+  gateSpy = jest.spyOn(PermissionGate, "checkColumnUpdate").mockReturnValue({
     isAllowed: true,
   });
 });
@@ -160,7 +179,7 @@ describe("suggested cloud resources", () => {
   });
 
   test("a resource answering on the monitor's own host says just that", async () => {
-    getSpy.mockResolvedValue({ data: { suggestions: [DIRECT] } });
+    getSpy.mockResolvedValue(suggestionsAnswer([DIRECT]));
 
     await renderSuggestions();
 
@@ -170,7 +189,7 @@ describe("suggested cloud resources", () => {
   });
 
   test("several suggestions are listed in the order the server ranked them, each with its own Link resource", async () => {
-    getSpy.mockResolvedValue({ data: { suggestions: [DIRECT, SUGGESTION] } });
+    getSpy.mockResolvedValue(suggestionsAnswer([DIRECT, SUGGESTION]));
 
     await renderSuggestions();
 
@@ -199,7 +218,7 @@ describe("suggested cloud resources", () => {
   });
 
   test("nothing to suggest, or no answer: nothing is drawn", async () => {
-    getSpy.mockResolvedValue({ data: { suggestions: [] } });
+    getSpy.mockResolvedValue(suggestionsAnswer([]));
     await renderSuggestions();
     expect(
       screen.queryByTestId(MONITOR_CLOUD_LINK_SUGGESTIONS_TEST_ID),
@@ -220,10 +239,9 @@ describe("suggested cloud resources", () => {
     monitor.cloudResources = [existing];
 
     getJestSpyOn(ModelAPI, "getItem").mockResolvedValue(monitor);
-    const updateSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "updateById",
-    ).mockResolvedValue({});
+    const updateSpy: jest.Spied<typeof ModelAPI.updateById> = jest
+      .spyOn(ModelAPI, "updateById")
+      .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
     const onLinked: MockFunction = getJestMockFunction();
 
     await renderSuggestions(onLinked);
@@ -253,7 +271,7 @@ describe("suggested cloud resources", () => {
   });
 
   test("while one is being linked, no other Link resource can be pressed", async () => {
-    getSpy.mockResolvedValue({ data: { suggestions: [DIRECT, SUGGESTION] } });
+    getSpy.mockResolvedValue(suggestionsAnswer([DIRECT, SUGGESTION]));
     getJestSpyOn(ModelAPI, "getItem").mockReturnValue(
       new Promise<Monitor>(() => {
         // never answers: the link stays in progress
@@ -390,10 +408,9 @@ describe("the answer and the link, without React", () => {
     monitor.cloudResources = [already];
 
     getJestSpyOn(ModelAPI, "getItem").mockResolvedValue(monitor);
-    const updateSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "updateById",
-    ).mockResolvedValue({});
+    const updateSpy: jest.Spied<typeof ModelAPI.updateById> = jest
+      .spyOn(ModelAPI, "updateById")
+      .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
 
     await linkCloudResourceToMonitor({
       monitorId: MONITOR_ID,

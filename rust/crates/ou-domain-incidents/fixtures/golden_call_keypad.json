@@ -1,0 +1,4669 @@
+{
+ "_source": "Written by the Node release's code (packages/Common: TwilioWebhookSignature, twilio-node's webhooks and url-parse, TwilioCallbackRefusalLog, NotificationMiddleware, CallTwimlSpeech, OnCallKeypadToken, CallKeypad, OnCallPageCallAnswers), for the tests of call_keypad.rs and twilio.rs.",
+ "voices": [
+  [
+   "Polly.Joanna-Neural",
+   "en-US",
+   "en"
+  ],
+  [
+   "Polly.Matthew-Neural",
+   "en-US",
+   "en"
+  ],
+  [
+   "Polly.Amy-Neural",
+   "en-GB",
+   "en"
+  ],
+  [
+   "Polly.Brian-Neural",
+   "en-GB",
+   "en"
+  ],
+  [
+   "Google.en-US-Neural2-F",
+   "en-US",
+   "en"
+  ],
+  [
+   "Google.en-US-Neural2-J",
+   "en-US",
+   "en"
+  ],
+  [
+   "Polly.Vicki-Neural",
+   "de-DE",
+   "de"
+  ],
+  [
+   "Polly.Daniel-Neural",
+   "de-DE",
+   "de"
+  ],
+  [
+   "Polly.Lea-Neural",
+   "fr-FR",
+   "fr"
+  ],
+  [
+   "Polly.Remi-Neural",
+   "fr-FR",
+   "fr"
+  ],
+  [
+   "Polly.Lucia-Neural",
+   "es-ES",
+   "es"
+  ],
+  [
+   "Polly.Sergio-Neural",
+   "es-ES",
+   "es"
+  ],
+  [
+   "Polly.Bianca-Neural",
+   "it-IT",
+   "it"
+  ],
+  [
+   "Polly.Adriano-Neural",
+   "it-IT",
+   "it"
+  ],
+  [
+   "Polly.Camila-Neural",
+   "pt-BR",
+   "pt"
+  ],
+  [
+   "Polly.Thiago-Neural",
+   "pt-BR",
+   "pt"
+  ],
+  [
+   "Polly.Laura-Neural",
+   "nl-NL",
+   "nl"
+  ],
+  [
+   "Google.nl-NL-Wavenet-G",
+   "nl-NL",
+   "nl"
+  ],
+  [
+   "Polly.Sofie-Neural",
+   "da-DK",
+   "da"
+  ],
+  [
+   "Google.da-DK-Wavenet-G",
+   "da-DK",
+   "da"
+  ],
+  [
+   "Polly.Ida-Neural",
+   "nb-NO",
+   "no"
+  ],
+  [
+   "Google.nb-NO-Wavenet-G",
+   "nb-NO",
+   "no"
+  ],
+  [
+   "Polly.Elin-Neural",
+   "sv-SE",
+   "sv"
+  ],
+  [
+   "Google.sv-SE-Wavenet-G",
+   "sv-SE",
+   "sv"
+  ],
+  [
+   "Google.ru-RU-Wavenet-A",
+   "ru-RU",
+   "ru"
+  ],
+  [
+   "Google.ru-RU-Wavenet-B",
+   "ru-RU",
+   "ru"
+  ],
+  [
+   "Polly.Kazuha-Neural",
+   "ja-JP",
+   "ja"
+  ],
+  [
+   "Polly.Takumi-Neural",
+   "ja-JP",
+   "ja"
+  ],
+  [
+   "Polly.Seoyeon-Neural",
+   "ko-KR",
+   "ko"
+  ],
+  [
+   "Google.ko-KR-Neural2-C",
+   "ko-KR",
+   "ko"
+  ],
+  [
+   "Polly.Zhiyu-Neural",
+   "cmn-CN",
+   "zh-CN"
+  ],
+  [
+   "Google.cmn-CN-Wavenet-B",
+   "cmn-CN",
+   "zh-CN"
+  ],
+  [
+   "Google.cmn-TW-Wavenet-A",
+   "cmn-TW",
+   "zh-TW"
+  ],
+  [
+   "Google.cmn-TW-Wavenet-B",
+   "cmn-TW",
+   "zh-TW"
+  ],
+  [
+   "Polly.Kajal-Neural",
+   "hi-IN",
+   "hi"
+  ],
+  [
+   "Google.hi-IN-Neural2-B",
+   "hi-IN",
+   "hi"
+  ],
+  [
+   "Google.ar-XA-Wavenet-A",
+   "ar-XA",
+   "ar"
+  ],
+  [
+   "Google.ar-XA-Wavenet-B",
+   "ar-XA",
+   "ar"
+  ]
+ ],
+ "say": [
+  {
+   "voice": null,
+   "message": "Thank you for acknowledging. Good bye.",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Thank you for acknowledging. Good bye.</Say></Response>"
+  },
+  {
+   "voice": null,
+   "message": "OneUptime's <page> & \"you\" 'here'\u0007 \u001b[31mred\u001b[0m OneUptimes \ufffex\uffff_OneUptime OneUptime_ éOneUptime.\r\n\t\u0085\u00a0end\u001b[1;2",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>One Uptime's &lt;page&gt; &amp; \"you\" 'here'  red OneUptimes  x _OneUptime OneUptime_ éOne Uptime.&#xD;\n\t \u00a0end [1;2</Say></Response>"
+  },
+  {
+   "voice": null,
+   "message": "   ",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": null,
+   "message": "\ufeff\u00a0",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": null,
+   "message": "\u0007",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": null,
+   "message": "",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": null,
+   "message": "a\u001b[2 qb\u001b[!pc\u001b[ \u0001d\u001b[12; ~",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>abc [  d</Say></Response>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "message": "Thank you for acknowledging. Good bye.",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">Thank you for acknowledging. Good bye.</Say></Response>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "message": "OneUptime's <page> & \"you\" 'here'\u0007 \u001b[31mred\u001b[0m OneUptimes \ufffex\uffff_OneUptime OneUptime_ éOneUptime.\r\n\t\u0085\u00a0end\u001b[1;2",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">One Uptime's &lt;page&gt; &amp; \"you\" 'here'  red OneUptimes  x _OneUptime OneUptime_ éOne Uptime.&#xD;\n\t \u00a0end [1;2</Say></Response>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "message": "   ",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "message": "\ufeff\u00a0",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "message": "\u0007",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "message": "",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "message": "a\u001b[2 qb\u001b[!pc\u001b[ \u0001d\u001b[12; ~",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">abc [  d</Say></Response>"
+  },
+  {
+   "voice": "  Polly.Joanna-Neural  ",
+   "message": "Thank you for acknowledging. Good bye.",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">Thank you for acknowledging. Good bye.</Say></Response>"
+  },
+  {
+   "voice": "  Polly.Joanna-Neural  ",
+   "message": "OneUptime's <page> & \"you\" 'here'\u0007 \u001b[31mred\u001b[0m OneUptimes \ufffex\uffff_OneUptime OneUptime_ éOneUptime.\r\n\t\u0085\u00a0end\u001b[1;2",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">One Uptime's &lt;page&gt; &amp; \"you\" 'here'  red OneUptimes  x _OneUptime OneUptime_ éOne Uptime.&#xD;\n\t \u00a0end [1;2</Say></Response>"
+  },
+  {
+   "voice": "  Polly.Joanna-Neural  ",
+   "message": "   ",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "  Polly.Joanna-Neural  ",
+   "message": "\ufeff\u00a0",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "  Polly.Joanna-Neural  ",
+   "message": "\u0007",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "  Polly.Joanna-Neural  ",
+   "message": "",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "  Polly.Joanna-Neural  ",
+   "message": "a\u001b[2 qb\u001b[!pc\u001b[ \u0001d\u001b[12; ~",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">abc [  d</Say></Response>"
+  },
+  {
+   "voice": "polly.joanna-neural",
+   "message": "Thank you for acknowledging. Good bye.",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Thank you for acknowledging. Good bye.</Say></Response>"
+  },
+  {
+   "voice": "polly.joanna-neural",
+   "message": "OneUptime's <page> & \"you\" 'here'\u0007 \u001b[31mred\u001b[0m OneUptimes \ufffex\uffff_OneUptime OneUptime_ éOneUptime.\r\n\t\u0085\u00a0end\u001b[1;2",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>One Uptime's &lt;page&gt; &amp; \"you\" 'here'  red OneUptimes  x _OneUptime OneUptime_ éOne Uptime.&#xD;\n\t \u00a0end [1;2</Say></Response>"
+  },
+  {
+   "voice": "polly.joanna-neural",
+   "message": "   ",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "polly.joanna-neural",
+   "message": "\ufeff\u00a0",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "polly.joanna-neural",
+   "message": "\u0007",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "polly.joanna-neural",
+   "message": "",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "polly.joanna-neural",
+   "message": "a\u001b[2 qb\u001b[!pc\u001b[ \u0001d\u001b[12; ~",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>abc [  d</Say></Response>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "message": "Thank you for acknowledging. Good bye.",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">Thank you for acknowledging. Good bye.</Say></Response>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "message": "OneUptime's <page> & \"you\" 'here'\u0007 \u001b[31mred\u001b[0m OneUptimes \ufffex\uffff_OneUptime OneUptime_ éOneUptime.\r\n\t\u0085\u00a0end\u001b[1;2",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">One Uptime's &lt;page&gt; &amp; \"you\" 'here'  red OneUptimes  x _OneUptime OneUptime_ éOne Uptime.&#xD;\n\t \u00a0end [1;2</Say></Response>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "message": "   ",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "message": "\ufeff\u00a0",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "message": "\u0007",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "message": "",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "message": "a\u001b[2 qb\u001b[!pc\u001b[ \u0001d\u001b[12; ~",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">abc [  d</Say></Response>"
+  },
+  {
+   "voice": "Google.cmn-CN-Wavenet-B",
+   "message": "Thank you for acknowledging. Good bye.",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Google.cmn-CN-Wavenet-B\" language=\"cmn-CN\">Thank you for acknowledging. Good bye.</Say></Response>"
+  },
+  {
+   "voice": "Google.cmn-CN-Wavenet-B",
+   "message": "OneUptime's <page> & \"you\" 'here'\u0007 \u001b[31mred\u001b[0m OneUptimes \ufffex\uffff_OneUptime OneUptime_ éOneUptime.\r\n\t\u0085\u00a0end\u001b[1;2",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Google.cmn-CN-Wavenet-B\" language=\"cmn-CN\">One Uptime's &lt;page&gt; &amp; \"you\" 'here'  red OneUptimes  x _OneUptime OneUptime_ éOne Uptime.&#xD;\n\t \u00a0end [1;2</Say></Response>"
+  },
+  {
+   "voice": "Google.cmn-CN-Wavenet-B",
+   "message": "   ",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Google.cmn-CN-Wavenet-B",
+   "message": "\ufeff\u00a0",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Google.cmn-CN-Wavenet-B",
+   "message": "\u0007",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Google.cmn-CN-Wavenet-B",
+   "message": "",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Google.cmn-CN-Wavenet-B",
+   "message": "a\u001b[2 qb\u001b[!pc\u001b[ \u0001d\u001b[12; ~",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Google.cmn-CN-Wavenet-B\" language=\"cmn-CN\">abc [  d</Say></Response>"
+  },
+  {
+   "voice": "Google.ar-XA-Wavenet-A",
+   "message": "Thank you for acknowledging. Good bye.",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Google.ar-XA-Wavenet-A\" language=\"ar-XA\">Thank you for acknowledging. Good bye.</Say></Response>"
+  },
+  {
+   "voice": "Google.ar-XA-Wavenet-A",
+   "message": "OneUptime's <page> & \"you\" 'here'\u0007 \u001b[31mred\u001b[0m OneUptimes \ufffex\uffff_OneUptime OneUptime_ éOneUptime.\r\n\t\u0085\u00a0end\u001b[1;2",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Google.ar-XA-Wavenet-A\" language=\"ar-XA\">One Uptime's &lt;page&gt; &amp; \"you\" 'here'  red OneUptimes  x _OneUptime OneUptime_ éOne Uptime.&#xD;\n\t \u00a0end [1;2</Say></Response>"
+  },
+  {
+   "voice": "Google.ar-XA-Wavenet-A",
+   "message": "   ",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Google.ar-XA-Wavenet-A",
+   "message": "\ufeff\u00a0",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Google.ar-XA-Wavenet-A",
+   "message": "\u0007",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Google.ar-XA-Wavenet-A",
+   "message": "",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Google.ar-XA-Wavenet-A",
+   "message": "a\u001b[2 qb\u001b[!pc\u001b[ \u0001d\u001b[12; ~",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Google.ar-XA-Wavenet-A\" language=\"ar-XA\">abc [  d</Say></Response>"
+  },
+  {
+   "voice": "Polly.Lea-Neural",
+   "message": "Thank you for acknowledging. Good bye.",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Lea-Neural\" language=\"fr-FR\">Thank you for acknowledging. Good bye.</Say></Response>"
+  },
+  {
+   "voice": "Polly.Lea-Neural",
+   "message": "OneUptime's <page> & \"you\" 'here'\u0007 \u001b[31mred\u001b[0m OneUptimes \ufffex\uffff_OneUptime OneUptime_ éOneUptime.\r\n\t\u0085\u00a0end\u001b[1;2",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Lea-Neural\" language=\"fr-FR\">One Uptime's &lt;page&gt; &amp; \"you\" 'here'  red OneUptimes  x _OneUptime OneUptime_ éOne Uptime.&#xD;\n\t \u00a0end [1;2</Say></Response>"
+  },
+  {
+   "voice": "Polly.Lea-Neural",
+   "message": "   ",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Lea-Neural",
+   "message": "\ufeff\u00a0",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Lea-Neural",
+   "message": "\u0007",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Lea-Neural",
+   "message": "",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response/>"
+  },
+  {
+   "voice": "Polly.Lea-Neural",
+   "message": "a\u001b[2 qb\u001b[!pc\u001b[ \u0001d\u001b[12; ~",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say voice=\"Polly.Lea-Neural\" language=\"fr-FR\">abc [  d</Say></Response>"
+  }
+ ],
+ "askAgain": [
+  {
+   "voice": null,
+   "prompt": {
+    "sayMessage": "Press 1 to acknowledge, or 2 to escalate.",
+    "noInputMessage": "You did not press a key. Good bye.",
+    "timeoutInSeconds": 7
+   },
+   "action": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&wrongKeys=1",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"7\" action=\"https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&amp;wrongKeys=1\" method=\"POST\" finishOnKey=\"\"><Say>That key does nothing.</Say><Say>Press 1 to acknowledge, or 2 to escalate.</Say></Gather><Say>You did not press a key. Good bye.</Say><Hangup/></Response>"
+  },
+  {
+   "voice": null,
+   "prompt": {
+    "sayMessage": "Press 1 & 2 <now>.",
+    "noInputMessage": "",
+    "timeoutInSeconds": 60
+   },
+   "action": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&wrongKeys=1",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"60\" action=\"https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&amp;wrongKeys=1\" method=\"POST\" finishOnKey=\"\"><Say>That key does nothing.</Say><Say>Press 1 &amp; 2 &lt;now&gt;.</Say></Gather><Hangup/></Response>"
+  },
+  {
+   "voice": null,
+   "prompt": {
+    "sayMessage": "\u0007",
+    "noInputMessage": "   ",
+    "timeoutInSeconds": 5
+   },
+   "action": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&wrongKeys=1",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"5\" action=\"https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&amp;wrongKeys=1\" method=\"POST\" finishOnKey=\"\"><Say>That key does nothing.</Say></Gather><Hangup/></Response>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "prompt": {
+    "sayMessage": "Press 1 to acknowledge, or 2 to escalate.",
+    "noInputMessage": "You did not press a key. Good bye.",
+    "timeoutInSeconds": 7
+   },
+   "action": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&wrongKeys=1",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"7\" action=\"https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&amp;wrongKeys=1\" method=\"POST\" finishOnKey=\"\"><Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">Diese Taste hat keine Funktion.</Say><Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">Press 1 to acknowledge, or 2 to escalate.</Say></Gather><Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">You did not press a key. Good bye.</Say><Hangup/></Response>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "prompt": {
+    "sayMessage": "Press 1 & 2 <now>.",
+    "noInputMessage": "",
+    "timeoutInSeconds": 60
+   },
+   "action": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&wrongKeys=1",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"60\" action=\"https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&amp;wrongKeys=1\" method=\"POST\" finishOnKey=\"\"><Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">Diese Taste hat keine Funktion.</Say><Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">Press 1 &amp; 2 &lt;now&gt;.</Say></Gather><Hangup/></Response>"
+  },
+  {
+   "voice": "Polly.Vicki-Neural",
+   "prompt": {
+    "sayMessage": "\u0007",
+    "noInputMessage": "   ",
+    "timeoutInSeconds": 5
+   },
+   "action": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&wrongKeys=1",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"5\" action=\"https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&amp;wrongKeys=1\" method=\"POST\" finishOnKey=\"\"><Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">Diese Taste hat keine Funktion.</Say></Gather><Hangup/></Response>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "prompt": {
+    "sayMessage": "Press 1 to acknowledge, or 2 to escalate.",
+    "noInputMessage": "You did not press a key. Good bye.",
+    "timeoutInSeconds": 7
+   },
+   "action": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&wrongKeys=1",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"7\" action=\"https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&amp;wrongKeys=1\" method=\"POST\" finishOnKey=\"\"><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">That key does nothing.</Say><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">Press 1 to acknowledge, or 2 to escalate.</Say></Gather><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">You did not press a key. Good bye.</Say><Hangup/></Response>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "prompt": {
+    "sayMessage": "Press 1 & 2 <now>.",
+    "noInputMessage": "",
+    "timeoutInSeconds": 60
+   },
+   "action": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&wrongKeys=1",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"60\" action=\"https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&amp;wrongKeys=1\" method=\"POST\" finishOnKey=\"\"><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">That key does nothing.</Say><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">Press 1 &amp; 2 &lt;now&gt;.</Say></Gather><Hangup/></Response>"
+  },
+  {
+   "voice": "Polly.Joanna-Neural",
+   "prompt": {
+    "sayMessage": "\u0007",
+    "noInputMessage": "   ",
+    "timeoutInSeconds": 5
+   },
+   "action": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&wrongKeys=1",
+   "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"5\" action=\"https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d&amp;wrongKeys=1\" method=\"POST\" finishOnKey=\"\"><Say voice=\"Polly.Joanna-Neural\" language=\"en-US\">That key does nothing.</Say></Gather><Hangup/></Response>"
+  }
+ ],
+ "attributeEscape": {
+  "action": "https://h/a?b=1&c=\"2\"<>&amp;\t\n\r'",
+  "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"5\" action=\"https://h/a?b=1&amp;c=&quot;2&quot;&lt;>&amp;amp;&#x9;&#xA;&#xD;'\" method=\"POST\" finishOnKey=\"\"><Say>x</Say></Gather></Response>"
+ },
+ "callAnswers": {
+  "escalated": [
+   {
+    "voice": null,
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "NextRulePaged",
+    "noun": "alert",
+    "sentence": "You escalated this alert. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "NextRulePaged",
+    "noun": "incident episode",
+    "sentence": "You escalated this incident episode. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "NextRulePaged",
+    "noun": "alert episode",
+    "sentence": "You escalated this alert episode. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "NextRulePaged",
+    "noun": "page",
+    "sentence": "You escalated this page. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "NextRulePaged",
+    "noun": "monitor",
+    "sentence": "You escalated this page. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "You escalated this incident. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PolicyStartedAgain",
+    "noun": "alert",
+    "sentence": "You escalated this alert. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident episode",
+    "sentence": "You escalated this incident episode. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PolicyStartedAgain",
+    "noun": "alert episode",
+    "sentence": "You escalated this alert episode. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PolicyStartedAgain",
+    "noun": "page",
+    "sentence": "You escalated this page. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PolicyStartedAgain",
+    "noun": "monitor",
+    "sentence": "You escalated this page. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "OthersStillPaged",
+    "noun": "alert",
+    "sentence": "You escalated this alert. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "OthersStillPaged",
+    "noun": "incident episode",
+    "sentence": "You escalated this incident episode. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "OthersStillPaged",
+    "noun": "alert episode",
+    "sentence": "You escalated this alert episode. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "OthersStillPaged",
+    "noun": "page",
+    "sentence": "You escalated this page. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "OthersStillPaged",
+    "noun": "monitor",
+    "sentence": "You escalated this page. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "AlreadyEscalated",
+    "noun": "alert",
+    "sentence": "You escalated this alert. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "AlreadyEscalated",
+    "noun": "incident episode",
+    "sentence": "You escalated this incident episode. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "AlreadyEscalated",
+    "noun": "alert episode",
+    "sentence": "You escalated this alert episode. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "AlreadyEscalated",
+    "noun": "page",
+    "sentence": "You escalated this page. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "AlreadyEscalated",
+    "noun": "monitor",
+    "sentence": "You escalated this page. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PagingStopped",
+    "noun": "alert",
+    "sentence": "You escalated this alert. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PagingStopped",
+    "noun": "incident episode",
+    "sentence": "You escalated this incident episode. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PagingStopped",
+    "noun": "alert episode",
+    "sentence": "You escalated this alert episode. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PagingStopped",
+    "noun": "page",
+    "sentence": "You escalated this page. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": null,
+    "outcome": "PagingStopped",
+    "noun": "monitor",
+    "sentence": "You escalated this page. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "You escalated this incident. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "You escalated this incident. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "You escalated this incident. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "You escalated this incident. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "You escalated this incident. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy is now paging the next level. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "You escalated this incident. There was no level after yours, so the policy started over and is paging the first level again. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Somebody else is still being paged. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "You escalated this incident. The policy has moved on already and is paging a later level now. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "You escalated this incident. Nobody else is left to page, so paging stopped. Somebody needs to take it. Good bye."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert. Die Richtlinie alarmiert jetzt die nächste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "alert",
+    "sentence": "Sie haben diese Warnung eskaliert. Die Richtlinie alarmiert jetzt die nächste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident episode",
+    "sentence": "Sie haben diese Vorfallsepisode eskaliert. Die Richtlinie alarmiert jetzt die nächste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "alert episode",
+    "sentence": "Sie haben diese Warnungsepisode eskaliert. Die Richtlinie alarmiert jetzt die nächste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "page",
+    "sentence": "Sie haben diese Alarmierung eskaliert. Die Richtlinie alarmiert jetzt die nächste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "monitor",
+    "sentence": "Sie haben diese Alarmierung eskaliert. Die Richtlinie alarmiert jetzt die nächste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert. Nach Ihrer Stufe kam keine weitere, daher hat die Richtlinie von vorn begonnen und alarmiert wieder die erste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "alert",
+    "sentence": "Sie haben diese Warnung eskaliert. Nach Ihrer Stufe kam keine weitere, daher hat die Richtlinie von vorn begonnen und alarmiert wieder die erste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident episode",
+    "sentence": "Sie haben diese Vorfallsepisode eskaliert. Nach Ihrer Stufe kam keine weitere, daher hat die Richtlinie von vorn begonnen und alarmiert wieder die erste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "alert episode",
+    "sentence": "Sie haben diese Warnungsepisode eskaliert. Nach Ihrer Stufe kam keine weitere, daher hat die Richtlinie von vorn begonnen und alarmiert wieder die erste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "page",
+    "sentence": "Sie haben diese Alarmierung eskaliert. Nach Ihrer Stufe kam keine weitere, daher hat die Richtlinie von vorn begonnen und alarmiert wieder die erste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "monitor",
+    "sentence": "Sie haben diese Alarmierung eskaliert. Nach Ihrer Stufe kam keine weitere, daher hat die Richtlinie von vorn begonnen und alarmiert wieder die erste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert.  wird weiterhin alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "alert",
+    "sentence": "Sie haben diese Warnung eskaliert.  wird weiterhin alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident episode",
+    "sentence": "Sie haben diese Vorfallsepisode eskaliert.  wird weiterhin alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "alert episode",
+    "sentence": "Sie haben diese Warnungsepisode eskaliert.  wird weiterhin alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "page",
+    "sentence": "Sie haben diese Alarmierung eskaliert.  wird weiterhin alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "monitor",
+    "sentence": "Sie haben diese Alarmierung eskaliert.  wird weiterhin alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert. Die Richtlinie ist bereits weitergegangen und alarmiert jetzt eine spätere Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "alert",
+    "sentence": "Sie haben diese Warnung eskaliert. Die Richtlinie ist bereits weitergegangen und alarmiert jetzt eine spätere Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident episode",
+    "sentence": "Sie haben diese Vorfallsepisode eskaliert. Die Richtlinie ist bereits weitergegangen und alarmiert jetzt eine spätere Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "alert episode",
+    "sentence": "Sie haben diese Warnungsepisode eskaliert. Die Richtlinie ist bereits weitergegangen und alarmiert jetzt eine spätere Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "page",
+    "sentence": "Sie haben diese Alarmierung eskaliert. Die Richtlinie ist bereits weitergegangen und alarmiert jetzt eine spätere Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "monitor",
+    "sentence": "Sie haben diese Alarmierung eskaliert. Die Richtlinie ist bereits weitergegangen und alarmiert jetzt eine spätere Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert. Es ist niemand mehr übrig, der alarmiert werden kann, daher wurde die Alarmierung beendet. Jemand muss sich darum kümmern. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PagingStopped",
+    "noun": "alert",
+    "sentence": "Sie haben diese Warnung eskaliert. Es ist niemand mehr übrig, der alarmiert werden kann, daher wurde die Alarmierung beendet. Jemand muss sich darum kümmern. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident episode",
+    "sentence": "Sie haben diese Vorfallsepisode eskaliert. Es ist niemand mehr übrig, der alarmiert werden kann, daher wurde die Alarmierung beendet. Jemand muss sich darum kümmern. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PagingStopped",
+    "noun": "alert episode",
+    "sentence": "Sie haben diese Warnungsepisode eskaliert. Es ist niemand mehr übrig, der alarmiert werden kann, daher wurde die Alarmierung beendet. Jemand muss sich darum kümmern. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PagingStopped",
+    "noun": "page",
+    "sentence": "Sie haben diese Alarmierung eskaliert. Es ist niemand mehr übrig, der alarmiert werden kann, daher wurde die Alarmierung beendet. Jemand muss sich darum kümmern. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "outcome": "PagingStopped",
+    "noun": "monitor",
+    "sentence": "Sie haben diese Alarmierung eskaliert. Es ist niemand mehr übrig, der alarmiert werden kann, daher wurde die Alarmierung beendet. Jemand muss sich darum kümmern. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert. Die Richtlinie alarmiert jetzt die nächste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert. Nach Ihrer Stufe kam keine weitere, daher hat die Richtlinie von vorn begonnen und alarmiert wieder die erste Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert.  wird weiterhin alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert. Die Richtlinie ist bereits weitergegangen und alarmiert jetzt eine spätere Stufe. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Sie haben diesen Vorfall eskaliert. Es ist niemand mehr übrig, der alarmiert werden kann, daher wurde die Alarmierung beendet. Jemand muss sich darum kümmern. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident. La politique alerte maintenant le niveau suivant. Au revoir."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident. Il n'y avait pas de niveau après le vôtre\u00a0: la politique a donc recommencé et alerte à nouveau le premier niveau. Au revoir."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident.  est toujours alerté. Au revoir."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident. La politique est déjà passée à la suite et alerte maintenant un niveau suivant. Au revoir."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident. Il ne reste personne à alerter, les alertes se sont donc arrêtées. Quelqu'un doit s'en charger. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident. La politique alerte maintenant le niveau suivant. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident. Il n'y avait pas de niveau après le vôtre\u00a0: la politique a donc recommencé et alerte à nouveau le premier niveau. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident.  est toujours alerté. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident. La politique est déjà passée à la suite et alerte maintenant un niveau suivant. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Vous avez escaladé cet incident. Il ne reste personne à alerter, les alertes se sont donc arrêtées. Quelqu'un doit s'en charger. Au revoir."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. La política ahora avisa al siguiente nivel. Adiós."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. No había ningún nivel después del tuyo, así que la política volvió a empezar y avisa de nuevo al primer nivel. Adiós."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. Todavía se está avisando a . Adiós."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. La política ya avanzó y ahora avisa a un nivel posterior. Adiós."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. No queda nadie más a quien avisar, así que los avisos se detuvieron. Alguien tiene que encargarse. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. La política ahora avisa al siguiente nivel. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. No había ningún nivel después del tuyo, así que la política volvió a empezar y avisa de nuevo al primer nivel. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. Todavía se está avisando a . Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. La política ya avanzó y ahora avisa a un nivel posterior. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Has escalado este incidente. No queda nadie más a quien avisar, así que los avisos se detuvieron. Alguien tiene que encargarse. Adiós."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente. La policy ora sta avvisando il livello successivo. Arrivederci."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente. Non c'era nessun livello dopo il tuo, quindi la policy è ripartita e sta avvisando di nuovo il primo livello. Arrivederci."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente.  viene ancora avvisato. Arrivederci."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente. La policy è già andata avanti e ora sta avvisando un livello successivo. Arrivederci."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente. Non è rimasto nessun altro da avvisare, quindi gli avvisi si sono fermati. Qualcuno deve occuparsene. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente. La policy ora sta avvisando il livello successivo. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente. Non c'era nessun livello dopo il tuo, quindi la policy è ripartita e sta avvisando di nuovo il primo livello. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente.  viene ancora avvisato. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente. La policy è già andata avanti e ora sta avvisando un livello successivo. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Hai escalato questo incidente. Non è rimasto nessun altro da avvisare, quindi gli avvisi si sono fermati. Qualcuno deve occuparsene. Arrivederci."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente. A política está acionando o próximo nível agora. Até logo."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente. Não havia nenhum nível depois do seu, então a política recomeçou e está acionando o primeiro nível de novo. Até logo."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente.  ainda está sendo acionado. Até logo."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente. A política já seguiu em frente e está acionando um nível posterior agora. Até logo."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente. Não resta mais ninguém para acionar, então os acionamentos pararam. Alguém precisa assumir. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente. A política está acionando o próximo nível agora. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente. Não havia nenhum nível depois do seu, então a política recomeçou e está acionando o primeiro nível de novo. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente.  ainda está sendo acionado. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente. A política já seguiu em frente e está acionando um nível posterior agora. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Você escalonou este incidente. Não resta mais ninguém para acionar, então os acionamentos pararam. Alguém precisa assumir. Até logo."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd. Het beleid roept nu het volgende niveau op. Tot ziens."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd. Er was geen niveau na het uwe, dus het beleid is opnieuw begonnen en roept weer het eerste niveau op. Tot ziens."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd.  wordt nog opgeroepen. Tot ziens."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd. Het beleid is al verder gegaan en roept nu een later niveau op. Tot ziens."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd. Er is niemand meer om op te roepen, dus het oproepen is gestopt. Iemand moet het oppakken. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd. Het beleid roept nu het volgende niveau op. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd. Er was geen niveau na het uwe, dus het beleid is opnieuw begonnen en roept weer het eerste niveau op. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd.  wordt nog opgeroepen. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd. Het beleid is al verder gegaan en roept nu een later niveau op. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "U hebt dit incident geëscaleerd. Er is niemand meer om op te roepen, dus het oproepen is gestopt. Iemand moet het oppakken. Tot ziens."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse. Politikken tilkalder nu det næste niveau. Farvel."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse. Der var intet niveau efter dit, så politikken startede forfra og tilkalder det første niveau igen. Farvel."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse.  bliver stadig tilkaldt. Farvel."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse. Politikken er allerede gået videre og tilkalder nu et senere niveau. Farvel."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse. Der er ingen tilbage at tilkalde, så tilkaldelserne stoppede. Nogen skal tage sig af det. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse. Politikken tilkalder nu det næste niveau. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse. Der var intet niveau efter dit, så politikken startede forfra og tilkalder det første niveau igen. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse.  bliver stadig tilkaldt. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse. Politikken er allerede gået videre og tilkalder nu et senere niveau. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Du har eskaleret denne hændelse. Der er ingen tilbage at tilkalde, så tilkaldelserne stoppede. Nogen skal tage sig af det. Farvel."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen. Policyen varsler nå neste nivå. Ha det bra."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen. Det fantes ikke noe nivå etter ditt, så policyen startet på nytt og varsler det første nivået igjen. Ha det bra."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen.  blir fortsatt varslet. Ha det bra."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen. Policyen har allerede gått videre og varsler nå et senere nivå. Ha det bra."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen. Det er ingen igjen å varsle, så varslingen stoppet. Noen må ta seg av det. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen. Policyen varsler nå neste nivå. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen. Det fantes ikke noe nivå etter ditt, så policyen startet på nytt og varsler det første nivået igjen. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen.  blir fortsatt varslet. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen. Policyen har allerede gått videre og varsler nå et senere nivå. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Du har eskalert denne hendelsen. Det er ingen igjen å varsle, så varslingen stoppet. Noen må ta seg av det. Ha det bra."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten. Policyn larmar nu nästa nivå. Hej då."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten. Det fanns ingen nivå efter din, så policyn började om och larmar den första nivån igen. Hej då."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten.  larmas fortfarande. Hej då."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten. Policyn har redan gått vidare och larmar nu en senare nivå. Hej då."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten. Det finns ingen kvar att larma, så larmandet stoppades. Någon måste ta hand om det. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten. Policyn larmar nu nästa nivå. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten. Det fanns ingen nivå efter din, så policyn började om och larmar den första nivån igen. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten.  larmas fortfarande. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten. Policyn har redan gått vidare och larmar nu en senare nivå. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Du har eskalerat den här incidenten. Det finns ingen kvar att larma, så larmandet stoppades. Någon måste ta hand om det. Hej då."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. Политика сейчас оповещает следующий уровень. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. После вашего уровня других не было, поэтому политика началась заново и снова оповещает первый уровень. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. Оповещения по-прежнему получают: . До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. Политика уже перешла дальше и сейчас оповещает более поздний уровень. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. Больше некого оповещать, поэтому оповещения прекращены. Кому-то нужно взять это на себя. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. Политика сейчас оповещает следующий уровень. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. После вашего уровня других не было, поэтому политика началась заново и снова оповещает первый уровень. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. Оповещения по-прежнему получают: . До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. Политика уже перешла дальше и сейчас оповещает более поздний уровень. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "Вы эскалировали этот инцидент. Больше некого оповещать, поэтому оповещения прекращены. Кому-то нужно взять это на себя. До свидания."
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。 ポリシーは現在、次のレベルを呼び出しています。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。 あなたのレベルが最後だったため、ポリシーは最初からやり直し、最初のレベルを再び呼び出しています。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。  は引き続き呼び出されています。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。 ポリシーはすでに先に進んでおり、現在はより後のレベルを呼び出しています。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。 呼び出せる人がもう残っていないため、呼び出しは停止しました。誰かが対応する必要があります。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。 ポリシーは現在、次のレベルを呼び出しています。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。 あなたのレベルが最後だったため、ポリシーは最初からやり直し、最初のレベルを再び呼び出しています。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。  は引き続き呼び出されています。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。 ポリシーはすでに先に進んでおり、現在はより後のレベルを呼び出しています。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "このインシデントをエスカレーションしました。 呼び出せる人がもう残っていないため、呼び出しは停止しました。誰かが対応する必要があります。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 정책이 지금 다음 레벨에 알림을 보내고 있습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 현재 레벨이 마지막이었으므로 정책이 처음부터 다시 시작되어 첫 번째 레벨에 다시 알림을 보내고 있습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 에게 아직 알림이 가고 있습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 정책이 이미 다음으로 넘어가 지금은 이후 레벨에 알림을 보내고 있습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 더 알릴 사람이 없어 알림이 중지되었습니다. 누군가 처리해야 합니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 정책이 지금 다음 레벨에 알림을 보내고 있습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 현재 레벨이 마지막이었으므로 정책이 처음부터 다시 시작되어 첫 번째 레벨에 다시 알림을 보내고 있습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 에게 아직 알림이 가고 있습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 정책이 이미 다음으로 넘어가 지금은 이후 레벨에 알림을 보내고 있습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "이 인시던트를 에스컬레이션했습니다. 더 알릴 사람이 없어 알림이 중지되었습니다. 누군가 처리해야 합니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 策略现在正在通知下一个级别。 再见。"
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 您的级别已是最后一级，因此策略已重新开始，正在再次通知第一个级别。 再见。"
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 仍在通知 。 再见。"
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 策略已经继续，现在正在通知后面的级别。 再见。"
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 已没有可通知的人，因此通知已停止。需要有人来处理。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 策略现在正在通知下一个级别。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 您的级别已是最后一级，因此策略已重新开始，正在再次通知第一个级别。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 仍在通知 。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 策略已经继续，现在正在通知后面的级别。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "你已升级此事件。 已没有可通知的人，因此通知已停止。需要有人来处理。 再见。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 策略現在正在通知下一個級別。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 您的級別已是最後一級，因此策略已重新開始，正在再次通知第一個級別。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 仍在通知 。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 策略已經繼續，現在正在通知後面的級別。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 已沒有可通知的人，因此通知已停止。需要有人來處理。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 策略現在正在通知下一個級別。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 您的級別已是最後一級，因此策略已重新開始，正在再次通知第一個級別。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 仍在通知 。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 策略已經繼續，現在正在通知後面的級別。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "你已升級此事件。 已沒有可通知的人，因此通知已停止。需要有人來處理。 再見。"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की। नीति अब अगले स्तर को सूचित कर रही है। नमस्ते।"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की। आपके स्तर के बाद कोई स्तर नहीं था, इसलिए नीति फिर से शुरू हुई और पहले स्तर को दोबारा सूचित कर रही है। नमस्ते।"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की।  को अभी भी सूचित किया जा रहा है। नमस्ते।"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की। नीति पहले ही आगे बढ़ चुकी है और अब एक बाद के स्तर को सूचित कर रही है। नमस्ते।"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की। सूचित करने के लिए कोई और नहीं बचा है, इसलिए सूचनाएँ रुक गईं। किसी को इसे संभालना होगा। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की। नीति अब अगले स्तर को सूचित कर रही है। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की। आपके स्तर के बाद कोई स्तर नहीं था, इसलिए नीति फिर से शुरू हुई और पहले स्तर को दोबारा सूचित कर रही है। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की।  को अभी भी सूचित किया जा रहा है। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की। नीति पहले ही आगे बढ़ चुकी है और अब एक बाद के स्तर को सूचित कर रही है। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "आपने यह घटना एस्केलेट की। सूचित करने के लिए कोई और नहीं बचा है, इसलिए सूचनाएँ रुक गईं। किसी को इसे संभालना होगा। नमस्ते।"
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. تستدعي السياسة الآن المستوى التالي. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. لم يكن هناك مستوى بعد مستواك، لذا بدأت السياسة من جديد وتستدعي المستوى الأول مرة أخرى. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. لا يزال يتم استدعاء . مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. انتقلت السياسة بالفعل وتستدعي مستوى لاحقًا الآن. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. لم يتبقَّ أحد لاستدعائه، لذا توقف الاستدعاء. يجب أن يتولاه شخص ما. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "outcome": "NextRulePaged",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. تستدعي السياسة الآن المستوى التالي. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "outcome": "PolicyStartedAgain",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. لم يكن هناك مستوى بعد مستواك، لذا بدأت السياسة من جديد وتستدعي المستوى الأول مرة أخرى. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "outcome": "OthersStillPaged",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. لا يزال يتم استدعاء . مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "outcome": "AlreadyEscalated",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. انتقلت السياسة بالفعل وتستدعي مستوى لاحقًا الآن. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "outcome": "PagingStopped",
+    "noun": "incident",
+    "sentence": "لقد صعّدت هذه الحادثة. لم يتبقَّ أحد لاستدعائه، لذا توقف الاستدعاء. يجب أن يتولاه شخص ما. مع السلامة."
+   }
+  ],
+  "notEscalated": [
+   {
+    "voice": null,
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "This incident is already acknowledged, so there is nothing to escalate. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "RecordAcknowledged",
+    "noun": "alert episode",
+    "sentence": "This alert episode is already acknowledged, so there is nothing to escalate. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "RecordAcknowledged",
+    "noun": "page",
+    "sentence": "This page is already acknowledged, so there is nothing to escalate. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "AlreadyPassedOn",
+    "noun": "alert episode",
+    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "AlreadyPassedOn",
+    "noun": "page",
+    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "This page is over: the on-call policy has stopped paging. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "PageOver",
+    "noun": "alert episode",
+    "sentence": "This page is over: the on-call policy has stopped paging. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "PageOver",
+    "noun": "page",
+    "sentence": "This page is over: the on-call policy has stopped paging. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "You are not being paged about this right now. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "NotPaged",
+    "noun": "alert episode",
+    "sentence": "You are not being paged about this right now. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "NotPaged",
+    "noun": "page",
+    "sentence": "You are not being paged about this right now. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "LevelNotAvailable",
+    "noun": "alert episode",
+    "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level. Good bye."
+   },
+   {
+    "voice": null,
+    "refusal": "LevelNotAvailable",
+    "noun": "page",
+    "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "This incident is already acknowledged, so there is nothing to escalate. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "This page is over: the on-call policy has stopped paging. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "You are not being paged about this right now. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "This incident is already acknowledged, so there is nothing to escalate. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "This page is over: the on-call policy has stopped paging. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "You are not being paged about this right now. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "This incident is already acknowledged, so there is nothing to escalate. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "This page is over: the on-call policy has stopped paging. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "You are not being paged about this right now. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "This incident is already acknowledged, so there is nothing to escalate. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "This page is over: the on-call policy has stopped paging. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "You are not being paged about this right now. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "This incident is already acknowledged, so there is nothing to escalate. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "This page is over: the on-call policy has stopped paging. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "You are not being paged about this right now. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "This incident is already acknowledged, so there is nothing to escalate. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "This page is over: the on-call policy has stopped paging. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "You are not being paged about this right now. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level. Good bye."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Jemand hat es bereits bestätigt, daher gibt es nichts zu eskalieren. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "alert episode",
+    "sentence": "Jemand hat es bereits bestätigt, daher gibt es nichts zu eskalieren. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "page",
+    "sentence": "Jemand hat es bereits bestätigt, daher gibt es nichts zu eskalieren. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Sie haben es bereits eskaliert, daher werden Sie dazu nicht mehr alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "alert episode",
+    "sentence": "Sie haben es bereits eskaliert, daher werden Sie dazu nicht mehr alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "page",
+    "sentence": "Sie haben es bereits eskaliert, daher werden Sie dazu nicht mehr alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Diese Alarmierung ist vorbei: Die Bereitschaftsrichtlinie alarmiert nicht mehr. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "PageOver",
+    "noun": "alert episode",
+    "sentence": "Diese Alarmierung ist vorbei: Die Bereitschaftsrichtlinie alarmiert nicht mehr. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "PageOver",
+    "noun": "page",
+    "sentence": "Diese Alarmierung ist vorbei: Die Bereitschaftsrichtlinie alarmiert nicht mehr. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Sie werden dazu gerade nicht alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "NotPaged",
+    "noun": "alert episode",
+    "sentence": "Sie werden dazu gerade nicht alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "NotPaged",
+    "noun": "page",
+    "sentence": "Sie werden dazu gerade nicht alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Die Stufen der Richtlinie haben sich geändert, daher wurde nichts eskaliert. Eskalieren Sie erneut, um eine Stufe zu wählen. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "alert episode",
+    "sentence": "Die Stufen der Richtlinie haben sich geändert, daher wurde nichts eskaliert. Eskalieren Sie erneut, um eine Stufe zu wählen. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "page",
+    "sentence": "Die Stufen der Richtlinie haben sich geändert, daher wurde nichts eskaliert. Eskalieren Sie erneut, um eine Stufe zu wählen. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Jemand hat es bereits bestätigt, daher gibt es nichts zu eskalieren. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Sie haben es bereits eskaliert, daher werden Sie dazu nicht mehr alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Diese Alarmierung ist vorbei: Die Bereitschaftsrichtlinie alarmiert nicht mehr. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Sie werden dazu gerade nicht alarmiert. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Die Stufen der Richtlinie haben sich geändert, daher wurde nichts eskaliert. Eskalieren Sie erneut, um eine Stufe zu wählen. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Quelqu'un l'a déjà pris en compte, il n'y a donc rien à escalader. Au revoir."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Vous l'avez déjà escaladé, vous ne serez donc plus alerté à ce sujet. Au revoir."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Cette alerte est terminée\u00a0: la politique d'astreinte a cessé d'alerter. Au revoir."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Vous n'êtes pas alerté à ce sujet en ce moment. Au revoir."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Les niveaux de la politique ont changé, donc rien n'a été escaladé. Escaladez à nouveau pour choisir un niveau. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Quelqu'un l'a déjà pris en compte, il n'y a donc rien à escalader. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Vous l'avez déjà escaladé, vous ne serez donc plus alerté à ce sujet. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Cette alerte est terminée\u00a0: la politique d'astreinte a cessé d'alerter. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Vous n'êtes pas alerté à ce sujet en ce moment. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Les niveaux de la politique ont changé, donc rien n'a été escaladé. Escaladez à nouveau pour choisir un niveau. Au revoir."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Alguien ya lo reconoció, así que no hay nada que escalar. Adiós."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Ya lo escalaste, así que no te volverán a avisar de esto. Adiós."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Este aviso terminó: la política de guardia dejó de avisar. Adiós."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Ahora mismo no se te está avisando sobre esto. Adiós."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Los niveles de la política cambiaron, así que no se escaló nada. Vuelve a escalar para elegir un nivel. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Alguien ya lo reconoció, así que no hay nada que escalar. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Ya lo escalaste, así que no te volverán a avisar de esto. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Este aviso terminó: la política de guardia dejó de avisar. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Ahora mismo no se te está avisando sobre esto. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Los niveles de la política cambiaron, así que no se escaló nada. Vuelve a escalar para elegir un nivel. Adiós."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Qualcuno l'ha già confermato, quindi non c'è nulla da escalare. Arrivederci."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "L'hai già escalato, quindi non verrai più avvisato al riguardo. Arrivederci."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Questo avviso è terminato: la policy di reperibilità ha smesso di avvisare. Arrivederci."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "In questo momento non vieni avvisato al riguardo. Arrivederci."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "I livelli della policy sono cambiati, quindi non è stato escalato nulla. Escala di nuovo per scegliere un livello. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Qualcuno l'ha già confermato, quindi non c'è nulla da escalare. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "L'hai già escalato, quindi non verrai più avvisato al riguardo. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Questo avviso è terminato: la policy di reperibilità ha smesso di avvisare. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "In questo momento non vieni avvisato al riguardo. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "I livelli della policy sono cambiati, quindi non è stato escalato nulla. Escala di nuovo per scegliere un livello. Arrivederci."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Alguém já confirmou, então não há nada para escalonar. Até logo."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Você já escalonou, então não será mais acionado sobre isso. Até logo."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Este acionamento terminou: a política de plantão parou de acionar. Até logo."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Você não está sendo acionado sobre isso agora. Até logo."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Os níveis da política mudaram, então nada foi escalonado. Escalone novamente para escolher um nível. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Alguém já confirmou, então não há nada para escalonar. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Você já escalonou, então não será mais acionado sobre isso. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Este acionamento terminou: a política de plantão parou de acionar. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Você não está sendo acionado sobre isso agora. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Os níveis da política mudaram, então nada foi escalonado. Escalone novamente para escolher um nível. Até logo."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Iemand heeft het al bevestigd, dus er is niets te escaleren. Tot ziens."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "U heeft het al geëscaleerd, dus u wordt er niet meer over opgeroepen. Tot ziens."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Deze oproep is voorbij: het bereikbaarheidsbeleid roept niemand meer op. Tot ziens."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "U wordt hier op dit moment niet over opgeroepen. Tot ziens."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "De niveaus van het beleid zijn gewijzigd, dus er is niets geëscaleerd. Escaleer opnieuw om een niveau te kiezen. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Iemand heeft het al bevestigd, dus er is niets te escaleren. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "U heeft het al geëscaleerd, dus u wordt er niet meer over opgeroepen. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Deze oproep is voorbij: het bereikbaarheidsbeleid roept niemand meer op. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "U wordt hier op dit moment niet over opgeroepen. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "De niveaus van het beleid zijn gewijzigd, dus er is niets geëscaleerd. Escaleer opnieuw om een niveau te kiezen. Tot ziens."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Nogen har allerede kvitteret, så der er intet at eskalere. Farvel."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Du har allerede eskaleret den, så du bliver ikke tilkaldt om den igen. Farvel."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Denne tilkaldelse er slut: vagtpolitikken tilkalder ikke længere nogen. Farvel."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Du bliver ikke tilkaldt om dette lige nu. Farvel."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Politikkens niveauer er ændret, så intet blev eskaleret. Eskalér igen for at vælge et niveau. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Nogen har allerede kvitteret, så der er intet at eskalere. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Du har allerede eskaleret den, så du bliver ikke tilkaldt om den igen. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Denne tilkaldelse er slut: vagtpolitikken tilkalder ikke længere nogen. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Du bliver ikke tilkaldt om dette lige nu. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Politikkens niveauer er ændret, så intet blev eskaleret. Eskalér igen for at vælge et niveau. Farvel."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Noen har allerede bekreftet, så det er ingenting å eskalere. Ha det bra."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Du har allerede eskalert det, så du blir ikke varslet om det igjen. Ha det bra."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Dette varselet er over: vaktpolicyen varsler ikke lenger. Ha det bra."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Du blir ikke varslet om dette akkurat nå. Ha det bra."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Policyens nivåer er endret, så ingenting ble eskalert. Eskaler på nytt for å velge et nivå. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Noen har allerede bekreftet, så det er ingenting å eskalere. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Du har allerede eskalert det, så du blir ikke varslet om det igjen. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Dette varselet er over: vaktpolicyen varsler ikke lenger. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Du blir ikke varslet om dette akkurat nå. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Policyens nivåer er endret, så ingenting ble eskalert. Eskaler på nytt for å velge et nivå. Ha det bra."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Någon har redan kvitterat, så det finns inget att eskalera. Hej då."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Du har redan eskalerat det, så du larmas inte om det igen. Hej då."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Det här larmet är över: jourpolicyn har slutat larma. Hej då."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Du larmas inte om det här just nu. Hej då."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Policyns nivåer har ändrats, så inget eskalerades. Eskalera igen för att välja en nivå. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Någon har redan kvitterat, så det finns inget att eskalera. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Du har redan eskalerat det, så du larmas inte om det igen. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Det här larmet är över: jourpolicyn har slutat larma. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Du larmas inte om det här just nu. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Policyns nivåer har ändrats, så inget eskalerades. Eskalera igen för att välja en nivå. Hej då."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Кто-то уже подтвердил, поэтому эскалировать нечего. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Вы уже эскалировали это, поэтому вас больше не будут об этом оповещать. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Это оповещение завершено: политика дежурства больше не оповещает. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Сейчас вас об этом не оповещают. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Уровни политики изменились, поэтому ничего не эскалировано. Эскалируйте ещё раз, чтобы выбрать уровень. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "Кто-то уже подтвердил, поэтому эскалировать нечего. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "Вы уже эскалировали это, поэтому вас больше не будут об этом оповещать. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "Это оповещение завершено: политика дежурства больше не оповещает. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "Сейчас вас об этом не оповещают. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "Уровни политики изменились, поэтому ничего не эскалировано. Эскалируйте ещё раз, чтобы выбрать уровень. До свидания."
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "すでに誰かが確認したため、エスカレーションするものはありません。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "すでにエスカレーションしたため、この件で再び呼び出されることはありません。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "この呼び出しは終了しています。オンコールポリシーは呼び出しを停止しました。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "現在、この件で呼び出されていません。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "ポリシーのレベルが変更されたため、何もエスカレーションしませんでした。もう一度エスカレーションしてレベルを選んでください。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "すでに誰かが確認したため、エスカレーションするものはありません。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "すでにエスカレーションしたため、この件で再び呼び出されることはありません。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "この呼び出しは終了しています。オンコールポリシーは呼び出しを停止しました。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "現在、この件で呼び出されていません。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "ポリシーのレベルが変更されたため、何もエスカレーションしませんでした。もう一度エスカレーションしてレベルを選んでください。 失礼いたします。"
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "누군가 이미 확인했으므로 에스컬레이션할 것이 없습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "이미 에스컬레이션했으므로 이 건으로 다시 알림을 받지 않습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "이 호출은 끝났습니다. 온콜 정책이 알림을 멈췄습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "지금은 이 건으로 알림을 받고 있지 않습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "정책의 레벨이 바뀌어 아무것도 에스컬레이션하지 않았습니다. 다시 에스컬레이션하여 레벨을 선택해 주세요. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "누군가 이미 확인했으므로 에스컬레이션할 것이 없습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "이미 에스컬레이션했으므로 이 건으로 다시 알림을 받지 않습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "이 호출은 끝났습니다. 온콜 정책이 알림을 멈췄습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "지금은 이 건으로 알림을 받고 있지 않습니다. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "정책의 레벨이 바뀌어 아무것도 에스컬레이션하지 않았습니다. 다시 에스컬레이션하여 레벨을 선택해 주세요. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "已有人确认，因此无需升级。 再见。"
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "您已经升级过，因此不会再因此收到通知。 再见。"
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "此通知已结束：值班策略已停止通知。 再见。"
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "您目前没有因此收到通知。 再见。"
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "策略的级别已更改，因此未升级任何内容。请再次升级以选择级别。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "已有人确认，因此无需升级。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "您已经升级过，因此不会再因此收到通知。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "此通知已结束：值班策略已停止通知。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "您目前没有因此收到通知。 再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "策略的级别已更改，因此未升级任何内容。请再次升级以选择级别。 再见。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "已有人確認，因此無需升級。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "您已經升級過，因此不會再因此收到通知。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "此通知已結束：待命策略已停止通知。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "您目前沒有因此收到通知。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "策略的級別已變更，因此未升級任何內容。請再次升級以選擇級別。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "已有人確認，因此無需升級。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "您已經升級過，因此不會再因此收到通知。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "此通知已結束：待命策略已停止通知。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "您目前沒有因此收到通知。 再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "策略的級別已變更，因此未升級任何內容。請再次升級以選擇級別。 再見。"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "किसी ने इसे पहले ही स्वीकार कर लिया है, इसलिए एस्केलेट करने के लिए कुछ नहीं है। नमस्ते।"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "आप इसे पहले ही एस्केलेट कर चुके हैं, इसलिए आपको इसके बारे में फिर से सूचित नहीं किया जाएगा। नमस्ते।"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "यह सूचना समाप्त हो चुकी है: ऑन-कॉल नीति ने सूचित करना बंद कर दिया है। नमस्ते।"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "अभी आपको इसके बारे में सूचित नहीं किया जा रहा है। नमस्ते।"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "नीति के स्तर बदल गए हैं, इसलिए कुछ भी एस्केलेट नहीं किया गया। स्तर चुनने के लिए फिर से एस्केलेट करें। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "किसी ने इसे पहले ही स्वीकार कर लिया है, इसलिए एस्केलेट करने के लिए कुछ नहीं है। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "आप इसे पहले ही एस्केलेट कर चुके हैं, इसलिए आपको इसके बारे में फिर से सूचित नहीं किया जाएगा। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "यह सूचना समाप्त हो चुकी है: ऑन-कॉल नीति ने सूचित करना बंद कर दिया है। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "अभी आपको इसके बारे में सूचित नहीं किया जा रहा है। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "नीति के स्तर बदल गए हैं, इसलिए कुछ भी एस्केलेट नहीं किया गया। स्तर चुनने के लिए फिर से एस्केलेट करें। नमस्ते।"
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "أقرّ به شخص ما بالفعل، لذا لا يوجد ما يُصعَّد. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "لقد صعّدته بالفعل، لذا لن تُستدعى مرة أخرى بشأنه. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "انتهى هذا الاستدعاء: توقفت سياسة المناوبة عن الاستدعاء. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "لا يتم استدعاؤك بشأن هذا الآن. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "تغيّرت مستويات السياسة، لذا لم يُصعَّد شيء. صعّد مرة أخرى لاختيار مستوى. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "refusal": "RecordAcknowledged",
+    "noun": "incident",
+    "sentence": "أقرّ به شخص ما بالفعل، لذا لا يوجد ما يُصعَّد. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "refusal": "AlreadyPassedOn",
+    "noun": "incident",
+    "sentence": "لقد صعّدته بالفعل، لذا لن تُستدعى مرة أخرى بشأنه. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "refusal": "PageOver",
+    "noun": "incident",
+    "sentence": "انتهى هذا الاستدعاء: توقفت سياسة المناوبة عن الاستدعاء. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "refusal": "NotPaged",
+    "noun": "incident",
+    "sentence": "لا يتم استدعاؤك بشأن هذا الآن. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "refusal": "LevelNotAvailable",
+    "noun": "incident",
+    "sentence": "تغيّرت مستويات السياسة، لذا لم يُصعَّد شيء. صعّد مرة أخرى لاختيار مستوى. مع السلامة."
+   }
+  ],
+  "wrongKey": [
+   {
+    "voice": null,
+    "sentence": "That key does nothing."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "sentence": "That key does nothing."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "sentence": "That key does nothing."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "sentence": "That key does nothing."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "sentence": "That key does nothing."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "sentence": "That key does nothing."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "sentence": "That key does nothing."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "sentence": "Diese Taste hat keine Funktion."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "sentence": "Diese Taste hat keine Funktion."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "sentence": "Cette touche ne fait rien."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "sentence": "Cette touche ne fait rien."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "sentence": "Esa tecla no hace nada."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "sentence": "Esa tecla no hace nada."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "sentence": "Quel tasto non fa nulla."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "sentence": "Quel tasto non fa nulla."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "sentence": "Essa tecla não faz nada."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "sentence": "Essa tecla não faz nada."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "sentence": "Die toets doet niets."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "sentence": "Die toets doet niets."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "sentence": "Den tast gør ingenting."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "sentence": "Den tast gør ingenting."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "sentence": "Den tasten gjør ingenting."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "sentence": "Den tasten gjør ingenting."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "sentence": "Den knappen gör ingenting."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "sentence": "Den knappen gör ingenting."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "sentence": "Эта клавиша ничего не делает."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "sentence": "Эта клавиша ничего не делает."
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "sentence": "そのキーには何も割り当てられていません。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "sentence": "そのキーには何も割り当てられていません。"
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "sentence": "그 키에는 기능이 없습니다."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "sentence": "그 키에는 기능이 없습니다."
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "sentence": "该按键无效。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "sentence": "该按键无效。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "sentence": "這個按鍵沒有作用。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "sentence": "這個按鍵沒有作用。"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "sentence": "उस कुंजी से कुछ नहीं होता।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "sentence": "उस कुंजी से कुछ नहीं होता।"
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "sentence": "هذا المفتاح لا يفعل شيئًا."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "sentence": "هذا المفتاح لا يفعل شيئًا."
+   }
+  ],
+  "notAcknowledged": [
+   {
+    "voice": null,
+    "sentence": "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye."
+   },
+   {
+    "voice": "Polly.Joanna-Neural",
+    "sentence": "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye."
+   },
+   {
+    "voice": "Polly.Matthew-Neural",
+    "sentence": "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye."
+   },
+   {
+    "voice": "Polly.Amy-Neural",
+    "sentence": "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye."
+   },
+   {
+    "voice": "Polly.Brian-Neural",
+    "sentence": "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-F",
+    "sentence": "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye."
+   },
+   {
+    "voice": "Google.en-US-Neural2-J",
+    "sentence": "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye."
+   },
+   {
+    "voice": "Polly.Vicki-Neural",
+    "sentence": "Diese Alarmierung konnte gerade nicht bestätigt werden. Bitte bestätigen Sie sie im Dashboard. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Daniel-Neural",
+    "sentence": "Diese Alarmierung konnte gerade nicht bestätigt werden. Bitte bestätigen Sie sie im Dashboard. Auf Wiederhören."
+   },
+   {
+    "voice": "Polly.Lea-Neural",
+    "sentence": "Cet appel n'a pas pu être pris en compte pour le moment. Veuillez le prendre en compte depuis le tableau de bord. Au revoir."
+   },
+   {
+    "voice": "Polly.Remi-Neural",
+    "sentence": "Cet appel n'a pas pu être pris en compte pour le moment. Veuillez le prendre en compte depuis le tableau de bord. Au revoir."
+   },
+   {
+    "voice": "Polly.Lucia-Neural",
+    "sentence": "No se pudo reconocer este aviso en este momento. Reconócelo desde el panel. Adiós."
+   },
+   {
+    "voice": "Polly.Sergio-Neural",
+    "sentence": "No se pudo reconocer este aviso en este momento. Reconócelo desde el panel. Adiós."
+   },
+   {
+    "voice": "Polly.Bianca-Neural",
+    "sentence": "Non è stato possibile riconoscere questa chiamata ora. Riconoscila dalla dashboard. Arrivederci."
+   },
+   {
+    "voice": "Polly.Adriano-Neural",
+    "sentence": "Non è stato possibile riconoscere questa chiamata ora. Riconoscila dalla dashboard. Arrivederci."
+   },
+   {
+    "voice": "Polly.Camila-Neural",
+    "sentence": "Não foi possível confirmar esta chamada agora. Confirme-a pelo painel. Até logo."
+   },
+   {
+    "voice": "Polly.Thiago-Neural",
+    "sentence": "Não foi possível confirmar esta chamada agora. Confirme-a pelo painel. Até logo."
+   },
+   {
+    "voice": "Polly.Laura-Neural",
+    "sentence": "Deze oproep kon nu niet worden bevestigd. Bevestig hem in het dashboard. Tot ziens."
+   },
+   {
+    "voice": "Google.nl-NL-Wavenet-G",
+    "sentence": "Deze oproep kon nu niet worden bevestigd. Bevestig hem in het dashboard. Tot ziens."
+   },
+   {
+    "voice": "Polly.Sofie-Neural",
+    "sentence": "Dette kald kunne ikke bekræftes lige nu. Bekræft det fra dashboardet. Farvel."
+   },
+   {
+    "voice": "Google.da-DK-Wavenet-G",
+    "sentence": "Dette kald kunne ikke bekræftes lige nu. Bekræft det fra dashboardet. Farvel."
+   },
+   {
+    "voice": "Polly.Ida-Neural",
+    "sentence": "Dette oppkallet kunne ikke bekreftes akkurat nå. Bekreft det fra dashbordet. Ha det bra."
+   },
+   {
+    "voice": "Google.nb-NO-Wavenet-G",
+    "sentence": "Dette oppkallet kunne ikke bekreftes akkurat nå. Bekreft det fra dashbordet. Ha det bra."
+   },
+   {
+    "voice": "Polly.Elin-Neural",
+    "sentence": "Den här larmningen kunde inte bekräftas just nu. Bekräfta den från instrumentpanelen. Hej då."
+   },
+   {
+    "voice": "Google.sv-SE-Wavenet-G",
+    "sentence": "Den här larmningen kunde inte bekräftas just nu. Bekräfta den från instrumentpanelen. Hej då."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-A",
+    "sentence": "Не удалось подтвердить этот вызов сейчас. Подтвердите его в панели управления. До свидания."
+   },
+   {
+    "voice": "Google.ru-RU-Wavenet-B",
+    "sentence": "Не удалось подтвердить этот вызов сейчас. Подтвердите его в панели управления. До свидания."
+   },
+   {
+    "voice": "Polly.Kazuha-Neural",
+    "sentence": "この呼び出しを今は確認できませんでした。ダッシュボードから確認してください。失礼いたします。"
+   },
+   {
+    "voice": "Polly.Takumi-Neural",
+    "sentence": "この呼び出しを今は確認できませんでした。ダッシュボードから確認してください。失礼いたします。"
+   },
+   {
+    "voice": "Polly.Seoyeon-Neural",
+    "sentence": "지금은 이 호출을 인지할 수 없었습니다. 대시보드에서 인지해 주세요. 안녕히 계세요."
+   },
+   {
+    "voice": "Google.ko-KR-Neural2-C",
+    "sentence": "지금은 이 호출을 인지할 수 없었습니다. 대시보드에서 인지해 주세요. 안녕히 계세요."
+   },
+   {
+    "voice": "Polly.Zhiyu-Neural",
+    "sentence": "此呼叫暂时无法确认。请在仪表板中确认。再见。"
+   },
+   {
+    "voice": "Google.cmn-CN-Wavenet-B",
+    "sentence": "此呼叫暂时无法确认。请在仪表板中确认。再见。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-A",
+    "sentence": "目前無法確認此呼叫。請在儀表板中確認。再見。"
+   },
+   {
+    "voice": "Google.cmn-TW-Wavenet-B",
+    "sentence": "目前無法確認此呼叫。請在儀表板中確認。再見。"
+   },
+   {
+    "voice": "Polly.Kajal-Neural",
+    "sentence": "यह बुलावा अभी स्वीकार नहीं किया जा सका। कृपया इसे डैशबोर्ड से स्वीकार करें। नमस्ते।"
+   },
+   {
+    "voice": "Google.hi-IN-Neural2-B",
+    "sentence": "यह बुलावा अभी स्वीकार नहीं किया जा सका। कृपया इसे डैशबोर्ड से स्वीकार करें। नमस्ते।"
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-A",
+    "sentence": "تعذّر الإقرار بهذا الاستدعاء الآن. يُرجى الإقرار به من لوحة التحكم. مع السلامة."
+   },
+   {
+    "voice": "Google.ar-XA-Wavenet-B",
+    "sentence": "تعذّر الإقرار بهذا الاستدعاء الآن. يُرجى الإقرار به من لوحة التحكم. مع السلامة."
+   }
+  ]
+ },
+ "signatures": [
+  {
+   "url": "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/0e5c8f2a-1b3c-4d5e-8f90-123456789abc?token=a.b-c_d",
+   "signature": "Ecq8vcjcNtSX+Fs0AqBnijgpiGw="
+  },
+  {
+   "url": "https://oneuptime.example.com:443/api/x?y=1",
+   "signature": "05dTMtHliDhfRiv2CRJ4uMe0RXA="
+  },
+  {
+   "url": "http://localhost:3002/api/x?y=1&z=%20",
+   "signature": "zl0gF/zu2JrTOaGHaorl3ArCbVY="
+  },
+  {
+   "url": "http://Example.COM/api/x",
+   "signature": "qxKG3TE06JwaksP2mfOZvFhoGew="
+  },
+  {
+   "url": "https://host.example/notification/call/status-callback/abc#rc=3",
+   "signature": "slsb3wKx1CnE3rBmNqq94J4KcBc="
+  }
+ ],
+ "validate": {
+  "urls": [
+   "https://oneuptime.example.com/api/x?y=1",
+   "https://oneuptime.example.com:443/api/x?y=1",
+   "http://oneuptime.example.com:80/api/x?y=1",
+   "http://localhost:3002/api/x?y=1",
+   "http://localhost/api/x?y=1",
+   "https://oneuptime.example.com:8443/api/x",
+   "https://ONEUPTIME.example.com/api/x"
+  ],
+  "valid": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    2,
+    2
+   ],
+   [
+    3,
+    3
+   ],
+   [
+    4,
+    3
+   ],
+   [
+    4,
+    4
+   ],
+   [
+    5,
+    5
+   ]
+  ]
+ },
+ "webhookUrls": [
+  {
+   "headers": {
+    "host": "app.internal:3002"
+   },
+   "url": "/api/user-notification-log-timeline/call/gather-input/x?token=t",
+   "urls": [
+    "http://app.internal:3002/api/user-notification-log-timeline/call/gather-input/x?token=t",
+    "https://oneuptime.example.com/api/user-notification-log-timeline/call/gather-input/x?token=t"
+   ]
+  },
+  {
+   "headers": {
+    "host": "app.internal:3002",
+    "x-forwarded-host": "oneuptime.example.com, proxy",
+    "x-forwarded-proto": "https, http"
+   },
+   "url": "/api/notification/call/status?x=1",
+   "urls": [
+    "https://oneuptime.example.com/notification/call/status?x=1"
+   ]
+  },
+  {
+   "headers": {
+    "host": " oneuptime.example.com "
+   },
+   "url": "/api/notification",
+   "urls": [
+    "http://oneuptime.example.com/notification",
+    "https://oneuptime.example.com/notification"
+   ]
+  },
+  {
+   "headers": {},
+   "url": "/api/notification?x=1",
+   "urls": [
+    "https://oneuptime.example.com/notification?x=1"
+   ]
+  },
+  {
+   "headers": {
+    "host": "oneuptime.example.com"
+   },
+   "url": "/api/notifications/x",
+   "urls": [
+    "http://oneuptime.example.com/api/notifications/x",
+    "https://oneuptime.example.com/api/notifications/x"
+   ]
+  },
+  {
+   "headers": {
+    "host": "oneuptime.example.com",
+    "x-forwarded-proto": "https"
+   },
+   "url": "/api/x",
+   "urls": [
+    "https://oneuptime.example.com/api/x"
+   ]
+  }
+ ],
+ "describeSid": {
+  "madeByTwilio": "Twilio account AC…cdef",
+  "withAMark": "Twilio account AC…cdef",
+  "short": "a Twilio account SID that is not one Twilio makes",
+  "empty": "a Twilio account SID that is not one Twilio makes"
+ },
+ "describeUrl": [
+  {
+   "url": "https://h/api/user-notification-log-timeline/call/gather-input/abc?token=sec.ret&wrongKeys=1&pageToken=x",
+   "secrets": [],
+   "words": "https://h/api/user-notification-log-timeline/call/gather-input/abc?token=…&wrongKeys=…&pageToken=…"
+  },
+  {
+   "url": "https://h/notification/sms/status-callback/SECRET/SECRET",
+   "secrets": [
+    "SECRET"
+   ],
+   "words": "https://h/notification/sms/status-callback/…/…"
+  },
+  {
+   "url": "https://h/x?",
+   "secrets": [],
+   "words": "https://h/x"
+  },
+  {
+   "url": "https://h/x?&a&=b",
+   "secrets": [
+    ""
+   ],
+   "words": "https://h/x?a=…&=…"
+  },
+  {
+   "url": "https://h/x",
+   "secrets": [],
+   "words": "https://h/x"
+  }
+ ],
+ "refusedLine": "Twilio callback refused: the keypad callback for on-call notification abc. It carries no X-Twilio-Signature header: it is not Twilio's, or a proxy on the way dropped the header.",
+ "keypadClaims": {
+  "lifetime": 86400,
+  "claims": {
+   "1": {
+    "sayMessage": "Acknowledged. Good bye."
+   },
+   "2": {
+    "sayMessage": "Escalating."
+   },
+   "default": {
+    "sayMessage": "Invalid input. Good bye."
+   },
+   "purpose": "on-call-keypad",
+   "notification": "0e5c8f2a-1b3c-4d5e-8f90-123456789abc",
+   "ask": {
+    "sayMessage": "Press 1.",
+    "noInputMessage": "Nothing. Good bye.",
+    "timeoutInSeconds": 60
+   },
+   "voice": "Polly.Vicki-Neural"
+  }
+ },
+ "keypadClaimsBare": {
+  "lifetime": 86400,
+  "claims": {
+   "default": {
+    "sayMessage": "x"
+   },
+   "purpose": "on-call-keypad",
+   "notification": ""
+  }
+ },
+ "reads": [
+  {
+   "name": "current",
+   "claims": {
+    "1": {
+     "sayMessage": "one"
+    },
+    "purpose": "on-call-keypad",
+    "notification": "0E5C8F2A-1B3C-4D5E-8F90-123456789ABC",
+    "default": {
+     "sayMessage": "d"
+    },
+    "ask": {
+     "sayMessage": "Press",
+     "timeoutInSeconds": 0
+    },
+    "voice": "Polly.Lea-Neural"
+   },
+   "pageToken": "none",
+   "reading": {
+    "isAccepted": true,
+    "answers": {
+     "1": {
+      "sayMessage": "one"
+     },
+     "purpose": "on-call-keypad",
+     "notification": "0E5C8F2A-1B3C-4D5E-8F90-123456789ABC",
+     "default": {
+      "sayMessage": "d"
+     },
+     "ask": {
+      "sayMessage": "Press",
+      "timeoutInSeconds": 0
+     },
+     "voice": "Polly.Lea-Neural"
+    },
+    "isEarlierCall": false,
+    "prompt": {
+     "sayMessage": "Press",
+     "noInputMessage": "",
+     "timeoutInSeconds": 5
+    },
+    "voice": "Polly.Lea-Neural"
+   }
+  },
+  {
+   "name": "other-notification",
+   "claims": {
+    "purpose": "on-call-keypad",
+    "notification": "11111111-1b3c-4d5e-8f90-123456789abc",
+    "default": {
+     "sayMessage": "d"
+    }
+   },
+   "pageToken": "none",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "OtherNotification"
+   }
+  },
+  {
+   "name": "empty-notification",
+   "claims": {
+    "purpose": "on-call-keypad",
+    "notification": "",
+    "default": {
+     "sayMessage": "d"
+    }
+   },
+   "pageToken": "none",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "OtherNotification"
+   }
+  },
+  {
+   "name": "number-notification",
+   "claims": {
+    "purpose": "on-call-keypad",
+    "notification": 7,
+    "default": {
+     "sayMessage": "d"
+    }
+   },
+   "pageToken": "none",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "OtherNotification"
+   }
+  },
+  {
+   "name": "no-default",
+   "claims": {
+    "purpose": "on-call-keypad",
+    "notification": "0e5c8f2a-1b3c-4d5e-8f90-123456789abc"
+   },
+   "pageToken": "none",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "NotAKeypadToken"
+   }
+  },
+  {
+   "name": "default-not-say",
+   "claims": {
+    "purpose": "on-call-keypad",
+    "notification": "0e5c8f2a-1b3c-4d5e-8f90-123456789abc",
+    "default": {
+     "sayMessage": 3
+    }
+   },
+   "pageToken": "none",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "NotAKeypadToken"
+   }
+  },
+  {
+   "name": "default-array",
+   "claims": {
+    "purpose": "on-call-keypad",
+    "notification": "0e5c8f2a-1b3c-4d5e-8f90-123456789abc",
+    "default": [
+     "d"
+    ]
+   },
+   "pageToken": "none",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "NotAKeypadToken"
+   }
+  },
+  {
+   "name": "page-purpose",
+   "claims": {
+    "purpose": "on-call-page",
+    "notification": "0e5c8f2a-1b3c-4d5e-8f90-123456789abc",
+    "default": {
+     "sayMessage": "d"
+    }
+   },
+   "pageToken": "valid",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "NotAKeypadToken"
+   }
+  },
+  {
+   "name": "number-purpose",
+   "claims": {
+    "purpose": 3,
+    "notification": "0e5c8f2a-1b3c-4d5e-8f90-123456789abc",
+    "default": {
+     "sayMessage": "d"
+    }
+   },
+   "pageToken": "valid",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "NotAKeypadToken"
+   }
+  },
+  {
+   "name": "earlier-with-page-token",
+   "claims": {
+    "default": {
+     "sayMessage": "d"
+    },
+    "ask": {
+     "sayMessage": "Again"
+    },
+    "voice": "Polly.Ida-Neural",
+    "iat": 1797106951,
+    "exp": 1797193351
+   },
+   "pageToken": "valid",
+   "reading": {
+    "isAccepted": true,
+    "answers": {
+     "default": {
+      "sayMessage": "d"
+     },
+     "ask": {
+      "sayMessage": "Again"
+     },
+     "voice": "Polly.Ida-Neural",
+     "iat": 1797106951,
+     "exp": 1797193351
+    },
+    "isEarlierCall": true,
+    "prompt": {
+     "sayMessage": "Again",
+     "noInputMessage": "",
+     "timeoutInSeconds": 5
+    },
+    "voice": "Polly.Ida-Neural"
+   }
+  },
+  {
+   "name": "earlier-null-purpose",
+   "claims": {
+    "purpose": null,
+    "default": {
+     "sayMessage": "d"
+    },
+    "iat": 1797106951,
+    "exp": 1797110551
+   },
+   "pageToken": "valid",
+   "reading": {
+    "isAccepted": true,
+    "answers": {
+     "purpose": null,
+     "default": {
+      "sayMessage": "d"
+     },
+     "iat": 1797106951,
+     "exp": 1797110551
+    },
+    "isEarlierCall": true,
+    "prompt": null
+   }
+  },
+  {
+   "name": "earlier-without-page-token",
+   "claims": {
+    "default": {
+     "sayMessage": "d"
+    },
+    "iat": 1797106951,
+    "exp": 1797193351
+   },
+   "pageToken": "none",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "EarlierCallWithoutPageToken"
+   }
+  },
+  {
+   "name": "earlier-too-long",
+   "claims": {
+    "default": {
+     "sayMessage": "d"
+    },
+    "iat": 1797106951,
+    "exp": 1797193352
+   },
+   "pageToken": "valid",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "NotAKeypadToken"
+   }
+  },
+  {
+   "name": "earlier-no-iat",
+   "claims": {
+    "default": {
+     "sayMessage": "d"
+    },
+    "exp": 1797107011
+   },
+   "pageToken": "valid",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "NotAKeypadToken"
+   }
+  },
+  {
+   "name": "earlier-text-iat",
+   "claims": {
+    "default": {
+     "sayMessage": "d"
+    },
+    "iat": "1797106951",
+    "exp": 1797107011
+   },
+   "pageToken": "valid",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "NotAKeypadToken"
+   }
+  },
+  {
+   "name": "earlier-page-token-array",
+   "claims": {
+    "default": {
+     "sayMessage": "d"
+    },
+    "iat": 1797106951,
+    "exp": 1797107011
+   },
+   "pageToken": "array",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "EarlierCallWithoutPageToken"
+   }
+  },
+  {
+   "name": "earlier-page-token-of-another",
+   "claims": {
+    "default": {
+     "sayMessage": "d"
+    },
+    "iat": 1797106951,
+    "exp": 1797107011
+   },
+   "pageToken": "other",
+   "reading": {
+    "isAccepted": false,
+    "refusal": "EarlierCallWithoutPageToken"
+   }
+  }
+ ],
+ "refusalSentences": {
+  "OtherNotification": "Its call token was signed for another notification.",
+  "NotAKeypadToken": "Its call token is not one OneUptime signed for a call's keypad.",
+  "EarlierCallWithoutPageToken": "It is the address of a call placed before this release, and it carries no page link token for this notification."
+ },
+ "wrongKeyCounts": [
+  {
+   "values": [],
+   "count": 0
+  },
+  {
+   "values": [
+    ""
+   ],
+   "count": 0
+  },
+  {
+   "values": [
+    "0"
+   ],
+   "count": 0
+  },
+  {
+   "values": [
+    "1"
+   ],
+   "count": 1
+  },
+  {
+   "values": [
+    "2"
+   ],
+   "count": 2
+  },
+  {
+   "values": [
+    "3"
+   ],
+   "count": 2
+  },
+  {
+   "values": [
+    "999"
+   ],
+   "count": 2
+  },
+  {
+   "values": [
+    "1000"
+   ],
+   "count": 2
+  },
+  {
+   "values": [
+    " 1 "
+   ],
+   "count": 1
+  },
+  {
+   "values": [
+    " "
+   ],
+   "count": 2
+  },
+  {
+   "values": [
+    "-1"
+   ],
+   "count": 2
+  },
+  {
+   "values": [
+    "1.5"
+   ],
+   "count": 2
+  },
+  {
+   "values": [
+    "x"
+   ],
+   "count": 2
+  },
+  {
+   "values": [
+    "007"
+   ],
+   "count": 2
+  },
+  {
+   "values": [
+    "1",
+    "1"
+   ],
+   "count": 2
+  }
+ ],
+ "prompts": [
+  {
+   "value": null,
+   "prompt": null
+  },
+  {
+   "value": "x",
+   "prompt": null
+  },
+  {
+   "value": [],
+   "prompt": null
+  },
+  {
+   "value": 0,
+   "prompt": null
+  },
+  {
+   "value": {
+    "sayMessage": ""
+   },
+   "prompt": null
+  },
+  {
+   "value": {
+    "sayMessage": " \ufeff"
+   },
+   "prompt": null
+  },
+  {
+   "value": {
+    "sayMessage": "Press"
+   },
+   "prompt": {
+    "sayMessage": "Press",
+    "noInputMessage": "",
+    "timeoutInSeconds": 5
+   }
+  },
+  {
+   "value": {
+    "sayMessage": 3
+   },
+   "prompt": null
+  },
+  {
+   "value": {
+    "sayMessage": "Press",
+    "noInputMessage": 3,
+    "timeoutInSeconds": 1.5
+   },
+   "prompt": {
+    "sayMessage": "Press",
+    "noInputMessage": "",
+    "timeoutInSeconds": 5
+   }
+  },
+  {
+   "value": {
+    "sayMessage": "Press",
+    "noInputMessage": "Bye",
+    "timeoutInSeconds": 61
+   },
+   "prompt": {
+    "sayMessage": "Press",
+    "noInputMessage": "Bye",
+    "timeoutInSeconds": 60
+   }
+  },
+  {
+   "value": {
+    "sayMessage": "Press",
+    "timeoutInSeconds": -2
+   },
+   "prompt": {
+    "sayMessage": "Press",
+    "noInputMessage": "",
+    "timeoutInSeconds": 5
+   }
+  },
+  {
+   "value": {
+    "sayMessage": "Press",
+    "timeoutInSeconds": "9"
+   },
+   "prompt": {
+    "sayMessage": "Press",
+    "noInputMessage": "",
+    "timeoutInSeconds": 5
+   }
+  },
+  {
+   "value": {
+    "sayMessage": "Press",
+    "timeoutInSeconds": 60
+   },
+   "prompt": {
+    "sayMessage": "Press",
+    "noInputMessage": "",
+    "timeoutInSeconds": 60
+   }
+  },
+  {
+   "value": {
+    "sayMessage": "Press",
+    "timeoutInSeconds": 7
+   },
+   "prompt": {
+    "sayMessage": "Press",
+    "noInputMessage": "",
+    "timeoutInSeconds": 7
+   }
+  }
+ ],
+ "keyAnswers": {
+  "answers": {
+   "0": {
+    "sayMessage": 0
+   },
+   "1": {
+    "sayMessage": "one"
+   },
+   "9": null,
+   "12": {
+    "sayMessage": "twelve"
+   },
+   "#": {
+    "sayMessage": "hash"
+   },
+   "*": "star",
+   "default": {
+    "sayMessage": "d"
+   }
+  },
+  "keys": [
+   {
+    "key": "1",
+    "answer": {
+     "sayMessage": "one"
+    }
+   },
+   {
+    "key": "2",
+    "answer": null
+   },
+   {
+    "key": "#",
+    "answer": {
+     "sayMessage": "hash"
+    }
+   },
+   {
+    "key": "*",
+    "answer": null
+   },
+   {
+    "key": "0",
+    "answer": null
+   },
+   {
+    "key": "9",
+    "answer": null
+   },
+   {
+    "key": "default",
+    "answer": null
+   },
+   {
+    "key": "12",
+    "answer": null
+   },
+   {
+    "key": "",
+    "answer": null
+   },
+   {
+    "key": "a",
+    "answer": null
+   }
+  ]
+ },
+ "shouldAskAgain": [
+  [
+   0,
+   true
+  ],
+  [
+   1,
+   true
+  ],
+  [
+   2,
+   false
+  ],
+  [
+   3,
+   false
+  ]
+ ],
+ "refusalLog": [
+  {
+   "afterMs": 0,
+   "kind": "keypad callback",
+   "reason": "R1.",
+   "lines": [
+    [
+     "warn",
+     "Twilio callback refused: the keypad callback for on-call notification a. R1. (1 keypad callback refused. Each kind of callback refused is logged at most once a minute, with how many were refused.)"
+    ]
+   ],
+   "counts": {}
+  },
+  {
+   "afterMs": 10000,
+   "kind": "keypad callback",
+   "reason": "R2.",
+   "lines": [
+    [
+     "debug",
+     "Twilio callback refused: the keypad callback for on-call notification a. R2."
+    ]
+   ],
+   "counts": {
+    "keypad callback": 1
+   }
+  },
+  {
+   "afterMs": 10000,
+   "kind": "keypad callback",
+   "reason": "R3.",
+   "lines": [
+    [
+     "debug",
+     "Twilio callback refused: the keypad callback for on-call notification a. R3."
+    ]
+   ],
+   "counts": {
+    "keypad callback": 2
+   }
+  },
+  {
+   "afterMs": 50000,
+   "kind": "keypad callback",
+   "reason": "R4.",
+   "lines": [
+    [
+     "warn",
+     "Twilio callback refused: the keypad callback for on-call notification a. R4. (3 keypad callbacks refused since 2026-06-01T10:00:00.000Z, this the last of them. Each kind of callback refused is logged at most once a minute, with how many were refused.)"
+    ]
+   ],
+   "counts": {}
+  },
+  {
+   "afterMs": 1000,
+   "kind": "SMS status callback",
+   "reason": "S1.",
+   "lines": [
+    [
+     "warn",
+     "Twilio callback refused: the keypad callback for on-call notification a. S1. (1 SMS status callback refused. Each kind of callback refused is logged at most once a minute, with how many were refused.)"
+    ]
+   ],
+   "counts": {}
+  },
+  {
+   "afterMs": 60000,
+   "kind": "keypad callback",
+   "reason": "R5.",
+   "lines": [
+    [
+     "warn",
+     "Twilio callback refused: the keypad callback for on-call notification a. R5. (1 keypad callback refused since 2026-06-01T10:01:10.000Z. Each kind of callback refused is logged at most once a minute, with how many were refused.)"
+    ]
+   ],
+   "counts": {}
+  }
+ ],
+ "urlVariants": [
+  {
+   "url": "https://oneuptime.example.com/api/x?y=1",
+   "withPort": "https://oneuptime.example.com:443/api/x?y=1",
+   "withoutPort": "https://oneuptime.example.com/api/x?y=1"
+  },
+  {
+   "url": "HTTPS://ONEUPTIME.Example.com:443/api/x?y=1",
+   "withPort": "https://oneuptime.example.com:443/api/x?y=1",
+   "withoutPort": "https://oneuptime.example.com/api/x?y=1"
+  },
+  {
+   "url": "https://oneuptime.example.com:0443/api/x",
+   "withPort": "https://oneuptime.example.com:443/api/x",
+   "withoutPort": "https://oneuptime.example.com/api/x"
+  },
+  {
+   "url": "https://oneuptime.example.com:08443/api/x",
+   "withPort": "https://oneuptime.example.com:08443/api/x",
+   "withoutPort": "https://oneuptime.example.com/api/x"
+  },
+  {
+   "url": "https://oneuptime.example.com:80/api/x",
+   "withPort": "https://oneuptime.example.com:80/api/x",
+   "withoutPort": "https://oneuptime.example.com/api/x"
+  },
+  {
+   "url": "http://localhost:3002/api/x?y=1&z=%20",
+   "withPort": "http://localhost:3002/api/x?y=1&z=%20",
+   "withoutPort": "http://localhost/api/x?y=1&z=%20"
+  },
+  {
+   "url": "http://localhost:/x",
+   "withPort": "http://localhost:80/x",
+   "withoutPort": "http://localhost/x"
+  },
+  {
+   "url": "http://localhost:0/x",
+   "withPort": "http://localhost:80/x",
+   "withoutPort": "http://localhost/x"
+  },
+  {
+   "url": "http://h:abc/x",
+   "withPort": "http://h:abc:80/x",
+   "withoutPort": "http://h:abc/x"
+  },
+  {
+   "url": "https://h.example",
+   "withPort": "https://h.example:443/",
+   "withoutPort": "https://h.example/"
+  },
+  {
+   "url": "https://h.example?x=1",
+   "withPort": "https://h.example:443/?x=1",
+   "withoutPort": "https://h.example/?x=1"
+  },
+  {
+   "url": "https://h.example#f",
+   "withPort": "https://h.example:443/#f",
+   "withoutPort": "https://h.example/#f"
+  },
+  {
+   "url": "https://[::1]:3002/api/x",
+   "withPort": "https://[::1]:3002/api/x",
+   "withoutPort": "https://[::1]/api/x"
+  },
+  {
+   "url": "https://[::1]/api/x",
+   "withPort": "https://[::1]:443/api/x",
+   "withoutPort": "https://[::1]/api/x"
+  },
+  {
+   "url": "https://user@h.example:8443/x",
+   "withPort": "https://user@h.example:8443/x",
+   "withoutPort": "https://user@h.example/x"
+  },
+  {
+   "url": "ws://h:80/x",
+   "withPort": "ws://h:80/x",
+   "withoutPort": "ws://h/x"
+  },
+  {
+   "url": "wss://h:443/x",
+   "withPort": "wss://h:80/x",
+   "withoutPort": "wss://h/x"
+  },
+  {
+   "url": "ftp://h:21/x",
+   "withPort": "ftp://h:80/x",
+   "withoutPort": "ftp://h/x"
+  },
+  {
+   "url": "ftp://h:22/x",
+   "withPort": "ftp://h:22/x",
+   "withoutPort": "ftp://h/x"
+  },
+  {
+   "url": "gopher://h:70/x",
+   "withPort": "gopher://h:80/x",
+   "withoutPort": "gopher://h/x"
+  },
+  {
+   "url": "gopher://h:71/x",
+   "withPort": "gopher://h:71/x",
+   "withoutPort": "gopher://h/x"
+  },
+  {
+   "url": "foo://h:0/x",
+   "withPort": "foo://h:80/x",
+   "withoutPort": "foo://h/x"
+  },
+  {
+   "url": "foo://h:9/x",
+   "withPort": "foo://h:9/x",
+   "withoutPort": "foo://h/x"
+  },
+  {
+   "url": "https://h:99999999999999999999999/x",
+   "withPort": "https://h:99999999999999999999999/x",
+   "withoutPort": "https://h/x"
+  },
+  {
+   "url": "no-scheme/x",
+   "withPort": "no-scheme/x",
+   "withoutPort": "no-scheme/x"
+  }
+ ]
+}

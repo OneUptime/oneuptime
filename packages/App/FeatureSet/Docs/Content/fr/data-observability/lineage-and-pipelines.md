@@ -10,7 +10,7 @@ Le lignage indique à partir de quelles tables chaque table est construite, et q
 | **dbt** | Ce à partir de quoi chaque modèle est construit, chaque build comme une exécution, et le résultat de chaque test |
 | **Fivetran et Airbyte** | Chaque synchronisation comme une exécution de son connecteur, et les tables brutes qu'elle charge |
 | **Jobs de vos traces** | Un CronJob Kubernetes ou une fonction planifiée, ses exécutions, et les tables que ses appels de base de données ont lues et écrites |
-| **Vues** | Une vue est construite à partir des tables sur lesquelles elle est définie (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, vues matérialisées ClickHouse, Databricks, MongoDB) |
+| **Vues** | Une vue est construite à partir des tables sur lesquelles elle est définie (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, BigQuery, Athena, vues et vues matérialisées ClickHouse, Databricks, MongoDB) |
 | **Historique des requêtes** | Une requête qui a lu une table et en a écrit une autre (l'historique d'accès de Snowflake, les jobs de BigQuery, le journal des requêtes de Redshift, le journal des requêtes de ClickHouse, la table de lignage de Databricks) |
 
 L'onglet **Lignage** d'une table montre les tables à partir desquelles elle est construite, les pipelines qui y écrivent avec leur dernière exécution, et les tables construites à partir d'elle. Chaque lien indique où il a été observé.
@@ -38,7 +38,7 @@ Chaque flèche est quelque chose que OneUptime a enregistré, jamais une supposi
 
 Recherchez une table, un service, un pipeline ou un tableau de bord pour ne garder que ce qui correspond, ainsi que tout ce qui est en amont et en aval. Sélectionnez une carte pour mettre en évidence tout son lignage, voir d'où elle vient et où elle va, et ouvrir sa page ; **Afficher uniquement son lignage** ne laisse que cela sur la carte. Les interrupteurs à côté de la recherche permettent d'exclure les services, les pipelines ou les tableaux de bord. **Liste** affiche chaque flèche sur une ligne, et c'est ce qu'ouvre un téléphone.
 
-Une carte dessine jusqu'à 400 cartes, les flux vus le plus récemment en premier ; quand votre projet en a davantage, la carte le dit. La même carte est servie par `POST /api/data-observability/lineage/map`, pour quiconque peut lire les actifs de données, et leurs clés API. Une carte qui en a plus indique combien de tables elle a laissées de côté, chacune comptée une fois, et peut partir d'ailleurs : choisissez une base de données pour cartographier les flux de ses tables, les tableaux de bord construits sur elles et les cartes qu'ils relient, ou saisissez un nom et choisissez **Rechercher dans tout le projet** pour cartographier les flux de chaque table, pipeline, service, tableau de bord, jeu de données et source de données dont le nom le contient, aussi anciens soient-ils. **Afficher toute la carte** revient en arrière. Pour faire partir la carte de l'API d'ailleurs, envoyez `{ "dataStoreId": "<database ID>" }` ou `{ "search": "orders" }`.
+Une carte dessine jusqu'à 400 cartes, les flux vus le plus récemment en premier ; quand votre projet en a davantage, la carte le dit. La même carte est servie par `POST /api/data-observability/lineage/map`, pour quiconque peut lire les actifs de données, et leurs clés API. Une carte qui en a plus indique combien de tables elle a laissées de côté, chacune comptée une fois, et peut partir d'ailleurs : choisissez une base de données pour cartographier les flux de ses tables, choisissez un outil de BI pour cartographier ses tableaux de bord et ses sources, ou saisissez un nom et choisissez **Rechercher dans tout le projet** pour cartographier les flux de chaque table, pipeline, service, tableau de bord, jeu de données et source de données dont le nom le contient, aussi anciens soient-ils. **Afficher toute la carte** revient en arrière. Pour faire partir la carte de l'API d'ailleurs, envoyez `{ "dataStoreId": "<database ID>" }`, `{ "dataBiConnectionId": "<BI tool ID>" }` ou `{ "search": "orders" }`.
 
 ## OpenLineage
 
@@ -105,7 +105,7 @@ Le véritable impact de données erronées, c'est le tableau de bord que quelqu'
 
 Hightouch et Census sont des outils d'ETL inversé : une synchronisation qui copie une table dans un CRM dépend de cette table comme un tableau de bord, elle est donc lue de la même façon et nommée sur les alertes de la table.
 
-Seuls les noms et liens des tableaux de bord, les tables qu'ils interrogent et, pour Power BI, qui les ouvre et comment leurs actualisations se sont passées sont lus : jamais leurs données.
+Seuls les noms et liens des tableaux de bord, les tables qu'ils interrogent et, pour Power BI, qui les ouvre et comment leurs actualisations se sont passées sont lus : jamais leurs données. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Vues et actualisations dans Power BI
 
@@ -120,7 +120,7 @@ Les vues, et les actualisations sur les capacités, ne demandent rien de plus qu
 
 ### Alertes sur les actualisations en échec
 
-Activez **Alert on Failed Refreshes** quand vous ajoutez ou modifiez un outil Power BI (un nouvel outil commence avec cette option activée), et OneUptime tient pour l'outil un moniteur sous **Moniteurs**, qui porte son nom. Le moniteur ouvre une alerte pour chaque jeu de données dont la dernière actualisation a échoué ou a été annulée, avec le jeu de données et son espace de travail dans le titre de l'alerte, et la résout dès qu'une actualisation ultérieure aboutit. Un jeu de données publié plus tard est surveillé dès qu'il est lu. Désactiver l'interrupteur, ou retirer l'outil, supprime le moniteur ; jusque-là, c'est un moniteur ordinaire, avec ses propriétaires, ses politiques d'astreinte et ses fenêtres de maintenance.
+Activez **Alert on Failed Refreshes** quand vous ajoutez ou modifiez un outil Power BI (un nouvel outil commence avec cette option activée), et OneUptime tient pour l'outil un moniteur sous **Moniteurs**, qui porte son nom. Le moniteur ouvre une alerte pour chaque jeu de données dont la dernière actualisation a échoué ou a été annulée, avec le jeu de données et son espace de travail dans le titre de l'alerte, et la résout dès qu'une actualisation ultérieure aboutit. Un jeu de données publié plus tard est surveillé dès qu'il est lu. Désactiver l'interrupteur, ou retirer l'outil, supprime le moniteur ; jusque-là, c'est un moniteur ordinaire, avec ses propriétaires, ses politiques d'astreinte et ses fenêtres de maintenance. Le moniteur est créé avec les autorisations de la personne qui enregistre l'outil, aussi par l'API, où un nouvel outil commence avec l'interrupteur désactivé. S'il n'a pas pu être créé, la liste des outils BI indique que personne n'est encore prévenu, et **Configurer l'alerte** le crée.
 
 Les actualisations en échec n'utilisent pas les moniteurs de pipeline. Un jeu de données dont l'actualisation a échoué continue d'afficher les données de sa dernière actualisation réussie jusqu'à ce qu'une actualisation ultérieure aboutisse : son alerte reste donc ouverte jusque-là, alors que l'alerte d'une exécution en échec se referme une heure après l'exécution. Et les actualisations sont lues une fois par heure : une actualisation lue jusqu'à une heure après sa fin tomberait souvent hors de l'heure que regarde **Pipeline Run Failed**, un jeu de données actualisé toutes les demi-heures passerait sans cesse en **Pipeline Is Late**, et une actualisation terminée mais pas encore lue aurait l'air d'un **Pipeline Run Unusually Long**.
 
@@ -153,7 +153,7 @@ Un contrôle en échec ou une table en retard prévient ses propriétaires, mais
 - Une table en retard l'arrête aussi dès que **Arrêter quand une table qu'il lit est en retard** est activé, sur la page **Disjoncteur** du pipeline. C'est désactivé pour chaque pipeline, car une table en retard peut simplement signifier une journée calme.
 - Un contrôle qui n'a pas pu s'exécuter ou ne s'est pas encore exécuté, et une table sans contrôle, n'arrêtent rien.
 
-L'étape interroge avec une clé API de projet qui peut lire l'Observabilité des données, et nomme le pipeline sous la forme `namespace/name`, par son seul nom ou par son ID. Le disjoncteur lit les tables que lit le pipeline dans son lignage. Une requête peut aussi nommer des `tables`, ou seulement celles-ci, chacune sous la forme `schema.table`, par son seul nom ou par son ID ; un nom qui ne correspond à aucune table revient dans `notFound`, et ne compte jamais comme une table qui a réussi. Seules les tables que la clé API peut lire sont jugées.
+L'étape interroge avec une clé API de projet qui peut lire l'Observabilité des données, et nomme le pipeline sous la forme `namespace/name`, par son seul nom ou par son ID. Le disjoncteur lit les tables que lit le pipeline dans son lignage. Une requête peut aussi nommer des `tables`, ou seulement celles-ci, chacune sous la forme `schema.table`, par son seul nom ou par son ID ; un nom qui ne correspond à aucune table revient dans `notFound`, et ne compte jamais comme une table qui a réussi. Une table que le pipeline a lue pour la dernière fois plus de 30 jours avant sa dernière exécution n'est plus jugée ; nommez-la dans `tables` si le pipeline la lit encore de temps en temps. Seules les tables que la clé API peut lire sont jugées.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
@@ -216,6 +216,8 @@ Quand une table devient obsolète, chaque table construite à partir d'elle le d
 
 - Elle démarre à l'état **Pris en compte**, pour que personne ne soit prévenu deux fois pour un même problème, et se rétablit d'elle-même dès que ses données se rétablissent.
 - Son fil d'activité et sa carte **Données** indiquent quelle alerte l'a causée, et elle rejoint l'épisode de la cause.
+
+Si personne n'a été prévenu pour la cause, la nouvelle alerte prévient comme n'importe quelle autre. Une alerte sur une base de données entière ne compte comme cause que lorsqu'elle dit que la base de données n'est plus lue, comme le fait **Table Health Stopped Reporting**.
 
 La carte **Données** de la cause liste son **Impact en aval** : chaque alerte qu'elle a causée. La carte d'une alerte de table montre aussi les services qui écrivent dans la table, avec leurs écritures en échec, ainsi que leurs déploiements et autres changements dans la journée précédant l'alerte.
 

@@ -72,7 +72,7 @@ Einen Lauf zu starten, erfordert Projektinhaber, Projektadministrator, Projektmi
 - **Genehmigt von** an einem Schritt, der auf eine Genehmigung gewartet hat, sobald er gelaufen ist.
 - Solange der Lauf pausiert, **Überspringen** an späteren automatisierten Schritten, die keine Freigabe brauchen.
 
-Solange der Lauf in Gang ist, aktualisiert sich die Seite alle 30 Sekunden. Klicken Sie auf **Aktualisieren**, um den neuesten Stand sofort zu sehen.
+Solange der Lauf in Gang ist, aktualisiert sich die Seite alle 2 Sekunden, während Schritte laufen, und alle 15 Sekunden, während sie auf einen manuellen Schritt oder eine Freigabe wartet. Klicken Sie auf **Aktualisieren**, um den neuesten Stand sofort zu sehen.
 
 ## Schritte abschließen, genehmigen und überspringen
 

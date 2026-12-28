@@ -1,9 +1,35 @@
 import "@testing-library/jest-dom";
 import { render, screen } from "@testing-library/react";
 import React from "react";
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
+
+jest.mock("../../../UI/Config", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "../../../UI/Config",
+  ) as Record<string, unknown>;
+
+  return {
+    ...actual,
+    __esModule: true,
+    AppVersion: "",
+  };
+});
+
+import * as UIConfig from "../../../UI/Config";
 import RunnerInstallInstructions from "../../../../App/FeatureSet/Dashboard/src/Components/Runner/InstallInstructions";
 import ObjectID from "../../../Types/ObjectID";
+
+/*
+ * The component reads AppVersion off the (mocked) module when it renders,
+ * so a test sets the server's version by writing it there.
+ */
+function setServerVersion(version: string): void {
+  (UIConfig as unknown as { AppVersion: string }).AppVersion = version;
+}
+
+afterEach(() => {
+  setServerVersion("");
+});
 
 /*
  * The setup card renders the docker run command with the Runner's secret key
@@ -37,6 +63,20 @@ describe("RunnerInstallInstructions", () => {
 
       expect(container.textContent).toContain("docker run");
       expect(container.textContent).toContain("oneuptime/runner:release");
+    });
+
+    /*
+     * The newest release can be newer than a self-hosted OneUptime that has
+     * not upgraded yet, and nothing marks a Runner ahead of its server
+     * (#13062): a OneUptime that runs a release starts that release's
+     * Runner, as the Runner's install script does.
+     */
+    test("starts the image of the release this OneUptime runs", () => {
+      setServerVersion("18.3.0");
+      const container: HTMLElement = renderWithKey("super-secret-key");
+
+      expect(container.textContent).toContain("-d oneuptime/runner:18.3.0");
+      expect(container.textContent).not.toContain("oneuptime/runner:release");
     });
 
     test("embeds the Runner id and key", () => {

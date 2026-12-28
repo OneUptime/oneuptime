@@ -51,22 +51,24 @@ sequenceDiagram
 | ホストネットワーク | プローブがホスト自身のインターフェースとミラーポートを見られるようにします。これがないと、プローブにはコンテナのネットワークしか見えません。 |
 | `NET_RAW` ケーパビリティ | tcpdump がキャプチャできるようにします。Docker はデフォルトで付与します。Kubernetes の Pod Security の restricted 標準では外されるので、追加してください。 |
 
+公式のプローブイメージは root 以外のユーザー (`65532`) で実行され、`NET_RAW` を `tcpdump` に渡すので、コンテナに root は必要ありません。26 より前の Docker では `no-new-privileges` を外してください。これがあると、root 以外のユーザーはケーパビリティを使えません。
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ spec:
 
 ### 上限を確認する
 
-**その他の項目** には **期間**、**パケット数の上限**、**ファイルサイズの上限 (MB)** があります。その要約に、キャプチャがいつ停止するかが表示されます: `1 分、100,000 パケット、10 MB のいずれかに先に達した時点で停止します。`
+**その他の項目** には **期間**、**パケット数の上限**、**ファイルサイズの上限 (MB)** があります。その要約に、キャプチャがいつ停止するかが表示されます: 「1 分、100,000 パケット、10 MB のいずれかに先に達した時点で停止します。」
 
 ### 「キャプチャを開始」をクリックする
 
@@ -188,10 +190,10 @@ spec:
 
 | 権限 | できること | デフォルトで持っているロール |
 | --- | --- | --- |
-| **Start Packet Capture** | キャプチャの開始と停止 | プロジェクト所有者、プロジェクト管理者 |
-| **Download Packet Capture** | キャプチャファイルのダウンロード | プロジェクト所有者、プロジェクト管理者 |
-| **Delete Packet Capture** | キャプチャとそのファイルの削除 | プロジェクト所有者、プロジェクト管理者 |
-| **Read Packet Capture** | キャプチャの閲覧: いつ、どのプローブで、どのフィルターで実行されたか | プロジェクト所有者、プロジェクト管理者、プロジェクトメンバー、閲覧者 |
+| **Start Packet Capture** | キャプチャの開始と停止 | プロジェクト所有者、プロジェクト管理者、ネットワーク管理者 |
+| **Download Packet Capture** | キャプチャファイルのダウンロード | プロジェクト所有者、プロジェクト管理者、ネットワーク管理者 |
+| **Delete Packet Capture** | キャプチャとそのファイルの削除 | プロジェクト所有者、プロジェクト管理者、ネットワーク管理者 |
+| **Read Packet Capture** | キャプチャの閲覧: いつ、どのプローブで、どのフィルターで実行されたか | プロジェクト所有者、プロジェクト管理者、プロジェクトメンバー、閲覧者、ネットワーク管理者、ネットワークメンバー、ネットワーク閲覧者 |
 
 チームに **Start Packet Capture** または **Download Packet Capture** を付与するには、**設定 → チーム** でチームを開き、その **権限** ページで権限を追加します。[権限](/docs/permissions/index) を参照してください。
 
@@ -209,6 +211,8 @@ spec:
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump がインターフェースを開けませんでした。プローブのコンテナに `NET_RAW` ケーパビリティを付与してください。Docker では `--cap-add NET_RAW`、Docker Compose では `cap_add`、Kubernetes では `securityContext.capabilities.add` を使います。
+
+コンテナにケーパビリティがあるのにキャプチャが失敗する場合は、ケーパビリティがプローブに届いていません。イメージがリリース 18.8 より古いか、26 より前の Docker で `no-new-privileges` が妨げています。イメージを更新して `no-new-privileges` を外すか、コンテナも root で実行してください (Docker では `--user root`、Docker Compose では `user: root`、Kubernetes では `securityContext.runAsUser: 0`)。
 :::
 
 :::details "The interface does not exist on the probe"

@@ -78,6 +78,10 @@ const WORKSPACE_SUMMARY_PAGES: Readonly<
     incidents: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
     alerts: PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST,
   },
+  [WorkspaceType.Matrix]: {
+    incidents: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
+    alerts: PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
+  },
 };
 
 // Which product's page a summary of each type is set on.

@@ -1,6 +1,6 @@
 # RUM – Oversigt
 
-Overvågning af reelle brugere (RUM) viser, hvad rigtige brugere oplever i dine web- og mobilapps: sideindlæsninger, forespørgsler, fejl og Core Web Vitals, rapporteret af appen selv i stedet for af en sonde. OneUptime samler den telemetri i en RUM-applikation, som du kan vise i grafer, søge i og overvåge med alarmer.
+Overvågning af reelle brugere (RUM) viser, hvad rigtige brugere oplever i dine web- og mobilapps: sideindlæsninger, forespørgsler, fejl og Core Web Vitals, rapporteret af appen selv i stedet for af en sonde. OneUptime samler den telemetri i en RUM-applikation, som du kan vise i grafer, søge i og overvåge med advarsler.
 
 :::cards
 - [Sådan virker det](#sådan-virker-det): Én OpenTelemetry-pipeline, klassificeret som RUM ved ankomst.
@@ -27,7 +27,7 @@ flowchart TB
 
 - **Én applikation pr. app.** Dens identitet er den `service.name`, dit SDK rapporterer, og OneUptime opretter applikationen ved første batch telemetri.
 - **Aldrig talt to gange.** Klienttelemetri hører kun til sin RUM-applikation; den vises ikke også som backend-tjeneste.
-- **Session Replay er et separat, valgfrit lag.** Det har sit eget snippet og sine egne privatlivsindstillinger: se [Sessionsafspilning](/docs/telemetry/session-replay).
+- **Session Replay er et separat, valgfrit lag.** Det har sit eget snippet og sine egne privatlivsindstillinger: se [Sessionsafspilning](/docs/telemetry/session-replay). På OneUptime Cloud kræver det og [Produktanalyse](/docs/rum/product-analytics) Growth-planen.
 
 ## Hvor du finder det
 
@@ -36,7 +36,7 @@ flowchart TB
 - **Indstillinger**: **Ejerregler**, **Etiketregler** og projektets fælles **Sessionsafspilning**-kontakt.
 - **Avanceret**: **Arkiveret**, de applikationer, du har arkiveret.
 
-En applikations egen sidemenu grupperer dens sider sådan; **Udvikler** og **Avanceret** er foldet sammen fra start:
+En applikations egen sidemenu grupperer dens sider sådan. Kun **Grundlæggende** og **Observabilitet** er åbne fra start. Alle andre sektioner er foldet sammen fra start, og en sektion åbner af sig selv, når du er på en af dens sider:
 
 | Sektion | Sider |
 | --- | --- |
@@ -52,9 +52,10 @@ En applikations egen sidemenu grupperer dens sider sådan; **Udvikler** og **Ava
 De fleste spørgsmål af typen "min app dukker ikke op" ender her. Alt, hvad en **Browser**-nøgle sender, er browser-RUM, og alt, hvad en **Mobil**-nøgle sender, er mobil-RUM, uanset hvad dens ressource siger. Med enhver anden nøgle afgør OneUptime for hver batch telemetri ved ankomst ud fra dens **ressourceattributter**:
 
 1. En batch, hvis ressource har `browser.platform`, `browser.language` eller et ikke-tomt `browser.brands`, er **browser**-RUM.
-2. Ellers er en batch med `device.id` eller `device.model.identifier` **mobil**-RUM.
-3. Ellers er en batch med `device.manufacturer` og uden værtsidentitet (`host.name`, `host.id` eller `k8s.node.name`) også **mobil**-RUM.
-4. Alt andet er en backend-tjeneste.
+2. Ellers kommer en batch med `iot.fleet.name` fra en enhed i den [IoT-flåde](/docs/telemetry/iot-devices) og ikke fra en mobilapp, uanset hvad den ellers angiver.
+3. Ellers er en batch med `device.id` eller `device.model.identifier` **mobil**-RUM.
+4. Ellers er en batch med `device.manufacturer` og uden værtsidentitet (`host.name`, `host.id` eller `k8s.node.name`) også **mobil**-RUM.
+5. Alt andet er en backend-tjeneste.
 
 Backend-SDK'er sætter aldrig `browser.*`, `device.id` eller `device.model.identifier`, så det er tydelige signaler. `device.manufacturer` er undtagelsen: En værts inventar rapporterer også en maskines producent med den, så den tæller kun på en ressource uden værtsidentitet. Se [Inventarattributter](/docs/telemetry/host-otel-collector#inventarattributter-ip-mac-serienummer-fabrikat-model-firmware).
 

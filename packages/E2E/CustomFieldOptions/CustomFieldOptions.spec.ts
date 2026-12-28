@@ -16,25 +16,6 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  * notes are pinned in Common/Tests/UI/Components/CustomFields.
  */
 
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-type BoxOfFunction = (locator: Locator) => Promise<Box>;
-
-const boxOf: BoxOfFunction = async (locator: Locator): Promise<Box> => {
-  const box: Box | null = await locator.boundingBox();
-
-  if (!box) {
-    throw new Error("Not on screen");
-  }
-
-  return box;
-};
-
 type OpenFunction = (page: Page, query: string) => Promise<void>;
 
 const open: OpenFunction = async (page: Page, query: string): Promise<void> => {
@@ -561,24 +542,25 @@ test.describe("how it looks", () => {
 
     await expectNoSidewaysScroll(page);
 
-    const dialog: Box = await boxOf(page.getByRole("dialog"));
-
-    for (const index of [0, 1]) {
+    const parts: Array<Locator> = [0, 1].flatMap((index: number) => {
       const row: Locator = page.getByTestId(`dropdown-option-row-${index}`);
-
-      for (const part of [
+      return [
         row.getByTestId("drag-handle"),
         row.getByTestId(`dropdown-option-value-${index}`),
         row.getByTestId(`dropdown-option-color-${index}`),
         row.getByRole("button", { name: "Remove" }),
-      ]) {
-        const box: Box = await boxOf(part);
+      ];
+    });
+    const [dialog, ...partBoxes] = (await boxesInOneFrame([
+      page.getByRole("dialog"),
+      ...parts,
+    ])) as [FrameBox, ...Array<FrameBox>];
 
-        expect(box.x).toBeGreaterThanOrEqual(dialog.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(
-          dialog.x + dialog.width + 1,
-        );
-      }
+    for (const box of partBoxes) {
+      expect(box.x).toBeGreaterThanOrEqual(dialog.x - 1);
+      expect(box.x + box.width).toBeLessThanOrEqual(
+        dialog.x + dialog.width + 1,
+      );
     }
 
     await page

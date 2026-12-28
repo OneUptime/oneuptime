@@ -2,6 +2,10 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Footer from "../Footer/Footer";
 import ProjectBlocked from "../Project/ProjectBlocked";
+import {
+  getEndedPurchaseMarketplace,
+  MarketplacePurchaseEndedCopy,
+} from "../Billing/MarketplacePurchaseEnded";
 import Header from "../Header/Header";
 import NavBar from "../NavBar/NavBar";
 import WelcomeNextStep from "../Home/WelcomeChecklist/WelcomeNextStep";
@@ -10,17 +14,24 @@ import SubscriptionStatus, {
   SubscriptionStatusUtil,
 } from "Common/Types/Billing/SubscriptionStatus";
 import SSOAuthorizationException from "Common/Types/Exception/SsoAuthorizationException";
+import CloudMarketplace, {
+  CloudMarketplaceUtil,
+} from "Common/Types/Marketplace/CloudMarketplace";
 import AppLink from "../AppLink/AppLink";
 import MasterPage from "Common/UI/Components/MasterPage/MasterPage";
 import TopAlert, { TopAlertType } from "Common/UI/Components/TopAlert/TopAlert";
 import ServerSendingTopAlert from "Common/UI/Components/ServerSending/ServerSendingTopAlert";
+import ServerImpactBanner from "../ServerImpact/ServerImpactBanner";
 import { DefinitionOpenedContext } from "Common/UI/Components/Glossary/DefinitionOpened";
 import { recordGlossaryDefinitionOpened } from "Common/UI/Utils/GlossaryEvents";
 import { ADMIN_DASHBOARD_URL, BILLING_ENABLED } from "Common/UI/Config";
 import URL from "Common/Types/API/URL";
 import {
+  ADMIN_CALL_AND_SMS_SETTINGS_ROUTE,
   ADMIN_EMAIL_SETTINGS_ROUTE,
   ADMIN_GLOBAL_PROBES_ROUTE,
+  ADMIN_HEALTH_ROUTE,
+  ADMIN_PUSH_SETTINGS_ROUTE,
 } from "../../Utils/ServerEmail";
 import Navigation from "Common/UI/Utils/Navigation";
 import Project from "Common/Models/DatabaseModels/Project";
@@ -136,12 +147,22 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
       );
   }
 
+  /*
+   * A project whose marketplace purchase has ended owes no invoice: its
+   * banner says what ended, and leads to where it is paid for again.
+   */
+  const endedMarketplace: CloudMarketplace | null = getEndedPurchaseMarketplace(
+    props.selectedProject,
+  );
+
   return (
     <div>
       {/*
        * A master admin is told, on every page, while the server cannot send
-       * email or its global probes have stopped reporting - and where to fix
-       * it, in the Admin Dashboard. Nobody else sees it.
+       * email, its SMS, calls or push fail (#12938), its global probes
+       * have stopped reporting, or OneUptime Health finds something to fix
+       * (#12790) - and where to fix it, in the Admin Dashboard. Nobody else
+       * sees it.
        */}
       <ServerSendingTopAlert
         emailSettingsLink={URL.fromString(
@@ -150,6 +171,15 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         globalProbesLink={URL.fromString(
           ADMIN_DASHBOARD_URL.toString(),
         ).addRoute(ADMIN_GLOBAL_PROBES_ROUTE)}
+        callAndSmsSettingsLink={URL.fromString(
+          ADMIN_DASHBOARD_URL.toString(),
+        ).addRoute(ADMIN_CALL_AND_SMS_SETTINGS_ROUTE)}
+        pushSettingsLink={URL.fromString(
+          ADMIN_DASHBOARD_URL.toString(),
+        ).addRoute(ADMIN_PUSH_SETTINGS_ROUTE)}
+        healthLink={URL.fromString(ADMIN_DASHBOARD_URL.toString()).addRoute(
+          ADMIN_HEALTH_ROUTE,
+        )}
         emailLogsLink={
           props.selectedProject?.id
             ? RouteUtil.populateRouteParams(
@@ -159,8 +189,40 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         }
         openLinksInNewTab={true}
       />
+      {/*
+       * Every member of the project is told, on the pages it is about,
+       * while this server is behind on storing telemetry, sending
+       * notifications or checking monitors, and since when (#12798).
+       * Nothing anywhere else, nor on OneUptime Cloud.
+       */}
+      <ServerImpactBanner />
+      {BILLING_ENABLED && endedMarketplace && !showProjectBlocked && (
+        <TopAlert
+          alertType={TopAlertType.DANGER}
+          title={translator.translateTemplate(
+            MarketplacePurchaseEndedCopy.bannerTitle,
+            {
+              marketplace:
+                CloudMarketplaceUtil.getDisplayName(endedMarketplace),
+            },
+          )}
+          description={
+            <AppLink
+              className="underline"
+              to={RouteUtil.populateRouteParams(
+                RouteMap[PageMap.SETTINGS_BILLING] as Route,
+              )}
+            >
+              {translator.translateText(
+                MarketplacePurchaseEndedCopy.bannerLink,
+              ) || ""}
+            </AppLink>
+          }
+        />
+      )}
       {BILLING_ENABLED &&
         isSubscriptionInactiveOrOverdue &&
+        !endedMarketplace &&
         !showProjectBlocked && (
           <TopAlert
             alertType={TopAlertType.DANGER}

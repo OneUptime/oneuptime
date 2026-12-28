@@ -79,6 +79,8 @@ Em **Permissions & events**, defina estas **Repository permissions**:
 | Pull requests | Read and write | Abrir e atualizar pull requests, e publicar revisões |
 | Issues | Read and write | Publicar os comentários do app — **inclusive em pull requests**, cuja conversa o GitHub encaminha pela API de issues |
 | Checks | Read and write | Opcional. Ler o resultado de CI das pull requests de correção, e adicionar um check a cada revisão de produção. Com Read-only, o resultado de CI é lido, mas nenhum check é adicionado; sem ela, o status de CI das pull requests de correção fica sem verificação |
+| Actions | Read-only | Opcional. Ler os logs dos jobs do GitHub Actions que falharam em uma pull request de correção, para reparar sua CI. Sem ela, uma reparação lê apenas o que os checks que falharam informam |
+| Deployments | Read-only | Opcional. Receber o status final de cada deployment do GitHub, para registrá-lo como deploy |
 | Metadata | Read-only | Metadados básicos do repositório (exigidos pelo GitHub) |
 
 **É Issues: Read and write que torna o app interativo.** Sem ela, as menções são recebidas e depois falham em silêncio quando o app tenta responder — o GitHub entrega os comentários das conversas de pull requests pela API de issues, então essa única permissão controla cada resposta que o app escreve. Veja [Trabalhar com o OneUptime pelo GitHub](/docs/ai/github-app).
@@ -91,19 +93,24 @@ O OneUptime usa dois conjuntos de eventos, e eles têm funções diferentes.
 
 **Sincronização de repositórios** — `installation` e `installation_repositories`. Os GitHub Apps os recebem automaticamente; eles mantêm o conjunto de repositórios conectados alinhado com onde o app está instalado.
 
-**O app interativo** — estes precisam ser assinados explicitamente, e cada um habilita uma forma específica de passar trabalho para o app:
+**O app interativo** — estes precisam ser assinados explicitamente, e cada um habilita algo específico:
 
 | Evento | O que habilita |
 | --- | --- |
+| **Check run** | reparar uma pull request de correção cuja CI falha: o OneUptime lê o que o check que falhou informa e envia uma correção para o branch da pull request, no máximo duas vezes. O GitHub só oferece este evento a um app com a permissão **Checks** |
+| **Check suite** | ler o resultado de CI de uma pull request de correção assim que sua CI termina. O GitHub só oferece este evento a um app com a permissão **Checks** |
+| **Deployment status** | registrar em [Deploys e alterações](/docs/telemetry/change-events) cada deployment do GitHub que termina (`success`, `failure`, `error` ou `inactive`). O GitHub só oferece este evento a um app com a permissão **Deployments** |
 | **Issue comment** | comandos `@mention` em issues **e** em pull requests |
 | **Issues** | atribuir uma issue ao app, e a label de acionamento do repositório |
 | **Pull request** | pedir uma revisão ao app, e as revisões de produção dos pull requests quando abrem e mudam |
 | **Pull request review** | uma menção escrita no corpo de uma revisão enviada |
 | **Pull request review comment** | uma menção em um comentário inline no diff |
+| **Release** | registrar em [Deploys e alterações](/docs/telemetry/change-events) cada release publicada, com sua tag, seu commit e as pull requests que ela cita |
+| **Workflow run** | reparar uma pull request de correção cujo workflow do GitHub Actions falha, a partir dos logs de seus jobs que falharam. O GitHub só oferece este evento a um app com a permissão **Actions** |
 
 Se nenhum deles estiver assinado, o GitHub App ainda conecta repositórios e ainda abre pull requests de correção pelo OneUptime — ele simplesmente nunca responde a nada escrito no GitHub. Essa é a causa mais comum de "o bot me ignora". Veja [Trabalhar com o OneUptime pelo GitHub](/docs/ai/github-app) para saber quais são os comandos e quem pode usá-los.
 
-Outros eventos (**Push**, **Workflow run**) são confirmados e ignorados; assiná-los não habilita notificações nem automação de CI/CD.
+Outros eventos, como **Push**, são confirmados e ignorados; assiná-los não habilita nada.
 
 ### Escolha onde o app pode ser instalado
 
@@ -189,7 +196,7 @@ Comece a conexão pelo OneUptime, não pela página do app no GitHub: é o link 
 
 **Quando o app já está instalado na conta**, para outro projeto ou direto pelo GitHub, instalá-lo de novo não o conecta: o GitHub abre as configurações da instalação e nunca devolve você. Em vez disso, clique em **Conectar uma instalação existente**, abaixo de **Conectar o GitHub**. Você entra no GitHub, e o OneUptime conecta a instalação que sua conta do GitHub administra. Se ela administrar mais de uma, **Código** as lista: escolha a conta cujos repositórios o projeto deve usar.
 
-**Quem pode conectar.** Conectar importa os repositórios da instalação para o projeto, então exige permissão para adicionar repositórios de código: **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Administrador de configurações**, **Membro de configurações**, ou uma equipe com **Create Code Repository**. Uma equipe que bloqueia a permissão a retira. No OneUptime Cloud, repositórios de código exigem o plano Growth ou superior. Para qualquer outra pessoa, o cartão fica bloqueado e diz o que é preciso. No GitHub, a conta que instala ou conecta o app precisa administrar a instalação: o dono de uma conta pessoal, ou alguém com permissão de admin em todos os repositórios que a instalação pode acessar, como tem um proprietário da organização. Acesso de leitura a um dos repositórios dela não basta.
+**Quem pode conectar.** Conectar importa os repositórios da instalação para o projeto, então exige permissão para adicionar repositórios de código: **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Administrador de configurações**, **Membro de configurações**, **Administrador de código**, **Membro de código**, ou uma equipe com **Create Code Repository**. Uma equipe que bloqueia a permissão a retira. No OneUptime Cloud, repositórios de código exigem o plano Growth ou superior. Para qualquer outra pessoa, o cartão fica bloqueado e diz o que é preciso. No GitHub, a conta que instala ou conecta o app precisa administrar a instalação: o dono de uma conta pessoal, ou alguém com permissão de admin em todos os repositórios que a instalação pode acessar, como tem um proprietário da organização. Acesso de leitura a um dos repositórios dela não basta.
 
 **Conclua em até 15 minutos, no mesmo navegador.** O link funciona uma vez, por 15 minutos, no navegador que o iniciou. Quando o GitHub devolve você, o OneUptime verifica a permissão de novo antes de importar qualquer coisa.
 

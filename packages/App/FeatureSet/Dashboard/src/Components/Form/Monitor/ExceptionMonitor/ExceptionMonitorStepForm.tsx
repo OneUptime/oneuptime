@@ -24,31 +24,17 @@ import JSONFunctions from "Common/Types/JSONFunctions";
 import Query from "Common/Types/BaseDatabase/Query";
 import ExceptionInstance from "Common/Models/AnalyticsModels/ExceptionInstance";
 import ExceptionInstanceTable from "../../../Exceptions/ExceptionInstanceTable";
-import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ProjectUtil from "Common/UI/Utils/Project";
-import Includes from "Common/Types/BaseDatabase/Includes";
-import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
-import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
-import OneUptimeDate from "Common/Types/Date";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { findExceptionGroupFingerprints } from "../../../../Utils/ExceptionMerge";
+import RequestOptions from "Common/UI/Utils/API/RequestOptions";
+import URL from "Common/Types/API/URL";
+import { APP_API_URL } from "Common/UI/Config";
 
 /*
- * Preview-only cap on the fingerprints fetched per status and embedded in
- * the preview query (the list rides in the analytics list request body on
- * every refetch). The worker applies the full exclusion at evaluation time;
- * beyond this cap the preview may show some resolved/archived occurrences
- * that the monitor itself will not count.
+ * Where the preview's list reads its rows: the server's preview of the
+ * monitor, which leaves out the exceptions the monitor does not count, as
+ * its check does (#12661).
  */
-const PREVIEW_EXCLUDED_FINGERPRINT_LIMIT: number = 1000;
-
-/*
- * The most fingerprints the preview leaves out in all, those of the
- * exceptions merged into the resolved and archived ones included - as many
- * as the monitor's own count leaves out (EXCLUDED_FINGERPRINT_LIMIT).
- */
-export const PREVIEW_EXCLUDED_GROUP_FINGERPRINT_LIMIT: number = 5000;
+export const EXCEPTION_MONITOR_PREVIEW_LIST_ROUTE: string =
+  "/telemetry/exceptions/monitor-preview/list";
 
 export interface ComponentProps {
   monitorStepExceptionMonitor: MonitorStepExceptionMonitor;
@@ -207,11 +193,10 @@ const ExceptionMonitorStepForm: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * The preview (fingerprint lookup + instance table) is driven by a
-   * debounced copy of the form values so keystrokes in the message /
-   * exception-type fields don't fire a table refetch per character —
-   * each recompute stamps a fresh time window into the query, which
-   * defeats the table's own change detection.
+   * The preview's list is driven by a debounced copy of the form values
+   * so keystrokes in the message / exception-type fields don't fire a
+   * table refetch per character — each recompute stamps a fresh time
+   * window into the query, which defeats the table's own change detection.
    */
   const [debouncedFormValues, setDebouncedFormValues] =
     useState<ExceptionMonitorFormValues>(formValues);
@@ -226,199 +211,34 @@ const ExceptionMonitorStepForm: FunctionComponent<ComponentProps> = (
     };
   }, [formValues]);
 
-  const [excludedFingerprints, setExcludedFingerprints] = useState<
-    Array<string>
-  >([]);
-
   /*
-   * Bail out when the fetched fingerprints match current state — a new
-   * array reference would recompute previewQuery (fresh time window) and
-   * force a redundant preview-table refetch.
+   * Unless the monitor counts them, the occurrences of the exceptions marked
+   * resolved or archived - and of those merged into them - are left out of
+   * the preview, as the monitor's check leaves them out. The server does
+   * it: the list reads from the monitor's preview, which is sent the
+   * monitor's settings, never the fingerprints (#12661). Sent from here, in
+   * the list's query, up to 5,000 of them past about 1,800 made ClickHouse
+   * refuse the read, and the list did not load.
    */
-  const applyExcludedFingerprints: (next: Array<string>) => void = (
-    next: Array<string>,
-  ): void => {
-    setExcludedFingerprints((current: Array<string>): Array<string> => {
-      const sortedNext: Array<string> = [...next].sort();
-      const sortedCurrent: Array<string> = [...current].sort();
-
-      if (
-        sortedCurrent.length === sortedNext.length &&
-        sortedCurrent.every((fingerprint: string, i: number): boolean => {
-          return fingerprint === sortedNext[i];
-        })
-      ) {
-        return current;
-      }
-
-      return next;
-    });
-  };
-
-  /*
-   * Mirror the worker's evaluation: unless the monitor opts in, occurrences
-   * of resolved/archived exception groups don't count, so the preview must
-   * exclude them too. Group state lives on TelemetryException (Postgres);
-   * the fingerprint is the join key to the ExceptionInstance rows shown in
-   * the preview table. Fail-soft and best-effort: if this lookup fails the
-   * preview simply shows unfiltered instances, and the list is capped at
-   * PREVIEW_EXCLUDED_FINGERPRINT_LIMIT per status — the worker applies the
-   * full exclusion at evaluation time regardless.
-   *
-   * Only the folded list of matching exceptions reads them, so they are
-   * looked up once it is opened: a step whose list stays folded asks for
-   * nothing (the rule's chart counts its own way, on the server).
-   */
-  const telemetryServiceIdsKey: string =
-    debouncedFormValues.telemetryServiceIds.join(",");
-
-  useEffect(() => {
-    if (isMatchingCollapsed) {
-      return;
-    }
-
-    let isCancelled: boolean = false;
-
-    const fetchExcludedFingerprints: () => Promise<void> =
-      async (): Promise<void> => {
-        const excludeResolved: boolean = !debouncedFormValues.includeResolved;
-        const excludeArchived: boolean = !debouncedFormValues.includeArchived;
-
-        if (!excludeResolved && !excludeArchived) {
-          if (!isCancelled) {
-            applyExcludedFingerprints([]);
-          }
-          return;
-        }
-
-        try {
-          /*
-           * Fixed lookback of the largest selectable window plus slack —
-           * independent of the selected duration so changing the dropdown
-           * doesn't refetch. Over-fetching is harmless: excluding a
-           * fingerprint with no occurrences in the window is a no-op.
-           */
-          const lastSeenAfter: Date = OneUptimeDate.addRemoveSeconds(
-            OneUptimeDate.getCurrentDate(),
-            (86400 + 3600) * -1,
-          );
-
-          const statusFilters: Array<Query<TelemetryException>> = [];
-
-          if (excludeResolved) {
-            statusFilters.push({ isResolved: true });
-          }
-
-          if (excludeArchived) {
-            statusFilters.push({ isArchived: true });
-          }
-
-          const serviceIds: Array<ObjectID> =
-            debouncedFormValues.telemetryServiceIds
-              .filter((id: string): boolean => {
-                return Boolean(id);
-              })
-              .map((id: string): ObjectID => {
-                return new ObjectID(id);
-              });
-
-          const results: Array<ListResult<TelemetryException>> =
-            await Promise.all(
-              statusFilters.map(
-                (
-                  statusFilter: Query<TelemetryException>,
-                ): Promise<ListResult<TelemetryException>> => {
-                  const query: Query<TelemetryException> = {
-                    projectId: ProjectUtil.getCurrentProjectId()!,
-                    ...statusFilter,
-                    lastSeenAt: new GreaterThanOrEqual<Date>(lastSeenAfter),
-                  };
-
-                  if (serviceIds.length > 0) {
-                    query.primaryEntityId = new Includes(serviceIds);
-                  }
-
-                  return ModelAPI.getList<TelemetryException>({
-                    modelType: TelemetryException,
-                    query: query,
-                    limit: PREVIEW_EXCLUDED_FINGERPRINT_LIMIT,
-                    skip: 0,
-                    select: {
-                      _id: true,
-                      fingerprint: true,
-                    },
-                    sort: {
-                      lastSeenAt: SortOrder.Descending,
-                    },
-                  });
-                },
-              ),
-            );
-
-          const fingerprints: Set<string> = new Set<string>();
-          const excludedIds: Array<string> = [];
-
-          for (const result of results) {
-            for (const telemetryException of result.data) {
-              if (telemetryException.fingerprint) {
-                fingerprints.add(telemetryException.fingerprint);
-              }
-
-              if (telemetryException.id) {
-                excludedIds.push(telemetryException.id.toString());
-              }
-            }
-          }
-
-          /*
-           * An exception merged into one of these is part of it: its
-           * occurrences keep their own fingerprint, so they are left out
-           * too, as the monitor leaves them out of its count
-           * (getResolvedOrArchivedFingerprints). The fingerprints merged
-           * into each come with it (findExceptionGroupFingerprints). If
-           * they cannot be read, the preview leaves out what it did before.
-           */
-          try {
-            for (const group of await findExceptionGroupFingerprints(
-              excludedIds,
-            )) {
-              for (const fingerprint of group.fingerprints) {
-                if (
-                  fingerprints.size >= PREVIEW_EXCLUDED_GROUP_FINGERPRINT_LIMIT
-                ) {
-                  break;
-                }
-
-                fingerprints.add(fingerprint);
-              }
-            }
-          } catch {
-            // Best effort: the exceptions' own fingerprints are left out still.
-          }
-
-          if (!isCancelled) {
-            applyExcludedFingerprints(Array.from(fingerprints));
-          }
-        } catch {
-          if (!isCancelled) {
-            applyExcludedFingerprints([]);
-          }
-        }
-      };
-
-    fetchExcludedFingerprints().catch((): void => {
-      // fail-soft — handled above.
-    });
-
-    return (): void => {
-      isCancelled = true;
+  const previewRequestOptions: RequestOptions = useMemo(() => {
+    return {
+      overrideRequestUrl: URL.fromString(APP_API_URL.toString()).addRoute(
+        EXCEPTION_MONITOR_PREVIEW_LIST_ROUTE,
+      ),
+      additionalRequestBody: {
+        exceptionMonitor: MonitorStepExceptionMonitorUtil.toJSON(
+          toMonitorConfig(debouncedFormValues),
+        ),
+      },
     };
-  }, [
-    debouncedFormValues.includeResolved,
-    debouncedFormValues.includeArchived,
-    telemetryServiceIdsKey,
-    isMatchingCollapsed,
-  ]);
+  }, [debouncedFormValues]);
+
+  /*
+   * The list reads again when its query changes. Counting resolved or
+   * archived exceptions changes what the server leaves out, not the query,
+   * so the list is drawn anew for it.
+   */
+  const previewKey: string = `${debouncedFormValues.includeResolved}:${debouncedFormValues.includeArchived}`;
 
   const previewQuery: Query<ExceptionInstance> = useMemo(() => {
     const monitorConfig: MonitorStepExceptionMonitor =
@@ -427,14 +247,10 @@ const ExceptionMonitorStepForm: FunctionComponent<ComponentProps> = (
     const query: Query<ExceptionInstance> =
       MonitorStepExceptionMonitorUtil.toAnalyticsQuery(monitorConfig);
 
-    if (excludedFingerprints.length > 0) {
-      query.fingerprint = new IncludesNone(excludedFingerprints);
-    }
-
     return JSONFunctions.anyObjectToJSONObject(
       query,
     ) as Query<ExceptionInstance>;
-  }, [debouncedFormValues, excludedFingerprints]);
+  }, [debouncedFormValues]);
 
   return (
     <div>
@@ -589,10 +405,12 @@ const ExceptionMonitorStepForm: FunctionComponent<ComponentProps> = (
              * restored from it would replace the monitor's own filters.
              */}
             <ExceptionInstanceTable
+              key={previewKey}
               isMinimalTable={true}
               disableUrlState={true}
               noItemsMessage="No exceptions match these filters right now."
               query={previewQuery}
+              fetchRequestOptions={previewRequestOptions}
             />
           </div>
         )}

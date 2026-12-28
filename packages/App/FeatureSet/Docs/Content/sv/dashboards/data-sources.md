@@ -25,7 +25,7 @@ flowchart TB
 
 - **En plan som omfattar det.** På OneUptime Cloud kräver att skapa och ändra datakällor planen **Growth**. Att ta bort en fungerar på alla planer.
 - **En behörighet att lägga till dem.** Projektägare och Projektadministratörer kan lägga till datakällor; alla andra behöver `CreateDataSource`, med `EditDataSource` och `DeleteDataSource` för att ändra och ta bort dem. Alla som kan läsa projektets datakällor, även medlemmar och läsare, ser deras widgetars data.
-- **Ett skrivskyddat konto.** Instrumentpaneler läser bara. Anslut databaser med ett konto som bara kan läsa, och HTTP-källor med en token som bara kan fråga.
+- **Ett skrivskyddat konto.** Instrumentpaneler läser bara. Anslut databaser med ett konto som bara kan läsa, och HTTP-källor med en token som bara kan fråga. På ClickHouse bör du skapa inloggningen med `readonly = 2`, så att även servern håller [gränserna](#gränser) nedan. En med `readonly = 1` fungerar också, men då kan OneUptime bara sluta vänta på en fråga, inte avsluta den: ge den inloggningen en egen `max_execution_time`.
 - **En väg in.** Det är OneUptimes API-server som ansluter till ditt system, så den måste kunna nå det: se [Säkerhet](#säkerhet) för adresserna som avvisas.
 
 ## System som stöds
@@ -58,7 +58,7 @@ Under **Grundläggande information** ger du den ett **Namn**, till exempel "Prod
 
 ### Ange var den finns
 
-Under **Anslutning** får en HTTP-källa den **URL** som den svarar på. En databas får sin **Databasvärd**, sin **Databasport** (lämna den tom för 5432, 3306, 1433 eller 8123) och sitt **Databasnamn**.
+Under **Anslutning** får en HTTP-källa den **URL** som den svarar på. En databas får sin **Databasvärd**, sin **Databasport** (lämna den tom för 5432, 3306, 1433 eller 8123) och sitt **Databasnamn** (utan det läser PostgreSQL `postgres`).
 
 ### Ange hur man loggar in
 
@@ -69,7 +69,7 @@ Under **Autentisering** anger du ett **Användarnamn** och ett **Lösenord** ell
 Klicka på **Skapa Datakälla** och sedan på **Testa** på dess rad. OneUptime ansluter med uppgifterna som du angav, och talar om ifall det fungerade eller vad som gick fel.
 :::
 
-För att ändra en datakälla senare öppnar du den från listan. **Redigera** på **Data Source Details** ändrar allt utom dess hemligheter; **Uppdatera inloggningsuppgifter** ersätter lösenordet, token eller rubrikerna, och lämnar fälten som du lämnar tomma som de var; **Testa** kontrollerar den igen.
+För att ändra en datakälla senare öppnar du den från listan. **Redigera** på **Data Source Details** ändrar allt utom dess hemligheter; **Uppdatera inloggningsuppgifter** ersätter lösenordet, token eller rubrikerna, och lämnar fälten som du lämnar tomma som de var; **Testa** kontrollerar den igen. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras typen, URL:en eller databasens värd eller port måste den anges igen.
 
 ## Använd den i en widget
 

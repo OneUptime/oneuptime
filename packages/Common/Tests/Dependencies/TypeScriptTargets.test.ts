@@ -22,11 +22,10 @@ import ts from "typescript";
  * field is set (the models' decorated columns among them).
  *
  * The browser bundles are built by esbuild with its own target
- * (Common/UI/esbuild-config.js, es2017; EsbuildConfig.test.ts), which
- * does not read a tsconfig's. The front ends' tsconfigs only type-check,
- * and stay at that same target, so TypeScript still refuses what esbuild
- * cannot lower for those browsers - a regular expression's lookbehind or
- * named groups, which Safari before 16.4 does not run.
+ * (Common/UI/esbuild-config.js, es2020 since #12418; EsbuildTarget.test.ts),
+ * which does not read a tsconfig's. The front ends' tsconfigs only
+ * type-check, at ES2017, no newer than the bundles' target: what the
+ * type-check lets through, a bundle writes as it is, with nothing lowered.
  */
 
 // packages/Common/Tests/Dependencies -> the repository root.
@@ -52,14 +51,10 @@ const SERVER_TSCONFIGS: ReadonlyArray<string> = [
   "Scripts/tsconfig.json",
   "packages/Common/tsconfig.json",
   "packages/App/tsconfig.json",
-  "packages/Probe/tsconfig.json",
-  "packages/Runner/tsconfig.json",
-  "packages/Nginx/tsconfig.json",
   "packages/TestServer/tsconfig.json",
   "packages/Home/tsconfig.json",
   "packages/E2E/tsconfig.json",
-  "packages/CLI/tsconfig.json",
-  // Checks the enterprise server with App's flags; App's tsconfig runs it.
+  // Base tsconfig used by ee/jest.config.js (ts-jest).
   "ee/tsconfig.json",
 ];
 
@@ -80,10 +75,27 @@ const OWN_TARGETS: ReadonlyArray<string> = [
   "packages/App/FeatureSet/BrowserRecorder/tsconfig.json",
   "packages/App/FeatureSet/MobileRecorder/tsconfig.json",
   "packages/MobileApp/tsconfig.json",
+  /*
+   * @oneuptime/sdk (packages/SDK): the generated models and their client,
+   * published for Node and browsers alike, compiled by its own tsc at
+   * ES2020 (a spread the language's own) and tested by its own jest; it
+   * imports nothing of the other packages.
+   */
+  "packages/SDK/tsconfig.json",
+  /*
+   * The Browser Runner: standalone synthetic-monitor Playwright runner,
+   * compiled by its own tsc at ES2020 (below ES2022, >= ES2018 so spreads keep
+   * __proto__) and tested by its own jest; it imports nothing of the other
+   * packages.
+   */
+  "packages/BrowserRunner/tsconfig.json",
 ];
 
-// The esbuild target of the browser bundles, Common/UI/esbuild-config.js.
-const BROWSER_BUNDLE_TARGET: ts.ScriptTarget = ts.ScriptTarget.ES2017;
+// What the front ends' tsconfigs type-check at.
+const BROWSER_TYPE_CHECK_TARGET: ts.ScriptTarget = ts.ScriptTarget.ES2017;
+
+// The esbuild target of the browser bundles, Common/UI/esbuild-config.js (#12418).
+const BROWSER_BUNDLE_TARGET: ts.ScriptTarget = ts.ScriptTarget.ES2020;
 
 interface CompilerOptions {
   target: ts.ScriptTarget | undefined;
@@ -176,16 +188,16 @@ describe("the TypeScript target of every package", () => {
   );
 
   test.each(inThisCheckout(BROWSER_TSCONFIGS))(
-    "%s type-checks at the browser bundles' target",
+    "%s type-checks at the front ends' target",
     (relativePath: string) => {
       expect({
         relativePath,
         target: nameOf(compilerOptionsOf(relativePath).target),
-      }).toEqual({ relativePath, target: nameOf(BROWSER_BUNDLE_TARGET) });
+      }).toEqual({ relativePath, target: nameOf(BROWSER_TYPE_CHECK_TARGET) });
     },
   );
 
-  test("the browser bundles' target is still the one these front ends type-check at", () => {
+  test("the browser bundles' target is esbuild-config.js's, and no older than the one the front ends type-check at", () => {
     const config: string = fs.readFileSync(
       path.join(ROOT, "packages/Common/UI/esbuild-config.js"),
       "utf8",
@@ -193,6 +205,10 @@ describe("the TypeScript target of every package", () => {
 
     expect(config).toContain(
       `target: "${nameOf(BROWSER_BUNDLE_TARGET).toLowerCase()}"`,
+    );
+    // So a bundle never rewrites what the type-check let through.
+    expect(BROWSER_TYPE_CHECK_TARGET).toBeLessThanOrEqual(
+      BROWSER_BUNDLE_TARGET,
     );
   });
 

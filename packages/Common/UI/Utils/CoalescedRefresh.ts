@@ -21,8 +21,17 @@ export interface CoalescedRefreshTimers {
 }
 
 const SYSTEM_TIMERS: CoalescedRefreshTimers = {
+  /*
+   * The interval is a span of time, not a time of day: a clock that only
+   * moves forward, as UseLiveRows' pointer rest is. On the wall clock
+   * (Date.now()), a computer's clock set back an hour held the next refresh
+   * for that hour - the header's counts, a live list, Ask AI's answer.
+   */
   now: (): number => {
-    return Date.now();
+    return typeof performance !== "undefined" &&
+      typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
   },
   setTimeout: (callback: () => void, delayInMs: number): unknown => {
     return setTimeout(callback, delayInMs);
@@ -88,6 +97,28 @@ export default class CoalescedRefresh {
       this.timer = null;
       void this.run();
     }, waitInMs);
+  }
+
+  /*
+   * A read made elsewhere stands for a run of this one: the next request
+   * waits the interval from now, as it would after a run. Home's batch reads
+   * the totals its live reads follow, so the first change after the batch
+   * waits rather than reading them again at once (#12439). A refresh already
+   * waiting waits the interval from now too, so the change it holds is
+   * still read.
+   */
+  public restartInterval(): void {
+    if (this.isStopped) {
+      return;
+    }
+
+    this.lastStartedAt = this.timers.now();
+
+    if (this.timer !== null) {
+      this.timers.clearTimeout(this.timer);
+      this.timer = null;
+      this.request();
+    }
   }
 
   // Nothing runs after this: the page that asked has gone.

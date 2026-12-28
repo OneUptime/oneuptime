@@ -36,6 +36,7 @@ export enum CheckOn {
   IsValidCertificate = "Is Valid Certificate",
   IsNotAValidCertificate = "Is Not A Valid Certificate",
   IsRevokedCertificate = "Is Revoked Certificate",
+  SupportsPostQuantumKeyExchange = "Supports Post-Quantum Key Exchange",
   IsRequestTimeout = "Is Request Timeout",
 
   // Custom code or synthetic monitor.
@@ -815,7 +816,8 @@ export class CriteriaFilterUtil {
       checkOn === CheckOn.IsSelfSignedCertificate ||
       checkOn === CheckOn.IsExpiredCertificate ||
       checkOn === CheckOn.IsNotAValidCertificate ||
-      checkOn === CheckOn.IsRevokedCertificate
+      checkOn === CheckOn.IsRevokedCertificate ||
+      checkOn === CheckOn.SupportsPostQuantumKeyExchange
     ) {
       return false;
     }

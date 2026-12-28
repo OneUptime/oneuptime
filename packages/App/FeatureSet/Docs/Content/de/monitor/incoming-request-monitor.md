@@ -89,7 +89,7 @@ Senden Sie **GET**- oder **POST**-Anfragen an diese URL. HEAD wird angenommen un
 
 ### Einen Anfragetext senden
 
-Wenn Sie Felder im Body ansprechen wollen — `{{requestBody.status}}` in einem Vorfalltitel, einen JSON-Pfad bei der Vorfallgruppierung oder ein Kriterium mit JavaScript-Ausdruck —, senden Sie `Content-Type: application/json`. Davon gehen diese Seiten durchgehend aus. Der Body muss ein JSON-Objekt oder -Array sein: fehlerhaftes JSON oder ein bloßer Wert wie `"error"` wird mit `500` abgelehnt.
+Wenn Sie Felder im Body ansprechen wollen — `{{requestBody.status}}` in einem Vorfalltitel, einen JSON-Pfad bei der Vorfallgruppierung oder ein Kriterium mit JavaScript-Ausdruck —, senden Sie `Content-Type: application/json`. Davon gehen diese Seiten durchgehend aus. Der Body muss ein JSON-Objekt oder -Array sein: fehlerhaftes JSON oder ein bloßer Wert wie `"error"` wird mit `400` abgelehnt.
 
 | Content-Type | Was Kriterien und Vorlagen sehen |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Wert, der „wiederhergestellt“ bedeutet | `resolved` | Der genaue Wert, der die Erholung kennzeichnet |
 | Max. Vorfälle pro Anfrage | `100` (Standard) | Sicherheitsgrenze, damit ein Feld mit vielen Werten keine unbegrenzte Zahl von Vorfällen eröffnet |
 
+**Max. Vorfälle pro Anfrage** begrenzt, wie viele Werte einer Anfrage gelesen werden. Brauchen mehr als 50 davon auf einmal einen neuen Vorfall, erhalten die ersten 50 ihren eigenen, und für den Rest wird ein weiterer Vorfall eröffnet: Sein Titel nennt, für wie viele Werte er steht, seine Beschreibung zählt sie auf, und er wird behoben, sobald der letzte von ihnen behoben ist. Für Warnungen gilt dasselbe.
+
 Die Gruppierung gehört zu dem Kriterium, in dem sie eingeschaltet ist. Die anderen Kriterien des Monitors gruppieren nicht: Trifft eines von ihnen auf eine Anfrage zu, eröffnet es seinen Vorfall und seine Warnung wie auf einem Monitor, bei dem kein Kriterium gruppiert.
 
 ### Pfadsyntax
 
 Pfade müssen mit dem wörtlichen Präfix `requestBody.` beginnen. Ein Pfad ohne es — `alerts[*].labels.alertname` — findet in keiner Anfrage einen Wert. Die Hülle `{{ }}` ist optional: `requestBody.status` und `{{requestBody.status}}` verhalten sich gleich.
 
-- `[*]` fächert über ein Array auf — ein Vorfall pro **unterschiedlichem** Wert. Zwei Elemente mit demselben Wert fallen zu einem Vorfall zusammen, und dessen Zustand (auslösend/behoben) stammt vom **ersten** passenden Element. **Nur das erste `[*]` eines Pfads ist ein Platzhalter**; `requestBody.groups[*].alerts[*].name` trifft auf nichts zu.
+- `[*]` fächert über ein Array auf — ein Vorfall pro **unterschiedlichem** Wert. Elemente mit demselben Wert teilen sich einen Vorfall: Er wird eröffnet und bleibt offen, solange **eines** von ihnen noch auslöst, und wird erst behoben, wenn sich **alle** in der Nutzlast erholt haben. **Nur das erste `[*]` eines Pfads ist ein Platzhalter**; `requestBody.groups[*].alerts[*].name` trifft auf nichts zu.
 - `[0]` und `[last]` wählen ein einzelnes Element und dürfen auf ein `[*]` folgen.
 - Objekt- und Array-Werte, leere Zeichenketten und Nullwerte werden übersprungen. `0` und `false` sind gültige Schlüssel.
 - Der Body muss ein JSON-Objekt sein; eine Nutzlast, deren oberste Ebene ein Array ist, wird nicht gruppiert.
@@ -391,7 +393,7 @@ Auch eine Warnung, die Sie einem Kriterium selbst hinzufügen, beginnt mit ausge
 
 Eine Erholung behebt nur die Vorfälle und Warnungen des Kriteriums, das sie liest: des Kriteriums, dessen **Feld, das die Erholung signalisiert** und **Wert, der „wiederhergestellt“ bedeutet** zur Nutzlast passen. Die Vorfälle und Warnungen eines anderen Kriteriums für denselben Wert bleiben offen, und die eines Kriteriums, das diese Felder leer lässt, werden von Hand behoben.
 
-**Max. Vorfälle pro Anfrage** begrenzt das Auslesen, nicht nur das Erstellen. Schlüssel jenseits der Grenze sind auch für die Erholung unsichtbar, in einer Nutzlast mit mehr unterschiedlichen Schlüsseln als die Grenze schließt eine Warnung, die jenseits davon `resolved` meldet, ihren Vorfall also nicht.
+**Max. Vorfälle pro Anfrage** begrenzt, wie viele Werte einer Nutzlast einen Vorfall eröffnen können: die ersten, die auslösen, in der Reihenfolge der Nutzlast. Ein Wert zählt einmal, egal wie viele Elemente ihn haben. Werte, die sich erholt haben, zählen nicht, und ihre Vorfälle werden behoben, wo auch immer sie in der Nutzlast stehen. Lösen mehr Werte aus, wird für die übrigen nichts Neues eröffnet, und die Karte **Monitor-Zusammenfassung** sagt, wie viele es sind.
 
 > [!NOTE]
 > Ein Monitor, bei dem ein Kriterium nach einem Feld der Anfrage gruppiert, prüft jede Anfrage, die er erhält, einzeln und in der Reihenfolge ihres Eingangs, sodass ein Schwall von Warnungen und Erholungen den Vorfall und die Warnung jedes Werts eröffnet und behebt. Bis zu 1.000 Anfragen oder 16 MB davon warten auf ihre Prüfung; darüber hinaus werden die ältesten wartenden übersprungen, und die Karte **Monitor-Zusammenfassung** nennt, wie viele. Sie nennt auch die Grenze, die erreicht wurde, und eine selbst gehostete Installation kann beide ändern: siehe [Hinweise zum Selbsthosting](#hinweise-zum-selbsthosting). Ein Monitor ohne Gruppierung prüft nur die neueste der Anfragen, die auf ihn warten.
@@ -431,7 +433,7 @@ Für einen Monitor, an den andere Systeme ihre Warnungen senden, sollte ein Vorf
 
 ## In Slack posten, ohne jemanden zu alarmieren
 
-Eine Staging-Umgebung oder ein Produkt, dessen Probleme warten können, soll eine Anfrage vielleicht in einem Chat-Kanal posten, ohne jemanden zu alarmieren. Das leistet eine Warnung, die keine Bereitschaftsrichtlinie nennt: Sie wird über die Arbeitsbereich-Regeln des Projekts in Slack, Microsoft Teams oder Mattermost gepostet und startet keine Eskalation.
+Eine Staging-Umgebung oder ein Produkt, dessen Probleme warten können, soll eine Anfrage vielleicht in einem Chat-Kanal posten, ohne jemanden zu alarmieren. Das leistet eine Warnung, die keine Bereitschaftsrichtlinie nennt: Sie wird über die Arbeitsbereich-Regeln des Projekts in Slack, Microsoft Teams, Mattermost oder Matrix gepostet und startet keine Eskalation.
 
 :::steps
 1. Öffnen Sie das Kriterium und schalten Sie unter **Aktionen** die Option **Wenn Filter übereinstimmen, eine Warnung erstellen.** ein. Lassen Sie ihre **Bereitschaftsrichtlinien** leer.
@@ -556,13 +558,13 @@ Header-Namen und -Werte werden als Ganzes verglichen. Geben Sie den vollständig
 Klicken Sie in der Karte **Monitor-Zusammenfassung** in der **Übersicht** des Monitors auf **Abonnement bestätigen**. Sind seitdem neuere Anfragen eingetroffen, öffnen Sie **Überwachungsprotokolle** und klicken Sie in der Zeile der Bestätigung auf **Zusammenfassung anzeigen**. Ist **Anfrageinhalt behalten** ausgeschaltet, behält der Monitor keinen Body und damit auch keinen Link: Schalten Sie es in den **Einstellungen** des Monitors ein, dann wird die letzte Anfrage wieder mit ihrem Link angezeigt.
 :::
 
-:::details Der Absender bekommt 500
+:::details Der Absender bekommt 400
 Die Anfrage sagt `Content-Type: application/json`, ihr Body ist aber kein JSON-Objekt oder -Array. Senden Sie gültiges JSON oder einen anderen Content-Type.
 :::
 
 ## Hinweise zum Selbsthosting
 
-Ein Monitor, der nach einem Feld der Anfrage gruppiert, hält jede Anfrage in Valkey, bis sie an der Reihe ist. Auf einer selbst gehosteten Installation begrenzen das drei Einstellungen. Mit Docker Compose setzen Sie sie in `config.env`, mit Helm unter `incomingRequests` in den Werten des Charts, die den App- und den Worker-Pods dieselben geben:
+Ein Monitor, der nach einem Feld der Anfrage gruppiert, hält jede Anfrage in PostgreSQL, bis sie an der Reihe ist. Auf einer selbst gehosteten Installation begrenzen das drei Einstellungen. Mit Docker Compose setzen Sie sie in `config.env`, mit Helm unter `incomingRequests` in den Werten des Charts, die den App- und den Worker-Pods dieselben geben:
 
 | Einstellung | Helm-Wert | Standard | Bereich | Was sie begrenzt |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ Ein Monitor, der nach einem Feld der Anfrage gruppiert, hält jede Anfrage in Va
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` bis `512` | Die Megabyte an Anfragen, die ein Monitor warten lässt. Darüber hinaus werden die ältesten wartenden übersprungen. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` bis `1000` | Die Anfragen, die ein Job prüft, bevor der Job des Monitors erneut eingereiht wird, hinter jedem Job, der schon wartet. |
 
-Erhöhen Sie die ersten beiden für Absender, die in stärkeren Schüben senden, etwa ein Core-Switch, der ausfällt und auf einmal Tausende Warnungen auslöst, und senken Sie die zweite für ein kleines Valkey. Werden Anfragen übersprungen, nennt die Karte **Monitor-Zusammenfassung**, welche Grenze erreicht wurde. Ein Wert, der keine ganze Zahl in seinem Bereich ist, wird nicht verwendet: Der Standard gilt, und die App schreibt einen Hinweis ins Protokoll, der die Einstellung nennt.
+Erhöhen Sie die ersten beiden für Absender, die in stärkeren Schüben senden, etwa ein Core-Switch, der ausfällt und auf einmal Tausende Warnungen auslöst, und senken Sie die zweite für eine kleine Datenbank. Werden Anfragen übersprungen, nennt die Karte **Monitor-Zusammenfassung**, welche Grenze erreicht wurde. Ein Wert, der keine ganze Zahl in seinem Bereich ist, wird nicht verwendet: Der Standard gilt, und die App schreibt einen Hinweis ins Protokoll, der die Einstellung nennt.
 
 ## Nächste Schritte
 

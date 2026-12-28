@@ -31,6 +31,7 @@ import IncidentWorkspaceConnectionSlack from "../Pages/Incidents/WorkspaceConnec
 
 import IncidentWorkspaceConnectionMicrosoftTeams from "../Pages/Incidents/WorkspaceConnectionMicrosoftTeams";
 import IncidentWorkspaceConnectionMattermost from "../Pages/Incidents/WorkspaceConnectionMattermost";
+import IncidentWorkspaceConnectionMatrix from "../Pages/Incidents/WorkspaceConnectionMatrix";
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 
 import IncidentViewStateTimeline from "../Pages/Incidents/View/StateTimeline";
@@ -348,6 +349,21 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
 
         <PageRoute
           path={
+            IncidentsRoutePath[PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX] ||
+            ""
+          }
+          element={
+            <IncidentWorkspaceConnectionMatrix
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
             IncidentsRoutePath[PageMap.INCIDENTS_WORKSPACE_CONNECTIONS] || ""
           }
           element={
@@ -357,6 +373,7 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
                 PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS
               }
               mattermostPage={PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST}
+              matrixPage={PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX}
             />
           }
         />

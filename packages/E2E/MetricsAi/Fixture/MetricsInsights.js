@@ -1,15 +1,14 @@
 /*
  * What Metrics' Insights tab reads (Components/Metrics/MetricsDashboard),
  * answered as the server answers it: the project's services (Service), its
- * catalogued metric types (MetricType) and the metric points of the time
- * range (Metric: a name, the service it came from, a time), newest first.
- * The page counts the distinct names per service from the points and draws
- * a card per service - the cards this fixture is for.
+ * catalogued metric types (MetricType) and the names of the metrics that
+ * each service sent in the time range (POST /telemetry/metrics/insights).
+ * The page draws a card per service - the cards this fixture is for.
  *
  * Every record is fabricated. Scenarios, by query parameter:
  *
  *   ?insights= busy (default) | long | one | empty
- *              busy:  seven services and points with no service.name (the
+ *              busy:  seven services and metrics with no service.name (the
  *                     "Unknown Service" card), from 2 to 14 metrics each,
  *                     with the names OpenTelemetry's instrumentation sends
  *              long:  the names a large estate has: services named
@@ -17,13 +16,11 @@
  *                     metric names of 60 characters with no space in them -
  *                     one a Prometheus name, all underscores and no dot
  *              one:   one service, three metrics
- *              empty: no points in the range, eleven metric types
- *   ?fail=     metrics - the points cannot be read
+ *              empty: no metrics in the range, eleven metric types
+ *   ?fail=     metrics - the metrics cannot be read
  */
 import Service from "Common/Models/DatabaseModels/Service";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
-import Metric from "Common/Models/AnalyticsModels/Metric";
-import ObjectID from "Common/Types/ObjectID";
 
 const params = new URLSearchParams(window.location.search);
 const mode = params.get("insights") || "busy";
@@ -186,41 +183,33 @@ export function insightsMetricTypes() {
 }
 
 /*
- * The range's points, newest first: three a name for each service, and -
- * when every service reports - two names sent with no service.name, which
- * the server tags with the project's id ("Unknown Service").
+ * What each service sent in the range, and - when every service reports -
+ * two names sent with no service.name, which the server tags with the
+ * project's id ("Unknown Service").
  */
-export function insightsMetrics(projectId, now) {
+export function insightsSentMetrics(projectId) {
   if (mode === "empty") {
     return [];
   }
 
-  const points = [];
-  let minute = 0;
-
-  const add = (entityId, name) => {
-    for (let index = 0; index < 3; index++) {
-      const point = new Metric();
-      point.name = name;
-      point.primaryEntityId = new ObjectID(entityId);
-      point.time = new Date(now - (minute + index * 7) * 60 * 1000);
-      points.push(point);
-    }
-    minute += 1;
-  };
-
-  for (const key of serviceKeys()) {
-    for (const name of metricNames(key)) {
-      add(INSIGHTS_SERVICE_IDS[key], name);
-    }
-  }
+  const sent = serviceKeys().map((key) => {
+    return {
+      serviceId: INSIGHTS_SERVICE_IDS[key],
+      metricNames: metricNames(key),
+    };
+  });
 
   if (mode !== "one") {
-    add(projectId, "otelcol_exporter_sent_metric_points");
-    add(projectId, "otelcol_receiver_refused_metric_points");
+    sent.push({
+      serviceId: projectId,
+      metricNames: [
+        "otelcol_exporter_sent_metric_points",
+        "otelcol_receiver_refused_metric_points",
+      ],
+    });
   }
 
-  return points.sort((a, b) => {
-    return b.time.getTime() - a.time.getTime();
+  return sent.filter((service) => {
+    return service.metricNames.length > 0;
   });
 }

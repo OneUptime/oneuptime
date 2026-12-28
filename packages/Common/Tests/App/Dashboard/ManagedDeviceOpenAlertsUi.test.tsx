@@ -460,10 +460,9 @@ describe("the item's Alerts and Incidents pages", () => {
 
   test("with none raised yet, its list says how to get them: its connection's Set up alerts", async () => {
     raisedBy = [];
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation(() => {});
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation(() => {});
 
     await renderPage("alert");
 

@@ -96,7 +96,7 @@ Chaque événement porte aussi :
 Chaque sonde écoute le syslog sur le port 5140, en UDP et en TCP. En TCP, un message est une ligne, ou il est précédé de sa longueur, comme le décrit la RFC 6587. La sonde transmet à OneUptime ce qu'elle entend toutes les quelques secondes, et OneUptime associe chaque message à un appareil par l'adresse dont il provient :
 
 1. un appareil que la sonde interroge et dont le nom d'hôte est cette adresse (ou se résout vers elle), ou qui la liste sous **Autres adresses** sur sa page **Paramètres** ;
-2. sur votre propre sonde (personnalisée), tout appareil du projet ayant cette adresse, ou ayant le nom d'hôte que porte le message lorsqu'un seul appareil porte ce nom ;
+2. sur votre propre sonde (personnalisée), tout appareil du projet ayant cette adresse (si des sites numérotent leurs réseaux de la même façon, seulement un appareil d'un site où la sonde interroge des appareils ou dont elle est la sonde par défaut), ou ayant le nom d'hôte que porte le message lorsqu'un seul appareil porte ce nom ;
 3. sinon, sur votre propre sonde, le message est conservé pour la page Événements du réseau, sous **Envoie du syslog ou des traps SNMP, pas encore un appareil**, jusqu'à ce que vous disiez à quel appareil il appartient. Une sonde globale le rejette.
 
 Une ligne provenant d'une adresse inconnue, sans priorité syslog et qui n'est pas un événement, est tenue pour du bruit et rejetée.
@@ -121,6 +121,8 @@ Le récepteur syslog est activé par défaut. Ses réglages sont des variables d
 | `PROBE_SYSLOG_RECEIVER_ENABLED` | Mettez `false` pour désactiver le récepteur syslog | `true` |
 | `PROBE_SYSLOG_RECEIVER_PORT` | Le port, pour UDP et TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | Messages transmis par minute, tous appareils confondus | `600` |
+
+Sur `probe-1`, la sonde qu'un OneUptime auto-hébergé fait tourner avec Docker Compose, définissez les deux premières dans `config.env` sous les noms `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` et `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT`, puis exécutez `npm start`. Elle utilise le réseau du serveur lui-même et peut aussi écouter sur un port inférieur à 1024, comme 514.
 
 Au-delà de la limite, la sonde transmet encore les messages qu'elle lit comme des événements réseau, jusqu'à autant de nouveau, pour qu'un flot de lignes de routine n'évince pas celle qui dit qu'un lien est tombé. Une sonde plus ancienne que cette fonctionnalité n'écoute que si elle est démarrée avec `PROBE_SYSLOG_RECEIVER_ENABLED=true`, et uniquement en UDP : mettez-la à jour.
 
@@ -246,7 +248,7 @@ Un pipeline appartient à son projet. Pour en utiliser un dans un autre projet, 
 
 - **Syslog sur TLS** (RFC 5425). La sonde accepte l'UDP et le TCP en clair ; gardez le chemin entre les appareils et la sonde sur un réseau de confiance.
 - **Partage d'analyseurs entre projets.** Un pipeline ne peut pas encore être exporté puis importé.
-- **Événements issus de traps SNMP autres que les quatre standard.** Les traps propres à un fabricant sont enregistrés comme journaux, et l'on crée des alertes dessus avec le critère **Trap SNMP reçu (OID du trap)** du [moniteur d'appareil réseau](/docs/monitor/network-device-monitor).
+- **Événements issus de traps SNMP autres que les quatre standard.** Les traps propres à un fabricant sont enregistrés comme journaux, et l'on crée des alertes dessus avec le critère **Trap SNMP reçu (OID du trap)** du [moniteur d'appareil réseau](/docs/monitor/network-device-monitor). Pour qu'un tel trap figure sur les pages d'événements, nommez son événement dans un [pipeline de journaux](/docs/telemetry/log-pipelines) dont le filtre correspond à `attributes.snmpTrap.oid`.
 - **Commutateurs Cambium cnMatrix, contrôleurs de mobilité Aruba et FortiGate en mode CEF.** Leurs messages sont enregistrés et consultables ; aucun événement n'en est encore tiré.
 - **Un suivi en direct.** La page Événements montre ce qui était arrivé à son ouverture ; utilisez son bouton d'actualisation, ou le suivi en direct de **Journaux**.
 
@@ -256,6 +258,6 @@ Si une page Événements affiche encore ses étapes de mise en place :
 
 - **La sonde reçoit-elle quelque chose ?** La page Événements du réseau liste sous **Envoie du syslog ou des traps SNMP, pas encore un appareil** chaque adresse qui a envoyé du syslog ou des traps SNMP sur la période. Si l'appareil s'y trouve, il envoie depuis une adresse qui n'est pas son nom d'hôte : ajoutez-lui cette adresse sous **Autres adresses**.
 - **Pare-feu et Docker.** Autorisez le port 5140 de l'appareil vers la sonde, et publiez le port si la sonde tourne dans Docker. Beaucoup d'appareils envoient vers le port 514 si on ne leur dit pas autre chose.
-- **Le journal de la sonde.** Au démarrage, la sonde note dans son journal le port sur lequel elle écoute, ou qu'elle n'a pas pu l'ouvrir. Lorsqu'elle rejette des messages au-delà de `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, elle note combien, une fois par minute.
+- **Le journal de la sonde.** Au démarrage, la sonde note dans son journal le port sur lequel elle écoute, ou qu'elle n'a pas pu l'ouvrir. Lorsqu'elle rejette des messages au-delà de `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, elle note combien, et quelle adresse en a envoyé le plus, une fois par minute.
 - **Une sonde globale.** Un appareil interrogé par une sonde globale ne peut pas lui envoyer de syslog depuis un réseau privé. Exécutez une sonde personnalisée sur le réseau de l'appareil et choisissez-la dans les paramètres de l'appareil.
 - **Des messages arrivent, mais aucun événement.** La page le dit, et chaque message est dans l'onglet **Journaux** de l'appareil. Vérifiez que l'appareil envoie les messages d'information, pas seulement les erreurs, et que le produit est l'un de ceux de [Ce que lit OneUptime](#ce-que-lit-oneuptime) ; sinon, nommez ses événements dans un pipeline de journaux.

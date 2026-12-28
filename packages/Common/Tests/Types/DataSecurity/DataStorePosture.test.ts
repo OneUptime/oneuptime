@@ -109,6 +109,25 @@ describe("getDataStoreExposure", () => {
     );
   });
 
+  test("is Unknown when whom it is shared with could not be read", () => {
+    const readPrivate: DataStorePostureFacts = {
+      publicRead: false,
+      publicWrite: false,
+      blockPublicAccess: true,
+    };
+
+    expect(exposureOf(readPrivate)).toBe(DataStoreExposure.Private);
+    expect(exposureOf({ ...readPrivate, sharedWithExternal: null })).toBe(
+      DataStoreExposure.Unknown,
+    );
+    expect(exposureOf({ ...readPrivate, snapshotSharedWith: null })).toBe(
+      DataStoreExposure.Unknown,
+    );
+    expect(exposureOf({ ...readPrivate, snapshotPublic: null })).toBe(
+      DataStoreExposure.Unknown,
+    );
+  });
+
   test("is Private when public access is blocked outright, whatever the policy says", () => {
     expect(
       exposureOf({

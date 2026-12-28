@@ -27,8 +27,8 @@ flowchart TB
 - **Fem signaler.** Logger, spor, målinger, profiler og sikkerhetshendelser har hvert sitt budsjett. Øktavspillinger har egne grenser: se [Øktavspilling](/docs/telemetry/session-replay).
 - **Valgfritt samlet budsjett.** En instansadministrator kan angi ett dagsbudsjett og én hastighetsgrense på tvers av alle signaler i **Standard samlet budsjett** eller **Samlet budsjett for dette prosjektet** (vises som raden **Alle signaler** og publiseres under `signal` `total`).
 - **Signalfordeling for prosjektadministratorer.** Prosjekteiere og Prosjektadministratorer kan begrense enkeltsignaler innenfor prosjektets dagsbudsjett under **Signalbudsjetter** på brukssiden, slik at ett støyende signal ikke bruker opp hele budsjettet.
-- **Bytene telles dekomprimert.** En forespørsel teller størrelsen på bodyen sin når den er dekomprimert, så komprimering endrer ikke hva den teller. En GB er 1024³ byte, og en MB 1024² byte.
-- **Det som kommer inn, telles, ikke det som lagres.** Telemetri som et [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) fjerner senere, telles likevel, så et budsjett kan vise mer enn siden [Telemetriforbruk](/docs/telemetry/usage), som teller det som ble lagret.
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **Den siste forespørselen lagres i sin helhet.** En forespørsel som kommer inn mens et budsjett fortsatt har plass, lagres fullt ut, så et oppbrukt budsjett kan vise litt over 100 %.
 - **Ingenting begrenses før et budsjett er angitt.** Alle installasjoner starter uten budsjetter, og et prosjekt uten et budsjett telles ikke i det hele tatt.
 - **Endringer når alle servere innen ett minutt.**
@@ -51,6 +51,8 @@ Gå til **Innstillinger → Server → Inntaksbudsjetter** i Admin Dashboard. **
 ### Angi de daglige budsjettene
 
 Klikk på **Rediger daglige standardbudsjetter** på kortet **Daglige standardbudsjetter**, skriv inn et antall GB for hvert signal som skal begrenses, for eksempel **Logger (GB per dag)**, og klikk på **Lagre endringer**. La et signal stå tomt for ingen grense.
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### Angi hastighetsgrensene, hvis du trenger dem
 
@@ -201,7 +203,7 @@ For å bli varslet ved 90 % av prosjektets loggbudsjett oppretter du en målings
 ## Feilsøking
 
 :::details En collector logger 403 for eksportene sine
-Prosjektets eller nøkkelens daglige budsjett for det signalet er brukt opp, og collectoren forkaster det den ikke kan sende, til budsjettet tilbakestilles. Se **Brukt i dag** på siden Forbruk. Be instansadministratoren om å øke prosjektets budsjett, eller send mindre: et drop-filter hjelper ikke her, siden det fjerner telemetri etter at den er telt.
+Prosjektets eller nøkkelens daglige budsjett for det signalet er brukt opp, og collectoren forkaster det den ikke kan sende, til budsjettet tilbakestilles. Se **Brukt i dag** på siden Forbruk. Be instansadministratoren om å øke prosjektets budsjett, send mindre, eller legg til et drop-filter, slik at unødvendige poster ikke lagres.
 :::
 
 :::details Telemetrien til et team sluttet å komme inn, og ingen avsender logger en feil
@@ -213,7 +215,7 @@ Den sender raskere enn en hastighetsgrense tillater. Den prøver på nytt etter 
 :::
 
 :::details Brukt i dag er mer enn siden Telemetriforbruk viser
-Et budsjett teller telemetri etter hvert som den kommer inn, dekomprimert, inkludert det drop-filtre fjerner senere. Siden Forbruk teller det som ble lagret, dagen etter.
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details Budsjettene sier at dagens tellinger ikke kunne leses

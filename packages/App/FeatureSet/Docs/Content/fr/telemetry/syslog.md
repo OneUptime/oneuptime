@@ -74,7 +74,7 @@ Envoyez une charge utile JSON avec un tableau `messages`. Les formats RFC 5424 e
 | Un objet JSON avec un seul `message` | `Content-Type: application/json`. Une valeur sur plusieurs lignes est lue comme plusieurs messages. |
 | Des messages séparés par des sauts de ligne | Compressés avec gzip, et envoyés avec `Content-Encoding: gzip`. |
 
-Un corps en texte brut qui n'est pas compressé avec gzip n'est pas lu, et la requête est refusée avec `400`. Un corps compressé avec gzip est toujours lu comme des messages séparés par des sauts de ligne : ne compressez donc pas un corps JSON. Gardez chaque requête sous 1 Mo : l'ingress de OneUptime ne relève pas la limite par défaut de nginx sur la taille du corps pour ce point de terminaison.
+Un corps en texte brut qui n'est pas compressé avec gzip n'est pas lu, et la requête est refusée avec `400`. Un corps compressé avec gzip est toujours lu comme des messages séparés par des sauts de ligne : ne compressez donc pas un corps JSON. Gardez chaque requête sous 50 Mo, le maximum qu'accepte OneUptime sur ce point de terminaison.
 
 ## Envoyer un message de test
 
@@ -86,7 +86,7 @@ curl \
   -H "x-oneuptime-service-name: production-web" \
   -d '{
     "messages": [
-      "<34>1 2025-03-02T14:48:05.003Z web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
+      "<34>1 - web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
     ]
   }'
 ```
@@ -197,6 +197,7 @@ OneUptime ajoute automatiquement les attributs suivants à chaque entrée de log
 | `syslog.structured.raw` | Les données structurées RFC 5424, telles qu'envoyées | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Chaque paramètre des données structurées, aplati | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | Le message d'origine, pour la traçabilité | la ligne entière |
+| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
 
 Ces attributs deviennent consultables dans l'explorateur **Produits → Journaux** — par exemple `@syslog.severity.name:error` ou `@syslog.hostname:web-01`. Voir [Syntaxe de recherche](/docs/telemetry/search-syntax).
 
@@ -214,6 +215,8 @@ Le message lui-même reste dans le corps du log. Un message au format d'un const
 | Aucune priorité dans le message | — | `Unspecified` |
 
 Un message sans horodatage est stocké avec l'heure à laquelle OneUptime l'a reçu.
+
+An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
 
 ### Service
 

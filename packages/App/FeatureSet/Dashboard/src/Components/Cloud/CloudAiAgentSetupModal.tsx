@@ -132,7 +132,7 @@ import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/Fo
 import Icon from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
-import { APP_API_URL, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
+import { APP_API_URL, AppVersion, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -557,6 +557,8 @@ const CloudAiAgentSetupModal: FunctionComponent<ComponentProps> = (
     agentKey,
     cloudAccountId: props.cloudAccountId.toString(),
     accountId: props.accountId,
+    // The agent runs the release this OneUptime runs (#13276).
+    serverVersion: AppVersion,
   });
   const protectedProblem: CloudAiAgentProtectedTargetsProblem | null =
     getProtectedTargetsProblem({
@@ -621,6 +623,7 @@ const CloudAiAgentSetupModal: FunctionComponent<ComponentProps> = (
           choices,
           oneuptimeUrl,
           keys: usableOrganizationKeys,
+          serverVersion: AppVersion,
         });
 
       organizationProblem =
@@ -692,6 +695,7 @@ const CloudAiAgentSetupModal: FunctionComponent<ComponentProps> = (
     CLOUD_AI_AGENT_ELSEWHERE_TEXTS[props.provider];
   const elsewhereNames: Record<string, string> = getCloudAiAgentElsewhereValues(
     props.provider,
+    AppVersion,
   );
   const elsewhereImage: string = elsewhereNames["image"] || "";
   const elsewhereWriteSlots: Record<string, ReactElement> = {};

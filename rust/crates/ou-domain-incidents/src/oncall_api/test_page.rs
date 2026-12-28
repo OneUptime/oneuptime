@@ -1,0 +1,921 @@
+//! `OnCallTestPageAPI` (including Fire Drills).
+
+use super::test_page_result::{names_of_people, severity_name_of, tested_kind_of, TestPageSummary};
+use super::*;
+use crate::call_keypad::record_acknowledgement;
+use crate::escalation::direct_page::DIRECT_PAGE_PAGING_STARTED_MESSAGE;
+use crate::escalation::{
+    page_not_sent_message, TestRun, TEST_PAGE_REACHED_NOBODY_MESSAGE, TEST_PAGE_SENT_TO_ONE_MESSAGE,
+};
+use crate::fire_drill::{fire_drill_failure_record, fire_drill_policy_too_soon_message};
+use crate::state::DispatchPageOutcome;
+use ou_db_pg::{find_table, DbError};
+use request::{person_sent, policy_sent, TestedPage};
+use serde_json::Map;
+
+pub(super) mod request;
+
+/// Valkey/cache namespaces and windows for on-call test page rate limits
+/// (`OnCallTestPageService.ts` / `OnCallTestPage.ts`, `#16604`).
+const PERSON_LIMIT_NAMESPACE: &str = "oncall-test-page-person";
+const POLICY_LIMIT_NAMESPACE: &str = "oncall-test-page-policy";
+const PROJECT_LIMIT_NAMESPACE: &str = "oncall-test-page-project";
+const PERSON_LIMIT_INTERVAL_SECS: u64 = 120;
+const POLICY_LIMIT_INTERVAL_SECS: u64 = 300;
+const PROJECT_LIMIT_PER_HOUR: u64 = 20;
+const PROJECT_LIMIT_WINDOW_SECS: u64 = 3600;
+
+/// Refusal when a person was already sent a test page inside their 2-minute window
+/// (`getOnCallTestPagePersonTooSoonMessage(120)`).
+const ON_CALL_TEST_PAGE_PERSON_TOO_SOON_MESSAGE: &str =
+    "A test page was sent to this person a moment ago. Wait 2 minutes, then send another.";
+
+/// Refusal when a policy was already tested inside its 5-minute window
+/// (`getOnCallTestPagePolicyTooSoonMessage(300)`).
+const ON_CALL_TEST_PAGE_POLICY_TOO_SOON_MESSAGE: &str =
+    "This policy was tested a moment ago. Wait 5 minutes, then test it again.";
+
+/// Refusal when the project has reached its 20/hour test page limit
+/// (`ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE`).
+const ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE: &str =
+    "This project has sent 20 test pages in the last hour, the most it may. Try again later.";
+
+/// Fail-closed refusal when the shared cache cannot be read or written
+/// (`ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE`).
+const ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE: &str =
+    "Test pages can't be sent right now, because OneUptime can't check how often they are sent. Try again in a minute.";
+
+struct TestPageLimitKey<'a> {
+    namespace: &'a str,
+    id: &'a str,
+    interval_secs: u64,
+    too_soon_message: &'a str,
+}
+
+/// Claims the window of each of `keys` and as many of the test pages that the project may send this
+/// hour, all of them or none (Node's `OnCallTestPageService.claimLimitsOfEach`, #16604). Where the
+/// shared cache cannot be asked, no test page goes out.
+async fn claim_test_page_limits(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    keys: &[TestPageLimitKey<'_>],
+    now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let refusal = |why: &str| DomainError::TooManyRequests(why.to_string());
+    let cache = (state.atomic_cache_backend())
+        .ok_or_else(|| refusal(ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE))?;
+    let mut windows: Vec<(String, String)> = Vec::with_capacity(keys.len());
+    let refused = match claim_each(cache.as_ref(), project_id, keys, now, &mut windows).await {
+        Ok(None) => return Ok(()),
+        Ok(Some(why)) => why,
+        Err(error) => {
+            tracing::error!(project_id, %error, "Could not read how often test pages are sent");
+            ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE
+        }
+    };
+    for (window, token) in &windows {
+        if let Err(error) = cache.delete_if_value(window, token).await {
+            tracing::error!(window, %error, "Could not hand back the window of a test page");
+        }
+    }
+    Err(refusal(refused))
+}
+
+/// Claims what [`claim_test_page_limits`] does, and notes in `windows` each window that it asks for
+/// and the token that it holds it by. The words that refuse the test pages, if they may not go out.
+async fn claim_each<'a>(
+    cache: &dyn ou_cache::AtomicCacheBackend,
+    project_id: &str,
+    keys: &[TestPageLimitKey<'a>],
+    now: DateTime<Utc>,
+    windows: &mut Vec<(String, String)>,
+) -> Result<Option<&'a str>, ou_cache::CacheError> {
+    let project = project_id.to_lowercase();
+    for key in keys {
+        let window = format!("{}-{project}:{}", key.namespace, key.id.to_lowercase());
+        if windows.iter().any(|(claimed, _)| *claimed == window) {
+            continue;
+        }
+        let token = Uuid::new_v4().to_string();
+        windows.push((window.clone(), token.clone()));
+        let interval = StdDuration::from_secs(key.interval_secs);
+        if !cache.set_if_absent(&window, token, interval).await? {
+            return Ok(Some(key.too_soon_message));
+        }
+    }
+    if windows.is_empty() {
+        return Ok(None);
+    }
+    let hour = now.timestamp().div_euclid(PROJECT_LIMIT_WINDOW_SECS as i64);
+    let counted = cache
+        .increment_if_below(
+            &format!("{PROJECT_LIMIT_NAMESPACE}-{project}:{hour}"),
+            windows.len() as u64,
+            PROJECT_LIMIT_PER_HOUR,
+            StdDuration::from_secs(PROJECT_LIMIT_WINDOW_SECS),
+        )
+        .await?;
+    Ok((counted.is_none()).then_some(ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE))
+}
+
+/// Ensures `target_uid` is an accepted member of `project_id`
+/// (`OnCallTestPageService.assertIsProjectMember`, `#16601`).
+pub(super) async fn assert_target_is_project_member(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    target_uid: &str,
+) -> Result<(), DomainError> {
+    if let Some(members) = state
+        .oncall_store
+        .find_accepted_project_member_ids(project_id, &[target_uid.to_string()])
+        .await?
+    {
+        if !members.contains(&target_uid.to_lowercase()) {
+            return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
+        }
+    }
+    Ok(())
+}
+
+// ============================================================================
+// 8. OnCallTestPageAPI (incl. Fire Drills)
+// ============================================================================
+
+/// Canonical `OnCallPageChannel` display label from a method type or column name.
+pub(super) fn canonical_page_channel(raw: &str) -> Option<&'static str> {
+    let compact: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match compact.as_str() {
+        "email" | "useremailid" => Some("Email"),
+        "sms" | "usersmsid" => Some("SMS"),
+        "call" | "phone" | "usercallid" => Some("Call"),
+        "push" | "userpushid" => Some("Push"),
+        "whatsapp" | "userwhatsappid" => Some("WhatsApp"),
+        "telegram" | "usertelegramid" => Some("Telegram"),
+        "slack" | "userslackid" => Some("Slack"),
+        "microsoftteams" | "teams" | "usermicrosoftteamsid" => Some("Microsoft Teams"),
+        "mattermost" | "usermattermostid" => Some("Mattermost"),
+        "webhook" | "userwebhookid" => Some("Webhook"),
+        "customchannel" | "customnotificationchannelid" => Some("Custom Channel"),
+        _ => None,
+    }
+}
+
+/// Whether a test page on `channel` can be acknowledged from the message itself
+/// (`ON_CALL_TEST_PAGE_ACKNOWLEDGEABLE_CHANNELS`).
+pub(super) fn can_acknowledge_test_page_channel(channel: &str) -> bool {
+    matches!(
+        channel,
+        "Call" | "SMS" | "Telegram" | "Push" | "Email" | "Slack" | "Microsoft Teams" | "Mattermost"
+    )
+}
+
+/// Whether the caller may act on a member other than themselves - send them a test page, or
+/// read what one would send them (`OnCallTestPageService.assertMaySendToMember`).
+pub(super) fn assert_may_act_on_member(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    if holds_any_permission(props, project_id, ACT_ON_MEMBER_PERMS) {
+        return Ok(());
+    }
+    Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()))
+}
+
+/// The policy a test is of, for a caller who may test it: who may edit it, asked before the
+/// policy is read, and a policy of the caller's own project - one of another project and none
+/// at all are answered alike - with per-policy label allow/block, `Owned` scope, and unpaid
+/// subscription checks enforced through `PgService::find_one_updatable_by_id`
+/// (`TestSendAccess.assertMaySendTestOfSetting`, `#16604`).
+pub(super) async fn policy_to_test(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    policy_id: &str,
+    refusal: &str,
+) -> Result<OnCallPolicyRecord, DomainError> {
+    if props.is_subscription_unpaid && !props.is_root && !props.is_master_admin {
+        return Err(DomainError::NotAuthorized(
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
+    if !holds_any_permission(props, project_id, POLICY_EDIT_PERMS) {
+        return Err(DomainError::NotAuthorized(refusal.to_string()));
+    }
+    let pol = state
+        .oncall_store
+        .get_policy(policy_id)
+        .await?
+        .filter(|p| p.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()))?;
+
+    if let Some(service) = state.record_service() {
+        if let (Some(table), Ok(policy_uuid)) = (
+            find_table("OnCallDutyPolicy"),
+            Uuid::parse_str(pol.id.as_str()),
+        ) {
+            let mut caller_props = props.clone();
+            caller_props.tenant_id = Some(project_id.to_string());
+            caller_props.is_multi_tenant_request = false;
+            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+            match service
+                .find_one_updatable_by_id(table, policy_uuid, &select, &caller_props)
+                .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(DbError::BadData(_)) | Err(DbError::NotFound(_)) => {
+                    return Err(DomainError::NotAuthorized(refusal.to_string()));
+                }
+                Err(DbError::NotAuthorized(msg)) => {
+                    if caller_props.is_subscription_unpaid {
+                        return Err(DomainError::NotAuthorized(msg));
+                    }
+                    return Err(DomainError::NotAuthorized(refusal.to_string()));
+                }
+                Err(other) => return Err(DomainError::from(other)),
+            }
+        }
+    }
+
+    Ok(pol)
+}
+
+pub(super) async fn test_page_person(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let target_uid = person_sent(&body)?.unwrap_or_else(|| caller_id.clone());
+    if target_uid != caller_id {
+        assert_may_act_on_member(&props, &project_id)?;
+    }
+    let tested = TestedPage::read(&state, &project_id, &body).await?;
+    assert_target_is_project_member(&state, &project_id, &target_uid).await?;
+
+    let now = state.clock.now();
+    claim_test_page_limits(
+        &state,
+        &project_id,
+        &[TestPageLimitKey {
+            namespace: PERSON_LIMIT_NAMESPACE,
+            id: &target_uid,
+            interval_secs: PERSON_LIMIT_INTERVAL_SECS,
+            too_soon_message: ON_CALL_TEST_PAGE_PERSON_TOO_SOON_MESSAGE,
+        }],
+        now,
+    )
+    .await?;
+    let exec_id = Uuid::now_v7().to_string();
+    let user_log_id = Uuid::now_v7().to_string();
+    let line_id = Uuid::now_v7().to_string();
+
+    // The run, paging (`OnCallDutyPolicyExecutionLogService.startTestPage`).
+    let mut run = ExecutionLogRecord {
+        id: exec_id.clone(),
+        project_id: project_id.clone(),
+        on_call_duty_policy_id: String::new(),
+        record_kind: TriggeredRecordKind::TestPage,
+        record_id: exec_id.clone(),
+        trigger_title: String::new(),
+        status: OnCallDutyPolicyStatus::Started,
+        status_message: DIRECT_PAGE_PAGING_STARTED_MESSAGE.to_string(),
+        last_executed_escalation_rule_order: 0,
+        last_executed_escalation_rule_id: None,
+        last_escalation_rule_executed_at: Some(now),
+        execute_next_escalation_rule_in_minutes: 0,
+        executed_policy_repeats: 0,
+        user_notification_event_count: 0,
+        wait_until: None,
+        acknowledged_by_user_id: None,
+        acknowledged_at: None,
+        created_at: now,
+        passed_on_user_ids: Vec::new(),
+        is_test_page: true,
+        test_page_record_kind: Some(tested.kind.as_str().to_string()),
+        test_page_severity_id: Some(tested.severity_id),
+        started_by_user_id: Some(caller_id.clone()),
+        walks_escalation: false,
+        is_observer_page: false,
+        triggered_by_workflow_id: None,
+        triggered_by_workflow_name: None,
+        triggered_by_user_id: None,
+        page_again_number: 0,
+    };
+    state.oncall_store.upsert_execution_log(run.clone()).await?;
+
+    // The run's line that pages the person, then their page, as Node writes them; then the
+    // dispatcher, which finds the page and sends it (`startUserNotificationRuleExecution`).
+    state
+        .oncall_store
+        .add_execution_log_timeline(ExecutionLogTimelineRecord {
+            id: line_id.clone(),
+            execution_log_id: exec_id.clone(),
+            project_id: project_id.clone(),
+            on_call_duty_policy_id: String::new(),
+            escalation_rule_id: None,
+            escalation_rule_order: None,
+            alerted_user_id: Some(target_uid.clone()),
+            team_id: None,
+            schedule_id: None,
+            is_next_in_rotation: false,
+            overrided_by_user_id: None,
+            status: "Executing".to_string(),
+            status_message: SENDING_NOTIFICATION_TO_USER_MESSAGE.to_string(),
+            is_skipped: false,
+            created_at: now,
+        })
+        .await?;
+    state
+        .oncall_store
+        .upsert_user_on_call_log(UserOnCallLogRecord {
+            id: user_log_id.clone(),
+            project_id: project_id.clone(),
+            user_id: target_uid.clone(),
+            execution_log_id: exec_id.clone(),
+            escalation_rule_id: None,
+            record_kind: TriggeredRecordKind::TestPage,
+            record_id: exec_id.clone(),
+            status: UserNotificationExecutionStatus::Scheduled,
+            merged_into_user_on_call_log_id: None,
+            status_message: Some(PAGE_SCHEDULED_MESSAGE.to_string()),
+            seen_at: None,
+            acknowledged_at: None,
+            created_at: now,
+            updated_at: now,
+        })
+        .await?;
+    let outcome = state
+        .notification_dispatcher
+        .dispatch_page_outcome(&project_id, &exec_id, &target_uid, "")
+        .await?;
+    let delivered = outcome.is_reached();
+
+    // What the run comes to: paging the person, or - the page not sent - reaching nobody,
+    // with the person's line saying why. One that starts later says so once it does.
+    if delivered {
+        if outcome != DispatchPageOutcome::StartsLater {
+            state.escalation_engine.mark_line_sent(&line_id).await?;
+        }
+        run.status = OnCallDutyPolicyStatus::Executing;
+        run.status_message = TEST_PAGE_SENT_TO_ONE_MESSAGE.to_string();
+        run.user_notification_event_count = 1;
+    } else {
+        let not_sent = page_not_sent_message(None);
+        state
+            .escalation_engine
+            .end_page_not_sent(&user_log_id, &line_id, &not_sent, now)
+            .await?;
+        run.status = OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified;
+        run.status_message = TEST_PAGE_REACHED_NOBODY_MESSAGE.to_string();
+    }
+    state.oncall_store.upsert_execution_log(run).await?;
+
+    // The page's notification the dispatcher wrote, if any: what its links answer.
+    let message_id = state
+        .oncall_store
+        .list_notifications_of_run(&exec_id)
+        .await?
+        .into_iter()
+        .find(|message| {
+            message
+                .user_on_call_log_id
+                .eq_ignore_ascii_case(&user_log_id)
+        })
+        .map(|message| message.id);
+
+    state.notify_test_page_sent(
+        &project_id,
+        &exec_id,
+        &caller_id,
+        if target_uid.eq_ignore_ascii_case(&caller_id) {
+            "Self"
+        } else {
+            "Member"
+        },
+        tested.kind.as_str(),
+    );
+
+    Ok(json_no_cache(&json!({
+        "executionLogId": exec_id,
+        "pagedCount": u8::from(delivered),
+        "userOnCallLogTimelineId": message_id,
+        "userId": target_uid,
+    })))
+}
+
+pub(super) async fn test_page_policy(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let pid = policy_sent(&body)?
+        .ok_or_else(|| DomainError::BadData("policyId is required.".to_string()))?;
+    let pol = policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
+    let tested = TestedPage::read(&state, &project_id, &body).await?;
+    claim_test_page_limits(
+        &state,
+        &project_id,
+        &[TestPageLimitKey {
+            namespace: POLICY_LIMIT_NAMESPACE,
+            id: &pol.id,
+            interval_secs: POLICY_LIMIT_INTERVAL_SECS,
+            too_soon_message: ON_CALL_TEST_PAGE_POLICY_TOO_SOON_MESSAGE,
+        }],
+        state.clock.now(),
+    )
+    .await?;
+    let (log, outcome) = state
+        .escalation_engine
+        .start_test_execution_with_options(
+            StartExecutionRequest {
+                project_id: project_id.clone(),
+                on_call_duty_policy_id: pol.id,
+                record_kind: TriggeredRecordKind::TestPage,
+                record_id: Uuid::new_v4().to_string(),
+                trigger_title: String::new(),
+                is_test_page: true,
+            },
+            body.get("walksEscalation") == Some(&Value::Bool(true)),
+            TestRun {
+                kind: tested.kind,
+                severity_id: Some(tested.severity_id),
+                sent_by_user_id: Some(caller_id.clone()),
+            },
+        )
+        .await?;
+    let kind = tested.kind.as_str();
+    state.notify_test_page_sent(&project_id, &log.id, &caller_id, "Policy", kind);
+
+    Ok(json_no_cache(&json!({
+        "executionLogId": log.id,
+        "status": outcome.status,
+        "pagedUserIds": outcome.paged_user_ids,
+    })))
+}
+
+/// Reads a monitor's failures and the on-call policies each failure pages from "When this goes
+/// down" (`WhoIsToldService.getForMonitor`), as the caller may read it: a drill offers what the
+/// card shows, and nothing the card keeps from them. Policies are never taken from the request
+/// payload. A store in memory, as tests have one, has no card: its drills are read from the
+/// monitor's criteria and the project's on-call rules.
+pub(super) async fn read_monitor_who_is_told(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    monitor_id: &str,
+) -> Result<WhoIsToldResult, DomainError> {
+    if state.incidents_store.pg_pool().is_some() {
+        let told = monitor_who_is_told(state, props, project_id, monitor_id).await?;
+        return serde_json::from_value(told).map_err(|error| {
+            DomainError::Internal(format!(
+                "A fire drill could not read who the monitor tells: {error}"
+            ))
+        });
+    }
+    let monitor = state
+        .incidents_store
+        .get_monitor(monitor_id)
+        .await?
+        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor not found.".to_string()))?;
+
+    let policies = state.oncall_store.list_policies(project_id).await?;
+    let policy_names: HashMap<String, String> = policies
+        .into_iter()
+        .map(|p| (p.id.to_lowercase(), p.name))
+        .collect();
+    let can_read_policies = ONCALL_POLICY_READ.is_held(props, project_id);
+
+    let (incident_sevs, alert_sevs) = state
+        .incidents_store
+        .list_project_severities(project_id)
+        .await?;
+    let default_incident_sev_id = incident_sevs.first().map(|(id, _)| id.as_str());
+    let default_alert_sev_id = alert_sevs.first().map(|(id, _)| id.as_str());
+    let incident_sev_names: HashMap<String, String> = incident_sevs
+        .iter()
+        .map(|(id, name)| (id.to_lowercase(), name.clone()))
+        .collect();
+    let alert_sev_names: HashMap<String, String> = alert_sevs
+        .iter()
+        .map(|(id, name)| (id.to_lowercase(), name.clone()))
+        .collect();
+
+    let incident_rules = state
+        .oncall_store
+        .list_on_call_rules(project_id, OnCallRuleKind::Incident)
+        .await?;
+    let alert_rules = state
+        .oncall_store
+        .list_on_call_rules(project_id, OnCallRuleKind::Alert)
+        .await?;
+
+    let ctx = MonitorWhoIsToldContext {
+        policy_names: &policy_names,
+        can_read_policies,
+        incident_severity_names: &incident_sev_names,
+        default_incident_severity_id: default_incident_sev_id,
+        alert_severity_names: &alert_sev_names,
+        default_alert_severity_id: default_alert_sev_id,
+        incident_on_call_rules: &incident_rules,
+        alert_on_call_rules: &alert_rules,
+    };
+    Ok(build_who_is_told_from_monitor(&monitor, &ctx))
+}
+
+/// `POST /on-call-test-page/fire-drill/preview`: derives the monitor's drillable failures and
+/// their policies from the monitor's criteria and project rules via `fire_drill.rs` (`#13876`),
+/// marking each policy with whether the caller may test it (`mayTest`) and resolving first-level
+/// and escalation-walk targets only for policies the caller may test.
+pub(super) async fn fire_drill_preview(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let props = resolve_auth(&state, &headers).await?;
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
+    // `WhoIsToldService.getForMonitor`: the monitor is read with the caller's props.
+    MONITOR_READ.assert_held(&props, &project_id, "read")?;
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let mid = read_object_id(body.get("monitorId"), "monitorId")?;
+    let requested_key = read_fire_drill_event_key(body.get("eventKey"));
+
+    let who_is_told = read_monitor_who_is_told(&state, &props, &project_id, &mid).await?;
+    let failures = fire_drill_failures(&who_is_told);
+    let failure = failure_to_preview(&failures, requested_key.as_deref())?;
+    let severity_id = fire_drill_severity_id(failure.event)?;
+
+    let project_policies: HashMap<String, OnCallPolicyRecord> = state
+        .oncall_store
+        .list_policies(&project_id)
+        .await?
+        .into_iter()
+        .map(|p| (p.id.to_lowercase(), p))
+        .collect();
+    let mut allowed_policy_ids: HashSet<String> = HashSet::new();
+    for PolicyToTest { policy, .. } in failure.event.policies_to_test() {
+        if policy_to_test(
+            &state,
+            &props,
+            &project_id,
+            &policy.id,
+            ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
+        )
+        .await
+        .is_ok()
+        {
+            allowed_policy_ids.insert(policy.id.to_lowercase());
+        }
+    }
+    let annotated = fire_drill_policies(failure.event, &mut |pid| {
+        allowed_policy_ids.contains(&pid.to_lowercase())
+    });
+
+    let test =
+        TestPreview::read(&state, &project_id, &caller_id, Some(severity_id.as_str())).await?;
+    let mut policy_previews = Vec::with_capacity(annotated.len());
+    let mut total_first_channels: Vec<String> = Vec::new();
+    let mut total_walk_channels: Vec<String> = Vec::new();
+    for entry in annotated {
+        let policy = project_policies
+            .get(&entry.policy_id.to_lowercase())
+            .filter(|_| entry.may_test);
+        let mut shown = json!({
+            "policyId": entry.policy_id,
+            "policyName": entry.policy_name,
+            "recordKind": entry.record_kind,
+            "mayTest": policy.is_some(),
+        });
+        if let Some(policy) = policy {
+            let preview = test.policy(policy, entry.record_kind).await?;
+            total_first_channels.extend(preview.first_channels);
+            total_walk_channels.extend(preview.walk_channels);
+            shown["preview"] = preview.shown;
+        }
+        policy_previews.push(shown);
+    }
+
+    let events: Vec<_> = failures.iter().map(fire_drill_event).collect();
+    Ok(json_no_cache(&json!({
+        "monitorId": mid,
+        "monitorName": who_is_told.monitor_name,
+        "events": events,
+        "eventKey": failure.key,
+        "policies": policy_previews,
+        "cost": test.cost(&total_first_channels),
+        "walkCost": test.cost(&total_walk_channels),
+    })))
+}
+
+/// `POST /on-call-test-page/fire-drill/start`: reads the monitor's failures afresh from its
+/// criteria (`WhoIsToldService.getForMonitor` + `fire_drill.rs`, `#13876`), verifies the caller
+/// may test EVERY policy the failure pages (all-or-nothing), and starts one test run per policy
+/// honouring `walksEscalation`.
+pub(super) async fn fire_drill_start(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let mid = read_object_id(body.get("monitorId"), "monitorId")?;
+    let event_key = read_fire_drill_event_key(body.get("eventKey")).ok_or_else(|| {
+        DomainError::BadData(ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE.to_string())
+    })?;
+    let walks_escalation = body
+        .get("walksEscalation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    MONITOR_READ.assert_held(&props, &project_id, "read")?;
+
+    let who_is_told = read_monitor_who_is_told(&state, &props, &project_id, &mid).await?;
+    let failures = fire_drill_failures(&who_is_told);
+    let failure = failure_to_start(&failures, &event_key)?;
+    let severity_id = fire_drill_severity_id(failure.event)?;
+
+    // Every policy may be tested before any is: a drill never pages some of its policies and
+    // is refused the rest.
+    let to_test = failure.event.policies_to_test();
+    let mut policies = Vec::with_capacity(to_test.len());
+    for PolicyToTest { policy, .. } in &to_test {
+        policies.push(
+            policy_to_test(
+                &state,
+                &props,
+                &project_id,
+                &policy.id,
+                ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
+            )
+            .await?,
+        );
+    }
+
+    let too_soon: Vec<String> = to_test
+        .iter()
+        .map(|PolicyToTest { policy, .. }| {
+            fire_drill_policy_too_soon_message(&policy.name, POLICY_LIMIT_INTERVAL_SECS as f64)
+        })
+        .collect();
+    let limit_keys: Vec<TestPageLimitKey<'_>> = policies
+        .iter()
+        .zip(&too_soon)
+        .map(|(pol, too_soon_message)| TestPageLimitKey {
+            namespace: POLICY_LIMIT_NAMESPACE,
+            id: pol.id.as_str(),
+            interval_secs: POLICY_LIMIT_INTERVAL_SECS,
+            too_soon_message,
+        })
+        .collect();
+    claim_test_page_limits(&state, &project_id, &limit_keys, state.clock.now()).await?;
+
+    let mut exec_ids = Vec::with_capacity(policies.len());
+    let mut runs = Vec::with_capacity(policies.len());
+    for (pol, PolicyToTest { kind, .. }) in policies.into_iter().zip(to_test) {
+        let (log, _) = state
+            .escalation_engine
+            .start_test_execution_with_options(
+                StartExecutionRequest {
+                    project_id: project_id.clone(),
+                    on_call_duty_policy_id: pol.id.clone(),
+                    record_kind: TriggeredRecordKind::TestPage,
+                    record_id: mid.clone(),
+                    trigger_title: String::new(),
+                    is_test_page: true,
+                },
+                walks_escalation,
+                TestRun {
+                    kind,
+                    severity_id: Some(severity_id.clone()),
+                    sent_by_user_id: Some(caller_id.clone()),
+                },
+            )
+            .await?;
+        state.notify_test_page_sent(&project_id, &log.id, &caller_id, "Policy", kind.as_str());
+        runs.push(json!({
+            "policyId": pol.id,
+            "policyName": pol.name,
+            "recordKind": kind,
+            "executionLogId": log.id,
+        }));
+        exec_ids.push(log.id);
+    }
+
+    let kept = fire_drill_failure_record(failure);
+    let drill = FireDrillRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        monitor_id: mid,
+        event_key,
+        criteria_name: kept.criteria_name,
+        declared_after_minutes: kept.declared_after_minutes,
+        started_by_user_id: caller_id,
+        started_at: state.clock.now(),
+        execution_log_ids: exec_ids,
+    };
+    state.oncall_store.add_fire_drill(drill.clone()).await?;
+    Ok(json_no_cache(&json!({
+        "fireDrillId": drill.id,
+        "runs": runs,
+        "walksEscalation": walks_escalation,
+        "id": drill.id,
+        "projectId": drill.project_id,
+        "monitorId": drill.monitor_id,
+        "eventKey": drill.event_key,
+        "startedByUserId": drill.started_by_user_id,
+        "startedAt": drill.started_at,
+        "executionLogIds": drill.execution_log_ids,
+    })))
+}
+
+/// `GET /on-call-test-page/fire-drill/last/:monitorId`: the monitor's last drill
+/// (`OnCallFireDrillHistoryService.getLast`), for who may read the monitor and every one of the
+/// drill's tests in its policy's execution logs. None for anybody else.
+pub(super) async fn fire_drill_last(
+    State(state): State<Arc<IncidentsDomainState>>,
+    Path(monitor_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, DomainError> {
+    let props = resolve_auth(&state, &headers).await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let mid = parse_uuid(&monitor_id, "Invalid monitor ID.")?;
+    read_monitor_as_caller(&state, &props, &project_id, &mid).await?;
+    let Some(last) = state
+        .oncall_store
+        .get_last_fire_drill(&project_id, &mid)
+        .await?
+    else {
+        return Ok(json_no_cache(&json!({ "fireDrill": null })));
+    };
+    // A drill with one test the reader may not read is not shown to them at all: without it
+    // the rest would say that all is well.
+    let readable_tests = find_readable_ids_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "OnCallDutyPolicyExecutionLog",
+        &last.execution_log_ids,
+    )
+    .await?;
+    if !last
+        .execution_log_ids
+        .iter()
+        .all(|id| readable_tests.contains(&id.to_lowercase()))
+    {
+        return Ok(json_no_cache(&json!({ "fireDrill": null })));
+    }
+    let store = &state.oncall_store;
+    let mut tests = Vec::with_capacity(last.execution_log_ids.len());
+    for id in &last.execution_log_ids {
+        tests.extend(store.get_execution_log(id).await?);
+    }
+    let acknowledged_by = tests
+        .iter()
+        .map(|test| test.acknowledged_by_user_id.as_deref());
+    let named = acknowledged_by.chain([Some(last.started_by_user_id.as_str())]);
+    let mut people = names_of_people(store.as_ref(), named).await;
+    let mut runs = Vec::with_capacity(tests.len());
+    for test in &tests {
+        let messages = store.list_page_messages(test).await?;
+        runs.push(TestPageSummary::of(&state, test, &messages, &people).await?);
+    }
+    let starter_name = people
+        .remove(&last.started_by_user_id.to_lowercase())
+        .unwrap_or_default();
+    let mut failure = json!({ "criteriaName": last.criteria_name });
+    if let Some(first) = tests.first() {
+        // The first may have tested a policy that only the episode of the failure pages.
+        failure["recordKind"] = json!(tested_kind_of(first).records());
+        failure["severityName"] = json!(severity_name_of(&state, first).await?);
+    }
+    if let Some(minutes) = last.declared_after_minutes {
+        failure["declaredAfterMinutes"] = json!(minutes);
+    }
+    Ok(json_no_cache(&json!({
+        "fireDrill": {
+            "fireDrillId": last.id,
+            "id": last.id,
+            "projectId": last.project_id,
+            "monitorId": last.monitor_id,
+            "eventKey": last.event_key,
+            "startedByUserId": last.started_by_user_id,
+            "startedByName": starter_name,
+            "startedAt": last.started_at,
+            "walksEscalation": tests.iter().any(|test| test.walks_escalation),
+            "failure": failure,
+            "runs": runs,
+            "executionLogIds": last.execution_log_ids,
+        }
+    })))
+}
+
+/// What a message that is not the caller's own of a test page is answered with
+/// (`OnCallTestPageService.ts`, `ON_CALL_TEST_PAGE_MESSAGE_NOT_FOUND_MESSAGE`): somebody
+/// else's message, another project's, a real page's and none at all alike, so nobody learns
+/// of a message that is not theirs.
+pub(super) const TEST_PAGE_MESSAGE_NOT_FOUND: &str = "This test page was not found. It may have been sent to you in another project, or to somebody else.";
+
+/// The signed-in person's own message of a test page, in the project the request names, and
+/// its run (`OnCallTestPageService.readOwnTestPageMessage`).
+pub(super) async fn read_own_test_page_message(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    user_id: &str,
+    raw_id: &str,
+) -> Result<(UserOnCallLogTimelineRecord, ExecutionLogRecord), DomainError> {
+    let id = parse_uuid(raw_id, "userOnCallLogTimelineId is required.")?;
+    let not_found = || DomainError::BadData(TEST_PAGE_MESSAGE_NOT_FOUND.to_string());
+    let message = state
+        .oncall_store
+        .get_user_on_call_log_timeline(&id)
+        .await?
+        .filter(|message| {
+            message.project_id.eq_ignore_ascii_case(project_id)
+                && message.user_id.eq_ignore_ascii_case(user_id)
+        })
+        .ok_or_else(not_found)?;
+    let run = state
+        .oncall_store
+        .get_execution_log(&message.execution_log_id)
+        .await?
+        .filter(|run| run.is_test_page)
+        .ok_or_else(not_found)?;
+    Ok((message, run))
+}
+
+/// Whether the person acknowledged the test page already, from this message or another of
+/// theirs (`OnCallTestPageAcknowledge.isAnswered`).
+pub(super) async fn is_test_page_answered(
+    state: &IncidentsDomainState,
+    message: &UserOnCallLogTimelineRecord,
+) -> Result<bool, DomainError> {
+    Ok(state
+        .oncall_store
+        .list_notifications_of_run(&message.execution_log_id)
+        .await?
+        .iter()
+        .any(|m| m.user_id == message.user_id && m.acknowledged_at.is_some()))
+}
+
+/// `GET /on-call-test-page/acknowledge/:id`: whether the signed-in person acknowledged their
+/// own test page already, as the On-Call app's test page screen asks when it opens.
+pub(super) async fn test_page_acknowledge_get(
+    State(state): State<Arc<IncidentsDomainState>>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, DomainError> {
+    let props = resolve_auth(&state, &headers).await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let (message, _run) =
+        read_own_test_page_message(&state, &project_id, &user_id, &item_id).await?;
+    let is_acknowledged = is_test_page_answered(&state, &message).await?;
+    Ok(json_no_cache(&json!({ "isAcknowledged": is_acknowledged })))
+}
+
+/// `POST /on-call-test-page/acknowledge/:id`: acknowledges the signed-in person's own test
+/// page, on a credential that may make changes (`TestSendAccess.getCaller`), and answers
+/// `{ answer }` as `OnCallTestPageAcknowledge` does.
+pub(super) async fn test_page_acknowledge_post(
+    State(state): State<Arc<IncidentsDomainState>>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, DomainError> {
+    let props = resolve_auth(&state, &headers).await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
+    let (message, run) =
+        read_own_test_page_message(&state, &project_id, &user_id, &item_id).await?;
+    if is_test_page_answered(&state, &message).await? {
+        return Ok(json_no_cache(&json!({ "answer": "AlreadyAcknowledged" })));
+    }
+    if record_acknowledgement(&state, &message).await?.is_none() {
+        // Not by this press: another one answered it meanwhile, or nothing was written.
+        let answer = if is_test_page_answered(&state, &message).await? {
+            "AlreadyAcknowledged"
+        } else {
+            "NotAcknowledged"
+        };
+        return Ok(json_no_cache(&json!({ "answer": answer })));
+    }
+    state.notify_test_page_acknowledged(&project_id, &run.id, &user_id, &message.channel);
+    Ok(json_no_cache(&json!({ "answer": "Acknowledged" })))
+}

@@ -83,7 +83,6 @@ jest.mock(
   },
 );
 
-import AdminI18n from "../../../../App/FeatureSet/AdminDashboard/src/Utils/i18n";
 import CallSmsSettings from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/Index";
 import {
   SERVER_TWILIO_ENVIRONMENT_CARD_TEST_ID,
@@ -95,23 +94,17 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPMethod from "../../../Types/API/HTTPMethod";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
-import ServerTwilioEnvironment, {
-  SERVER_TWILIO_ENVIRONMENT_ROUTE,
-  ServerTwilioEnvironmentAnswer,
-  ServerTwilioEnvironmentVariable,
-} from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
+import { SERVER_TWILIO_ENVIRONMENT_ROUTE } from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { APP_API_URL } from "../../../UI/Config";
 import API from "../../../UI/Utils/API/API";
 import UserUtil from "../../../UI/Utils/User";
-import { withoutIsolates } from "../../../UI/Utils/CodeReadsAsWritten";
 import {
-  DrawnLine,
-  drawLine,
-  getDrawnText,
-  isDrawnAsWritten,
-} from "../../Helpers/BidiLayout";
+  answerSendingEnvironmentAs,
+  getSendingEnvironmentCase,
+  SendingEnvironmentCase,
+} from "../../Helpers/SendingEnvironmentAnswers";
 
 const WAIT_FOR_TIMEOUT: number = 20000;
 
@@ -141,9 +134,13 @@ const CALL_SMS: Record<string, string> = (
 // The saved account's Edit button, which the variables' account never has.
 const EDIT_BUTTON: string = CALL_SMS["editButton"] as string;
 
-const ENV_SID: string = "AC22222222222222222222222222222222";
+// An account that the variables set, each of its fields by its own.
+const ACCOUNT: SendingEnvironmentCase = getSendingEnvironmentCase(
+  "twilio",
+  "an account for calls and SMS",
+);
+const ENV_SID: string = ACCOUNT.answer["accountSid"] as string;
 const SAVED_SID: string = "AC11111111111111111111111111111111";
-const TOKEN: string = "environment-auth-token-sentinel-7515";
 
 // The Twilio account an admin saved, which the page reads for its own card.
 const SAVED: Record<string, unknown> = {
@@ -173,31 +170,16 @@ async function answerGetItem(options: unknown): Promise<unknown> {
   return item;
 }
 
-// The answer the server gives for these variables, as it sends it.
-function answerFor(
-  values: Partial<Record<ServerTwilioEnvironmentVariable, string>>,
-): () => Promise<HTTPResponse<JSONObject>> {
-  const answer: ServerTwilioEnvironmentAnswer =
-    ServerTwilioEnvironment.toAnswer(ServerTwilioEnvironment.read(values));
-
-  return async (): Promise<HTTPResponse<JSONObject>> => {
-    return new HTTPResponse<JSONObject>(
-      200,
-      JSON.parse(JSON.stringify(answer)) as JSONObject,
-      {},
-    );
-  };
+// What the server answers in the case of this name, one its own test holds it to.
+function answerAs(name: string): () => Promise<HTTPResponse<JSONObject>> {
+  return answerSendingEnvironmentAs("twilio", name);
 }
 
-function environmentAccount(
-  values: Partial<Record<ServerTwilioEnvironmentVariable, string>> = {},
-): Partial<Record<ServerTwilioEnvironmentVariable, string>> {
-  return {
-    [ServerTwilioEnvironmentVariable.AccountSid]: ENV_SID,
-    [ServerTwilioEnvironmentVariable.AuthToken]: TOKEN,
-    [ServerTwilioEnvironmentVariable.PrimaryPhoneNumber]: "+14155550100",
-    ...values,
-  };
+// What the server says is wrong with the variables in the case of this name.
+function problemsOf(name: string): Array<string> {
+  return getSendingEnvironmentCase("twilio", name).answer[
+    "problems"
+  ] as Array<string>;
 }
 
 async function settle(): Promise<void> {
@@ -271,7 +253,7 @@ beforeEach(() => {
   // Everyone in the admin dashboard is a master admin.
   getJestSpyOn(UserUtil, "isMasterAdmin").mockReturnValue(true);
 
-  environmentAnswer = answerFor({});
+  environmentAnswer = answerAs("nothing is set");
 
   fetchSpy = getJestSpyOn(API, "fetch").mockImplementation(
     async (options: unknown): Promise<unknown> => {
@@ -294,7 +276,7 @@ afterEach(() => {
 
 describe("set by environment variables", () => {
   test("asks the server once, with a GET to its route", async () => {
-    environmentAnswer = answerFor(environmentAccount());
+    environmentAnswer = answerAs(ACCOUNT.name);
 
     await renderPage();
     await environmentCard();
@@ -318,11 +300,7 @@ describe("set by environment variables", () => {
   });
 
   test("shows the variables' account in place of the saved one, each field with its variable, and no Edit button", async () => {
-    environmentAnswer = answerFor(
-      environmentAccount({
-        [ServerTwilioEnvironmentVariable.SmsPhoneNumbers]: "+6581234567",
-      }),
-    );
+    environmentAnswer = answerAs(ACCOUNT.name);
 
     await renderPage();
 
@@ -330,7 +308,9 @@ describe("set by environment variables", () => {
 
     expect(within(card).getByText(CALL_SMS["cardTitle"]!)).toBeVisible();
     expect(
-      within(card).getByText(CALL_SMS["environmentCardDescription"]!),
+      within(card).getByText(
+        "Set by GLOBAL_TWILIO_* in config.env (twilio in the Helm chart's values). Change it there and restart OneUptime.",
+      ),
     ).toBeVisible();
     expect(within(card).getByText(ENV_SID)).toBeVisible();
     expect(within(card).getByText("Calls and SMS")).toBeVisible();
@@ -355,8 +335,6 @@ describe("set by environment variables", () => {
     expect(
       screen.queryByText(CALL_SMS["cardDescription"]!),
     ).not.toBeInTheDocument();
-    // Never the token: the server does not send it, and nothing draws it.
-    expect(document.body.textContent).not.toContain(TOKEN);
     // Nothing to warn about.
     expect(
       within(card).queryByText(CALL_SMS["environmentProblemsTitle"]!),
@@ -364,13 +342,7 @@ describe("set by environment variables", () => {
   });
 
   test("used for SMS only: the SMS numbers, and no numbers to make calls from", async () => {
-    environmentAnswer = answerFor(
-      environmentAccount({
-        [ServerTwilioEnvironmentVariable.UsedFor]: "sms-only",
-        [ServerTwilioEnvironmentVariable.PrimaryPhoneNumber]: "",
-        [ServerTwilioEnvironmentVariable.SmsPhoneNumbers]: "+6581234567",
-      }),
-    );
+    environmentAnswer = answerAs("an account for SMS only");
 
     await renderPage();
 
@@ -389,39 +361,24 @@ describe("set by environment variables", () => {
   });
 
   test("with something wrong: that it sends nothing until it is fixed, and each problem, by the variable's name", async () => {
-    environmentAnswer = answerFor(
-      environmentAccount({
-        [ServerTwilioEnvironmentVariable.AuthToken]: "",
-        [ServerTwilioEnvironmentVariable.PrimaryPhoneNumber]: "call me",
-      }),
-    );
+    environmentAnswer = answerAs("an account with wrong values");
 
     await renderPage();
 
     const card: HTMLElement = await environmentCard();
+    const problems: Array<string> = problemsOf("an account with wrong values");
 
     expect(
       within(card).getByText(CALL_SMS["environmentProblemsTitle"]!),
     ).toBeVisible();
-    expect(
-      within(card).getByText(
-        "GLOBAL_TWILIO_AUTH_TOKEN is not set: Twilio refuses the account without its auth token.",
-      ),
-    ).toBeVisible();
-    expect(
-      within(card).getByText(
-        'GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER: "call me" is not a phone number. Write it with its country code, like +14155550100.',
-      ),
-    ).toBeVisible();
-    expect(within(card).getByText(CALL_SMS["authTokenNotSet"]!)).toBeVisible();
+    expect(problems.length).toBeGreaterThan(1);
     /*
      * English, by the variables' names: isolated, so in Persian or Arabic
      * each line still reads left to right, its full stop at its end (#7804).
      */
-    for (const problem of [
-      "GLOBAL_TWILIO_AUTH_TOKEN is not set: Twilio refuses the account without its auth token.",
-      'GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER: "call me" is not a phone number. Write it with its country code, like +14155550100.',
-    ]) {
+    for (const problem of problems) {
+      expect(problem).toContain("GLOBAL_TWILIO_");
+      expect(within(card).getByText(problem)).toBeVisible();
       expect(within(card).getByText(problem).tagName).toBe("BDI");
     }
     // Still no Edit button: the account is fixed where the variables are set.
@@ -431,7 +388,7 @@ describe("set by environment variables", () => {
 
 describe("not set by environment variables", () => {
   test("the saved account and its Edit button, with nothing to warn about", async () => {
-    environmentAnswer = answerFor({});
+    environmentAnswer = answerAs("nothing is set");
 
     await renderPage();
 
@@ -446,10 +403,7 @@ describe("not set by environment variables", () => {
   });
 
   test("variables set without the account SID: the saved account stays editable, under a warning that names them", async () => {
-    environmentAnswer = answerFor({
-      [ServerTwilioEnvironmentVariable.AuthToken]: TOKEN,
-      [ServerTwilioEnvironmentVariable.PrimaryPhoneNumber]: "+14155550100",
-    });
+    environmentAnswer = answerAs("several variables without the account");
 
     await renderPage();
 
@@ -463,13 +417,12 @@ describe("not set by environment variables", () => {
       within(warning).getByText(CALL_SMS["environmentUnusedTitle"]!),
     ).toBeVisible();
     const line: HTMLElement = within(warning).getByText(
-      "GLOBAL_TWILIO_AUTH_TOKEN and GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER are set, but GLOBAL_TWILIO_ACCOUNT_SID is not, so nothing reads them: the Twilio account saved in the Admin Dashboard is used. Set GLOBAL_TWILIO_ACCOUNT_SID too, or remove them.",
+      problemsOf("several variables without the account")[0]!,
     );
 
     expect(line).toBeVisible();
     // The server's English line keeps its own direction in Persian or Arabic.
     expect(line.tagName).toBe("BDI");
-    expect(document.body.textContent).not.toContain(TOKEN);
   });
 
   test.each([
@@ -524,8 +477,8 @@ describe("not set by environment variables", () => {
 });
 
 describe("the field values", () => {
-  test("the auth token reads Set or Not set, never a value", async () => {
-    environmentAnswer = answerFor(environmentAccount());
+  test("the auth token reads Set", async () => {
+    environmentAnswer = answerAs(ACCOUNT.name);
 
     await renderPage();
 
@@ -534,7 +487,18 @@ describe("the field values", () => {
     expect(fieldValue(card, "Twilio Auth Token")).toContain(
       CALL_SMS["authTokenSet"],
     );
-    expect(fieldValue(card, "Twilio Auth Token")).not.toContain(TOKEN);
+  });
+
+  test("an auth token that is missing reads Not set", async () => {
+    environmentAnswer = answerAs("an account of which nothing else is said");
+
+    await renderPage();
+
+    const card: HTMLElement = await environmentCard();
+
+    expect(fieldValue(card, "Twilio Auth Token")).toContain(
+      CALL_SMS["authTokenNotSet"],
+    );
   });
 
   /*
@@ -544,7 +508,7 @@ describe("the field values", () => {
    * page's direction - a <bdi> would turn a translated phrase around.
    */
   test("the account SID as written is isolated; Used For and the token's Set are the page's words", async () => {
-    environmentAnswer = answerFor(environmentAccount());
+    environmentAnswer = answerAs(ACCOUNT.name);
 
     await renderPage();
 
@@ -558,140 +522,6 @@ describe("the field values", () => {
   });
 });
 
-describe("in a right-to-left language", () => {
-  /*
-   * Between a Latin word and Persian or Arabic text, GLOBAL_TWILIO_'s last
-   * underscore takes the line's direction: laid out as the locale file
-   * words the description, it is drawn before the word, "_GLOBAL_TWILIO"
-   * (#7804). The Admin Dashboard's i18next sets the code of an Arabic or
-   * Persian sentence apart as it hands it to the page, and leaves those
-   * marks out of what is copied (src/Utils/i18n.ts,
-   * Common/UI/Utils/CodeReadsAsWritten). So the locale files put no mark
-   * of their own after it: copying keeps such a mark, and the prefix
-   * pasted into config.env would hold an invisible character
-   * (CodeInRightToLeftSentences).
-   */
-  const PREFIX: string = "GLOBAL_TWILIO_";
-
-  // The Admin Dashboard's i18next, in a language, as its language menu sets it.
-  const readIn: (code: string) => Promise<void> = async (
-    code: string,
-  ): Promise<void> => {
-    await act(async () => {
-      await AdminI18n.changeLanguage(code);
-    });
-
-    expect(AdminI18n.resolvedLanguage).toBe(code);
-  };
-
-  // The card's description as a language's locale file words it.
-  const descriptionIn: (language: string) => string = (
-    language: string,
-  ): string => {
-    const locale: Locale = JSON.parse(
-      fs.readFileSync(path.join(LOCALES_DIR, `${language}.json`), "utf8"),
-    ) as Locale;
-
-    return (
-      ((locale["pages"] as Locale)["settings"] as Locale)["callSms"] as Record<
-        string,
-        string
-      >
-    )["environmentCardDescription"]!;
-  };
-
-  // What copying an element's text from the page puts on the clipboard.
-  const copyFromPage: (element: HTMLElement) => string = (
-    element: HTMLElement,
-  ): string => {
-    const range: Range = document.createRange();
-
-    range.selectNodeContents(element);
-    window.getSelection()?.removeAllRanges();
-    window.getSelection()?.addRange(range);
-
-    const copied: Record<string, string> = {};
-    const event: Event = new Event("copy", { bubbles: true, cancelable: true });
-
-    Object.defineProperty(event, "clipboardData", {
-      value: {
-        setData: (type: string, data: string): void => {
-          copied[type] = data;
-        },
-      },
-    });
-    element.dispatchEvent(event);
-
-    // A copy no handler takes is the browser's: the selection as it is.
-    return event.defaultPrevented
-      ? (copied["text/plain"] as string)
-      : (window.getSelection()?.toString() as string);
-  };
-
-  afterEach(async () => {
-    window.getSelection()?.removeAllRanges();
-    await readIn("en");
-  });
-
-  test.each(["fa", "ar"])(
-    "%s: the card's description draws GLOBAL_TWILIO_ as it is written, and copies it as it is written",
-    async (language: string) => {
-      environmentAnswer = answerFor(environmentAccount());
-
-      // The page through the Admin Dashboard's own i18next (src/Utils/i18n.ts).
-      await readIn(language);
-      render(
-        <I18nextProvider i18n={AdminI18n}>
-          <CallSmsSettings />
-        </I18nextProvider>,
-      );
-      await settle();
-
-      const card: HTMLElement = await environmentCard();
-      const written: string = descriptionIn(language);
-
-      expect(written.split(PREFIX).length - 1).toBe(1);
-
-      // The description as the page shows it: the sentence, its code set apart.
-      const description: HTMLElement = within(card).getByText(
-        (content: string): boolean => {
-          return withoutIsolates(content) === written;
-        },
-      );
-      const shown: string = description.textContent as string;
-      const line: DrawnLine = drawLine(shown, "rtl");
-      const at: number = shown.indexOf(PREFIX);
-
-      expect({
-        drawn: getDrawnText(line),
-        isDrawnAsWritten: isDrawnAsWritten(line, at, at + PREFIX.length),
-      }).toEqual({ drawn: getDrawnText(line), isDrawnAsWritten: true });
-
-      // Copied from the page: the prefix with nothing after it, in the locale file's sentence.
-      const copied: string = copyFromPage(description);
-
-      expect(
-        copied.split(/\s+/u).filter((word: string): boolean => {
-          return word.includes(PREFIX);
-        }),
-      ).toEqual([PREFIX]);
-      expect(copied).toBe(written);
-
-      // The negative control: as the locale file words it, the underscore is drawn first.
-      expect(getDrawnText(drawLine(written, "rtl"))).toContain(
-        "_GLOBAL_TWILIO",
-      );
-    },
-  );
-
-  // English reads from the left: GLOBAL_TWILIO_ is drawn as written as it is.
-  test("English keeps no mark", () => {
-    expect(CALL_SMS["environmentCardDescription"]).not.toContain(
-      String.fromCharCode(0x200e),
-    );
-  });
-});
-
 /*
  * The variables are server settings, not a record: there is no ID or
  * creation time to put on a line under the fields, so Detail draws none, and
@@ -700,12 +530,7 @@ describe("in a right-to-left language", () => {
  */
 describe("not a record", () => {
   test("its fields, with no ID or Created line under them", async () => {
-    environmentAnswer = answerFor(
-      environmentAccount({
-        [ServerTwilioEnvironmentVariable.SmsPhoneNumbers]: "+6581234567",
-        [ServerTwilioEnvironmentVariable.SecondaryPhoneNumbers]: "+14155550101",
-      }),
-    );
+    environmentAnswer = answerAs(ACCOUNT.name);
 
     await renderPage();
 

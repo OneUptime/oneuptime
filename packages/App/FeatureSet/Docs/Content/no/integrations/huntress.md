@@ -91,7 +91,7 @@ Det er en arbeidsflyt som alle andre, så du kan endre hva den gjør: varsle bar
 
 ### Alvorlighetsgrader
 
-Huntress gir hver hendelsesrapport én av tre alvorlighetsgrader. Triggerens **ID for hendelsesalvorlighet** er hendelsesalvorlighetsgraden rapporten åpnes med: den innstillingen velger, eller ellers rekkefølgen på hendelsesalvorlighetsgradene dine, slik **Hendelser → Innstillinger → Hendelsesalvor** viser dem:
+Huntress gir hver hendelsesrapport én av tre alvorlighetsgrader. Triggerens **ID for hendelsesalvorlighet** er hendelsesalvorlighetsgraden rapporten åpnes med: den innstillingen velger, eller ellers rekkefølgen på hendelsesalvorlighetsgradene dine, slik **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesalvor** viser dem:
 
 | Alvorlighetsgrad i Huntress | Hva Huntress mener med den | Innstilling | Hendelsesalvorlighetsgrad når innstillingen er tom |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ Triggeren åpnes på Huntress: URL-en, en hake ved hvert oppsettstrinn som er gj
 
 | Verdi | Hva den inneholder |
 | --- | --- |
-| **Hendelse** | `created`, `comment-added` eller `closed`. En rapport som allerede er lukket eller avvist, er `closed`, uansett hvilken begivenhet som brakte den. |
+| **Hendelse** | `created`, `comment-added` eller `closed`. En kommentar er `comment-added` uansett hvilken status rapporten har. Enhver annen begivenhet om en rapport som allerede er lukket eller avvist, er `closed`. |
 | **Rapport-ID** | Rapportens nummer i Huntress. |
 | **Alvorlighetsgrad** | `critical`, `high` eller `low`. |
 | **Status** | Rapportens status i Huntress, for eksempel `sent`, `closed` eller `dismissed`. |
@@ -174,7 +174,7 @@ Arbeidsflyten er slettet eller arkivert, triggeren er ikke lenger **Huntress-hen
 :::
 
 :::details Ingen hendelse ble åpnet
-Åpne arbeidsflytens kjøringer og kjøringen for rapporten. Hvis **Hendelse fra et annet verktøy** mislyktes med `This project has no incident severities to put the incident at.`, legger du til en under **Hendelser → Innstillinger → Hendelsesalvor**.
+Åpne arbeidsflytens kjøringer og kjøringen for rapporten. Hvis **Hendelse fra et annet verktøy** mislyktes med `This project has no incident severities to put the incident at.`, legger du til en under **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesalvor**.
 :::
 
 :::details Ingen ble varslet

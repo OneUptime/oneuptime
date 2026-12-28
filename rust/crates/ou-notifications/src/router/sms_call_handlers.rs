@@ -1,0 +1,1478 @@
+//! Outbound SMS, voice call, TwiML, and call keypad gather handlers.
+
+use super::message_senders::{self, NoSender};
+use super::taken_messages::{hears_back, SentMessage};
+use super::*;
+use crate::installation_brand::installation_brand;
+use crate::project_messaging::MessageForProject;
+use crate::project_messaging::{PaidMessagingChannel, SendHeld};
+use crate::secret_messages::MESSAGE_NOT_LOGGED;
+use crate::voice_sms::{
+    build_speech_attempts, build_twiml_for_call, AlternativeProviderConfig, MessageAbout,
+    OutgoingMessage, ProviderDispatchResult, ProviderOwner, Sender, TakenMessage, TwilioSender,
+    TwimlStep, VoicemailMessage,
+};
+use axum::body::Bytes;
+use axum::extract::{OriginalUri, Path, State};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
+use ou_wire::ExceptionCode;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// Voice, SMS, Gateway, Incoming Call, Keypad Handlers
+// ============================================================================
+
+/// What OneUptime Health > Delivery is told of one message an internal send route sends,
+/// as each of the Node release's services told it (`NotificationDeliveryMetrics.measureDispatch`
+/// in `SmsService`, `CallService`, `WhatsAppService`, `TelegramService`, `WebhookService` and
+/// `WorkspaceUserNotificationService`): its channel, whether it pages someone on call (the
+/// body names `userOnCallLogTimelineId`), its project, and whose account it goes out on.
+pub(super) fn route_delivery(
+    channel: DeliveryChannel,
+    body: &Value,
+    config: DeliveryConfig,
+) -> DeliveryDispatch {
+    DeliveryDispatch::start(channel)
+        .on_call_page(
+            body_wire_str(
+                body,
+                &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+            )
+            .is_some(),
+        )
+        .for_project(body_wire_str(body, &["projectId", "project_id"]))
+        .on_settings(config)
+}
+
+/// Whose account a message goes out on: the project's own config's, or the server's.
+pub(super) fn account_of(on_project_account: bool) -> DeliveryConfig {
+    if on_project_account {
+        DeliveryConfig::Project
+    } else {
+        DeliveryConfig::Server
+    }
+}
+
+/// The `SmsLog` row of an SMS `/sms/send` was posted, with what the body says it is about.
+#[allow(clippy::too_many_arguments)]
+fn sms_log_of(
+    body: &Value,
+    to: &str,
+    from_number: Option<String>,
+    sms_text: String,
+    status: &str,
+    status_message: Option<String>,
+    provider_type: Option<String>,
+    status_callback_token: Option<String>,
+) -> stores::NewSmsLog {
+    stores::NewSmsLog {
+        project_id: send_checks::project_of(body),
+        to_number: to.to_owned(),
+        from_number,
+        sms_text,
+        status: status.to_owned(),
+        status_message,
+        provider_type,
+        provider_message_id: None,
+        status_callback_token,
+        user_on_call_log_timeline_id: send_checks::timeline_of(body),
+        incident_id: body_wire_str(body, &["incidentId", "incident_id"]),
+        alert_id: body_wire_str(body, &["alertId", "alert_id"]),
+        scheduled_maintenance_id: body_wire_str(
+            body,
+            &["scheduledMaintenanceId", "scheduled_maintenance_id"],
+        ),
+        status_page_id: body_wire_str(body, &["statusPageId", "status_page_id"]),
+        status_page_announcement_id: body_wire_str(
+            body,
+            &["statusPageAnnouncementId", "status_page_announcement_id"],
+        ),
+        user_id: body_wire_str(body, &["userId", "user_id"]),
+        on_call_duty_policy_id: body_wire_str(body, &["onCallPolicyId", "onCallDutyPolicyId"]),
+        on_call_duty_policy_escalation_rule_id: body_wire_str(
+            body,
+            &[
+                "onCallPolicyEscalationRuleId",
+                "onCallDutyPolicyEscalationRuleId",
+            ],
+        ),
+        on_call_duty_policy_schedule_id: body_wire_str(
+            body,
+            &["onCallScheduleId", "onCallDutyPolicyScheduleId"],
+        ),
+        team_id: body_wire_str(body, &["teamId", "team_id"]),
+        sms_cost_in_usd_cents: None,
+    }
+}
+
+/// The `TelegramLog` or `WhatsAppLog` row of a message a send route was posted, with what the
+/// body says it is about: `text` as logged (the placeholder for a sensitive one).
+pub(super) fn message_log_of(
+    body: &Value,
+    to: &str,
+    text: &str,
+    status: &str,
+    status_message: String,
+) -> stores::NewMessageLog {
+    let is_sensitive = body
+        .get("isSensitive")
+        .or_else(|| body.get("is_sensitive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let sms = sms_log_of(body, to, None, String::new(), status, None, None, None);
+    stores::NewMessageLog {
+        project_id: sms.project_id,
+        to: to.to_owned(),
+        from: None,
+        message_text: if is_sensitive {
+            MESSAGE_NOT_LOGGED.to_owned()
+        } else {
+            text.to_owned()
+        },
+        status: status.to_owned(),
+        status_message: Some(status_message),
+        provider_message_id: None,
+        cost_in_usd_cents: 0,
+        user_on_call_log_timeline_id: sms.user_on_call_log_timeline_id,
+        incident_id: sms.incident_id,
+        alert_id: sms.alert_id,
+        monitor_id: body_wire_str(body, &["monitorId", "monitor_id"]),
+        scheduled_maintenance_id: sms.scheduled_maintenance_id,
+        status_page_id: sms.status_page_id,
+        status_page_announcement_id: sms.status_page_announcement_id,
+        user_id: sms.user_id,
+        team_id: sms.team_id,
+        on_call_duty_policy_id: sms.on_call_duty_policy_id,
+        on_call_duty_policy_escalation_rule_id: sms.on_call_duty_policy_escalation_rule_id,
+        on_call_duty_policy_schedule_id: sms.on_call_duty_policy_schedule_id,
+    }
+}
+
+/// Which log a message is kept in.
+#[derive(Clone, Copy)]
+pub(super) enum MessageLog {
+    Telegram,
+    WhatsApp,
+}
+
+/// Keeps `record` in the project's Telegram or WhatsApp log, as Node's services kept every
+/// message they were given; a log that cannot be written is said in the server's log.
+pub(super) async fn keep_message_log(
+    state: &NotificationRouterState,
+    log: MessageLog,
+    record: &stores::NewMessageLog,
+) {
+    let Some(store) = &state.data_store else {
+        return;
+    };
+    let written = match log {
+        MessageLog::Telegram => store.create_telegram_log(record).await,
+        MessageLog::WhatsApp => store.create_whatsapp_log(record).await,
+    };
+    if let Err(error) = written {
+        tracing::error!(%error, "Failed to write the message's log");
+    }
+}
+
+/// The answer to an SMS `held` back for its project, its log written first as Node's
+/// `SmsService` wrote it: the status and why, at no cost.
+#[allow(clippy::too_many_arguments)]
+async fn sms_held(
+    state: &NotificationRouterState,
+    body: &Value,
+    held: &SendHeld,
+    to: &str,
+    from_number: Option<String>,
+    logged_text: String,
+    provider_type: &str,
+    delivery: &mut DeliveryDispatch,
+    request_id: &str,
+) -> Response {
+    if let (Some(store), Some((status, reason)), Some(_)) = (
+        &state.data_store,
+        send_checks::held_log(held),
+        send_checks::project_of(body),
+    ) {
+        let log = sms_log_of(
+            body,
+            to,
+            from_number,
+            logged_text,
+            status,
+            Some(reason.to_owned()),
+            Some(provider_type.to_owned()),
+            None,
+        );
+        if let Err(error) = store.create_sms_log(&log).await {
+            tracing::error!("Could not log an SMS its project held back ({reason}): {error}");
+        }
+        if let Some(tid) = body_wire_str(
+            body,
+            &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+        ) {
+            let _ = store
+                .record_on_call_timeline_send_result(&tid, false, reason)
+                .await;
+        }
+    }
+    // Only a real yes: an SMS not sent then answers with an error (`failIfNotSent`).
+    let fail_words = (body.get("failIfNotSent").and_then(Value::as_bool) == Some(true))
+        .then_some(PaidMessagingChannel::Sms.not_sent_words());
+    send_checks::held_answer(held, fail_words, delivery, request_id)
+}
+
+/// The answer to an SMS nothing sends: why, which its log and the page it is of say too.
+async fn sms_without_sender(
+    state: &NotificationRouterState,
+    input: SmsSendInput<'_>,
+    none: NoSender,
+) -> Response {
+    let why = match not_sendable(input.body, none, DeliveryChannel::Sms, input.request_id) {
+        Ok(why) => why,
+        Err(answer) => return answer,
+    };
+    if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
+        let log = sms_log_of(
+            input.body,
+            input.to,
+            None,
+            input.logged_text,
+            "Error",
+            Some(why.clone()),
+            None,
+            None,
+        );
+        if let Err(error) = store.create_sms_log(&log).await {
+            tracing::error!(%error, "Could not log an SMS nothing sends ({why})");
+        }
+    }
+    said_not_sendable(state, input.body, &why, input.request_id).await
+}
+
+/// Counts a message as not sent, and gives why nothing sends it. `Err` is the answer when that
+/// could not be read, so that it is posted again.
+fn not_sendable(
+    body: &Value,
+    none: NoSender,
+    channel: DeliveryChannel,
+    request_id: &str,
+) -> Result<String, Response> {
+    route_delivery(channel, body, DeliveryConfig::Server).end_as_sent(false);
+    match none {
+        NoSender::Because(why) => Ok(why),
+        NoSender::Unread(error) => {
+            tracing::error!(%error, "What a message goes out through could not be read");
+            Err(answers::db_error_answer(&error, request_id))
+        }
+    }
+}
+
+/// The answer to a message nothing sends: `why`, which the page it is of says too.
+async fn said_not_sendable(
+    state: &NotificationRouterState,
+    body: &Value,
+    why: &str,
+    request_id: &str,
+) -> Response {
+    if let (Some(store), Some(timeline)) = (&state.data_store, send_checks::timeline_of(body)) {
+        let _ = store
+            .record_on_call_timeline_send_result(&timeline, false, why)
+            .await;
+    }
+    answers::exception_answer(ExceptionCode::BadDataException, why, request_id)
+}
+
+struct SmsSendInput<'a> {
+    body: &'a Value,
+    headers: &'a HeaderMap,
+    request_id: &'a str,
+    to: &'a str,
+    message: &'a str,
+    logged_text: String,
+    explicit_callback: Option<String>,
+    project_id: Option<&'a str>,
+}
+
+/// What a gateway is told a posted message is about.
+async fn message_about(
+    state: &NotificationRouterState,
+    provider: &AlternativeProviderConfig,
+    body: &Value,
+    is_sensitive: bool,
+) -> MessageAbout {
+    let project_id = send_checks::project_of(body).filter(|_| provider.kind.is_told_about());
+    let project = match (project_id, &state.data_store) {
+        (Some(id), Some(store)) => {
+            let name = store.project_name(&id).await.unwrap_or_else(|error| {
+                tracing::warn!(project_id = id, %error, "a gateway is not told the project's name");
+                None
+            });
+            Some((id, name.unwrap_or_default()))
+        }
+        _ => None,
+    };
+    MessageAbout {
+        project,
+        is_sensitive,
+        ..MessageAbout::default()
+    }
+}
+
+fn is_sensitive(body: &Value) -> bool {
+    body.get("isSensitive")
+        .or_else(|| body.get("is_sensitive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+async fn dispatch_alternative_sms(
+    state: &NotificationRouterState,
+    input: SmsSendInput<'_>,
+    alt: AlternativeProviderConfig,
+) -> Response {
+    let on_project_account = alt.is_projects();
+    let mut delivery = route_delivery(
+        DeliveryChannel::Sms,
+        input.body,
+        account_of(on_project_account),
+    )
+    .via(alt.kind.delivery_provider());
+    let provider_type = alt_callbacks::provider_kind_db_name(alt.kind);
+    let from_number = alt.sender_for_log(input.to, false);
+    let should_charge = send_checks::is_billed(state, on_project_account);
+    let cost_cents = if should_charge {
+        send_checks::costs(state).sms_cost_cents(input.to, input.message)
+    } else {
+        0
+    };
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::Sms,
+        cost_cents,
+        should_charge,
+        to: input.to,
+        said: Some(&input.logged_text),
+    };
+    if let Some(held) = send_checks::held_for_project(state, input.body, &outgoing).await {
+        return sms_held(
+            state,
+            input.body,
+            &held,
+            input.to,
+            from_number,
+            input.logged_text,
+            provider_type,
+            &mut delivery,
+            input.request_id,
+        )
+        .await;
+    }
+    let mut created_log_id: Option<String> = None;
+    let timeline_id = send_checks::timeline_of(input.body);
+    let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
+        let log = sms_log_of(
+            input.body,
+            input.to,
+            from_number,
+            input.logged_text,
+            "Sending",
+            None,
+            Some(provider_type.to_owned()),
+            hears_back(state).then(|| cb_token.clone()),
+        );
+        created_log_id = store.create_sms_log(&log).await.ok();
+    }
+    let about = message_about(state, &alt, input.body, is_sensitive(input.body)).await;
+    let mut alt = alt.for_message(OutgoingMessage {
+        public_url: &state.twilio_public_base_url,
+        log: created_log_id.clone().map(|id| (id, cb_token.as_str())),
+        about,
+        ..OutgoingMessage::default()
+    });
+    // Reports to an address of the caller's own never come here.
+    let is_awaited = alt.status_callback_url.is_some() && input.explicit_callback.is_none();
+    if input.explicit_callback.is_some() {
+        alt.status_callback_url = input.explicit_callback;
+    }
+    let dispatch_res = state
+        .alternative_dispatcher
+        .dispatch(&alt, input.to, input.message, false)
+        .await;
+
+    let answer = match dispatch_res {
+        Ok(res) => {
+            delivery.end_as_sent(true);
+            let taken = TakenMessage::sms(res, is_awaited);
+            if let Some(store) = &state.data_store {
+                let sent = SentMessage {
+                    is_call: false,
+                    log_id: created_log_id.as_deref(),
+                    page: timeline_id.as_deref(),
+                    cost_cents: (should_charge && cost_cents > 0).then_some(cost_cents),
+                };
+                sent.was_taken(store.as_ref(), &taken).await;
+            }
+            send_checks::charge_for_project(state, input.body, cost_cents, should_charge).await;
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
+            delivery.end_as_sent(false);
+            let err_msg = e.to_string();
+            if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+                if let Err(err) = store
+                    .move_sms_log_status(log_id, Some("Sending"), "Error", Some(&err_msg), None)
+                    .await
+                {
+                    tracing::warn!(
+                        error = %err,
+                        sms_log_id = log_id,
+                        "Failed to record alternative provider SmsLog Error status"
+                    );
+                }
+            }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, false, &err_msg)
+                    .await;
+            }
+            provider_failure(input.headers, &e)
+        }
+    };
+    if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+        store.tell_of_log(false, log_id).await;
+    }
+    answer
+}
+
+async fn dispatch_twilio_sms(
+    state: &NotificationRouterState,
+    input: SmsSendInput<'_>,
+    sender: &TwilioSender,
+) -> Response {
+    let on_project_account = sender.account.owner != ProviderOwner::Server;
+    let mut delivery = route_delivery(
+        DeliveryChannel::Sms,
+        input.body,
+        account_of(on_project_account),
+    )
+    .via(DeliveryProvider::Twilio);
+
+    // On the server's account where it bills, every segment is paid from the project's
+    // balance (`shouldChargeForSMS`), at the high-risk price for a high-risk number.
+    let should_charge = send_checks::is_billed(state, on_project_account);
+    let cost_cents = if should_charge {
+        send_checks::costs(state).sms_cost_cents(input.to, input.message)
+    } else {
+        0
+    };
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::Sms,
+        cost_cents,
+        should_charge,
+        to: input.to,
+        said: Some(&input.logged_text),
+    };
+    if let Some(held) = send_checks::held_for_project(state, input.body, &outgoing).await {
+        return sms_held(
+            state,
+            input.body,
+            &held,
+            input.to,
+            Some(sender.from.clone()),
+            input.logged_text,
+            "Twilio",
+            &mut delivery,
+            input.request_id,
+        )
+        .await;
+    }
+
+    // Pre-create SmsLog with a unique per-log callback token when Postgres store is attached.
+    let mut created_log_id: Option<String> = None;
+    // Reports to an address of the caller's own never come here.
+    let reports_elsewhere = input.explicit_callback.is_some();
+    let mut effective_callback_url = input.explicit_callback;
+
+    if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
+        let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let log = sms_log_of(
+            input.body,
+            input.to,
+            Some(sender.from.clone()),
+            input.logged_text,
+            "Sending",
+            None,
+            Some("Twilio".to_owned()),
+            hears_back(state).then(|| cb_token.clone()),
+        );
+        if let Ok(log_id) = store.create_sms_log(&log).await {
+            let public_base = state.twilio_public_base_url.trim().trim_end_matches('/');
+            if effective_callback_url.is_none() && !public_base.is_empty() {
+                // Its status callback says whose account it went out on (`withProviderConfig`).
+                effective_callback_url = Some(crate::delivery_reports::with_provider_config(
+                    &format!("{public_base}/notification/sms/status-callback/{log_id}/{cb_token}"),
+                    on_project_account,
+                ));
+            }
+            created_log_id = Some(log_id);
+        }
+    }
+
+    let timeline_id = body_wire_str(
+        input.body,
+        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+    );
+    let answer = match message_senders::twilio_client(state, sender)
+        .send_sms(input.to, input.message, effective_callback_url.as_deref())
+        .await
+    {
+        Ok(sid) => {
+            delivery.end_as_sent(true);
+            let is_awaited = effective_callback_url.is_some() && !reports_elsewhere;
+            let taken = TakenMessage::sms(ProviderDispatchResult::by_twilio(sid), is_awaited);
+            if let Some(store) = &state.data_store {
+                let sent = SentMessage {
+                    is_call: false,
+                    log_id: created_log_id.as_deref(),
+                    page: timeline_id.as_deref(),
+                    cost_cents: (should_charge && cost_cents > 0).then_some(cost_cents),
+                };
+                sent.was_taken(store.as_ref(), &taken).await;
+            }
+            // Paid in one statement, from whatever the balance is now (`payForSentMessage`).
+            send_checks::charge_for_project(state, input.body, cost_cents, should_charge).await;
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
+            delivery.end_as_sent(false);
+            let err_msg = e.to_string();
+            if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+                if let Err(err) = store
+                    .move_sms_log_status(log_id, Some("Sending"), "Error", Some(&err_msg), None)
+                    .await
+                {
+                    tracing::warn!(
+                        error = %err,
+                        sms_log_id = log_id,
+                        "Failed to record Twilio SmsLog Error status"
+                    );
+                }
+            }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, false, &err_msg)
+                    .await;
+            }
+            provider_failure(input.headers, &e)
+        }
+    };
+    if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+        store.tell_of_log(false, log_id).await;
+    }
+    answer
+}
+
+/// `POST /sms/send` (`Notification/API/SMS.ts`): accepts Node's camelCase body
+/// (`{ to, message, projectId, isSensitive, customTwilioConfig, ... }`) as well as
+/// `body`/`status_callback_url` aliases, writes `SmsLog` when `data_store` is configured,
+/// and returns `{}` (or `400 BadDataException` if unconfigured or missing fields).
+///
+/// The SMS is held to its project first, as Node's `SmsService`s held it (`send_checks`):
+/// nothing for a project a master admin blocked (`403`), nor for one with SMS turned off or,
+/// on the server's account where it bills, too little balance (`{}`, or `400` with
+/// `failIfNotSent`); one that went out on the server's account is paid from the balance.
+pub(super) async fn handle_sms_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    let Some(to) = body_wire_str(&body, &["to"]) else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "`to` phone number is required",
+            &request_id,
+        );
+    };
+    let Some(message) = body_wire_str(&body, &["message", "body"]) else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "`message` is required",
+            &request_id,
+        );
+    };
+
+    // Refused before anything else for a project a master admin blocked (Common's `SmsService`).
+    let mut refused = route_delivery(DeliveryChannel::Sms, &body, DeliveryConfig::Server);
+    if let Some(answer) = send_checks::refused_for_blocked_project(
+        &state,
+        PaidMessagingChannel::Sms.refusal_name(),
+        &body,
+        &mut refused,
+        &request_id,
+    )
+    .await
+    {
+        return answer;
+    }
+
+    let explicit_callback = body_wire_str(&body, &["statusCallbackUrl", "status_callback_url"]);
+    let project_id = send_checks::project_of(&body);
+    // As it is sent, so that its log and its price are of the same text.
+    let message = installation_brand().text(&message).into_owned();
+    let logged_text = if is_sensitive(&body) {
+        "This message is sensitive and is not logged.".to_owned()
+    } else {
+        // Nor is what lets whoever reads the log cancel somebody's subscription.
+        crate::email_log::redact_subscription_credentials(&message)
+    };
+
+    let input = SmsSendInput {
+        body: &body,
+        headers: &headers,
+        request_id: &request_id,
+        to: &to,
+        message: &message,
+        logged_text,
+        explicit_callback,
+        project_id: project_id.as_deref(),
+    };
+
+    match message_senders::sender_of(&state, &body, &to, false).await {
+        Ok(Sender::Other(provider)) => dispatch_alternative_sms(&state, input, *provider).await,
+        Ok(Sender::Twilio(sender)) => dispatch_twilio_sms(&state, input, &sender).await,
+        Err(none) => sms_without_sender(&state, input, none).await,
+    }
+}
+
+/// Converts Node's `CallRequest.data` array (`[{ type: "Say" | "GatherInput" | "Hangup", ... }]`)
+/// or direct `steps` array into [`Vec<TwimlStep>`].
+fn parse_call_steps(body: &Value) -> Vec<TwimlStep> {
+    // 1. Direct `steps` field (Rust `TwimlStep` format).
+    if let Some(steps_val) = body.get("steps") {
+        if let Ok(steps) = serde_json::from_value::<Vec<TwimlStep>>(steps_val.clone()) {
+            return steps;
+        }
+    }
+    // 2. Node `callRequest.data` array.
+    let items = body
+        .get("callRequest")
+        .and_then(|cr| cr.get("data"))
+        .and_then(Value::as_array)
+        .or_else(|| body.get("data").and_then(Value::as_array));
+
+    let Some(arr) = items else {
+        return Vec::new();
+    };
+    let mut steps = Vec::new();
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let kind = obj
+            .get("type")
+            .or_else(|| obj.get("_type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match kind.to_ascii_lowercase().as_str() {
+            "say" => {
+                if let Some(msg) = obj
+                    .get("sayMessage")
+                    .or_else(|| obj.get("message"))
+                    .and_then(Value::as_str)
+                {
+                    steps.push(TwimlStep::Say {
+                        message: msg.to_owned(),
+                    });
+                }
+            }
+            "gatherinput" | "gather" => {
+                let intro = obj
+                    .get("introMessage")
+                    .or_else(|| obj.get("sayMessage"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let action_url = obj
+                    .get("responseUrl")
+                    .or_else(|| obj.get("actionUrl"))
+                    .or_else(|| obj.get("action_url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let num_digits = obj
+                    .get("numDigits")
+                    .or_else(|| obj.get("num_digits"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1) as u32;
+                let timeout_seconds = obj
+                    .get("timeoutInSeconds")
+                    .or_else(|| obj.get("timeout_seconds"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5) as u32;
+                let no_input_message = obj
+                    .get("noInputMessage")
+                    .or_else(|| obj.get("no_input_message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                steps.push(TwimlStep::Gather {
+                    action_url,
+                    num_digits,
+                    timeout_seconds,
+                    intro_message: intro,
+                    no_input_message,
+                });
+            }
+            "hangup" => steps.push(TwimlStep::Hangup),
+            _ => {
+                if let Some(msg) = obj.get("sayMessage").and_then(Value::as_str) {
+                    steps.push(TwimlStep::Say {
+                        message: msg.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    steps
+}
+
+/// The `CallLog` row of a call `/call/make-call` was posted, with what the body says it is about.
+#[allow(clippy::too_many_arguments)]
+fn call_log_of(
+    body: &Value,
+    to: &str,
+    from_number: Option<String>,
+    call_data: Value,
+    status: &str,
+    status_message: Option<String>,
+    provider_type: Option<String>,
+    status_callback_token: Option<String>,
+) -> stores::NewCallLog {
+    stores::NewCallLog {
+        project_id: send_checks::project_of(body),
+        to_number: to.to_owned(),
+        from_number,
+        call_data,
+        status: status.to_owned(),
+        status_message,
+        provider_type,
+        provider_call_id: None,
+        status_callback_token,
+        user_on_call_log_timeline_id: send_checks::timeline_of(body),
+        incident_id: body_wire_str(body, &["incidentId", "incident_id"]),
+        alert_id: body_wire_str(body, &["alertId", "alert_id"]),
+        scheduled_maintenance_id: body_wire_str(
+            body,
+            &["scheduledMaintenanceId", "scheduled_maintenance_id"],
+        ),
+        status_page_id: body_wire_str(body, &["statusPageId", "status_page_id"]),
+        status_page_announcement_id: body_wire_str(
+            body,
+            &["statusPageAnnouncementId", "status_page_announcement_id"],
+        ),
+        user_id: body_wire_str(body, &["userId", "user_id"]),
+        on_call_duty_policy_id: body_wire_str(body, &["onCallPolicyId", "onCallDutyPolicyId"]),
+        on_call_duty_policy_escalation_rule_id: body_wire_str(
+            body,
+            &[
+                "onCallPolicyEscalationRuleId",
+                "onCallDutyPolicyEscalationRuleId",
+            ],
+        ),
+        on_call_duty_policy_schedule_id: body_wire_str(
+            body,
+            &["onCallScheduleId", "onCallDutyPolicyScheduleId"],
+        ),
+        team_id: body_wire_str(body, &["teamId", "team_id"]),
+        call_cost_in_usd_cents: None,
+    }
+}
+
+/// The answer to a call `held` back for its project, its log written first as Node's
+/// `CallService` wrote it: the status and why, at no cost. A call not placed is answered `{}`,
+/// as Node's `/make-call` answered it.
+#[allow(clippy::too_many_arguments)]
+async fn call_held(
+    state: &NotificationRouterState,
+    body: &Value,
+    held: &SendHeld,
+    to: &str,
+    from_number: Option<String>,
+    call_data: Value,
+    provider_type: &str,
+    delivery: &mut DeliveryDispatch,
+    request_id: &str,
+) -> Response {
+    if let (Some(store), Some((status, reason)), Some(_)) = (
+        &state.data_store,
+        send_checks::held_log(held),
+        send_checks::project_of(body),
+    ) {
+        let log = call_log_of(
+            body,
+            to,
+            from_number,
+            call_data,
+            status,
+            Some(reason.to_owned()),
+            Some(provider_type.to_owned()),
+            None,
+        );
+        if let Err(error) = store.create_call_log(&log).await {
+            tracing::error!("Could not log a call its project held back ({reason}): {error}");
+        }
+        if let Some(tid) = body_wire_str(
+            body,
+            &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+        ) {
+            let _ = store
+                .record_on_call_timeline_send_result(&tid, false, reason)
+                .await;
+        }
+    }
+    // Honor `failIfNotSent` matching `CallService.ts:455-470` (`A4-T3-15`).
+    let fail_words = (body.get("failIfNotSent").and_then(Value::as_bool) == Some(true))
+        .then_some(PaidMessagingChannel::Call.not_sent_words());
+    send_checks::held_answer(held, fail_words, delivery, request_id)
+}
+
+/// `POST /call/make-call` (`Notification/API/Call.ts`): accepts Node's camelCase
+/// `{ callRequest: { to, data }, projectId, customTwilioConfig, ... }` as well as
+/// direct `{ to, steps, language, voice, statusCallbackUrl, voicemailCallbackUrl }`,
+/// logs `CallLog` in Postgres when `data_store` is configured, and returns `{}`.
+///
+/// The call is held to its project first, as Node's `CallService`s held it (`send_checks`):
+/// none for a project a master admin blocked (`403`), nor for one with calls turned off or, on
+/// the server's account where it bills, too little balance (`{}`); one placed on the server's
+/// account is paid from the balance, a minute at its price.
+struct CallMakeInput<'a> {
+    body: &'a Value,
+    headers: &'a HeaderMap,
+    request_id: &'a str,
+    to: &'a str,
+    steps: &'a [TwimlStep],
+    language: &'a str,
+    voice: Option<&'a str>,
+    explicit_callback: Option<String>,
+    voicemail_callback: Option<&'a str>,
+    project_id: Option<&'a str>,
+    is_sensitive: bool,
+}
+
+/// What a call says, and what it asks for a key with: the words a gateway is told of are the
+/// first alone, as it has keys of its own (Node `getCallGatewayMessage`).
+fn call_words(steps: &[TwimlStep]) -> (String, String) {
+    let mut said = Vec::new();
+    let mut asked = Vec::new();
+    for step in steps {
+        let (words, text) = match step {
+            TwimlStep::Say { message } | TwimlStep::SaySpoken { message, .. } => {
+                (&mut said, message.trim())
+            }
+            TwimlStep::Gather { intro_message, .. } => (&mut asked, intro_message.trim()),
+            TwimlStep::SayAndAsk {
+                sentences,
+                question,
+                ..
+            } => {
+                said.extend(sentences.iter().map(|sentence| sentence.text.trim()));
+                (&mut asked, question.trim())
+            }
+            _ => continue,
+        };
+        if !text.is_empty() {
+            words.push(text);
+        }
+    }
+    (said.join(" "), asked.join(" "))
+}
+
+/// Whether the provider is asked to find out if voicemail answers the call: of a page, unless its
+/// project or whoever posted it does not want that, and where the provider can say so.
+async fn detects_voicemail(state: &NotificationRouterState, input: &CallMakeInput<'_>) -> bool {
+    let posted = input.body.get("detectVoicemail");
+    let posted = posted.or_else(|| input.body.get("detect_voicemail"));
+    let is_page_s = send_checks::timeline_of(input.body).is_some();
+    let (Some(store), Some(project_id)) = (&state.data_store, input.project_id) else {
+        return false;
+    };
+    if !is_page_s || !hears_back(state) || posted.and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    let is_on = store.is_project_voicemail_detection_enabled(project_id);
+    is_on.await.unwrap_or_else(|error| {
+        tracing::warn!(%error, project_id, "Could not read whether a project's calls find out if voicemail answers them, so this one does.");
+        true
+    })
+}
+
+async fn dispatch_alternative_call(
+    state: &NotificationRouterState,
+    input: &CallMakeInput<'_>,
+    alt: AlternativeProviderConfig,
+) -> Response {
+    let on_project_account = alt.is_projects();
+    let (said, asked) = call_words(input.steps);
+    let spoken_text = [said.as_str(), asked.as_str()].join(" ").trim().to_owned();
+    // A call that is nothing but a question says it.
+    let message = if said.is_empty() { &asked } else { &said };
+    let voice = alt
+        .saved
+        .setting("callVoice")
+        .or_else(|| input.voice.map(str::to_owned));
+    let mut delivery = route_delivery(
+        DeliveryChannel::Call,
+        input.body,
+        account_of(on_project_account),
+    )
+    .via(alt.kind.delivery_provider());
+    let provider_type = alt_callbacks::provider_kind_db_name(alt.kind);
+    let from_number = alt.sender_for_log(input.to, true);
+    let call_data = if input.is_sensitive {
+        json!({ "sensitive": true })
+    } else {
+        json!({
+            "message": spoken_text,
+            "steps": input.steps,
+            "voice": voice,
+            "language": input.language,
+        })
+    };
+    let should_charge = send_checks::is_billed(state, on_project_account);
+    let cost_cents = if should_charge {
+        send_checks::costs(state).call_cost_cents(input.to)
+    } else {
+        0
+    };
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::Call,
+        cost_cents,
+        should_charge,
+        to: input.to,
+        said: None,
+    };
+    if let Some(held) = send_checks::held_for_project(state, input.body, &outgoing).await {
+        return call_held(
+            state,
+            input.body,
+            &held,
+            input.to,
+            from_number,
+            call_data,
+            provider_type,
+            &mut delivery,
+            input.request_id,
+        )
+        .await;
+    }
+
+    let mut created_log_id: Option<String> = None;
+    let timeline_id = send_checks::timeline_of(input.body);
+    let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
+        let log = call_log_of(
+            input.body,
+            input.to,
+            from_number,
+            call_data,
+            "Calling",
+            None,
+            Some(provider_type.to_owned()),
+            hears_back(state).then(|| cb_token.clone()),
+        );
+        created_log_id = store.create_call_log(&log).await.ok();
+    }
+    let about = message_about(state, &alt, input.body, input.is_sensitive).await;
+    // Reports to an address of the caller's own never come here.
+    let reports_here = input.explicit_callback.is_none();
+    let mut alt = alt.for_message(OutgoingMessage {
+        is_call: true,
+        public_url: &state.twilio_public_base_url,
+        log: created_log_id.clone().map(|id| (id, cb_token.as_str())),
+        about,
+        steps: input.steps,
+        language: input.language,
+        otherwise: None,
+        detects_voicemail: reports_here && detects_voicemail(state, input).await,
+    });
+    let is_awaited = alt.status_callback_url.is_some() && reports_here;
+    if input.explicit_callback.is_some() {
+        alt.status_callback_url = input.explicit_callback.clone();
+    }
+    let dispatch_res = state
+        .alternative_dispatcher
+        .dispatch(&alt, input.to, message, true)
+        .await;
+
+    let answer = match dispatch_res {
+        Ok(res) => {
+            delivery.end_as_sent(true);
+            let taken = TakenMessage::call(res, is_awaited);
+            if let Some(store) = &state.data_store {
+                let sent = SentMessage {
+                    is_call: true,
+                    log_id: created_log_id.as_deref(),
+                    page: timeline_id.as_deref(),
+                    cost_cents: (should_charge && cost_cents > 0).then_some(cost_cents),
+                };
+                sent.was_taken(store.as_ref(), &taken).await;
+            }
+            send_checks::charge_for_project(state, input.body, cost_cents, should_charge).await;
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
+            delivery.end_as_sent(false);
+            let err_msg = e.to_string();
+            if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+                if let Err(err) = store
+                    .move_call_log_status(log_id, Some("Calling"), "Error", Some(&err_msg), None)
+                    .await
+                {
+                    tracing::warn!(
+                        error = %err,
+                        call_log_id = log_id,
+                        "Failed to record alternative provider CallLog Error status"
+                    );
+                }
+            }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, false, &err_msg)
+                    .await;
+            }
+            provider_failure(input.headers, &e)
+        }
+    };
+    if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+        store.tell_of_log(true, log_id).await;
+    }
+    answer
+}
+
+/// The answer to a call nothing places: why, which its log and the page it is of say too.
+async fn call_without_sender(
+    state: &NotificationRouterState,
+    input: &CallMakeInput<'_>,
+    none: NoSender,
+) -> Response {
+    let why = match not_sendable(input.body, none, DeliveryChannel::Call, input.request_id) {
+        Ok(why) => why,
+        Err(answer) => return answer,
+    };
+    if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
+        let log = call_log_of(
+            input.body,
+            input.to,
+            None,
+            twilio_call_data(input),
+            "Error",
+            Some(why.clone()),
+            None,
+            None,
+        );
+        if let Err(error) = store.create_call_log(&log).await {
+            tracing::error!(%error, "Could not log a call nothing places ({why})");
+        }
+    }
+    said_not_sendable(state, input.body, &why, input.request_id).await
+}
+
+/// What the log of a call through Twilio keeps of it: the request it was posted as.
+fn twilio_call_data(input: &CallMakeInput<'_>) -> Value {
+    if input.is_sensitive {
+        return json!({ "sensitive": true });
+    }
+    let posted = input.body.get("callRequest").cloned();
+    posted.unwrap_or_else(|| json!({ "steps": input.steps }))
+}
+
+async fn dispatch_twilio_call(
+    state: &NotificationRouterState,
+    input: &CallMakeInput<'_>,
+    sender: &TwilioSender,
+) -> Response {
+    let on_project_account = sender.account.owner != ProviderOwner::Server;
+    let mut delivery = route_delivery(
+        DeliveryChannel::Call,
+        input.body,
+        account_of(on_project_account),
+    )
+    .via(DeliveryProvider::Twilio);
+    let call_data = twilio_call_data(input);
+    // On the server's account where it bills, the call is paid from the project's balance
+    // (`shouldChargeForCall`): a minute, at the high-risk price for a high-risk number.
+    let should_charge = send_checks::is_billed(state, on_project_account);
+    let cost_cents = if should_charge {
+        send_checks::costs(state).call_cost_cents(input.to)
+    } else {
+        0
+    };
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::Call,
+        cost_cents,
+        should_charge,
+        to: input.to,
+        said: None,
+    };
+    if let Some(held) = send_checks::held_for_project(state, input.body, &outgoing).await {
+        return call_held(
+            state,
+            input.body,
+            &held,
+            input.to,
+            Some(sender.from.clone()),
+            call_data,
+            "Twilio",
+            &mut delivery,
+            input.request_id,
+        )
+        .await;
+    }
+
+    let mut created_log_id: Option<String> = None;
+    // Reports to an address of the caller's own never come here.
+    let reports_elsewhere = input.explicit_callback.is_some();
+    let mut effective_callback_url = input.explicit_callback.clone();
+    let mut effective_voicemail_callback = input.voicemail_callback.map(str::to_owned);
+    let public_base = state.twilio_public_base_url.trim().trim_end_matches('/');
+
+    let voice = input.voice.or(sender.account.call_voice.as_deref());
+    let detects_voicemail =
+        effective_voicemail_callback.is_none() && detects_voicemail(state, input).await;
+    let call_data = if detects_voicemail && !input.is_sensitive {
+        let mut speech = build_speech_attempts(input.language, voice, &[]).into_iter();
+        let voice = speech.next().and_then(|speech| speech.voice);
+        let message = VoicemailMessage::of(input.steps, input.language, voice.as_deref());
+        message.kept_with(call_data)
+    } else {
+        call_data
+    };
+
+    if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
+        let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let log = call_log_of(
+            input.body,
+            input.to,
+            Some(sender.from.clone()),
+            call_data,
+            "Calling",
+            None,
+            Some("Twilio".to_owned()),
+            hears_back(state).then(|| cb_token.clone()),
+        );
+        if let Ok(log_id) = store.create_call_log(&log).await {
+            if effective_callback_url.is_none() && !public_base.is_empty() {
+                // Its status callback says whose account it went out on (`withProviderConfig`).
+                effective_callback_url = Some(crate::delivery_reports::with_provider_config(
+                    &format!("{public_base}/notification/call/status-callback/{log_id}/{cb_token}"),
+                    on_project_account,
+                ));
+            }
+            if detects_voicemail {
+                effective_voicemail_callback = Some(crate::delivery_reports::with_provider_config(
+                    &format!("{public_base}/notification/call/amd-callback/{log_id}/{cb_token}"),
+                    on_project_account,
+                ));
+            }
+            created_log_id = Some(log_id);
+        }
+    }
+
+    let timeline_id = body_wire_str(
+        input.body,
+        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+    );
+    let answer = match message_senders::twilio_client(state, sender)
+        .make_call(
+            input.to,
+            input.steps,
+            input.language,
+            voice,
+            effective_callback_url.as_deref(),
+            effective_voicemail_callback.as_deref(),
+        )
+        .await
+    {
+        Ok(sid) => {
+            delivery.end_as_sent(true);
+            let is_awaited = effective_callback_url.is_some() && !reports_elsewhere;
+            let taken = TakenMessage::call(ProviderDispatchResult::by_twilio(sid), is_awaited);
+            if let Some(store) = &state.data_store {
+                let sent = SentMessage {
+                    is_call: true,
+                    log_id: created_log_id.as_deref(),
+                    page: timeline_id.as_deref(),
+                    cost_cents: (should_charge && cost_cents > 0).then_some(cost_cents),
+                };
+                sent.was_taken(store.as_ref(), &taken).await;
+            }
+            // Paid in one statement, from whatever the balance is now (`payForSentMessage`).
+            send_checks::charge_for_project(state, input.body, cost_cents, should_charge).await;
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
+            delivery.end_as_sent(false);
+            let err_msg = e.to_string();
+            if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+                if let Err(err) = store
+                    .move_call_log_status(log_id, Some("Calling"), "Error", Some(&err_msg), None)
+                    .await
+                {
+                    tracing::warn!(
+                        error = %err,
+                        call_log_id = log_id,
+                        "Failed to record Twilio CallLog Error status"
+                    );
+                }
+            }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, false, &err_msg)
+                    .await;
+            }
+            provider_failure(input.headers, &e)
+        }
+    };
+    if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+        store.tell_of_log(true, log_id).await;
+    }
+    answer
+}
+
+pub(super) async fn handle_call_make(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    let to = body_wire_str(&body, &["to"]).or_else(|| {
+        body.get("callRequest")
+            .and_then(|cr| body_wire_str(cr, &["to"]))
+    });
+    let Some(to) = to else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "`to` phone number is required",
+            &request_id,
+        );
+    };
+
+    let steps = installation_brand().steps(&parse_call_steps(&body));
+    if steps.is_empty() {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Call steps or callRequest.data is required",
+            &request_id,
+        );
+    }
+
+    // Refused before anything else for a project a master admin blocked (Common's `CallService`).
+    let mut refused = route_delivery(DeliveryChannel::Call, &body, DeliveryConfig::Server);
+    if let Some(answer) = send_checks::refused_for_blocked_project(
+        &state,
+        PaidMessagingChannel::Call.refusal_name(),
+        &body,
+        &mut refused,
+        &request_id,
+    )
+    .await
+    {
+        return answer;
+    }
+
+    let language = body_wire_str(&body, &["language"])
+        .or_else(|| {
+            body.get("callRequest")
+                .and_then(|cr| body_wire_str(cr, &["language"]))
+        })
+        .unwrap_or_else(|| "en".to_owned());
+    let voice = body_wire_str(&body, &["voice"]).or_else(|| {
+        body.get("callRequest")
+            .and_then(|cr| body_wire_str(cr, &["voice"]))
+    });
+    let explicit_callback = body_wire_str(&body, &["statusCallbackUrl", "status_callback_url"]);
+    let voicemail_callback = body_wire_str(
+        &body,
+        &[
+            "voicemailCallbackUrl",
+            "voicemail_callback_url",
+            "amdCallbackUrl",
+            "amd_callback_url",
+        ],
+    );
+    let project_id = send_checks::project_of(&body);
+
+    let input = CallMakeInput {
+        body: &body,
+        headers: &headers,
+        request_id: &request_id,
+        to: &to,
+        steps: &steps,
+        language: &language,
+        voice: voice.as_deref(),
+        explicit_callback,
+        voicemail_callback: voicemail_callback.as_deref(),
+        project_id: project_id.as_deref(),
+        is_sensitive: is_sensitive(&body),
+    };
+
+    match message_senders::sender_of(&state, &body, &to, true).await {
+        Ok(Sender::Other(provider)) => dispatch_alternative_call(&state, &input, *provider).await,
+        Ok(Sender::Twilio(sender)) => dispatch_twilio_call(&state, &input, &sender).await,
+        Err(none) => call_without_sender(&state, &input, none).await,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct BuildTwimlRequest {
+    steps: Vec<TwimlStep>,
+    language: Option<String>,
+    voice: Option<String>,
+}
+
+pub(super) async fn handle_call_twiml(headers: HeaderMap, raw: Bytes) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let req: BuildTwimlRequest = match serde_json::from_value(body) {
+        Ok(r) => r,
+        Err(e) => {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                &format!("Invalid TwiML request: {e}"),
+                &request_id,
+            );
+        }
+    };
+    let xml = build_twiml_for_call(
+        &installation_brand().steps(&req.steps),
+        req.language.as_deref().unwrap_or("en"),
+        req.voice.as_deref(),
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+        xml,
+    )
+        .into_response()
+}
+
+/// `POST /call/gather-input/{item_id}` (`#13925`): verifies HS256 `OnCallKeypadToken`,
+/// verifies per-project/server Twilio signature, enforces single-use token replay guard,
+/// and delegates to `state.keypad_handler` (or `StandaloneCallKeypadHandler`).
+pub(super) async fn handle_call_gather_input_path(
+    State(state): State<Arc<NotificationRouterState>>,
+    Path(item_id): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    dispatch_call_gather_input(state, item_id, uri, headers, body).await
+}
+
+/// `POST /call/gather-input?itemId=...&token=...` (`#13925`): query-param variant.
+pub(super) async fn handle_call_gather_input(
+    State(state): State<Arc<NotificationRouterState>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let query_params: Vec<(String, String)> = uri
+        .query()
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let item_id = query_params
+        .iter()
+        .find(|(k, _)| k == "itemId" || k == "notificationId" || k == "timeline_id")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    if item_id.is_empty() {
+        return call_keypad::KeypadPressResponse::forbidden().into_axum_response();
+    }
+    dispatch_call_gather_input(state, item_id, uri, headers, body).await
+}
+
+async fn dispatch_call_gather_input(
+    state: Arc<NotificationRouterState>,
+    item_id: String,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let original_url = uri.path_and_query().map_or_else(
+        || "/call/gather-input".to_owned(),
+        |pq| pq.as_str().to_owned(),
+    );
+    let query_params: Vec<(String, String)> = uri
+        .query()
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let form_params = parse_form_params(&body);
+    let signed_urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
+
+    let mut server_twilio_auth_token = state.twilio_webhook_auth_token.clone();
+    if server_twilio_auth_token
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+    {
+        if let Some(store) = &state.data_store {
+            if let Ok(cfg) = store.load_server_telephony_config().await {
+                server_twilio_auth_token = cfg.twilio_auth_token().map(str::to_owned);
+            }
+        }
+    }
+
+    let req = call_keypad::KeypadPressRequest {
+        item_id,
+        original_url,
+        signed_urls,
+        headers,
+        query_params,
+        form_params,
+        keypad_signing_secret: state.keypad_signing_secret.clone(),
+        server_twilio_auth_token,
+    };
+
+    let response = if let Some(handler) = &state.keypad_handler {
+        handler.handle_keypad_press(req).await
+    } else {
+        call_keypad::StandaloneCallKeypadHandler::with_replay_guard(Arc::clone(
+            &state.keypad_replay_guard,
+        ))
+        .handle_keypad_press(req)
+        .await
+    };
+    response.into_axum_response()
+}

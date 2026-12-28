@@ -89,7 +89,7 @@ Envie requisições **GET** ou **POST** para essa URL. HEAD é aceito e tratado 
 
 ### Enviar um corpo de requisição
 
-Se você quiser acessar campos dentro do corpo (`{{requestBody.status}}` em um título de incidente, um caminho JSON no agrupamento de incidentes ou um critério de expressão JavaScript), envie `Content-Type: application/json`. É o formato que esta documentação pressupõe o tempo todo. O corpo precisa ser um objeto ou um array JSON: um JSON malformado, ou um valor solto como `"error"`, é recusado com um `500`.
+Se você quiser acessar campos dentro do corpo (`{{requestBody.status}}` em um título de incidente, um caminho JSON no agrupamento de incidentes ou um critério de expressão JavaScript), envie `Content-Type: application/json`. É o formato que esta documentação pressupõe o tempo todo. O corpo precisa ser um objeto ou um array JSON: um JSON malformado, ou um valor solto como `"error"`, é recusado com um `400`.
 
 | Tipo de conteúdo | O que critérios e modelos veem |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Valor que significa recuperado | `resolved` | O valor exato que marca a recuperação |
 | Máximo de incidentes por requisição | `100` (padrão) | Limite de segurança para que um campo com muitos valores não abra incidentes sem limite |
 
+**Máximo de incidentes por requisição** limita quantos valores de uma requisição são lidos. Quando mais de 50 deles precisam de um incidente novo ao mesmo tempo, os 50 primeiros recebem o seu, e mais um incidente é aberto para o restante: o título diz por quantos valores ele responde, a descrição os nomeia, e ele se resolve quando o último deles se recupera. Com os alertas é igual.
+
 O agrupamento pertence ao critério em que está ligado. Os outros critérios do monitor não agrupam: quando um deles corresponde a uma solicitação, abre o seu incidente e o seu alerta como faria em um monitor em que nenhum critério agrupa.
 
 ### Sintaxe dos caminhos
 
 Os caminhos precisam começar com o prefixo literal `requestBody.`. Um caminho sem ele, como `alerts[*].labels.alertname`, não encontra valor em nenhuma solicitação. O invólucro `{{ }}` é opcional: `requestBody.status` e `{{requestBody.status}}` se comportam igual.
 
-- `[*]` se expande sobre um array: um incidente por valor **distinto**. Dois elementos que dão o mesmo valor se fundem em um único incidente, e o estado dele (disparado/resolvido) vem do **primeiro** elemento correspondente. **Só o primeiro `[*]` de um caminho é um curinga**; `requestBody.groups[*].alerts[*].name` não corresponde a nada.
+- `[*]` se expande sobre um array: um incidente por valor **distinto**. Elementos com o mesmo valor compartilham um incidente: ele abre e continua aberto enquanto **algum** deles ainda estiver disparado, e é resolvido quando **todos** os do payload se recuperaram. **Só o primeiro `[*]` de um caminho é um curinga**; `requestBody.groups[*].alerts[*].name` não corresponde a nada.
 - `[0]` e `[last]` selecionam um único elemento, e podem vir depois de um `[*]`.
 - Valores de objeto e de array, strings vazias e valores nulos são ignorados. `0` e `false` são chaves válidas.
 - O corpo precisa ser um objeto JSON; um payload cujo nível superior é um array não é agrupado.
@@ -391,7 +393,7 @@ Um alerta que você mesmo adiciona a um critério também começa com **Resolver
 
 Uma recuperação resolve apenas os incidentes e alertas do critério que a lê: aquele cujos **Campo que sinaliza a recuperação** e **Valor que significa recuperado** correspondem ao payload. Os incidentes e alertas de outro critério para o mesmo valor continuam abertos, e os de um critério que deixa esses campos em branco são resolvidos manualmente.
 
-**Máximo de incidentes por requisição** limita a extração, não só a criação. As chaves além do limite também ficam invisíveis para a recuperação, então, em um payload com mais chaves distintas que o limite, um alerta que informe `resolved` além dele não vai fechar o incidente dele.
+**Máximo de incidentes por requisição** limita quantos valores de um payload podem abrir um incidente: os primeiros que estão disparados, na ordem do payload. Um valor conta uma vez, não importa quantos elementos o tenham. Valores que se recuperaram não contam, e os incidentes deles são resolvidos onde quer que estejam no payload. Quando há mais valores disparados, nada novo abre para os demais, e o cartão **Resumo do monitor** diz quantos são.
 
 > [!NOTE]
 > Um monitor com um critério que agrupa por um campo do payload avalia cada requisição que recebe, uma de cada vez e na ordem em que chegaram, então uma rajada de alertas e recuperações abre e resolve o incidente e o alerta de cada valor. Até 1.000 requisições, ou 16 MB delas, esperam para ser avaliadas; além disso, as mais antigas em espera são puladas, e o cartão **Resumo do monitor** diz quantas. Ele também indica o limite atingido, e uma instalação auto-hospedada pode alterar os dois: veja [Notas para instalações auto-hospedadas](#notas-para-instalações-auto-hospedadas). Um monitor sem agrupamento avalia apenas a mais recente das requisições que o esperam.
@@ -431,7 +433,7 @@ Para um monitor para o qual outros sistemas enviam seus alertas, um incidente so
 
 ## Publicar no Slack sem acionar ninguém
 
-Um ambiente de staging, ou um produto cujos problemas podem esperar, pode querer que uma requisição seja publicada em um canal de chat sem acionar ninguém. Um alerta que não nomeia nenhuma política de plantão faz isso: ele é publicado no Slack, Microsoft Teams ou Mattermost pelas regras de espaço de trabalho do projeto e não inicia nenhuma escalação.
+Um ambiente de staging, ou um produto cujos problemas podem esperar, pode querer que uma requisição seja publicada em um canal de chat sem acionar ninguém. Um alerta que não nomeia nenhuma política de plantão faz isso: ele é publicado no Slack, Microsoft Teams, Mattermost ou Matrix pelas regras de espaço de trabalho do projeto e não inicia nenhuma escalação.
 
 :::steps
 1. Abra o critério e, em **Ações**, ative **Quando os filtros corresponderem, criar um alerta.** Deixe suas **Políticas de plantão** vazias.
@@ -556,13 +558,13 @@ Nomes e valores de cabeçalhos são comparados inteiros. Informe o valor complet
 Clique em **Confirmar assinatura** no cartão **Resumo do monitor** na **Visão geral** do monitor. Se chegaram requisições mais novas, abra **Registros de monitoramento** e clique em **Ver resumo** na linha da confirmação. Com **Manter o conteúdo da solicitação** desligado, o monitor não guarda nenhum corpo e, portanto, nenhum link: ligue-o nas **Configurações** do monitor, e a última requisição volta a ser mostrada com o link dela.
 :::
 
-:::details O remetente recebe 500
+:::details O remetente recebe 400
 A requisição diz `Content-Type: application/json`, mas o corpo dela não é um objeto nem um array JSON. Envie um JSON válido, ou um tipo de conteúdo diferente.
 :::
 
 ## Notas para instalações auto-hospedadas
 
-Um monitor que agrupa por um campo do payload mantém cada requisição no Valkey até chegar a sua vez. Em uma instalação auto-hospedada, três configurações limitam isso. Com Docker Compose, defina-as em `config.env`; com Helm, em `incomingRequests` nos valores do chart, que dá as mesmas aos pods do app e dos workers:
+Um monitor que agrupa por um campo do payload mantém cada requisição no PostgreSQL até chegar a sua vez. Em uma instalação auto-hospedada, três configurações limitam isso. Com Docker Compose, defina-as em `config.env`; com Helm, em `incomingRequests` nos valores do chart, que dá as mesmas aos pods do app e dos workers:
 
 | Configuração | Valor do Helm | Padrão | Intervalo | O que limita |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ Um monitor que agrupa por um campo do payload mantém cada requisição no Valke
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` a `512` | Os megabytes de requisições que um monitor mantém em espera. Além disso, as mais antigas em espera são puladas. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` a `1000` | As requisições que um job avalia antes de o job do monitor voltar à fila, atrás de cada job que já espera. |
 
-Aumente as duas primeiras para remetentes que enviam rajadas mais fortes, como um switch de núcleo que cai e dispara milhares de alertas de uma vez, e diminua a segunda para um Valkey pequeno. Quando requisições são puladas, o cartão **Resumo do monitor** diz qual limite foi atingido. Um valor que não é um número inteiro dentro do seu intervalo não é usado: o padrão é, e o app registra um aviso que nomeia a configuração.
+Aumente as duas primeiras para remetentes que enviam rajadas mais fortes, como um switch de núcleo que cai e dispara milhares de alertas de uma vez, e diminua a segunda para um banco de dados pequeno. Quando requisições são puladas, o cartão **Resumo do monitor** diz qual limite foi atingido. Um valor que não é um número inteiro dentro do seu intervalo não é usado: o padrão é, e o app registra um aviso que nomeia a configuração.
 
 ## Próximos passos
 

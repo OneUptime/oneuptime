@@ -21,11 +21,7 @@ import React, {
 } from "react";
 import DashboardElement from "../../Components/Dashboard/DashboardElement";
 import CreateDashboardModal from "../../Components/Dashboard/CreateDashboardModal";
-import DuplicateModelModal from "Common/UI/Components/DuplicateModel/DuplicateModelModal";
-import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
-import Route from "Common/Types/API/Route";
-import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import PageMap from "../../Utils/PageMap";
+import DashboardDuplicatePlan from "../../Utils/DuplicatePlans/DashboardDuplicatePlan";
 import { getDashboardViewRoute } from "../../Components/Dashboard/DashboardCreateForm";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners";
@@ -90,8 +86,6 @@ const Dashboards: FunctionComponent<PageComponentProps> = (): ReactElement => {
   });
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
   const [showImportModal, setShowImportModal] = useState<boolean>(false);
-  const [dashboardToDuplicate, setDashboardToDuplicate] =
-    useState<Dashboard | null>(null);
 
   /*
    * Import from Grafana or Datadog (issue #7697), in the list's ⋯ beside
@@ -223,10 +217,7 @@ const Dashboards: FunctionComponent<PageComponentProps> = (): ReactElement => {
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
         isEditable={false}
         isCreateable={true}
-        showDuplicateButton={true}
-        onDuplicate={(item: Dashboard) => {
-          setDashboardToDuplicate(item);
-        }}
+        duplicatePlan={DashboardDuplicatePlan}
         /*
          * Search's Create Dashboard opens this list with ?create=1, and the table
          * opens its create form from it (#7035).
@@ -350,39 +341,6 @@ const Dashboards: FunctionComponent<PageComponentProps> = (): ReactElement => {
             }
           }
         />
-      )}
-      {dashboardToDuplicate?.id ? (
-        <DuplicateModelModal<Dashboard>
-          modelId={dashboardToDuplicate.id}
-          modelType={Dashboard}
-          fieldsToDuplicate={{
-            description: true,
-            labels: true,
-            dashboardViewConfig: true,
-          }}
-          navigateToOnSuccess={RouteUtil.populateRouteParams(
-            RouteMap[PageMap.DASHBOARDS] as Route,
-          )}
-          fieldsToChange={[
-            {
-              field: {
-                name: true,
-              },
-              title: "New Dashboard Name",
-              fieldType: FormFieldSchemaType.Text,
-              required: true,
-              placeholder: "New Dashboard Name",
-              validation: {
-                minLength: 2,
-              },
-            },
-          ]}
-          onClose={() => {
-            setDashboardToDuplicate(null);
-          }}
-        />
-      ) : (
-        <></>
       )}
       {labelBulkActionModals}
       {ownerBulkActionModals}

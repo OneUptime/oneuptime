@@ -108,6 +108,11 @@ export const cloneScheduleLayer: (
     copy.restrictionTimes = copiedRestrictions;
   }
 
+  // The holiday calendar the layer is off on, if any (#12639).
+  if (layer.holidayCalendarId) {
+    copy.holidayCalendarId = new ObjectID(layer.holidayCalendarId.toString());
+  }
+
   return copy;
 };
 
@@ -151,6 +156,17 @@ const serializeRotation: (value: Recurring | undefined) => string = (
   }
 };
 
+// The holiday calendar a layer is off on, as one id compares with another.
+const getHolidayCalendarKey: (
+  holidayCalendarId: ObjectID | string | null | undefined,
+) => string = (
+  holidayCalendarId: ObjectID | string | null | undefined,
+): string => {
+  return holidayCalendarId
+    ? holidayCalendarId.toString().trim().toLowerCase()
+    : "";
+};
+
 // Whether a draft layer's settings differ from its saved counterpart.
 export const hasLayerConfigChanged: (
   saved: OnCallDutyPolicyScheduleLayer,
@@ -185,6 +201,13 @@ export const hasLayerConfigChanged: (
   if (
     serializeRestrictionTimes(saved.restrictionTimes) !==
     serializeRestrictionTimes(draft.restrictionTimes)
+  ) {
+    return true;
+  }
+
+  if (
+    getHolidayCalendarKey(saved.holidayCalendarId) !==
+    getHolidayCalendarKey(draft.holidayCalendarId)
   ) {
     return true;
   }
@@ -254,6 +277,37 @@ export const reprojectLayerToTimezone: (data: {
   }
 
   return moved;
+};
+
+/*
+ * A layer of the draft when another zone is picked for its schedule, as the
+ * server will have the layer once that zone is saved. From one zone to another
+ * each time keeps reading as it does (reprojectLayerToTimezone). A schedule's
+ * first zone, and none any more, keep the moments, which then read on another
+ * clock. That goes by the zone the schedule is saved with, whatever was picked
+ * on the way.
+ */
+export const stageLayerInTimezone: (data: {
+  layer: OnCallDutyPolicyScheduleLayer;
+  savedTimezone: string | undefined;
+  // The zone picked before this one, and the one picked now: undefined for none.
+  fromTimezone: string | undefined;
+  toTimezone: string | undefined;
+}) => OnCallDutyPolicyScheduleLayer = (data: {
+  layer: OnCallDutyPolicyScheduleLayer;
+  savedTimezone: string | undefined;
+  fromTimezone: string | undefined;
+  toTimezone: string | undefined;
+}): OnCallDutyPolicyScheduleLayer => {
+  if (!WorkingHours.isKnownTimezone(data.savedTimezone)) {
+    return data.layer;
+  }
+
+  return reprojectLayerToTimezone({
+    layer: data.layer,
+    fromTimezone: data.fromTimezone || data.savedTimezone,
+    toTimezone: data.toTimezone || data.savedTimezone,
+  });
 };
 
 const sameId: (a: string, b: string) => boolean = (

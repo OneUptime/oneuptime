@@ -149,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | یک `list` که چیزی پیدا نمی‌کند | `No results found.` | `[]` |
 | یک `get` یا یک `create` | یک سطر برای هر فیلد | رکورد |
 | یک `count` | عدد | عدد |
+| یک `count-by-group` | یک سطر برای هر گروه، با تعدادش | `groups` و `hasMore` |
 | یک `update` | یک سطر خالی | `{}` |
 | یک `delete` | `Monitor <id> deleted successfully.` | `_id` رکورد و `"deleted": true` |
 | یک `acknowledge`، `resolve`، `start` یا `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | `_id` رکورد، `action`، این‌که تغییر کرد یا نه (`changed`)، و `state` آن |

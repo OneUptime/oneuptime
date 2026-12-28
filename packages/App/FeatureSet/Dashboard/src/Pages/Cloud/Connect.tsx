@@ -4,15 +4,26 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import {
   cloudConnectionDocsUrl,
   getCloudConnectionAwsRoleSetup,
+  readCloudConnectionForStream,
 } from "../../Components/Cloud/Connect/CloudConnectApi";
-import CloudConnectionFormModal from "../../Components/Cloud/Connect/CloudConnectionFormModal";
+import { CLOUD_CONNECTION_NOT_READ } from "../../Components/Cloud/Connect/CloudCollectionWords";
+import CloudConnectedDialog from "../../Components/Cloud/Connect/CloudConnectedDialog";
+import CloudConnectionFormModal, {
+  CloudConnectionSaved,
+} from "../../Components/Cloud/Connect/CloudConnectionFormModal";
 import {
   CLOUD_CONNECT_CLOUD_QUERY_PARAM,
   CLOUD_CONNECT_CONNECTION_QUERY_PARAM,
+  CLOUD_CONNECT_LOGS_QUERY_PARAM,
   isCloudConnectionIdInLink,
 } from "../../Components/Cloud/Connect/CloudConnectRoutes";
 import CloudConnectionTiles from "../../Components/Cloud/Connect/CloudConnectionTiles";
 import CloudConnectionsTable from "../../Components/Cloud/Connect/CloudConnectionsTable";
+import CloudStreamSetupDialog from "../../Components/Cloud/Connect/CloudStreamSetupDialog";
+import {
+  CloudConnectionReach,
+  getCloudStreamReach,
+} from "../../Components/Cloud/Connect/CloudStreamWords";
 import {
   LinkedConnection,
   LinkedConnectionState,
@@ -24,6 +35,7 @@ import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import { isCloudConnectionProvider } from "Common/Types/CloudConnection/CloudConnectionCatalog";
 import { CloudConnectionAwsRoleSetup } from "Common/Types/CloudConnection/CloudConnectionSetupCommands";
 import IconProp from "Common/Types/Icon/IconProp";
+import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
@@ -66,7 +78,14 @@ import React, {
  * it, for someone who may: a security case's step links there to turn
  * Security case checks on for the AWS connection it means (#11039). For
  * someone who may only see connections, it opens the list on that one
- * connection, named, until they show them all (#11553).
+ * connection, named, until they show them all (#11553). A link with
+ * ?logs=<id> opens that connection's streaming dialog on its logs - an App
+ * Service app's Logs row and a cloud resource's empty Logs tab link there -
+ * or, for someone who may only see connections, the list on it (#12549).
+ *
+ * Connecting an account ends on what it collects: its metrics, read from
+ * then on, and its logs, which take one more step - a stream in the cloud,
+ * which costs money there - offered then and there (CloudConnectedDialog).
  */
 
 export const CLOUD_QUERY_PARAM: string = CLOUD_CONNECT_CLOUD_QUERY_PARAM;
@@ -140,6 +159,49 @@ async function readLinkedConnectionName(
   }
 }
 
+/*
+ * A new connection, as the dialog that follows the form says it: its name,
+ * its cloud, how often it is read, its id and what its test found.
+ */
+interface ConnectedAccount extends CloudConnectionSaved {
+  provider: CloudProvider;
+}
+
+// The connection whose streaming dialog is open, on its logs when that is what it was opened for.
+interface StreamTarget {
+  connection: CloudConnection;
+  forLogs: boolean;
+}
+
+/*
+ * A connection as its streaming dialog reads it, from where it starts: its
+ * last read, or - not read yet - what its test found as it was connected
+ * (getCloudStreamReach). Throws when it could not be read.
+ */
+async function readConnectionToStream(data: {
+  connectionId: string;
+  tested?: CloudConnectionReach | undefined;
+}): Promise<CloudConnection> {
+  const connection: CloudConnection | null = await readCloudConnectionForStream(
+    new ObjectID(data.connectionId),
+  );
+
+  if (!connection) {
+    throw new Error(CLOUD_CONNECTION_NOT_READ);
+  }
+
+  const reach: JSONObject | undefined = getCloudStreamReach({
+    lastPullResult: connection.lastPullResult,
+    tested: data.tested,
+  });
+
+  if (reach) {
+    connection.lastPullResult = reach;
+  }
+
+  return connection;
+}
+
 const CloudConnectPage: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
 ): ReactElement => {
@@ -169,6 +231,9 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
     CloudConnectionAwsRoleSetup | undefined
   >(undefined);
   const [notice, setNotice] = useState<string | undefined>(undefined);
+  // A connection just made: what it collects, and its logs' next step.
+  const [connected, setConnected] = useState<ConnectedAccount | null>(null);
+  const [streamTarget, setStreamTarget] = useState<StreamTarget | null>(null);
 
   const disableTelemetryForThisProject: boolean =
     props.currentProject?.reseller?.enableTelemetryFeatures === false;
@@ -191,6 +256,13 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
    */
   const linkedConnection: LinkedConnectionState = useLinkedConnection({
     queryParam: CLOUD_CONNECT_CONNECTION_QUERY_PARAM,
+    isIdInLink: isCloudConnectionIdInLink,
+    isOn: !disableTelemetryForThisProject && !updateGate.isAllowed,
+    read: readLinkedConnectionName,
+  });
+  // And a link to a connection's logs, for the same reader: its Logs line says what setting them up takes.
+  const linkedLogsConnection: LinkedConnectionState = useLinkedConnection({
+    queryParam: CLOUD_CONNECT_LOGS_QUERY_PARAM,
     isIdInLink: isCloudConnectionIdInLink,
     isOn: !disableTelemetryForThisProject && !updateGate.isAllowed,
     read: readLinkedConnectionName,
@@ -253,6 +325,47 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
         }
       },
     );
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [disableTelemetryForThisProject]);
+
+  /*
+   * A link to a connection's logs opens its streaming dialog on them, once
+   * it is read (#12549) - for someone who may change it, and when the link
+   * opens no form. Anyone else sees the list on that connection, whose Logs
+   * line says what it takes; a connection gone since opens nothing.
+   */
+  useEffect(() => {
+    const linked: string | null = Navigation.getQueryStringByName(
+      CLOUD_CONNECT_LOGS_QUERY_PARAM,
+    );
+
+    if (
+      disableTelemetryForThisProject ||
+      !updateGate.isAllowed ||
+      !isCloudConnectionIdInLink(linked) ||
+      isCloudConnectionIdInLink(
+        Navigation.getQueryStringByName(CLOUD_CONNECT_CONNECTION_QUERY_PARAM),
+      )
+    ) {
+      return;
+    }
+
+    let isCurrent: boolean = true;
+
+    readConnectionToStream({ connectionId: linked })
+      .then((connection: CloudConnection) => {
+        if (isCurrent) {
+          setStreamTarget((current: StreamTarget | null) => {
+            return current || { connection, forLogs: true };
+          });
+        }
+      })
+      .catch(() => {
+        // Gone, or not readable: the list, as before.
+      });
 
     return () => {
       isCurrent = false;
@@ -330,6 +443,23 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
         [CLOUD_QUERY_PARAM]: "",
         [CLOUD_CONNECT_CONNECTION_QUERY_PARAM]: "",
       });
+    }
+  };
+
+  const refreshList: () => void = (): void => {
+    setRefreshCounter((value: number): number => {
+      return value + 1;
+    });
+  };
+
+  // The streaming dialog closes: what it saw arrive, in the list too.
+  const closeStreamDialog: () => void = (): void => {
+    setStreamTarget(null);
+    refreshList();
+
+    // A dialog opened from a link is not opened again by a refresh.
+    if (Navigation.getQueryStringByName(CLOUD_CONNECT_LOGS_QUERY_PARAM)) {
+      Navigation.setQueryString({ [CLOUD_CONNECT_LOGS_QUERY_PARAM]: "" });
     }
   };
 
@@ -425,7 +555,11 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
           <CloudConnectionsTable
             refreshToggle={String(refreshCounter)}
             updateGate={updateGate}
-            linkedConnection={linkedConnection}
+            linkedConnection={
+              linkedConnection.filterId
+                ? linkedConnection
+                : linkedLogsConnection
+            }
             resourcesRoute={resourcesRoute}
             onEdit={(connection: CloudConnection) => {
               if (connection.provider) {
@@ -484,46 +618,67 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
           connection={formState.connection}
           awsRoleSetup={awsRoleSetup}
           onClose={closeForm}
-          onSaved={(saved: { name: string; isNew: boolean }) => {
+          onSaved={(saved: CloudConnectionSaved) => {
             const provider: CloudProvider = formState.provider;
 
             closeForm();
-            // A new connection hears how its cloud streams, between reads.
-            if (!saved.isNew) {
+
+            /*
+             * A new connection says what it collects, and offers its logs'
+             * one more step (CloudConnectedDialog).
+             */
+            if (saved.isNew) {
+              setConnected({ ...saved, provider });
+            } else {
               setNotice(
                 translator.translateText(
                   "Saved. The connection is read again within a minute.",
                 ),
               );
-            } else if (provider === CloudProvider.AWS) {
-              setNotice(
-                translator.translateText(
-                  "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and CloudWatch Logs, choose Stream metrics and logs in its row.",
-                ),
-              );
-            } else if (provider === CloudProvider.Azure) {
-              setNotice(
-                translator.translateText(
-                  "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and resource logs, choose Stream metrics and logs in its row.",
-                ),
-              );
-            } else if (provider === CloudProvider.GCP) {
-              setNotice(
-                translator.translateText(
-                  "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For its logs as they are written, choose Stream logs in its row.",
-                ),
-              );
-            } else {
-              setNotice(
-                translator.translateText(
-                  "Connected. The first read starts within a minute; resources appear under All Resources as it finds them.",
-                ),
-              );
             }
-            setRefreshCounter((value: number): number => {
-              return value + 1;
-            });
+
+            refreshList();
           }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {connected ? (
+        <CloudConnectedDialog
+          name={connected.name}
+          provider={connected.provider}
+          readIntervalInMinutes={connected.readIntervalInMinutes}
+          canSetUpLogs={updateGate.isAllowed}
+          setUpLogsDisabledReason={updateGate.disabledReason}
+          onSetUpLogs={
+            connected.connectionId
+              ? async (): Promise<void> => {
+                  const connection: CloudConnection =
+                    await readConnectionToStream({
+                      connectionId: connected.connectionId as string,
+                      tested: connected.reach,
+                    });
+
+                  setConnected(null);
+                  setStreamTarget({ connection, forLogs: true });
+                }
+              : undefined
+          }
+          onClose={(): void => {
+            setConnected(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {streamTarget ? (
+        <CloudStreamSetupDialog
+          connection={streamTarget.connection}
+          forLogs={streamTarget.forLogs}
+          onClose={closeStreamDialog}
+          onChanged={refreshList}
         />
       ) : (
         <></>

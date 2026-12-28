@@ -1,9 +1,9 @@
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import {
   CUSTOM_ROLE_NAME_MAX_LENGTH,
   CUSTOM_ROLE_NAME_REQUIRED_MESSAGE,

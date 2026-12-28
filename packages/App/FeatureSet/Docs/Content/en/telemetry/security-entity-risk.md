@@ -82,7 +82,7 @@ Some entities matter more than others: a domain controller, an executive's accou
 | High | ×1.5 |
 | Extreme | ×2 |
 
-An entry is a value or a `*` pattern, matched whatever its case: `dc-*` names every domain controller, and `*@contractors.example` every contractor. **Type** narrows it to users, hosts, IP addresses or data stores; empty matches any of them. When several entries name an entity, the most specific counts: a value written out over a pattern, and a longer pattern over a shorter one. A change reaches every entity's score within minutes. Data Security lists the data stores it finds sensitive itself, Confidential ones at High and Restricted ones at Extreme; change one and it is yours, and Data Security leaves it alone.
+An entry is a value or a `*` pattern, matched whatever its case: `dc-*` names every domain controller, and `*@contractors.example` every contractor. **Type** narrows it to users, hosts, IP addresses or data stores; empty matches any of them. When several entries name an entity, the most specific counts: a value written out over a pattern, and a longer pattern over a shorter one. A change reaches every entity's score within minutes. Data Security lists the data stores it finds sensitive itself, Confidential ones at High and Restricted ones at Extreme; change one and it is yours, and Data Security leaves it alone. A deleted one comes back while its store is sensitive; if the store matters less to you, set its entry to Low instead.
 
 ## An entity's page
 

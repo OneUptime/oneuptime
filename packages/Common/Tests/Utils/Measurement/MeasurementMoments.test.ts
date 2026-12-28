@@ -5,7 +5,6 @@ import IncidentStateRole from "../../../Types/Incident/IncidentStateRole";
 import MeasurementOccurrence from "../../../Types/Measurement/MeasurementOccurrence";
 import ScheduledMaintenanceMeasurementAnchorType from "../../../Types/ScheduledMaintenance/ScheduledMaintenanceMeasurementAnchorType";
 import ScheduledMaintenanceStateRole from "../../../Types/ScheduledMaintenance/ScheduledMaintenanceStateRole";
-import MeasurementDefinitionValidator from "../../../Server/Utils/Measurement/MeasurementDefinitionValidator";
 import {
   CUSTOM_MEASUREMENT_PRESET_ID,
   MEASUREMENT_DELETED_STATE_LABEL,
@@ -323,18 +322,6 @@ describe.each(CASES)("$domain measurement moments", (entry: DomainCase) => {
         expect(start).not.toBeNull();
         expect(end).not.toBeNull();
         expect(preset.startMoment).not.toBe(preset.endMoment);
-
-        expect(() => {
-          MeasurementDefinitionValidator.validateAnchorPair({
-            startAnchorType: start!.anchorType,
-            endAnchorType: end!.anchorType,
-            stateEnteredAnchor: STATE_ENTERED,
-            stateRoleEnteredAnchor: STATE_ROLE_ENTERED,
-            timestampAnchorSources: entry.timestampSources,
-            startStateRole: start!.stateRole || undefined,
-            endStateRole: end!.stateRole || undefined,
-          });
-        }).not.toThrow();
       }
     });
 

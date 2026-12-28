@@ -103,6 +103,8 @@ const WRITTEN_BY_HAND: Record<RequestFailureDescription, string> = {
     "TCP connection establishment failed before the port could be reached.",
   [RequestFailureDescription.PortNetworkError]:
     "The port check failed because of a network error.",
+  [RequestFailureDescription.PortNoLdapAnswer]:
+    "The port took the connection, but the directory (LDAP) behind it did not answer as it should.",
   [RequestFailureDescription.NtpLookupTimedOut]:
     "The DNS lookup of the NTP server did not finish before the timeout.",
   [RequestFailureDescription.NtpNoReply]:

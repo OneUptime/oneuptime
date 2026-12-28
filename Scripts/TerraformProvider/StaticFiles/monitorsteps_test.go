@@ -303,6 +303,7 @@ func monitorStepsFullUserList(t *testing.T) types.List {
 		"monitor_destination":            types.StringValue("https://example.com"),
 		"monitor_destination_type":       types.StringValue("URL"),
 		"port":                           types.Int64Value(443),
+		"require_ldap_answer":            types.BoolValue(true),
 		"request_type":                   types.StringValue("POST"),
 		"request_headers":                monitorStepsTestStrMap(t, map[string]string{"Content-Type": "application/json", "X-Token": "abc"}),
 		"request_body":                   types.StringValue(`{"ping":"pong"}`),
@@ -418,6 +419,7 @@ func TestMonitorStepsRoundTripFullyPopulated(t *testing.T) {
 	        "value": {
 	          "monitorDestination": {"_type": "URL", "value": "https://example.com"},
 	          "monitorDestinationPort": {"_type": "Port", "value": 443},
+	          "requireLdapAnswer": true,
 	          "requestType": "POST",
 	          "requestHeaders": {"Content-Type": "application/json", "X-Token": "abc"},
 	          "requestBody": "{\"ping\":\"pong\"}",

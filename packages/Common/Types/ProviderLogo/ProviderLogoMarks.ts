@@ -63,6 +63,7 @@ export const PROVIDER_LOGO_MARK_BOXES: Readonly<
   [ProviderLogo.Discord]: "-0.001 2.853 24.002 18.294",
   [ProviderLogo.Telegram]: "0 -0.001 24 24.001",
   [ProviderLogo.Mattermost]: "0 -0.001 24.001 24.001",
+  [ProviderLogo.Matrix]: "0 0 24 24",
   [ProviderLogo.WhatsApp]: "0.057 -0.001 23.887 24.002",
   [ProviderLogo.Opsgenie]: "1.927 -0.001 20.146 24.001",
   [ProviderLogo.PagerDuty]: "3.73 0 16.541 24",

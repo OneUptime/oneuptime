@@ -21,7 +21,7 @@ flowchart TB
 - **Nøglen bruges én gang.** Den opbevares krypteret, mens OneUptime læser din konto, og slettes, så snart læsningen slutter, uanset om den lykkedes. Den vises aldrig igen og skrives aldrig i en log.
 - **OneUptime læser kun.** Det kalder kun Opsgenies egen API: `api.opsgenie.com`, eller `api.eu.opsgenie.com` for en konto i Europa. Når Opsgenie beder det om at sætte farten ned, venter det og prøver igen.
 - **Intet oprettes, før du starter importen.** Forhåndsvisningen viser for hvert element, om det er nyt, allerede findes i OneUptime (og bruges som det er), er overført af en tidligere import, eller hvorfor det ikke kan overføres.
-- **At køre den igen opretter aldrig noget to gange.** OneUptime husker, hvad hver import overførte, ud fra Opsgenie-id'et. Kør den igen, når du har tilføjet personer eller vagtplaner i Opsgenie, og kun de nye oprettes.
+- **At køre den igen opretter aldrig noget to gange.** OneUptime husker, hvad hver import overførte, ud fra Opsgenie-id'et. Kør den igen, når du har tilføjet personer eller vagtplaner i Opsgenie, og kun de nye oprettes. Det, som en tidligere import ikke kunne gøre færdigt, tilbydes igen, og importen tilføjer det, der mangler.
 
 ## Før du begynder
 
@@ -64,8 +64,8 @@ En vagtplan, hvis rotationer sætter to personer på vagt samtidig, bliver én O
 
 ## Hvad overføres ikke
 
-- **Alarmer, hændelser og deres historik.** OneUptime starter med din opsætning, ikke med dine tidligere alarmer.
-- **Integrationer, heartbeats, alarmpolitikker og routingregler.** Ret i stedet dine monitorer og alarmkilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
+- **Advarsler, hændelser og deres historik.** OneUptime starter med din opsætning, ikke med dine tidligere advarsler.
+- **Integrationer, heartbeats, advarselspolitikker og routingregler.** Ret i stedet dine monitorer og advarselskilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
 - **Overstyringer af vagtplaner og rotationer, der allerede er slut.** Tilføj de overstyringer, du stadig har brug for, i OneUptime efter importen.
 - **Hver persons notifikationsregler.** Hver person vælger, hvordan de tilkaldes, i deres egne **Brugerindstillinger**, når de har accepteret invitationen.
 - **Trin, som OneUptime ikke har et præcist modstykke til.** En regel, der tilkalder den, der har vagt næste gang, eller et teams administratorer, overføres som det nærmeste, OneUptime har, og forhåndsvisningen fortæller, hvad der ændres.
@@ -93,8 +93,8 @@ Vælg **Test denne politik** i rapporten for at tilkalde en overført politik é
 ### Fortsæt dine hændelsesnumre
 Hvis dit team omtaler hændelser ved nummer, så lad OneUptimes numre starte efter dit sidste i Opsgenie: Under **Hændelser** > **Indstillinger** > **Nummerering** sætter du **Næste hændelsesnummer** på kortet **Næste nummer** til nummeret efter det. Et nummer betyder så aldrig to forskellige hændelser.
 
-### Send dine alarmer til OneUptime
-Ret dine monitorer og de værktøjer, der udløser alarmer, mod OneUptime, og tilkald dig selv én gang for at teste det.
+### Send dine advarsler til OneUptime
+Ret dine monitorer og de værktøjer, der udløser advarsler, mod OneUptime, og tilkald dig selv én gang for at teste det.
 
 ### Slå tilkald fra i Opsgenie
 Når OneUptime tilkalder de rigtige personer, så slå notifikationerne fra i Opsgenie, så ingen tilkaldes to gange.

@@ -197,7 +197,7 @@ Ironic zeigt einem Projekt nur die Nodes, die es besitzt, und verweigert ihm die
 
 | Einstellung | Standard | Hinweise |
 |---|---|---|
-| Erfassen alle | 2 Minuten | Von 1 bis 60 Minuten. Erfassen Sie eine große Cloud seltener, um sie zu schonen. Keystone und Glance werden etwa alle fünf Minuten gelesen, egal wie oft der Rest gelesen wird. |
+| Erfassen alle | 2 Minuten | Von 1 bis 60 Minuten. Erfassen Sie eine große Cloud seltener, um sie zu schonen. Keystone und Glance werden etwa alle fünf Minuten gelesen, egal wie oft der Rest gelesen wird. Eine Cloud, die seltener als alle 5 Minuten erfasst wird, gilt erst als **Getrennt**, wenn zwei Erfassungen hintereinander fehlen, nicht schon nach 15 Minuten, und ihr Monitor [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) wartet ebenso lange. |
 | Endpoint-Interface | public | Welche der URLs des Katalogs verwendet wird: public, internal oder admin. |
 | Gleichzeitige Erfassungen | 4 pro Sonde | Eine Erfassung, die langsamer ist als ihr Intervall, wird übersprungen, nie gestapelt. |
 | Größter Upload | 48 MiB | Eine Erfassung geht in so vielen, wie nötig, bis zu zehn. Ab [5.000 Instanzen](/docs/telemetry/openstack-very-large-clouds#summary-modus) geht, was sich nicht geändert hat, reihum. |

@@ -1,4 +1,8 @@
 import LayersPreview from "./LayersPreview";
+import PersonColors from "./LayerUserColors";
+import useHolidayCalendars, {
+  HolidayCalendars,
+} from "../HolidayCalendar/UseHolidayCalendars";
 import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import {
   SCHEDULE_FINAL_SCHEDULE_DESCRIPTION,
@@ -37,12 +41,30 @@ export interface ComponentProps {
    * leaves out what only a schedule with shifts can use until it has some.
    */
   onLayersLoaded?: ((count: number) => void) | undefined;
+  /*
+   * Whether the schedule covers only its layers' active hours (#12654), as
+   * the page's switch has it now: the Final Schedule reads the schedule
+   * again the moment the switch moves. Left out, as the schedule was read.
+   */
+  coversOnlyActiveHours?: boolean | undefined;
+  /*
+   * Brings the switch into view on this page, for the Final Schedule's
+   * suggestion to cover only the layers' active hours.
+   */
+  onShowOnCallHoursSwitch?: (() => void) | undefined;
+  /*
+   * Told everyone's colours on the Final Schedule, so the page can show the
+   * schedule's people elsewhere in the same colours (LayerUserColors).
+   */
+  onPersonColorsChange?: ((colors: PersonColors) => void) | undefined;
 }
 
 const Layers: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const [isLoading, setIsLoading] = React.useState<boolean>(false);
+  // The holidays the layers are off on, drawn as the server pages (#12639).
+  const holidayCalendars: HolidayCalendars = useHolidayCalendars();
 
   const [layers, setLayers] = React.useState<
     Array<OnCallDutyPolicyScheduleLayer>
@@ -55,6 +77,10 @@ const Layers: FunctionComponent<ComponentProps> = (
   const [scheduleTimezone, setScheduleTimezone] = React.useState<
     string | undefined
   >(undefined);
+
+  // Whether the schedule covers only its layers' active hours, as read.
+  const [readCoversOnlyActiveHours, setReadCoversOnlyActiveHours] =
+    React.useState<boolean>(false);
 
   const [error, setError] = React.useState<string>("");
 
@@ -80,10 +106,12 @@ const Layers: FunctionComponent<ComponentProps> = (
           id: props.onCallDutyPolicyScheduleId,
           select: {
             timezone: true,
+            coversOnlyActiveHours: true,
           },
         });
 
       setScheduleTimezone(schedule?.timezone?.toString() || undefined);
+      setReadCoversOnlyActiveHours(schedule?.coversOnlyActiveHours === true);
 
       const layers: ListResult<OnCallDutyPolicyScheduleLayer> =
         await ModelAPI.getList<OnCallDutyPolicyScheduleLayer>({
@@ -104,6 +132,7 @@ const Layers: FunctionComponent<ComponentProps> = (
             onCallDutyPolicyScheduleId: true,
             projectId: true,
             handOffTime: true,
+            holidayCalendarId: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -136,6 +165,8 @@ const Layers: FunctionComponent<ComponentProps> = (
             onCallDutyPolicyScheduleId: true,
             projectId: true,
             order: true,
+            // When each person joined: who keeps their colour (LayerUserColors).
+            createdAt: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -223,6 +254,15 @@ const Layers: FunctionComponent<ComponentProps> = (
             allLayerUsers={layerUsers}
             timezone={scheduleTimezone}
             onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
+            holidaysByCalendar={holidayCalendars.holidaysByCalendar}
+            coversOnlyActiveHours={
+              props.coversOnlyActiveHours ?? readCoversOnlyActiveHours
+            }
+            onCallHoursSuggestion={{
+              scheduleId: props.onCallDutyPolicyScheduleId,
+              onShowSwitch: props.onShowOnCallHoursSwitch,
+            }}
+            onPersonColorsChange={props.onPersonColorsChange}
           />
         </Card>
       )}

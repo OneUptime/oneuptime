@@ -1,8 +1,9 @@
 <%
 /*
- * `idPrefix` keeps the desktop sidebar and the mobile drawer — which render
- * this same partial on one page — from minting duplicate element ids, so
- * aria-controls points at exactly one list.
+ * `idPrefix` names the ids this partial mints, so aria-controls points at
+ * exactly one list. A page draws it once, in the sidebar ('sidebar'); the
+ * mobile drawer shows that same nav while it is open (Static/js/docs.js,
+ * #12600).
  */
 var idPrefix = typeof navIdPrefix !== 'undefined' && navIdPrefix ? navIdPrefix : 'nav';
 /*

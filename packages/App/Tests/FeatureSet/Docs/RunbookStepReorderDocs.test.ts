@@ -1,15 +1,17 @@
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
+import { drawnDashboardLabel } from "./DocsDashboardLabels";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 
 /*
  * How a runbook's steps are put in order, as the Steps editor does it: each
- * step's header has a grip, its own control beside the step's open/close
- * button ("Drag to reorder step"), dragged with a pointer or moved from the
- * keyboard (focus it, Space, the arrow keys, Space). The authoring page said
- * to use "the up/down arrows on the Steps editor", which the editor has never
- * had, in all seventeen languages.
+ * step's header has Move Up and Move Down buttons (#12099) as well as a drag
+ * grip beside the step's open/close button ("Drag to reorder step"), dragged
+ * with a pointer or moved from the keyboard (focus it, Space, the arrow keys,
+ * Space). The authoring page originally named only up/down arrows when the
+ * editor had none; it now documents both the Move Up / Move Down buttons and
+ * the drag grip (pointer and keyboard), in all seventeen languages.
  */
 
 const CONTENT_DIR: string = path.resolve(
@@ -74,12 +76,15 @@ function readPage(language: string): string {
 }
 
 describe("reordering a runbook's steps, in the docs", () => {
-  test("the Steps editor reorders by a grip on each step, not by arrow buttons", () => {
+  test("the Steps editor reorders by Move Up/Move Down buttons and by a drag grip on each step", () => {
     const source: string = fs.readFileSync(STEPS_EDITOR, "utf8");
 
     expect(source).toContain("dragHandleProps");
     expect(source).toContain('"Drag to reorder step"');
-    expect(source).not.toMatch(/Move (up|down)/i);
+    expect(source).toContain('"Move Up"');
+    expect(source).toContain('"Move Down"');
+    expect(source).toContain("runbook-step-${idx}-move-up");
+    expect(source).toContain("runbook-step-${idx}-move-down");
   });
 
   test("every language is checked", () => {
@@ -91,19 +96,23 @@ describe("reordering a runbook's steps, in the docs", () => {
     );
   });
 
-  test("the English page says to drag a step by its grip, or move it from the keyboard", () => {
+  test("the English page says to use Move Up and Move Down, drag by the grip, or move from the keyboard", () => {
     expect(readPage("en")).toContain(
-      "To change the order, drag a step by the grip at the left of its header; from the keyboard, focus the grip, press Space, move the step with the arrow keys and press Space again.",
+      "To change the order, use the **Move Up** and **Move Down** buttons on a step's header, or drag a step by the grip at the left of its header; from the keyboard, focus the grip, press Space, move the step with the arrow keys and press Space again.",
     );
   });
 
   test.each([...SUPPORTED_DOCS_LANGUAGE_CODES])(
-    "%s no longer sends the reader to up/down arrows, and names the key",
+    "%s names Move Up, Move Down and the keyboard grip key, and drops the old sentence",
     (language: string) => {
       const page: string = readPage(language);
 
       expect(page).not.toContain(OLD_SENTENCES[language]!);
       expect(page).toContain(SPACE_KEY[language]!);
+      expect(page).toContain(`**${drawnDashboardLabel(language, "Move Up")}**`);
+      expect(page).toContain(
+        `**${drawnDashboardLabel(language, "Move Down")}**`,
+      );
     },
   );
 });

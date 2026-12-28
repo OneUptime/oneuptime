@@ -42,17 +42,7 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if $valkey.master.podSecurityContext }}
-      {{- with $valkey.master.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- else if .Values.podSecurityContext }}
-      {{- with .Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" $valkey.master.podSecurityContext "User" "valkey" "Image" (include "oneuptime.imageReference" (dict "Values" .Values "Key" "valkey" "Default" (printf "%s:%s" $valkey.image.repository (toString $valkey.image.tag)))) "Indent" 6) }}
       {{- if .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml .Values.imagePullSecrets | nindent 8 }}
@@ -61,17 +51,7 @@ spec:
       - name: valkey
         image: {{ include "oneuptime.imageReference" (dict "Values" $.Values "Key" "valkey" "Default" (printf "%s:%s" $valkey.image.repository (toString $valkey.image.tag))) | quote }}
         imagePullPolicy: {{ $valkey.image.pullPolicy }}
-        {{- if $valkey.master.containerSecurityContext }}
-        securityContext:
-          {{- with $valkey.master.containerSecurityContext }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
-        {{- else if .Values.containerSecurityContext }}
-        securityContext:
-          {{- with .Values.containerSecurityContext }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
-        {{- end }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $valkey.master.containerSecurityContext "Indent" 8) }}
         command:
           - sh
           - -c
@@ -116,6 +96,19 @@ spec:
               name: {{ .Release.Name }}-valkey
               key: valkey-password
               {{- end }}
+        # Authenticate valkey-cli (readinessProbe and interactive exec) via
+        # REDISCLI_AUTH instead of `-a <password>` so the password is never
+        # exposed in /proc/<pid>/cmdline.
+        - name: REDISCLI_AUTH
+          valueFrom:
+            secretKeyRef:
+              {{- if $valkey.auth.existingSecret.name }}
+              name: {{ $valkey.auth.existingSecret.name }}
+              key: {{ $valkey.auth.existingSecret.passwordKey }}
+              {{- else }}
+              name: {{ .Release.Name }}-valkey
+              key: valkey-password
+              {{- end }}
         {{- $vkSp := $valkey.startupProbe | default dict }}
         {{- if ne $vkSp.enabled false }}
         startupProbe:
@@ -150,8 +143,6 @@ spec:
           exec:
             command:
             - valkey-cli
-            - -a
-            - $(VALKEY_PASSWORD)
             - ping
           initialDelaySeconds: {{ $valkey.readinessProbe.initialDelaySeconds }}
           timeoutSeconds: {{ $valkey.readinessProbe.timeoutSeconds }}
@@ -173,10 +164,6 @@ spec:
       - name: valkey-config
         configMap:
           name: {{ .Release.Name }}-valkey-config
-      {{- if not $valkey.master.persistence.enabled }}
-      - name: data
-        emptyDir: {}
-      {{- end }}
   {{- if $valkey.master.persistence.enabled }}
   volumeClaimTemplates:
   - metadata:
@@ -221,6 +208,6 @@ spec:
       {{- end }}
       resources:
         requests:
-          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "valkey" "Configured" $valkey.master.persistence.size "StockDefault" "8Gi") }}
+          storage: {{ (include "oneuptime.persistence.state" (dict "Root" $ "Service" "valkey") | fromYaml).render }}
   {{- end }}
 {{- end }}

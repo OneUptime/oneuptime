@@ -41,11 +41,24 @@ AI 代理应该在使用数据之前先检查数据是否新鲜，并在更改�
 | `POST /api/data-observability/pipelines/<pipeline ID>/circuit-breaker` | 管道熔断器的状态，与其 **熔断器** 页面显示的一致：上次被询问的时间，以及从何时起、为何停止了该管道 | API 密钥 |
 | `POST /api/data-observability/alerts/<alert ID>/lineage` | 数据警报的血缘，以及通往导致它的警报和它导致的警报的路径，与其页面所画的相同；对于来自针对单个列的检查的警报，还有其 `column` 以及每个箭头携带的列 | API 密钥 |
 | `POST /api/data-observability/lineage/expand` | 血缘图中某张卡片未绘制的下一批表，与选择其数字时画出的相同：用 `nodeId` 及其 `side` 指明卡片，用 `focusNodeId`、`tables` 和 `dataDashboardIds` 指明已画的内容 | API 密钥 |
-| `POST /api/data-observability/lineage/map` | 项目的血缘地图，与 **血缘地图** 页面绘制的内容一致：写入和读取你的数据的服务、表、管道和仪表板，以及它们之间的箭头，最近发现的排在前面；发送 `{ "dataStoreId": "<database ID>" }` 或 `{ "search": "orders" }` 可从一个数据库或整个项目的搜索开始 | API 密钥 |
+| `POST /api/data-observability/lineage/map` | 项目的血缘地图，与 **血缘地图** 页面绘制的内容一致：写入和读取你的数据的服务、表、管道和仪表板，未基于任何受监视表的报表背后的 Power BI 数据集和数据源，以及它们之间的箭头，最近发现的排在前面；发送 `{ "dataStoreId": "<database ID>" }` 或 `{ "search": "orders" }` 可从一个数据库或整个项目的搜索开始；还包括仪表板未基于任何受监视表的每个 BI 工具及其原因（`biToolsOffTables`） | API 密钥 |
 | `POST /api/data-observability/checks/apply` | 让项目的检查与一个文件一致，与 `oneuptime data-checks apply` 的作用相同，请求体为 `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | API 密钥 |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | 数据产品的“data as of”徽章 | 徽章自己的令牌 |
 
-表、检查、对账、管道、数据产品、BI 连接和数据仓库作业也是 [API](/docs/api-reference/api-reference) 中的普通资源，可以使用拥有相应权限的 API 密钥读取和更改，也可以通过 MCP 服务器和工作流使用。
+表、检查、对账、管道、数据产品、BI 连接和数据仓库作业也是 [API](/docs/api-reference/api-reference) 中的普通资源，可以使用拥有相应权限的 API 密钥读取和更改，也可以通过 MCP 服务器和工作流使用。在那里保存检查、对账或数据产品时，也会像在仪表板中保存一样创建与之配套的内容：监视器、对账的两个检查、数据产品的 SLO，并使用保存者的权限。开启了 **Alert on Failed Refreshes** 的 Power BI 连接也会以同样的方式获得其监视器。如果其中某项无法创建，记录仍会保存：响应在 `X-OneUptime-Write-Warning` 标头中说明原因，工作流则将其写入日志。
+
+## 工作流
+
+**数据检查**、**管道**、**数据产品** 和 **对账** 是工作流触发器，各自有 **创建时**、**更新时**、**创建或更新时** 和 **删除时**。在 **添加触发器** 面板的 **OneUptime 资源** 下选择它们。
+
+- **数据检查 → 更新时**（在 **要关注的字段** 中选择 **健康状况**）会在某个检查开始失败、无法再运行或重新通过时运行。
+- **管道 → 更新时**（在 **要关注的字段** 中选择 **最近运行的状态**）会在每次运行开始时和结束时运行。关注 **熔断器停止时间**，就能得知熔断器停止了管道，或让它重新运行。
+- **数据产品 → 更新时**（在 **要关注的字段** 中选择 **状态**）会在某个数据产品延迟或恢复按时时运行。
+- **对账 → 更新时**（在 **要关注的字段** 中选择 **状态**）会在两个表出现偏差或重新一致时运行。
+
+OneUptime 会反复查看你的数据。每次运行都会变化的内容，只会启动关注该字段本身的工作流：检查上次运行的时间、读取到的值和结果，管道运行的状态、次数、时间和时长，数据产品的数据有多旧以及上次核对的时间，以及对账比较的值。没有设置 **要关注的字段** 的工作流会在任何其他更改时运行，也会在管道的运行在一次完成的运行之后失败，或在一次失败的运行之后完成时运行。
+
+每个触发器传递的字段请参阅 [工作流触发器](/docs/workflows/triggers)。
 
 ## 指标
 

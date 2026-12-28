@@ -74,15 +74,14 @@ describe("PostgreSQL, Valkey, and ClickHouse compose scale tuning", () => {
     expect(root.name).toBe("clickhouse");
     expect(childText(root, "max_concurrent_queries")).toBe("10000");
     expect(childText(root, "max_server_memory_usage_to_ram_ratio")).toBe("0.8");
+    // No absolute cap unless config.env sets one (#12131).
+    expect(childText(root, "max_server_memory_usage")).toBe("0");
     expect(childText(root, "uncompressed_cache_size")).toBe("0");
     expect(childText(root, "mark_cache_size")).toBe("536870912");
     expect(childText(root, "index_mark_cache_size")).toBe("268435456");
 
     expect(compose.services.clickhouse.volumes).toContain(
       "./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml",
-    );
-    expect(readFile("Scripts/Perf/stack.sh")).toContain(
-      "Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml:ro",
     );
     expect(readFile("Clickhouse/config.xml")).toContain(
       "<uncompressed_cache_size>0</uncompressed_cache_size>",

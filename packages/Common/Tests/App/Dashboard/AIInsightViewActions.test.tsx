@@ -37,7 +37,9 @@ import React, { act } from "react";
 
 const INSIGHT_ID: string = "11111111-1111-4111-8111-111111111111";
 
-const postMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const postMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("react-router-dom", () => {
   return {
@@ -71,6 +73,11 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       // The fix task's pull requests, with what production showed.
       getList: (...args: Array<any>) => {
+        // What waits behind the insight: nothing does here.
+        if (args[0].query.evidence) {
+          return Promise.resolve({ data: [], count: 0, skip: 0, limit: 5 });
+        }
+
         return getListMock(...args);
       },
       getCommonHeaders: () => {
@@ -80,10 +87,16 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
-const getListMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const getListMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 import AIInsightViewPage from "../../../../App/FeatureSet/Dashboard/src/Pages/AIInsights/View/Index";
+import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
+import GlobalEvents from "../../../UI/Utils/GlobalEvents";
+import ProjectUtil from "../../../UI/Utils/Project";
+import Project from "../../../Models/DatabaseModels/Project";
 import AIInsightHumanVerdict from "../../../Types/AI/AIInsightHumanVerdict";
 import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
@@ -99,9 +112,13 @@ import ObjectID from "../../../Types/ObjectID";
  * not persist writes would hide exactly the class of bug being tested.
  */
 interface FakeRow {
+  severity: AIInsightSeverity;
   status: AIInsightStatus;
   humanVerdict: AIInsightHumanVerdict | null;
   fixAiRunId: ObjectID | null;
+  // What its triage found, and when a person said something about it.
+  classification?: string | undefined;
+  humanVerdictAt?: Date | undefined;
 }
 
 let row: FakeRow;
@@ -113,7 +130,7 @@ const buildInsight: BuildInsightFunction = (): AIInsight => {
   insight.id = new ObjectID(INSIGHT_ID);
   insight.title = "New exception: 401 in api";
   insight.insightType = AIInsightType.NewException;
-  insight.severity = AIInsightSeverity.Medium;
+  insight.severity = row.severity;
   insight.detailMarkdown = "New exception detected";
   insight.occurrenceCount = 4;
   insight.status = row.status;
@@ -122,6 +139,12 @@ const buildInsight: BuildInsightFunction = (): AIInsight => {
   }
   if (row.fixAiRunId) {
     insight.fixAiRunId = row.fixAiRunId;
+  }
+  if (row.classification) {
+    insight.classification = row.classification;
+  }
+  if (row.humanVerdictAt) {
+    insight.humanVerdictAt = row.humanVerdictAt;
   }
   return insight;
 };
@@ -191,10 +214,12 @@ const handlePost: HandlePostFunction = async (args: {
   if (url.includes("/ai-insight/reopen")) {
     if (
       row.status === AIInsightStatus.Dismissed ||
-      row.status === AIInsightStatus.Resolved
+      row.status === AIInsightStatus.Resolved ||
+      row.status === AIInsightStatus.Detected
     ) {
       row.status = reopenStatus();
       row.humanVerdict = null;
+      row.humanVerdictAt = new Date();
     }
     return new HTTPResponse<JSONObject>(
       200,
@@ -236,6 +261,7 @@ const postedRoutes: PostedRoutesFunction = (): Array<string> => {
 describe("AI insight detail — human actions", () => {
   beforeEach(() => {
     row = {
+      severity: AIInsightSeverity.Medium,
       status: AIInsightStatus.ActionRequired,
       humanVerdict: null,
       fixAiRunId: null,
@@ -267,6 +293,93 @@ describe("AI insight detail — human actions", () => {
     expect(row.humanVerdict).toBe(AIInsightHumanVerdict.Confirmed);
     // Confirming does not close an open insight.
     expect(screen.getByText("Needs Attention")).toBeInTheDocument();
+  });
+
+  test.each([
+    [
+      AIInsightSeverity.Low,
+      "Can wait",
+      /OneUptime noted this and does not ask for your attention: it can wait\. Confirm it/,
+    ],
+    [
+      AIInsightSeverity.Medium,
+      "Short-lived so far",
+      /OneUptime noted this and does not ask for your attention yet\. It does once this has lasted for more than an hour\. Confirm it/,
+    ],
+  ])(
+    "a noted insight of %s severity says why it does not ask, until it is closed",
+    async (severity: AIInsightSeverity, reason: string, sentence: RegExp) => {
+      row.severity = severity;
+      row.status = AIInsightStatus.Detected;
+      await renderPage();
+
+      expect(screen.getByText("Noted")).toBeInTheDocument();
+      expect(screen.getByText(reason)).toBeInTheDocument();
+      expect(screen.getByText(sentence)).toBeInTheDocument();
+      expect(screen.queryByText("Needs Attention")).not.toBeInTheDocument();
+
+      await click("Dismiss");
+
+      await waitFor(() => {
+        return expect(screen.getAllByText("Dismissed")).toHaveLength(2);
+      });
+      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      expect(screen.queryByText(/OneUptime noted this/)).toBeNull();
+
+      // Reopen is a person's word that it matters: it asks from now on.
+      await click("Reopen");
+
+      await waitFor(() => {
+        return expect(screen.getByText("Needs Attention")).toBeInTheDocument();
+      });
+    },
+  );
+
+  test("an insight found to be expected says so, and Reopen has it ask again", async () => {
+    row.status = AIInsightStatus.Detected;
+    row.classification = "expected-denial";
+    await renderPage();
+
+    expect(screen.getByText("Noted")).toBeInTheDocument();
+    expect(screen.getByText("Expected")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /OneUptime AI found this to be expected, so it does not ask for your attention\. Reopen it if it should\. Confirm it/,
+      ),
+    ).toBeInTheDocument();
+    // It is open still, so it can be closed as handled too.
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+
+    await click("Reopen");
+
+    await waitFor(() => {
+      return expect(screen.getByText("Needs Attention")).toBeInTheDocument();
+    });
+    expect(row.status).toBe(AIInsightStatus.ActionRequired);
+    expect(
+      postMock.mock.calls
+        .map((call: Array<any>) => {
+          return call[0];
+        })
+        .filter((posted: any): boolean => {
+          return posted.url.toString().endsWith("/ai-insight/reopen");
+        })
+        .map((posted: any): JSONObject => {
+          return posted.data;
+        }),
+    ).toEqual([{ insightId: INSIGHT_ID }]);
+    // It asks now, so there is nothing to bring back and no reason to say.
+    expect(screen.queryByText("Expected")).toBeNull();
+    expect(screen.queryByText(/found this to be expected/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+  });
+
+  test("what never asked for attention offers no Reopen", async () => {
+    row.status = AIInsightStatus.Detected;
+    await renderPage();
+
+    expect(screen.getByText("Short-lived so far")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
   });
 
   test("a dismissed insight keeps its actions — this is the undo path", async () => {
@@ -568,5 +681,40 @@ describe("AI insight detail — human actions", () => {
     expect(screen.getByText("Needs Attention")).toBeInTheDocument();
     expect(screen.queryAllByText("Dismissed")).toHaveLength(0);
     expect(row.status).toBe(AIInsightStatus.ActionRequired);
+  });
+
+  test("Ask AI button opens the Ask AI panel in context", async () => {
+    const dispatchSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      GlobalEvents,
+      "dispatchEvent",
+    );
+    await renderPage();
+
+    const askAiButton: HTMLElement = screen.getByTestId("ai-insight-ask-ai");
+    expect(askAiButton).toHaveTextContent("Ask AI");
+
+    await act(async () => {
+      fireEvent.click(askAiButton);
+    });
+
+    expect(dispatchSpy).toHaveBeenCalledWith(EventName.AI_CHAT_TOGGLE, {
+      open: true,
+    });
+    dispatchSpy.mockRestore();
+  });
+
+  test("hides the Ask AI button when AI is turned off for the project", async () => {
+    const project: Project = new Project();
+    project.enableAi = false;
+    const projectSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(ProjectUtil, "getCurrentProject")
+      .mockReturnValue(project);
+
+    try {
+      await renderPage();
+      expect(screen.queryByTestId("ai-insight-ask-ai")).not.toBeInTheDocument();
+    } finally {
+      projectSpy.mockRestore();
+    }
   });
 });

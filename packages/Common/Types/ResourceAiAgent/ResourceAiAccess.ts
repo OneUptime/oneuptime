@@ -128,9 +128,10 @@ export const RESOURCE_AI_AGENT_ALIVE_WINDOW_IN_MINUTES: number = 5;
  * How long an agent that still counts as online has to show it is running
  * once another agent was refused its place (previous_instance_online). Any
  * request it makes after the refusal answers it: a live agent asks for work
- * every 3 seconds, renews a running command's lease every 10 and heartbeats
- * every 30. One that sends nothing for this long stopped without signing
- * off (a container removed with rm -f, killed or crashed), so the next
+ * again at least every 25 seconds (its claim waits for work that long at
+ * most), renews a running command's lease every 10 and heartbeats every 30.
+ * One that sends nothing for this long stopped without signing off (a
+ * container removed with rm -f, killed or crashed), so the next
  * registration takes its place instead of waiting out the alive window.
  */
 export const RESOURCE_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS: number = 40;

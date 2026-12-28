@@ -22,7 +22,7 @@ Open **Producten → Beveiligingsgebeurtenissen**. Klik op **Overzicht** op **Aa
 
 ### Een testaanval versturen
 
-Klik op **Testaanval sturen**. Een dozijn mislukte aanmeldingen vanaf een documentatieadres gaat door de echte verwerking: ze worden opgeslagen, de brute-forceregel herkent ze en er wordt een zaak geopend. Niemand wordt opgeroepen en geen enkele SIEM ontvangt ze.
+Klik op **Testaanval sturen**. Een dozijn mislukte aanmeldingen vanaf een documentatieadres gaat door de echte verwerking: ze worden opgeslagen, de brute-forceregel herkent ze en er wordt een zaak geopend. Niemand wordt opgeroepen en geen enkele SIEM ontvangt ze. Deze gebeurtenissen horen alleen bij de test: uw andere regels, feeds met dreigingsinformatie en monitoren tellen ze niet mee, en **Uitvoeren op eerdere gebeurtenissen** laat ze weg.
 
 ### De zaak openen
 
@@ -72,7 +72,7 @@ De kaart **Uw logboeken**, boven aan **Verbindingen**, hoeft niet geïnstalleerd
 | Fortinet FortiGate | IPS- en antivirusbevindingen, geweigerd verkeer, VPN- en beheerdersaanmeldingen en configuratiewijzigingen uit de eigen syslog van FortiGate |
 | Cisco ASA | Geweigerde verbindingen, bevindingen van dreigingsdetectie en IPS, VPN- en beheerdersaanmeldingen en opdrachten van Cisco ASA en Firepower Threat Defense |
 | Kubernetes-auditlogs | Wijzigingen aan het cluster, shells die in pods worden geopend, gelezen secrets en geweigerde verzoeken |
-| Webaanvallen | Verzoeken in het toegangslog van een webserver die SQL-injectie, path traversal of Log4Shell proberen, verzoeken om gevoelige bestanden zoals `/.env` of `/.git/config` die uw site heeft geweigerd of niet heeft, en een bestand met geheimen dat uw site heeft geleverd |
+| Webaanvallen | Verzoeken in het toegangslog van een webserver of van HAProxy die SQL-injectie, path traversal of Log4Shell proberen, verzoeken om gevoelige bestanden zoals `/.env` of `/.git/config` die uw site heeft geweigerd of niet heeft, en een bestand met geheimen dat uw site heeft geleverd |
 
 Uw logs blijven zoals ze zijn. Alleen de regels die voor beveiliging tellen, worden gebeurtenissen: nooit elke pagina die een webserver heeft geleverd, of elke leesactie op een API.
 

@@ -7,6 +7,10 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import {
+  HOME_OVERVIEW_PARTS,
+  HOME_OVERVIEW_TOTALS,
+} from "Common/Types/Dashboard/DashboardHomeOverview";
 import { expectCardsFit } from "../SuiteHelpers/CardBodyFit";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
@@ -45,12 +49,20 @@ interface RecordedRequest {
   limit?: number;
 }
 
+// What one of Home's requests for its open work asked for (#12710).
+interface HomeOverviewRequest {
+  parts: Array<string>;
+  totals: Array<string>;
+  signals: Array<string>;
+}
+
 interface FixtureState {
   now: string;
   scenario: Record<string, unknown>;
   listRequests: Array<RecordedRequest>;
   countRequests: Array<RecordedRequest>;
   apiRequests: Array<{ method: string; url: string }>;
+  homeOverviewRequests: Array<HomeOverviewRequest>;
   paletteToggles: number;
   unhandled: Array<Record<string, unknown>>;
 }
@@ -2071,22 +2083,23 @@ test.describe("failures and Refresh", () => {
   }) => {
     await openReady(page);
 
-    const before: FixtureState = await fixture(page);
-    const incidentLists: (state: FixtureState) => number = (
-      state: FixtureState,
-    ): number => {
-      return state.listRequests.filter((request: RecordedRequest): boolean => {
-        return request.modelName === "Incident";
-      }).length;
-    };
+    /*
+     * Home's open work is one request since #12710, its incidents among
+     * it: Refresh sends it again, for every part and both totals.
+     */
+    const before: number = (await fixture(page)).homeOverviewRequests.length;
 
     await page.getByTestId("home-health-refresh").click();
 
     await expect
       .poll(async (): Promise<number> => {
-        return incidentLists(await fixture(page));
+        return (await fixture(page)).homeOverviewRequests.length;
       })
-      .toBe(incidentLists(before) + 1);
+      .toBe(before + 1);
+    const refreshed: HomeOverviewRequest = (await fixture(page))
+      .homeOverviewRequests[before]!;
+    expect(refreshed.parts).toEqual([...HOME_OVERVIEW_PARTS]);
+    expect(refreshed.totals).toEqual([...HOME_OVERVIEW_TOTALS]);
     await expect(page.getByTestId("home-health-headline")).toHaveText(
       "2 active incidents",
     );
@@ -2100,7 +2113,7 @@ test.describe("failures and Refresh", () => {
  */
 
 test.describe("the requests", () => {
-  test("one list per open kind, five rows each, and the two totals", async ({
+  test("one request for every open kind and the two totals, and the upcoming card's own read", async ({
     page,
   }: {
     page: Page;
@@ -2109,6 +2122,20 @@ test.describe("the requests", () => {
     await expect(page.getByTestId("home-upcoming-row")).toHaveCount(3);
 
     const state: FixtureState = await fixture(page);
+
+    /*
+     * Incident, Alert, Monitor, SLO and the in-progress maintenance, and the
+     * monitors' and SLOs' totals: one request since #12710, which the
+     * server answers with each kind's first five rows and how many match.
+     */
+    expect(state.homeOverviewRequests).toHaveLength(1);
+    expect(state.homeOverviewRequests[0]!.parts).toEqual([
+      ...HOME_OVERVIEW_PARTS,
+    ]);
+    expect(state.homeOverviewRequests[0]!.totals).toEqual([
+      ...HOME_OVERVIEW_TOTALS,
+    ]);
+
     const lists: Array<RecordedRequest> = state.listRequests.filter(
       (request: RecordedRequest): boolean => {
         return [
@@ -2121,12 +2148,12 @@ test.describe("the requests", () => {
       },
     );
 
-    // Incident, Alert, Monitor, SLO and the in-progress maintenance: five.
+    // No kind is a list of its own any more.
     expect(
       lists.filter((request: RecordedRequest): boolean => {
         return request.limit === 5;
       }),
-    ).toHaveLength(5);
+    ).toHaveLength(0);
     // And the upcoming maintenance card's own read: three, soonest first.
     const upcoming: Array<RecordedRequest> = lists.filter(
       (request: RecordedRequest): boolean => {
@@ -2137,6 +2164,7 @@ test.describe("the requests", () => {
     // SortOrder.Ascending, as the request serializes it.
     expect(upcoming[0]!.sort).toEqual({ startsAt: "ASC" });
 
+    // Nor is a total a count of its own.
     for (const name of ["Monitor", "ServiceLevelObjective"]) {
       const totals: Array<RecordedRequest> = state.countRequests.filter(
         (request: RecordedRequest): boolean => {
@@ -2148,7 +2176,7 @@ test.describe("the requests", () => {
           );
         },
       );
-      expect({ name, totals: totals.length }).toEqual({ name, totals: 1 });
+      expect({ name, totals: totals.length }).toEqual({ name, totals: 0 });
     }
   });
 });

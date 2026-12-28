@@ -41,7 +41,7 @@ export const DATABASE_AGENT_ENGINES: ReadonlyArray<DatabaseAgentEngine> = [
 ];
 
 export const DATABASE_AGENT_COLLECTOR_IMAGE: string =
-  "otel/opentelemetry-collector-contrib:0.165.0";
+  "otel/opentelemetry-collector-contrib:0.167.0";
 
 export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
   oneuptime-database-agent:
@@ -59,7 +59,7 @@ export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
     # too - or an installed agent is never told to upgrade:
     # packages/Common/Tests/App/Dashboard/AgentFilesVersion.test.ts fails
     # until the version moves with the files.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     # Deliberately no container_name: one agent monitors ONE database, so a
     # machine watching several databases runs several copies of this file
     # in several directories, and Compose names each container after its
@@ -142,6 +142,15 @@ export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
       # OneUptime yet under that address — such names never register a
       # database on their own.
       - DATABASE_SERVER_ID=\${DATABASE_SERVER_ID:-}
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=256MiB
+    # A quarter above the memory limiter's limit_mib (256) in each
+    # configs/<receiver>.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. GOMEMLIMIT is the
+    # limiter's. Raise the three together.
+    mem_limit: 320m
     restart: unless-stopped
     logging:
       driver: json-file
@@ -163,7 +172,7 @@ export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
   # runs nothing and says so there. See README.md ("OneUptime AI agent").
   # Remove this service if you do not use OneUptime AI.
   oneuptime-database-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:\${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     # No container_name, like the collector: one install per database.
     # It only talks to the database and to OneUptime: no root, no
     # capabilities, a read-only root filesystem and a tmpfs for /tmp.
@@ -465,7 +474,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.167.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -508,10 +517,6 @@ processors:
     log_statements:
       - set(log.body, log.attributes["db.query.text"]) where (log.body == nil or log.body == "") and log.attributes["db.query.text"] != nil and log.attributes["db.query.text"] != ""
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -537,19 +542,25 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 4096
 
 service:
   pipelines:
     metrics:
       receivers: [postgresql, sqlquery/oneuptime]
-      processors: [memory_limiter, resource, transform/optional_identity, batch]
+      processors: [memory_limiter, resource, transform/optional_identity]
       exporters: [otlphttp]
     # Query samples and top queries (DATABASE_QUERY_EVENTS=true). Add
     # filelog to the receivers when you enable it above.
     logs:
       receivers: [postgresql]
-      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body]
       exporters: [otlphttp]
 `,
   mysql: `# OneUptime Database Agent — MySQL / MariaDB.
@@ -752,7 +763,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.167.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -795,10 +806,6 @@ processors:
     log_statements:
       - set(log.body, log.attributes["db.query.text"]) where (log.body == nil or log.body == "") and log.attributes["db.query.text"] != nil and log.attributes["db.query.text"] != ""
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -824,19 +831,25 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 4096
 
 service:
   pipelines:
     metrics:
       receivers: [mysql, sqlquery/oneuptime]
-      processors: [memory_limiter, resource, transform/optional_identity, batch]
+      processors: [memory_limiter, resource, transform/optional_identity]
       exporters: [otlphttp]
     # Query samples and top queries (DATABASE_QUERY_EVENTS=true). Add
     # filelog to the receivers when you enable it above.
     logs:
       receivers: [mysql]
-      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body]
       exporters: [otlphttp]
 `,
   redis: `# OneUptime Database Agent — Redis (and Valkey, KeyDB and Dragonfly, which
@@ -955,7 +968,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.167.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -986,10 +999,6 @@ processors:
     log_statements:
       - set(resource.attributes["oneuptime.database.server.id"], "\${env:DATABASE_SERVER_ID}")
       - delete_key(resource.attributes, "oneuptime.database.server.id") where resource.attributes["oneuptime.database.server.id"] == ""
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -1015,19 +1024,25 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 4096
 
 service:
   pipelines:
     metrics:
       receivers: [redis]
-      processors: [memory_limiter, resource, transform/optional_identity, batch]
+      processors: [memory_limiter, resource, transform/optional_identity]
       exporters: [otlphttp]
     # Redis has no query events. Uncomment together with the filelog
     # receiver above to ship the Redis log file:
     # logs:
     #   receivers: [filelog]
-    #   processors: [memory_limiter, resource, transform/optional_identity, batch]
+    #   processors: [memory_limiter, resource, transform/optional_identity]
     #   exporters: [otlphttp]
 `,
   mongodb: `# OneUptime Database Agent — MongoDB.
@@ -1167,7 +1182,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.167.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1210,10 +1225,6 @@ processors:
     log_statements:
       - set(log.body, log.attributes["db.query.text"]) where (log.body == nil or log.body == "") and log.attributes["db.query.text"] != nil and log.attributes["db.query.text"] != ""
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -1239,19 +1250,25 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 4096
 
 service:
   pipelines:
     metrics:
       receivers: [mongodb]
-      processors: [memory_limiter, resource, transform/optional_identity, batch]
+      processors: [memory_limiter, resource, transform/optional_identity]
       exporters: [otlphttp]
     # Query samples and top queries (DATABASE_QUERY_EVENTS=true). Add
     # filelog to the receivers when you enable it above.
     logs:
       receivers: [mongodb]
-      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body]
       exporters: [otlphttp]
 `,
   sqlserver: `# OneUptime Database Agent — Microsoft SQL Server (and Azure SQL Managed
@@ -1375,7 +1392,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.167.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1417,10 +1434,6 @@ processors:
     log_statements:
       - set(log.body, log.attributes["db.query.text"]) where (log.body == nil or log.body == "") and log.attributes["db.query.text"] != nil and log.attributes["db.query.text"] != ""
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -1446,18 +1459,24 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 4096
 
 service:
   pipelines:
     metrics:
       receivers: [sqlserver]
-      processors: [memory_limiter, resource, transform/optional_identity, batch]
+      processors: [memory_limiter, resource, transform/optional_identity]
       exporters: [otlphttp]
     # Query samples and top queries (DATABASE_QUERY_EVENTS=true).
     logs:
       receivers: [sqlserver]
-      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body]
       exporters: [otlphttp]
 `,
   oracledb: `# OneUptime Database Agent — Oracle Database (and Amazon RDS for Oracle,
@@ -1567,7 +1586,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.167.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1609,10 +1628,6 @@ processors:
     log_statements:
       - set(log.body, log.attributes["db.query.text"]) where (log.body == nil or log.body == "") and log.attributes["db.query.text"] != nil and log.attributes["db.query.text"] != ""
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -1638,18 +1653,24 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 4096
 
 service:
   pipelines:
     metrics:
       receivers: [oracledb]
-      processors: [memory_limiter, resource, transform/optional_identity, batch]
+      processors: [memory_limiter, resource, transform/optional_identity]
       exporters: [otlphttp]
     # Query samples and top queries (DATABASE_QUERY_EVENTS=true).
     logs:
       receivers: [oracledb]
-      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, transform/query_event_body]
       exporters: [otlphttp]
 `,
   elasticsearch: `# OneUptime Database Agent — Elasticsearch (and OpenSearch, whose node,
@@ -1742,7 +1763,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.167.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1773,10 +1794,6 @@ processors:
     log_statements:
       - set(resource.attributes["oneuptime.database.server.id"], "\${env:DATABASE_SERVER_ID}")
       - delete_key(resource.attributes, "oneuptime.database.server.id") where resource.attributes["oneuptime.database.server.id"] == ""
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -1802,13 +1819,19 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 4096
 
 service:
   pipelines:
     metrics:
       receivers: [elasticsearch]
-      processors: [memory_limiter, resource, transform/optional_identity, batch]
+      processors: [memory_limiter, resource, transform/optional_identity]
       exporters: [otlphttp]
 `,
   memcached: `# OneUptime Database Agent — Memcached.
@@ -1874,7 +1897,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.167.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1905,10 +1928,6 @@ processors:
     log_statements:
       - set(resource.attributes["oneuptime.database.server.id"], "\${env:DATABASE_SERVER_ID}")
       - delete_key(resource.attributes, "oneuptime.database.server.id") where resource.attributes["oneuptime.database.server.id"] == ""
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -1934,13 +1953,19 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 4096
 
 service:
   pipelines:
     metrics:
       receivers: [memcached]
-      processors: [memory_limiter, resource, transform/optional_identity, batch]
+      processors: [memory_limiter, resource, transform/optional_identity]
       exporters: [otlphttp]
 `,
 };

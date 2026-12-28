@@ -4,6 +4,7 @@ import {
   BACKUP_RUNS_TABLE_ID,
   BACKUP_STEP_COPY,
   BackupsCopy,
+  DRILL_RUNS_TABLE_ID,
   RESTORE_RUNS_TABLE_ID,
 } from "./BackupsCopy";
 import {
@@ -44,10 +45,11 @@ import React, { FunctionComponent, ReactElement } from "react";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
- * The backups (or the restores) of the instance, newest first: when each
- * ran and what started it, what it holds and how big, how long it took
- * and how it went - with Restore on a backup that can be restored, Cancel
- * on one still going, View steps on all, and Delete in the menu.
+ * The backups (or the restores, or the weekly restore drills) of the
+ * instance, newest first: when each ran and what started it, what it
+ * holds and how big, how long it took and how it went - with Restore on a
+ * backup that can be restored, Cancel on one still going, View steps on
+ * all, and Delete in the menu.
  *
  * The rows are re-read when the page says so (refreshToggle: a run started
  * or finished), not on a timer: the status card above follows a running
@@ -77,6 +79,23 @@ const BackupRunsTable: FunctionComponent<ComponentProps> = (
     language: translator.language,
   });
   const isBackups: boolean = props.kind === BackupRunKind.Backup;
+  // The weekly restore drills (#12907): each restored a backup into a scratch database.
+  const isDrills: boolean = props.kind === BackupRunKind.Drill;
+  const tableId: string = isBackups
+    ? BACKUP_RUNS_TABLE_ID
+    : isDrills
+      ? DRILL_RUNS_TABLE_ID
+      : RESTORE_RUNS_TABLE_ID;
+  const singularName: string = isBackups
+    ? BackupsCopy.backupColumn
+    : isDrills
+      ? BackupsCopy.drillColumn
+      : BackupsCopy.restoreColumn;
+  const pluralName: string = isBackups
+    ? BackupsCopy.backupsTitle
+    : isDrills
+      ? BackupsCopy.drillsTitle
+      : BackupsCopy.restoresTitle;
 
   return (
     <ModelTable<BackupRun>
@@ -104,17 +123,17 @@ const BackupRunsTable: FunctionComponent<ComponentProps> = (
         cancelRequestedAt: true,
         manifest: true,
       }}
-      id={isBackups ? BACKUP_RUNS_TABLE_ID : RESTORE_RUNS_TABLE_ID}
-      name={isBackups ? "Settings > Backups" : "Settings > Backups > Restores"}
-      userPreferencesKey={
-        isBackups ? BACKUP_RUNS_TABLE_ID : RESTORE_RUNS_TABLE_ID
+      id={tableId}
+      name={
+        isBackups
+          ? "Settings > Backups"
+          : isDrills
+            ? "Settings > Backups > Restore Drills"
+            : "Settings > Backups > Restores"
       }
-      singularName={
-        isBackups ? BackupsCopy.backupColumn : BackupsCopy.restoreColumn
-      }
-      pluralName={
-        isBackups ? BackupsCopy.backupsTitle : BackupsCopy.restoresTitle
-      }
+      userPreferencesKey={tableId}
+      singularName={singularName}
+      pluralName={pluralName}
       isDeleteable={false}
       isEditable={false}
       isCreateable={false}
@@ -122,10 +141,12 @@ const BackupRunsTable: FunctionComponent<ComponentProps> = (
       sortBy="startedAt"
       sortOrder={SortOrder.Descending}
       cardProps={{
-        title: isBackups ? BackupsCopy.backupsTitle : BackupsCopy.restoresTitle,
+        title: pluralName,
         description: isBackups
           ? BackupsCopy.backupsDescription
-          : BackupsCopy.restoresDescription,
+          : isDrills
+            ? BackupsCopy.drillsDescription
+            : BackupsCopy.restoresDescription,
       }}
       noItemsMessage={
         <TableEmptyState
@@ -205,9 +226,7 @@ const BackupRunsTable: FunctionComponent<ComponentProps> = (
       columns={[
         {
           field: { startedAt: true },
-          title: isBackups
-            ? BackupsCopy.backupColumn
-            : BackupsCopy.restoreColumn,
+          title: singularName,
           type: FieldType.DateTime,
           getElement: (item: BackupRun): ReactElement => {
             const when: Date | undefined = item.startedAt || item.createdAt;

@@ -49,7 +49,7 @@ Geben Sie unter **NTP-Server** den Hostnamen oder die IP-Adresse des Servers ein
 
 ### Einen Namen vergeben
 
-Der **Name** wird aus Ihrer Eingabe gefüllt, etwa mit `time.example.com`. Behalten Sie ihn oder geben Sie einen eigenen ein, etwa `GPS-Zeitserver`, und klicken Sie dann auf **Weiter**.
+Der **Name** wird aus Ihrer Eingabe gefüllt, etwa mit `time.example.com`. Behalten Sie ihn oder geben Sie einen eigenen ein, etwa `GPS time server`, und klicken Sie dann auf **Weiter**.
 
 ### Testen
 

@@ -21,8 +21,11 @@ import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
 import { MATCHED_TEXT_MARK_CLASS_NAME } from "../../../UI/Components/CommandPalette/MatchedText";
 import { MoreMenuItem } from "../../../UI/Components/Navbar/NavBar";
-import NavBarMenuModal from "../../../UI/Components/Navbar/NavBarMenuModal";
+import NavBarMenuModal, {
+  PRODUCT_PIN_BUTTON_TEST_ID,
+} from "../../../UI/Components/Navbar/NavBarMenuModal";
 import Navigation from "../../../UI/Utils/Navigation";
+import Toast from "../../../UI/Utils/Toast";
 
 jest.mock("../../../UI/Utils/Translation", () => {
   return {
@@ -728,6 +731,117 @@ describe.each(MENU_KINDS)(
 
       queryFor("k8s");
       expect(listbox.scrollTop).toBe(0);
+    });
+
+    test("shows pinned-count indicator and inline pin confirmation without global Toast (#11991)", () => {
+      Toast.dismissAll();
+      const onTogglePin: Mock<(item: MoreMenuItem) => void> =
+        jest.fn<(item: MoreMenuItem) => void>();
+      const keyedItems: Array<MoreMenuItem> = ITEMS.map(
+        (item: MoreMenuItem, idx: number): MoreMenuItem => {
+          return { ...item, key: `product-${idx}` };
+        },
+      );
+
+      const { rerender } = render(
+        <NavBarMenuModal
+          items={keyedItems}
+          pinnedItems={[keyedItems[0]!]}
+          onTogglePin={onTogglePin}
+          canPinMore={true}
+          categoriesOpenByDefault={categoriesOpenByDefault}
+          onClose={() => {}}
+        />,
+      );
+
+      expect(screen.getByTestId("navbar-menu-pin-count")).toHaveTextContent(
+        "1/5 pinned",
+      );
+      expect(screen.queryByTestId("navbar-menu-pin-feedback")).toBeNull();
+
+      // Search for Logs so its card is visible in both folded and unfolded modes, then pin it.
+      queryFor("logs");
+      const pinButtons: Array<HTMLElement> = screen.getAllByTestId(
+        PRODUCT_PIN_BUTTON_TEST_ID,
+      );
+      fireEvent.click(pinButtons[0]!);
+
+      expect(onTogglePin).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("navbar-menu-pin-feedback")).toHaveTextContent(
+        "Pinned Logs",
+      );
+      expect(Toast.getToasts()).toEqual([]);
+
+      // Unpinning updates count and announces unpin inline.
+      rerender(
+        <NavBarMenuModal
+          items={keyedItems}
+          pinnedItems={[keyedItems[0]!, keyedItems[2]!]}
+          onTogglePin={onTogglePin}
+          canPinMore={true}
+          categoriesOpenByDefault={categoriesOpenByDefault}
+          onClose={() => {}}
+        />,
+      );
+      expect(screen.getByTestId("navbar-menu-pin-count")).toHaveTextContent(
+        "2/5 pinned",
+      );
+      fireEvent.click(screen.getAllByTestId(PRODUCT_PIN_BUTTON_TEST_ID)[0]!);
+      expect(screen.getByTestId("navbar-menu-pin-feedback")).toHaveTextContent(
+        "Unpinned Logs",
+      );
+    });
+
+    test("renders searchFooterAction continuously while query is non-empty, even when products match (#11991)", () => {
+      const onClose: Mock<() => void> = jest.fn<() => void>();
+      const onSearchEverywhere: Mock<(q: string) => void> =
+        jest.fn<(q: string) => void>();
+
+      render(
+        <NavBarMenuModal
+          items={ITEMS}
+          categoriesOpenByDefault={categoriesOpenByDefault}
+          onClose={onClose}
+          searchFooterAction={(searchQuery: string, closeMenu: () => void) => {
+            return (
+              <button
+                type="button"
+                data-testid="custom-search-footer-action"
+                onClick={() => {
+                  closeMenu();
+                  onSearchEverywhere(searchQuery);
+                }}
+              >
+                Search everything for {searchQuery}
+              </button>
+            );
+          }}
+        />,
+      );
+
+      // Hidden while query is empty or whitespace.
+      expect(screen.queryByTestId("navbar-menu-search-footer")).toBeNull();
+      queryFor("   ");
+      expect(screen.queryByTestId("navbar-menu-search-footer")).toBeNull();
+
+      // Visible even when products match.
+      queryFor("logs");
+      expect(resultTitles()).toContain("Logs");
+      const footerButton: HTMLElement = screen.getByTestId(
+        "custom-search-footer-action",
+      );
+      expect(footerButton).toHaveTextContent("Search everything for logs");
+
+      // Also stays visible on 0-result queries and fires callback with trimmed query.
+      queryFor("  no-product-match  ");
+      expect(resultTitles()).toEqual([]);
+      expect(
+        screen.getByTestId("custom-search-footer-action"),
+      ).toHaveTextContent("Search everything for no-product-match");
+
+      fireEvent.click(screen.getByTestId("custom-search-footer-action"));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onSearchEverywhere).toHaveBeenCalledWith("no-product-match");
     });
   },
 );

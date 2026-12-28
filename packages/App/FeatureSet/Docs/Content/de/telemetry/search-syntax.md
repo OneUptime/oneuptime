@@ -53,6 +53,8 @@ flowchart TB
 
 Ein bloßes `key:value`, dessen Schlüssel kein bekanntes Feld ist, wird als Attribut behandelt; `k8s.pod:api-0` und `@k8s.pod:api-0` bedeuten also dasselbe. Ein vorangestelltes `@` bedeutet immer „in den Attributen suchen“, mit einer Ausnahme: Im Ausnahmen-Explorer filtern `@type:`, `@service:`, `@env:` und `@class:` weiterhin diese Felder.
 
+Ein Attribut, das eine Zeile nicht selbst hat, wird aus ihrer Ressource gelesen, wo OpenTelemetry `service.name` und `host.name` ablegt. `@service.name:checkout` und `@resource.service.name:checkout` finden also beide, was der Dienst `checkout` gesendet hat.
+
 Text, der nur zufällig einen Doppelpunkt enthält, bleibt Text – `https://example.com` und `12:30` werden als Wörter gesucht, nicht als Filter gelesen.
 
 ## Werte abgleichen
@@ -197,6 +199,7 @@ Chips gehören zur gespeicherten Ansicht und zur URL der Seite, ein Filter über
 - Zahlenvergleiche funktionieren mit Attributwerten, die als Text gespeichert sind; ein Wert, der keine Zahl ist, erfüllt nie einen Vergleich.
 - Bei Protokollen und Traces wird ein exakter Wert, etwa `@http.route:/orders`, `@k:(a OR b)` oder ein in der Facetten-Seitenleiste angeklickter Wert, in einem Index nachgeschlagen, sodass die Suche nach einem Wert, den wenige Zeilen tragen, auch über lange Zeiträume schnell bleibt. Platzhalter, Enthält-Filter, Ausschlüsse und Vergleiche lesen jede Protokollzeile und jeden Span im Zeitraum: Ist eine solche Suche langsam, fügen Sie einen exakten Wert hinzu oder wählen Sie einen kürzeren Zeitraum.
 - Eine Suche, die länger als 45 Sekunden läuft, wird angehalten. Der Explorer sagt das dort, wo die Ergebnisse stünden, lässt Ihre Suche und Ihre Filter, wie sie waren, und bietet **Erneut versuchen** an; das Diagramm und die Filterzählung sagen es an ihrer eigenen Stelle, wenn ihnen die Zeit ausgeht. Damit die Suche durchläuft, wählen Sie einen kürzeren Zeitraum oder fügen Sie einen exakten Wert hinzu.
+- Wenn mehr als 10.000 Spans passen, zählt die Facetten-Seitenleiste Arten, Namen und Attribute in den neuesten 10.000 davon und sagt das dort. Dienste und andere Ressourcen, Status, Span-Typen und Ausnahmen werden in jedem Span des Zeitraums gezählt.
 - Sobald Sie `@key:` eingeben und kurz innehalten, schlägt das Suchfeld Werte dieses Attributs aus dem angezeigten Zeitraum vor. Die Vorschläge stammen aus einer Stichprobe dieses Zeitraums, daher fehlt ein selten verwendeter Wert womöglich: Geben Sie ihn ein und drücken Sie die Eingabetaste.
 
 ## Nächste Schritte

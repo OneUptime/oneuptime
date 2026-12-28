@@ -31,7 +31,7 @@ flowchart TB
 | Tipo de etapa | Roda em | Como |
 | --- | --- | --- |
 | Manual | Uma pessoa | A execução espera até alguém concluir ou pular a etapa. |
-| JavaScript | Um Runner | Em um sandbox `isolated-vm`. |
+| JavaScript | Um Runner | No sandbox de JavaScript próprio do Runner. |
 | HTTP request | O Worker do OneUptime | Uma chamada HTTP de saída. |
 | Bash | Um Runner | `bash -c <script>`. |
 | SSH | Um Runner | Uma conexão SSH que executa o script com bash na máquina, com login por uma [variável](/docs/runbooks/variables) secreta. |
@@ -46,7 +46,7 @@ O modelo de despacho:
 
 1. Quem escreve a etapa do runbook escolhe um Runner na lista suspensa ao escrever a etapa.
 2. Quando a etapa roda, o Worker insere uma linha em `RunnerJob` com `targetAgentId` igual ao ID desse Runner, ou ao do Runner padrão do projeto para uma etapa que não escolheu nenhum, e status `Pending`. Uma etapa JavaScript que não escolheu nenhum, em um projeto sem Runner padrão que usa Runners globais, recebe `runsOnGlobalRunner` em vez disso.
-3. Esse Runner específico (e só ele) assume o trabalho de forma atômica, executa-o localmente — Bash e kubectl via `bash -c <script>`, JavaScript dentro de um sandbox `isolated-vm`, SSH por uma conexão com a máquina, cada um com as variáveis que nomeia já inseridas — e devolve o resultado. Qualquer Runner global pode assumir um trabalho com `runsOnGlobalRunner`.
+3. Esse Runner específico (e só ele) assume o trabalho de forma atômica, executa-o localmente — Bash e kubectl via `bash -c <script>`, JavaScript dentro do seu próprio sandbox de JavaScript, SSH por uma conexão com a máquina, cada um com as variáveis que nomeia já inseridas — e devolve o resultado. Qualquer Runner global pode assumir um trabalho com `runsOnGlobalRunner`.
 4. O Worker retoma o runbook com o resultado.
 
 Não existe mais o sinalizador de ambiente `RUNBOOK_BASH_ENABLED`. Se essas etapas funcionam em uma instalação depende só de o projeto ter um Runner conectado com **Executa runbooks** ligado. Uma etapa JavaScript também funciona em um Runner global.
@@ -75,7 +75,9 @@ As permissões de runbook ficam no grupo de permissões `Runbook`:
 - `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — gerenciar os Runners que executam etapas na sua própria infraestrutura. (Elas se chamavam `*RunbookAgent` antes da mudança de nome para Runner; as concessões existentes foram migradas, então não é preciso reatribuir nada.)
 - `RunbookAdmin`, `RunbookMember`, `RunbookViewer` (funções) — `RunbookAdmin` constrói runbooks, suas regras e os Runners em que rodam, e os executa. `RunbookMember` abre runbooks e suas execuções e os executa — inicia uma execução, conclui ou pula suas etapas e a cancela —, mas não cria, altera nem exclui nenhum runbook ou Runner. `RunbookViewer` lê runbooks e suas execuções e não executa nada. `RunbookAdmin` reúne todas as permissões granulares acima.
 
-Uma função executa os runbooks que seu escopo alcança. Uma concessão de `RunbookMember`, `RunbookAdmin` ou `ProjectMember` limitada a alguns rótulos inicia e faz avançar as execuções dos runbooks que têm esses rótulos, uma limitada a **Owned** as dos runbooks de que sua equipe é proprietária, e o bloqueio de um rótulo por uma equipe tira dela esses runbooks. `CreateRunbookExecution` e `EditRunbookExecution` tratam de execuções, que não têm rótulos, então alcançam todos os runbooks do projeto. Aprovar uma sugestão de remediação que inicia um runbook é verificado da mesma forma.
+Uma função executa os runbooks que seu escopo alcança. Uma concessão de `RunbookMember`, `RunbookAdmin` ou `ProjectMember` limitada a alguns rótulos inicia e faz avançar as execuções dos runbooks que têm esses rótulos, e uma limitada a **Owned** as dos runbooks de que sua equipe é proprietária. `CreateRunbookExecution` e `EditRunbookExecution` tratam de execuções, que não têm rótulos, então alcançam todos os runbooks do projeto ou, limitadas a **Owned**, os runbooks de que sua equipe é proprietária. Aprovar uma sugestão de remediação que inicia um runbook é verificado da mesma forma.
+
+Um bloqueio com rótulos em qualquer uma destas permissões tira os runbooks com esses rótulos, seja qual for a permissão que os executa; um em `EditRunbookExecution` impede que suas execuções avancem, não que sejam iniciadas. Quem é impedido por um bloqueio de executar um runbook também não pode fazer com que uma regra de runbook, uma regra de IA, um workflow ou um playbook o inicie, nem aprovar uma etapa de playbook que o executa. Uma regra, um workflow ou um playbook que já o inicia o mantém enquanto o restante é alterado.
 
 O agendamento e o webhook de um runbook iniciam execuções sem ninguém presente, então configurar qualquer um deles exige permissão para editar o runbook e para executá-lo, assim como ver a URL do webhook. Desativá-los exige apenas permissão para editá-lo. Veja [Gatilhos de runbook](/docs/runbooks/triggers#quem-pode-configurar-gatilhos).
 
@@ -87,13 +89,15 @@ Para saber como funções e permissões granulares se combinam, consulte [Usuár
 
 ## Fila e worker
 
-As execuções de runbook rodam na fila BullMQ `Runbook`. Cada processo Worker executa até 25 execuções simultaneamente por padrão; defina `RUNBOOK_CONCURRENCY` para aumentar ou diminuir esse limite.
+As execuções de runbook rodam na fila `Runbook` no PostgreSQL. Cada processo Worker executa até 25 execuções simultaneamente por padrão; defina `RUNBOOK_CONCURRENCY` para aumentar ou diminuir esse limite.
 
 Quando uma etapa manual é marcada pela API, a execução volta para a fila para continuar a partir da próxima etapa. Ela espera como `Scheduled` até que um Worker a retome, e uma execução na fila nunca falha por esperar.
 
+O job de uma execução na fila pode se perder antes que um Worker o pegue, por exemplo se o job falhou antes de a execução ser marcada como Em execução. A cada cinco minutos, o OneUptime procura o job de cada execução que está esperando há cinco minutos ou mais. Quando o job sumiu, a execução volta para a fila, então ela começa em até dez minutos, e a página dela diz quando. Uma execução cujo job se perde de novo depois de voltar para a fila três vezes, ou que já esperava havia um dia, falha com o motivo, para não segurar mais o agendamento do runbook dela. Uma execução cujo job ainda está na fila é deixada como está, por mais que espere.
+
 ## Notas de proteção
 
-- **JavaScript, Bash, SSH e kubectl** rodam em um host de Runner que você controla, não no Worker do OneUptime. O JavaScript roda em um isolado `isolated-vm` separado com 128 MB de memória e sem acesso ao sistema de arquivos nem aos processos do Runner; ele pode fazer requisições HTTP com `axios`, mas as requisições para redes privadas e para endereços de loopback e link-local são recusadas. O Bash roda via `bash -c`, com o timeout aplicado no Runner. Uma etapa JavaScript que não escolhe nenhum roda no Runner padrão do projeto ou, se não houver um, em um Runner global.
+- **JavaScript, Bash, SSH e kubectl** rodam em um host de Runner que você controla, não no Worker do OneUptime. O JavaScript roda no sandbox de JavaScript próprio do Runner, um interpretador separado com 128 MB de memória e sem acesso ao sistema de arquivos nem aos processos do Runner; ele pode fazer requisições HTTP com `axios`, mas as requisições para redes privadas e para endereços de loopback e link-local são recusadas. O Bash roda via `bash -c`, com o timeout aplicado no Runner. Uma etapa JavaScript que não escolhe nenhum roda no Runner padrão do projeto ou, se não houver um, em um Runner global.
 - **As etapas SSH** só entram quando a máquina apresenta uma das chaves do host que a etapa informa. Uma etapa que não informa nenhuma aceita qualquer chave, e sua saída informa a que a máquina apresentou, para informá-la na etapa.
 - **As etapas HTTP** usam uma validação de status permissiva, então uma resposta 4xx ou 5xx é registrada como etapa com falha em vez de lançar uma exceção, e a saída capturada reflete o que o serviço remoto realmente devolveu. Redirecionamentos não são seguidos. O Worker nunca chama endereços de loopback ou link-local, como um endpoint de metadados da nuvem; no OneUptime Cloud ele também recusa endereços de rede privada, e um OneUptime auto-hospedado os recusa com `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **As etapas de IA** nunca veem as notas privadas dos incidentes nem as mensagens do Slack e do Microsoft Teams, e a saída das etapas anteriores é analisada em busca de segredos, que são ocultados antes de chegar ao modelo. Imagens incorporadas e dados codificados longos ficam fora do prompt. Consulte [AI](/docs/runbooks/authoring#ai).

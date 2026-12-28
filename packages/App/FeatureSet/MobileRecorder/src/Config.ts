@@ -20,6 +20,7 @@ import {
   normalizeProductAnalyticsUserPropertyKeys,
   readProductAnalyticsRecorderConfig,
 } from "./ProductAnalyticsContract";
+import { sanitizeServerMessage } from "./Sanitize";
 import { ReplayStorage } from "./Storage";
 
 export const CONFIG_FETCH_TIMEOUT_MS: number = 5_000;
@@ -119,6 +120,18 @@ export interface ResolvedReplayConfig {
    */
   readableEventPropertyKeys: Array<string>;
   disabledReason?: string;
+  /*
+   * What keeps the app's sessions from being recorded - a switch, the
+   * project's plan or a spent budget - beside a policy that is off, and
+   * beside one that lets the app send its events alone; and when that budget
+   * clears. Under the response's own field names, so that a cached policy
+   * reads back the same.
+   */
+  disabledDetail?: string;
+  sessionReplayDisabledDetail?: string;
+  budgetResetsAt?: string;
+  /* The server's own sentence, when it refused the request for the policy. */
+  disabledMessage?: string;
 }
 
 export interface ValidatedStartOptions extends MobileReplayStartOptions {
@@ -307,6 +320,28 @@ function failClosed(reason: string): ResolvedReplayConfig {
   };
 }
 
+/*
+ * A policy request the server refused: the status, and the sentence that says
+ * which of its causes it was (a 403 is a key that is switched off, or one of
+ * another app).
+ */
+async function refusedConfig(
+  response: ReplayFetchResponse,
+): Promise<ResolvedReplayConfig> {
+  const refused: ResolvedReplayConfig = failClosed(
+    `config-http-${response.status}`,
+  );
+  try {
+    const message: string | null = sanitizeServerMessage(await response.json());
+    if (message) {
+      refused.disabledMessage = message;
+    }
+  } catch {
+    /* No body OneUptime wrote: the status is all there is. */
+  }
+  return refused;
+}
+
 export function normalizeReplayConfig(value: unknown): ResolvedReplayConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return failClosed("invalid-config");
@@ -373,6 +408,16 @@ export function normalizeReplayConfig(value: unknown): ResolvedReplayConfig {
     resolved.disabledReason = config.disabledReason.slice(0, 100);
   } else if (!enabled) {
     resolved.disabledReason = "disabled";
+  }
+  for (const field of [
+    "disabledDetail",
+    "sessionReplayDisabledDetail",
+    "budgetResetsAt",
+  ] as const) {
+    const said: unknown = config[field];
+    if (typeof said === "string" && said) {
+      resolved[field] = said.slice(0, 100);
+    }
   }
   return resolved;
 }
@@ -505,7 +550,7 @@ export async function fetchReplayConfig(
         );
 
         if (!response.ok) {
-          return failClosed(`config-http-${response.status}`);
+          return await refusedConfig(response);
         }
 
         return normalizeReplayConfig(await response.json());

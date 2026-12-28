@@ -210,7 +210,9 @@ Claude Code exporteert geen prompts, antwoorden, toolargumenten of tooluitvoer, 
 | `OTEL_LOG_TOOL_CONTENT` | uit | Toolinvoer en -uitvoer, alleen op tracespans |
 | `OTEL_LOG_RAW_API_BODIES` | uit | Volledige bodies van API-aanvragen en -antwoorden (`file:<dir>` schrijft ze in plaats daarvan naar schijf) |
 
-We raden aan ze uit te laten: de metrieken en de geredigeerde events beantwoorden al wie wat uitgaf, met welk model en met welke acceptatiegraad. Inhoud vastleggen verplaatst prompts, broncode en tooluitvoer naar een telemetrieopslag met andere toegangscontroles dan je repositories. Zet je het aan voor een onderzoek, dan beperkt `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (standaard `61440`) hoeveel er per record meegaat, en maskeren of laten de **Scrub-regels** en **Drop-filters** van de traces, onder **Traces → Instellingen**, het vallen voordat het wordt opgeslagen.
+We raden aan ze uit te laten: de metrieken en de geredigeerde events beantwoorden al wie wat uitgaf, met welk model en met welke acceptatiegraad. Inhoud vastleggen verplaatst prompts, broncode en tooluitvoer naar een telemetrieopslag met andere toegangscontroles dan je repositories. Zet je het aan voor een onderzoek, dan beperkt `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (standaard `61440`) hoeveel er per record meegaat.
+
+Wil je het maskeren of laten vallen voordat het wordt opgeslagen, gebruik dan de regels van de plek waar het binnenkomt. Events zijn logs: daarvoor gelden de **Scrub-regels** en **Drop-filters** van de logs, onder **Logboeken → Instellingen**. Spans hebben hun eigen regels onder **Traces → Instellingen**: `OTEL_LOG_TOOL_CONTENT` zet zijn tekst alleen op spans, en zodra je traces stuurt, staan prompts en tooldetails zowel op spans als in events. Een regel op het ene raakt het andere niet: zie [Gevoelige gegevens opschonen](/docs/telemetry/drop-filters-and-scrub-rules#gevoelige-gegevens-opschonen).
 
 ## Metrieken komen binnen als delta's
 

@@ -136,7 +136,7 @@ Et egendefinert felt som kopierer verdien sin fra et egendefinert monitorfelt, s
 
 ### Innsender
 
-**Ditt navn** og **Din e-post** spør hvem som sender inn. De lagres med innsendingen og nevnes i det private notatet, så teamet ditt kan følge opp, og vises aldri på selve hendelsen eller begivenheten. OneUptime sender aldri e-post til innsenderen. Utelat dem, eller gjør dem valgfrie, for å ta imot anonyme innsendinger.
+**Ditt navn** og **Din e-post** spør hvem som sender inn. De lagres med innsendingen og nevnes i det private notatet, så teamet ditt kan følge opp, og vises aldri på selve hendelsen eller begivenheten. Når **Oppfølging** er på, som på hvert nytt skjema, får innsenderen på e-post en privat lenke til forespørselen sin, hvert svar og hver endring av statusen: se [Følge opp en innsending](/docs/forms/follow-ups). Er det av, sender OneUptime aldri e-post til innsenderen. Utelat de to spørsmålene, eller gjør dem valgfrie, for å ta imot anonyme innsendinger.
 
 E-posten må være én vanlig adresse, som `ada@example.com` — ikke et navn med adressen i vinkelparenteser, og ikke en liste med adresser. Navn og e-post er hver på opptil 100 tegn.
 
@@ -233,7 +233,7 @@ Skjemaet kan ikke lagres mens et spørsmål har en av de tre siste: **Lagre endr
 
 Den offentlige siden viser skjemaets logo — OneUptimes logo til du laster opp din — deretter skjemaets navn og beskrivelse, malene hvis det har noen, spørsmålene det stiller — slik den valgte malen stiller dem, eller de det ikke skjuler når ingen mal er valgt — og **Send inn**, og nettleserfanen viser skjemaets navn og favikon. Siden er på innsenderens språk når OneUptime har det — språket innsenderen sist valgte i OneUptime i den nettleseren, eller ellers det nettleseren ber om — og ellers på engelsk. Spørsmålene, alternativene og hjelpetekstene dine vises slik du skrev dem.
 
-Etter innsending sier siden "Takk — svaret ditt er sendt." og gir nummeret på det som ble opprettet — "Referansenummeret ditt er INC-42." — etterfulgt av skjemaets takkemelding, hvis du skrev en på siden **Del**. **Send et nytt svar** åpner et tomt skjema. Innsenderen får ingen e-post og ingen vei tilbake til hendelsen eller begivenheten.
+Etter innsending sier siden "Takk — svaret ditt er sendt." og gir nummeret på det som ble opprettet — "Referansenummeret ditt er INC-42." — etterfulgt av skjemaets takkemelding, hvis du skrev en på siden **Del**. **Send et nytt svar** åpner et tomt skjema. Når **Oppfølging** er på, tilbyr siden også **Åpne forespørselen din**, den private lenken som innsenderen også får på e-post. Er det av, får innsenderen ingen e-post og ingen vei tilbake til hendelsen eller begivenheten.
 
 ## Størrelsesgrenser
 

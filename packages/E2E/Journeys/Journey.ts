@@ -164,6 +164,30 @@ export default class Journey {
   }
 
   /*
+   * Locates a control inside the active work area. When a dialog is already
+   * open, searches only the topmost dialog so background controls behind the
+   * backdrop are never hit. When no dialog is open yet, also matches a
+   * portaled dialog that mounts into document.body (outside <main>) while the
+   * step waits (e.g. a startsEditing modal opening after route data loads).
+   */
+  private async inWorkArea(find: (area: Locator) => Locator): Promise<Locator> {
+    const topDialog: Locator = this.page
+      .locator(`${DIALOG} >> visible=true`)
+      .last();
+
+    if (await this.hasDialog()) {
+      return find(topDialog);
+    }
+
+    const fallback: Locator =
+      (await this.page.locator(`${ASK_AI_PANEL} >> visible=true`).count()) > 0
+        ? this.page.locator(ASK_AI_PANEL)
+        : this.page.locator("main");
+
+    return find(topDialog).or(find(fallback));
+  }
+
+  /*
    * The products menu in the bar under the header - "Products" on Home, the
    * product's own name inside one - then the product by its name.
    */
@@ -236,12 +260,12 @@ export default class Journey {
   public async press(name: string | RegExp): Promise<void> {
     await this.step(`press "${name}"`, async () => {
       await this.settle();
-      const area: Locator = await this.workArea();
-      await area
-        .getByRole("button", byName(name))
-        .or(area.getByRole("link", byName(name)))
-        .first()
-        .click();
+      const target: Locator = await this.inWorkArea((area: Locator) => {
+        return area
+          .getByRole("button", byName(name))
+          .or(area.getByRole("link", byName(name)));
+      });
+      await target.first().click();
       await this.settle();
     });
   }
@@ -257,11 +281,13 @@ export default class Journey {
     seconds: number,
   ): Promise<void> {
     await this.step(`wait for "${name}"`, async () => {
-      const area: Locator = await this.workArea();
-      const target: Locator = area
-        .getByRole("link", { name })
-        .or(area.getByRole("button", { name }))
-        .first();
+      const target: Locator = (
+        await this.inWorkArea((area: Locator) => {
+          return area
+            .getByRole("link", { name })
+            .or(area.getByRole("button", { name }));
+        })
+      ).first();
       await expect(target).toBeVisible({ timeout: seconds * 1000 });
       await this.settle();
     });
@@ -297,8 +323,10 @@ export default class Journey {
   public async choose(name: string | RegExp): Promise<void> {
     await this.step(`choose "${name}"`, async () => {
       await this.settle();
-      const area: Locator = await this.workArea();
-      await area.getByRole("radio", { name }).first().click();
+      const target: Locator = await this.inWorkArea((area: Locator) => {
+        return area.getByRole("radio", { name });
+      });
+      await target.first().click();
       await this.settle();
     });
   }
@@ -320,8 +348,10 @@ export default class Journey {
   public async tick(name: string | RegExp): Promise<void> {
     await this.step(`tick "${name}"`, async () => {
       await this.settle();
-      const area: Locator = await this.workArea();
-      await area.getByRole("checkbox", { name }).first().click();
+      const target: Locator = await this.inWorkArea((area: Locator) => {
+        return area.getByRole("checkbox", { name });
+      });
+      await target.first().click();
       await this.settle();
     });
   }
@@ -330,8 +360,11 @@ export default class Journey {
   public async type(label: string | RegExp, value: string): Promise<void> {
     await this.step(`type into "${label}"`, async () => {
       await this.settle();
-      const area: Locator = await this.workArea();
-      const field: Locator = area.getByLabel(label).first();
+      const field: Locator = (
+        await this.inWorkArea((area: Locator) => {
+          return area.getByLabel(label);
+        })
+      ).first();
       await field.click();
       await field.pressSequentially(value);
       await this.settle();
@@ -345,8 +378,10 @@ export default class Journey {
   ): Promise<void> {
     await this.step(`pick "${option}" for "${label}"`, async () => {
       await this.settle();
-      const area: Locator = await this.workArea();
-      await area.getByLabel(label).first().click();
+      const target: Locator = await this.inWorkArea((area: Locator) => {
+        return area.getByLabel(label);
+      });
+      await target.first().click();
       await this.settle();
       await this.page.getByRole("option", { name: option }).first().click();
       await this.settle();
@@ -370,8 +405,10 @@ export default class Journey {
   public async toggle(name: string | RegExp): Promise<void> {
     await this.step(`turn "${name}"`, async () => {
       await this.settle();
-      const area: Locator = await this.workArea();
-      await area.getByRole("switch", { name }).first().click();
+      const target: Locator = await this.inWorkArea((area: Locator) => {
+        return area.getByRole("switch", { name });
+      });
+      await target.first().click();
       await this.settle();
     });
   }
@@ -388,8 +425,11 @@ export default class Journey {
         await this.page.evaluate(() => {
           (window as unknown as CounterWindow).__journeyCounter.noteSubmit();
         });
-        const area: Locator = await this.workArea();
-        const button: Locator = area.getByRole("button", byName(name)).last();
+        const button: Locator = (
+          await this.inWorkArea((area: Locator) => {
+            return area.getByRole("button", byName(name));
+          })
+        ).last();
         await button.click();
         await this.settle();
         const invalid: number = await this.fillWhatTheFormAsksFor();

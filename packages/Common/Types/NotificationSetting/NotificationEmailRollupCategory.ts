@@ -95,6 +95,9 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
     RollupCategory.Incidents,
   [NotificationSettingEventType.SEND_INCIDENT_NOTE_POSTED_OWNER_NOTIFICATION]:
     RollupCategory.Incidents,
+  // A mention in an incident's postmortem rolls up with the incident's email.
+  [NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION]:
+    RollupCategory.Incidents,
   [NotificationSettingEventType.SEND_INCIDENT_STATE_CHANGED_OWNER_NOTIFICATION]:
     RollupCategory.Incidents,
   [NotificationSettingEventType.SEND_INCIDENT_OWNER_ADDED_NOTIFICATION]:
@@ -257,6 +260,12 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
     RollupCategory.DashboardsAndAutomation,
   // And the runners that run runbooks' steps (#9758).
   [NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.DashboardsAndAutomation,
+  /*
+   * A runner going offline and coming back (#12963): filed with its other
+   * notices, so twenty runners going offline at once roll up together.
+   */
+  [NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION]:
     RollupCategory.DashboardsAndAutomation,
 
   /*

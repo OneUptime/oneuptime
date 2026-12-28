@@ -207,11 +207,11 @@ describe("the page the sign-in pages are drawn in", () => {
   );
 
   test("draws the person's theme before anything paints, with the public form's addresses kept light", () => {
-    const theme: number = template.indexOf(
-      "Common/Server/Views/Partials/Theme'",
-    );
+    const theme: number = template.indexOf("Common/Views/Partials/Theme'");
 
     expect(theme).toBeGreaterThan(-1);
+    // The app's environment, written into the page (#12396) or its env.js.
+    expect(theme).toBeLessThan(template.indexOf("frontendEnvironmentScript"));
     expect(theme).toBeLessThan(template.indexOf("/accounts/env.js"));
     expect(theme).toBeLessThan(template.indexOf("tailwind-3.4.5.js"));
     expect(template.slice(theme, template.indexOf("-%>", theme))).toContain(

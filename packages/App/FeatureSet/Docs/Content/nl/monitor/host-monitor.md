@@ -4,7 +4,7 @@ Een Host-monitor bewaakt één machine – de CPU, het geheugen, de schijven, de
 
 :::cards
 - [De monitor maken](#een-host-monitor-maken): Zes stappen in het dashboard.
-- [Sjablonen](#kant-en-klare-waarschuwingssjablonen): Tien kant-en-klare waarschuwingen voor een stille of herstarte host, CPU, geheugen, swap, schijf, inodes, belasting, processen en mislukte systemd-units.
+- [Sjablonen](#kant-en-klare-waarschuwingssjablonen): Elf kant-en-klare waarschuwingen voor een stille of herstarte host, CPU, geheugen, swap, schijf, inodes, belasting, processen, mislukte systemd-units en gestopte Windows-services.
 - [Metrieken](#verzamelde-metrieken): De hostmetrieken waarop u kunt waarschuwen, en hun eenheden.
 - [Host of Server / VM?](#host-monitor-of-server-vm-monitor): Welke van de twee machinemonitoren u gebruikt.
 - [Meerdere schijven](#hosts-met-meerdere-schijven): Eén monitor voor alle schijven, één incident per schijf.
@@ -96,7 +96,7 @@ Klik op **Monitor maken**. OneUptime opent de pagina van de monitor en evalueert
 
 ## Kant-en-klare waarschuwingssjablonen
 
-De lijst onder **Waarover te waarschuwen** biedt tien sjablonen. Elk bouwt een complete monitor: een query, een criterium dat afgaat en een dat herstelt. De drempels zijn uitgangspunten die u kunt aanpassen.
+De lijst onder **Waarover te waarschuwen** biedt elf sjablonen. Elk bouwt een complete monitor: een query, een criterium dat afgaat en een dat herstelt. De drempels zijn uitgangspunten die u kunt aanpassen.
 
 Een criterium gaat alleen af als de voorwaarde elke minuut van zijn venster geldt, en herstelt 10% voorbij de drempel, zodat een waarde die rond de grens schommelt niet heen en weer springt.
 
@@ -112,10 +112,11 @@ Een criterium gaat alleen af als de voorwaarde elke minuut van zijn venster geld
 | High Load Average (1m) | Waarschuwing | `system.cpu.load_average.1m`, Avg, laatste 5 minuten | Boven 4 | Op of onder 3,6 |
 | High Process Count | Waarschuwing | `system.processes.count`, Max, laatste 5 minuten | Boven 2000 | Op of onder 1800 |
 | Systemd Unit Failed | Waarschuwing | `systemd.unit.state` met `systemd.unit.active_state = failed`, Max per `resource.systemd.unit.name`, laatste 5 minuten | Boven 0 | Op of onder 0 |
+| Windows Service Stopped | Waarschuwing | `windows.service.status` met `startup_mode = auto_start`, Max per `name`, laatste 5 minuten | Niet 4 (actief) | Op 4 |
 
 **Ernst** is het label dat de keuzelijst toont. Het incident en de waarschuwing die een sjabloon maakt, beginnen op het zwaarste incident- en waarschuwingsernstniveau van uw project; wijzig ze in de criteria.
 
-- **Host Stopped Reporting** gaat af als er tien minuten lang niets van de host binnenkomt: de machine is uitgevallen of onbereikbaar, of de collector is gestopt, is zijn route naar OneUptime kwijtgeraakt of zijn token is ingetrokken. Het wordt opgelost zodra er weer gegevens binnenkomen. Als er geen gegevens meer komen, hebben de andere sjablonen niets om te vergelijken en houden ze hun laatste status, dus dit is het sjabloon dat het u laat weten.
+- **Host Stopped Reporting** gaat af als er tien minuten lang niets van de host binnenkomt: de machine is uitgevallen of onbereikbaar, of de collector is gestopt, is zijn route naar OneUptime kwijtgeraakt of zijn token is ingetrokken. Het wordt opgelost zodra er weer gegevens binnenkomen. Als er geen gegevens meer komen, hebben de andere sjablonen niets om te vergelijken en houden ze hun laatste status, dus dit is het sjabloon dat het u laat weten. Bij een host die een [sonde](/docs/telemetry/hosts-agentless) minder vaak dan elke 5 minuten leest, gaat het af als er twee metingen achter elkaar ontbreken, en een controle tussen twee metingen verandert niets.
 - **Host Restarted** gaat af bij de eerste melding na een opstart: de host draait korter dan tien minuten. Het leest `system.uptime` uit de scraper `system` van de collector, die de standaardconfiguraties van OneUptime aanzetten, en wordt vanzelf opgelost zo'n kwartier na de opstart, zodra elke waarde in het venster van vijf minuten minstens elf minuten is. Een uitgevallen host laat in plaats daarvan **Host Stopped Reporting** afgaan.
 - **CPU** is bezette tijd (`user` plus `system`), hetzelfde cijfer dat het **Overzicht** van de host in grafieken toont. Iowait en steal tellen niet mee.
 - **Geheugen** sluit buffers en paginacache uit, zodat een host die grotendeels cache bevat het sjabloon niet laat afgaan.
@@ -125,6 +126,7 @@ Een criterium gaat alleen af als de voorwaarde elke minuut van zijn venster geld
 - **Belastingsgemiddelde** is een ruwe lengte van de uitvoerwachtrij, niet gedeeld door het aantal kernen: 4 is verzadiging op een host met 2 kernen en routine op een host met 32; verhoog de drempel daarom op grote hosts.
 - **Aantal processen** vergelijkt de grootste afzonderlijke procestoestand (`running`, `sleeping`, …), niet het totaal van de host, en komt dus niet overeen met een proceslijst. De scraper voor processen rapporteert op Linux, macOS en BSD, niet op Windows.
 - **Systemd Unit Failed** opent één waarschuwing per systemd-service in de toestand `failed`, vanuit de receiver `systemd` van de collector, die de standaardconfiguratie van OneUptime leest op Linux-hosts met systemd. Het wordt opgelost wanneer de unit weer draait, of zodra `systemctl reset-failed` hem wist.
+- **Windows Service Stopped** opent één waarschuwing per service met het opstarttype **Automatisch** die vijf minuten niet heeft gedraaid, vanuit de receiver `windows_service` van de collector, die de standaardconfiguratie van OneUptime leest op Windows-hosts. Het wordt opgelost wanneer de service weer draait, of op **Handmatig** of **Uitgeschakeld** wordt gezet. Services die uit zichzelf stoppen, zoals updaters, zijn weggelaten: het filter van de monitor op `name` noemt ze, en u kunt er elke andere aan toevoegen waarover u niets wilt horen.
 
 ## Android-apparaten
 
@@ -220,7 +222,7 @@ Een monitor die u niet vanuit een sjabloon maakt, begint met twee criteria:
 | 2 | Controleer of _monitornaam_ online is | De eerste query heeft gegevens | Markeert de monitor als **Operationeel**. |
 
 > [!IMPORTANT]
-> Een waarde van `0` is ook data: een metric die vaak nul is, zoals herstarts of fouten, zet de monitor niet offline. Wilt u een melding bij een waarde, begin dan met een sjabloon of voeg een criterium met een drempel toe. Komt er helemaal geen data binnen en past geen enkel criterium, dan houdt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Tijd waarin OneUptime zelf geen data ontving, telt nooit als geen data: een controle waarvan het venster zulke tijd bevat, wacht in plaats daarvan, zoals [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
+> Een waarde van `0` is ook data: een metric die vaak nul is, zoals herstarts of fouten, zet de monitor niet offline. Wilt u een waarschuwing bij een waarde, begin dan met een sjabloon of voeg een criterium met een drempel toe. Komt er helemaal geen data binnen en past geen enkel criterium, dan houdt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Hetzelfde geldt voor één bron die stil wordt terwijl andere rapporteren, tot die weer rapporteert, wordt gearchiveerd of 24 uur stil is geweest. Tijd waarin OneUptime zelf geen data ontving, telt nooit als geen data: een controle waarvan het venster zulke tijd bevat, wacht in plaats daarvan, zoals [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
 
 ## Hosts met meerdere schijven
 
@@ -268,6 +270,7 @@ De query heeft geen **Groeperen op**. Elke controle leest dan alleen de volste s
 ## Volgende stappen
 
 :::cards
+- [Hosts zonder agent](/docs/telemetry/hosts-agentless): Linux-, Windows-, SNMP- of bare-metal BMC-hosts bewaken vanaf een sonde zonder agent.
 - [OpenTelemetry-collector op de host](/docs/telemetry/host-otel-collector): De collector installeren en configureren die deze monitor leest.
 - [Server- / VM-monitor](/docs/monitor/server-monitor): De monitor voor machines waarnaar een agent pusht.
 - [Metrics-monitor](/docs/monitor/metrics-monitor): Waarschuwen op elke metriek, over hosts en services heen.

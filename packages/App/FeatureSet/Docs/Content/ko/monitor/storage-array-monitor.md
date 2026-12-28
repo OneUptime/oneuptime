@@ -185,11 +185,11 @@ OneUptime은 템플릿 122개(FlashArray용 12개, FlashBlade용 8개, PowerStor
 | Capacity Above 90% | 용량 | 심각 | `powerstore_cap_physical_used_percent`, `appliance_id` 별 Max, 최근 15분 | > 90 — 어플라이언스가 쓰기를 거부하기 직전. ≤ 81에서 복구 |
 | High Read Latency | 성능 | 경고 | `powerstore_perf_avg_read_latency`, `appliance_id` 별 Avg, 최근 15분 | > 5000 µs (5 ms). ≤ 4500에서 복구 |
 | High Write Latency | 성능 | 경고 | `powerstore_perf_avg_write_latency`, `appliance_id` 별 Avg, 최근 15분 | > 5000 µs (5 ms). ≤ 4500에서 복구 |
-| Drive Failed | 하드웨어 | 심각 | `powerstore_hardware_Drive_state`, `name` 별 Min, 최근 10분 | < 1 — 드라이브가 고장 났거나 제거됨. ≥ 1에서 복구 |
+| Drive Failed | 하드웨어 | 심각 | `powerstore_hardware_drive_state`, `name` 별 Min, 최근 10분 | < 1 — 드라이브가 고장 났거나 제거됨. ≥ 1에서 복구 |
 | Node Unhealthy | 하드웨어 | 심각 | `powerstore_hardware_node_state`, `name` 별 Min, 최근 10분 | < 1 — 노드가 Healthy가 아님. ≥ 1에서 복구 |
-| Power Supply Unhealthy | 하드웨어 | 경고 | `powerstore_hardware_Power_Supply_state`, `name` 별 Min, 최근 10분 | < 1 — 전원 공급 장치가 고장 났거나 전원을 잃음. ≥ 1에서 복구 |
-| Fan Unhealthy | 하드웨어 | 경고 | `powerstore_hardware_Fan_state`, `name` 별 Min, 최근 10분 | < 1 — 팬이 고장 남. ≥ 1에서 복구 |
-| Battery Unhealthy | 하드웨어 | 경고 | `powerstore_hardware_Battery_state`, `name` 별 Min, 최근 10분 | < 1 — 배터리 백업 모듈에 결함이 생김. ≥ 1에서 복구 |
+| Power Supply Unhealthy | 하드웨어 | 경고 | `powerstore_hardware_power_supply_state`, `name` 별 Min, 최근 10분 | < 1 — 전원 공급 장치가 고장 났거나 전원을 잃음. ≥ 1에서 복구 |
+| Fan Unhealthy | 하드웨어 | 경고 | `powerstore_hardware_fan_state`, `name` 별 Min, 최근 10분 | < 1 — 팬이 고장 남. ≥ 1에서 복구 |
+| Battery Unhealthy | 하드웨어 | 경고 | `powerstore_hardware_battery_state`, `name` 별 Min, 최근 10분 | < 1 — 배터리 백업 모듈에 결함이 생김. ≥ 1에서 복구 |
 | Drive Wearing Out | 하드웨어 | 경고 | `powerstore_wear_metrics_by_drive`, `name` 별 Min, 최근 15분 | < 10 — 드라이브의 남은 내구성이 10% 미만. ≥ 11에서 복구 |
 | NAS Server Not Started | 파일 시스템 | 경고 | `powerstore_nas_server_operational_status`, `name` 별 Max, 최근 10분 | < 1 — NAS 서버가 중지되었거나 성능이 저하됨. ≥ 1에서 복구 |
 | Volume Not Ready | 어레이 상태 | 경고 | `powerstore_volume_state`, `name` 별 Max, 최근 15분 | < 1 — 볼륨이 오프라인. ≥ 1에서 복구 |
@@ -212,7 +212,7 @@ PowerStore 자체의 경고는 로그로 들어오므로 그 템플릿은 **로�
 | 템플릿 | 범주 | 심각도 | 감시 대상 | 발생 조건 |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | 가용성 | 심각 | `netapp_cluster_new_status`, Count, 최근 10분 | 기간 내내 데이터 없음 — 에이전트나 Harvest가 멈췄거나 클러스터가 Harvest에 더 이상 응답하지 않음. 데이터가 다시 들어오면 복구 |
-| Cluster Not Healthy | 어레이 상태 | 경고 | `netapp_cluster_new_status`, Max, 최근 10분 | < 1 — ONTAP이 클러스터를 정상이 아니라고 보고함. ≥ 1에서 복구 |
+| Cluster Not Healthy | 어레이 상태 | 경고 | `netapp_cluster_new_status`, Min, 최근 10분 | < 1 — ONTAP이 클러스터를 정상이 아니라고 보고함. ≥ 1에서 복구 |
 | System Health Alert | 어레이 상태 | 경고 | `netapp_health_support_alerts`, `name` 별 Max, 최근 5분 | > 0 — ONTAP 시스템 상태 모니터가 경고를 올림(쉘프로 가는 경로 누락, 노드 연결 문제). 경고마다 인시던트 하나. ONTAP이 해제하면 복구 |
 | Emergency EMS Event | 어레이 상태 | 심각 | `netapp_ems_events` 를 `severity=emergency` 로 필터링, `message` 별 Max, 최근 1시간, 임의의 값 | > 0 — ONTAP이 emergency 이벤트를 기록함. 이벤트마다 인시던트 하나. 다른 이벤트 없이 1시간이 지나면 복구 |
 | Alert EMS Event | 어레이 상태 | 심각 | `netapp_ems_events` 를 `severity=alert` 로 필터링, `message` 별 Max, 최근 1시간, 임의의 값 | > 0 — ONTAP이 alert 이벤트를 기록함(팬 고장 등). 다른 이벤트 없이 1시간이 지나면 복구 |
@@ -225,22 +225,22 @@ PowerStore 자체의 경고는 로그로 들어오므로 그 템플릿은 **로�
 | High Read Latency | 성능 | 경고 | `netapp_cluster_read_latency`, Avg, 최근 15분 | > 10000 µs (10 ms). ≤ 9000에서 복구 |
 | High Write Latency | 성능 | 경고 | `netapp_cluster_write_latency`, Avg, 최근 15분 | > 10000 µs (10 ms). ≤ 9000에서 복구 |
 | Volume Latency Above 20 ms | 성능 | 경고 | `netapp_volume_read_latency`, `volume` 및 `svm` 별 Avg, 최근 15분 | > 20000 µs. ≤ 18000에서 복구 |
-| Node Not Healthy | 하드웨어 | 심각 | `netapp_node_new_status`, `node` 별 Max, 최근 10분 | < 1 — ONTAP이 노드를 정상이 아니라고 보고함. ≥ 1에서 복구 |
+| Node Not Healthy | 하드웨어 | 심각 | `netapp_node_new_status`, `node` 별 Min, 최근 10분 | < 1 — ONTAP이 노드를 정상이 아니라고 보고함. ≥ 1에서 복구 |
 | Takeover Not Possible | 하드웨어 | 심각 | `netapp_health_ha_alerts`, `node` 별 Max, 최근 5분 | > 0 — 노드가 HA 파트너를 테이크오버할 수 없어, 장애가 나면 그 파트너의 스토리지가 오프라인이 됨. 다시 테이크오버할 수 있게 되면 복구 |
 | Disk Failed | 하드웨어 | 심각 | `netapp_health_disk_alerts` 를 `container_type=broken` 으로 필터링, `disk` 별 Max, 최근 5분 | > 0 — 디스크가 손상됨. 교체되면 복구 |
 | Shelf Fault | 하드웨어 | 심각 | `netapp_health_shelf_alerts` 를 `severity=error` 로 필터링, `shelf` 별 Max, 최근 5분 | > 0 — ONTAP이 디스크 쉘프의 오류(전원 공급 장치, 모듈, 경로)를 보고함. ONTAP이 해제하면 복구 |
 | Node Fan Failed | 하드웨어 | 경고 | `netapp_node_failed_fan`, `node` 별 Max, 최근 10분 | 고장 난 팬 > 0개. ≤ 0에서 복구 |
 | Node Power Supply Failed | 하드웨어 | 심각 | `netapp_node_failed_power`, `node` 별 Max, 최근 10분 | 고장 난 전원 공급 장치 > 0개. ≤ 0에서 복구 |
-| Shelf Power Supply Failed | 하드웨어 | 심각 | `netapp_shelf_psu_status`, `shelf` 별 Max, 최근 10분 | < 1 — 쉘프의 전원 공급 장치가 정상이 아님. ≥ 1에서 복구 |
-| Shelf Fan Failed | 하드웨어 | 경고 | `netapp_shelf_fan_status`, `shelf` 별 Max, 최근 10분 | < 1 — 쉘프의 팬이 정상이 아님. ≥ 1에서 복구 |
+| Shelf Power Supply Failed | 하드웨어 | 심각 | `netapp_shelf_psu_status`, `shelf` 별 Min, 최근 10분 | < 1 — 쉘프의 전원 공급 장치가 정상이 아님. ≥ 1에서 복구 |
+| Shelf Fan Failed | 하드웨어 | 경고 | `netapp_shelf_fan_status`, `shelf` 별 Min, 최근 10분 | < 1 — 쉘프의 팬이 정상이 아님. ≥ 1에서 복구 |
 | Ethernet Port Down | 하드웨어 | 경고 | `netapp_health_network_ethernet_port_alerts`, `port` 및 `node` 별 Max, 최근 5분 | > 0 — 활성 Ethernet 포트가 다운됨. 링크가 다시 업되면 복구 |
 | FC Port Link Failures | 하드웨어 | 경고 | `netapp_fcp_link_failure`, `port` 및 `node` 별 Max, 최근 15분 | > 0 — Fibre Channel 포트의 링크가 기간 안에 장애를 일으킴. ≤ 0에서 복구 |
 | SnapMirror Behind Schedule | 복제 | 경고 | `netapp_snapmirror_lag_time` 을 `netapp_snapmirror_schedule_seconds` 로 나눈 값, `destination_location` 별 Max, 최근 15분 | > 1.5 — 관계가 일정 간격의 1.5배를 넘게 뒤처짐(1시간마다인 관계라면 90분). ≤ 1.35에서 복구 |
 | SnapMirror Relationship Unhealthy | 복제 | 심각 | `netapp_snapmirror_labels` 를 `healthy=false` 로 필터링, `destination_location` 별 Max, 최근 5분 | > 0 — ONTAP이 관계를 비정상으로 보고하며, 이유는 `unhealthy_reason` 레이블에 있음. ONTAP이 정상으로 보고하면 복구 |
 | SnapMirror Lag Above 1 Day | 복제 | 경고 | `netapp_snapmirror_lag_time`, `destination_location` 별 Max, 최근 15분 | > 86400 s(일정과 관계없이). ≤ 77760에서 복구 |
-| Aggregate Offline | 가용성 | 심각 | `netapp_aggr_new_status`, `aggr` 별 Max, 최근 10분 | < 1 — 애그리게이트가 온라인이 아니어서 그 볼륨에 하나도 연결할 수 없음. ≥ 1에서 복구 |
-| Volume Offline | 가용성 | 경고 | `netapp_volume_new_status`, `volume` 및 `svm` 별 Max, 최근 10분 | < 1 — 볼륨이 온라인이 아님. ≥ 1에서 복구 |
-| LUN Offline | 가용성 | 심각 | `netapp_lun_new_status`, `lun`, `volume` 및 `svm` 별 Max, 최근 10분 | < 1 — LUN이 온라인이 아니며, 호스트가 그 디스크를 잃음. ≥ 1에서 복구 |
+| Aggregate Offline | 가용성 | 심각 | `netapp_aggr_new_status`, `aggr` 별 Min, 최근 10분 | < 1 — 애그리게이트가 온라인이 아니어서 그 볼륨에 하나도 연결할 수 없음. ≥ 1에서 복구 |
+| Volume Offline | 가용성 | 경고 | `netapp_volume_new_status`, `volume` 및 `svm` 별 Min, 최근 10분 | < 1 — 볼륨이 온라인이 아님. ≥ 1에서 복구 |
+| LUN Offline | 가용성 | 심각 | `netapp_lun_new_status`, `lun`, `volume` 및 `svm` 별 Min, 최근 10분 | < 1 — LUN이 온라인이 아니며, 호스트가 그 디스크를 잃음. ≥ 1에서 복구 |
 | SVM Stopped | 가용성 | 경고 | `netapp_svm_labels` 를 `state=stopped` 및 `type=data` 로 필터링, `svm` 별 Max, 최근 10분 | > 0 — 데이터 SVM이 중지됨. 다시 실행되면 복구. ONTAP이 자체용으로 두는 SVM은 감시하지 않음 |
 
 ### PowerMax
@@ -276,7 +276,7 @@ PowerStore 자체의 경고는 로그로 들어오므로 그 템플릿은 **로�
 | Capacity Above 80% | 용량 | 경고 | `powerscale_ifs_used_percent`, Max, 최근 15분 | > 80, 가상 핫 스페어용으로 남겨 둔 공간 포함. ≤ 72에서 복구 |
 | Capacity Above 90% | 용량 | 심각 | `powerscale_ifs_used_percent`, Max, 최근 5분 | > 90 — 클러스터가 쓰기를 거부하기 직전. ≤ 81에서 복구 |
 | Quota Near Its Limit | 용량 | 경고 | `powerscale_quota_used_percent`, `quota` 별 Max, 최근 15분 | 하드 한도(없으면 소프트 한도)의 > 90. 할당량마다 인시던트 하나. ≤ 81에서 복구 |
-| Quota Full | 용량 | 심각 | `powerscale_quota_used_percent`, `quota` 별 Max, 최근 5분 | ≥ 100 — 하드 한도에서는 할당량 경로 아래의 쓰기가 실패함. 할당량마다 인시던트 하나. < 90에서 복구 |
+| Quota Full | 용량 | 심각 | `powerscale_quota_used_percent`, `quota` 별 Max, 최근 15분 | ≥ 100 — 하드 한도에서는 할당량 경로 아래의 쓰기가 실패함. 할당량마다 인시던트 하나. < 90에서 복구 |
 | High Protocol Latency | 성능 | 경고 | `powerscale_protocol_latency_microseconds`, `protocol` 별 Max, 최근 10분 | 가장 느린 노드에서 > 20000 µs (20 ms). 프로토콜마다 인시던트 하나. ≤ 18000에서 복구 |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `powerstore_volume_state` | — | PowerStore | `count` | 볼륨이 Ready인 동안 1, Initializing, Offline 또는 삭제 중인 동안 0입니다. 호스트가 접근할 수 없는 볼륨을 찾으려면 name으로 그룹화하세요. |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | 호스트가 보는 각 볼륨의 크기(바이트)입니다. |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | 호스트가 각 볼륨에 쓴 데이터(바이트)로, 중복 제거와 압축 전의 값입니다. |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | 각 볼륨의 평균 읽기 지연 시간(마이크로초)입니다. 느린 볼륨을 찾으려면 볼륨 이름이 담긴 volume_id로 그룹화하세요. |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | 각 볼륨의 평균 쓰기 지연 시간(마이크로초)입니다. |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | 각 볼륨의 초당 읽기 작업 수입니다. |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | 각 볼륨의 초당 쓰기 작업 수입니다. |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 각 볼륨에서 초당 읽은 바이트 수입니다. |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 각 볼륨에 초당 쓴 바이트 수입니다. |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | 각 볼륨의 평균 읽기 지연 시간(마이크로초)입니다. 느린 볼륨을 찾으려면 볼륨 이름이 담긴 volume_id로 그룹화하세요. |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | 각 볼륨의 평균 쓰기 지연 시간(마이크로초)입니다. |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | 각 볼륨의 초당 읽기 작업 수입니다. |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | 각 볼륨의 초당 쓰기 작업 수입니다. |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 각 볼륨에서 초당 읽은 바이트 수입니다. |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 각 볼륨에 초당 쓴 바이트 수입니다. |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | 각 볼륨 그룹의 볼륨에 프로비저닝된 용량(바이트)입니다. name으로 그룹화하세요. |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | 호스트가 각 볼륨 그룹의 볼륨에 쓴 데이터(바이트)로, 중복 제거와 압축 전의 값입니다. |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | 각 볼륨 그룹의 볼륨 전체에 걸친 평균 읽기 지연 시간(마이크로초)입니다. 그룹 이름이 담긴 volume_group_id로 그룹화하세요. |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | 각 볼륨 그룹의 볼륨 전체에 걸친 평균 쓰기 지연 시간(마이크로초)입니다. |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | 각 볼륨 그룹의 볼륨 전체에 걸친 초당 읽기 및 쓰기 작업 수입니다. |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | 각 볼륨 그룹의 볼륨 전체에 걸친 평균 읽기 지연 시간(마이크로초)입니다. 그룹 이름이 담긴 volume_group_id로 그룹화하세요. |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | 각 볼륨 그룹의 볼륨 전체에 걸친 평균 쓰기 지연 시간(마이크로초)입니다. |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | 각 볼륨 그룹의 볼륨 전체에 걸친 초당 읽기 및 쓰기 작업 수입니다. |
 | `netapp_svm_new_status` | — | ONTAP | — | SVM이 실행 중인 동안 1. `svm` 으로 그룹화하세요 |
 | `netapp_svm_labels` | `state=stopped`, `type=data` | ONTAP | — | 중지된 데이터 SVM마다 시리즈 하나 |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | `volume show` 가 보고하는, 각 볼륨 공간 중 사용 중인 비율. `volume` 및 `svm` 으로 그룹화하세요 |
@@ -624,22 +624,22 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | 각 Ethernet 및 Fibre Channel 인터페이스의 초당 오류 수. 오류가 계속되면 대개 케이블, 광 모듈, 스위치 포트 불량입니다 |
 | `purefb_hardware_health` | — | FlashBlade | — | 각 하드웨어 구성 요소(블레이드, 패브릭 모듈, 전원 공급 장치, 팬, ...)의 상태: 1 = 정상, 2 = 사용 안 함, 0 = 비정상. `name` 별 최솟값을 쓰세요 |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 어플라이언스 노드가 Healthy인 동안 1, 그 밖의 상태에서는 0이며, 그 상태는 state 레이블이 알려 줍니다(Failed, Disconnected, Initializing...). name과 appliance_id로 그룹화하세요. |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 드라이브가 Healthy인 동안 1, 고장 났거나 제거되었거나 준비되지 않았을 때 0입니다. 드라이브마다 인시던트 하나를 발생시키려면 name으로 그룹화하세요. |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 드라이브가 Healthy인 동안 1, 고장 났거나 제거되었거나 준비되지 않았을 때 0입니다. 드라이브마다 인시던트 하나를 발생시키려면 name으로 그룹화하세요. |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | 각 드라이브의 남은 쓰기 내구성 비율(백분율)입니다. 0에 가까운 드라이브는 수명이 거의 다했으니 교체를 계획하세요. |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 노드의 팬 모듈이 Healthy인 동안 1, 고장 났거나 제거되었을 때 0입니다. |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 노드의 전원 공급 장치가 Healthy인 동안 1, 고장 났거나 입력 전원을 잃었거나 연결이 끊겼을 때 0입니다. |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 노드의 배터리 백업 모듈이 Healthy인 동안 1, 결함이 생겼거나 연결이 끊겼을 때 0입니다. |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 노드의 팬 모듈이 Healthy인 동안 1, 고장 났거나 제거되었을 때 0입니다. |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 노드의 전원 공급 장치가 Healthy인 동안 1, 고장 났거나 입력 전원을 잃었거나 연결이 끊겼을 때 0입니다. |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 노드의 배터리 백업 모듈이 Healthy인 동안 1, 결함이 생겼거나 연결이 끊겼을 때 0입니다. |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 파이버 채널 포트의 링크가 올라와 있는 동안 1, 내려가 있는 동안 0입니다. 아무것도 연결되지 않은 포트는 항상 내려가 있습니다. 포트 이름이 담긴 fc_port_id로 그룹화하세요. |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 이더넷 포트의 링크가 올라와 있는 동안 1, 내려가 있는 동안 0입니다. 포트 이름이 담긴 eth_port_id로 그룹화하세요. |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | 각 파이버 채널 포트를 거치는 읽기의 평균 지연 시간(마이크로초)입니다. |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | 각 파이버 채널 포트를 거치는 쓰기의 평균 지연 시간(마이크로초)입니다. |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | 각 파이버 채널 포트를 거치는 초당 읽기 및 쓰기 작업 수입니다. |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 각 파이버 채널 포트를 거쳐 초당 읽고 쓴 바이트 수입니다. |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 각 파이버 채널 포트에서 초당 받은, CRC가 잘못된 프레임 수입니다. 오류가 계속되면 보통 케이블, 광 모듈 또는 스위치 포트 불량입니다. |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 각 파이버 채널 포트의 초당 링크 실패 수입니다. 하나라도 있으면 포트의 케이블, 광 모듈, 스위치를 살펴볼 만합니다. |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 각 이더넷 포트에서 초당 받은 바이트 수입니다. |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 각 이더넷 포트에서 초당 보낸 바이트 수입니다. |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 각 이더넷 포트에서 초당 받은, CRC 오류가 있는 패킷 수입니다. 오류가 계속되면 보통 케이블, 광 모듈 또는 스위치 포트 불량입니다. |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | 각 파이버 채널 포트를 거치는 읽기의 평균 지연 시간(마이크로초)입니다. |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | 각 파이버 채널 포트를 거치는 쓰기의 평균 지연 시간(마이크로초)입니다. |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | 각 파이버 채널 포트를 거치는 초당 읽기 및 쓰기 작업 수입니다. |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 각 파이버 채널 포트를 거쳐 초당 읽고 쓴 바이트 수입니다. |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 각 파이버 채널 포트에서 초당 받은, CRC가 잘못된 프레임 수입니다. 오류가 계속되면 보통 케이블, 광 모듈 또는 스위치 포트 불량입니다. |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 각 파이버 채널 포트의 초당 링크 실패 수입니다. 하나라도 있으면 포트의 케이블, 광 모듈, 스위치를 살펴볼 만합니다. |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 각 이더넷 포트에서 초당 받은 바이트 수입니다. |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 각 이더넷 포트에서 초당 보낸 바이트 수입니다. |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 각 이더넷 포트에서 초당 받은, CRC 오류가 있는 패킷 수입니다. 오류가 계속되면 보통 케이블, 광 모듈 또는 스위치 포트 불량입니다. |
 | `netapp_node_new_status` | — | ONTAP | — | ONTAP이 노드를 정상으로 보고하는 동안 1. `node` 로 그룹화하세요 |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | 각 노드 프로세서의 사용 정도 |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | 각 노드의 고장 난 팬 |
@@ -707,16 +707,16 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | 각 파일 시스템이 쓰는 물리 공간 |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | 각 파일 시스템의 프로비저닝된 크기 중 아직 비어 있는 비율(0에서 1). 0에 가까우면 할당량이 곧 가득 찹니다 |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | NAS 서버가 Started인 동안 1, Stopped, Starting, Stopping, 페일오버됨 또는 Degraded(백업 노드 없이 실행 중)인 동안 0입니다. name으로 그룹화하세요. |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | 각 NAS 서버가 처리하는 읽기의 평균 지연 시간(마이크로초)입니다. 서버 이름이 담긴 nas_id로 그룹화하세요. |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | 각 NAS 서버가 처리하는 쓰기의 평균 지연 시간(마이크로초)입니다. |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | 각 NAS 서버가 처리하는 초당 읽기 및 쓰기 작업 수입니다. |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | 각 NAS 서버가 처리하는 읽기의 평균 지연 시간(마이크로초)입니다. 서버 이름이 담긴 nas_id로 그룹화하세요. |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | 각 NAS 서버가 처리하는 쓰기의 평균 지연 시간(마이크로초)입니다. |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | 각 NAS 서버가 처리하는 초당 읽기 및 쓰기 작업 수입니다. |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | 각 파일 시스템 크기 중 사용 중인 비율(백분율)입니다. 논리 사용량을 프로비저닝된 크기로 나눈 값입니다. name으로 그룹화하세요. |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | 클라이언트가 보는 각 파일 시스템의 크기(바이트)입니다. |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | 클라이언트가 각 파일 시스템에 쓴 데이터(바이트)입니다. |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | 각 파일 시스템에서 읽기의 평균 지연 시간(마이크로초)입니다. name으로 그룹화하세요. |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | 각 파일 시스템으로의 쓰기 평균 지연 시간(마이크로초)입니다. |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 각 파일 시스템의 초당 읽기 작업 수입니다. |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 각 파일 시스템의 초당 쓰기 작업 수입니다. |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | 각 파일 시스템에서 읽기의 평균 지연 시간(마이크로초)입니다. name으로 그룹화하세요. |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | 각 파일 시스템으로의 쓰기 평균 지연 시간(마이크로초)입니다. |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 각 파일 시스템의 초당 읽기 작업 수입니다. |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 각 파일 시스템의 초당 쓰기 작업 수입니다. |
 
 ### 버킷
 
@@ -759,7 +759,7 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | 2 | _모니터 이름_ 온라인 여부 확인 | 첫 번째 쿼리에 데이터가 있음 | 모니터를 **정상 작동** 으로 표시합니다. |
 
 > [!IMPORTANT]
-> `0` 값도 데이터입니다. 재시작이나 오류처럼 자주 0인 메트릭 때문에 모니터가 오프라인이 되지는 않습니다. 값에 대해 경고를 받으려면 템플릿에서 시작하거나 임계값이 있는 기준을 추가하세요. 데이터가 전혀 오지 않고 어떤 기준도 일치하지 않는 동안 모니터는 상태를 유지하고 열린 인시던트도 열린 채로 남습니다. 침묵은 복구가 아닙니다. OneUptime 자체가 데이터를 받지 못한 시간은 데이터 없음으로 보지 않습니다. 그 시간이 들어 있는 창의 검사는 대신 기다리며, 자세한 내용은 [OneUptime이 데이터를 받지 못할 때](/docs/monitor/when-oneuptime-is-not-receiving)에서 설명합니다.
+> `0` 값도 데이터입니다. 재시작이나 오류처럼 자주 0인 메트릭 때문에 모니터가 오프라인이 되지는 않습니다. 값에 대해 경고를 받으려면 템플릿에서 시작하거나 임계값이 있는 기준을 추가하세요. 데이터가 전혀 오지 않고 어떤 기준도 일치하지 않는 동안 모니터는 상태를 유지하고 열린 인시던트도 열린 채로 남습니다. 침묵은 복구가 아닙니다. 다른 리소스는 보고하는데 한 리소스만 조용해진 경우에도 마찬가지이며, 그 리소스가 다시 보고하거나 보관되거나 24시간 동안 조용할 때까지 그대로입니다. OneUptime 자체가 데이터를 받지 못한 시간은 데이터 없음으로 보지 않습니다. 그 시간이 들어 있는 창의 검사는 대신 기다리며, 자세한 내용은 [OneUptime이 데이터를 받지 못할 때](/docs/monitor/when-oneuptime-is-not-receiving)에서 설명합니다.
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` 는 어레이의 `storage.array.name`(에이전트를 시작할 때 쓴 `STORAGE_ARRAY_NAME`)이며, OneUptime ID가 아닙니다. `storageSystem` 은 `purestorage.flasharray`, `purestorage.flashblade` 또는 `netapp.ontap` 입니다. 이 값에 따라 양식이 보여 주는 카탈로그와 템플릿, 그리고 볼륨이나 하드웨어 필터가 어떤 레이블을 읽을지가 정해집니다.
+`arrayIdentifier` 는 어레이의 `storage.array.name`(에이전트를 시작할 때 쓴 `STORAGE_ARRAY_NAME`)이며, OneUptime ID가 아닙니다. `storageSystem` 은 `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` 또는 `hpe.nimble` 입니다. 이 값에 따라 양식이 보여 주는 카탈로그와 템플릿, 그리고 볼륨이나 하드웨어 필터가 어떤 레이블을 읽을지가 정해집니다.
 
 ## 문제 해결
 

@@ -13,8 +13,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -26,7 +24,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A PULL REQUEST A PERSON LINKED TO A DATA SECURITY ISSUE AS ITS FIX
@@ -120,9 +117,6 @@ const serverWrittenColumnAccess: {
   update: [],
 })
 @CrudApiEndpoint(new Route("/data-security-issue-pull-request"))
-@Entity({
-  name: "DataSecurityIssuePullRequest",
-})
 @TableMetadata({
   tableName: "DataSecurityIssuePullRequest",
   singularName: "Data Security Issue Pull Request",
@@ -137,7 +131,6 @@ const serverWrittenColumnAccess: {
     delete: true,
   },
 })
-@Index(["dataSecurityIssueId", "createdAt"])
 export default class DataSecurityIssuePullRequest extends BaseModel {
   @ColumnAccessControl(linkColumnAccess)
   @TableColumn({
@@ -147,33 +140,15 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "Project",
     description: "Relation to the project this pull request belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(linkColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this pull request belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -185,33 +160,15 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "Data Security Issue",
     description: "The issue this pull request fixes.",
   })
-  @ManyToOne(
-    () => {
-      return DataSecurityIssue;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataSecurityIssueId" })
   public dataSecurityIssue?: DataSecurityIssue = undefined;
 
   @ColumnAccessControl(linkColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Data Security Issue ID",
     description: "ID of the issue this pull request fixes.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataSecurityIssueId?: ObjectID = undefined;
 
@@ -230,11 +187,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
       "The pull request's page, on a repository the project connected under Code: GitHub, GitLab, Forgejo or Gitea.",
     example: "https://github.com/acme/checkout/pull/482",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
-  })
   public pullRequestUrl?: URL = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -247,22 +199,9 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     description:
       "The repository the pull request is in, as the project connected it under Code. Found by OneUptime from the address.",
   })
-  @ManyToOne(
-    () => {
-      return CodeRepository;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "codeRepositoryId" })
   public codeRepository?: CodeRepository = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     computed: true,
@@ -270,11 +209,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "Code Repository ID",
     description:
       "ID of the repository the pull request is in. Found by OneUptime from the address.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeRepositoryId?: ObjectID = undefined;
 
@@ -286,10 +220,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "Pull Request Number",
     description:
       "The pull request's number in its repository. Written by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public pullRequestNumber?: number = undefined;
 
@@ -303,10 +233,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     description:
       "Organization, user or group that owns the repository. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public repoOrganizationName?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -317,16 +243,11 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "Repository Name",
     description: "Name of the repository. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public repoName?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     allowedValues: Object.values(PullRequestState),
@@ -334,11 +255,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "State",
     description:
       "Whether the pull request is open, merged or closed, as OneUptime last read it from its host.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public pullRequestState?: PullRequestState = undefined;
 
@@ -350,11 +266,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     description:
       "The commit the pull request merged as: what a deploy must contain to ship it. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public mergeCommitSha?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -364,10 +275,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "Merged At",
     description: "When the pull request merged. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public mergedAt?: Date = undefined;
 
   /*
@@ -375,16 +282,12 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
    * reads the longest-waiting first. Empty until the first time.
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Followed At",
     description: "When OneUptime last read the pull request's state.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public followedAt?: Date = undefined;
 
@@ -396,6 +299,7 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     allowedValues: Object.values(FixProductionCheck),
@@ -403,16 +307,11 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     description:
       "What production is watched for once the pull request merges: TelemetryLeak (the service's new version no longer writes the data) or StoreConfiguration (the store's check passes once the change is applied). Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public productionCheck?: FixProductionCheck = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     allowedValues: Object.values(FixProductionStatus),
@@ -420,39 +319,27 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     description:
       "Whether the merged fix worked in production: AwaitingDeploy, Watching, Verified, Regressed or Unverifiable. Written by OneUptime, which follows it as it follows OneUptime AI's fixes.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public productionStatus?: FixProductionStatus = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Production Status At",
     description:
       "When the production status last changed. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public productionStatusAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.LongText,
     computed: true,
     title: "Production Summary",
     description:
       "What the production check found, in a sentence: the deploy that shipped the fix and what it measured since. Written by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public productionSummary?: string = undefined;
 
@@ -475,10 +362,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     description:
       "Internal: what the production check measured before the fix - the places a leak was seen, the rules hiding them and the traffic in the hour it was last seen, or the issues a store fix is for. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public productionBaseline?: FixProductionBaseline = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -488,10 +371,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "Deployed At",
     description:
       "When the first recorded deploy that contains the pull request's merge commit ran. Written by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public deployedAt?: Date = undefined;
 
@@ -503,11 +382,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     description:
       "The version that deploy shipped, when it named one. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public deployedVersion?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -517,11 +391,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "Deployed Commit SHA",
     description:
       "The commit that deploy ran: the merge commit or a later one. Written by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public deployedCommitSha?: string = undefined;
 
@@ -533,18 +402,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     title: "Created By User",
     description: "The person who linked the pull request to the issue.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(linkColumnAccess)
@@ -552,11 +409,6 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who linked the pull request to the issue.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

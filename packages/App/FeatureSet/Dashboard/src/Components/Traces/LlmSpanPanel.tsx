@@ -32,6 +32,7 @@ import {
   LlmSpanMessages,
   fetchSpanLogEventContent,
   isNotAllowedError,
+  lacksMessages,
   mergeSpanMessages,
   nanosToMs,
 } from "./LlmSpanLogEvents";
@@ -44,8 +45,9 @@ export interface ComponentProps {
   durationLabel?: string | undefined;
   /*
    * The span, for the prompt and answer it sent as GenAI log events when
-   * its own attributes and events hold none (LlmSpanLogEvents). Without a
-   * trace id, span id and start time no log is read.
+   * its own attributes and events hold none, or not all of them
+   * (LlmSpanLogEvents). Without a trace id, span id and start time no log is
+   * read.
    */
   traceId?: string | undefined;
   spanId?: string | undefined;
@@ -134,9 +136,12 @@ const MessageBlock: FunctionComponent<{
 const Messages: FunctionComponent<{
   title: string;
   messages: Array<LlmMessage>;
+  // Whether they are the chat so far: with the end of one, the next are missing.
+  isHistory: boolean;
 }> = (props: {
   title: string;
   messages: Array<LlmMessage>;
+  isHistory: boolean;
 }): ReactElement | null => {
   const translator: Translator = useTranslator();
 
@@ -151,7 +156,27 @@ const Messages: FunctionComponent<{
       <div className="space-y-2">
         {props.messages.map(
           (message: LlmMessage, index: number): ReactElement => {
-            return <MessageBlock key={index} message={message} />;
+            if (!message.cutOff) {
+              return <MessageBlock key={index} message={message} />;
+            }
+            return (
+              <React.Fragment key={index}>
+                {/* Where the cut left nothing of it, the note stands for it. */}
+                {message.content ? <MessageBlock message={message} /> : <></>}
+                <div
+                  className="text-xs italic text-gray-500"
+                  data-testid="llm-span-cut-off"
+                >
+                  {props.isHistory && message.role !== "system"
+                    ? translator.translateText(
+                        "The chat history was cut off before it reached OneUptime. A message may be missing here.",
+                      )
+                    : translator.translateText(
+                        "The rest was cut off before it reached OneUptime.",
+                      )}
+                </div>
+              </React.Fragment>
+            );
           },
         )}
       </div>
@@ -184,14 +209,14 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
   /*
    * The span holds no prompt, or no answer: the OpenTelemetry
    * instrumentations for JavaScript and Java (and Python's with `true` or
-   * `event_only`) send them as GenAI log events instead.
+   * `event_only`) send them as GenAI log events instead. Or its client cut
+   * them off: Gemini CLI sends them whole as a log event.
    */
   const readsLogEvents: boolean =
     display.isLlmSpan &&
     Boolean(traceId && spanId) &&
     startMs !== null &&
-    (display.promptMessages.length === 0 ||
-      display.completionMessages.length === 0);
+    lacksMessages(display);
 
   const [logEvents, setLogEvents] = useState<LlmSpanLogEventsState>({
     kind: "idle",
@@ -239,8 +264,7 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
 
   // The span's own prompt and answer win; the log events fill in the rest.
   const messages: LlmSpanMessages = mergeSpanMessages({
-    spanPrompt: display.promptMessages,
-    spanCompletion: display.completionMessages,
+    span: display,
     logContent: logEvents.kind === "loaded" ? logEvents.content : null,
   });
 
@@ -447,8 +471,16 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
-        <Messages title="Prompt" messages={messages.promptMessages} />
-        <Messages title="Completion" messages={messages.completionMessages} />
+        <Messages
+          title="Prompt"
+          messages={messages.promptMessages}
+          isHistory={true}
+        />
+        <Messages
+          title="Completion"
+          messages={messages.completionMessages}
+          isHistory={false}
+        />
       </div>
     </section>
   );

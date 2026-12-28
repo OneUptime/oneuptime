@@ -1,11 +1,26 @@
 import PageComponentProps from "../../../PageComponentProps";
-import CloudAccountMonitorRecommendations from "../../../../Components/Recommendations/CloudAccountMonitorRecommendations";
+import loadedWhenDrawn from "../../../../Components/Recommendations/LoadedWhenDrawn";
 import useCloudAccount, { CloudAccountRead } from "./UseCloudAccount";
 import ObjectID from "Common/Types/ObjectID";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement } from "react";
+
+/*
+ * The recommendations, loaded when the page first draws them (#12704): they
+ * are built from the cloud alert templates (#12734), and the routes that
+ * hold this page hold every cloud page.
+ */
+const CloudAccountMonitorRecommendations: typeof import("../../../../Components/Recommendations/CloudAccountMonitorRecommendations").default =
+  loadedWhenDrawn({
+    load: () => {
+      return import(
+        "../../../../Components/Recommendations/CloudAccountMonitorRecommendations"
+      );
+    },
+    fallback: <PageSkeleton />,
+  });
 
 /*
  * A cloud account's Recommendations: the monitors OneUptime recommends for

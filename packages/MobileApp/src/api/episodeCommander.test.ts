@@ -154,16 +154,28 @@ describe("Episode commander APIs (#11956)", () => {
     );
   });
 
-  test("fetches episode members and soft-fails on 403/404", async () => {
-    postMock.mockResolvedValueOnce({
-      data: {
-        data: [
-          {
-            _id: "row-1",
-            incidentId: "inc-1",
-            incident: {
+  test("asks for an episode's rows, and then for the incidents they name", async () => {
+    postMock
+      .mockResolvedValueOnce({
+        data: {
+          data: [
+            {
+              _id: "row-2",
+              incidentId: "inc-2",
+              addedAt: "2026-12-23T10:05:00Z",
+            },
+            { _id: "row-3", incidentId: "inc-3" },
+            { _id: "row-1", incidentId: "inc-1" },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          data: [
+            {
               _id: "inc-1",
               title: "Checkout 502",
+              incidentNumber: 9,
               incidentNumberWithPrefix: "INC-9",
               currentIncidentState: {
                 _id: "st-1",
@@ -176,21 +188,135 @@ describe("Episode commander APIs (#11956)", () => {
                 color: { r: 220, g: 38, b: 38 },
               },
             },
-          },
-        ],
-      },
-    });
-    const incMembers: Awaited<ReturnType<typeof fetchIncidentEpisodeMembers>> =
-      await fetchIncidentEpisodeMembers("proj-1", "ep-1");
-    expect(incMembers).toHaveLength(1);
-    expect(incMembers[0]!.recordId).toBe("inc-1");
-    expect(incMembers[0]!.number).toBe("INC-9");
+            { _id: "inc-2", incidentNumber: 10 },
+          ],
+        },
+      });
 
-    postMock.mockRejectedValueOnce({
-      isAxiosError: true,
-      response: { status: 403 },
-    });
-    expect(await fetchAlertEpisodeMembers("proj-1", "aep-1")).toEqual([]);
+    // As the rows are: the latest first. inc-3 is not one this person may read.
+    expect(await fetchIncidentEpisodeMembers("proj-1", "ep-1")).toEqual([
+      {
+        _id: "row-2",
+        recordId: "inc-2",
+        title: "Untitled incident",
+        number: "#10",
+        stateName: undefined,
+        stateColor: null,
+        severityName: undefined,
+        severityColor: null,
+        addedAt: "2026-12-23T10:05:00Z",
+      },
+      {
+        _id: "row-1",
+        recordId: "inc-1",
+        title: "Checkout 502",
+        number: "INC-9",
+        stateName: "Created",
+        stateColor: { r: 239, g: 68, b: 68 },
+        severityName: "Critical",
+        severityColor: { r: 220, g: 38, b: 38 },
+        addedAt: undefined,
+      },
+    ]);
+    expect(postMock.mock.calls).toEqual([
+      [
+        "/api/incident-episode-member/get-list?skip=0&limit=50",
+        {
+          query: { incidentEpisodeId: "ep-1" },
+          select: { _id: true, incidentId: true, addedAt: true },
+          sort: { addedAt: "DESC" },
+        },
+        { headers: { tenantid: "proj-1" } },
+      ],
+      [
+        "/api/incident/get-list?skip=0&limit=50",
+        {
+          query: {
+            _id: { _type: "Includes", value: ["inc-2", "inc-3", "inc-1"] },
+          },
+          select: {
+            _id: true,
+            title: true,
+            incidentNumber: true,
+            incidentNumberWithPrefix: true,
+            currentIncidentState: { _id: true, name: true, color: true },
+            incidentSeverity: { _id: true, name: true, color: true },
+          },
+          sort: {},
+        },
+        { headers: { tenantid: "proj-1" } },
+      ],
+    ]);
+  });
+
+  test("asks for an alert episode's rows, and then for the alerts they name", async () => {
+    postMock
+      .mockResolvedValueOnce({
+        data: { data: [{ _id: "row-1", alertId: "al-1" }] },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          data: [
+            {
+              _id: "al-1",
+              title: "Disk almost full",
+              alertNumberWithPrefix: "ALT-4",
+              currentAlertState: { _id: "st-1", name: "Acknowledged" },
+              alertSeverity: { _id: "sev-1", name: "High" },
+            },
+          ],
+        },
+      });
+
+    expect(await fetchAlertEpisodeMembers("proj-1", "aep-1")).toEqual([
+      expect.objectContaining({
+        recordId: "al-1",
+        title: "Disk almost full",
+        number: "ALT-4",
+        stateName: "Acknowledged",
+        severityName: "High",
+      }),
+    ]);
+    expect(postMock.mock.calls).toEqual([
+      [
+        "/api/alert-episode-member/get-list?skip=0&limit=50",
+        {
+          query: { alertEpisodeId: "aep-1" },
+          select: { _id: true, alertId: true, addedAt: true },
+          sort: { addedAt: "DESC" },
+        },
+        { headers: { tenantid: "proj-1" } },
+      ],
+      [
+        "/api/alert/get-list?skip=0&limit=50",
+        {
+          query: { _id: { _type: "Includes", value: ["al-1"] } },
+          select: {
+            _id: true,
+            title: true,
+            alertNumber: true,
+            alertNumberWithPrefix: true,
+            currentAlertState: { _id: true, name: true, color: true },
+            alertSeverity: { _id: true, name: true, color: true },
+          },
+          sort: {},
+        },
+        { headers: { tenantid: "proj-1" } },
+      ],
+    ]);
+  });
+
+  test("asks once about an empty episode, and says when the members could not be read", async () => {
+    expect(await fetchIncidentEpisodeMembers("proj-1", "ep-1")).toEqual([]);
+    expect(postMock).toHaveBeenCalledTimes(1);
+
+    for (const status of [400, 403, 500]) {
+      const refused: unknown = { isAxiosError: true, response: { status } };
+      postMock.mockRejectedValueOnce(refused);
+      await expect(fetchAlertEpisodeMembers("proj-1", "aep-1")).rejects.toBe(
+        refused,
+      );
+    }
   });
 
   test("reads and creates incident episode public status page notes", async () => {

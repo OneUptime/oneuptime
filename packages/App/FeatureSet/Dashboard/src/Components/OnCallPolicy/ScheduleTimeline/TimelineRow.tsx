@@ -1,7 +1,16 @@
 import { ON_CALL_TAG_TEXT_CLASS_NAME } from "../OnCallLabelClasses";
-import { GapBlock, OverriddenSegment, ShiftBar } from "./TimelineBar";
-import { getColorForUserId } from "../OnCallScheduleLayer/LayerUserColors";
+import {
+  GapBlock,
+  OverriddenSegment,
+  PolicyShiftSegment,
+  ShiftBar,
+  TimelineGapFillRequest,
+  TimelineShiftOverrideRequest,
+} from "./TimelineBar";
+import PersonColors from "../OnCallScheduleLayer/LayerUserColors";
+import { usePersonColors } from "../OnCallScheduleLayer/PersonColorScope";
 import TimelineModel, {
+  TimelinePolicyLane,
   TimelineSchedule,
   TimelineShift,
 } from "./TimelineModel";
@@ -24,7 +33,8 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 
 /*
  * One schedule's row: its name and "who is on call now" in the sticky
- * column, and its shifts, gaps and overridden-shift lane across the days.
+ * column, and its shifts, gaps, overridden-shift lane and the lanes of the
+ * policies that page somebody else across the days.
  *
  * Memoized, because a month of a busy project is thousands of blocks and the
  * page re-renders for things most rows do not care about (a keystroke in the
@@ -35,6 +45,10 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 
 export const ROW_HEIGHT_PX: number = 48;
 export const ROW_WITH_OVERRIDES_HEIGHT_PX: number = 70;
+// Added for each policy that pages somebody else than the schedule.
+export const POLICY_LANE_HEIGHT_PX: number = 22;
+// A lane keeps this from the bottom of the row, as the one of overrides does.
+const LANE_BOTTOM_GAP_PX: number = 2;
 
 /*
  * The schedule-name column. A CSS variable rather than a number so the
@@ -51,6 +65,11 @@ export function getScheduleRoute(scheduleId: string): Route {
   );
 }
 
+interface PositionedPolicyLane {
+  policy: TimelinePolicyLane;
+  bars: Array<PositionedInterval<TimelineShift>>;
+}
+
 type RowBlock =
   | { kind: "gap"; positioned: PositionedInterval<TimeInterval> }
   | { kind: "shift"; positioned: PositionedInterval<TimelineShift> };
@@ -65,12 +84,18 @@ export interface ComponentProps {
   highlightedUserId: string | null;
   onToggleHighlight: (userId: string) => void;
   use12HourFormat: boolean;
+  canCreateOverride?: boolean | undefined;
+  onOverrideShift?:
+    | ((request: TimelineShiftOverrideRequest) => void)
+    | undefined;
+  onFillGap?: ((request: TimelineGapFillRequest) => void) | undefined;
 }
 
 const TimelineRow: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const schedule: TimelineSchedule = props.schedule;
 
   /*
@@ -116,6 +141,27 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
       };
     }, [schedule, props.range, props.computedWindow]);
 
+  // The policies that page somebody else in the range, each with a lane.
+  const policyLanes: Array<PositionedPolicyLane> = useMemo(() => {
+    return (schedule.policyLanes || [])
+      .map((policy: TimelinePolicyLane): PositionedPolicyLane => {
+        return {
+          policy,
+          bars: ScheduleTimelineLayout.positionIntervals(
+            policy.shifts,
+            props.range,
+          ),
+        };
+      })
+      .filter((lane: PositionedPolicyLane): boolean => {
+        return lane.bars.length > 0;
+      });
+  }, [schedule, props.range]);
+
+  const ownHeightPx: number = layout.hasOverrides
+    ? ROW_WITH_OVERRIDES_HEIGHT_PX
+    : ROW_HEIGHT_PX;
+
   const toPixels: (percent: number) => number | null = (
     percent: number,
   ): number | null => {
@@ -152,7 +198,7 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
             <span
               className="inline-block h-2 w-2 shrink-0 rounded-sm"
               style={{
-                backgroundColor: getColorForUserId(active.userId),
+                backgroundColor: colors.getColor(active.userId),
               }}
             />
             <span className="truncate font-medium text-gray-800">
@@ -161,6 +207,26 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
             <span className="max-sm:hidden shrink-0 text-gray-500 sm:inline">
               {translator.translateText("on call now")}
             </span>
+          </span>
+        );
+      }
+
+      /*
+       * Nobody is meant to be on call now: the schedule covers only its
+       * layers' active hours, and now is outside them (#12654). Said
+       * calmly - a page now waits for the hours to begin.
+       */
+      if (TimelineModel.isOffHoursNow(schedule, props.now)) {
+        return (
+          <span
+            className="flex items-center gap-1 text-gray-500"
+            data-testid="timeline-off-hours-now"
+            title={translator.translateText(
+              "Nobody is meant to be on call now. A page that finds nobody waits until the on-call hours begin.",
+            )}
+          >
+            <Icon icon={IconProp.Moon} className="h-3.5 w-3.5 shrink-0" />
+            {translator.translateText("Off hours")}
           </span>
         );
       }
@@ -211,9 +277,7 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
     <div
       className="group relative flex border-b border-gray-100 last:border-b-0"
       style={{
-        height: layout.hasOverrides
-          ? ROW_WITH_OVERRIDES_HEIGHT_PX
-          : ROW_HEIGHT_PX,
+        height: ownHeightPx + policyLanes.length * POLICY_LANE_HEIGHT_PX,
       }}
       data-testid="timeline-schedule-row"
       data-schedule-id={schedule.id}
@@ -253,8 +317,13 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
                 key={`gap-${block.positioned.item.start.getTime()}`}
                 positioned={block.positioned}
                 widthPx={toPixels(block.positioned.width)}
+                scheduleId={schedule.id}
+                scheduleName={schedule.name}
+                scheduleTimezone={schedule.timezone}
                 timezone={props.range.timezone}
                 use12HourFormat={props.use12HourFormat}
+                canCreateOverride={props.canCreateOverride}
+                onFillGap={props.onFillGap}
               />
             );
           }
@@ -266,12 +335,16 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
               <ShiftBar
                 positioned={bar}
                 widthPx={toPixels(bar.width)}
+                scheduleId={schedule.id}
                 scheduleName={schedule.name}
+                scheduleTimezone={schedule.timezone}
                 timezone={props.range.timezone}
                 use12HourFormat={props.use12HourFormat}
                 now={props.now}
                 highlightedUserId={props.highlightedUserId}
                 onToggleHighlight={props.onToggleHighlight}
+                canCreateOverride={props.canCreateOverride}
+                onOverrideShift={props.onOverrideShift}
               />
               {bar.item.override !== null && (
                 <OverriddenSegment
@@ -284,6 +357,28 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
               )}
             </React.Fragment>
           );
+        })}
+        {policyLanes.map((lane: PositionedPolicyLane, index: number) => {
+          return lane.bars.map((bar: PositionedInterval<TimelineShift>) => {
+            return (
+              <PolicyShiftSegment
+                key={`${lane.policy.policyId}-${bar.item.key}`}
+                positioned={bar}
+                widthPx={toPixels(bar.width)}
+                topPx={
+                  ownHeightPx +
+                  index * POLICY_LANE_HEIGHT_PX -
+                  LANE_BOTTOM_GAP_PX
+                }
+                policyName={lane.policy.policyName}
+                scheduleName={schedule.name}
+                timezone={props.range.timezone}
+                use12HourFormat={props.use12HourFormat}
+                now={props.now}
+                highlightedUserId={props.highlightedUserId}
+              />
+            );
+          });
         })}
       </div>
     </div>

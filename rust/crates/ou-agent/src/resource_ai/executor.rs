@@ -1,0 +1,322 @@
+//! Guarded resource command execution, Proxmox API executor, and Resource/Host AI collector loops.
+
+use super::agent::run_resource_ai_loop;
+use super::before_change::refusal_before_change;
+use super::*;
+use crate::ai_agent::jobs::StopRequest;
+use crate::ai_agent::stopped;
+use crate::health::HealthState;
+use crate::host_ai::HostProcess;
+use std::future::Future;
+
+// ---------------------------------------------------------------------------
+
+/// An API executor's answer as the job result OneUptime stores: stdout, stderr and the error
+/// message each redacted as `program`'s on a `resource_type` (the message quotes the API), then
+/// capped (Node's executors' `finish`).
+pub(crate) fn redacted_exec_result(
+    resource_type: AiResourceType,
+    program: &str,
+    success: bool,
+    exit_code: i32,
+    raw_stdout: &str,
+    raw_stderr: &str,
+    error: Option<String>,
+) -> ResourceCommandExecutionResult {
+    let redacted_stdout = redact_output(resource_type, program, raw_stdout);
+    let redacted_stderr = redact_output(resource_type, program, raw_stderr);
+    let (stdout, out_trunc) = cap_output_bytes(&redacted_stdout, MAX_RESOURCE_OUTPUT_BYTES);
+    let (stderr, err_trunc) = cap_output_bytes(&redacted_stderr, MAX_RESOURCE_OUTPUT_BYTES);
+    ResourceCommandExecutionResult {
+        success,
+        exit_code,
+        stdout,
+        stderr,
+        truncated: out_trunc || err_trunc,
+        error: error.map(|message| redact_output(resource_type, program, &message)),
+    }
+}
+
+/// Executes guarded commands across all 13 `AiResourceType` variants with real drivers,
+/// credential env mapping, the host's own programs, and native API clients.
+/// `stop` is asked where a change can still be held back: a cloud's, right before its call.
+pub(crate) async fn execute_resource_guarded_command(
+    config: &ResourceAiConfig,
+    env: &EnvSource,
+    guarded: &GuardedCommand,
+    program_override: Option<&str>,
+    stop: &StopRequest,
+) -> ResourceCommandExecutionResult {
+    // Asked before every command, a read too, and before what a change touches: that is read
+    // from the host's processes.
+    let host = if guarded.resource_type == AiResourceType::Host && program_override.is_none() {
+        match HostProcess::system().open() {
+            Ok(programs) => Some(programs),
+            Err(problem) => {
+                let refused = refusal_prefix(Some(guarded.resource_type));
+                return never_ran(format!("{refused}: {problem}"));
+            }
+        }
+    } else {
+        None
+    };
+    if guarded.tier != ResourceCommandTier::Read {
+        if let Some(refusal) = refusal_before_change(config, env, guarded, program_override).await {
+            return never_ran(format!(
+                "{}: {refusal}",
+                refusal_prefix(Some(guarded.resource_type))
+            ));
+        }
+    }
+    // A test seam: the binary each CLI executor starts in place of its own, in the same sandbox
+    // and environment. Executors that speak an API run it as a host program would.
+    let spawns_cli = matches!(
+        guarded.resource_type,
+        AiResourceType::Host
+            | AiResourceType::DockerHost
+            | AiResourceType::PodmanHost
+            | AiResourceType::DockerSwarmCluster
+            | AiResourceType::VMwareVCenter
+            | AiResourceType::CephCluster
+    );
+    // A cloud command is one call of the catalog, an XCP-ng command one call of Xen Orchestra's
+    // REST API, never a program: nothing stands in for either.
+    let calls_an_api =
+        guarded.resource_type.is_cloud() || guarded.resource_type == AiResourceType::XcpNgPool;
+    if program_override.is_some() && !spawns_cli && !calls_an_api {
+        return execute_guarded_command(guarded, program_override).await;
+    }
+    let binary = program_override.unwrap_or(guarded.program.as_str());
+    let timeout = Duration::from_millis(guarded.timeout_in_ms.clamp(1_000, 300_000));
+    match guarded.resource_type {
+        AiResourceType::OpenStackCloud => {
+            crate::openstack_ai::execute_openstack_guarded_command(config, env, guarded).await
+        }
+        AiResourceType::ProxmoxCluster => crate::proxmox_ai::execute(config, env, guarded).await,
+        AiResourceType::XcpNgPool => crate::xcp_ng_ai::execute(config, env, guarded).await,
+        AiResourceType::DatabaseServer => {
+            crate::database_ai::execute_database_command(env, guarded).await
+        }
+        AiResourceType::Host => match &host {
+            Some(programs) => programs.run(guarded).await,
+            None => execute_guarded_command(guarded, program_override).await,
+        },
+        AiResourceType::VMwareVCenter => {
+            crate::govc_ai::execute(env, guarded, binary, timeout).await
+        }
+        AiResourceType::CephCluster => crate::ceph_ai::execute(env, guarded, binary, timeout).await,
+        AiResourceType::DockerHost
+        | AiResourceType::PodmanHost
+        | AiResourceType::DockerSwarmCluster => {
+            crate::docker_ai::DockerExecutor::new(guarded.resource_type, env, program_override)
+                .run(guarded)
+                .await
+        }
+        // Never a free-form aws, az or gcloud command: one operation of the catalog, carried
+        // out as the API calls it maps to.
+        AiResourceType::AwsAccount
+        | AiResourceType::AzureSubscription
+        | AiResourceType::GoogleCloudProject => {
+            crate::cloud_ai::execute(config, env, guarded, stop.clone()).await
+        }
+    }
+}
+
+/// Why the executor itself refuses a command every `PrepareGuard` check allowed, with the
+/// guard's prefix, by its own settings: nothing is asked of the resource yet
+/// ([`refusal_before_change`] does that).
+pub(super) fn executor_refusal(
+    config: &ResourceAiConfig,
+    env: &EnvSource,
+    guarded: &GuardedCommand,
+) -> Option<String> {
+    if guarded.resource_type.is_cloud() {
+        return crate::cloud_ai::prepare_refusal(config, env, guarded);
+    }
+    if guarded.resource_type == AiResourceType::XcpNgPool {
+        return crate::xcp_ng_ai::prepare_refusal(config, env, guarded);
+    }
+    if guarded.resource_type == AiResourceType::ProxmoxCluster {
+        return crate::proxmox_ai::prepare_refusal(env, guarded);
+    }
+    if guarded.resource_type == AiResourceType::CephCluster {
+        return crate::ceph_ai::prepare_refusal(env, guarded);
+    }
+    if guarded.resource_type == AiResourceType::OpenStackCloud {
+        return crate::openstack_ai::prepare_refusal(env, guarded);
+    }
+    None
+}
+
+/// What the log says once, when the agent starts, of settings that the executor reads another
+/// way than they are written.
+pub(super) fn executor_warnings(config: &ResourceAiConfig, env: &EnvSource) -> Vec<String> {
+    match config.resource_type {
+        Some(AiResourceType::CephCluster) => {
+            crate::ceph_ai::start_warning(env).into_iter().collect()
+        }
+        Some(AiResourceType::VMwareVCenter) => crate::govc_ai::start_warnings(config, env),
+        _ => Vec::new(),
+    }
+}
+
+/// How long an agent waits before it asks again which resource it serves: doubling from the
+/// first wait to the last, for as long as it runs (`IDENTITY_RETRY_*_MS`).
+const IDENTITY_RETRY_INITIAL: Duration = Duration::from_secs(5);
+const IDENTITY_RETRY_MAX: Duration = Duration::from_secs(300);
+
+/// Which resource the agent serves, asked with `ask` until something knows, and how often it was
+/// asked: `None` when the agent shuts down first. `unknown` tells the log and `/status` what is
+/// missing.
+pub(crate) async fn await_identity<Answer>(
+    unknown: &str,
+    health: &HealthState,
+    shutdown: &mut watch::Receiver<bool>,
+    ask: impl Fn() -> Answer,
+) -> Option<(String, u32)>
+where
+    Answer: Future<Output = Result<String, String>>,
+{
+    let mut wait = IDENTITY_RETRY_INITIAL;
+    let mut attempts: u32 = 1;
+    loop {
+        let asked = tokio::select! {
+            biased;
+            () = stopped(shutdown) => return None,
+            asked = ask() => asked,
+        };
+        match asked {
+            Ok(identity) => {
+                health.set_phase("starting");
+                health.note_ai_agent(|agent| agent.config_problems.clear());
+                return Some((identity, attempts));
+            }
+            Err(why) => {
+                let problem =
+                    format!("{unknown} It asks again, less and less often, until it can.");
+                warn!(error = %why, "{problem}");
+                health.set_phase("misconfigured");
+                health.note_ai_agent(|agent| {
+                    agent.config_problems = vec![problem];
+                    agent.note_error(&why);
+                });
+            }
+        }
+        tokio::select! {
+            biased;
+            () = stopped(shutdown) => return None,
+            () = tokio::time::sleep(wait) => {}
+        }
+        attempts += 1;
+        wait = (wait * 2).min(IDENTITY_RETRY_MAX);
+    }
+}
+
+/// Modular `resource-ai` collector replacing `agents/ResourceAIAgent`.
+#[derive(Debug, Default)]
+pub struct ResourceAiCollector {
+    override_config: Option<ResourceAiConfig>,
+}
+
+impl ResourceAiCollector {
+    pub fn new() -> Self {
+        Self {
+            override_config: None,
+        }
+    }
+
+    pub fn with_config(config: ResourceAiConfig) -> Self {
+        Self {
+            override_config: Some(config),
+        }
+    }
+}
+
+#[async_trait]
+impl Collector for ResourceAiCollector {
+    fn name(&self) -> &'static str {
+        "resource-ai"
+    }
+
+    async fn run(
+        &self,
+        ctx: CollectorContext,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<(), AgentError> {
+        let cfg = self
+            .override_config
+            .clone()
+            .unwrap_or_else(|| ResourceAiConfig::from_env(&ctx.env, None));
+        run_resource_ai_loop("resource-ai", cfg, ctx, shutdown).await
+    }
+}
+
+/// Modular `host-ai` collector replacing `agents/HostAIAgent`.
+#[derive(Debug, Default)]
+pub struct HostAiCollector {
+    override_config: Option<ResourceAiConfig>,
+}
+
+impl HostAiCollector {
+    pub fn new() -> Self {
+        Self {
+            override_config: None,
+        }
+    }
+
+    pub fn with_config(config: ResourceAiConfig) -> Self {
+        Self {
+            override_config: Some(config),
+        }
+    }
+}
+
+#[async_trait]
+impl Collector for HostAiCollector {
+    fn name(&self) -> &'static str {
+        "host-ai"
+    }
+
+    async fn run(
+        &self,
+        ctx: CollectorContext,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<(), AgentError> {
+        let cfg = self
+            .override_config
+            .clone()
+            .unwrap_or_else(|| ResourceAiConfig::from_env(&ctx.env, Some(AiResourceType::Host)));
+        run_resource_ai_loop("host-ai", cfg, ctx, shutdown).await
+    }
+}
+
+/// Helper to summarize active resource AI posture for diagnostics/tests.
+pub fn build_posture_summary(
+    config: &ResourceAiConfig,
+    executor_protected: &[String],
+) -> HashMap<String, Value> {
+    let mut map = HashMap::new();
+    map.insert(
+        "resourceType".to_string(),
+        Value::String(
+            config
+                .resource_type
+                .map(|rt| rt.info().wire_name.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    map.insert(
+        "resourceIdentifier".to_string(),
+        Value::String(config.resource_identifier.clone()),
+    );
+    map.insert("allowWrites".to_string(), Value::Bool(config.allow_writes));
+    map.insert(
+        "protectedTargets".to_string(),
+        json!(merge_targets(&[
+            &config.protected_targets,
+            executor_protected
+        ])),
+    );
+    map.insert("writeTargets".to_string(), json!(config.write_targets));
+    map
+}

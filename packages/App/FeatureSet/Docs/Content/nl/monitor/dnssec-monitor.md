@@ -97,6 +97,8 @@ Criteria bepalen wanneer de zone telt als online, verminderd of offline, en of d
 | **DNSSEC-resolverconsensus (AD-vlag)** | **Waar**, **Onwaar** | Elke resolver bij **Resolvers** geeft de AD-vlag terug. |
 | **DNSSEC-nameservers zijn consistent** | **Waar**, **Onwaar** | Elke gezaghebbende naamserver antwoordt met hetzelfde SOA-serienummer. Altijd **Waar** zolang **Consistentie van naamservers controleren** uit staat. |
 
+Een controle die mislukt, bijvoorbeeld omdat de tijd op is, heeft de zone niet gelezen. **DNSSEC-keten is geldig** is dan **Onwaar**, en het incident zegt waarom de controle mislukte; de andere filters komen noch met **Waar** noch met **Onwaar** overeen.
+
 Met twee of meer filters bepaalt **Overeenkomstvoorwaarde** of **Alle** filters moeten overeenkomen of dat **Minstens één** filter volstaat. De **Acties** van een criterium bepalen wat het doet: de monitorstatus wijzigen, een waarschuwing aanmaken, een incident melden, of meerdere daarvan.
 
 ### Standaardcriteria

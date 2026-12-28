@@ -3,7 +3,7 @@ import { Page, TestInfo, expect, test } from "@playwright/test";
 /*
  * How big the docs draw a diagram, in a real browser: mermaid lays a diagram
  * out at a size of its own, and the docs' diagram script (App/FeatureSet/
- * Docs/Views/Partials/Head.ejs) fits that to the article's column.
+ * Docs/Static/js/diagrams.js) fits that to the article's column.
  *
  *   - Narrower than the column: drawn at its own size, in the middle of the
  *     column. (The script used to stretch every diagram to the column's full

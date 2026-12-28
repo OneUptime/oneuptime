@@ -164,7 +164,7 @@ O **Último erro** da conexão, e cada verificação que falha, guardam a mensag
 :::details Last Error começa com `CrowdStrike Falcon alerts`
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: o token foi aceito, mas o cliente de API não tem o escopo **Alerts → Read**. Ative-o para o cliente em **API clients and keys** e salve. Ele vale para o próximo token, então teste de novo depois de um minuto.
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: a Alerts API recusou o token, o que quase sempre significa que **Nuvem do Falcon** não é a nuvem que emitiu o cliente.
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` ou `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: o Falcon está limitando a taxa desse cliente de API. O cliente HTTP do OneUptime não guarda cabeçalhos de resposta em um erro, então a mensagem normalmente termina com `the X-RateLimit-RetryAfter header was not available` em vez de citá-lo. As consultas agendadas tentam de novo sozinhas. Se continuar acontecendo, dê ao OneUptime um cliente de API próprio, em vez de um compartilhado com outras ferramentas.
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` ou `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: o Falcon está limitando a taxa desse cliente de API. A mensagem termina com `X-RateLimit-RetryAfter: ...`, o momento, em segundos desde 1970, a partir do qual o Falcon volta a aceitar requisições, ou diz que o cabeçalho não estava disponível. As consultas agendadas tentam de novo sozinhas. Se continuar acontecendo, dê ao OneUptime um cliente de API próprio, em vez de um compartilhado com outras ferramentas.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: o Falcon recusou a consulta. A conexão envia um filtro FQL fixo em `created_timestamp`, então copie o relatório e envie-o para o suporte do OneUptime.
 - `CrowdStrike Falcon alerts query returned ...` ou `CrowdStrike Falcon alerts fetch returned ...`: o Falcon respondeu `200`, com um corpo que não é JSON ou em um formato que a conexão não conhece. Isso é relatado em vez de tratado como uma janela vazia, para que o cursor nunca passe de alertas que ninguém leu.
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: os alertas foram listados, mas a busca deles falhou, pelos mesmos motivos da consulta. Um `403` aqui significa que o escopo foi removido entre as duas chamadas.
@@ -175,7 +175,7 @@ O **Último erro** da conexão, e cada verificação que falha, guardam a mensag
 :::
 
 :::details Last Error nomeia uma nuvem desconhecida
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` significa que a nuvem salva não é uma que a conexão conhece. Edite a conexão e escolha uma nuvem da lista.
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` significa que a nuvem salva não é uma que a conexão conhece. Edite a conexão e escolha uma nuvem da lista.
 :::
 
 :::details Uma execução está Partial

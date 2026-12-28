@@ -9,6 +9,7 @@ En resurs är en rad på din statussida: en monitor eller en monitorgrupp, med e
 - [Lägg till en monitor](#lägg-till-en-monitor): Lägg en monitor på sidan, med namnet som besökarna läser.
 - [Grupper](#grupper): Dela upp sidan i sektioner och nästla dem.
 - [Monitorregler](#lägg-till-monitorer-automatiskt-med-monitorregler): Låt en regel lägga till alla matchande monitorer åt dig.
+- [Monitorgruppsregler](#lägg-till-monitorgrupper-automatiskt-med-monitorgruppsregler): Låt en regel lägga till alla matchande monitorgrupper åt dig.
 - [Importera grupper från CSV](#importera-grupper-från-csv): Bygg en djup hierarki på en gång.
 :::
 
@@ -124,7 +125,7 @@ Sektionen **Fler fält** är densamma i formuläret för en monitor och i dialog
 
 Grupper har sina egna varianter av de här reglagen (se nedan), så en grupp kan visa en sammanlagd procent medan monitorerna i den håller tyst, eller tvärtom.
 
-Färgerna på historikdiagrammets staplar anges under **Fler inställningar** på sidan **Varumärke**, och vilka monitorstatusar som räknas som "nere" under **Räknas som driftstopp**, på kortet **Vad din statussida visar** under **Inställningar**; båda beskrivs i [Statussidans varumärke och domäner](/docs/status-pages/branding-and-domains).
+Färgerna på historikdiagrammets staplar anges under **Fler inställningar** på sidan **Utseende**, och vilka monitorstatusar som räknas som "nere" under **Räknas som driftstopp**, på kortet **Vad din statussida visar** under **Inställningar**; båda beskrivs i [Statussidans varumärke och domäner](/docs/status-pages/branding-and-domains).
 
 Varje stapel är en dag. Peka på en stapel eller klicka på den (tryck på den på en telefon, eller tryck Enter med tangentbordet) för att läsa dagen: dess upptid, hur länge varje status varade, incidenterna som deklarerades den dagen och det schemalagda underhållet som pågick under den, var och en med en länk till sin egen sida. På en sida som visar episoder men inte incidenter listar dagen i stället de episoder som dess incidenter hör till, varje episod en gång, med en länk till episodens sida. En dag med schemalagt underhåll har ett blått band överst på sin stapel, och medan en händelse pågår står det "Under underhåll" bredvid namnet på varje resurs för dess monitorer. Underhåll ändrar varken en stapels färg eller upptiden, som kommer från monitorns statusar. En händelse med en **Ändra övervakningsstatus till** räknar sin tid som den statusen: för att räkna planerat arbete som uppe ger du den en status som inte är en av sidans statusar under **Räknas som driftstopp**. En händelse utan en utesluter sin tid ur staplarna och upptiden, som tid med avstängd övervakning utesluts: ingenting kontrollerade monitorn, så den status den lämnades i säger ingenting om arbetet. En dag som den tiden fyller visar **Pausad för schemalagt underhåll** i stället för **Inte övervakad**. Se [Vad en händelse påverkar](/docs/scheduled-maintenance/index#vad-en-händelse-påverkar).
 
@@ -241,6 +242,30 @@ Regeln körs direkt mot alla monitorer som redan finns, och listan visar under *
 :::
 
 Därefter körs en regel igen för en monitor varje gång en skapas eller när dess etiketter, namn eller beskrivning ändras. En regel tar bara bort de resurser som den själv har lagt till: att stänga av den eller ta bort den tar bort dem från sidan, och en monitor som du har lagt till för hand rörs aldrig. En monitor som redan finns på sidan läggs aldrig till två gånger.
+
+## Lägg till monitorgrupper automatiskt med monitorgruppsregler
+
+Där ditt projekt har monitorgrupper aktiverade gör en monitorgruppsregel för monitorgrupper det som en monitorregel gör för monitorer: varje monitorgrupp som matchar läggs till som en rad i den grupp som du valde. Du hittar dem under **Regler → Monitorgruppsregler**, under Monitorregler i sidans sidomeny.
+
+:::steps
+### Öppna Monitor Group Rules
+
+Öppna statussidan, välj **Monitorgruppsregler** i sektionen **Regler** i dess sidomeny och klicka på **Skapa monitorgruppsregel**.
+
+### Ange vilka monitorgrupper den matchar
+
+Under **Matcha** lägger du till minst ett villkor på **Monitorgruppsetiketter** (en monitorgrupp med någon av dem matchar) eller **Namn på monitorgrupp**. Namnet accepterar ett reguljärt uttryck utan skillnad på versaler och gemener (`^team-.*`) eller ett jokertecken `*` (`*checkout*`); `.*` matchar alla monitorgrupper.
+
+### Välj var monitorgrupperna hamnar
+
+Under **Grupp** väljer du **Lägg till monitorgrupper i**, eller lämnar det tomt för att lägga till monitorgrupperna högst upp på sidan. Regelns **Namn** fylls i utifrån den, till exempel "Lägg till monitorgrupper i Webbplats". **Fler fält** har samma visningsalternativ som för en monitorregel.
+
+### Spara monitorgruppsregeln
+
+Regeln körs direkt mot alla monitorgrupper som redan finns. Varje rad som den lägger till får namnet på sin monitorgrupp.
+:::
+
+Därefter körs en regel igen för en monitorgrupp varje gång en skapas eller när dess etiketter eller namn ändras. Precis som med monitorregler tar en regel bara bort de rader som den själv har lagt till, och en monitorgrupp som redan finns på sidan läggs aldrig till två gånger. I Terraform är regeln resursen `oneuptime_status_page_monitor_group_rule`, och en rad som den har lagt till anger den i `status_page_monitor_group_rule_id`.
 
 ## Importera grupper från CSV
 

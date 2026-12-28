@@ -1,6 +1,6 @@
 # Beispiele
 
-Fertige Konfigurationen für die Ressourcen, mit denen die meisten Projekte beginnen. Jeder Block lässt sich so, wie er ist, auf die Provider-Einrichtung unten anwenden, und die meisten stammen aus den End-to-End-Tests des Providers, die sie bei jeder Änderung auf eine echte OneUptime-Instanz anwenden.
+Fertige Konfigurationen für die Ressourcen, mit denen die meisten Projekte beginnen. Jeder Block lässt sich so, wie er ist, auf die Provider-Einrichtung unten anwenden, außer bei _Eine eigene Domain_: Dort kommt zwischen zwei Anwendungen ein TXT-Eintrag hinzu. Die meisten stammen aus den End-to-End-Tests des Providers, die sie bei jeder Änderung auf eine echte OneUptime-Instanz anwenden.
 
 :::cards
 - [Monitore](#monitore): Website-, API-, Ping-, Port-, SSL-Zertifikat-, Heartbeat- und manuelle Monitore.
@@ -474,11 +474,25 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### Eine eigene Domain
 
-Drei Ressourcen arbeiten zusammen: eine Domain Ihres Projekts, die Statusseite und die Domain der Statusseite, die beide verbindet. Der Server füllt `full_domain` und das CNAME-Verifizierungstoken aus: Setzen Sie sie nicht. Die End-to-End-Tests `12-status-page-domain` und `25-status-page-with-domain` wenden diese Einrichtung an:
+Drei Ressourcen arbeiten zusammen: eine Domain Ihres Projekts, die Statusseite und die Domain der Statusseite, die beide verbindet. Der Server füllt `full_domain` und das CNAME-Verifizierungstoken aus: Setzen Sie sie nicht. Eine Statusseite nimmt nur eine verifizierte Domain an, daher wird die Einrichtung in zwei Schritten angewendet. Der erste legt die Domain an und gibt den Text aus, der sie verifiziert:
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
+}
+
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+Fügen Sie der Domain bei Ihrem DNS-Anbieter einen TXT-Eintrag mit diesem Text hinzu. Setzen Sie dann `is_verified = true`, fügen Sie die Domain der Statusseite hinzu und führen Sie `terraform apply` erneut aus:
+
+```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
 }
 
 resource "oneuptime_status_page_domain" "status" {
@@ -493,7 +507,9 @@ output "status_page_address" {
 }
 ```
 
-Eine neue Domain muss die DNS-Verifizierung bestehen, bevor die Statusseite darauf antwortet.
+OneUptime sucht den TXT-Eintrag während dieses Durchlaufs. Ist er noch nicht da, bricht der Durchlauf ab und nennt den fehlenden Eintrag: Führen Sie ihn erneut aus, sobald Ihr DNS-Anbieter den Eintrag veröffentlicht hat. Eine verifizierte Domain bleibt verifiziert, was auch immer die Konfiguration sagt.
+
+Die Statusseite antwortet unter der Adresse, sobald auch ihr CNAME-Eintrag vorhanden ist: siehe [Statusseiten – Branding & Domains](/docs/status-pages/branding-and-domains).
 
 ## Teams und Bereitschaft
 

@@ -20,11 +20,15 @@ import type {
 import type Field from "../../../UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import type FormValues from "../../../UI/Components/Forms/Types/FormValues";
+import HolidayCalendar from "../../../Models/DatabaseModels/HolidayCalendar";
 import {
   WHEN_TO_PAGE_DESCRIPTIONS,
   WHEN_TO_PAGE_TITLE,
   WHEN_TO_PAGE_TITLES,
   WORKING_HOURS_DESCRIPTION,
+  WORKING_HOURS_HOLIDAYS_DESCRIPTION,
+  WORKING_HOURS_HOLIDAYS_PLACEHOLDER,
+  WORKING_HOURS_HOLIDAYS_TITLE,
   WORKING_HOURS_TIMEZONE_DESCRIPTION,
   WORKING_HOURS_TIMEZONE_NOTE,
   getOnCallRuleActionFields,
@@ -137,6 +141,8 @@ describe("the fields", () => {
       "aiHoldTimeInMinutes",
       "workingHours",
       "workingHoursTimezone",
+      // The holidays the hours leave out (#12639).
+      "workingHoursHolidayCalendar",
       // The teams that own the rule (RuleOwningTeams), last of the fold.
       "ruleOwningTeams",
     ]);
@@ -150,6 +156,7 @@ describe("the fields", () => {
       "aiHoldTimeInMinutes",
       "workingHoursTimezone",
       "workingHours",
+      "workingHoursHolidayCalendar",
       "ruleOwningTeams",
     ]) {
       expect(field(column, built).collapsibleSection).toBe(
@@ -207,6 +214,66 @@ describe("the fields", () => {
       expect(item.showIf!(asValues({}))).toBe(false);
       expect(required(asValues(workingHours))).toBe(true);
       expect(required(asValues(rightAway))).toBe(false);
+    }
+  });
+
+  test("the holidays the hours leave out are a holiday calendar, picked only for working hours and never asked for (#12639)", () => {
+    const holidays: Field<Values> = field("workingHoursHolidayCalendar");
+
+    expect(holidays.title).toBe(WORKING_HOURS_HOLIDAYS_TITLE);
+    expect(WORKING_HOURS_HOLIDAYS_TITLE).toBe("Holidays");
+    expect(holidays.description).toBe(WORKING_HOURS_HOLIDAYS_DESCRIPTION);
+    // Where the calendars are made, named by the menu's own words.
+    expect(WORKING_HOURS_HOLIDAYS_DESCRIPTION).toContain(
+      "On-Call > Holiday Calendars",
+    );
+    expect(holidays.placeholder).toBe(WORKING_HOURS_HOLIDAYS_PLACEHOLDER);
+    expect(WORKING_HOURS_HOLIDAYS_PLACEHOLDER).toBe(
+      "None: every working day pages",
+    );
+    expect(holidays.fieldType).toBe(FormFieldSchemaType.Dropdown);
+    expect(holidays.dropdownModal).toEqual({
+      type: HolidayCalendar,
+      labelField: "name",
+      valueField: "_id",
+    });
+    expect(holidays.required).toBe(false);
+
+    expect(
+      holidays.showIf!(
+        asValues({ whenToPage: OnCallRuleWhenToPage.WorkingHours }),
+      ),
+    ).toBe(true);
+    expect(
+      holidays.showIf!(
+        asValues({ whenToPage: OnCallRuleWhenToPage.RightAway }),
+      ),
+    ).toBe(false);
+    expect(holidays.showIf!(asValues({}))).toBe(false);
+
+    // The folded line names the hours; the holidays add nothing to it.
+    expect(
+      holidays.isListedWhileFolded!(
+        asValues({
+          whenToPage: OnCallRuleWhenToPage.WorkingHours,
+          workingHoursHolidayCalendar: "a calendar",
+        }),
+      ),
+    ).toBe(false);
+
+    // Every kind of on-call rule has it.
+    for (const record of [
+      OnCallRuleRecord.Alert,
+      OnCallRuleRecord.Incident,
+      OnCallRuleRecord.AlertEpisode,
+      OnCallRuleRecord.IncidentEpisode,
+    ]) {
+      expect(
+        field(
+          "workingHoursHolidayCalendar",
+          getOnCallRuleActionFields<Values>(record),
+        ).title,
+      ).toBe("Holidays");
     }
   });
 

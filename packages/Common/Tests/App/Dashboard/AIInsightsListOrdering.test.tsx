@@ -38,6 +38,9 @@ interface ListRequest {
 
 let listRequests: Array<ListRequest> = [];
 let countQueries: Array<Record<string, unknown>> = [];
+let countGroupBys: Array<Array<string>> = [];
+// Counts of one bucket each, as the strip asked before #12442.
+let singleCountQueries: Array<Record<string, unknown>> = [];
 let rows: Array<unknown> = [];
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
@@ -45,6 +48,11 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     __esModule: true,
     default: {
       getList: async (request: ListRequest): Promise<unknown> => {
+        // How many insights wait behind each row: none does here.
+        if (request.query["evidence"]) {
+          return { data: [], count: 0, skip: 0, limit: request.limit };
+        }
+
         listRequests.push(request);
         return {
           data: rows.slice(request.skip, request.skip + request.limit),
@@ -53,10 +61,26 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
           limit: request.limit,
         };
       },
+      // The status strip's one grouped count (#12442): the insights by status.
+      countByGroup: async (request: {
+        query: Record<string, unknown>;
+        groupBy: Array<string>;
+      }): Promise<unknown> => {
+        countQueries.push(request.query);
+        countGroupBys.push(request.groupBy);
+
+        return {
+          groups:
+            rows.length > 0
+              ? [{ values: { status: "ActionRequired" }, count: rows.length }]
+              : [],
+          hasMore: false,
+        };
+      },
       count: async (request: {
         query: Record<string, unknown>;
       }): Promise<number> => {
-        countQueries.push(request.query);
+        singleCountQueries.push(request.query);
         return rows.length;
       },
     },
@@ -207,6 +231,8 @@ describe("AI insights list — order and time range", () => {
   beforeEach(() => {
     listRequests = [];
     countQueries = [];
+    countGroupBys = [];
+    singleCountQueries = [];
     rows = [1, 2, 3].map(insightRow);
     setUrl("");
   });
@@ -216,15 +242,16 @@ describe("AI insights list — order and time range", () => {
     jest.restoreAllMocks();
   });
 
-  test("opens in the order the list always had, over all time", async () => {
+  test("opens with the most severe first, over all time", async () => {
     await renderPage();
 
     expect(lastListRequest().sort).toEqual({
+      severity: SortOrder.Descending,
       lastSeenAt: SortOrder.Descending,
       _id: SortOrder.Descending,
     });
     expect(lastListRequest().query["lastSeenAt"]).toBeUndefined();
-    expect(valueOf(sortSelect())).toBe("lastSeen");
+    expect(valueOf(sortSelect())).toBe("severity");
     expect(valueOf(seenSelect())).toBe("All");
     // The defaults keep the URL clean.
     expect(urlParam("sort")).toBeNull();
@@ -245,8 +272,15 @@ describe("AI insights list — order and time range", () => {
     expect(urlParam("sort")).toBe("detections");
   });
 
-  test("first seen and oldest last seen are offered too", async () => {
+  test("last seen, first seen and oldest last seen are offered too", async () => {
     await renderPage();
+
+    await choose(sortSelect(), "lastSeen");
+    expect(lastListRequest().sort).toEqual({
+      lastSeenAt: SortOrder.Descending,
+      _id: SortOrder.Descending,
+    });
+    expect(urlParam("sort")).toBe("lastSeen");
 
     await choose(sortSelect(), "firstSeen");
     expect(lastListRequest().sort).toEqual({
@@ -275,6 +309,34 @@ describe("AI insights list — order and time range", () => {
 
     expect(countQueries.length).toBe(countsBefore);
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+  });
+
+  /*
+   * Every bucket of the strip - All and each status - was a count of its
+   * own: five requests a refresh. It is one grouped count now, of the
+   * insights the filters find, by status (#12442).
+   */
+  test("the status counts are one grouped read a refresh, of the insights the filters find, by status", async () => {
+    await renderPage();
+
+    await waitFor(() => {
+      return expect(countQueries.length).toBe(1);
+    });
+
+    expect(countGroupBys).toEqual([["status"]]);
+    // The filters' query, with no status: the groups are the statuses.
+    expect(countQueries[0]).not.toHaveProperty("status");
+    expect(singleCountQueries).toEqual([]);
+
+    await choose(seenSelect(), "7d");
+
+    await waitFor(() => {
+      return expect(countQueries.length).toBe(2);
+    });
+
+    expect(lastSeenFloor(countQueries[1]!)).not.toBeNull();
+    expect(countQueries[1]).not.toHaveProperty("status");
+    expect(singleCountQueries).toEqual([]);
   });
 
   test("a time range narrows the list AND the status counts to insights seen in it", async () => {
@@ -341,11 +403,12 @@ describe("AI insights list — order and time range", () => {
   });
 
   test("values a link does not know are ignored rather than sent", async () => {
-    setUrl("?sort=severity&seen=2h");
+    setUrl("?sort=loudest&seen=2h");
 
     await renderPage();
 
     expect(listRequests[0]!.sort).toEqual({
+      severity: SortOrder.Descending,
       lastSeenAt: SortOrder.Descending,
       _id: SortOrder.Descending,
     });

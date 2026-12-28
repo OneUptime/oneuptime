@@ -117,7 +117,7 @@ Collector、設定、ユニットをダウンロードし、`/opt/oneuptime-vmwa
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -199,7 +199,7 @@ Docker Compose はこれらを `.env` (`docker-compose.yml` の横にあるも�
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。インスタンスが HTTP のみの場合は、`http://` とそのポートを使います。 |
 | `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
 | `VMWARE_VCENTER_NAME` | いいえ | OneUptime での vCenter の名前で、すべてのメトリクスに `vmware.vcenter.name` リソース属性として付与されます。変えないでください。あとで変更すると別の vCenter として登録されます。既定は `vmware-vcenter` です。 |
-| `VCENTER_ENDPOINT` | はい | vCenter Server またはスタンドアロンの ESXi ホストのスキームとホスト。 **末尾に** `/sdk` **は付けません** (例: `https://vcsa.example.com`)。 |
+| `VCENTER_ENDPOINT` | はい | vCenter Server またはスタンドアロンの ESXi ホストのスキームとホスト。 末尾に `/sdk` は **付けません** (例: `https://vcsa.example.com`)。 |
 | `VCENTER_USERNAME` | はい | Read-Only ロールを持つ vSphere ユーザー。例: `oneuptime@vsphere.local` (Active Directory の ID ソースの場合は `DOMAIN\user`)。 |
 | `VCENTER_PASSWORD` | はい | そのユーザーのパスワード。`$`、`#`、空白、引用符を含む場合は、Docker でのインストールの `.env` では単一引用符で囲み (`install.sh` が自動で行います)、systemd でのインストールのものでは二重引用符で囲みます ([トラブルシューティング](#トラブルシューティング) を参照)。 |
 | `VCENTER_INSECURE_SKIP_VERIFY` | いいえ | `true` は vCenter 既定の自己署名 (VMCA) 証明書を受け入れます。`false` は TLS 検証を有効なままにします。既定は `false` です。 |
@@ -244,7 +244,7 @@ OneUptime は、各 VM とリソースプールの判定に使うスワップの
 
 ### VM の電源状態
 
-レシーバーは VM の電源状態のメトリクスを送信しません。`vcenter.vm.cpu.*` を送信するのは **パワーオンの VM だけ** なので、OneUptime は各収集で届いたものから状態を推定します。CPU メトリクスを報告した VM は **電源オン**、メモリとディスクの使用量だけを報告した VM は **電源オフ** です (またはサスペンド中です。vSphere はここで両者を区別しません)。VM テンプレートには電源状態がありません。この推定は **1 回の収集をまとめて** 読むため、同梱の `batch` プロセッサーは `send_batch_size` を大きくし、意図的に `send_batch_max_size` を設定していません。1 回の収集が 2 つのエクスポートに分かれると、インベントリのカウントがゼロになり、VM が「オフ」になってしまいます。batch の設定は同梱のままにしてください。
+レシーバーは VM の電源状態のメトリクスを送信しません。`vcenter.vm.cpu.*` を送信するのは **パワーオンの VM だけ** なので、OneUptime は各収集で届いたものから状態を推定します。CPU メトリクスを報告した VM は **電源オン**、メモリとディスクの使用量だけを報告した VM は **電源オフ** です (またはサスペンド中です。vSphere はここで両者を区別しません)。VM テンプレートには電源状態がありません。この推定は **1 回の収集をまとめて** 読むため、エクスポーターの同梱の `sending_queue.batch` は `min_size` を大きくし、意図的に `max_size: 0` (上限なし) にしています。1 回の収集が 2 つのエクスポートに分かれると、インベントリのカウントがゼロになり、VM が「オフ」になってしまいます。batch の設定は同梱のままにしてください。
 
 ## OneUptime での vCenter
 
@@ -447,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ sudo rm -r /opt/oneuptime-vmware-agent
 
 ## AI エージェント
 
-エージェントの `docker-compose.yml` は **VMware AI エージェント** (`oneuptime-vmware-ai-agent`、イメージ `oneuptime/resource-ai-agent:release`) も実行します。OneUptime AI がこの vCenter のインシデントやアラートを調査する間、これを通じて読み取り専用の `govc` コマンド (`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`) を実行し、許可した場合に限り、VM をパワーオンに戻すなどの修正を適用します。Collector と同じく `VMWARE_VCENTER_NAME` という名前の vCenter として登録され、OneUptime では vCenter の **AI → AI エージェント** ページに表示されます。
+エージェントの `docker-compose.yml` は **VMware AI エージェント** (`oneuptime-vmware-ai-agent`、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) も実行します。OneUptime AI がこの vCenter のインシデントやアラートを調査する間、これを通じて読み取り専用の `govc` コマンド (`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`) を実行し、許可した場合に限り、VM をパワーオンに戻すなどの修正を適用します。Collector と同じく `VMWARE_VCENTER_NAME` という名前の vCenter として登録され、OneUptime では vCenter の **AI → AI エージェント** ページに表示されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこの vCenter のインシデントやアラートを調査し、vCenter の **概要** ページにエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - **vSphere のロールが越えられない上限です**。調査は Collector の **Read-Only** ユーザー (`VCENTER_USERNAME` / `VCENTER_PASSWORD`) でログインし、このユーザーは読み取り以外何もできません。修正には、VM のパワーオン、パワーオフ、リセットができるロール (`VirtualMachine.Interact.PowerOn`、`PowerOff`、`Reset`) を持つ AI エージェント専用のユーザーが必要です。そのロールは AI が修正してよいフォルダーにだけ割り当て、`ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD` として設定します。
@@ -531,7 +531,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details vCenter が切断状態と表示される
-OneUptime が vCenter から 15 分間何も受信しないと、vCenter は切断状態になります。OneUptime は 5 分ごとに確認し、OneUptime 自身がデータを受信していなかった時間は数えません。Collector が動作していること、ログにエクスポートエラーがないこと、そして収集が `VCENTER_COLLECTION_INTERVAL` 以内に完了していることを確認してください (下の大規模インベントリの項目を参照)。次のデータが届くと、vCenter は再び接続状態になります。
+OneUptime が vCenter から 15 分間何も受信しないと、vCenter は切断状態になります。OneUptime は 5 分ごとに確認し、OneUptime 自身がデータを受信していなかった時間は数えません。Collector が動作していること、ログにエクスポートエラーがないこと、そして収集が `VCENTER_COLLECTION_INTERVAL` 以内に完了していることを確認してください (下の大規模インベントリの項目を参照)。次のデータが届くと、vCenter は再び接続状態になります。[プローブ](/docs/telemetry/vmware-agentless)が 5 分より長い間隔で収集する vCenter は、収集が 2 回続けて欠けたときにだけ切断状態になります。
 :::
 
 :::details x509 または TLS のエラー
@@ -547,7 +547,7 @@ Read-Only ロールが **Propagate to children** なしで vCenter オブジェ�
 :::
 
 :::details すべての VM がパワーオフと表示される
-VM の電源状態は、メモリとディスクのデータポイントと同じ収集で届く `vcenter.vm.cpu.*` データポイントから推定されます ([VM の電源状態](#vm-の電源状態) を参照)。`batch` プロセッサーを変更して `send_batch_max_size` を追加した場合、大きなインベントリが複数のエクスポートに分かれ、CPU のデータポイントが残りとは別のリクエストに入ってしまいます。同梱の batch 設定に戻してください。
+VM の電源状態は、メモリとディスクのデータポイントと同じ収集で届く `vcenter.vm.cpu.*` データポイントから推定されます ([VM の電源状態](#vm-の電源状態) を参照)。`sending_queue.batch` を変更して 0 以外の `max_size` を設定した場合、大きなインベントリが複数のエクスポートに分かれ、CPU のデータポイントが残りとは別のリクエストに入ってしまいます。同梱の batch 設定に戻してください。
 :::
 
 :::details ホストが 応答なし または 使用量の報告なし と表示される

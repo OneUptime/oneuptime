@@ -86,7 +86,7 @@ Click **Create Monitor**. OneUptime opens the monitor's page and evaluates it ev
 | **Time Range** | All | The rolling window the query reads, from **Past 1 Minute** to **Past 365 Days**. A new monitor starts at **Past 5 Minutes**; templates set their own. |
 | **Select Metrics** | Advanced | The query builder: **Metric**, **Aggregate by**, **Filter by attributes**, **Group by**, plus **Add Metric** and **Add Formula** to combine queries. |
 
-vCenter is read once per collection interval, 2 minutes by default, so a 1-minute window may hold no sample at all. Keep the window at 5 minutes or more, and longer if you raised the collection interval for a large inventory.
+vCenter is read once per collection interval, 2 minutes by default, so a 1-minute window may hold no sample at all. Keep the window at 5 minutes or more, and longer than the agent's collection interval if you raised that for a large inventory. When a [probe collects the vCenter](/docs/telemetry/vmware-agentless) less often than every 5 minutes, the window can stay as it is: a check between two collections changes nothing, and **vCenter Stopped Reporting** fires once two collections in a row are missing.
 
 ## Identity attributes
 
@@ -312,7 +312,7 @@ A monitor you do not build from a template starts with two criteria:
 | 2 | Check if _monitor name_ is online | The first query has data | Marks the monitor **Operational**. |
 
 > [!IMPORTANT]
-> A value of `0` is data, so a metric that is often zero, such as restarts or errors, does not make the monitor offline. To alert on a value, start from a template or add a criteria with a threshold. When no data arrives at all and no criteria matches, the monitor keeps its status and open incidents stay open: silence is not recovery. Time OneUptime itself was not receiving is never no data: a check whose window holds it waits instead, as [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving) explains.
+> A value of `0` is data, so a metric that is often zero, such as restarts or errors, does not make the monitor offline. To alert on a value, start from a template or add a criteria with a threshold. When no data arrives at all and no criteria matches, the monitor keeps its status and open incidents stay open: silence is not recovery. The same holds for one resource that goes silent while others report, until it reports again, is archived or has been silent for 24 hours. Time OneUptime itself was not receiving is never no data: a check whose window holds it waits instead, as [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving) explains.
 
 ## Terraform
 

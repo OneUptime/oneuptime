@@ -139,11 +139,16 @@ export type MonitorOverviewCallToAction =
 
 /*
  * What the hero's More actions (⋯) menu, beside Refresh, offers: things done
- * now and then, kept out of the way of the one call to action. Changing the
- * status is offered where a person sets it - a manual monitor; a monitor that
- * checks itself would set its status again on its next check.
+ * now and then, kept out of the way of the one call to action. A manual
+ * monitor offers changing its status; an automated monitor offers pausing or
+ * resuming monitoring, declaring an incident on it, and editing its criteria.
  */
-export type MonitorOverviewMoreActionKey = "changeStatus";
+export type MonitorOverviewMoreActionKey =
+  | "changeStatus"
+  | "pauseMonitoring"
+  | "resumeMonitoring"
+  | "declareIncident"
+  | "editCriteria";
 
 // Whether the hero's call to action is done in place (a button).
 export const isMonitorOverviewActionCallToAction: (
@@ -276,7 +281,12 @@ export interface MonitorOverviewPresentationInput {
      */
     isLeftOutOfUptime?: boolean | undefined;
   };
-  probeFlags: { isNoProbeEnabled: boolean; isAllProbesDisconnected: boolean };
+  probeFlags: {
+    isNoProbeEnabled: boolean;
+    isAllProbesDisconnected: boolean;
+    // Why its connected probes cannot check it, such as a missing browser.
+    noProbeCanCheckReason?: string | undefined;
+  };
   // Null when the probes are unknown (forbidden or failed to load).
   probes: MonitorOverviewProbeSummary | null;
   heartbeat: {
@@ -446,6 +456,7 @@ interface MonitorOverviewContext {
   isPaused: boolean;
   isNoProbeEnabled: boolean;
   isAllProbesDisconnected: boolean;
+  noProbeCanCheckReason: string | null;
   isNotChecking: boolean;
   // Null when the input neither says nor implies how the log loaded.
   evaluationStatus: MonitorOverviewEvaluationStatus | null;
@@ -647,7 +658,11 @@ export default class MonitorOverviewPresentationUtil {
       family: context.family,
       runState: context.runState,
       ...hero,
-      moreActions: MonitorOverviewPresentationUtil.getMoreActions(context),
+      moreActions: MonitorOverviewPresentationUtil.getMoreActions({
+        runState: context.runState,
+        isMonitoringOff: input.pause.isDisabled === true,
+        isArchived: input.pause.isArchived === true,
+      }),
       pulse: MonitorOverviewPresentationUtil.getPulse(input, context),
       freshness: context.freshness.freshness,
       isNeverReported: MonitorOverviewPresentationUtil.isNeverReported(context),
@@ -670,17 +685,28 @@ export default class MonitorOverviewPresentationUtil {
   /*
    * What the hero's More actions (⋯) menu offers. A manual monitor's status
    * is whatever a person sets, so changing it is there - kept behind the
-   * menu rather than drawn as the hero's call to action. Every other monitor
-   * sets its own status from its checks, and its next check would undo a
-   * change made by hand, so it gets no menu (its history is still edited on
-   * the Status Timeline page).
+   * menu rather than drawn as the hero's call to action. Automated monitors
+   * that are not archived offer quick operational actions: pause or resume
+   * monitoring, declare an incident on this monitor, and edit criteria.
    */
   public static getMoreActions(data: {
     runState: MonitorOverviewRunState;
+    isMonitoringOff?: boolean | undefined;
+    isArchived?: boolean | undefined;
   }): Array<MonitorOverviewMoreActionKey> {
-    return data.runState === MonitorOverviewRunState.Manual
-      ? ["changeStatus"]
-      : [];
+    if (data.runState === MonitorOverviewRunState.Manual) {
+      return ["changeStatus"];
+    }
+
+    if (data.isArchived) {
+      return [];
+    }
+
+    return [
+      data.isMonitoringOff ? "resumeMonitoring" : "pauseMonitoring",
+      "declareIncident",
+      "editCriteria",
+    ];
   }
 
   /*
@@ -910,7 +936,17 @@ export default class MonitorOverviewPresentationUtil {
         (input.probes !== null &&
           input.probes.enabledCount > 0 &&
           input.probes.disconnectedCount === input.probes.enabledCount));
-    const isNotChecking: boolean = isNoProbeEnabled || isAllProbesDisconnected;
+    // The probe that polls a network device is the device's, not the monitor's.
+    const hasProbe: boolean =
+      family === MonitorOverviewFamily.NetworkDevice ||
+      (isProbeCheck && !isNoProbeEnabled && !isAllProbesDisconnected);
+    const noProbeCanCheckReason: string | null = hasProbe
+      ? input.probeFlags.noProbeCanCheckReason?.trim() || null
+      : null;
+    const isNotChecking: boolean =
+      isNoProbeEnabled ||
+      isAllProbesDisconnected ||
+      noProbeCanCheckReason !== null;
 
     const evaluationStatus: MonitorOverviewEvaluationStatus | null =
       MonitorOverviewPresentationUtil.getEvaluationStatus(input);
@@ -989,6 +1025,7 @@ export default class MonitorOverviewPresentationUtil {
       isPaused: isPaused,
       isNoProbeEnabled: isNoProbeEnabled,
       isAllProbesDisconnected: isAllProbesDisconnected,
+      noProbeCanCheckReason: noProbeCanCheckReason,
       isNotChecking: isNotChecking,
       evaluationStatus: evaluationStatus,
       evaluationLog: evaluationLog,
@@ -1442,6 +1479,11 @@ export default class MonitorOverviewPresentationUtil {
             text: t.translateTemplate("Probes Disconnected"),
             tone: "danger",
           });
+        } else if (context.noProbeCanCheckReason) {
+          secondaryBadges.push({
+            text: t.translateTemplate("No Probe Can Check"),
+            tone: "danger",
+          });
         }
 
         /*
@@ -1670,6 +1712,31 @@ export default class MonitorOverviewPresentationUtil {
   }): MonitorOverviewHeroParts {
     const t: Translator = data.context.t;
     const probes: MonitorOverviewProbeSummary | null = data.input.probes;
+
+    if (data.context.noProbeCanCheckReason) {
+      return {
+        tone: "danger",
+        badge: {
+          text: t.translateTemplate("No Probe Can Check"),
+          tone: "danger",
+        },
+        secondaryBadges: [],
+        headline: {
+          text: t.translateTemplate("No probe can check this monitor"),
+        },
+        explanation: t.translateTemplate(
+          data.input.monitorType === MonitorType.SyntheticMonitor
+            ? "A synthetic monitor runs in a browser, and none of its probes has one to run it in. The status shown is the last one recorded. The probe says: {{reason}}"
+            : "None of its probes can send pings, and the host does not answer the connection they try instead. The status shown is the last one recorded. The probe says: {{reason}}",
+          { reason: data.context.noProbeCanCheckReason },
+        ),
+        lastKnownStatus: data.lastKnownStatus,
+        callToAction:
+          data.context.family === MonitorOverviewFamily.NetworkDevice
+            ? undefined
+            : { text: t.translateTemplate("Check probes"), linkKey: "probes" },
+      };
+    }
 
     if (!data.context.isNoProbeEnabled) {
       return {

@@ -160,7 +160,7 @@ describe("the rule lives where the server can read it", () => {
       );
       const server: Record<string, string> = JSON.parse(
         fs.readFileSync(
-          path.join(COMMON, `Server/Locales/${language}.json`),
+          path.join(repository, `rust/locales/${language}.json`),
           "utf8",
         ),
       );

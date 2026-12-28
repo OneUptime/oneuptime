@@ -4,6 +4,8 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
+// The fixture server's port (playwright.slo-burn-rate.config.ts).
+const PORT: string = process.env["SLO_BURN_RATE_FIXTURE_PORT"] || "4213";
 const OVERVIEW_ROUTE: string =
   "/dashboard/10000000-0000-4000-8000-000000000001/slos/20000000-0000-4000-8000-000000000001";
 const DESCRIPTION: string =
@@ -65,7 +67,7 @@ test.beforeEach(async ({ page }: { page: Page }) => {
   await page.clock.setFixedTime(new Date("2026-09-11T12:00:00.000Z"));
   await page.route("**/*", async (route: Route): Promise<void> => {
     const target: URL = new URL(route.request().url());
-    if (target.hostname === "127.0.0.1" && target.port === "4213") {
+    if (target.hostname === "127.0.0.1" && target.port === PORT) {
       await route.continue();
       return;
     }

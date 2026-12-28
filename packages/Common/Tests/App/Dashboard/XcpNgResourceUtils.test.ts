@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import XcpNgPool from "../../../Models/DatabaseModels/XcpNgPool";
 import XcpNgResource from "../../../Models/DatabaseModels/XcpNgResource";
 import ObjectID from "../../../Types/ObjectID";
 import { EMPTY_VALUE_MARK } from "../../../Types/EmptyValueMark";
+import XcpNgCollectionMethod from "../../../Types/XcpNg/XcpNgCollectionMethod";
 import XcpNgResourceKind from "../../../Types/XcpNg/XcpNgResourceKind";
 import { createTranslator, Translator } from "../../../Types/Translator";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
@@ -123,6 +125,24 @@ describe("numbers and dates as a column holds them", () => {
     ).toBe(false);
     // A row with no reading yet.
     expect(isXcpNgReadingFresh({}, now)).toBe(false);
+  });
+
+  test("a probe reads the pool every 30 minutes: its last reading holds until the pool is Disconnected", () => {
+    const now: Date = new Date("2026-11-24T12:00:00.000Z");
+    const lastRead: Date = new Date(now.getTime() - 40 * 60 * 1000);
+    const pool: XcpNgPool = Object.assign(new XcpNgPool(), {
+      collectionMethod: XcpNgCollectionMethod.Probe,
+      otelCollectorStatus: "connected",
+      lastSeenAt: lastRead,
+    });
+
+    expect(
+      isXcpNgReadingFresh({ metricsUpdatedAt: lastRead, xcpNgPool: pool }, now),
+    ).toBe(true);
+    pool.otelCollectorStatus = "disconnected";
+    expect(
+      isXcpNgReadingFresh({ metricsUpdatedAt: lastRead, xcpNgPool: pool }, now),
+    ).toBe(false);
   });
 });
 

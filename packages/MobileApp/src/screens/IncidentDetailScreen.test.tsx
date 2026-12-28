@@ -39,6 +39,10 @@ import type {
   NoteItem,
   StateTimelineItem,
 } from "../api/types";
+import type {
+  IncidentPostmortem,
+  PostmortemActionItem,
+} from "../api/incidentPostmortem";
 
 /*
  * The twin of AlertDetailScreen, and the screen a paged responder lands on
@@ -85,6 +89,13 @@ const mockIncidentFeed: { current: IncidentFeedState } = {
 const mockIncidentNotes: { current: IncidentNotesState } = {
   current: {} as IncidentNotesState,
 };
+// The postmortem reads nothing unless a test gives it something.
+const mockPostmortem: {
+  current: { data: IncidentPostmortem | null | undefined };
+} = { current: { data: undefined } };
+const mockPostmortemActionItems: {
+  current: { data: Array<PostmortemActionItem> | null | undefined };
+} = { current: { data: undefined } };
 
 let mockSystemScheme: "light" | "dark" | null = "light";
 
@@ -122,6 +133,20 @@ jest.mock("../hooks/useIncidentDetail", () => {
     },
     useIncidentFeed: () => {
       return mockIncidentFeed.current;
+    },
+  };
+});
+
+jest.mock("../hooks/useIncidentPostmortem", () => {
+  const refetch: () => Promise<undefined> = async () => {
+    return undefined;
+  };
+  return {
+    useIncidentPostmortem: () => {
+      return { ...mockPostmortem.current, refetch };
+    },
+    useIncidentPostmortemActionItems: () => {
+      return { ...mockPostmortemActionItems.current, refetch };
     },
   };
 });
@@ -1122,6 +1147,90 @@ describe("Adding a note", () => {
       "Rolled back the payments deploy.",
     );
     expect(refetchNotes).not.toHaveBeenCalled();
+  });
+});
+
+describe("The postmortem", () => {
+  beforeEach(() => {
+    mockIncidentDetail.current = queryState<IncidentItem | null>({
+      data: makeLoadedIncident({ title: "Checkout outage" }),
+    });
+    mockIncidentStates.current = queryState<IncidentState[]>({
+      data: [TRIAGE_STATE, ACKNOWLEDGED_STATE, RESOLVED_STATE],
+    });
+    mockIncidentTimeline.current = queryState<StateTimelineItem[]>();
+    mockIncidentFeed.current = queryState<FeedItem[]>({ data: [] });
+    mockIncidentNotes.current = queryState<NoteItem[]>({ data: [] });
+  });
+
+  afterEach(() => {
+    mockPostmortem.current = { data: undefined };
+    mockPostmortemActionItems.current = { data: undefined };
+    jest.restoreAllMocks();
+  });
+
+  test("an incident without one has no postmortem section", async () => {
+    mockPostmortem.current = {
+      data: { note: "", status: null, postedAt: null, showOnStatusPage: false },
+    };
+    mockPostmortemActionItems.current = { data: [] };
+
+    await renderScreen(createTestQueryClient());
+
+    expect(screen.getByText("Checkout outage")).toBeTruthy();
+    expect(screen.queryByTestId("postmortem-section")).toBeNull();
+  });
+
+  test("a written one follows the remediation notes and opens on the web", async () => {
+    const openUrlSpy: jest.SpyInstance = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+    mockPostmortem.current = {
+      data: {
+        note: "The connection pool was exhausted.",
+        status: {
+          _id: "status-done",
+          name: "Completed",
+          isCompletedStatus: true,
+        },
+        postedAt: null,
+        showOnStatusPage: false,
+      },
+    };
+    mockPostmortemActionItems.current = {
+      data: [
+        {
+          _id: "item-1",
+          title: "Alert on pool saturation",
+          status: "Open",
+          ownerUser: null,
+          dueDate: null,
+          closedAt: null,
+        },
+      ],
+    };
+
+    await renderScreen(createTestQueryClient());
+
+    const headings: Array<string> = screen
+      .getAllByRole("header")
+      .map((heading: ReturnType<typeof screen.getByText>) => {
+        return String(heading.props.children);
+      });
+    expect(headings.indexOf("Postmortem")).toBe(
+      headings.indexOf("Remediation Notes") + 1,
+    );
+    expect(screen.getByText("The connection pool was exhausted.")).toBeTruthy();
+    expect(screen.getByText("Alert on pool saturation")).toBeTruthy();
+
+    await fireEvent.press(
+      screen.getByRole("button", { name: "Open in Browser" }),
+    );
+    await waitFor(() => {
+      expect(openUrlSpy).toHaveBeenCalledWith(
+        `https://oneuptime.com/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID}/postmortem`,
+      );
+    });
   });
 });
 

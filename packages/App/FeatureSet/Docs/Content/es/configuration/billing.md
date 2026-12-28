@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | El plan | Un precio por usuario y mes, facturado mensual o anualmente. Cada persona del proyecto es un asiento. |
 | Telemetría | $0.10 por GB ingerido, con 15 días de retención. Una retención más larga cuesta más, y una retención de menos de 7 días se factura como 7 días: consulte [Lo que cuesta la retención](/docs/telemetry/data-retention#lo-que-cuesta-la-retención). |
-| Session Replays | $2 por GB, con 15 días de retención. |
+| Session Replays | $2 por GB, con 15 días de retención. Solo a partir del plan Growth: con un plan inferior no se graba nada ni se factura nada. |
 | Monitores activos | $1 por monitor y mes. Todo monitor salvo uno manual está activo, incluso mientras está desactivado. |
 | SMS, llamadas, WhatsApp y Telegram | Se pagan con el saldo del proyecto a medida que se envía cada mensaje. |
 | OneUptime AI | Se paga con los créditos de IA del proyecto, salvo que funcione con su propio proveedor de LLM. |
@@ -65,6 +65,8 @@ Haga clic en **Guardar cambios**. Un plan de pago se factura desde el momento en
 
 Las claves de API solo funcionan a partir del plan Growth, y por debajo del plan Scale las conexiones SCIM solo quitan personas. Un plan que las detiene dice cuántas antes de que lo elija, y la página **Facturación** muestra **No incluido en este plan** mientras están detenidas. No se elimina nada: vuelven a funcionar con un plan que las incluya.
 
+Las anulaciones de retención que siguen definidas continúan aplicándose por debajo del plan Scale, y la telemetría se factura por los días que fijan. Puede [quitarlas](/docs/telemetry/data-retention#cuando-el-plan-o-la-licencia-ya-no-incluye-anulaciones) en todos los planes.
+
 > [!NOTE]
 > ¿Compró OneUptime a través de un revendedor o de un marketplace en la nube (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace o Vercel Marketplace)? La página **Facturación** lo indica. Un revendedor cambia su plan por usted, y un marketplace cobra el plan y el uso del proyecto en su factura de la nube.
 
@@ -92,7 +94,7 @@ La tarjeta **Datos de la empresa / dirección de facturación** contiene lo que 
 | Paso | Campos |
 | --- | --- |
 | **Dirección de facturación** | **Datos de la empresa / dirección de facturación**: la razón social de su empresa, su dirección y su identificación fiscal o de IVA. **País**: su país de facturación. |
-| **Facturas** | **Correo electrónico de finanzas / contabilidad**: adónde van las facturas, los recibos y los avisos de facturación, varias direcciones separadas por comas. **Enviar facturas por correo electrónico**: enviar allí cada factura cuando se emite. |
+| **Facturas** | **Correo electrónico de finanzas / contabilidad**: adónde van las facturas, los recibos y los avisos de facturación, varias direcciones separadas por comas. **Enviar facturas por correo electrónico**: enviar allí cada factura cuando se emite, y la de una recarga cuando está pagada. |
 
 ## Facturas
 
@@ -113,7 +115,7 @@ Cuando su banco todavía procesa un pago, OneUptime lo indica: algunos bancos ta
 | **Día** | El día en que se envió. |
 | **Servicio** | El servicio, o el host, el clúster u otro recurso, que la envió. |
 | **Datos ingeridos (en GB)** | Cuánto llegó. |
-| **Retención de datos (en días)** | Cuánto tiempo se conserva. |
+| **Retención de datos (en días)** | Cuánto tiempo se conserva: la media, cuando una parte se conserva más tiempo que el resto. Cada entrada se factura por los días que se conserva. |
 | **Costo total** | Lo que costó, en dólares estadounidenses. |
 
 El uso de un día aparece cuando el día termina, a más tardar hacia las 08:00 UTC del día siguiente. Filtre por **Producto**, **Día** o **Servicio** para encontrar lo que creció.
@@ -171,6 +173,8 @@ En OneUptime Cloud, estos ajustes de administración necesitan un plan. Una pág
 | Anulaciones de retención | Scale |
 | Registros de auditoría | Enterprise |
 
+La [Reproducción de sesiones](/docs/telemetry/session-replay) y la [Analítica de producto](/docs/rum/product-analytics) también necesitan el plan Growth.
+
 ## Cancelar el plan
 
 Para dejar de pagar por asientos, cambie el proyecto al plan gratuito. En la tarjeta **Cancelar plan**, haga clic en **Cambiar al plan gratuito**: OneUptime indica lo que deja de funcionar en el plan gratuito y cambia el proyecto cuando vuelve a hacer clic en **Cambiar al plan gratuito**. Como cualquier cambio de plan, requiere un Propietario del proyecto o **Manage Billing**, y un método de pago.
@@ -179,7 +183,7 @@ Para dejar de pagar por asientos, cambie el proyecto al plan gratuito. En la tar
 - **El uso se sigue facturando.** El pago por uso continúa en el plan gratuito: la telemetría que envían sus servicios y cada monitor que no es un monitor manual. Deje de enviar telemetría y elimine los monitores que ya no necesite para detener también esos cargos.
 - **¿Preguntas sobre su factura?** Haga clic en **Contactar con soporte** en la misma tarjeta para escribir a support@oneuptime.com.
 
-Eliminar el proyecto detiene toda la facturación y borra todo lo que contiene para siempre: consulte [Eliminar el proyecto](/docs/configuration/project-settings#eliminar-el-proyecto). Un proyecto comprado a través de un revendedor se cancela con el revendedor, y uno comprado a través de un marketplace en la nube, en el marketplace.
+Eliminar el proyecto detiene toda la facturación y borra todo lo que contiene para siempre, su telemetría en el plazo de un día: consulte [Eliminar el proyecto](/docs/configuration/project-settings#eliminar-el-proyecto). Un proyecto comprado a través de un revendedor se cancela con el revendedor, y uno comprado a través de un marketplace en la nube, en el marketplace.
 
 ## Solución de problemas
 
@@ -189,6 +193,13 @@ Un proyecto en el plan Free necesita un método de pago antes de crear monitores
 
 :::details Un aviso rojo dice que hay facturas sin pagar
 Un proyecto con facturas sin pagar queda inactivo, y se elimina si siguen sin pagarse. Abra **Facturas** y haga clic en **Pagar factura** en cada una que aún deba dinero.
+:::
+
+:::details Un aviso rojo dice que la compra en un marketplace ha finalizado
+Se canceló la compra en AWS Marketplace, Microsoft Marketplace o Google Cloud Marketplace que pagaba el proyecto. El proyecto está inactivo: no se monitoriza nada en él y todo lo que contiene se conserva. Un Propietario del proyecto o alguien con **Manage Billing** puede seguir con él de dos maneras. Vuelve a funcionar al momento, y lo que usó antes no se factura de nuevo.
+
+- **Pagar con tarjeta.** En la página **Facturación**, añada un método de pago, haga clic en **Pagar con tarjeta** en la tarjeta **Plan actual**, elija un plan y haga clic en **Guardar cambios**. Desde entonces, el plan se cobra en la tarjeta.
+- **Comprar OneUptime de nuevo** en uno de estos marketplaces y elegir este proyecto al configurar la compra.
 :::
 
 :::details Cambiar plan abre Añadir un método de pago

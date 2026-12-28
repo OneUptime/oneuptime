@@ -37,7 +37,7 @@ OneUptime دروازهٔ خودش را ندارد: چنین دروازه‌ای 
 
 ## LiteLLM Proxy
 
-callback اپن‌تلمتری LiteLLM بخشی از پراکسی متن‌باز است، و ایمیج رسمی Docker (`ghcr.io/berriai/litellm`) بسته‌هایی را که لازم دارد از پیش دارد.
+callback OpenTelemetry LiteLLM بخشی از پراکسی متن‌باز است، و ایمیج رسمی Docker (`ghcr.io/berriai/litellm`) بسته‌هایی را که لازم دارد از پیش دارد.
 
 :::steps
 ### callback otel را روشن کنید

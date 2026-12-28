@@ -30,6 +30,7 @@ import MetricType from "Common/Models/DatabaseModels/MetricType";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import IconProp from "Common/Types/Icon/IconProp";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { getWidgetTypeBadgeText } from "../Toolbar/WidgetCatalog";
@@ -39,6 +40,8 @@ import {
   ResizeDirection,
   getResizeCursor,
 } from "Common/UI/Utils/UseDashboardGridDnd";
+import useIsOnScreen from "Common/UI/Hooks/useIsOnScreen";
+import useWidgetRefreshTick from "../Utils/UseWidgetRefreshTick";
 
 export interface DashboardBaseComponentProps {
   componentId: ObjectID;
@@ -137,6 +140,13 @@ export interface ComponentProps extends DashboardBaseComponentProps {
    * someone who may edit the dashboard.
    */
   onEditWidgetClick?: (() => void) | undefined;
+  /*
+   * Quick actions right in the edit drag bar beside Settings: Duplicate
+   * places a copy in the next free grid slot, and Delete removes the widget
+   * immediately (undoable via Cmd/Ctrl+Z without a blocking confirm dialog).
+   */
+  onDuplicateWidgetClick?: (() => void) | undefined;
+  onDeleteWidgetClick?: (() => void) | undefined;
 }
 
 /*
@@ -720,16 +730,28 @@ export const WIDGET_TYPE_BADGE_BOX_CLASS_NAME: string =
 
 export const WIDGET_EDIT_BUTTON_TEST_ID: string = "dashboard-widget-edit";
 
+export const WIDGET_DUPLICATE_BUTTON_TEST_ID: string =
+  "dashboard-widget-duplicate";
+
+export const WIDGET_DELETE_BUTTON_TEST_ID: string = "dashboard-widget-delete";
+
 export const WIDGET_DRAG_BAR_TEST_ID: string = "dashboard-widget-drag-bar";
 
 /*
  * While the board is edited, a widget's settings open from this button as
  * well as from a click on the widget: Tab reaches it and Enter opens them
- * (#9222). It sits in the drag bar's end, over the drag surface, and shows
- * quietly in edit mode (rising to full contrast on hover, selection, or focus).
+ * (#9222). It sits in the drag bar's end alongside Duplicate and Delete, over
+ * the drag surface, and shows quietly in edit mode (rising to full contrast on
+ * hover, selection, or focus).
  */
 export const WIDGET_EDIT_BUTTON_CLASS_NAME: string =
-  "absolute right-1 top-0.5 z-30 flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-gray-900 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-indigo-500";
+  "flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-gray-900 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-indigo-500";
+
+const WIDGET_DUPLICATE_BUTTON_CLASS_NAME: string =
+  "flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-indigo-600 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-indigo-500";
+
+const WIDGET_DELETE_BUTTON_CLASS_NAME: string =
+  "flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-red-600 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-red-500";
 
 /*
  * Label for a widget's edit-mode drag bar. Compact 1-row value tiles drop
@@ -826,7 +848,26 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
   });
 
   const [isHovered, setIsHovered] = useState<boolean>(false);
+  const [isQuickActionsFocused, setIsQuickActionsFocused] =
+    useState<boolean>(false);
   const translator: Translator = useTranslator();
+
+  /*
+   * The board's refreshes reach the widget only while its box is on screen
+   * (UseWidgetRefreshTick, #12438): off screen it keeps what it has drawn,
+   * and back on screen it reads once if it missed a refresh. A playlist's
+   * turn reads every widget on each refresh, as before: the board it draws
+   * out of sight ahead of its turn is then up to date when the turn comes,
+   * instead of reading every widget at once as it comes on screen.
+   */
+  const [boxElement, setBoxElement] = useState<HTMLDivElement | null>(null);
+  const isOnScreen: boolean = useIsOnScreen(boxElement, {
+    isEnabled: !props.isPlayback,
+  });
+  const widgetRefreshTick: number | undefined = useWidgetRefreshTick({
+    refreshTick: props.refreshTick,
+    isOnScreen: isOnScreen,
+  });
 
   /*
    * Gone from the config under it: the settings preview of a widget that
@@ -921,10 +962,18 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       props.dashboardComponentHeightInPx,
     );
 
+    const hasQuickActions: boolean = Boolean(
+      props.onDuplicateWidgetClick || props.onDeleteWidgetClick,
+    );
+    const showQuickActions: boolean =
+      hasQuickActions && (showHandles || isQuickActionsFocused);
+
     return (
       <div
         data-testid={WIDGET_DRAG_BAR_TEST_ID}
-        className={`absolute top-0 left-0 right-0 z-20 flex items-center gap-1.5 px-2 pr-8 pointer-events-none border-b transition-colors ${
+        className={`absolute top-0 left-0 right-0 z-20 flex items-center gap-1.5 px-2 ${
+          showQuickActions ? "pr-24" : "pr-8"
+        } pointer-events-none border-b transition-colors ${
           showHandles
             ? "bg-indigo-50 border-indigo-200"
             : "bg-gray-50 border-gray-200"
@@ -968,27 +1017,94 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
 
     const editWidget: string =
       translator.translateText("Edit widget") || "Edit widget";
+    const duplicateWidget: string =
+      translator.translateText("Duplicate widget") || "Duplicate widget";
+    const deleteWidget: string =
+      translator.translateText("Delete widget") || "Delete widget";
+    const showQuickActions: boolean = showHandles || isQuickActionsFocused;
+
+    const stopDragPropagation: (
+      event: React.PointerEvent | React.MouseEvent,
+    ) => void = (event: React.PointerEvent | React.MouseEvent): void => {
+      // A press on an action button is not the start of a drag.
+      event.stopPropagation();
+    };
 
     return (
-      <button
-        type="button"
-        data-testid={WIDGET_EDIT_BUTTON_TEST_ID}
-        aria-label={editWidget}
-        title={editWidget}
-        className={`${WIDGET_EDIT_BUTTON_CLASS_NAME} ${
-          showHandles ? "opacity-100" : "opacity-75 hover:opacity-100"
-        }`}
-        onPointerDown={(event: React.PointerEvent) => {
-          // A press on the button is not the start of a drag.
-          event.stopPropagation();
+      <div
+        className="absolute right-1 top-0.5 z-30 flex items-center gap-1"
+        onFocus={() => {
+          setIsQuickActionsFocused(true);
         }}
-        onClick={(event: React.MouseEvent) => {
-          event.stopPropagation();
-          props.onClick();
+        onBlur={(event: React.FocusEvent<HTMLDivElement>) => {
+          if (
+            !event.currentTarget.contains(event.relatedTarget as Node | null)
+          ) {
+            setIsQuickActionsFocused(false);
+          }
         }}
       >
-        <Icon icon={IconProp.Settings} className="h-3.5 w-3.5" />
-      </button>
+        {props.onDuplicateWidgetClick && (
+          <Tooltip text="Duplicate widget">
+            <button
+              type="button"
+              data-testid={WIDGET_DUPLICATE_BUTTON_TEST_ID}
+              aria-label={duplicateWidget}
+              className={`${WIDGET_DUPLICATE_BUTTON_CLASS_NAME} ${
+                showQuickActions ? "opacity-100" : "opacity-0"
+              }`}
+              onPointerDown={stopDragPropagation}
+              onMouseDown={stopDragPropagation}
+              onClick={(event: React.MouseEvent) => {
+                event.stopPropagation();
+                props.onDuplicateWidgetClick?.();
+              }}
+            >
+              <Icon icon={IconProp.Copy} className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
+
+        {props.onDeleteWidgetClick && (
+          <Tooltip text="Delete widget">
+            <button
+              type="button"
+              data-testid={WIDGET_DELETE_BUTTON_TEST_ID}
+              aria-label={deleteWidget}
+              className={`${WIDGET_DELETE_BUTTON_CLASS_NAME} ${
+                showQuickActions ? "opacity-100" : "opacity-0"
+              }`}
+              onPointerDown={stopDragPropagation}
+              onMouseDown={stopDragPropagation}
+              onClick={(event: React.MouseEvent) => {
+                event.stopPropagation();
+                props.onDeleteWidgetClick?.();
+              }}
+            >
+              <Icon icon={IconProp.Trash} className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
+
+        <Tooltip text="Edit widget">
+          <button
+            type="button"
+            data-testid={WIDGET_EDIT_BUTTON_TEST_ID}
+            aria-label={editWidget}
+            className={`${WIDGET_EDIT_BUTTON_CLASS_NAME} ${
+              showHandles ? "opacity-100" : "opacity-75 hover:opacity-100"
+            }`}
+            onPointerDown={stopDragPropagation}
+            onMouseDown={stopDragPropagation}
+            onClick={(event: React.MouseEvent) => {
+              event.stopPropagation();
+              props.onClick();
+            }}
+          >
+            <Icon icon={IconProp.Settings} className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      </div>
     );
   };
 
@@ -1165,8 +1281,8 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
    * Each widget is drawn inside its own boundary, so one that throws shows
    * DashboardWidgetFallback in its own place and the rest of the board
    * stays (issue #4571). The boundary starts over when the widget's config
-   * changes (an edit), and on a refresh or a new time range, so a failure
-   * that came from one answer clears with the next.
+   * changes (an edit), and on a refresh that reaches the widget or a new
+   * time range, so a failure that came from one answer clears with the next.
    */
   const getWidgetContent: GetReactElementFunction = (): ReactElement => {
     if (!Widget) {
@@ -1185,7 +1301,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       <ContainedErrorBoundary
         resetKeys={[
           component,
-          props.refreshTick,
+          widgetRefreshTick,
           props.dashboardStartAndEndDate,
         ]}
         isCompact={isCompactFallback}
@@ -1213,6 +1329,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
           <DashboardWidgetPreviewProvider isPreview={Boolean(props.isPreview)}>
             <Widget
               {...props}
+              refreshTick={widgetRefreshTick}
               isEditMode={props.isEditMode}
               isSelected={props.isSelected}
               component={component}
@@ -1225,6 +1342,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
 
   return (
     <div
+      ref={setBoxElement}
       className={className}
       style={{
         boxShadow: cardShadow,

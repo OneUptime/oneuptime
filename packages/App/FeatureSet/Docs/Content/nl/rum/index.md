@@ -1,6 +1,6 @@
 # RUM – Overzicht
 
-Real User Monitoring (RUM) laat zien wat echte gebruikers in je web- en mobiele apps meemaken: paginaladingen, verzoeken, fouten en Core Web Vitals, gemeld door de app zelf in plaats van door een sonde. OneUptime brengt die telemetrie onder in een RUM-applicatie die je in grafieken kunt zetten, kunt doorzoeken en met meldingen kunt bewaken.
+Real User Monitoring (RUM) laat zien wat echte gebruikers in je web- en mobiele apps meemaken: paginaladingen, verzoeken, fouten en Core Web Vitals, gemeld door de app zelf in plaats van door een sonde. OneUptime brengt die telemetrie onder in een RUM-applicatie die je in grafieken kunt zetten, kunt doorzoeken en met waarschuwingen kunt bewaken.
 
 :::cards
 - [Zo werkt het](#zo-werkt-het): Eén OpenTelemetry-pipeline, bij aankomst als RUM ingedeeld.
@@ -27,7 +27,7 @@ flowchart TB
 
 - **Eén applicatie per app.** De identiteit is de `service.name` die je SDK meldt, en OneUptime maakt de applicatie aan bij de eerste batch telemetrie.
 - **Nooit dubbel geteld.** Clienttelemetrie hoort alleen bij de eigen RUM-applicatie; ze verschijnt niet ook als backend-service.
-- **Session Replay is een aparte, optionele laag.** Het heeft een eigen snippet en eigen privacy-instellingen: zie [Sessieherhaling](/docs/telemetry/session-replay).
+- **Session Replay is een aparte, optionele laag.** Het heeft een eigen snippet en eigen privacy-instellingen: zie [Sessieherhaling](/docs/telemetry/session-replay). Op OneUptime Cloud hebben deze laag en [Productanalyse](/docs/rum/product-analytics) het Growth-abonnement nodig.
 
 ## Waar je het vindt
 
@@ -36,7 +36,7 @@ Open **Producten → Bronnen → Real User Monitoring**. **Alle applicaties** to
 - **Instellingen**: **Eigenaarsregels**, **Labelregels** en de projectbrede schakelaar **Sessieherhaling**.
 - **Geavanceerd**: **Gearchiveerd**, de applicaties die je hebt gearchiveerd.
 
-Het zijmenu van een applicatie groepeert de pagina's zo; **Ontwikkelaars** en **Geavanceerd** staan eerst ingeklapt:
+Het zijmenu van een applicatie groepeert de pagina's zo. Alleen **Basis** en **Observability** staan eerst open. Alle andere secties staan eerst ingeklapt, en een sectie gaat vanzelf open wanneer je op een van haar pagina's bent:
 
 | Sectie | Pagina's |
 | --- | --- |
@@ -52,9 +52,10 @@ Het zijmenu van een applicatie groepeert de pagina's zo; **Ontwikkelaars** en **
 De meeste vragen van het type 'mijn app verschijnt niet' eindigen hier. Alles wat een **Browser**-sleutel verstuurt, is browser-RUM, en alles wat een **Mobiel**-sleutel verstuurt, is mobiele RUM, wat de resource ook zegt. Met elke andere sleutel beslist OneUptime voor elke batch telemetrie bij aankomst, op basis van de **resource-attributen**:
 
 1. Een batch waarvan de resource `browser.platform`, `browser.language` of een niet-lege `browser.brands` heeft, is **browser**-RUM.
-2. Anders is een batch met `device.id` of `device.model.identifier` **mobiele** RUM.
-3. Anders is een batch met `device.manufacturer` en zonder host-identiteit (`host.name`, `host.id` of `k8s.node.name`) ook **mobiele** RUM.
-4. Al het andere is een backend-service.
+2. Anders komt een batch met `iot.fleet.name` van een apparaat van die [IoT-vloot](/docs/telemetry/iot-devices) en niet van een mobiele app, wat er verder ook in staat.
+3. Anders is een batch met `device.id` of `device.model.identifier` **mobiele** RUM.
+4. Anders is een batch met `device.manufacturer` en zonder host-identiteit (`host.name`, `host.id` of `k8s.node.name`) ook **mobiele** RUM.
+5. Al het andere is een backend-service.
 
 Backend-SDK's stellen nooit `browser.*`, `device.id` of `device.model.identifier` in, dus dat zijn duidelijke signalen. `device.manufacturer` is de uitzondering: de inventaris van een host meldt daarmee ook het merk van een machine, dus het telt alleen op een resource zonder host-identiteit. Zie [Inventarisattributen](/docs/telemetry/host-otel-collector#inventarisattributen-ip-mac-serienummer-merk-model-firmware).
 

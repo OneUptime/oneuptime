@@ -26,7 +26,7 @@ Agenten venter aldri på en tilkobling fra OneUptime: den kontakter selv OneUpti
 ```mermaid title="Slik når en kommando ressursen din"
 flowchart TB
     A["OneUptime AI trenger<br/>en kommando"] --> Q["OneUptime kontrollerer<br/>og setter den i kø"]
-    Q --> G["Agenten ber om arbeid<br/>hvert 3. sekund"]
+    Q --> G["Agenten venter på<br/>arbeid og tar det"]
     G --> C{"Tillater agentens egen<br/>policy det?"}
     C -->|"ja"| R["Den kjører programmet<br/>med sin egen<br/>påloggingsinformasjon"]
     C -->|"nei"| X["Avvist før noe<br/>kjører"]
@@ -93,7 +93,7 @@ På en skykonto viser `cloud whoami` kontoen Sky-AI-agenten handler i og hvem de
 
 ## Installer en AI-agent
 
-Hver ressurs-AI-agent er det samme imaget, `oneuptime/resource-ai-agent:release`. Ved siden av en collector eller på en vert trenger den ingenting i dashbordet: så snart den kjører, registrerer den seg hos OneUptime og dukker opp på ressursens AI-agent-side innen ett minutt. Agenten for en skykonto kjører i kontoen, fra én kommando som kontoens side skriver for den (se [I en skykonto](#i-en-skykonto)).
+Hver ressurs-AI-agent er det samme imaget, `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`. Ved siden av en collector eller på en vert trenger den ingenting i dashbordet: så snart den kjører, registrerer den seg hos OneUptime og dukker opp på ressursens AI-agent-side innen ett minutt. Agenten for en skykonto kjører i kontoen, fra én kommando som kontoens side skriver for den (se [I en skykonto](#i-en-skykonto)).
 
 ### Ved siden av en collector
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` må være navnet Docker-agenten rapporterer. Installasjonsprogrammene for Docker og Podman tar `--no-ai-agent` (eller `ONEUPTIME_INSTALL_AI_AGENT=false`) for å utelate AI-agenten, og det gjør også Docker Swarm-installasjonsprogrammet. For å kjøre en collector uten den senere, sletter du AI-agent-tjenesten dens fra `docker-compose.yml`, eller fjerner containeren dens med `docker rm -f`.
@@ -180,7 +180,7 @@ Agenten registrerer seg med **den samme identiteten som collectoren rapporterer*
 
 Hvis collectoren fortsatt bruker standardnavnet sitt (`docker-host`, `podman-host`, `docker-swarm`, `proxmox-cluster`, `vmware-vcenter`, `ceph`, `openstack`), rapporterer hver ressurs som er installert med den standarden, til den samme ressursen i OneUptime, og kommandoer for den kan nå hvilken som helst av dem. Agenten advarer om dette i loggen sin; gi hver ressurs et unikt navn, både på collectoren og på agenten.
 
-Den autentiserer seg med den første som er satt av `ONEUPTIME_AI_AGENT_KEY`, `ONEUPTIME_INGESTION_KEY`, `ONEUPTIME_API_KEY`, `ONEUPTIME_TELEMETRY_INGESTION_KEY` og `ONEUPTIME_SERVICE_TOKEN` (en sky-AI-agents egen nøkkel, som oppsettkommandoen setter, ellers prosjektets telemetri-inntaksnøkkel, som collectorene allerede setter) og får sin egen nøkkel. Alle kallene dens er HTTPS-`POST`-er til `<ONEUPTIME_URL>/resource-ai-agent-ingest/…`: den registrerer seg én gang ved oppstart, sender et heartbeat hvert 30. sekund (den regnes som tilkoblet i 5 minutter etter det siste), ber om arbeid hvert 3. sekund og melder seg av når den stopper. En annen agent med samme identitet avvises så lenge den første er tilkoblet: en container som stopper ryddig, melder seg av, slik at erstatningen slippes inn med en gang, og etter et krasj eller en kill tar erstatningen over så snart den gamle ikke har sendt noe på 40 sekunder etter den første avvisningen. Avvises den fortsatt etter 10 minutter, bruker en annen aktiv agent samme identitet: agenten logger en feil som sier det, og spør bare hvert 5. minutt til du gir hver ressurs sitt eget navn eller stopper den andre agenten. Et prosjekt har plass til høyst 250 ressurs-AI-agenter, og høyst 30 nye registrerer seg per time. Når de 250 er nådd, fjernes agenter som ikke har latt høre fra seg på 7 dager, for å gi plass til en ny (ressursen beholder KI-innstillingene sine, og en slik agent som kommer tilbake, registrerer seg ganske enkelt på nytt).
+Den autentiserer seg med den første som er satt av `ONEUPTIME_AI_AGENT_KEY`, `ONEUPTIME_INGESTION_KEY`, `ONEUPTIME_API_KEY`, `ONEUPTIME_TELEMETRY_INGESTION_KEY` og `ONEUPTIME_SERVICE_TOKEN` (en sky-AI-agents egen nøkkel, som oppsettkommandoen setter, ellers prosjektets telemetri-inntaksnøkkel, som collectorene allerede setter) og får sin egen nøkkel. Alle kallene dens er HTTPS-`POST`-er til `<ONEUPTIME_URL>/resource-ai-agent-ingest/…`: den registrerer seg én gang ved oppstart, sender et heartbeat hvert 30. sekund (den regnes som tilkoblet i 5 minutter etter det siste), ber om arbeid og venter på det (OneUptime holder hver forespørsel i opptil 25 sekunder og svarer så snart en kommando settes i kø for agenten, så en ledig agent spør omtrent to ganger i minuttet; bak en proxy som lukker forespørsler tidligere, venter agenten kortere eller spør hvert 3. sekund) og melder seg av når den stopper. En annen agent med samme identitet avvises så lenge den første er tilkoblet: en container som stopper ryddig, melder seg av, slik at erstatningen slippes inn med en gang, og etter et krasj eller en kill tar erstatningen over så snart den gamle ikke har sendt noe på 40 sekunder etter den første avvisningen. Avvises den fortsatt etter 10 minutter, bruker en annen aktiv agent samme identitet: agenten logger en feil som sier det, og spør bare hvert 5. minutt til du gir hver ressurs sitt eget navn eller stopper den andre agenten. Et prosjekt har plass til høyst 250 ressurs-AI-agenter, og høyst 30 nye registrerer seg per time. Når de 250 er nådd, fjernes agenter som ikke har latt høre fra seg på 7 dager, for å gi plass til en ny (ressursen beholder KI-innstillingene sine, og en slik agent som kommer tilbake, registrerer seg ganske enkelt på nytt).
 
 **Undersøkelse** er slått på for hver ressurs fra starten, så OneUptime AI undersøker med agenten så snart den kobler til. Utover det er det KI-en kan gjøre på ressursen, agentens egen innstilling (se [Hva KI-en kan gjøre, satt av agenten](#hva-ki-en-kan-gjøre-satt-av-agenten)). En agent som ikke nevner noen av de to innstillingene, bruker standardene sine: den slår på **undersøkelse** for ressursen sin og setter, hvis den tillater skriving (`ONEUPTIME_AI_ALLOW_WRITES=true`), **Rettelser** til **Be om godkjenning**, ellers til **Av**. Standardene gjelder bare for en ressurs der ingen har valgt KI-innstillingene på AI-agentens side: innstillinger noen har lagret der, forblir som de er til agentens konfigurasjon nevner dem, så en ressurs der noen har slått av **Undersøke**-bryteren, forblir av. En agent som er eldre enn disse innstillingene, rapporterer ingen av dem, og AI-agentens side setter dem som før.
 
@@ -466,6 +466,8 @@ Units navngis med fullt navn: `systemctl restart nginx` starter `nginx.service` 
 
 ### Rettelser på skykontoer
 
+**Miljø** i en kontos **Innstillinger** avgjør ikke hvordan rettelser kjører: det holder bare tilbake [tidsplaner utenfor arbeidstid](/docs/telemetry/cloud-costs#tidsplaner-utenfor-arbeidstid) og [AI-regler for besparelser](/docs/telemetry/cloud-costs#ai-regler-for-besparelser). En konto som er merket som **Produksjon**, får rettelsene sine slik siden **AI-agent** sier. Skal en person godkjenne hver av dem, velger du **Be om godkjenning** der.
+
 En endring navngir én ressurs med ID-en, slik en lesing gjør, og kjører bare på en ressurs som kontoens inventar lister, så OneUptime AI endrer aldri noe OneUptime ikke vet at finnes. Før agenten gjør en endring, leser den verdien endringen erstatter, for eksempel antallet før en skalering eller versjonen før en tilbakerulling, og OneUptime skriver angringen av endringen ut fra den verdien, så en rettelse som ikke hjalp, settes nøyaktig tilbake. En ressurs der taggene sier at kode erklærer den (en CloudFormation-stakk, Terraform, Pulumi og lignende), får bare rettelsen sin foreslått for godkjenning, i alle moduser, fordi neste apply ville sette den gamle verdien tilbake; planen navngir koden som eier den. Nivået til en endring avhenger av hvilken type ressurs den endrer:
 
 | Endring | AWS | Azure | Google Cloud |
@@ -643,7 +645,7 @@ En manglende innstilling får ikke agenten til å krasje: den holder seg oppe og
 | En rettelse som ble avvist som `outside the targets`, eller fordi agenten beskytter et mål (`protects`) | Juster `ONEUPTIME_AI_WRITE_TARGETS` eller `ONEUPTIME_AI_PROTECTED_TARGETS`, eller overlat den endringen til et menneske. |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | Agenten og OneUptime kjører forskjellige versjoner: kjør den versjonen av agentens image som passer til serveren din. |
 | `pipes and redirects are not supported; run one command` | Forventet: kommandoer kjører aldri gjennom et skall. Avvisningen ber OneUptime AI kjøre én kommando om gangen. |
-| `Killed (timeout …)` | Ressursen svarte ikke i tide; helt uten utdata kan ikke agenten nå den: sjekk nettverket mellom dem. |
+| `Killed (timeout …)` | Ressursen svarte ikke i tide; helt uten utdata kan ikke agenten nå den: sjekk nettverket mellom dem. En endring kan fortsatt bli utført: meldingen sier hvordan du sjekker det. |
 | En feil fra Proxmox, vCenter, Ceph eller databasen som sier at en rettighet, rolle eller cap mangler | Påloggingsinformasjonen er den harde grensen: gi det meldingen nevner (se [Påloggingsinformasjon og minste rettighet](#påloggingsinformasjon-og-minste-rettighet)), eller overlat den endringen til et menneske. |
 | Agenten til en XCP-ng-pool kjører ingenting fordi lesetokenet tilhører en Xen Orchestra-administrator (`belongs to a Xen Orchestra administrator`) eller en bruker med roller som tillater endringer | Gi brukeren av tokenet en kopi av den innebygde rollen **Read only** og ingenting annet. Rettelser bruker `ONEUPTIME_AI_XO_WRITE_TOKEN`, et token fra en annen bruker. |
 | Agenten til en XCP-ng-pool når ikke Xen Orchestra fordi sertifikatet ikke nevner noen adresse (`the certificate names no address`) | Xen Orchestra bruker sertifikatet det laget for seg selv, som ingen TLS-klient kan kontrollere, festet eller ikke: gi det et som nevner adressen ([Sertifikatet til Xen Orchestra](/docs/telemetry/xcp-ng#sertifikatet-til-xen-orchestra)), og kjør `install.sh` for XCP-ng-agenten på nytt. |

@@ -72,7 +72,7 @@ At starte en kørsel kræver Projektejer, Projektadministrator, Projektmedlem, R
 - **Godkendt af** på et trin, der ventede på godkendelse, når det har kørt.
 - Mens kørslen holder pause, **Spring over** på senere automatiserede trin, der ikke kræver godkendelse.
 
-Mens kørslen er i gang, opdaterer siden sig selv hvert 30. sekund. Klik på **Opdater** for at se den nyeste tilstand med det samme.
+Mens kørslen er i gang, opdaterer siden sig selv hvert 2. sekund, mens trin kører, og hvert 15. sekund, mens den venter på et manuelt trin eller en godkendelse. Klik på **Opdater** for at se den nyeste tilstand med det samme.
 
 ## Fuldfør, godkend og spring trin over
 

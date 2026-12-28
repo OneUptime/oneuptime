@@ -1,0 +1,168 @@
+<%#
+  Unified cross-signal observability in the Dashboard's Trace Details view:
+  the slow POST /api/v1/checkout trace, its waterfall spotlighting the 1.94s
+  pg.pool.connect stall, and the Related signals card showing correlated logs,
+  metrics and AI root-cause context for the same trace.
+-%>
+<%
+  const traceSpans = [
+    { depth: 0, color: 'bg-indigo-500', service: 'api-gateway', name: 'POST /api/v1/checkout', start: 0, width: 100, duration: '2.31 s', slow: false },
+    { depth: 1, color: 'bg-emerald-500', service: 'checkout-api', name: 'POST /orders', start: 1.5, width: 97, duration: '2.24 s', slow: false },
+    { depth: 2, color: 'bg-amber-500', service: 'orders-db', name: 'pg.pool.connect', start: 2.5, width: 84, duration: '1.94 s', slow: true },
+    { depth: 2, color: 'bg-emerald-500', service: 'orders-db', name: 'SELECT cart_items', start: 87.5, width: 0.9, duration: '9 ms', slow: false },
+    { depth: 2, color: 'bg-pink-500', service: 'inventory-svc', name: 'POST /reserve', start: 89.5, width: 4.5, duration: '96 ms', slow: false },
+  ];
+
+  const indents = ['pl-0', 'pl-3', 'pl-6'];
+
+  const labelStyle = function (span) {
+    const end = span.start + span.width;
+    if (span.width > 50) {
+      return 'right: ' + (100 - end + 1) + '%; color: #fff;';
+    }
+    if (end > 78) {
+      return 'right: calc(' + (100 - span.start) + '% + 6px);';
+    }
+    return 'left: calc(' + end + '% + 6px);';
+  };
+
+  const correlatedLogs = [
+    { time: '17:52:14.812', level: 'ERROR', pill: 'bg-red-50 text-red-700 ring-red-200', row: 'bg-red-50/40', msg: 'pg.pool.connect timeout waiting for idle slot (10/10)' },
+    { time: '17:52:14.904', level: 'WARN', pill: 'bg-amber-50 text-amber-700 ring-amber-200', row: '', msg: 'checkout-api p95 exceeded 2000ms threshold' },
+    { time: '17:51:42.108', level: 'INFO', pill: 'bg-sky-50 text-sky-700 ring-sky-200', row: '', msg: 'release 2026.09.14-2 started with DB_POOL_MAX=10' },
+  ];
+-%>
+<div role="img" aria-label="Unified cross-signal observability in OneUptime Trace Details for POST /api/v1/checkout taking 2.31 seconds across 24 spans, 4 services and 2 errors. The waterfall highlights pg.pool.connect taking 1.94 seconds before SELECT cart_items and inventory-svc POST /reserve run quickly. Below, the Related signals card displays correlated logs for the exact same trace ID alongside correlated metrics showing http.server.request.duration p95 spiking to 2.35 s, db.client.connections.usage pinned at 10 of 10, and OneUptime AI linking the root cause to incident INC-1042.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Traces <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="text-gray-700">Trace Details</span></div>
+
+      <!-- Trace header -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-start justify-between gap-3 px-4 py-3">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="rounded-md border border-gray-200 px-1.5 py-0.5 text-[10px] text-gray-600">Server</span>
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 px-1.5 py-0.5 text-[10px] text-gray-700"><span class="h-1.5 w-1.5 rounded-full bg-indigo-500"></span>api-gateway</span>
+              <span class="rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">Slow</span>
+              <span class="rounded-md bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-700 ring-1 ring-inset ring-red-200">2 errors</span>
+            </div>
+            <p class="mt-1.5 text-[15px] font-semibold text-gray-950">POST /api/v1/checkout</p>
+            <p class="mt-0.5 font-mono text-[10px] text-gray-500">Trace 4bf92f35…0e4736 · started 3 minutes ago · v2026.09.14-2</p>
+          </div>
+          <span class="inline-flex flex-none items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1.5 text-[11px] font-medium text-white shadow-sm">
+            <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" /></svg>
+            Fix with AI
+          </span>
+        </div>
+        <div class="grid grid-cols-4 divide-x divide-gray-100 border-t border-gray-100">
+          <div class="px-4 py-2"><p class="text-[9.5px] uppercase tracking-wider text-gray-500">Duration</p><p class="mt-0.5 text-[14px] font-semibold tabular-nums text-amber-700">2.31 s</p></div>
+          <div class="px-4 py-2"><p class="text-[9.5px] uppercase tracking-wider text-gray-500">Spans</p><p class="mt-0.5 text-[14px] font-semibold tabular-nums text-gray-950">24</p></div>
+          <div class="px-4 py-2"><p class="text-[9.5px] uppercase tracking-wider text-gray-500">Services</p><p class="mt-0.5 text-[14px] font-semibold tabular-nums text-gray-950">4</p></div>
+          <div class="px-4 py-2"><p class="text-[9.5px] uppercase tracking-wider text-gray-500">Errors</p><p class="mt-0.5 text-[14px] font-semibold tabular-nums text-red-600">2</p></div>
+        </div>
+      </div>
+
+      <!-- Compact Waterfall -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between border-b border-gray-100 px-3 py-1.5 text-[10.5px]">
+          <div class="flex items-center gap-1.5">
+            <span class="rounded-md bg-gray-100 px-2 py-0.5 font-medium text-gray-900">Waterfall</span>
+            <span class="px-2 py-0.5 text-gray-500">Flame graph</span>
+            <span class="px-2 py-0.5 text-gray-500">Service map</span>
+          </div>
+          <span class="font-mono text-[9.5px] text-gray-400">0s · 0.5s · 1.0s · 1.5s · 2.31s</span>
+        </div>
+        <% traceSpans.forEach(function (span) { -%>
+        <div class="grid grid-cols-[14rem_1fr] border-b border-gray-100/80 text-[10.5px] last:border-b-0 <%= span.slow ? 'bg-amber-50/70' : '' %>">
+          <span class="flex min-w-0 items-center gap-1.5 truncate px-3 py-1.5 <%= indents[span.depth] %>">
+            <span class="h-2 w-2 flex-none rounded-[2px] <%= span.color %>"></span>
+            <span class="flex-none text-gray-400"><%= span.service %></span>
+            <span class="truncate text-gray-800 <%= span.slow ? 'font-semibold text-gray-950' : '' %>"><%= span.name %></span>
+          </span>
+          <span class="relative border-l border-gray-100">
+            <span class="absolute top-1/2 h-2.5 -translate-y-1/2 rounded-[2px] <%= span.color %>" style="left: <%= span.start %>%; width: max(<%= span.width %>%, 3px);"></span>
+            <span class="absolute top-1/2 -translate-y-1/2 whitespace-nowrap font-mono text-[9.5px] <%= span.slow ? 'font-semibold text-amber-700' : 'text-gray-500' %>" style="<%= labelStyle(span) %>"><%= span.duration %></span>
+          </span>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Related signals -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Related signals</p>
+            <p class="text-[10px] text-gray-500">Logs, exceptions, metrics and profiles recorded during this trace.</p>
+          </div>
+          <div class="flex items-center gap-1 text-[10.5px]">
+            <span class="rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">Logs (6)</span>
+            <span class="rounded-md px-2 py-0.5 text-gray-500">Exceptions (1)</span>
+            <span class="rounded-md px-2 py-0.5 text-gray-500">Metrics (3)</span>
+            <span class="rounded-md px-2 py-0.5 text-gray-500">Profile samples</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 divide-x divide-gray-100">
+          <!-- Left: Correlated Logs -->
+          <div class="p-3">
+            <div class="mb-2 flex items-center justify-between text-[10px]">
+              <span class="font-semibold uppercase tracking-wider text-gray-500">Correlated Logs</span>
+              <span class="font-mono text-gray-400">trace_id=4bf92f35</span>
+            </div>
+            <div class="divide-y divide-gray-100 overflow-hidden rounded-lg border border-gray-100">
+              <% correlatedLogs.forEach(function (log) { -%>
+              <div class="px-2.5 py-2 <%= log.row %>">
+                <div class="flex items-center gap-1.5">
+                  <span class="font-mono text-[9.5px] text-gray-400"><%= log.time %></span>
+                  <span class="rounded px-1 py-0.5 font-mono text-[8.5px] font-semibold ring-1 ring-inset <%= log.pill %>"><%= log.level %></span>
+                </div>
+                <p class="mt-1 truncate font-mono text-[10px] text-gray-800"><%= log.msg %></p>
+              </div>
+              <% }); -%>
+            </div>
+          </div>
+
+          <!-- Right: Correlated Metrics + AI -->
+          <div class="flex flex-col justify-between gap-2.5 p-3">
+            <div>
+              <div class="flex items-center justify-between text-[10px]">
+                <span class="font-semibold uppercase tracking-wider text-gray-500">Correlated Metrics</span>
+                <span class="font-mono font-semibold text-amber-700">p95: 2.35 s</span>
+              </div>
+              <p class="mt-0.5 font-mono text-[10px] text-gray-600">http.server.request.duration</p>
+              <svg class="mt-1.5 h-[54px] w-full" viewBox="0 0 260 54" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="mockObsLatGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" style="stop-color:#f59e0b;stop-opacity:0.24" />
+                    <stop offset="100%" style="stop-color:#f59e0b;stop-opacity:0" />
+                  </linearGradient>
+                </defs>
+                <line x1="0" y1="18" x2="260" y2="18" stroke="#f3f4f6" stroke-width="1" />
+                <line x1="0" y1="36" x2="260" y2="36" stroke="#f3f4f6" stroke-width="1" />
+                <path d="M0,44 L30,45 L60,43 L90,44 L120,42 L150,43 L175,28 L195,12 L220,8 L240,10 L260,9 L260,54 L0,54 Z" fill="url(#mockObsLatGrad)" />
+                <polyline fill="none" stroke="#f59e0b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,44 30,45 60,43 90,44 120,42 150,43 175,28 195,12 220,8 240,10 260,9" />
+              </svg>
+              <div class="mt-2 rounded-lg border border-gray-100 bg-gray-50/80 px-2.5 py-1.5">
+                <div class="flex items-center justify-between text-[10px]">
+                  <span class="font-mono text-gray-700">db.client.connections.usage</span>
+                  <span class="font-mono font-semibold text-red-600">10/10 pinned</span>
+                </div>
+                <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-200">
+                  <div class="h-full w-full rounded-full bg-red-500"></div>
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 rounded-lg bg-indigo-50/80 px-2.5 py-2 ring-1 ring-inset ring-indigo-200">
+              <span class="flex h-5 w-5 flex-none items-center justify-center rounded-md bg-indigo-600 text-white">
+                <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" /></svg>
+              </span>
+              <p class="min-w-0 truncate text-[10.5px] font-medium text-indigo-950">OneUptime AI: Root cause linked to <span class="font-mono font-semibold text-indigo-700">INC-1042</span></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

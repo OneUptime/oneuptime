@@ -63,7 +63,7 @@ Cada fila lleva `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneupti
 
 ## Tablas sin uso
 
-Cada motor que cuenta lecturas dice cuándo se leyó por última vez cada tabla: los escaneos de PostgreSQL, el performance_schema de MySQL, las búsquedas, escaneos y lookups de SQL Server, y el historial de consultas de Redshift, ClickHouse y Databricks. También cuenta una lectura vista en los spans de base de datos de tus servicios.
+Cada motor que cuenta lecturas dice cuándo se leyó por última vez cada tabla: los escaneos de PostgreSQL, el performance_schema de MySQL, las búsquedas, escaneos y lookups de SQL Server, y el historial de consultas de Redshift, ClickHouse y Databricks. También cuenta una lectura vista en los spans de base de datos de tus servicios. Las muestras que Seguridad de datos toma de una tabla no cuentan.
 
 **Tablas sin uso** enumera las tablas que nadie ha leído en 90 días, de la más grande a la más pequeña, con la última vez que se escribió cada una: una tabla que se sigue escribiendo pero nunca se lee cuesta sus escrituras y su almacenamiento. Un contador a 0 en la primera recopilación de una tabla significa que no se ha leído desde que empezaron las estadísticas del motor, así que una tabla sin uso aparece como sin uso desde el principio.
 
@@ -87,7 +87,7 @@ La pestaña **Propietarios** de una tabla indica las personas y los equipos a lo
 
 No deberías tener que hacerlo cientos de veces. Las **Reglas del propietario** y las **Reglas de etiquetas** se aplican a cada tabla cuando aparece por primera vez, según sus etiquetas, o según una expresión regular sobre su nombre, esquema o base de datos: todo lo que esté en `finance` va al equipo de finanzas, y todo lo que se llame `*_pii` recibe una etiqueta.
 
-Un permiso limitado a `Owned` solo alcanza las tablas de las que son propietarios su titular o sus equipos, con sus comprobaciones, su actividad y los problemas notificados. Ser propietario de una base de datos no te hace propietario de sus tablas: usa una regla de propietarios para asignar una base de datos entera a un equipo. La **Vista general**, **Problemas** y el número junto a **Vista general** cuentan y listan solo las tablas a las que llega ese permiso, como hacen **Tablas** y **Comprobaciones**.
+Un permiso limitado a `Owned` solo alcanza las tablas de las que son propietarios su titular o sus equipos, con sus comprobaciones, su actividad y los problemas notificados. Ser propietario de una base de datos no te hace propietario de sus tablas: usa una regla de propietarios para asignar una base de datos entera a un equipo. Un permiso limitado a `Owned` o a etiquetas alcanza las bases de datos que tienen alguna tabla a la que llega: son las que lista, abre, recopila, deja de vigilar y cambia, y cualquier otra responde como una base de datos que el proyecto no tiene. Quitar o eliminar una base de datos se lleva todas sus tablas, así que hace falta un permiso que las alcance todas. La **Vista general**, **Problemas** y el número junto a **Vista general** cuentan y listan solo las tablas a las que llega ese permiso, como hacen **Tablas** y **Comprobaciones**.
 
 ## Cuando se abre una alerta
 

@@ -1,0 +1,168 @@
+# No Kubernetes service-link variables in OneUptime's own pods (#12961).
+#
+# For every Service in a namespace, Kubernetes gives each pod there
+# <SERVICE>_PORT=tcp://<address>:<port>, unless the pod sets
+# enableServiceLinks: false. REDIS_PORT, VALKEY_PORT, DATABASE_PORT,
+# CLICKHOUSE_PORT, APP_PORT and HOME_PORT are also OneUptime's settings, so a
+# Service called redis next to a probe stopped it at start with "Invalid
+# number: NaN" (#1720). No OneUptime pod reads a service-link variable:
+# each is given its datastores' addresses by name.
+suite: OneUptime's pods get no service-link variables
+release:
+  name: ou
+  namespace: oneuptime
+set:
+  home:
+    enabled: true
+  worker:
+    enabled: true
+  telemetryWriter:
+    enabled: true
+  ingest:
+    enabled: true
+  testServer:
+    enabled: true
+  cronJobs:
+    e2e:
+      enabled: true
+  encryptionSecretRotation:
+    runJob: true
+    previousSecret:
+      existingSecret:
+        name: oneuptime-encryption-secret-previous
+        passwordKey: encryption-secret
+tests:
+  - it: the probe's pods, which run beside people's own applications
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: every probe's pods, not only the first
+    template: templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      # Only this probe, so its Deployment is the one there is.
+      probes.one.enabled: false
+      probes.eu-west:
+        name: eu-west
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the app's pods
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the worker's pods
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the ingest pods
+    template: templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the telemetry writer's pods
+    template: templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the home pods
+    template: templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the nginx pods
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the global runner's pods
+    template: templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the test server's pods
+    template: templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the migration Job's pod
+    template: templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the encryption secret rotation Job's pod
+    template: templates/rotate-encryption-secret-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+
+  - it: the end-to-end CronJob's pods
+    template: templates/e2e-cron.yml
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.enableServiceLinks
+          value: false

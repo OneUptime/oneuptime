@@ -3,6 +3,7 @@ import { isOpenStackCountable } from "Common/Types/OpenStack/OpenStackCounts";
 import { OpenStackResourceKind } from "Common/Types/OpenStack/OpenStackResourceKind";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   InstallScriptEntry,
   InstallScriptName,
@@ -436,8 +437,9 @@ describe("every page of this merge is mounted, and nothing else is", () => {
       path.join(DASHBOARD_SRC, "App.tsx"),
     );
 
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(readSource("App.tsx"))).toContain(
-      'lazy(()=>{returnimport("./Routes/OpenStackRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/OpenStackRoutes",()=>{returnimport("./Routes/OpenStackRoutes");});})',
     );
     expect(routesAt(routes, routeMapPath("OPENSTACK_ROOT"))).toEqual([
       {
@@ -809,16 +811,18 @@ describe("the locale keys", () => {
     );
   });
 
-  test("the keys sit after VMware's, which stay right after Proxmox's", () => {
-    const lines: Array<string> = fs
-      .readFileSync(path.join(LOCALES_DIR, "en.json"), "utf8")
-      .split("\n");
-    const vmware: number = lines.findIndex((line: string): boolean => {
-      return line.includes('"vmwareDescription":');
-    });
+  /*
+   * The Dashboard's locale files keep their keys sorted (#13335), so the
+   * entry's two keys sit side by side, in their sorted place among the
+   * other products'.
+   */
+  test("the keys sit together, in their sorted place among the products'", () => {
+    const keys: Array<string> = Object.keys(items);
 
-    expect(lines[vmware + 1]).toContain('"openstackTitle": "OpenStack"');
-    expect(lines[vmware + 2]).toContain('"openstackDescription":');
+    expect(keys[keys.indexOf("openstackDescription") + 1]).toBe(
+      "openstackTitle",
+    );
+    expect(keys).toEqual([...keys].sort());
   });
 });
 
@@ -1212,8 +1216,12 @@ describe("the inventory lists read on the server", () => {
       stripComments(readSource("Pages", "OpenStack", "View", "Index.tsx")),
     );
 
+    /*
+     * A promise since #12426: the minute's refresh waits for the reads it
+     * started before it reads again.
+     */
     expect(code).toContain(
-      "constloadReads:()=>void=():void=>{if(!isConnectedRef.current){",
+      "constloadReads:PromiseVoidFunction=async():Promise<void>=>{if(!isConnectedRef.current){",
     );
   });
 
@@ -1235,25 +1243,22 @@ describe("the inventory lists read on the server", () => {
   ])(
     "the Overview's read of %s is one the server answers, for a region when it's given one",
     (route: string, reader: string) => {
-      const api: string = fs.readFileSync(
+      const api: string = readRustModuleSource(
         path.join(
           REPO_ROOT,
-          "packages",
-          "Common",
-          "Server",
-          "API",
-          "OpenStackResourceAPI.ts",
+          "rust",
+          "crates",
+          "ou-domain-core",
+          "src",
+          "network_inventory",
         ),
-        "utf8",
       );
 
       expect(readSource("Pages", "OpenStack", "Utils", reader)).toContain(
         `/openstack-resource/${route}/`,
       );
-      // Registered by name, or at the head of a path of its own.
-      expect(stripComments(api)).toMatch(
-        new RegExp(`"${route}"|/${route}/:cloudId`),
-      );
+      expect(api).toContain(`"${route}"`);
+      expect(api).toContain('"/openstack-resource/{action}/{{cloudId}}"');
     },
   );
 
@@ -1378,6 +1383,13 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
     for (const match of compose.matchAll(/\$\{([A-Z_]+)[:}-]/g)) {
       // Silent backwards-compatible fallback for ONEUPTIME_INGESTION_KEY (#11671).
       if (match[1] === "ONEUPTIME_TELEMETRY_INGESTION_KEY") {
+        continue;
+      }
+      /*
+       * Pinned automatically by install.sh from /api/version and emitted in the
+       * guide's .env snippet when serverVersion is a release (#13276).
+       */
+      if (match[1] === "ONEUPTIME_AI_AGENT_IMAGE_TAG") {
         continue;
       }
       names.add(match[1] as string);

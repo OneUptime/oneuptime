@@ -1,0 +1,39 @@
+{{> Start this}}
+
+{{> Logo this}}
+
+{{!--
+  Sent to an account's address after somebody signed in with nothing but its
+  password, from a kind of device or from a country that none of the sessions
+  kept of the account was signed in to from (#14905). A stolen password opens
+  an account as its owner's does, and this is how the owner hears of it: one
+  email per new browser or country.
+
+  It says when, in the reader's time zone, and from where (the rows of
+  Partials/RequestOriginFields.hbs, which show only what is known), and what
+  to do if it was not them: a new password, which signs every device out.
+
+  The product's name goes into a sentence through tt and ttHtml; the time is
+  a value. Everything else is OneUptime's own words, in the reader's language.
+--}}
+
+{{> EmailTitle title=(tt "New sign-in to your {{product}} account" product=(brandName)) }}
+
+{{> InfoBlock info=(ttHtml "Someone signed in to your {{product}} account with your password, from a device or a country it has not been used from lately." product=(brandName))}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title=(t "Signed in at:") plainText=signedInAt }}
+{{> RequestOriginFields this }}
+{{> DetailBoxEnd this }}
+
+{{> InfoBlock info=(tHtml "If this was you, there is nothing else to do.")}}
+
+{{> InfoBlock info=(tHtml "If this was not you, someone else knows your password. Reset it now: a new password signs every device out of your account.")}}
+
+{{> ButtonBlock buttonText=(t "Reset your password") buttonUrl=forgotPasswordUrl }}
+
+{{> SupportBlock this}}
+
+{{> Footer this}}
+
+{{> End this}}

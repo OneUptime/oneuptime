@@ -86,6 +86,7 @@ import {
   getFeedClock,
 } from "Common/UI/Components/Feed/FeedTime";
 import Icon from "Common/UI/Components/Icon/Icon";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -175,6 +176,9 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
     useState<SecurityPlaybookRunStatus | null>(null);
   // Bumped to read that run again while it is still going.
   const [suggestedRunCheck, setSuggestedRunCheck] = useState<number>(0);
+  // A read of that run is on its way: the next bump waits for it to land.
+  const isReadingSuggestedRunRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
   const [focusRequest, setFocusRequest] = useState<EvidenceFocusRequest | null>(
     null,
   );
@@ -238,22 +242,18 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
     void load();
   }, [isAiOffered, load, result.triagedAt?.getTime()]);
 
-  // Poll while a triage is on its way.
+  /*
+   * While a triage is on its way, it is read again every 3 seconds - paused
+   * while the tab is hidden, and read once on coming back (#12692). A read
+   * still on its way is left to land; the one that finds the triage settled
+   * reads the case again (onTriaged), once.
+   */
   const isOnItsWay: boolean = isTriageOnItsWay(status);
 
-  useEffect(() => {
-    if (!isAiOffered || !isOnItsWay) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void load();
-    }, SECURITY_CASE_AI_POLL_INTERVAL_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [isAiOffered, isOnItsWay, load]);
+  useVisibilityAwareInterval(
+    load,
+    isAiOffered && isOnItsWay ? SECURITY_CASE_AI_POLL_INTERVAL_MS : null,
+  );
 
   // The suggested playbook's name, read with the viewer's permissions.
   useEffect(() => {
@@ -314,6 +314,8 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
 
     let isCurrent: boolean = true;
 
+    isReadingSuggestedRunRef.current = true;
+
     ModelAPI.getList<SecurityPlaybookRun>({
       modelType: SecurityPlaybookRun,
       query: {
@@ -337,10 +339,16 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
         if (isCurrent) {
           setSuggestedPlaybookRun(null);
         }
+      })
+      .finally(() => {
+        if (isCurrent) {
+          isReadingSuggestedRunRef.current = false;
+        }
       });
 
     return () => {
       isCurrent = false;
+      isReadingSuggestedRunRef.current = false;
     };
   }, [
     isAiOffered,
@@ -350,21 +358,24 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
     suggestedRunCheck,
   ]);
 
-  useEffect(() => {
-    if (!suggestedPlaybookRun) {
-      return;
-    }
+  /*
+   * While that run is going, it is read again every few seconds (a bump of
+   * suggestedRunCheck reads it, above) - paused while the tab is hidden, and
+   * read once on coming back (#12692). A read still on its way is left to
+   * land: a bump would drop it and ask again.
+   */
+  useVisibilityAwareInterval(
+    (): void => {
+      if (isReadingSuggestedRunRef.current) {
+        return;
+      }
 
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
       setSuggestedRunCheck((count: number): number => {
         return count + 1;
       });
-    }, RUN_POLL_INTERVAL_IN_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [suggestedPlaybookRun]);
+    },
+    suggestedPlaybookRun ? RUN_POLL_INTERVAL_IN_MS : null,
+  );
 
   /*
    * The report as drawn: without the runner's own heads-up about text

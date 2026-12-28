@@ -623,3 +623,149 @@ describe("Monitor view layout - refreshing the header from the page", () => {
     expect(pageMounts).toEqual([MONITOR_A]);
   });
 });
+
+/*
+ * Each of the monitor's pages downloads when it is first opened (#12616).
+ * Until it is in, the layout draws a skeleton where the page goes, and the
+ * monitor's header and side menu stay on screen: the section's boundary
+ * above the layout (Pages/Monitor/Layout.tsx) would hide them with it.
+ */
+describe("Monitor view layout - a page still downloading", () => {
+  interface Download {
+    page: React.LazyExoticComponent<FunctionComponent>;
+    arrive: () => Promise<void>;
+  }
+
+  // A page whose code arrives when the test says so.
+  function downloading(testId: string): Download {
+    const code: Deferred<{ default: FunctionComponent }> = createDeferred<{
+      default: FunctionComponent;
+    }>();
+    const Page: FunctionComponent = (): ReactElement => {
+      return <div data-testid={testId} />;
+    };
+
+    return {
+      page: React.lazy(() => {
+        return code.promise;
+      }),
+      arrive: async (): Promise<void> => {
+        code.resolve({ default: Page });
+        await flush();
+      },
+    };
+  }
+
+  // How often the section's boundary, above the layout, had to show.
+  let sectionFallbacks: number = 0;
+
+  const SectionFallback: FunctionComponent = (): ReactElement => {
+    sectionFallbacks++;
+
+    return <div data-testid="section-skeleton" />;
+  };
+
+  const OpenCriteria: FunctionComponent = (): ReactElement => {
+    const navigate: ReturnType<typeof useNavigate> = useNavigate();
+
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          navigate(`/monitors/${MONITOR_A}/criteria`);
+        }}
+      >
+        Open criteria
+      </button>
+    );
+  };
+
+  // As production routes: no transition, so a page that suspends shows a fallback.
+  function renderWithPages(
+    Overview: React.ComponentType,
+    Criteria: React.ComponentType,
+  ): RenderResult {
+    return render(
+      <MemoryRouter
+        initialEntries={[`/monitors/${MONITOR_A}`]}
+        useTransitions={false}
+      >
+        <OpenCriteria />
+        <React.Suspense fallback={<SectionFallback />}>
+          <Routes>
+            <PageRoute path="/monitors/:id" element={<MonitorViewLayout />}>
+              <PageRoute index element={<Overview />} />
+              <PageRoute path="criteria" element={<Criteria />} />
+            </PageRoute>
+          </Routes>
+        </React.Suspense>
+      </MemoryRouter>,
+    );
+  }
+
+  function expectFrameOnScreen(): void {
+    expect(heading()).toHaveTextContent("Monitor - Checkout API");
+    expect(heading()).toBeVisible();
+    expect(screen.getByTestId("monitor-side-menu")).toBeVisible();
+    expect(screen.getByTestId("archived-banner-stub")).toBeVisible();
+    expect(screen.queryByTestId("section-skeleton")).toBeNull();
+    expect(sectionFallbacks).toBe(0);
+  }
+
+  beforeEach(() => {
+    sectionFallbacks = 0;
+  });
+
+  test("a page still downloading is a skeleton below the monitor's header and side menu", async () => {
+    const overview: Download = downloading("overview-page");
+    const criteria: Download = downloading("criteria-page");
+
+    renderWithPages(overview.page, criteria.page);
+    await flush();
+
+    expectFrameOnScreen();
+    expect(screen.queryByTestId("overview-page")).toBeNull();
+
+    const skeleton: HTMLElement = screen.getByTestId("page-skeleton");
+
+    expect(skeleton).toBeVisible();
+    // Where the page goes: below the header and the archived banner.
+    expect(
+      screen
+        .getByTestId("archived-banner-stub")
+        .compareDocumentPosition(skeleton) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await overview.arrive();
+
+    expect(screen.getByTestId("overview-page")).toBeVisible();
+    expect(screen.queryByTestId("page-skeleton")).toBeNull();
+    expectFrameOnScreen();
+    expect(typeReads).toEqual([MONITOR_A]);
+  });
+
+  test("opening another of its pages keeps the header and side menu on screen while that page downloads, and reads nothing again", async () => {
+    const overview: Download = downloading("overview-page");
+    const criteria: Download = downloading("criteria-page");
+
+    renderWithPages(overview.page, criteria.page);
+    await flush();
+    await overview.arrive();
+
+    fireEvent.click(screen.getByText("Open criteria"));
+    await flush();
+
+    expectFrameOnScreen();
+    expect(screen.getByTestId("page-skeleton")).toBeVisible();
+    expect(screen.queryByTestId("criteria-page")).toBeNull();
+
+    await criteria.arrive();
+
+    expect(screen.getByTestId("criteria-page")).toBeVisible();
+    expect(screen.queryByTestId("page-skeleton")).toBeNull();
+    expectFrameOnScreen();
+    // The layout stayed mounted: the type and the header were read once.
+    expect(typeReads).toEqual([MONITOR_A]);
+    expect(headerReads).toEqual([MONITOR_A]);
+  });
+});

@@ -1,0 +1,38 @@
+
+{% if ((totalPages) and ((totalPages > 1))) %}
+  <nav class="mt-16 flex items-center justify-between" aria-label="Pagination">
+    <div>
+      {% if (page > 1) %}
+        <a href="{{ page_path((page - 1)) }}" class="inline-flex items-center rounded-md px-4 py-2 text-sm font-medium border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">Previous</a>
+      {% else %}
+        <span class="inline-flex items-center rounded-md px-4 py-2 text-sm font-medium border border-gray-200 bg-gray-50 text-gray-300 cursor-not-allowed">Previous</span>
+      {% endif %}
+    </div>
+    <div class="max-md:hidden md:flex items-center gap-1">
+      {% set windowSize = 5 %}{% set start = js_max(1, (page - (((windowSize / 2)) | int))) %}{% set end = js_min(totalPages, (js_add(start, windowSize) - 1)) %}{% if (js_add((end - start), 1) < windowSize) %}{% set start = js_max(1, js_add((end - windowSize), 1)) %}{% endif %}
+      {% if (start > 1) %}
+        <a href="{{ page_path(1) }}" class="px-3 py-2 text-sm font-medium rounded-md border border-gray-200 bg-white hover:bg-gray-50">1</a>
+        {% if (start > 2) %}<span class="px-2 text-gray-400">…</span>{% endif %}
+      {% endif %}
+      {% for p in range(start, (end + 1)) %}
+        {% if (p == page) %}
+          <span class="px-3 py-2 text-sm font-semibold rounded-md bg-gray-600 text-white border border-gray-600">{{ p | safe }}</span>
+        {% else %}
+          <a href="{{ page_path(p) }}" class="px-3 py-2 text-sm font-medium rounded-md border border-gray-200 bg-white hover:bg-gray-50">{{ p | safe }}</a>
+        {% endif %}
+      {% endfor %}
+      {% if (end < totalPages) %}
+        {% if (end < (totalPages - 1)) %}<span class="px-2 text-gray-400">…</span>{% endif %}
+        <a href="{{ page_path(totalPages) }}" class="px-3 py-2 text-sm font-medium rounded-md border border-gray-200 bg-white hover:bg-gray-50">{{ totalPages | safe }}</a>
+      {% endif %}
+    </div>
+    <div class="flex items-center gap-2">
+      {% if (page < totalPages) %}
+        <a href="{{ page_path(js_add(page, 1)) }}" class="inline-flex items-center rounded-md px-4 py-2 text-sm font-medium border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">Next</a>
+      {% else %}
+        <span class="inline-flex items-center rounded-md px-4 py-2 text-sm font-medium border border-gray-200 bg-gray-50 text-gray-300 cursor-not-allowed">Next</span>
+      {% endif %}
+    </div>
+  </nav>
+  <p class="mt-4 text-center text-xs text-gray-500">Showing {{ js_add(((((page - 1)) * pageSize)), 1) | safe }} - {{ js_min((page * pageSize), totalPosts) | safe }} of {{ totalPosts | safe }} posts</p>
+{% endif %}

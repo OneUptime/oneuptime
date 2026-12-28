@@ -145,7 +145,7 @@ Stopped after collecting 10000 alerts; the window holds more.
 
 ## 將安全性事件傳送到 Elastic Security
 
-OneUptime 也可以把它發現的內容當作資料串流中的 Elastic Common Schema（ECS）文件傳送到 Elasticsearch，讓 Elastic Security 的警示、時間軸和偵測規則在你自己的偵測結果旁邊看到 OneUptime 的偵測結果。偵測結果是 `event.kind` 為 `alert` 的文件，其他所有事件的 `event.kind` 為 `event`。
+OneUptime 也可以把它發現的內容當作資料串流中的 Elastic Common Schema（ECS）文件傳送到 Elasticsearch，讓 Elastic Security 的警示、時間軸和偵測規則在你自己的偵測結果旁邊看到 OneUptime 的偵測結果。偵測結果是 `event.kind` 為 `alert` 的文件，其他所有事件的 `event.kind` 為 `event`。帶有 `event.category` 的事件也帶有 `event.type`，例如登入為 `start`，登出為 `end`，網路連線為 `connection`，被封鎖的連線為 `denied`。
 
 :::steps
 ### 建立可以寫入的 API 金鑰
@@ -154,7 +154,7 @@ OneUptime 也可以把它發現的內容當作資料串流中的 Elastic Common 
 
 ### 新增目的地
 
-開啟 **產品 → 安全事件 → 連線**。在 **傳送到你的 SIEM** 下按一下 **新增目的地**，在 **SIEM** 下選擇 Elastic Security，然後按一下 **下一步**。在 **Elasticsearch URL** 中填寫部署的 Elasticsearch 端點，而不是 Kibana 的端點，並把金鑰貼到 **API 金鑰** 中。**資料串流** 是選用的：留空時，文件會進入 `logs-oneuptime.security-default`，Elasticsearch 會在第一次寫入時建立它。
+開啟 **產品 → 安全事件 → 連線**。在 **傳送到你的 SIEM** 下按一下 **新增目的地**，在 **SIEM** 下選擇 Elastic Security，然後按一下 **下一步**。在 **Elasticsearch URL** 中填寫部署的 Elasticsearch 端點，而不是 Kibana 的端點，並把金鑰貼到 **API 金鑰** 中。**資料串流** 是選用的：留空時，文件會進入 `logs-oneuptime.security-default`，Elasticsearch 會在第一次寫入時建立它。已儲存的憑證只會傳送到輸入時指定的位址：變更位址時會要求再次輸入。
 
 ### 傳送測試事件並開始傳送
 
@@ -182,7 +182,11 @@ OneUptime 也可以把它發現的內容當作資料串流中的 Elastic Common 
 ```
 
 - 文件以每批最多 500 份傳送，每份都帶有其事件自己的 id，所以傳送兩次的事件只會儲存一次。
-- Elasticsearch 無法對應的文件會被略去並在 **檢視錯誤** 中列出，它暫時無法接收的文件（`429`）會被重新傳送。
+- Elasticsearch 暫時無法接收的文件（`429`）會重試。
+- Elasticsearch 無法對應的文件會在 **檢視錯誤** 中列出，**狀態** 會顯示 **部分事件未傳送**。OneUptime 會在五分鐘後重新傳送，之後間隔逐漸拉長，最長持續 7 天；同時最多有 200 個事件在等待。
+- 當 Elasticsearch 沒有回應，或者拒絕設定或所有事件時，目標會保留其位置，並在下一次執行時重試。其 **狀態** 會顯示 **失敗**，**檢視錯誤** 會顯示 Elasticsearch 的回覆。一小時後，你的安全性管理員（沒有安全性管理員時為專案擁有者）會收到一封電子郵件。
+- 到達已超過一天但仍未能傳送的事件不再傳送。**檢視錯誤** 會顯示有多少個這樣的事件以及它們何時到達。
+- 發生超過一天後才到達的事件不傳送，例如來自曾處於離線狀態的筆記型電腦的事件。**檢視錯誤** 會顯示有多少個這樣的事件以及它們何時到達。
 - OneUptime 從 Elastic Security 匯入的警示永遠不會被傳回 Elastic Security。
 
 ## 疑難排解

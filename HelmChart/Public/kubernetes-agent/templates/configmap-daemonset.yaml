@@ -20,6 +20,7 @@
 {{- $k8sAttributes := include "kubernetes-agent.componentType" (dict "root" . "type" "k8s_attributes") }}
 {{- $resourceDetection := include "kubernetes-agent.componentType" (dict "root" . "type" "resource_detection") }}
 {{- $otlpHttp := include "kubernetes-agent.componentType" (dict "root" . "type" "otlp_http") }}
+{{- $queueBatch := eq (include "kubernetes-agent.collectorAtLeast" (dict "root" . "version" "0.131.0")) "true" }}
 {{- if eq (include "kubernetes-agent.daemonSetEnabled" .) "true" }}
 apiVersion: v1
 kind: ConfigMap
@@ -183,21 +184,28 @@ data:
                 enabled: false
           load:
           memory:
+          # Not loop devices, RAM disks or zram, which are no disks: as
+          # OneUptime's host collector leaves them out
+          # (HOST_COLLECTOR_EXCLUDED_DISK_DEVICES).
           disk:
+            exclude:
+              devices: ["^(loop|ram|zram)[0-9]+$"]
+              match_type: regexp
           filesystem:
             include_fs_types:
               fs_types: [ext4, ext3, ext2, xfs, btrfs, zfs]
               match_type: strict
+          # Not loopback, nor the pods' interfaces (one a pod: Calico,
+          # Cilium and GKE Dataplane V2, the AWS VPC CNI, Azure CNI, GKE's
+          # kubenet, OVN-Kubernetes) and the bridges, tunnels and overlays
+          # they hang off: renamed with every new pod, and carrying traffic
+          # the node's own interfaces count again. As OneUptime's host
+          # collector leaves them out (HOST_COLLECTOR_EXCLUDED_INTERFACES).
           network:
             exclude:
               interfaces:
-                - "^veth.*"
-                - "^docker.*"
-                - "^br-.*"
-                - "^cali.*"
-                - "^flannel.*"
-                - "^cni.*"
-                - "^lo$"
+                - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+                - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
               match_type: regexp
           paging:
           processes:
@@ -213,6 +221,7 @@ data:
           - {{ . | quote }}
           {{- end }}
         start_at: end
+        poll_interval: {{ include "kubernetes-agent.logPollInterval" . }}
         include_file_path: true
         operators:
           - type: json_parser
@@ -262,8 +271,13 @@ data:
           - /var/log/pods/{{ . }}_*/*/*.log
           {{- end }}
         start_at: end
+        poll_interval: {{ include "kubernetes-agent.logPollInterval" . }}
         include_file_path: true
         include_file_name: false
+        # The part of a long line that ends in a space keeps it (see
+        # join-long-line). trim-line-end takes the spaces from the end of a line,
+        # and the line break that Docker keeps there.
+        preserve_trailing_whitespaces: true
         operators:
           # Parse CRI log format
           - type: router
@@ -278,10 +292,19 @@ data:
           # Docker JSON log format
           - type: json_parser
             id: parser-docker
-            output: extract-metadata-from-filepath
             timestamp:
               parse_from: attributes.time
               layout: '%Y-%m-%dT%H:%M:%S.%LZ'
+          # Docker has no mark for a part of a long line: only the last part
+          # ends in a line break. The others get the mark P of the two formats
+          # below. A short text without a line break is no part: a program wrote
+          # it last, before it ended.
+          - type: add
+            id: mark-docker-part
+            if: 'not (attributes.log endsWith "\n") and len(attributes.log) >= 4096'
+            field: attributes.logtag
+            value: P
+            output: extract-metadata-from-filepath
           # CRI log format
           - type: regex_parser
             id: parser-cri
@@ -306,6 +329,31 @@ data:
           - type: move
             from: attributes.log
             to: body
+          # A container writes to stdout and stderr at once, so the lines of each
+          # are put together on their own. This says which of the two a line is
+          # of, and max_sources is twice its default for it.
+          - type: add
+            id: name-entry-source
+            field: attributes.entry_source
+            value: 'EXPR(attributes["log.file.path"] + attributes.stream)'
+          # Container runtimes write a line longer than 16 KB (CRI-O: 8 KB) in
+          # parts, each marked P and the last one F. They are put together before
+          # anything reads them, so that one line is one log with the level it
+          # names (issue #20568).
+          - type: recombine
+            id: join-long-line
+            combine_field: body
+            combine_with: ""
+            is_last_entry: 'attributes.logtag != "P"'
+            source_identifier: attributes.entry_source
+            max_sources: 2000
+            force_flush_period: 5s
+            max_log_size: 1048576
+          - type: add
+            id: trim-line-end
+            if: 'body endsWith " " or body endsWith "\n" or body endsWith "\t" or body endsWith "\r"'
+            field: body
+            value: 'EXPR(trimPrefix(trim("|" + body, " \n\t\r"), "|"))'
           {{- if and (eq (include "kubernetes-agent.ebpfEnabled" .) "true") .Values.ebpf.logToTraceCorrelation }}
           # OBI's log enricher zeroes out the original stdout buffer with
           # NULs (then re-emits the enriched line separately), so each
@@ -389,22 +437,26 @@ data:
           # A line starts a new record unless it begins with whitespace or a
           # closing bracket/brace/paren, which covers stack frames and wrapped
           # structured output. source_identifier keys on the per-container log
-          # file path so records from different pods/containers never merge.
+          # file path and the stream, so records from different pods, containers
+          # or streams never merge.
           # This mirrors the recombine operator the Docker agent already ships.
           - type: recombine
             id: recombine-multiline
-            output: {{ if $openStackCloud }}openstack-route{{ else }}move-stream{{ end }}
+            output: {{ if $openStackCloud }}openstack-route{{ else }}remove-entry-source{{ end }}
             combine_field: body
             combine_with: "\n"
             is_first_entry: 'body matches "^[^\\s\\}\\)\\]]"'
-            source_identifier: attributes["log.file.path"]
+            source_identifier: attributes.entry_source
+            max_sources: 2000
             force_flush_period: 5s
             max_log_size: 1048576
           {{- if $openStackCloud }}
           # OpenStack's services, on a cluster that runs them (OpenStack-Helm,
           # Atmosphere, Red Hat's distribution). oslo.log writes a stack trace one
           # line at a time, each with a prefix of its own, which the step above
-          # takes for new records, so this joins them. And these records say which
+          # takes for new records, so this joins them. An empty line of a trace has
+          # nothing after that prefix, and an error that another service answered
+          # with has that service's trace in it. And these records say which
           # cloud they are of: OneUptime parses them when they arrive, and files
           # them under the cloud with this name. Pods in other namespaces skip it.
           - type: router
@@ -412,22 +464,26 @@ data:
             routes:
               - output: openstack-recombine
                 expr: 'attributes.namespace in {{ $openStack.namespaces | default (list "openstack") | toJson }}'
-            default: move-stream
+            default: remove-entry-source
           - type: recombine
             id: openstack-recombine
             output: openstack-cloud-name
             combine_field: body
             combine_with: "\n"
-            is_first_entry: 'not ((body matches "^(?:\\x1b\\[[0-9;]*m)*(?:\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} \\d+ )?(?:ERROR|TRACE|CRITICAL) [A-Za-z0-9_.-]+ " and not (body matches "^(?:\\x1b\\[[0-9;]*m)*(?:\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} \\d+ )?[A-Z]+ [A-Za-z0-9_.-]+ (?:\\x1b\\[[0-9;]*m)*\\[(?:\\x1b\\[[0-9;]*m)*(?:-|None|req-)")) or body matches "^(?:[ \\t]+\\S|Traceback \\(most recent call last\\):|[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Timeout|Refused|Failure)(?:: |$))")'
-            source_identifier: attributes["log.file.path"]
+            is_first_entry: 'not ((body matches "^(?:\\x1b\\[[0-9;]*m)*(?:\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} \\d+ )?(?:ERROR|TRACE|CRITICAL) [A-Za-z0-9_.-]+(?: |$)" and not (body matches "^(?:\\x1b\\[[0-9;]*m)*(?:\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} \\d+ )?[A-Z]+ [A-Za-z0-9_.-]+ (?:\\x1b\\[[0-9;]*m)*\\[(?:\\x1b\\[[0-9;]*m)*(?:-|None|req-)")) or body matches "^(?:[ \\t]+\\S|: |Traceback \\(most recent call last\\):|[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Timeout|Refused|Failure)(?:: |$)|[a-z_][A-Za-z0-9_.]*\\.[A-Z][A-Za-z0-9_]*(?:: |$))")'
+            source_identifier: attributes.entry_source
+            max_sources: 2000
             force_flush_period: 5s
             max_log_size: 1048576
           - type: add
             id: openstack-cloud-name
             field: resource["openstack.cloud.name"]
             value: {{ $openStackCloud | quote }}
-            output: move-stream
+            output: remove-entry-source
           {{- end }}
+          - type: remove
+            id: remove-entry-source
+            field: attributes.entry_source
           - type: move
             id: move-stream
             from: attributes.stream
@@ -458,8 +514,16 @@ data:
           # than regex_parser's on_error keeps this compatible with OTel
           # Collector v0.96.0, which a --reuse-values upgrade keeps.
           #
-          # Derive a severity: the router hands each line to the FIRST reader
-          # that knows where its format keeps the level.
+          # Derive a severity. The router hands a line to the FIRST of the
+          # readers 1 to 5 that knows where its format keeps the level. Each of
+          # those is anchored at the start of the line, so its check fails at
+          # once on a line of any other format, and one that lifts the level
+          # runs its pattern again only on the line it takes. A line none of
+          # them takes goes on to the readers of 6 and 7 in turn, then to 8.
+          # Those readers search the whole line, so each runs once and not also
+          # as a check (issue #12463): its pattern matches every line, with
+          # severity_text left empty where it finds no level, and the router
+          # after it hands the line to the severity parser when it found one.
           #
           #   1. parse-klog-severity. klog and glog (every Kubernetes
           #      component, cert-manager, ingress-nginx's controller) put the
@@ -504,27 +568,29 @@ data:
           #        parse-sidekiq-severity  Sidekiq 7's "pid=1 tid=x INFO:";
           #        parse-php-severity      PHP's error log, "PHP Warning:  ";
           #        parse-gitea-severity    Gitea's [I], after its caller.
-          #   6. parse-severity-from-body. A level word, believed only where a
-          #      level sits, not merely because the word turns up in the line:
-          #        LINE PREAMBLE. The word is on the first line and everything
-          #        before it is preamble: punctuation, digits, word tokens that
-          #        end on a structural delimiter (. ] = - : / | ) }), colour
-          #        codes, and a time at the very start, read with its letters
-          #        (RFC 3339's T and Z, a zone such as UTC or GMT, ctime's day
-          #        and month, zerolog's 3:04PM). That is "[ERROR] ...",
-          #        Monolog's "app.INFO: ...", hclog's
+          #   6. parse-severity-from-body, then parse-severity-field. A level
+          #      word, believed only where a level sits, not merely because the
+          #      word turns up in the line:
+          #        LINE PREAMBLE (parse-severity-from-body). The word is on the
+          #        first line and everything before it is preamble: punctuation,
+          #        digits, word tokens that end on a structural delimiter (. ] =
+          #        - : / | ) }), colour codes, and a time at the very start,
+          #        read with its letters (RFC 3339's T and Z, a zone such as UTC
+          #        or GMT, ctime's day and month, zerolog's 3:04PM). That is
+          #        "[ERROR] ...", Monolog's "app.INFO: ...", hclog's
           #        "2026-11-23T18:58:14.670Z [INFO] ...", Python's "... - myapp
           #        - INFO - ..." and PostgreSQL's "2026-11-23 18:53:14.906 GMT
           #        [27] LOG:  ...". Prose is not: "Connection error, retrying"
           #        stops at "Connection ", a bare word followed by a space. The
           #        repetition is lazy, so the first word in preamble position
           #        wins.
-          #        LEVEL FIELD. The word is the value of a level key anywhere in
-          #        the line, quoted or not, after ":" or "=": level, lvl,
-          #        severity, severity_text, levelname, level_name, log.level,
-          #        log_level, hclog's @level, Serilog's @l. That is zap, logrus
-          #        and slog JSON, and logfmt.
-          #      The preamble is anchored, so it beats a level field further
+          #        LEVEL FIELD (parse-severity-field). The word is the value of
+          #        a level key anywhere in the line, quoted or not, after ":" or
+          #        "=": level, lvl, severity, severity_text, levelname,
+          #        level_name, log.level, log_level, hclog's @level, Serilog's
+          #        @l. That is zap, logrus and slog JSON, and logfmt. The first
+          #        such field in the line wins.
+          #      The preamble is read first, so it beats a level field further
           #      along the line. The words are the OTel names, PSR-3's and
           #      syslog's, and the ones formats write for them: PostgreSQL's LOG
           #      (in capitals only: "Log rotated" is prose), MySQL's Note,
@@ -536,14 +602,15 @@ data:
           #      no level, so a line that one reads keeps that level.
           #   8. add-fallback-severity. A line nothing read, on stdout: INFO, as
           #      stdout is a program's ordinary output.
-          # A line nothing read on STDERR gets no severity at all (the router's
-          # default, severity-unspecified). stderr is where programs write their
-          # diagnostics, every level of them: klog, zap's production config,
-          # logrus, hclog, Python's logging and PostgreSQL write everything
-          # there. So the stream says nothing about such a line's level. It used
-          # to make one ERROR, which stored every unread INFO and WARN line on
-          # stderr as an Error (issue #10972). OneUptime shows it as
-          # Unspecified, and a severity filter keeps it, having no level to
+          # A line nothing read on STDERR gets no severity at all: the empty
+          # severity_text the readers left is removed (remove-unread-severity),
+          # and the line ends at severity-unspecified. stderr is where programs
+          # write their diagnostics, every level of them: klog, zap's production
+          # config, logrus, hclog, Python's logging and PostgreSQL write
+          # everything there. So the stream says nothing about such a line's
+          # level. It used to make one ERROR, which stored every unread INFO and
+          # WARN line on stderr as an Error (issue #10972). OneUptime shows it
+          # as Unspecified, and a severity filter keeps it, having no level to
           # compare.
           #
           # Every text a reader lifts MUST resolve in `severity-parser` below:
@@ -596,13 +663,7 @@ data:
                 expr: 'body matches "^PHP (Fatal error|Parse error|Recoverable fatal error|Warning|Notice|Deprecated):  "'
               - output: parse-gitea-severity
                 expr: 'body matches "^\\d{4}/\\d\\d/\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:\\S+\\(\\) )?\\[([TDIWEF])\\] "'
-              - output: parse-severity-from-body
-                expr: 'body matches "(?i)(?:^(?:(?:\\x1b\\[[0-9;]*m)*(?:\\[(?:\\x1b\\[[0-9;]*m)*)?(?:\\d{4}-\\d\\d-\\d\\d[T ]\\d\\d:\\d\\d(?::\\d\\d(?:[.,]\\d+)?)?(?:Z|[+-]\\d\\d(?::?\\d\\d)?)?(?:[ \\t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\\d\\d? \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? \\d{4}|\\d\\d?:\\d\\d(?-i:AM|PM)))?(?:[^A-Za-z\"\\n\\x1b]|\\x1b\\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \\t]*[.:=,/>|)}\\]-])*?|(?:^|[\\s,{\\[])\"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)\"?[ \\t]*[:=][ \\t]*\"?)(TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\\s\\]:=,)\"}|>\\x1b]|/[A-Za-z][A-Za-z0-9_-]*\\])"'
-              - output: parse-slog-severity
-                expr: 'body matches "(?:^|[\\s{,])\"?level\"?[=:]\"?(DEBUG-[1-4]|DEBUG\\+[1-3]|INFO\\+[1-3]|WARN\\+[1-3]|ERROR\\+[1-7])(?:$|[\\s\",}])"'
-              - output: add-fallback-severity
-                expr: 'attributes["log.iostream"] != "stderr"'
-            default: severity-unspecified
+            default: parse-severity-from-body
           # 1. klog and glog: the first letter is the level.
           - type: regex_parser
             id: parse-klog-severity
@@ -701,24 +762,61 @@ data:
             regex: '^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:\S+\(\) )?\[(?P<severity_text>[TDIWEF])\] '
             parse_from: body
             output: severity-parser
-          # 17. A level word where a level sits.
+          # 17. A level word where a level sits: first in the line's preamble.
+          #     It matches every line, leaving severity_text empty where it
+          #     finds no level, and the router after it checks what it found.
           - type: regex_parser
             id: parse-severity-from-body
-            regex: '(?i)(?:^(?:(?:\x1b\[[0-9;]*m)*(?:\[(?:\x1b\[[0-9;]*m)*)?(?:\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?(?:[ \t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d\d? \d\d:\d\d:\d\d(?:\.\d+)? \d{4}|\d\d?:\d\d(?-i:AM|PM)))?(?:[^A-Za-z"\n\x1b]|\x1b\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \t]*[.:=,/>|)}\]-])*?|(?:^|[\s,{\[])"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)"?[ \t]*[:=][ \t]*"?)(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\])'
+            regex: '(?i)^(?:(?:(?:\x1b\[[0-9;]*m)*(?:\[(?:\x1b\[[0-9;]*m)*)?(?:\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?(?:[ \t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d\d? \d\d:\d\d:\d\d(?:\.\d+)? \d{4}|\d\d?:\d\d(?-i:AM|PM)))?(?:[^A-Za-z"\n\x1b]|\x1b\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \t]*[.:=,/>|)}\]-])*?(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\]))?'
             parse_from: body
-            output: severity-parser
-          # 18. Go's log/slog between its four names: level=ERROR+4.
+            output: severity-preamble-read
+          - type: router
+            id: severity-preamble-read
+            routes:
+              - output: severity-parser
+                expr: 'attributes["severity_text"] != ""'
+            default: parse-severity-field
+          # 18. ...then as the value of a level field, anywhere in the line.
+          - type: regex_parser
+            id: parse-severity-field
+            regex: '(?i)^(?:[\s\S]*?(?:^|[\s,{\[])"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)"?[ \t]*[:=][ \t]*"?(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\]))?'
+            parse_from: body
+            output: severity-field-read
+          - type: router
+            id: severity-field-read
+            routes:
+              - output: severity-parser
+                expr: 'attributes["severity_text"] != ""'
+            default: parse-slog-severity
+          # 19. Go's log/slog between its four names: level=ERROR+4.
           - type: regex_parser
             id: parse-slog-severity
-            regex: '(?:^|[\s{,])"?level"?[=:]"?(?P<severity_text>DEBUG-[1-4]|DEBUG\+[1-3]|INFO\+[1-3]|WARN\+[1-3]|ERROR\+[1-7])(?:$|[\s",}])'
+            regex: '^(?:[\s\S]*?(?:^|[\s{,])"?level"?[=:]"?(?P<severity_text>DEBUG-[1-4]|DEBUG\+[1-3]|INFO\+[1-3]|WARN\+[1-3]|ERROR\+[1-7])(?:$|[\s",}]))?'
             parse_from: body
-            output: severity-parser
-          # 19. Nothing read, on stdout: a program's ordinary output.
+            output: severity-slog-read
+          # A level slog found goes to the severity parser. With nothing read, a
+          # line is INFO on stdout, and has no severity on stderr.
+          - type: router
+            id: severity-slog-read
+            routes:
+              - output: severity-parser
+                expr: 'attributes["severity_text"] != ""'
+              - output: add-fallback-severity
+                expr: 'attributes["log.iostream"] != "stderr"'
+            default: remove-unread-severity
+          # 20. Nothing read, on stdout: a program's ordinary output.
           - type: add
             id: add-fallback-severity
             field: attributes.severity_text
             value: INFO
             output: severity-parser
+          # Nothing read, on stderr: the empty severity_text the readers left,
+          # removed, so the line leaves with no severity and no scratch
+          # attribute.
+          - type: remove
+            id: remove-unread-severity
+            field: attributes.severity_text
+            output: severity-unspecified
           # Promote the text onto the LogRecord, so OTel consumers see a real
           # severity_number. Each text is stored at the number OneUptime's
           # ingest stores the same word at (LOG_SEVERITY_NUMBER_BY_TEXT in
@@ -869,8 +967,8 @@ data:
           - type: remove
             id: remove-severity-attr
             field: attributes.severity_text
-          # Nothing read, on stderr: the router's default, which leaves the
-          # record with no severity. The end of the chain, after the cleanup.
+          # Nothing read, on stderr: where remove-unread-severity hands the
+          # line, with no severity. The end of the chain, after the cleanup.
           - type: noop
             id: severity-unspecified
       {{- end }}
@@ -1117,10 +1215,12 @@ data:
       {{- include "kubernetes-agent.filterProcessor" (dict "root" . "signals" (list "logs" "metrics")) | nindent 6 }}
       {{- end }}
 
+      {{- if not $queueBatch }}
       batch:
         send_batch_size: 1024
         send_batch_max_size: 4096
         timeout: 10s
+      {{- end }}
 
       # Memory ceiling for the collector. limit_mib / spike_limit_mib are
       # derived from the container memory limit
@@ -1155,7 +1255,19 @@ data:
         sending_queue:
           enabled: true
           num_consumers: 5
+          {{- if $queueBatch }}
+          sizer: bytes
+          queue_size: 67108864
+          # Batches every 10s or at 512 KiB and caps each request at 32 MiB so a
+          # burst of long lines always stays under OneUptime's 64 MiB limit.
+          batch:
+            sizer: bytes
+            flush_timeout: 10s
+            min_size: 524288
+            max_size: 33554432
+          {{- else }}
           queue_size: 256
+          {{- end }}
         retry_on_failure:
           enabled: true
           initial_interval: 5s
@@ -1198,7 +1310,9 @@ data:
             - {{ $resourceDetection }}/openshift
             {{- end }}
             - transform
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         {{- if $wantLogs }}
@@ -1224,7 +1338,9 @@ data:
             - {{ $resourceDetection }}/openshift
             {{- end }}
             - transform
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         {{- end }}

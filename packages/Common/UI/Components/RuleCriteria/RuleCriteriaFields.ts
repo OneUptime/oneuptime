@@ -4,6 +4,7 @@ import RuleCriteria, {
   RuleCriteriaFilter,
   RuleCriteriaOperator,
   RuleCriteriaValue,
+  isRuleCriteriaNeverMatchPattern,
 } from "../../../Types/Rules/RuleCriteria";
 import {
   getRuleCriteriaValidationError,
@@ -14,7 +15,10 @@ import {
 import RulePatternMatchUtil from "../../../Utils/Rules/RulePatternMatchUtil";
 import { PatternProblemReason } from "../../../Utils/LinearRegExp/PatternProblem";
 import { translationKey } from "../../Utils/TranslateTemplate";
-import { getRuleCriteriaFieldName } from "./RuleCriteriaLegacyFields";
+import {
+  getRuleCriteriaFieldName,
+  RULE_CRITERIA_FIELD_NAME,
+} from "./RuleCriteriaLegacyFields";
 import type Field from "../Forms/Types/Field";
 import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
 import type FormValues from "../Forms/Types/FormValues";
@@ -575,6 +579,32 @@ function hasLegacyValue(value: unknown): boolean {
   return true;
 }
 
+/*
+ * Whether one of the columns rules matched by before they had conditions
+ * holds the filler a Dashboard of an older version left there
+ * (isRuleCriteriaNeverMatchPattern). A rule that holds it and no conditions
+ * matches nothing.
+ */
+export function holdsRuleCriteriaNeverMatchPattern<TEntity>(data: {
+  fields: Array<Field<TEntity>>;
+  values?: Record<string, unknown> | undefined;
+}): boolean {
+  return data.fields.some((field: Field<TEntity>): boolean => {
+    const fieldName: string | null = getRuleCriteriaFieldName(field);
+
+    return (
+      fieldName !== null &&
+      isRuleCriteriaNeverMatchPattern(data.values?.[fieldName])
+    );
+  });
+}
+
+/*
+ * The conditions of a rule that has none stored, made of the columns rules
+ * matched by before they had any. The filler among them is nobody's
+ * condition: it becomes a pattern still to fill in, so such a rule is never
+ * shown with it, nor saved as one that matches everything.
+ */
 export function convertLegacyValuesToRuleCriteria<TEntity>(data: {
   fields: Array<Field<TEntity>>;
   values?: Record<string, unknown> | undefined;
@@ -599,7 +629,9 @@ export function convertLegacyValuesToRuleCriteria<TEntity>(data: {
     filters.push({
       field: fieldName,
       operator: operator,
-      value: normalizeRuleCriteriaValue(legacyValue, operator),
+      value: isRuleCriteriaNeverMatchPattern(legacyValue)
+        ? ""
+        : normalizeRuleCriteriaValue(legacyValue, operator),
     });
   }
 
@@ -621,6 +653,23 @@ export function getAvailableRuleCriteriaFields<TEntity>(
       (!field.showIf || field.showIf((values || {}) as FormValues<TEntity>))
     );
   });
+}
+
+/*
+ * The conditions a rule's form shows: its own, or what its settings say. A rule
+ * made through the API or Terraform may have the settings only.
+ */
+export function getShownRuleCriteria<TEntity>(
+  fields: Array<Field<TEntity>>,
+  values: Record<string, unknown> | undefined,
+): RuleCriteria {
+  return (
+    (values?.[RULE_CRITERIA_FIELD_NAME] as RuleCriteria | null | undefined) ||
+    convertLegacyValuesToRuleCriteria({
+      fields: getAvailableRuleCriteriaFields(fields, values),
+      values: values,
+    })
+  );
 }
 
 export function findRuleCriteriaField<TEntity>(

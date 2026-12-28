@@ -6,8 +6,10 @@ Run `npm run test-public-dashboard-theme-ui` from `packages/E2E` after installin
 This suite serves the real public dashboard: its own `views/index.ejs`, rendered with
 the theme head the page servers hand it (`getDashboardThemeHead`), and its own app
 (`src/Index.tsx`), with only the public dashboard API answered from fixture data
-(`Fixture/MockApi.js`, `Fixture/Data.js`). It needs no database or running OneUptime
-services. The fixture listens only on `127.0.0.1:4351`.
+(`Fixture/MockApi.js`, `Fixture/Data.js`), and the logos, which the app draws from
+their own routes (#12479), served from `Fixture/logo.svg` and `Fixture/logo-dark.svg`.
+It needs no database or running OneUptime services. The fixture listens only on
+`127.0.0.1:4351`.
 
 Which dashboard a page shows is its id (`Fixture/Scenarios.js`): one Light, one Dark,
 one System, one made before the setting, one of each theme behind a password (`open

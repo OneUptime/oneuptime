@@ -28,8 +28,8 @@ flowchart TB
 
 | Bron | In de API | Waar het vandaan komt | Hoe lang het blijft |
 | --- | --- | --- | --- |
-| **Ontdekt** | `discovered` | OpenTelemetry-resourceattributen, gelezen zodra telemetrie binnenkomt: een service, host, Kubernetes-object of virtuele machine die telemetrie stuurt. | Wordt bij elke batch opnieuw geregistreerd. Wordt verwijderd zodra het langer stil is dan het venster van zijn soort (zie hieronder). |
-| **Gespiegeld** | `inventory` | Een record dat een poller van OneUptime bijhoudt: netwerkapparaten, cloudresources, IoT-apparaten, serverless functies, RUM-applicaties, Docker-hosts, Podman-hosts en de apparaten die een MDM-koppeling importeert. Elke 15 minuten gekopieerd. Een beheerd apparaat telkens wanneer zijn koppeling wordt gelezen. | Zolang het record bestaat. Verwijder het record en het item gaat mee. |
+| **Ontdekt** | `discovered` | OpenTelemetry-resourceattributen, gelezen zodra telemetrie binnenkomt: een service, host, Kubernetes-object of virtuele machine die telemetrie stuurt. | Wordt bij elke batch opnieuw geregistreerd. Wordt verwijderd zodra het langer stil is dan het venster van zijn soort, of gearchiveerd als je er iets bij hebt ingevuld (zie hieronder). |
+| **Gespiegeld** | `inventory` | Een record dat een poller van OneUptime bijhoudt: netwerkapparaten, cloudresources, IoT-apparaten, serverless functies, RUM-applicaties, Docker-hosts, Podman-hosts en de apparaten die een MDM-koppeling importeert. Elke 15 minuten gekopieerd. Een beheerd apparaat telkens wanneer zijn koppeling wordt gelezen. | Zolang het record bestaat. Verwijder het record en het item gaat mee, of wordt gearchiveerd als je er iets bij hebt ingevuld. |
 | **Door u toegevoegd** | `manual` | Door jou toegevoegd, voor iets wat OneUptime niet kan zien: een API van een derde partij, een database die een leverancier beheert, een appliance in een rack. | Tot je het verwijdert. Niets laat het verlopen. |
 
 Een ontdekt of gespiegeld item kan niet worden hernoemd of een ander type krijgen: de bron zou de wijziging bij de volgende ronde overschrijven. De pagina **Instellingen** van het item zegt waar je in plaats daarvan een blijvende wijziging maakt. Wat je altijd aan elk item kunt toevoegen, ongeacht de bron, zijn waarden van aangepaste velden: zie [Aangepaste inventarisvelden](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ Een ontdekt item heeft een hartslag. Elke keer dat er telemetrie voor binnenkomt
 | **Recent** | Gezien binnen de laatste dag. |
 | **Verouderd** | Al meer dan een dag niet gezien. De pagina **Stilgevallen** toont ze. |
 
-Elke drie uur verwijdert OneUptime de ontdekte items die langer stil zijn dan het venster van hun soort, gearchiveerde inbegrepen, en hun waarden van aangepaste velden gaan mee. Gespiegelde items en de items die jij hebt toegevoegd worden nooit op deze manier verwijderd.
+Elke drie uur verwijdert OneUptime de ontdekte items die langer stil zijn dan het venster van hun soort, gearchiveerde inbegrepen. Een item met iets wat jij hebt ingevuld (een waarde van een aangepast veld, een beschrijving of een relatie die je via de API hebt toegevoegd) wordt in plaats daarvan gearchiveerd, en staat weer in de lijst zodra er opnieuw telemetrie voor binnenkomt. Gespiegelde items en de items die jij hebt toegevoegd worden nooit op deze manier verwijderd.
 
 | Soort item | Verwijderd na zo lang zonder telemetrie |
 | --- | --- |
@@ -145,7 +145,7 @@ OneUptime vindt het item van een apparaat op zijn naam in Esper, daarna op zijn 
 
 Een Android-apparaat dat al 30 minuten niet heeft ingecheckt, is **Offline** en laat zien hoe lang geleden het dat voor het laatst deed; een iPhone, iPad of Apple TV, die incheckt wanneer de pushdienst van Apple hem wekt, vaak uren na elkaar, is na een dag **Offline**. De **Status** van zijn item volgt zijn laatste check-in, of zijn telemetrie als die nieuwer is, dus een apparaat dat een dag stil is, staat op de pagina **Stilgevallen**.
 
-Een apparaat dat uit Esper is verwijderd, krijgt de status **Verwijderd**, en zijn item wordt gearchiveerd: het verdwijnt uit de lijst en wacht onder **Geavanceerd → Gearchiveerd**. Een apparaat dat terugkomt in Esper, komt terug in de lijst. 30 dagen nadat het is vertrokken, wordt het apparaat verwijderd, en zijn item ook, tenzij telemetrie of jij er iets aan hebt toegevoegd.
+Een apparaat dat uit Esper is verwijderd, krijgt de status **Verwijderd**, en zijn item wordt gearchiveerd: het verdwijnt uit de lijst en wacht onder **Geavanceerd → Gearchiveerd**. Een apparaat dat terugkomt in Esper, komt terug in de lijst. 30 dagen nadat het is vertrokken, wordt het apparaat verwijderd, en zijn item ook, tenzij telemetrie het ook meldt of jij er iets bij hebt ingevuld. Een item waarbij jij iets hebt ingevuld, blijft onder **Geavanceerd → Gearchiveerd** staan totdat je het verwijdert. Komt het apparaat later terug in Esper, dan is dat item weer van het apparaat en staat het met alles wat je hebt ingevuld weer in de lijst.
 
 ### Een waarschuwing krijgen als een apparaat niet meer incheckt
 
@@ -187,7 +187,7 @@ Ga naar **Producten → Bronnen → Inventaris**, dan naar **Beheerde apparaten*
 
 Een apparaat checkt ongeveer elke acht uur in bij Intune, en zijn laatste check-in is het moment waarop het dat voor het laatst deed: een apparaat dat dat een dag niet heeft gedaan, is **Offline**. Zijn apps zijn de apps die Intune erop heeft gevonden, die Microsoft Graph alleen in zijn bètaversie opsomt: bij een persoonlijk apparaat de apps die Intune beheert. De groepen van Intune zijn Microsoft Entra-groepen, die deze machtiging niet leest, dus de groep van een apparaat is zijn apparaatcategorie. Niets over de gebruiker van een apparaat wordt gelezen.
 
-Intune geeft een apparaat de naam die zijn eigenaar het gaf, dus twee apparaten kunnen dezelfde naam hebben: elke iPhone die niemand hernoemde, heet `iPhone`. Een naam die twee apparaten van een koppeling delen, is in de inventaris van geen van beide: elk wordt in plaats daarvan naar zijn serienummer genoemd, en krijgt zijn naam terug zodra geen ander apparaat hem heeft.
+Intune geeft een apparaat de naam die zijn eigenaar het gaf, dus twee apparaten kunnen dezelfde naam hebben: elke iPhone die niemand hernoemde, heet `iPhone`. De inventaris zet het serienummer achter een naam die een ander apparaat ook heeft, uit welke MDM ze ook komen: `iPhone (F2LXK1ABCD)`. Zodra geen ander apparaat de naam heeft, heet het apparaat weer alleen zo.
 
 Om een waarschuwing te krijgen wanneer een apparaat niet meer incheckt, klik je op **Waarschuwingen instellen** in de rij van de koppeling en maak je **Intune Device Stopped Checking In** aan. Die opent een waarschuwing voor elk apparaat dat al meer dan een dag niet bij Intune heeft ingecheckt, genoemd naar het apparaat. Een laptop die een weekend uit staat, ziet er net zo uit, dus verhoog de drempel van de monitor als een dag te kort is voor de jouwe. **Intune Security Patch Out of Date** waarschuwt voor elk Android-apparaat waarvan het beveiligingspatchniveau meer dan 90 dagen oud is, zoals het sjabloon van Esper. **Intune Low Battery**, **Intune Storage Nearly Full** en **Intune Connection Stopped Reading** waarschuwen zoals de sjablonen van Esper. Intune kent alleen de batterij van een iPhone of een iPad, zoals bij het laatste inchecken, dus **Intune Low Battery** waarschuwt voor die apparaten.
 
@@ -206,7 +206,7 @@ Ga naar `Groups & Settings`, dan naar `Configurations`, dan naar `OAuth Client M
 
 ### Koppel de server
 
-Ga naar **Producten → Bronnen → Inventaris**, dan naar **Beheerde apparaten**, klik op **MDM koppelen**, en kies **Workspace ONE UEM**. Vul de **REST API-URL** in, die `Groups & Settings`, `All Settings`, `System`, `Advanced`, `API`, `REST API` toont, zoals `https://as1234.awmdm.com`. Laat **OAuth-client** staan onder **Aanmelden met**, vul de **Client-ID** en het **Client-secret** in, en kies de **Regio** van de tokenservice van je datacenter. **Koppelen** test de client voordat er iets wordt opgeslagen: het zegt hoeveel apparaten een leesactie zal importeren, of wat er mis is en hoe je dat oplost.
+Ga naar **Producten → Bronnen → Inventaris**, dan naar **Beheerde apparaten**, klik op **MDM koppelen**, en kies **Workspace ONE UEM**. Vul de **REST API-URL** in, die `Groups & Settings`, `All Settings`, `System`, `Advanced`, `API`, `REST API` toont, zoals `https://as1234.awmdm.com`. Laat **OAuth-client** staan onder **Aanmelden met**, vul de **Client-ID** en het **Client-secret** in, en kies de **Regio** van de tokenservice van je datacenter. **Koppelen** test de client voordat er iets wordt opgeslagen: het zegt hoeveel apparaten een leesactie zal importeren, of wat er mis is en hoe je dat oplost. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van de regio wordt er opnieuw om gevraagd.
 :::
 
 Een on-premises Workspace ONE-server heeft geen tokenservice: kies **Beheerdersaccount** onder **Aanmelden met**, vul de **Gebruikersnaam** en het **Wachtwoord** in van een beheerder die de rol met alleen leesrechten heeft, en vul de **REST API-sleutel** in uit dezelfde REST API-instellingen, waar basisauthenticatie moet zijn toegestaan. OneUptime Cloud leest alleen servers op het openbare internet, dus een server in een privénetwerk wordt gelezen door een zelf gehoste OneUptime.
@@ -280,7 +280,7 @@ Archiveren haalt een item uit de lijst terwijl het zijn identiteit, zijn geschie
 Om items te archiveren selecteer je ze in **Alle items** en archiveer je ze in één keer, of open je een item en gebruik je de kaart **Archiveren** op de pagina **Instellingen**. Gearchiveerde items staan onder **Inventaris → Geavanceerd → Gearchiveerd**, waar je ze kunt selecteren en uit het archief kunt halen.
 
 > [!NOTE]
-> Wanneer een gespiegeld apparaat uit zijn eigen record wordt verwijderd, verwijdert OneUptime ook het item, tenzij het item waarden van aangepaste velden draagt die jij hebt ingevoerd. Die waarden zijn de enige kopie en er is geen ongedaan maken, dus wordt het item gearchiveerd in plaats van verwijderd. Je vindt het onder **Geavanceerd → Gearchiveerd**, met alles wat je hebt getypt intact.
+> OneUptime verwijdert nooit een item met iets wat jij hebt ingevuld: waarden van aangepaste velden, een beschrijving of een relatie die je via de API hebt toegevoegd. Dat is de enige kopie en er is geen ongedaan maken, dus als het record van het item wordt verwijderd of zijn telemetrie stopt, wordt het item gearchiveerd in plaats van verwijderd. Je vindt het onder **Geavanceerd → Gearchiveerd**, met alles wat je hebt getypt intact, totdat je het verwijdert.
 
 ## Relaties en topologie
 

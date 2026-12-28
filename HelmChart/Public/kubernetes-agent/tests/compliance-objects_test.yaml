@@ -2,11 +2,13 @@
 # Compliance page (#9627): RBAC (Roles, ClusterRoles and their bindings),
 # ServiceAccounts and NetworkPolicies.
 #
-# The cluster collector pulls them with the other resource specs, from a
-# k8sobjects receiver of their own with error_mode: ignore, so a cluster that
-# refuses one of them skips it instead of stopping the events and every other
-# spec, and the ClusterRole lets it read them, and only read them - never a
-# Secret. resourceSpecs.compliance: false leaves both out, and so does a
+# The cluster collector reads them from a k8sobjects receiver of their own
+# with error_mode: ignore, so a cluster that refuses one of them skips it
+# instead of stopping the events and every other spec, and the ClusterRole
+# lets it read them, and only read them - never a Secret. It watches them, and
+# pulls them again every hour, while resourceSpecs.watch is on
+# (tests/watch-specs_test.yaml); off, it pulls them with the other resource
+# specs. resourceSpecs.compliance: false leaves both out, and so does a
 # release with resource specs off or a collector before 0.125.0, which has no
 # error_mode. A release upgraded with --reuse-values, whose values have no
 # such key, gets them as a fresh install does.
@@ -22,15 +24,17 @@ set:
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
 tests:
-  - it: pulls each of them, read-only and never watched, as often as the other resource specs
+  - it: with resourceSpecs.watch false, pulls each of them, read-only and never watched, as often as the other resource specs
     template: templates/configmap-deployment.yaml
+    set:
+      resourceSpecs.watch: false
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: '(?m)^  k8s_objects/compliance:\n    error_mode: ignore\n    objects:\n      - name: roles\n        mode: pull\n        interval: 300s\n        group: rbac\.authorization\.k8s\.io\n      - name: rolebindings\n        mode: pull\n        interval: 300s\n        group: rbac\.authorization\.k8s\.io\n      - name: clusterroles\n        mode: pull\n        interval: 300s\n        group: rbac\.authorization\.k8s\.io\n      - name: clusterrolebindings\n        mode: pull\n        interval: 300s\n        group: rbac\.authorization\.k8s\.io\n      - name: serviceaccounts\n        mode: pull\n        interval: 300s\n      - name: networkpolicies\n        mode: pull\n        interval: 300s\n        group: networking\.k8s\.io$'
       - notMatchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?s)k8sobjects/compliance:.*?mode: watch.*?\n  [a-z]'
+          pattern: '(?m)^  k8s_objects/compliance:\n    error_mode: ignore\n    objects:\n(?:      [^\n]*\n|        [^\n]*\n)*?        mode: watch'
       - notMatchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: 'name: secrets'
@@ -42,9 +46,10 @@ tests:
           path: data["otel-collector-config.yaml"]
           pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/compliance\n      processors:$'
 
-  - it: pulls them at the resource specs' interval
+  - it: with resourceSpecs.watch false, pulls them at the resource specs' interval
     template: templates/configmap-deployment.yaml
     set:
+      resourceSpecs.watch: false
       resourceSpecs.interval: 120s
     asserts:
       - matchRegex:

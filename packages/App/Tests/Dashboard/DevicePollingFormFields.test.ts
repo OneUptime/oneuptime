@@ -63,6 +63,15 @@ describe("getDevicePollingFormFields — field inventory", () => {
   });
 });
 
+describe("the polling interval", () => {
+  test("is at least the minute that its description asks for", () => {
+    const field: Field<NetworkDevice> = getField(FIELD_KEY_POLLING_INTERVAL);
+
+    expect(field.description).toContain("Minimum 1 minute");
+    expect(field.validation).toEqual({ minValue: 1 });
+  });
+});
+
 describe("getDevicePollingFormFields — schema types", () => {
   test.each([
     [FIELD_KEY_POLLING_ENABLED, FormFieldSchemaType.Toggle],

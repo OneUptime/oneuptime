@@ -142,7 +142,7 @@ VALKEY="statefulset/${RELEASE}-valkey"
 
 # The chart's pg_hba.conf trusts local connections.
 psql_query() {
-    in_namespace exec "$POSTGRES" -- psql -U postgres -d oneuptimedb -tAc "$1" 2>&1 || true
+    in_namespace exec "$POSTGRES" -c postgresql -- psql -U postgres -d oneuptimedb -tAc "$1" 2>&1 || true
 }
 
 clickhouse_query() {
@@ -153,7 +153,7 @@ clickhouse_query() {
 }
 
 assert_present "PostgreSQL is version 17" "$(psql_query 'SHOW server_version')" "17."
-assert_eq "PostgreSQL runs as the user its image made" "1001" "$(in_namespace exec "$POSTGRES" -- id -u 2>&1 || true)"
+assert_eq "PostgreSQL runs as the user its image made" "1001" "$(in_namespace exec "$POSTGRES" -c postgresql -- id -u 2>&1 || true)"
 assert_present "the migrations reached PostgreSQL" "$(psql_query "SELECT to_regclass('public.\"Project\"')")" "Project"
 
 assert_present "ClickHouse is version 26.3" "$(clickhouse_query 'SELECT version()')" "26.3."
@@ -202,6 +202,13 @@ sleep "$SOAK_SECONDS"
 in_namespace get pods -o wide
 restarted="$(in_namespace get pods -o jsonpath='{range .items[*]}{.metadata.name}{" "}{range .status.containerStatuses[*]}{.restartCount}{" "}{end}{"\n"}{end}' | awk '{ for (i = 2; i <= NF; i++) if ($i != 0) print $1 }' | sort -u)"
 assert_eq "no container has restarted" "" "$restarted"
+# Why each restarted: how its last run ended, and what it said before it did.
+for pod in $restarted; do
+    echo "--- ${pod}: how its containers last ended"
+    in_namespace get pod "$pod" -o jsonpath='{range .status.containerStatuses[*]}{.name}{": "}{.lastState.terminated.reason}{" exit "}{.lastState.terminated.exitCode}{" at "}{.lastState.terminated.finishedAt}{"\n"}{end}' || true
+    echo "--- ${pod}: the end of its containers' previous logs"
+    in_namespace logs "$pod" --previous --all-containers --tail=80 2>&1 || true
+done
 
 clickhouse_query "SYSTEM FLUSH LOGS" >/dev/null
 echo "What ClickHouse ran, by kind:"

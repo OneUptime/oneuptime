@@ -3,7 +3,8 @@ import fs from "fs";
 import path from "path";
 import {
   isLazyLoadableLanguageCode,
-  loadLocaleResource,
+  LoadedLocale,
+  loadLocale,
   LocaleResource,
 } from "../../FeatureSet/AdminDashboard/src/Utils/I18nLocaleLoader";
 import {
@@ -190,16 +191,24 @@ describe("the Admin Dashboard's locale bundling (source-pinned)", () => {
     const i18nSource: string = readAdminCode("Utils", "i18n.ts");
 
     expect(i18nSource).toMatch(
-      /Promise\.all\(\[\s*loadLocaleResource\(language\),\s*whenCodeCanBeSetApart\(language\)\s*\]\)/,
+      /Promise\.all\(\[\s*loadLocale\(language\),\s*whenCodeCanBeSetApart\(language\)\s*\]\)/,
     );
     expect(i18nSource).not.toContain("setCodeApartWith");
     expect(i18nSource).not.toContain("Common/Types/CodeInSentence");
   });
 
-  test("each language's words are set as it sets a line, against English", () => {
-    expect(readAdminCode("Utils", "i18n.ts")).toMatch(
+  /*
+   * The build sets them (#12409); the page sets only a language whose
+   * module does not say so: a test's import of the locale file
+   * (Common/Tests/App/LocaleWordsSetByTheBuild.test.ts loads both).
+   */
+  test("each language's words are set as it sets a line, against English, unless the build set them", () => {
+    const i18nSource: string = readAdminCode("Utils", "i18n.ts");
+
+    expect(i18nSource).toMatch(
       /withNoBreakSpacesInLocale\(\{\s*locale:\s*resource,\s*language,\s*english:\s*en,?\s*\}\)/,
     );
+    expect(i18nSource).toMatch(/loaded\.noBreakSpacesSet\s*\?\s*resource\s*:/);
   });
 
   test("the build ships src/Locales through the runtime-locales plugin, trimmed, with the same-as-English lists", () => {
@@ -211,8 +220,9 @@ describe("the Admin Dashboard's locale bundling (source-pinned)", () => {
     ).replace(/\s+/g, " ");
 
     expect(buildConfig).toContain('require("Common/UI/esbuild-locales")');
+    // Its words set as each language sets a line, once, by the build (#12409).
     expect(buildConfig).toMatch(
-      /additionalPlugins: \[ createRuntimeLocalesPlugin\(\{ localesDirectory: path\.join\(__dirname, "src", "Locales"\), fallbackLanguage: "en", progressDirectory: path\.join\(__dirname, "i18n", "Progress"\), \}\), \]/,
+      /additionalPlugins: \[ createRuntimeLocalesPlugin\(\{ localesDirectory: path\.join\(__dirname, "src", "Locales"\), fallbackLanguage: "en", progressDirectory: path\.join\(__dirname, "i18n", "Progress"\), setsNoBreakSpaces: true, \}\), \]/,
     );
     expect(buildConfig).not.toContain("shipsWholeLocales");
     // The directory the plugin is pointed at is the one the loader imports from.
@@ -315,7 +325,8 @@ describe("the Admin Dashboard's I18nLocaleLoader", () => {
     ) as LocaleResource;
 
     for (const code of LAZY_LOCALE_CODES) {
-      const resource: LocaleResource = await loadLocaleResource(code);
+      const loaded: LoadedLocale = await loadLocale(code);
+      const resource: LocaleResource = loaded.resource;
       const file: LocaleResource = JSON.parse(
         fs.readFileSync(
           path.join(ADMIN_SRC, "Locales", `${code}.json`),
@@ -325,6 +336,8 @@ describe("the Admin Dashboard's I18nLocaleLoader", () => {
 
       // The file itself (here, without the build's trimming).
       expect([code, Object.keys(resource)]).toEqual([code, Object.keys(file)]);
+      // Which no build set as its language sets a line (#12409).
+      expect([code, loaded.noBreakSpacesSet]).toEqual([code, false]);
       // Keyed as English is: a locale that shares no key would translate nothing.
       expect([code, Object.keys(resource)]).toEqual([
         code,
@@ -339,11 +352,11 @@ describe("the Admin Dashboard's I18nLocaleLoader", () => {
   });
 
   test("refuses to load English or an unknown code", async () => {
-    await expect(
-      loadLocaleResource(DEFAULT_ADMIN_DASHBOARD_LANGUAGE),
-    ).rejects.toThrow(DEFAULT_ADMIN_DASHBOARD_LANGUAGE);
-    await expect(loadLocaleResource("xx")).rejects.toThrow("xx");
-    await expect(loadLocaleResource("../Locales/en")).rejects.toThrow();
+    await expect(loadLocale(DEFAULT_ADMIN_DASHBOARD_LANGUAGE)).rejects.toThrow(
+      DEFAULT_ADMIN_DASHBOARD_LANGUAGE,
+    );
+    await expect(loadLocale("xx")).rejects.toThrow("xx");
+    await expect(loadLocale("../Locales/en")).rejects.toThrow();
   });
 });
 

@@ -106,9 +106,15 @@ const FACET_TABLES: Array<string> = DASHBOARD_FILES.filter(
         ) ||
         /*
          * So does a product's list, while it explains the product under its
-         * empty table (Components/ProductOnboarding, useProductFirstRun).
+         * empty table (Components/ProductOnboarding, useProductFirstRun),
+         * including when the page places a quick-filter pill beside {filterBar}
+         * in tableTopContent (e.g. Services' "Needs attention" pill).
          */
-        code.includes("topContent={firstRun.getTopContent(filterBar)}")) &&
+        code.includes("topContent={firstRun.getTopContent(filterBar)}") ||
+        (code.includes("{filterBar}") &&
+          code.includes(
+            "topContent={firstRun.getTopContent(tableTopContent)}",
+          ))) &&
       !file.endsWith(path.join("ResourceOwners", "useResourceOwners.tsx"))
     );
   },

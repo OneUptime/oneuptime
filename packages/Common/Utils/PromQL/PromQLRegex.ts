@@ -1681,6 +1681,26 @@ export interface PromQLRegexMatch {
 }
 
 /*
+ * A matcher's pattern as ClickHouse's match() is asked it, anchored as
+ * Prometheus anchors it (^(?s:<pattern>)$): the whole value, and . matching
+ * "\n". \A and \z stay anchored to the whole value even if the pattern turns
+ * on (?m), and (?s) is set ahead of everything, never as a group of its own.
+ *
+ * ClickHouse 24.8's match() looks for text a value must hold before it runs
+ * the pattern, and reads the flags of a group that opens with text as part
+ * of that text: (?s:check.+) needed "s:check", so ^(?s:check.+)$ matched no
+ * "checkout", and a LogQL {service_name=~"check.+"} read no lines there
+ * (#12718). (?s) followed by \A gives it no such text. 26.7 reads both forms
+ * alike. A flag in the pattern itself, ahead of text - (?m)api - 24.8 still
+ * reads so.
+ */
+export const toClickHouseAnchoredPattern: (pattern: string) => string = (
+  pattern: string,
+): string => {
+  return `(?s)\\A(?:${pattern})\\z`;
+};
+
+/*
  * A pattern compiled as Prometheus anchors it, asked about a value with
  * test and exec: they read the value as the regex does, each character
  * beyond U+FFFF one code unit (AstralAlphabet).
@@ -1692,8 +1712,8 @@ export class CompiledPromQLRegex {
    * a value with no character beyond U+FFFF, the two are the same.
    */
   public readonly regex: LinearRegExp;
-  // The pattern as Prometheus anchors it, for engines that speak RE2.
-  public readonly anchoredPattern: string;
+  // The pattern as ClickHouse's match() is asked it (toClickHouseAnchoredPattern).
+  public readonly clickHousePattern: string;
   /*
    * Each group's name, group 1 first, null for a group with none: the
    * regex's groups have none, since RE2 takes names JavaScript does not.
@@ -1703,12 +1723,12 @@ export class CompiledPromQLRegex {
 
   public constructor(data: {
     regex: LinearRegExp;
-    anchoredPattern: string;
+    clickHousePattern: string;
     groupNames: ReadonlyArray<string | null>;
     alphabet: AstralAlphabet;
   }) {
     this.regex = data.regex;
-    this.anchoredPattern = data.anchoredPattern;
+    this.clickHousePattern = data.clickHousePattern;
     this.groupNames = data.groupNames;
     this.alphabet = data.alphabet;
   }
@@ -1800,7 +1820,7 @@ export const compilePromQLRegex: (
       maxLength: MAX_WRITTEN_PATTERN_LENGTH,
       maxSteps: MAX_PATTERN_STEPS,
     }),
-    anchoredPattern: `^(?s:${pattern})$`,
+    clickHousePattern: toClickHouseAnchoredPattern(pattern),
     groupNames: translation.groupNames,
     alphabet: translation.alphabet,
   });

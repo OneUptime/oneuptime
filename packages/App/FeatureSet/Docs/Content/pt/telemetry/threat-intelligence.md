@@ -79,7 +79,7 @@ Em um ou dois minutos, a linha do feed mostra **Última consulta**, e **Resumo d
 | **Severidade do incidente** | Como **Severidade do alerta**, para incidentes. |
 | **Gravar Detection Finding ao corresponder** | Ativado por padrão: cada correspondência grava um achado no fluxo de eventos. |
 
-Os tokens, as chaves e as senhas de um feed são criptografados e nunca mais são exibidos depois de salvos. Para trocá-los, escolha **Atualizar credenciais** na linha do feed e depois **Token bearer**, **Usuário e senha** ou **Sem login**, que apaga o que está salvo: a sua escolha substitui o login do feed, então salvar um token apaga uma senha salva, e vice-versa. Uma lista não oferece token. Em um feed do CrowdSec, **Atualizar credenciais** pede só uma nova **Chave de API do bouncer**, e a próxima consulta dele lê todas as decisões de novo.
+Os tokens, as chaves e as senhas de um feed são criptografados e nunca mais são exibidos depois de salvos. Para trocá-los, escolha **Atualizar credenciais** na linha do feed e depois **Token bearer**, **Usuário e senha** ou **Sem login**, que apaga o que está salvo: a sua escolha substitui o login do feed, então salvar um token apaga uma senha salva, e vice-versa. Uma lista não oferece token. Em um feed do CrowdSec, **Atualizar credenciais** pede só uma nova **Chave de API do bouncer**, e a próxima consulta dele lê todas as decisões de novo. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o endereço faz com que ela seja pedida novamente.
 
 ### Como um feed é consultado
 
@@ -87,7 +87,7 @@ Cada consulta pede os objetos adicionados desde a anterior, pelo cursor TAXII `a
 
 As consultas se identificam com o user agent `OneUptime/<version> (+https://oneuptime.com)`. Se o firewall do fornecedor responder `403`, peça a ele que o permita: muitos firewalls bloqueiam requisições que parecem um script sem nome.
 
-Um feed desativado não é consultado nem comparado. Os indicadores que ele já tem continuam marcando eventos novos até expirarem.
+Um feed desativado não é consultado nem comparado. Os indicadores que ele já tem continuam marcando eventos novos até expirarem. Quando você exclui um feed, os indicadores dele também deixam de corresponder.
 
 ### Como uma lista é lida
 
@@ -154,6 +154,7 @@ Um indicador pode nomear um intervalo de endereços IPv4 ou IPv6: o `198.51.100.
 
 - Um indicador corresponde do seu `valid_from` até o seu `valid_until`. Sem `valid_until`, ele fica ativo por 365 dias a partir de `valid_from`, e consultá-lo de novo não estende isso.
 - Um indicador revogado, ou atualizado com um `valid_until` no passado, deixa de corresponder assim que a atualização é consultada. O mesmo vale para um valor que o fornecedor tira de um padrão atualizado.
+- Quando você muda a **Confiança mínima** ou a **Confiança** de um feed, ele lê a fonte de novo desde o início, e o novo valor vale para todos os indicadores dele. Os que ficam abaixo do novo mínimo deixam de corresponder.
 - Os valores são guardados em minúsculas e comparados sem diferenciar maiúsculas.
 
 A tabela **Indicadores** lista os indicadores como estão guardados, com um **Status** de **Ativo**, **Expirado** ou **Revogado**. Um indicador consultado de novo pode aparecer duas vezes por um tempo, e uma linha expirada ou revogada continua listada até a limpeza do armazenamento removê-la, até cerca de um mês depois de expirar. A comparação sempre verifica validade e revogação, então uma linha assim nunca corresponde.
@@ -192,11 +193,13 @@ A marcação só conhece os indicadores que existem quando um evento chega: os e
 
 ### Comparados a cada minuto
 
-A cada minuto, os indicadores ativos de cada feed habilitado são comparados com os eventos cujo horário do evento cai desde a verificação anterior do feed. Isso pega a inteligência que chegou depois que um evento foi marcado.
+A cada minuto, os indicadores ativos de cada feed habilitado são comparados com os eventos que chegaram desde a verificação anterior do feed, até meio minuto atrás, mesmo que tenham ocorrido até um dia antes. Isso pega a inteligência que chegou depois que um evento foi marcado.
 
-- A primeira verificação cobre os últimos 15 minutos. Depois de uma queda, a próxima verificação recupera no máximo as últimas 24 horas.
-- Cada janela é verificada uma vez. A inteligência que chega depois que a janela dela foi verificada só vale para eventos posteriores.
-- Um evento que chega atrasado, com um horário anterior à verificação anterior, ainda é marcado na chegada, mas não é comparado.
+- A primeira verificação cobre os últimos 15 minutos. Depois de uma queda, as verificações recuperam no máximo as últimas 24 horas.
+- Cada evento é verificado uma vez. A inteligência que chega depois disso só vale para eventos posteriores.
+- Uma verificação que falha, porque seus eventos não puderam ser lidos ou um caso, um alerta ou um incidente não pôde ser gravado, é refeita a cada minuto e não abre nada duas vezes. O que é recusado três vezes, ou ainda falha depois de uma hora, é abandonado, e o **Último erro de correspondência** do feed diz por um dia o que falta.
+- Um evento que chega mais de um dia depois de ocorrer é marcado na chegada, mas não é comparado.
+- Enquanto eventos que chegaram esperam para ser guardados, as verificações esperam com eles, como fazem as execuções das regras de detecção: veja [Eventos de segurança](/docs/telemetry/security-events).
 - Cada verificação registra cada valor de indicador correspondente como um Detection Finding, até 10.000 por feed. Alertas, incidentes e casos abrem para os 100 valores vistos no maior número de eventos; o restante compartilha um caso sobre o feed, e o **Último erro de correspondência** do feed diz quantos corresponderam.
 
 ### O que uma correspondência faz

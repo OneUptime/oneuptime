@@ -2235,17 +2235,15 @@ test.describe("code repositories and pull requests", () => {
     const dialog: Locator = await openFixStep(page, card);
     await openMoreFields(dialog);
 
-    const heights: Array<number> = [];
-
-    for (const picker of [
-      runbooksPicker(dialog),
-      mcpServersPicker(dialog),
-      repositoriesPicker(dialog),
-    ]) {
-      const box: { height: number } | null = await picker.boundingBox();
-      expect(box).not.toBeNull();
-      heights.push(Math.round(box!.height));
-    }
+    const heights: Array<number> = (
+      await boxesInOneFrame([
+        runbooksPicker(dialog),
+        mcpServersPicker(dialog),
+        repositoriesPicker(dialog),
+      ])
+    ).map((box: FrameBox): number => {
+      return Math.round(box.height);
+    });
 
     expect(new Set(heights).size).toBe(1);
     await expect(
@@ -3265,7 +3263,7 @@ test.describe("the LLM Provider field, at 1280px and 390px, light and dark", () 
  */
 const AI_CONTEXT_FIELD_TEST_ID: string = "auto-remediation-ai-context-field";
 const AI_CONTEXT_DESCRIPTION: string =
-  "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.";
+  "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.";
 const AI_CONTEXT_PLACEHOLDER: string =
   "For example: checkout's logs are in Loki under app=checkout, and payments-db is its database.";
 // The count past its limit, in the field's red.

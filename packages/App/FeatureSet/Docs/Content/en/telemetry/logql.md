@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## What LogQL covers
 
-- **Log queries**: stream selectors with `=`, `!=`, `=~` and `!~`; line filters `|=`, `!=`, `|~` and `!~`, with `or`; the `json` and `logfmt` parsers; label filters on text, numbers, durations and sizes, with `and`, `or` and `__error__`; `line_format` with `{{.label}}`; `drop`, `keep` and `decolorize`.
+- **Log queries**: stream selectors with `=`, `!=`, `=~` and `!~`; line filters `|=`, `!=`, `|~` and `!~`, with `or`; the `json` and `logfmt` parsers; label filters on text, numbers, durations and sizes, with `and`, `or` and `__error__`; `line_format` with `{{.label}}` and `{{__line__}}`; `drop`, `keep` and `decolorize`.
 - **Metric queries**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` and `absent_over_time`; over a label taken with `unwrap` (with `duration()` or `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` and `quantile_over_time`; and `offset`.
 - **Around them**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` and `bottomk`, with `by` or `without`; arithmetic, comparisons (with `bool`), `and`, `or` and `unless`, with `on`, `ignoring`, `group_left` and `group_right`; `sort`, `sort_desc`, `label_replace` and `vector()`.
 
-The `pattern`, `regexp` and `unpack` parsers, `label_format`, `json` with named fields, `ip()` filters, and `line_format` templates beyond `{{.label}}` are not available yet. A query that uses one is refused with a message that names it.
+The `pattern`, `regexp` and `unpack` parsers, `label_format`, `json` and `logfmt` with named fields or flags, `drop` and `keep` with a value, `ip()` filters, and `line_format` templates beyond `{{.label}}` and `{{__line__}}` are not available yet. A query that uses one is refused with a message that names it.
 
 ## The API
 
@@ -110,6 +110,8 @@ The API answers Loki's HTTP API routes, with `GET` or `POST`, under `/api/loki`:
 
 Times are nanoseconds since 1970, Unix seconds or RFC 3339, and a range is the hour before `end` unless it says otherwise. A log query answers `limit` lines, 100 by default, newest first unless `direction=forward`. Answers are in Loki's format, and errors are plain text, as Loki writes them. `/loki/api/v1/status/buildinfo` answers as a Loki 3 server.
 
+Metric queries' answers are kept for a few seconds. A metric query whose time, or whose range's end, is now is worked out at most once every 15 seconds and shared by everyone who asks it and may read the same services; a range of more than an hour is worked out at most every 30 seconds, of more than a day every 45, and of a week or more every 60. So the viewers of a dashboard share one answer, and its newest point can be that many seconds old. A metric query of an earlier time or range answers exactly the time it asks, and a log query reads its lines every time. A metric query answered from what was kept counts toward the 12,000 requests a minute, not toward the 1,200.
+
 ## Limits
 
 Every query is bounded, so a dashboard of many panels cannot overload OneUptime:
@@ -120,10 +122,13 @@ Every query is bounded, so a dashboard of many panels cannot overload OneUptime:
 | Logs a log query reads, when filters past its parsers drop some | 20,000 |
 | Logs a metric query reads itself, when ClickHouse cannot count them | 100,000 |
 | Series a metric query answers | 500 |
+| Labels or values one list holds | 10,000 |
+| Logs a list of labels, values or series is made from, the newest first | 10,000,000, or 2 GB |
 | Points in one series of a range query | 11,000 |
 | Logs one read hands back | 64 MB |
 | Time a read may take | 30 seconds |
-| Queries a project may send each minute | 1,200 |
+| Requests a project may send each minute | 12,000 |
+| Requests each minute not answered from what was kept | 1,200 |
 
 A metric query whose pipeline is line filters alone, such as `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, is counted where the logs are, so it reads no lines at all.
 
@@ -138,7 +143,7 @@ The selector matches logs without naming a value, such as `{service_name=~".*"}`
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-The project's dashboards and clients sent more than 1,200 queries to the API this minute. The panels load again in the next minute; refresh dashboards less often to stay under it.
+The project's dashboards and clients sent more than 1,200 requests this minute that were not answered from what was kept, or more than 12,000 in all. The panels load again in the next minute; refresh dashboards less often to stay under it.
 :::
 
 ## Next steps

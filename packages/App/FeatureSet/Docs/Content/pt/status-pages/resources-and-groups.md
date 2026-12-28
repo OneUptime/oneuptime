@@ -9,6 +9,7 @@ Um recurso é uma linha da sua página de status: um monitor ou um grupo de moni
 - [Adicionar um monitor](#adicionar-um-monitor): Coloque um monitor na página, com o nome que os visitantes leem.
 - [Grupos](#grupos): Divida a página em seções e aninhe-as.
 - [Regras de monitores](#adicionar-monitores-automaticamente-com-regras-de-monitores): Deixe uma regra adicionar por você cada monitor correspondente.
+- [Regras de grupos de monitores](#adicionar-grupos-de-monitores-automaticamente-com-regras-de-grupos-de-monitores): Deixe uma regra adicionar por você cada grupo de monitores correspondente.
 - [Importar grupos de um CSV](#importar-grupos-de-um-csv): Monte uma hierarquia profunda de uma vez.
 :::
 
@@ -124,7 +125,7 @@ A seção **Mais campos** é a mesma no formulário de adição individual e na 
 
 Os grupos têm suas próprias cópias dessas chaves (veja abaixo), então um grupo pode mostrar uma porcentagem consolidada enquanto os monitores dentro dele ficam discretos, ou o contrário.
 
-As cores das barras do gráfico de histórico são definidas em **Mais configurações** na página **Marca**, e quais status de monitor contam como "fora do ar" em **Conta como indisponibilidade**, no cartão **O que sua página de status mostra** das **Configurações**; as duas coisas estão em [Marca e domínios da página de status](/docs/status-pages/branding-and-domains).
+As cores das barras do gráfico de histórico são definidas em **Mais configurações** na página **Aparência**, e quais status de monitor contam como "fora do ar" em **Conta como indisponibilidade**, no cartão **O que sua página de status mostra** das **Configurações**; as duas coisas estão em [Marca e domínios da página de status](/docs/status-pages/branding-and-domains).
 
 Cada barra é um dia. Aponte para uma barra ou clique nela (toque nela no telefone, ou pressione Enter no teclado) para ler o dia: seu tempo de atividade, quanto durou cada status, os incidentes declarados naquele dia e a manutenção programada que ocorreu nele, cada um com um link para a própria página. Em uma página que mostra episódios, mas não incidentes, o dia lista em vez deles o episódio ao qual pertence cada um dos seus incidentes, cada episódio uma única vez, com um link para a página do episódio. Um dia com manutenção programada tem uma faixa azul no topo da barra e, enquanto um evento está em andamento, cada recurso dos seus monitores mostra "Em manutenção" ao lado do nome. A manutenção não muda nem a cor de uma barra nem o tempo de atividade, que vêm dos status do monitor. Um evento com um **Alterar status do monitor para** conta o seu tempo como esse status: para contar o trabalho planejado como disponível, dê a ele um status que não esteja entre os de **Conta como indisponibilidade** da página. Um evento sem nenhum deixa o seu tempo de fora das barras e do tempo de atividade, como o tempo com o monitoramento desligado fica de fora: nada verificou o monitor, então o status em que ele ficou não diz nada sobre o trabalho. Um dia que esse tempo preenche mostra **Pausado para manutenção programada**, e não **Não monitorado**. Veja [O que um evento afeta](/docs/scheduled-maintenance/index#o-que-um-evento-afeta).
 
@@ -241,6 +242,30 @@ A regra é executada na hora contra cada monitor que já existe, e a lista mostr
 :::
 
 Depois disso, uma regra é executada de novo para um monitor sempre que um é criado ou quando seus rótulos, seu nome ou sua descrição mudam. Uma regra remove só os recursos que ela adicionou: desativá-la ou excluí-la tira esses recursos da página, e um monitor que você adicionou à mão nunca é tocado. Um monitor que já está na página nunca é adicionado duas vezes.
+
+## Adicionar grupos de monitores automaticamente com regras de grupos de monitores
+
+Quando o seu projeto tem os grupos de monitores ativados, uma regra de grupos de monitores faz pelos grupos de monitores o que uma regra de monitores faz pelos monitores: cada grupo de monitores que corresponde é adicionado, como uma única linha, ao grupo que você escolheu. Você as encontra em **Regras → Regras de grupos de monitores**, abaixo de Regras de monitor no menu lateral da página.
+
+:::steps
+### Abrir Regras de grupos de monitores
+
+Abra a página de status, escolha **Regras de grupos de monitores** na seção **Regras** do menu lateral dela e clique em **Criar regra de grupos de monitores**.
+
+### Dizer a quais grupos de monitores ela corresponde
+
+Em **Corresponder**, adicione pelo menos uma condição sobre **Rótulos do Grupo de Monitores** (corresponde um grupo de monitores que tenha qualquer um deles) ou **Nome do Grupo de Monitores**. O nome aceita uma expressão regular sem diferenciar maiúsculas de minúsculas (`^team-.*`) ou um curinga `*` (`*checkout*`); `.*` corresponde a todos os grupos de monitores.
+
+### Escolher para onde vão os grupos de monitores
+
+Em **Grupo**, escolha **Adicionar grupos de monitores a**, ou deixe vazio para adicionar os grupos de monitores no topo da página. O **Nome** da regra é preenchido a partir dele, por exemplo "Adicionar grupos de monitores a Site". **Mais campos** tem as mesmas opções de exibição de uma regra de monitores.
+
+### Salvar a regra de grupos de monitores
+
+A regra é executada na hora contra cada grupo de monitores que já existe. Cada linha que ela adiciona recebe o nome do seu grupo de monitores.
+:::
+
+Depois disso, uma regra é executada de novo para um grupo de monitores sempre que um é criado ou quando seus rótulos ou seu nome mudam. Assim como nas regras de monitores, uma regra remove só as linhas que ela adicionou, e um grupo de monitores que já está na página nunca é adicionado duas vezes. No Terraform, a regra é o recurso `oneuptime_status_page_monitor_group_rule`, e uma linha que ela adicionou a indica em `status_page_monitor_group_rule_id`.
 
 ## Importar grupos de um CSV
 

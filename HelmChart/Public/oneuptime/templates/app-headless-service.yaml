@@ -1,0 +1,34 @@
+{{- /*
+The app's pods, each by its own address (#12595): a headless Service, whose
+name resolves to the address of every ready app pod.
+
+The ingress gateway (templates/nginx.yaml, SERVER_APP_REALTIME_HOSTNAME)
+keeps a page's live updates over HTTP long-polling on one of them, by the
+oneuptime_realtime_route cookie: engine.io answers those requests only on
+the pod that holds the page's session. Through the app Service, kube-proxy
+holds each of the gateway's pooled connections to some pod, so a page's
+requests reached any of them.
+*/ -}}
+{{- if and $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
+# OneUptime app headless Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "%s-%s" $.Release.Name "app-headless" }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ printf "%s-%s" $.Release.Name "app" }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - name: http
+      port: {{ $.Values.app.ports.http }}
+      targetPort: {{ $.Values.app.ports.http }}
+      protocol: TCP
+  selector:
+    app: {{ printf "%s-%s" $.Release.Name "app" }}
+{{- end }}

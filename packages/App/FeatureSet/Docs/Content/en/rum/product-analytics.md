@@ -11,6 +11,11 @@ Product Analytics counts the people who use a RUM application, how their session
 - [User Retention](#user-retention): Who came back, cohort by cohort.
 :::
 
+## Before you begin
+
+- A RUM application with [Session Replay](/docs/telemetry/session-replay): its recorder records the sessions these pages count, and sends the events.
+- **The Growth plan, on OneUptime Cloud.** On a lower plan these pages do not open, and no session is recorded. The events your app sends are still taken, and are here once the project is on the plan. A self-hosted server needs no plan.
+
 ## How people are counted
 
 An application's side menu has a **Product Analytics** section: **Users**, **Sessions**, **Events**, **Funnels**, **User Retention**, **User Flows** and **Analytics Settings**. **Users** and **Sessions** count the sessions Session Replay records, so they start when the application's recorder does, and a session the replay policy leaves unrecorded is not counted. On an installation that upgraded from a version without Product Analytics, the upgrade copies in the sessions Session Replay still kept, so they start with the oldest recording kept. Each session counts for one person, or for nobody:

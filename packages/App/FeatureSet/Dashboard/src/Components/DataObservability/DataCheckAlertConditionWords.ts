@@ -1,4 +1,5 @@
 import { DataCheckAlertCondition } from "Common/Types/DataObservability/DataCheckType";
+import ObjectID from "Common/Types/ObjectID";
 import { translationKey, Translator } from "Common/Types/Translator";
 
 /*
@@ -154,5 +155,24 @@ export const getDataCheckAlertConditionSentence: (data: {
     DATA_CHECK_ALERT_CONDITION_SENTENCES[data.condition],
     { threshold: data.translator.formatNumber(data.threshold) },
     { setsValuesApart: true },
+  );
+};
+
+/*
+ * Whether a check that should alert has no monitor to do it, so nobody is
+ * told: whoever saved it could not make one, or it was saved before a save
+ * made it. One that is switched off is not run, and alerts nobody anyway.
+ */
+export const isAlertNotSetUp: (check: {
+  alertCondition?: string | undefined;
+  isEnabled?: boolean | undefined;
+  monitorId?: ObjectID | undefined;
+}) => boolean = (check: {
+  alertCondition?: string | undefined;
+  isEnabled?: boolean | undefined;
+  monitorId?: ObjectID | undefined;
+}): boolean => {
+  return Boolean(
+    check.alertCondition && !check.monitorId && check.isEnabled !== false,
   );
 };

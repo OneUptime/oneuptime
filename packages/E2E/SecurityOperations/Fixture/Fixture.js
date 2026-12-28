@@ -4987,6 +4987,13 @@ async function handleApi(method, options) {
       ? new HTTPResponse(200, answer.body, {})
       : new HTTPErrorResponse(answer.status, answer.body, {});
   }
+  /*
+   * What reads each watchlist (#12433): the Watchlists list and a list's
+   * page ask the server, where they read every rule, monitor and hunt.
+   */
+  if (method === "POST" && path.endsWith("/security-watchlist/readers")) {
+    return new HTTPResponse(200, watchlists.readers(), {});
+  }
   if (method === "POST" && path.endsWith("/detection-rule/retrohunt")) {
     const answer = ruleExceptions.retrohunt(options.data);
     return answer.status === 200

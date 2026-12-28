@@ -201,7 +201,7 @@ Utelämna arrayen eller sätt den till `[]` för att synkronisera alla steginst�
 | Webbplats, API, Ping, IP, Port, SSL-certifikat, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Endast API | `requestHeaders`, `requestType`, `requestBody` |
 | Webbplats och API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (klientcertifikatet, nyckeln och lösenfrasen tillsammans) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (en portmonitors port och dess LDAP-kontroll tillsammans) |
 | Syntetisk monitor, Anpassad JavaScript-kod | `customCode` |
 | Syntetisk monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS-servern och porten tillsammans), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ Utelämna arrayen eller sätt den till `[]` för att synkronisera alla steginst�
 | Loggar, Säkerhetshändelser, Spår, AI / LLM, Mätvärden, Undantag, Profiler | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (monitorns hela konfiguration) |
 | Sondstatus | `probeStatusMonitor.probeIds` |
 
-Infrastrukturmonitorer (Kubernetes, Docker-container, Värd, Podman-container, Proxmox, Docker Swarm, Ceph, Lagringsarray, IoT-enhet) erbjuder sin resursväljare, filter (alla utom Värd), mätvärdesfrågor och frågans tidsfönster. Deras namn listas under **Inställningar för mallsynkronisering** på en mall av den typen.
+Infrastrukturmonitorer (Kubernetes, Docker-container, Värd, Podman-container, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, Lagringsarray, IoT-enhet) erbjuder sin resursväljare, filter (alla utom Värd), mätvärdesfrågor och frågans tidsfönster. Deras namn listas under **Inställningar för mallsynkronisering** på en mall av den typen.
 :::
 
 ## Felsökning

@@ -89,7 +89,7 @@ Envíe solicitudes **GET** o **POST** a esta URL. HEAD se acepta y se trata como
 
 ### Enviar un cuerpo de solicitud
 
-Si quiere acceder a campos dentro del cuerpo (`{{requestBody.status}}` en un título de incidente, una ruta JSON en la agrupación de incidentes o un criterio de expresión JavaScript), envíe `Content-Type: application/json`. Es el formato que esta documentación da por supuesto en todo momento. El cuerpo debe ser un objeto o un array JSON: un JSON mal formado, o un valor suelto como `"error"`, se rechaza con un `500`.
+Si quiere acceder a campos dentro del cuerpo (`{{requestBody.status}}` en un título de incidente, una ruta JSON en la agrupación de incidentes o un criterio de expresión JavaScript), envíe `Content-Type: application/json`. Es el formato que esta documentación da por supuesto en todo momento. El cuerpo debe ser un objeto o un array JSON: un JSON mal formado, o un valor suelto como `"error"`, se rechaza con un `400`.
 
 | Tipo de contenido | Qué ven los criterios y las plantillas |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Valor que significa recuperado | `resolved` | El valor exacto que marca la recuperación |
 | Máximo de incidentes por solicitud | `100` (predeterminado) | Límite de seguridad para que un campo con muchos valores no pueda abrir incidentes sin límite |
 
+**Máximo de incidentes por solicitud** limita cuántos valores de una solicitud se leen. Cuando más de 50 de ellos necesitan un incidente nuevo a la vez, los 50 primeros reciben el suyo, y se abre un incidente más para el resto: su título dice por cuántos valores responde, su descripción los nombra, y se resuelve cuando se recupera el último de ellos. Con las alertas ocurre lo mismo.
+
 La agrupación pertenece al criterio en el que está activada. Los demás criterios del monitor no agrupan: cuando uno de ellos coincide con una solicitud, abre su incidente y su alerta como lo haría en un monitor en el que ningún criterio agrupa.
 
 ### Sintaxis de las rutas
 
 Las rutas deben empezar por el prefijo literal `requestBody.`. Una ruta sin él —`alerts[*].labels.alertname`— no encuentra ningún valor en ninguna solicitud. La envoltura `{{ }}` es opcional: `requestBody.status` y `{{requestBody.status}}` se comportan igual.
 
-- `[*]` se despliega sobre un array: un incidente por valor **distinto**. Dos elementos que dan el mismo valor se funden en un solo incidente, y su estado (activo/resuelto) se toma del **primer** elemento que coincide. **Solo el primer `[*]` de una ruta es un comodín**; `requestBody.groups[*].alerts[*].name` no coincide con nada.
+- `[*]` se despliega sobre un array: un incidente por valor **distinto**. Los elementos con el mismo valor comparten un incidente: se abre y sigue abierto mientras **alguno** de ellos siga activo, y se resuelve cuando **todos** los de la carga útil se han recuperado. **Solo el primer `[*]` de una ruta es un comodín**; `requestBody.groups[*].alerts[*].name` no coincide con nada.
 - `[0]` y `[last]` seleccionan un único elemento, y pueden ir después de un `[*]`.
 - Los valores de objeto y de array, las cadenas vacías y los valores nulos se omiten. `0` y `false` son claves válidas.
 - El cuerpo debe ser un objeto JSON; una carga útil cuyo nivel superior es un array no se agrupa.
@@ -391,7 +393,7 @@ Una alerta que añade usted mismo a un criterio también empieza con **Resolver 
 
 Una recuperación resuelve solo los incidentes y las alertas del criterio que la lee: aquel cuyo **Campo que indica la recuperación** y **Valor que significa recuperado** coinciden con la carga útil. Los incidentes y las alertas de otro criterio para el mismo valor siguen abiertos, y los de un criterio que deja esos campos vacíos se resuelven a mano.
 
-**Máximo de incidentes por solicitud** limita la extracción, no solo la creación. Las claves que superan el límite también son invisibles para la recuperación, así que, en una carga útil con más claves distintas que el límite, una alerta que informe `resolved` por encima de él no cerrará su incidente.
+**Máximo de incidentes por solicitud** limita cuántos valores de una carga útil pueden abrir un incidente: los primeros que están activos, en el orden de la carga útil. Un valor cuenta una vez, sin importar cuántos elementos lo tengan. Los valores que se han recuperado no cuentan, y sus incidentes se resuelven estén donde estén en la carga útil. Si hay más valores activos, no se abre nada nuevo para el resto, y la tarjeta **Resumen del monitor** dice cuántos son.
 
 > [!NOTE]
 > Un monitor con un criterio que agrupa por un campo de la carga evalúa cada solicitud que recibe, una a la vez y en el orden en que llegaron, así que una ráfaga de alertas y recuperaciones abre y resuelve el incidente y la alerta de cada valor. Hasta 1.000 solicitudes, o 16 MB de ellas, esperan a ser evaluadas; pasado eso, se omiten las más antiguas en espera, y la tarjeta **Resumen del monitor** dice cuántas. También indica el límite que se alcanzó, y una instalación autoalojada puede cambiar ambos: consulte [Notas para instalaciones autoalojadas](#notas-para-instalaciones-autoalojadas). Un monitor sin agrupación evalúa solo la más reciente de las solicitudes que lo esperan.
@@ -431,7 +433,7 @@ Para un monitor al que otros sistemas envían sus alertas, un incidente sobre un
 
 ## Publicar en Slack sin avisar a nadie
 
-Un entorno de staging, o un producto cuyos problemas pueden esperar, puede querer que una solicitud se publique en un canal de chat sin avisar a nadie. Una alerta que no nombra ninguna política de guardia lo hace: se publica en Slack, Microsoft Teams o Mattermost mediante las reglas de espacio de trabajo del proyecto, y no inicia ninguna escalada.
+Un entorno de staging, o un producto cuyos problemas pueden esperar, puede querer que una solicitud se publique en un canal de chat sin avisar a nadie. Una alerta que no nombra ninguna política de guardia lo hace: se publica en Slack, Microsoft Teams, Mattermost o Matrix mediante las reglas de espacio de trabajo del proyecto, y no inicia ninguna escalada.
 
 :::steps
 1. Abra el criterio y, en **Acciones**, active **Cuando los filtros coinciden, crear una alerta.** Deje vacías sus **Políticas de guardia**.
@@ -556,13 +558,13 @@ Los nombres y valores de las cabeceras se comparan completos. Indique el valor e
 Haga clic en **Confirmar suscripción** en la tarjeta **Resumen del monitor** de la **Vista general** del monitor. Si han llegado solicitudes más recientes, abra **Registros de monitoreo** y haga clic en **Ver resumen** en la fila de la confirmación. Con **Conservar el contenido de la solicitud** desactivado, el monitor no guarda ningún cuerpo, y por tanto tampoco ningún enlace: actívelo en los **Ajustes** del monitor, y la última solicitud vuelve a mostrarse con su enlace.
 :::
 
-:::details El emisor recibe un 500
+:::details El emisor recibe un 400
 La solicitud dice `Content-Type: application/json` pero su cuerpo no es un objeto ni un array JSON. Envíe JSON válido, o un tipo de contenido distinto.
 :::
 
 ## Notas para instalaciones autoalojadas
 
-Un monitor que agrupa por un campo de la carga guarda cada solicitud en Valkey hasta que le llega su turno. En una instalación autoalojada, tres ajustes lo limitan. Con Docker Compose, defínalos en `config.env`; con Helm, en `incomingRequests` dentro de los valores del chart, que da los mismos a los pods de la aplicación y de los workers:
+Un monitor que agrupa por un campo de la carga guarda cada solicitud en PostgreSQL hasta que le llega su turno. En una instalación autoalojada, tres ajustes lo limitan. Con Docker Compose, defínalos en `config.env`; con Helm, en `incomingRequests` dentro de los valores del chart, que da los mismos a los pods de la aplicación y de los workers:
 
 | Ajuste | Valor de Helm | Predeterminado | Rango | Qué limita |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ Un monitor que agrupa por un campo de la carga guarda cada solicitud en Valkey h
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` a `512` | Los megabytes de solicitudes que un monitor mantiene en espera. Pasado ese límite, se omiten las más antiguas en espera. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` a `1000` | Las solicitudes que un trabajo evalúa antes de que el trabajo del monitor vuelva a la cola, detrás de cada trabajo que ya espera. |
 
-Suba los dos primeros para remitentes que envían ráfagas más fuertes, como un switch de núcleo que se cae y dispara miles de alertas a la vez, y baje el segundo para un Valkey pequeño. Cuando se omiten solicitudes, la tarjeta **Resumen del monitor** dice qué límite se alcanzó. Un valor que no es un número entero dentro de su rango no se usa: se usa el predeterminado, y la aplicación registra una advertencia que nombra el ajuste.
+Suba los dos primeros para remitentes que envían ráfagas más fuertes, como un switch de núcleo que se cae y dispara miles de alertas a la vez, y baje el segundo para una base de datos pequeña. Cuando se omiten solicitudes, la tarjeta **Resumen del monitor** dice qué límite se alcanzó. Un valor que no es un número entero dentro de su rango no se usa: se usa el predeterminado, y la aplicación registra una advertencia que nombra el ajuste.
 
 ## Próximos pasos
 

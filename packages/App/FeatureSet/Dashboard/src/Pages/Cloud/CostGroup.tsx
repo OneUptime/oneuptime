@@ -26,6 +26,7 @@ import CloudStatStrip, {
 import { formatCloudMoney } from "../../Components/Cloud/CloudCostWords";
 import {
   CloudCostGroupSpend,
+  areRulesMadeByOneUptime,
   fetchCloudCostGroupSpend,
   readGroupRules,
 } from "../../Components/Cloud/CostGroups/CloudCostAllocationReads";
@@ -157,7 +158,7 @@ const CloudCostGroupPage: FunctionComponent<
         automaticKey: true,
         teamId: true,
         team: { name: true },
-        cloudCostView: { name: true },
+        cloudCostView: { name: true, grouping: true },
       },
     })
       .then((found: CloudCostGroup | null): void => {
@@ -508,7 +509,7 @@ const CloudCostGroupPage: FunctionComponent<
           {
             title: EDIT_RULES,
             icon: IconProp.Edit,
-            disabled: Boolean(group.automaticKey),
+            disabled: areRulesMadeByOneUptime(group, group.cloudCostView),
             onClick: () => {
               setSaveError("");
               setEditing(readGroupRules(group));

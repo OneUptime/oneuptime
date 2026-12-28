@@ -185,11 +185,11 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | Capacity Above 90% | Ёмкость | Критический | `powerstore_cap_physical_used_percent`, Max по `appliance_id`, последние 15 минут | > 90 — специализированное устройство близко к отказу в записи; восстанавливается при ≤ 81 |
 | High Read Latency | Производительность | Предупреждение | `powerstore_perf_avg_read_latency`, Avg по `appliance_id`, последние 15 минут | > 5000 µs (5 ms); восстанавливается при ≤ 4500 |
 | High Write Latency | Производительность | Предупреждение | `powerstore_perf_avg_write_latency`, Avg по `appliance_id`, последние 15 минут | > 5000 µs (5 ms); восстанавливается при ≤ 4500 |
-| Drive Failed | Оборудование | Критический | `powerstore_hardware_Drive_state`, Min по `name`, последние 10 минут | < 1 — накопитель отказал или извлечён; восстанавливается при ≥ 1 |
+| Drive Failed | Оборудование | Критический | `powerstore_hardware_drive_state`, Min по `name`, последние 10 минут | < 1 — накопитель отказал или извлечён; восстанавливается при ≥ 1 |
 | Node Unhealthy | Оборудование | Критический | `powerstore_hardware_node_state`, Min по `name`, последние 10 минут | < 1 — узел не в состоянии Healthy; восстанавливается при ≥ 1 |
-| Power Supply Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_Power_Supply_state`, Min по `name`, последние 10 минут | < 1 — блок питания отказал или потерял питание; восстанавливается при ≥ 1 |
-| Fan Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_Fan_state`, Min по `name`, последние 10 минут | < 1 — вентилятор отказал; восстанавливается при ≥ 1 |
-| Battery Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_Battery_state`, Min по `name`, последние 10 минут | < 1 — в модуле резервного питания от батареи неисправность; восстанавливается при ≥ 1 |
+| Power Supply Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_power_supply_state`, Min по `name`, последние 10 минут | < 1 — блок питания отказал или потерял питание; восстанавливается при ≥ 1 |
+| Fan Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_fan_state`, Min по `name`, последние 10 минут | < 1 — вентилятор отказал; восстанавливается при ≥ 1 |
+| Battery Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_battery_state`, Min по `name`, последние 10 минут | < 1 — в модуле резервного питания от батареи неисправность; восстанавливается при ≥ 1 |
 | Drive Wearing Out | Оборудование | Предупреждение | `powerstore_wear_metrics_by_drive`, Min по `name`, последние 15 минут | < 10 — у накопителя осталось меньше 10 % ресурса; восстанавливается при ≥ 11 |
 | NAS Server Not Started | Файловые системы | Предупреждение | `powerstore_nas_server_operational_status`, Max по `name`, последние 10 минут | < 1 — NAS-сервер остановлен или работает в состоянии деградации; восстанавливается при ≥ 1 |
 | Volume Not Ready | Состояние системы хранения | Предупреждение | `powerstore_volume_state`, Max по `name`, последние 15 минут | < 1 — том в состоянии offline; восстанавливается при ≥ 1 |
@@ -212,7 +212,7 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | Шаблон | Категория | Серьёзность | Что отслеживает | Срабатывает, когда |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Доступность | Критический | `netapp_cluster_new_status`, Count, последние 10 минут | Нет данных за всё окно — агент или Harvest остановились либо кластер перестал отвечать Harvest; восстанавливается, когда данные снова поступают |
-| Cluster Not Healthy | Состояние системы хранения | Предупреждение | `netapp_cluster_new_status`, Max, последние 10 минут | < 1 — ONTAP сообщает, что кластер неисправен; восстанавливается при ≥ 1 |
+| Cluster Not Healthy | Состояние системы хранения | Предупреждение | `netapp_cluster_new_status`, Min, последние 10 минут | < 1 — ONTAP сообщает, что кластер неисправен; восстанавливается при ≥ 1 |
 | System Health Alert | Состояние системы хранения | Предупреждение | `netapp_health_support_alerts`, Max по `name`, последние 5 минут | > 0 — монитор состояния системы ONTAP поднял оповещение (отсутствующий путь к полке, проблема подключения узла). Один инцидент на оповещение; восстанавливается, когда ONTAP его снимает |
 | Emergency EMS Event | Состояние системы хранения | Критический | `netapp_ems_events` с фильтром `severity=emergency`, Max по `message`, последний 1 час, любое показание | > 0 — ONTAP записал событие уровня emergency. Один инцидент на событие; восстанавливается, когда проходит час без нового |
 | Alert EMS Event | Состояние системы хранения | Критический | `netapp_ems_events` с фильтром `severity=alert`, Max по `message`, последний 1 час, любое показание | > 0 — ONTAP записал событие уровня alert (отказал вентилятор); восстанавливается, когда проходит час без нового |
@@ -225,22 +225,22 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | High Read Latency | Производительность | Предупреждение | `netapp_cluster_read_latency`, Avg, последние 15 минут | > 10000 мкс (10 мс); восстанавливается при ≤ 9000 |
 | High Write Latency | Производительность | Предупреждение | `netapp_cluster_write_latency`, Avg, последние 15 минут | > 10000 мкс (10 мс); восстанавливается при ≤ 9000 |
 | Volume Latency Above 20 ms | Производительность | Предупреждение | `netapp_volume_read_latency`, Avg по `volume` и `svm`, последние 15 минут | > 20000 мкс; восстанавливается при ≤ 18000 |
-| Node Not Healthy | Оборудование | Критический | `netapp_node_new_status`, Max по `node`, последние 10 минут | < 1 — ONTAP сообщает, что узел неисправен; восстанавливается при ≥ 1 |
+| Node Not Healthy | Оборудование | Критический | `netapp_node_new_status`, Min по `node`, последние 10 минут | < 1 — ONTAP сообщает, что узел неисправен; восстанавливается при ≥ 1 |
 | Takeover Not Possible | Оборудование | Критический | `netapp_health_ha_alerts`, Max по `node`, последние 5 минут | > 0 — узел не может взять на себя работу своего HA-партнёра, поэтому сбой отключил бы хранилище этого партнёра; восстанавливается, когда это снова возможно |
 | Disk Failed | Оборудование | Критический | `netapp_health_disk_alerts` с фильтром `container_type=broken`, Max по `disk`, последние 5 минут | > 0 — диск вышел из строя; восстанавливается, когда его заменят |
 | Shelf Fault | Оборудование | Критический | `netapp_health_shelf_alerts` с фильтром `severity=error`, Max по `shelf`, последние 5 минут | > 0 — ONTAP сообщает об ошибке на дисковой полке (блок питания, модуль, путь); восстанавливается, когда ONTAP её снимает |
 | Node Fan Failed | Оборудование | Предупреждение | `netapp_node_failed_fan`, Max по `node`, последние 10 минут | > 0 отказавших вентиляторов; восстанавливается при ≤ 0 |
 | Node Power Supply Failed | Оборудование | Критический | `netapp_node_failed_power`, Max по `node`, последние 10 минут | > 0 отказавших блоков питания; восстанавливается при ≤ 0 |
-| Shelf Power Supply Failed | Оборудование | Критический | `netapp_shelf_psu_status`, Max по `shelf`, последние 10 минут | < 1 — блок питания полки не в нормальном состоянии; восстанавливается при ≥ 1 |
-| Shelf Fan Failed | Оборудование | Предупреждение | `netapp_shelf_fan_status`, Max по `shelf`, последние 10 минут | < 1 — вентилятор полки не в нормальном состоянии; восстанавливается при ≥ 1 |
+| Shelf Power Supply Failed | Оборудование | Критический | `netapp_shelf_psu_status`, Min по `shelf`, последние 10 минут | < 1 — блок питания полки не в нормальном состоянии; восстанавливается при ≥ 1 |
+| Shelf Fan Failed | Оборудование | Предупреждение | `netapp_shelf_fan_status`, Min по `shelf`, последние 10 минут | < 1 — вентилятор полки не в нормальном состоянии; восстанавливается при ≥ 1 |
 | Ethernet Port Down | Оборудование | Предупреждение | `netapp_health_network_ethernet_port_alerts`, Max по `port` и `node`, последние 5 минут | > 0 — включённый порт Ethernet недоступен; восстанавливается, когда его канал снова работает |
 | FC Port Link Failures | Оборудование | Предупреждение | `netapp_fcp_link_failure`, Max по `port` и `node`, последние 15 минут | > 0 — канал порта Fibre Channel давал сбой в пределах окна; восстанавливается при ≤ 0 |
 | SnapMirror Behind Schedule | Репликация | Предупреждение | `netapp_snapmirror_lag_time`, делённое на `netapp_snapmirror_schedule_seconds`, Max по `destination_location`, последние 15 минут | > 1.5 — связь отстаёт больше чем на полтора интервала расписания (для ежечасного — на 90 минут); восстанавливается при ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Репликация | Критический | `netapp_snapmirror_labels` с фильтром `healthy=false`, Max по `destination_location`, последние 5 минут | > 0 — ONTAP считает связь неисправной, с причиной в её метке `unhealthy_reason`; восстанавливается, когда ONTAP снова считает её исправной |
 | SnapMirror Lag Above 1 Day | Репликация | Предупреждение | `netapp_snapmirror_lag_time`, Max по `destination_location`, последние 15 минут | > 86400 с, независимо от расписания; восстанавливается при ≤ 77760 |
-| Aggregate Offline | Доступность | Критический | `netapp_aggr_new_status`, Max по `aggr`, последние 10 минут | < 1 — агрегат не в сети, поэтому ни один из его томов недоступен; восстанавливается при ≥ 1 |
-| Volume Offline | Доступность | Предупреждение | `netapp_volume_new_status`, Max по `volume` и `svm`, последние 10 минут | < 1 — том не в сети; восстанавливается при ≥ 1 |
-| LUN Offline | Доступность | Критический | `netapp_lun_new_status`, Max по `lun`, `volume` и `svm`, последние 10 минут | < 1 — LUN не в сети, и его хосты потеряли диск; восстанавливается при ≥ 1 |
+| Aggregate Offline | Доступность | Критический | `netapp_aggr_new_status`, Min по `aggr`, последние 10 минут | < 1 — агрегат не в сети, поэтому ни один из его томов недоступен; восстанавливается при ≥ 1 |
+| Volume Offline | Доступность | Предупреждение | `netapp_volume_new_status`, Min по `volume` и `svm`, последние 10 минут | < 1 — том не в сети; восстанавливается при ≥ 1 |
+| LUN Offline | Доступность | Критический | `netapp_lun_new_status`, Min по `lun`, `volume` и `svm`, последние 10 минут | < 1 — LUN не в сети, и его хосты потеряли диск; восстанавливается при ≥ 1 |
 | SVM Stopped | Доступность | Предупреждение | `netapp_svm_labels` с фильтром `state=stopped` и `type=data`, Max по `svm`, последние 10 минут | > 0 — SVM данных остановлена; восстанавливается, когда она снова работает. SVM, которые ONTAP держит для себя, никогда не отслеживаются |
 
 ### PowerMax
@@ -276,7 +276,7 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | Capacity Above 80% | Ёмкость | Предупреждение | `powerscale_ifs_used_percent`, Max, последние 15 минут | > 80 с учётом места, зарезервированного для виртуальных hot spare; восстанавливается при ≤ 72 |
 | Capacity Above 90% | Ёмкость | Критический | `powerscale_ifs_used_percent`, Max, последние 5 минут | > 90 — кластер близок к отказу в записи; восстанавливается при ≤ 81 |
 | Quota Near Its Limit | Ёмкость | Предупреждение | `powerscale_quota_used_percent`, Max по `quota`, последние 15 минут | > 90 от её жёсткого лимита или от мягкого, если жёсткого нет. Один инцидент на квоту; восстанавливается при ≤ 81 |
-| Quota Full | Ёмкость | Критический | `powerscale_quota_used_percent`, Max по `quota`, последние 5 минут | ≥ 100 — запись по пути квоты завершается ошибкой при жёстком лимите. Один инцидент на квоту; восстанавливается при < 90 |
+| Quota Full | Ёмкость | Критический | `powerscale_quota_used_percent`, Max по `quota`, последние 15 минут | ≥ 100 — запись по пути квоты завершается ошибкой при жёстком лимите. Один инцидент на квоту; восстанавливается при < 90 |
 | High Protocol Latency | Производительность | Предупреждение | `powerscale_protocol_latency_microseconds`, Max по `protocol`, последние 10 минут | > 20000 мкс (20 мс) на самом медленном узле. Один инцидент на протокол; восстанавливается при ≤ 18000 |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | `powerstore_volume_state` | — | PowerStore | `count` | 1, пока том Ready, 0, пока он Initializing, Offline или удаляется. Сгруппируйте по name, чтобы найти том, до которого не могут достучаться хосты. |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | Размер каждого тома, каким его видят хосты, в байтах. |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | Данные, записанные хостами в каждый том, в байтах, до дедупликации и сжатия. |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения каждого тома в микросекундах. Сгруппируйте по volume_id, где хранится имя тома, чтобы найти медленный том. |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи каждого тома в микросекундах. |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | Операции чтения в секунду каждого тома. |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | Операции записи в секунду каждого тома. |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Байты, прочитанные за секунду с каждого тома. |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Байты, записанные за секунду в каждый том. |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения каждого тома в микросекундах. Сгруппируйте по volume_id, где хранится имя тома, чтобы найти медленный том. |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи каждого тома в микросекундах. |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | Операции чтения в секунду каждого тома. |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | Операции записи в секунду каждого тома. |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Байты, прочитанные за секунду с каждого тома. |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Байты, записанные за секунду в каждый том. |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | Ёмкость, выделенная томам каждой группы томов, в байтах. Сгруппируйте по name. |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | Данные, записанные хостами в тома каждой группы томов, в байтах, до дедупликации и сжатия. |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения по томам каждой группы томов, в микросекундах. Сгруппируйте по volume_group_id, где хранится имя группы. |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи по томам каждой группы томов, в микросекундах. |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду по томам каждой группы томов. |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения по томам каждой группы томов, в микросекундах. Сгруппируйте по volume_group_id, где хранится имя группы. |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи по томам каждой группы томов, в микросекундах. |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду по томам каждой группы томов. |
 | `netapp_svm_new_status` | — | ONTAP | — | 1, пока SVM работает, — группируйте по `svm` |
 | `netapp_svm_labels` | `state=stopped`, `type=data` | ONTAP | — | Одна серия на каждую остановленную SVM данных |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | Доля занятого пространства каждого тома, как сообщает `volume show`, — группируйте по `volume` и `svm` |
@@ -624,22 +624,22 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | Ошибок в секунду на каждом интерфейсе Ethernet и Fibre Channel — постоянные ошибки обычно означают плохой кабель, оптику или порт коммутатора |
 | `purefb_hardware_health` | — | FlashBlade | — | Состояние каждого аппаратного компонента (блейды, модули фабрики, блоки питания, вентиляторы, ...): 1 = исправен, 2 = не используется, 0 = неисправен. Берите минимум по `name` |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 1, пока узел специализированного устройства Healthy, 0 в любом другом состоянии, которое называет его метка state (Failed, Disconnected, Initializing...). Сгруппируйте по name и appliance_id. |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 1, пока накопитель Healthy, 0, когда он отказал, извлечён или не готов. Сгруппируйте по name, чтобы открывать по инциденту на накопитель. |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 1, пока накопитель Healthy, 0, когда он отказал, извлечён или не готов. Сгруппируйте по name, чтобы открывать по инциденту на накопитель. |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | Доля оставшегося ресурса записи каждого накопителя, в процентах. Накопитель около 0 близок к концу срока службы: запланируйте его замену. |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 1, пока модуль вентиляторов узла Healthy, 0, когда он отказал или извлечён. |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 1, пока блок питания узла Healthy, 0, когда он отказал, потерял входное питание или отключён. |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 1, пока модуль резервного питания от батареи узла Healthy, 0, когда в нём неисправность или он отключён. |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 1, пока модуль вентиляторов узла Healthy, 0, когда он отказал или извлечён. |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 1, пока блок питания узла Healthy, 0, когда он отказал, потерял входное питание или отключён. |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 1, пока модуль резервного питания от батареи узла Healthy, 0, когда в нём неисправность или он отключён. |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 1, пока связь на порту Fibre Channel установлена, 0, пока её нет, а у порта без подключённого кабеля её нет всегда. Сгруппируйте по fc_port_id, где хранится имя порта. |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 1, пока связь на порту Ethernet установлена, 0, пока её нет. Сгруппируйте по eth_port_id, где хранится имя порта. |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения через каждый порт Fibre Channel, в микросекундах. |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи через каждый порт Fibre Channel, в микросекундах. |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду через каждый порт Fibre Channel. |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Байты, прочитанные и записанные за секунду через каждый порт Fibre Channel. |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Кадры с неверной CRC, полученные за секунду на каждом порту Fibre Channel. Устойчивые ошибки обычно означают плохой кабель, оптику или порт коммутатора. |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Сбои связи за секунду на каждом порту Fibre Channel. Любой из них — повод проверить кабель, оптику и коммутатор порта. |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Байты, полученные за секунду на каждом порту Ethernet. |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Байты, переданные за секунду на каждом порту Ethernet. |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Пакеты с ошибкой CRC, полученные за секунду на каждом порту Ethernet. Устойчивые ошибки обычно означают плохой кабель, оптику или порт коммутатора. |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения через каждый порт Fibre Channel, в микросекундах. |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи через каждый порт Fibre Channel, в микросекундах. |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду через каждый порт Fibre Channel. |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Байты, прочитанные и записанные за секунду через каждый порт Fibre Channel. |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Кадры с неверной CRC, полученные за секунду на каждом порту Fibre Channel. Устойчивые ошибки обычно означают плохой кабель, оптику или порт коммутатора. |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Сбои связи за секунду на каждом порту Fibre Channel. Любой из них — повод проверить кабель, оптику и коммутатор порта. |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Байты, полученные за секунду на каждом порту Ethernet. |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Байты, переданные за секунду на каждом порту Ethernet. |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Пакеты с ошибкой CRC, полученные за секунду на каждом порту Ethernet. Устойчивые ошибки обычно означают плохой кабель, оптику или порт коммутатора. |
 | `netapp_node_new_status` | — | ONTAP | — | 1, пока ONTAP сообщает, что узел исправен, — группируйте по `node` |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | Насколько загружены процессоры каждого узла |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | Отказавшие вентиляторы каждого узла |
@@ -707,16 +707,16 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | Физическое место, которое занимает каждая файловая система |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | Доля выделенного размера каждой файловой системы, которая ещё свободна, от 0 до 1 — около 0 файловая система вот-вот исчерпает свою квоту |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | 1, пока NAS-сервер в состоянии Started, 0, пока он Stopped, Starting, Stopping, переключён на резервный узел или Degraded (работает без своего резервного узла). Сгруппируйте по name. |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения, обслуживаемого каждым NAS-сервером, в микросекундах. Сгруппируйте по nas_id, где хранится имя сервера. |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи, обслуживаемой каждым NAS-сервером, в микросекундах. |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду, обслуживаемые каждым NAS-сервером. |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения, обслуживаемого каждым NAS-сервером, в микросекундах. Сгруппируйте по nas_id, где хранится имя сервера. |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи, обслуживаемой каждым NAS-сервером, в микросекундах. |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду, обслуживаемые каждым NAS-сервером. |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | Доля используемого размера каждой файловой системы, в процентах: логически использованное, делённое на выделенный размер. Сгруппируйте по name. |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | Размер каждой файловой системы, каким его видят клиенты, в байтах. |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | Данные, записанные клиентами в каждую файловую систему, в байтах. |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения из каждой файловой системы, в микросекундах. Сгруппируйте по name. |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи в каждую файловую систему, в микросекундах. |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Операции чтения в секунду каждой файловой системы. |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Операции записи в секунду каждой файловой системы. |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения из каждой файловой системы, в микросекундах. Сгруппируйте по name. |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи в каждую файловую систему, в микросекундах. |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Операции чтения в секунду каждой файловой системы. |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Операции записи в секунду каждой файловой системы. |
 
 ### Бакеты
 
@@ -759,7 +759,7 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | 2 | Проверить, в сети ли _имя монитора_ | У первого запроса есть данные | Помечает монитор как **Работает**. |
 
 > [!IMPORTANT]
-> Значение `0` — это данные, поэтому метрика, которая часто равна нулю, например перезапуски или ошибки, не переводит монитор в офлайн. Чтобы получать оповещения по значению, начните с шаблона или добавьте критерий с порогом. Пока данные не приходят совсем и ни один критерий не совпадает, монитор сохраняет свой статус, а открытые инциденты остаются открытыми: тишина — это не восстановление. Время, когда сам OneUptime не получал данные, никогда не считается отсутствием данных: проверка, чьё окно его включает, ждёт, как объясняет [Когда OneUptime не получает данные](/docs/monitor/when-oneuptime-is-not-receiving).
+> Значение `0` — это данные, поэтому метрика, которая часто равна нулю, например перезапуски или ошибки, не переводит монитор в офлайн. Чтобы получать оповещения по значению, начните с шаблона или добавьте критерий с порогом. Пока данные не приходят совсем и ни один критерий не совпадает, монитор сохраняет свой статус, а открытые инциденты остаются открытыми: тишина — это не восстановление. То же верно для отдельного ресурса, который замолчал, пока другие сообщают о себе: до тех пор, пока он снова не сообщит о себе, не будет архивирован или не промолчит 24 часа. Время, когда сам OneUptime не получал данные, никогда не считается отсутствием данных: проверка, чьё окно его включает, ждёт, как объясняет [Когда OneUptime не получает данные](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` — это `storage.array.name` массива, то есть `STORAGE_ARRAY_NAME`, с которым был запущен агент, а не его ID в OneUptime. `storageSystem` — это `purestorage.flasharray`, `purestorage.flashblade` или `netapp.ontap`. От него зависит, какой каталог и какие шаблоны показывает форма и какую метку читает фильтр тома или оборудования.
+`arrayIdentifier` — это `storage.array.name` массива, то есть `STORAGE_ARRAY_NAME`, с которым был запущен агент, а не его ID в OneUptime. `storageSystem` — это `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` или `hpe.nimble`. От него зависит, какой каталог и какие шаблоны показывает форма и какую метку читает фильтр тома или оборудования.
 
 ## Устранение неполадок
 

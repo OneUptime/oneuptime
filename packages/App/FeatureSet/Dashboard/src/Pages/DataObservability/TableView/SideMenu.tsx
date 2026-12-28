@@ -51,7 +51,7 @@ const TableViewSideMenu: FunctionComponent<ComponentProps> = (
             title: "Timeline",
             to: routeOf(PageMap.DATA_OBSERVABILITY_TABLE_VIEW_TIMELINE),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Clock}
         />
         <SideMenuItem
           link={{
@@ -65,7 +65,7 @@ const TableViewSideMenu: FunctionComponent<ComponentProps> = (
             title: "Lineage",
             to: routeOf(PageMap.DATA_OBSERVABILITY_TABLE_VIEW_LINEAGE),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.FlowDiagram}
         />
         <SideMenuItem
           link={{
@@ -79,7 +79,7 @@ const TableViewSideMenu: FunctionComponent<ComponentProps> = (
             title: "Services",
             to: routeOf(PageMap.DATA_OBSERVABILITY_TABLE_VIEW_SERVICES),
           }}
-          icon={IconProp.Code}
+          icon={IconProp.SquareStack}
         />
       </SideMenuSection>
 

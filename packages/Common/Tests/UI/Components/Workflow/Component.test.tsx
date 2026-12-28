@@ -19,6 +19,11 @@ import WorkflowNode, {
   WORKFLOW_NODE_TITLE_MAX_LINES,
 } from "../../../../UI/Components/Workflow/Component";
 import {
+  WorkflowCanvasActions,
+  WorkflowCanvasActionsContext,
+} from "../../../../UI/Components/Workflow/WorkflowCanvasActions";
+import { WorkflowViewOnlyContext } from "../../../../UI/Components/Workflow/WorkflowViewOnly";
+import {
   WorkflowLintTone,
   WorkflowNodeIssueSummary,
   WorkflowNodeRenderData,
@@ -612,5 +617,180 @@ describe("Workflow step card: the colour of a chat step", () => {
     expect(selectedCardBorder("Circuit", "Create One Circuit")).not.toBe(
       "#10b981",
     );
+  });
+});
+
+describe("Workflow step card: floating hover/selection quick-action bar", () => {
+  const makeActions: (
+    overrides?: Partial<WorkflowCanvasActions>,
+  ) => WorkflowCanvasActions = (
+    overrides: Partial<WorkflowCanvasActions> = {},
+  ): WorkflowCanvasActions => {
+    return {
+      onConfigureNode: getJestMockFunction(),
+      onDuplicateNode: getJestMockFunction(),
+      onDeleteNode: getJestMockFunction(),
+      onRunStep: getJestMockFunction(),
+      ...overrides,
+    };
+  };
+
+  test("shows Configure, Duplicate, Run step, and Delete on a selected action card and stops propagation", () => {
+    const actions: WorkflowCanvasActions = makeActions();
+    const parentClick: MockFunction = getJestMockFunction();
+    const data: WorkflowNodeRenderData = makeData();
+
+    render(
+      <div onClick={parentClick}>
+        <WorkflowCanvasActionsContext.Provider value={actions}>
+          <WorkflowNode data={data} selected={true} />
+        </WorkflowCanvasActionsContext.Provider>
+      </div>,
+    );
+
+    expect(
+      screen.getByTestId("workflow-node-quick-actions"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("workflow-node-action-configure"));
+    expect(actions.onConfigureNode).toHaveBeenCalledWith(data);
+
+    fireEvent.click(screen.getByTestId("workflow-node-action-duplicate"));
+    expect(actions.onDuplicateNode).toHaveBeenCalledWith(data.id);
+
+    fireEvent.click(screen.getByTestId("workflow-node-action-run-step"));
+    expect(actions.onRunStep).toHaveBeenCalledWith(data);
+
+    fireEvent.click(screen.getByTestId("workflow-node-action-delete"));
+    expect(actions.onDeleteNode).toHaveBeenCalledWith(data.id);
+
+    expect(parentClick).not.toHaveBeenCalled();
+  });
+
+  test("appears on mouse enter and hides on mouse leave when not selected", () => {
+    const actions: WorkflowCanvasActions = makeActions();
+
+    render(
+      <WorkflowCanvasActionsContext.Provider value={actions}>
+        <WorkflowNode data={makeData()} selected={false} />
+      </WorkflowCanvasActionsContext.Provider>,
+    );
+
+    expect(
+      screen.queryByTestId("workflow-node-quick-actions"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.mouseEnter(getCard());
+    expect(
+      screen.getByTestId("workflow-node-quick-actions"),
+    ).toBeInTheDocument();
+
+    fireEvent.mouseLeave(getCard());
+    expect(
+      screen.queryByTestId("workflow-node-quick-actions"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("hides Duplicate and Run step on Trigger nodes while keeping Configure and Delete", () => {
+    const actions: WorkflowCanvasActions = makeActions();
+    const triggerData: WorkflowNodeRenderData = makeData({
+      id: "webhook-1",
+      componentType: ComponentType.Trigger,
+      metadata: {
+        ...METADATA,
+        id: "webhook",
+        title: "Webhook",
+        componentType: ComponentType.Trigger,
+      },
+    });
+
+    render(
+      <WorkflowCanvasActionsContext.Provider value={actions}>
+        <WorkflowNode data={triggerData} selected={true} />
+      </WorkflowCanvasActionsContext.Provider>,
+    );
+
+    expect(
+      screen.getByTestId("workflow-node-action-configure"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("workflow-node-action-delete"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-node-action-duplicate"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("workflow-node-action-run-step"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("hides Run step when unsupported and disables it when runStepDisabledReason is provided", () => {
+    const unsupportedActions: WorkflowCanvasActions = makeActions({
+      onRunStep: undefined,
+    });
+    const { rerender } = render(
+      <WorkflowCanvasActionsContext.Provider value={unsupportedActions}>
+        <WorkflowNode data={makeData()} selected={true} />
+      </WorkflowCanvasActionsContext.Provider>,
+    );
+
+    expect(
+      screen.queryByTestId("workflow-node-action-run-step"),
+    ).not.toBeInTheDocument();
+
+    const lockedActions: WorkflowCanvasActions = makeActions({
+      runStepDisabledReason: "No permission to run step",
+    });
+
+    rerender(
+      <WorkflowCanvasActionsContext.Provider value={lockedActions}>
+        <WorkflowNode data={makeData()} selected={true} />
+      </WorkflowCanvasActionsContext.Provider>,
+    );
+
+    const runButton: HTMLElement = screen.getByTestId(
+      "workflow-node-action-run-step",
+    );
+    expect(runButton).toBeDisabled();
+    expect(tooltipTextOf(runButton)).toBe("No permission to run step");
+
+    fireEvent.click(runButton);
+    expect(lockedActions.onRunStep).not.toHaveBeenCalled();
+  });
+
+  test("never renders quick-action bar on trigger placeholders, preview cards, or view-only mode", () => {
+    const actions: WorkflowCanvasActions = makeActions();
+
+    const { rerender } = render(
+      <WorkflowCanvasActionsContext.Provider value={actions}>
+        <WorkflowNode
+          data={makeData({ nodeType: NodeType.PlaceholderNode })}
+          selected={true}
+        />
+      </WorkflowCanvasActionsContext.Provider>,
+    );
+    expect(
+      screen.queryByTestId("workflow-node-quick-actions"),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <WorkflowCanvasActionsContext.Provider value={actions}>
+        <WorkflowNode data={makeData({ isPreview: true })} selected={true} />
+      </WorkflowCanvasActionsContext.Provider>,
+    );
+    expect(
+      screen.queryByTestId("workflow-node-quick-actions"),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <WorkflowViewOnlyContext.Provider value={true}>
+        <WorkflowCanvasActionsContext.Provider value={actions}>
+          <WorkflowNode data={makeData()} selected={true} />
+        </WorkflowCanvasActionsContext.Provider>
+      </WorkflowViewOnlyContext.Provider>,
+    );
+    expect(
+      screen.queryByTestId("workflow-node-quick-actions"),
+    ).not.toBeInTheDocument();
   });
 });

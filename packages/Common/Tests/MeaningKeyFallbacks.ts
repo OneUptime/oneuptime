@@ -70,8 +70,8 @@ const KEYS: ReadonlySet<string> = new Set<string>(MEANING_KEYS);
 
 /*
  * Where a key can be looked up: every front end, Common's UI, the
- * enterprise screens, and Common's types, utilities and server, whose
- * translator knows the keys too.
+ * enterprise screens, and Common's types and utilities, whose translator
+ * knows the keys too.
  */
 export function listMeaningKeyScanFiles(
   repositoryRoot: string = REPOSITORY_ROOT,
@@ -80,7 +80,6 @@ export function listMeaningKeyScanFiles(
     ...listScanRoots(repositoryRoot),
     path.join(repositoryRoot, "packages", "Common", "Types"),
     path.join(repositoryRoot, "packages", "Common", "Utils"),
-    path.join(repositoryRoot, "packages", "Common", "Server"),
   ];
 
   return [

@@ -907,13 +907,18 @@ describe(`${SCRIPT}, end to end`, () => {
         );
 
         // OneUptime's GitHub was asked with the run's token, over its URL.
-        expect(world.oneUptimeGitHub.requests.length).toBeGreaterThan(0);
-        expect(world.oneUptimeGitHub.requests[0]).toEqual({
+        const { requests } = world.oneUptimeGitHub;
+        expect(requests).toContainEqual({
           url: expect.stringContaining(
             `/repos/OneUptime/oneuptime/compare/${ONEUPTIME_PREVIOUS}...${ONEUPTIME_CURRENT}?`,
           ),
           authorization: "Bearer test-token",
         });
+        expect(
+          requests.filter(({ authorization }) => {
+            return authorization !== "Bearer test-token";
+          }),
+        ).toEqual([]);
 
         // And the job's summary shows them.
         expect(result.summary).toContain(`## Terraform provider v${VERSION}`);

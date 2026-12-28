@@ -2,7 +2,6 @@
 import DatabaseProperty from "./Database/DatabaseProperty";
 import BadDataException from "./Exception/BadDataException";
 import { JSONObject, ObjectType } from "./JSON";
-import { FindOperator } from "typeorm";
 
 export default class Decimal extends DatabaseProperty {
   private _value: number = 0;
@@ -45,9 +44,7 @@ export default class Decimal extends DatabaseProperty {
    * NOT NULL column that is a constraint violation for a value the caller
    * supplied.
    */
-  protected static override toDatabase(
-    value: Decimal | FindOperator<Decimal>,
-  ): string | null {
+  public static override toDatabase(value: Decimal): string | null {
     const rawValue: unknown = value;
 
     if (typeof rawValue === "string" || typeof rawValue === "number") {
@@ -76,7 +73,7 @@ export default class Decimal extends DatabaseProperty {
     throw new BadDataException("Invalid JSON: " + JSON.stringify(json));
   }
 
-  protected static override fromDatabase(_value: number): Decimal | null {
+  public static override fromDatabase(_value: number): Decimal | null {
     if (_value) {
       return new Decimal(_value);
     }

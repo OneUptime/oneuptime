@@ -722,6 +722,56 @@ describe("UptimeUtil", () => {
         }),
       ).toBe(99.99);
     });
+
+    // The resources of a group that all show one figure (#19597).
+    it("keeps the average of equal figures at that figure", () => {
+      const wrong: Array<string> = [];
+
+      for (const [precision, steps] of [
+        [UptimePrecision.NO_DECIMAL, 1],
+        [UptimePrecision.ONE_DECIMAL, 10],
+        [UptimePrecision.TWO_DECIMAL, 100],
+        [UptimePrecision.THREE_DECIMAL, 1000],
+      ] as Array<[UptimePrecision, number]>) {
+        for (let step: number = 0; step <= 100 * steps; step++) {
+          const figure: number = step / steps;
+          let sum: number = 0;
+
+          for (let count: number = 1; count <= 12; count++) {
+            sum += figure;
+
+            if (
+              UptimeUtil.roundToPrecision({
+                number: sum / count,
+                precision: precision,
+              }) !== figure
+            ) {
+              wrong.push(`${count} times ${figure}`);
+            }
+          }
+        }
+      }
+
+      expect(wrong).toEqual([]);
+    });
+
+    it("never shows a second of downtime as 100%", () => {
+      const secondsInTenYears: number = 10 * 365 * SECONDS_IN_DAY;
+
+      for (const [precision, shown] of [
+        [UptimePrecision.NO_DECIMAL, 99],
+        [UptimePrecision.ONE_DECIMAL, 99.9],
+        [UptimePrecision.TWO_DECIMAL, 99.99],
+        [UptimePrecision.THREE_DECIMAL, 99.999],
+      ] as Array<[UptimePrecision, number]>) {
+        expect(
+          UptimeUtil.roundToPrecision({
+            number: 100 - 100 / secondsInTenYears,
+            precision: precision,
+          }),
+        ).toBe(shown);
+      }
+    });
   });
 
   /*

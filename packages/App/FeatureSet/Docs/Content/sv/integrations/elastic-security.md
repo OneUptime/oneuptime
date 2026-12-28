@@ -145,7 +145,7 @@ Varje begäran i ett test har en tidsgräns på 20 sekunder. Ett test importerar
 
 ## Skicka säkerhetshändelser till Elastic Security
 
-OneUptime kan också skicka det den hittar till Elasticsearch, som Elastic Common Schema (ECS)-dokument i en dataström, så att larmen, tidslinjerna och upptäcktsreglerna i Elastic Security ser OneUptimes upptäckter bredvid dina egna. En upptäckt är ett dokument med `event.kind` `alert`, och alla andra händelser har `event.kind` `event`.
+OneUptime kan också skicka det den hittar till Elasticsearch, som Elastic Common Schema (ECS)-dokument i en dataström, så att larmen, tidslinjerna och upptäcktsreglerna i Elastic Security ser OneUptimes upptäckter bredvid dina egna. En upptäckt är ett dokument med `event.kind` `alert`, och alla andra händelser har `event.kind` `event`. En händelse med `event.category` har också en `event.type`, till exempel `start` för en inloggning, `end` för en utloggning, `connection` för en nätverksanslutning och `denied` för en som blockerades.
 
 :::steps
 ### Skapa en API-nyckel som får skriva
@@ -154,7 +154,7 @@ OneUptime kan också skicka det den hittar till Elasticsearch, som Elastic Commo
 
 ### Lägg till målet
 
-Öppna **Produkter → Säkerhetshändelser → Anslutningar**. Klicka på **Lägg till mål** under **Skicka till ditt SIEM**, välj Elastic Security under **SIEM** och klicka på **Nästa**. Fyll i **Elasticsearch-URL**, distributionens Elasticsearch-slutpunkt och inte Kibanas, och klistra in nyckeln i **API-nyckel**. **Dataström** är valfri: lämnas den tom går dokumenten till `logs-oneuptime.security-default`, som Elasticsearch skapar vid första skrivningen.
+Öppna **Produkter → Säkerhetshändelser → Anslutningar**. Klicka på **Lägg till mål** under **Skicka till ditt SIEM**, välj Elastic Security under **SIEM** och klicka på **Nästa**. Fyll i **Elasticsearch-URL**, distributionens Elasticsearch-slutpunkt och inte Kibanas, och klistra in nyckeln i **API-nyckel**. **Dataström** är valfri: lämnas den tom går dokumenten till `logs-oneuptime.security-default`, som Elasticsearch skapar vid första skrivningen. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras adressen måste den anges igen.
 
 ### Skicka en testhändelse och börja skicka
 
@@ -182,7 +182,11 @@ Nyckelns behörigheter, för standarddataströmmen:
 ```
 
 - Dokument skickas i omgångar om upp till 500, vart och ett med sin händelses eget id, så att en händelse som skickas två gånger lagras en gång.
-- Ett dokument som Elasticsearch inte kan mappa utelämnas och nämns i **Visa fel**, och ett som den inte kan ta emot just nu (`429`) skickas igen.
+- Ett dokument som Elasticsearch inte kan ta emot just nu (`429`) försöks igen.
+- Ett dokument som Elasticsearch inte kan mappa nämns i **Visa fel**, och **Status** visar **Vissa händelser inte skickade**. OneUptime skickar det igen efter fem minuter, sedan mer sällan, i upp till 7 dagar; upp till 200 händelser väntar åt gången.
+- När Elasticsearch inte svarar, eller avvisar inställningarna eller alla händelser, behåller målet sin plats och försöker igen vid nästa körning. Dess **Status** visar då **Misslyckas**, och **Visa fel** visar vad Elasticsearch svarade. Efter en timme får dina Säkerhetsadministratörer, eller dina Projektägare där det inte finns någon, ett e-postmeddelande.
+- Det som kom in för mer än ett dygn sedan och ännu inte har kunnat skickas skickas inte längre. **Visa fel** säger hur många händelser det var och när de kom in.
+- En händelse som kommer in mer än ett dygn efter att den hände, till exempel från en bärbar dator som var offline, skickas inte. **Visa fel** säger hur många det var och när de kom in.
 - Larm som OneUptime har importerat från Elastic Security skickas aldrig tillbaka dit.
 
 ## Felsökning

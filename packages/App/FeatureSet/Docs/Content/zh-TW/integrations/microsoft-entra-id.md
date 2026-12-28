@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-把 [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) 的登入、目錄變更和風險偵測匯入 OneUptime 的安全性事件；如果你願意，還可以匯入應用程式在背景進行的登入，以及 [Microsoft 365 稽核日誌](https://learn.microsoft.com/en-us/purview/audit-log-activities) 中 Exchange、SharePoint、OneDrive 和 Teams 的活動。在那裡，你可以把它們與日誌、追蹤和指標放在一起搜尋，與其他所有來源進行關聯分析，並為重要的內容呼叫待命人員。OneUptime 透過你建立的應用程式註冊讀取它們，不會變更你租用戶中的任何內容。
+把 [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) 的登入、目錄變更和風險偵測匯入 OneUptime 的安全性事件；如果你願意，還可以匯入應用程式在背景進行的登入，以及 [Microsoft 365 稽核日誌](https://learn.microsoft.com/en-us/purview/audit-log-activities) 中 Exchange、SharePoint、OneDrive 和 Teams 的活動。在那裡，你可以把它們與日誌、追蹤和指標放在一起搜尋，與其他所有來源進行關聯分析，並為重要的內容呼叫待命人員。OneUptime 透過你建立的應用程式註冊讀取它們，除非你允許[劇本](/docs/telemetry/security-cases#圍堵)在那裡停用和登出使用者，否則不會變更你租用戶中的任何內容。
 
 :::cards
 - [設定連線](#設定連線): 一個應用程式註冊、它的權限，以及連線的表單。
 - [匯入的內容](#匯入的內容): 匯入哪些記錄，以及每筆記錄如何成為一個安全性事件。
-- [輪詢的運作方式](#輪詢的運作方式): 每次輪詢讀取的時間窗，以及它為何與上一個時間窗重疊 30 分鐘。
+- [輪詢的運作方式](#輪詢的運作方式): 每次輪詢讀取的時間窗，以及它為何與上一個時間窗重疊 10 分鐘。
 - [疑難排解](#疑難排解): 每個錯誤的含義，以及需要更改什麼。
 :::
 
@@ -92,7 +92,7 @@ OneUptime 每分鐘輪詢一次已過輪詢間隔的每個已啟用連線。一�
 | Exchange cmdlet（例如 `New-InboxRule` 或 `Set-Mailbox`）、在 Outlook 中建立的收件匣規則，或以他人身分傳送的郵件 | API Activity (`6003`) | 轉寄郵件時為 Medium，並將 `microsoft365.forwardsMail` 設為 `true` |
 | 授予的信箱權限，例如 `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | 在 SharePoint 或 OneDrive 中共用的檔案 | File Hosting Activity (`6006`) | 與來賓或任何人都能開啟的連結共用時為 Low，並將 `microsoft365.sharedOutside` 設為 `true` |
-| 新增或移除的網站集合管理員 | User Access Management (`3005`) | Low |
+| 新增或移除的網站集合管理員 | User Access Management (`3005`) | 新增為 Low，移除為 Informational |
 | Microsoft Defender for Office 365 發現的惡意軟體或網路釣魚郵件 | Detection Finding (`2004`) | 惡意軟體為 High，網路釣魚為 Medium |
 | Microsoft 365 發出的警示 | Detection Finding (`2004`) | 警示本身的嚴重性 |
 | 新增到團隊的應用程式、機器人或連接器 | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ Exchange 以其系統帳戶執行的內部維護作業會被排除，除非它�
 
 - **記錄按 Entra ID 記錄它們的時間讀取**：變更為 `activityDateTime`，登入為 `createdDateTime`，風險偵測為 `detectedDateTime`。
 - **第一次輪詢會回溯 24 小時**，所以新連線會立刻顯示最近的記錄。
-- **之後的每次輪詢都從儲存的游標之前 30 分鐘開始。** Microsoft 文件說明這兩個日誌都會晚幾分鐘到達，因此重疊部分會在下一次輪詢中讀取遲到的記錄，重複項目會在專案內按記錄 ID 捨棄。
+- **之後的每次輪詢都從儲存的游標之前 10 分鐘開始。** Microsoft 文件說明這兩個日誌都會晚幾分鐘到達，因此重疊部分會在下一次輪詢中讀取遲到的記錄，重複項目會在專案內按記錄 ID 捨棄。每小時會有一次輪詢重新讀取游標之前的 3 小時，它的 **Read late records** 檢查會說明找到了什麼，因此 Microsoft 最多晚 2 小時才可讀取的記錄都會在大約 1 小時內讀取。
 - **一次輪詢最多讀取游標之後 24 小時。** 游標落後的連線會透過一連串 24 小時的時間窗追趕。
 - **沒有 Microsoft Entra ID P1 或 P2 的租用戶** 會匯入其目錄變更，並且每次執行的 **Read sign-ins** 檢查都會警告未讀取登入。
 - **失敗的執行不會改變任何東西。** 發生網路錯誤或 Graph 傳回錯誤狀態後，游標和時間窗長度保持不變，下一次輪詢會再次讀取同一個時間窗。唯一的例外是請求逾時：游標保持不變，但下一個時間窗的長度減半，因為太重而無法及時回應的時間窗每次重試都會逾時。

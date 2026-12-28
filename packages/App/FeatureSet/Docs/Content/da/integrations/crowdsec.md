@@ -147,7 +147,7 @@ Sådan oprettes en bandlysning, og sådan ophører den:
 
 - Hver blokering er én bandlysningsbeslutning, oprettet sådan som `cscli decisions add` opretter en, under scenariet `oneuptime/blocklist`. CrowdSec gemmer den som en manuel beslutning, så den deles aldrig med CrowdSecs Central API, medmindre du deler manuelle beslutninger. OneUptime læser og fjerner kun sine egne bandlysninger, aldrig en, som en person eller CrowdSec har oprettet.
 - En blokering med en slutning er en bandlysning indtil præcis den slutning, og CrowdSec ophæver den da selv, uanset om OneUptime kan nå den eller ej. En blokering, indtil den ophæves, er en bandlysning på 7 dage, der fornyes, når der er 3 dage eller mindre tilbage, så en bandlysning, OneUptime ikke længere holder ved lige, ophører inden for en uge.
-- **Ophæv** fjerner bandlysningen ved næste gennemløb, inden for et minut. En bandlysning, der er fjernet i CrowdSec, med `cscli decisions delete` eller en flush, oprettes igen ved næste gennemløb, så længe blokeringen varer.
+- **Ophæv** fjerner bandlysningen inden for et minut. En bandlysning, der er fjernet i CrowdSec, med `cscli decisions delete` eller en flush, oprettes igen inden for få minutter, så længe blokeringen varer.
 - En adresse eller et interval på en af CrowdSecs tilladelseslister bandlyses aldrig: Blokeringen viser den som ikke håndhævet dér, med navnet på tilladelseslisten, og en allerede oprettet bandlysning fjernes, så snart en tilladelsesliste indeholder adressen.
 - Dit projekts egne adresser, som dine **Betroede proxyer**, load balancere og edge-netværk, blokeres aldrig nogen steder, heller ikke i CrowdSec. Når CrowdSec selv bandlyser en af dem, siger OneUptime det (se [Når CrowdSec bandlyser en af dine egne adresser](#når-crowdsec-bandlyser-en-af-dine-egne-adresser)).
 - Et domæne, en URL eller en fil sendes ikke til CrowdSec.
@@ -276,7 +276,7 @@ Listerne tilhører CrowdSec: Du må bruge dem i dine egne værktøjer, men ikke 
 | **Sign in to the Local API** | `POST /v1/watchers/login` accepterer maskinen og dens adgangskode eller dens klientcertifikat og nævner den maskine, den loggede på som. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` svarer, og hvor mange adresser og intervaller listerne indeholder. En Local API ældre end 1.6.8, som ikke har nogen, består. |
 | **Block with CrowdSec** | Kun med **Blokér adresser med CrowdSec** slået til: Maskinen kan læse OneUptimes beslutninger tilbage, og hvor mange der er i kraft. Kontrollen ændrer intet. |
-| **Background workers**, **Security event storage** | OneUptimes egen side: en proces tager jobbene fra Worker-køen, som gemmer det, CrowdSec sender, og lageret for sikkerhedsbegivenheder svarer. |
+| **Background workers**, **Security event storage** | OneUptimes egen side: en proces tager jobbene fra Worker-køen, som lægger dine blokeringer ind i CrowdSec, og lageret for sikkerhedsbegivenheder, hvor CrowdSecs advarsler gemmes, svarer. |
 | **Alerts received** | For en gemt forbindelse: hvornår den seneste advarsel kom frem. Ingen endnu giver en advarsel med en forklaring på, hvordan du sender en testadvarsel. |
 
 En test bandlyser eller fjerner aldrig noget. **Kopiér rapport** kopierer tjeklisten som JSON, uden adgangskoden eller tokens.
@@ -317,7 +317,7 @@ Hold musen over dens **Håndhævet hos**: Den nævner en tilladelsesliste, der i
 :::
 
 :::details CrowdSec sender sine advarsler, men ingen gemmes
-Det, CrowdSec sender, gemmes af baggrundsworkerne: På en selvhostet installation med `DISABLE_QUEUE_WORKERS=true` på appen og uden en separat worker-udrulning modtages advarslerne og gemmes aldrig. **Test forbindelse** viser det som en mislykket kontrol **Background workers**. Sæt den til `false`, eller kør worker-udrulningen (Helm: `worker.enabled: true`).
+OneUptime gemmer det, CrowdSec sender, inden for den anmodning, der bringer det, uanset om der kører baggrundsworkere: intet gemmes senere. Når en advarsel ikke kan gemmes, svarer OneUptime `503` med `Retry-After`, og **Test forbindelse** viser en mislykket kontrol **Security event storage**. På en selvhostet installation skal du kontrollere, at ClickHouse kører, og at appen kan nå den.
 :::
 
 ## Næste trin

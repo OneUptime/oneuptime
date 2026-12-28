@@ -147,7 +147,7 @@ Comment un bannissement est créé, et comment il prend fin :
 
 - Chaque blocage est une décision de bannissement, créée comme `cscli decisions add` en crée une, sous le scénario `oneuptime/blocklist`. CrowdSec la conserve comme une décision manuelle : elle n'est donc jamais partagée avec la Central API de CrowdSec, sauf si vous partagez les décisions manuelles. OneUptime ne lit et ne supprime que ses propres bannissements, jamais un bannissement créé par une personne ou par CrowdSec.
 - Un blocage avec une fin est un bannissement jusqu'à exactement cette fin, et CrowdSec le lève alors de lui-même, que OneUptime puisse le joindre ou non. Un blocage valable jusqu'à sa levée est un bannissement de 7 jours, renouvelé dès qu'il reste 3 jours ou moins : un bannissement que OneUptime ne maintient plus prend donc fin en une semaine.
-- **Lever** supprime le bannissement au passage suivant, en moins d'une minute. Un bannissement supprimé dans CrowdSec, par `cscli decisions delete` ou un flush, est recréé au passage suivant tant que le blocage dure.
+- **Lever** supprime le bannissement en moins d'une minute. Un bannissement supprimé dans CrowdSec, par `cscli decisions delete` ou un flush, est recréé en quelques minutes tant que le blocage dure.
 - Une adresse ou une plage présente sur l'une des listes d'autorisation de CrowdSec n'est jamais bannie : le blocage l'indique comme non appliqué à cet endroit, en nommant la liste d'autorisation, et un bannissement déjà créé est supprimé dès qu'une liste d'autorisation contient l'adresse.
 - Les propres adresses de votre projet, comme vos **Proxys de confiance**, vos répartiteurs de charge et vos réseaux en périphérie, ne sont jamais bloquées nulle part, CrowdSec compris. Quand CrowdSec en bannit une lui-même, OneUptime le signale (voir [Quand CrowdSec bannit l'une de vos propres adresses](#quand-crowdsec-bannit-lune-de-vos-propres-adresses)).
 - Un domaine, une URL ou un fichier n'est pas envoyé à CrowdSec.
@@ -276,7 +276,7 @@ Les listes appartiennent à CrowdSec : vous pouvez les utiliser dans vos propres
 | **Sign in to the Local API** | `POST /v1/watchers/login` accepte la machine et son mot de passe, ou son certificat client, et nomme la machine sous laquelle elle s'est connectée. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` répond, et combien d'adresses et de plages elles contiennent. Une Local API antérieure à 1.6.8, qui n'en a pas, réussit. |
 | **Block with CrowdSec** | Seulement avec **Bloquer des adresses avec CrowdSec** activé : la machine peut relire les décisions de OneUptime, et combien sont en vigueur. La vérification ne modifie rien. |
-| **Background workers**, **Security event storage** | Le côté de OneUptime lui-même : un processus prend les tâches de la file Worker, qui stockent ce qu'envoie CrowdSec, et le stockage des événements de sécurité répond. |
+| **Background workers**, **Security event storage** | Le côté de OneUptime lui-même : un processus prend les tâches de la file Worker, qui placent vos blocages dans CrowdSec, et le stockage des événements de sécurité, où vont les alertes de CrowdSec, répond. |
 | **Alerts received** | Pour une connexion enregistrée : quand la dernière alerte est arrivée. Aucune pour l'instant est un avertissement, avec la façon d'envoyer une alerte de test. |
 
 Un test ne bannit et ne supprime jamais rien. **Copier le rapport** copie la liste des vérifications en JSON, sans le mot de passe ni les jetons.
@@ -317,7 +317,7 @@ Survolez son **Appliqué sur** : il nomme une liste d'autorisation qui contient 
 :::
 
 :::details CrowdSec envoie ses alertes, mais aucune n'est stockée
-Ce qu'envoie CrowdSec est stocké par les workers d'arrière-plan : sur une installation auto-hébergée avec `DISABLE_QUEUE_WORKERS=true` sur l'application et sans déploiement de workers séparé, les alertes sont reçues et jamais stockées. **Tester la connexion** le montre comme une vérification **Background workers** en échec. Réglez-le sur `false`, ou lancez le déploiement des workers (Helm : `worker.enabled: true`).
+OneUptime stocke ce qu'envoie CrowdSec dans la requête même qui l'apporte, que des workers d'arrière-plan tournent ou non : rien n'est stocké plus tard. Quand il ne peut pas stocker une alerte, il répond `503` avec `Retry-After`, et **Tester la connexion** montre une vérification **Security event storage** en échec. Sur une installation auto-hébergée, vérifiez que ClickHouse tourne et que l'application peut le joindre.
 :::
 
 ## Étapes suivantes

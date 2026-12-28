@@ -169,12 +169,12 @@ La IA necesita antes tres cosas: un proveedor de LLM, un repositorio conectado (
 
 ## Encontrar y corregir excepciones nuevas o en aumento con IA
 
-Cada 15 minutos OneUptime revisa sus excepciones en busca de las nuevas, de las que de repente ocurren mucho más a menudo y de los servicios cuyas excepciones no traen stack trace, y registra lo que encuentra como insights de IA, con las pruebas. Después, OneUptime AI analiza cada uno y abre un pull request para los que puede corregir. Nunca se fusiona nada: su equipo revisa cada pull request.
+Cada 15 minutos OneUptime revisa sus excepciones en busca de las nuevas, de las que de repente ocurren mucho más a menudo y de los servicios cuyas excepciones no traen stack trace, y registra lo que encuentra como insights de IA, con las pruebas. Después, OneUptime AI analiza cada uno que persiste y abre un pull request para los que puede corregir cuando la corrección está activada. Nunca se fusiona nada: su equipo revisa cada pull request.
 
 | Hallazgo | Cuándo lo registra OneUptime | El pull request |
 | --- | --- | --- |
-| **Nueva excepción** | Una excepción vista por primera vez en las últimas 24 horas que ya ocurrió 3 o más veces. | Corrige la excepción, o la gestiona mejor. |
-| **Pico de excepciones** | Una excepción que ocurrió 10 o más veces en la última hora, a 5 o más veces su ritmo por hora de las 24 horas anteriores. | Corrige la excepción, o la gestiona mejor. |
+| **Nueva excepción** | Una excepción vista por primera vez en las últimas 48 horas que ocurrió 3 o más veces y sigue ocurriendo. En las primeras 24 horas de un servicio, cuando aún nadie puede saber cuáles de sus errores son nuevos, solo a partir de 50 veces. Una excepción que vuelve después de que OneUptime cerrara su hallazgo recibe uno nuevo. | Corrige la excepción, o la gestiona mejor. |
+| **Pico de excepciones** | Una excepción vista por primera vez hace más de 48 horas que ocurrió 10 o más veces en la última hora, a 5 o más veces su ritmo por hora de las 24 horas anteriores. | Corrige la excepción, o la gestiona mejor. |
 | **Stack trace faltante** | Las excepciones que un servicio registró en el último día no traen stack trace y, en conjunto, ocurrieron 20 o más veces. | Hace que el servicio registre un stack trace con cada excepción. |
 
 El pull request de una excepción nueva o en aumento es la propia tarea de IA de la excepción, la que inicia su página **Corregir con IA**, y espera a que OneUptime AI analice el hallazgo. Si encuentra el código culpable (`code-fault`), el pull request lo corrige, como hace **Corregir el código**. Si encuentra un error esperado (`user-error` o `expected-denial`), el pull request gestiona mejor el error, como hace **Gestionar mejor el error**. Cualquier otro veredicto no abre ningún pull request por su cuenta. Con **Archivar las excepciones esperadas** activado, una denegación esperada se archiva en su lugar y no recibe ningún pull request.
@@ -183,13 +183,13 @@ OneUptime AI abre uno por su cuenta solo para una excepción lanzada en su propi
 
 ### Activarlo
 
-**Excepciones → IA → Ajustes** contiene el interruptor **Encontrar y corregir excepciones nuevas o en aumento**, activado en los proyectos nuevos. Mientras está desactivado, las excepciones nuevas o en aumento son de los insights de IA, como antes: consulte [AI SRE](/docs/ai/ai-sre#hallazgos-detección-proactiva). Con **Habilitar IA** desactivado, se siguen encontrando, pero OneUptime AI no hace nada con ellas. Para abrir pull requests, OneUptime AI necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
+**Excepciones → IA → Ajustes** contiene dos interruptores: **Encontrar excepciones nuevas o en aumento**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Corregir excepciones nuevas o en aumento con pull requests**, desactivado hasta que lo actives. Mientras **Encontrar excepciones nuevas o en aumento** está desactivado, las excepciones nuevas o en aumento son de los insights de IA, como antes: consulte [AI SRE](/docs/ai/ai-sre#hallazgos-detección-proactiva). Con **Habilitar IA** desactivado, se siguen encontrando, pero OneUptime AI no hace nada con ellas. Para abrir pull requests, OneUptime AI necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
-OneUptime AI abre por su cuenta como máximo 5 pull requests al día (UTC), uno por hallazgo, y nunca más que el límite de pull requests de IA abiertos de un repositorio.
+OneUptime AI abre por su cuenta como máximo 5 pull requests al día (UTC), para toda la telemetría que corrige, uno por hallazgo, y nunca más que el límite de pull requests de IA abiertos de un repositorio.
 
 ### Reglas de IA
 
-Sin reglas, OneUptime AI analiza de inmediato cada excepción que encuentra y abre un pull request para cada una que pueda corregir. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
+Sin reglas, la IA de OneUptime analiza cada excepción que encuentra y abre una pull request para cada una que pueda corregir mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
 
 | Paso | Qué decide |
 | --- | --- |
@@ -197,7 +197,7 @@ Sin reglas, OneUptime AI analiza de inmediato cada excepción que encuentra y ab
 | **Investigar** | **De inmediato**, o **Solo si sigue encontrándose tras una espera**: una excepción que desaparece durante la espera no se analiza. |
 | **Corrección** | **No corregir**, **Preguntar antes de corregir** o **Corregir sin preguntar**. Preguntar primero deja el pull request en manos de una persona: el hallazgo ofrece **Corregir con IA**. |
 
-En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que OneUptime AI puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto.
+En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que OneUptime AI puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto. Su **Contexto de IA** contiene [notas sobre lo que coincide con ella](/docs/ai/ai-context#las-notas-propias-de-una-regla-de-ia), que OneUptime AI lee después de las del proyecto.
 
 ### Ver lo que hizo
 
@@ -226,7 +226,7 @@ Cuando OneUptime no puede leer a qué excepción pertenece una ocurrencia, lo vu
 :::
 
 :::details La huella de una excepción cambió
-Cuando una regla de depuración oculta parte de aquello con lo que se calculó la huella de una excepción, como un número de tarjeta en su mensaje, cualquiera que lea la excepción podría calcular el hash de suposiciones sobre el valor oculto y compararlas con la huella. Por eso, en su siguiente ocurrencia que la regla modifique, OneUptime pasa la excepción a una huella calculada con una clave de su proyecto. Sigue siendo la misma excepción, con su estado, su asignación, su historial y sus recuentos. Las ocurrencias registradas antes conservan la huella anterior hasta que termina su retención, y la página de la excepción las sigue mostrando; después, la huella anterior se elimina. Un valor que OneUptime quita antes de calcular la huella, como una dirección de correo electrónico, no cambia nada.
+Cuando una regla de depuración oculta parte de aquello con lo que se calculó la huella de una excepción, como un número de tarjeta en su mensaje, cualquiera que lea la excepción podría calcular el hash de suposiciones sobre el valor oculto y compararlas con la huella. Por eso, en su siguiente ocurrencia que la regla modifique, OneUptime pasa la excepción a una huella calculada con una clave de su proyecto. Sigue siendo la misma excepción, con su estado, su asignación, su historial y sus recuentos. Las ocurrencias registradas antes conservan la huella anterior hasta que termina su retención, y la página de la excepción las sigue mostrando; después, la huella anterior se elimina. Un valor que OneUptime quita antes de calcular la huella, como una dirección de correo electrónico, no cambia nada. Una excepción de un programa Java que una versión anterior de OneUptime agrupó por una clase que la JVM crea mientras se ejecuta, como `$Proxy45`, se mueve de la misma manera en su siguiente ocurrencia: esos nombres cambian con cada reinicio, así que ya no cuentan.
 :::
 
 :::details Una excepción resuelta vuelve una y otra vez

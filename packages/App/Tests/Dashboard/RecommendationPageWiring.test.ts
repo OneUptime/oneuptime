@@ -59,6 +59,14 @@ function readCode(...relativeParts: Array<string>): string {
   return readCodeAt(path.join(DASHBOARD_SRC, ...relativeParts));
 }
 
+// What reading a resource with one type's definition shares (#12734): the fetch the tab and the count both use.
+const SHARED_CODE: string = readCode(
+  "Components",
+  "Recommendations",
+  "ResourceTypes",
+  "RecommendationResourceShared.ts",
+);
+
 function findSideMenuFiles(directory: string): Array<string> {
   const found: Array<string> = [];
 
@@ -240,7 +248,7 @@ describe("an App Platforms app's Recommendations are a tab of its page", () => {
 
   test("the shell reads the resource it is handed before the route's", () => {
     expect(
-      readCode("Components", "Recommendations", "RecommendationsPage.tsx"),
+      readCode("Components", "Recommendations", "RecommendationsPageBody.tsx"),
     ).toContain(
       squash(
         "const modelId: ObjectID = props.resourceId || Navigation.getLastParamAsObjectID(1);",
@@ -380,7 +388,8 @@ describe("an Esper connection's Recommendations are opened from its row", () => 
  * forgotten select does not error — the identifier comes back undefined and the
  * page renders its "No telemetry yet" empty state on a resource that has been
  * reporting for months. The fetch and the select now live once, in
- * RecommendationsPage, so these assert both halves: the page delegates, and the
+ * RecommendationsPage (its body, RecommendationsPageBody, which the page loads
+ * when it is drawn: #12704), so these assert both halves: the page delegates, and the
  * fetch it used to do is really gone rather than left behind as a second
  * source of truth.
  */
@@ -452,17 +461,29 @@ describe("every resource type routes its Recommendations page through the shared
     const shell: string = readSource(
       "Components",
       "Recommendations",
-      "RecommendationsPage.tsx",
+      "RecommendationsPageBody.tsx",
     );
 
     expect(shell).toContain(
       squash(
-        "await ModelAPI.getItem({ modelType: definition.modelType, id: modelId, select: RecommendationResourceRegistry.getSelect(props.resourceType), })",
+        "await fetchRecommendationResource({ definition: loadedDefinition, resourceId: modelId, })",
+      ),
+    );
+    // The fetch the tab and the side-menu count share, with the registry's select.
+    expect(SHARED_CODE).toContain(
+      squash(
+        "await ModelAPI.getItem({ modelType: data.definition.modelType, id: data.resourceId, select: getResourceSelect(data.definition), })",
+      ),
+    );
+    // A type whose row the person cannot read says how to read it.
+    expect(SHARED_CODE).toContain(
+      squash(
+        "if (data.definition.loadResource) { return await data.definition.loadResource(data.resourceId); }",
       ),
     );
     expect(shell).toContain(
       squash(
-        "RecommendationResourceRegistry.readResourceFields({ resourceType: props.resourceType, model: resource, })",
+        "readResourceIdentity({ definition: definition, model: resource, })",
       ),
     );
 
@@ -488,15 +509,47 @@ describe("every resource type routes its Recommendations page through the shared
     const shell: string = readCode(
       "Components",
       "Recommendations",
-      "RecommendationsPage.tsx",
+      "RecommendationsPageBody.tsx",
     );
 
     expect(shell).toContain(
       squash(
-        "await RecommendationResourceRegistry.loadContext({ resourceType: props.resourceType, model: item, })",
+        "await loadResourceContext({ definition: loadedDefinition, model: item, })",
       ),
     );
     expect(shell).toContain("resourceContext={resourceContext}");
+  });
+
+  /*
+   * One resource type's entries, as the side-menu count loads them (#12734):
+   * the whole catalog or registry would bring every type's alert templates
+   * to a page that offers one type's.
+   */
+  test("the shell loads its resource type's entries, not the whole catalog or registry", () => {
+    const shell: string = readCode(
+      "Components",
+      "Recommendations",
+      "RecommendationsPageBody.tsx",
+    );
+
+    expect(shell).toContain(
+      squash(
+        "await Promise.all([ loadRecommendationResourceDefinition(props.resourceType), loadResourceTypeDefinition(props.resourceType), ])",
+      ),
+    );
+    expect(shell).toContain("catalogDefinition={catalogDefinition}");
+    expect(shell).not.toContain("RecommendationResourceRegistry.");
+    expect(shell).not.toContain("MonitorRecommendationCatalog.");
+
+    const list: string = readCode(
+      "Components",
+      "Recommendations",
+      "MonitorRecommendations.tsx",
+    );
+
+    expect(list).not.toMatch(
+      /import [^;]*? from "Common\/Types\/Monitor\/Recommendation\/MonitorRecommendationCatalog";/,
+    );
   });
 
   test("the page component narrows its catalog call by that context", () => {
@@ -506,9 +559,15 @@ describe("every resource type routes its Recommendations page through the shared
       "MonitorRecommendations.tsx",
     );
 
+    // The type's catalog entry the tab loaded and handed down (#12734).
     expect(page).toContain(
       squash(
-        "MonitorRecommendationCatalog.getRecommendations( props.resourceType, props.resourceContext, )",
+        "const definition: MonitorRecommendationResourceTypeDefinition | undefined = props.catalogDefinition;",
+      ),
+    );
+    expect(page).toContain(
+      squash(
+        "const recommendations: Array<MonitorRecommendation> = definition ? definition.getRecommendations(props.resourceContext) : [];",
       ),
     );
 
@@ -518,9 +577,7 @@ describe("every resource type routes its Recommendations page through the shared
      * service does not use.
      */
     expect(page).toContain(
-      squash(
-        "MonitorRecommendationCatalog.getCategories( props.resourceType, props.resourceContext, )",
-      ),
+      squash("getRecommendationCategories(recommendations)"),
     );
   });
 });
@@ -647,14 +704,52 @@ describe("the Recommendations side-menu badge cannot break the menu", () => {
     "RecommendationsSideMenuItem.tsx",
   );
 
+  /*
+   * What it counts, which the badge loads with its first count rather than
+   * with the page (#12704), and which loads the resource's type alone: the
+   * catalog's and the registry's entries for it, with its alert templates
+   * and no other type's (#12734). It answers undefined, no count, on every
+   * failure.
+   */
+  const COUNT_CODE: string = readCode(
+    "Components",
+    "Recommendations",
+    "RecommendationsSideMenuCount.ts",
+  );
+
   test("every network call that computes the count is inside the try", () => {
     const tryBody: string = BADGE_CODE.split("try {")[1]!.split("} catch")[0]!;
 
-    expect(tryBody).toContain("await ModelAPI.getItem({");
-    expect(tryBody).toContain("await Promise.all([");
-    expect(tryBody).toContain("RecommendationDismissalUtil.getDismissals({");
+    // Loading what counts, and the count, which make the network calls.
+    expect(tryBody).toContain(
+      squash('await import( "./RecommendationsSideMenuCount" )'),
+    );
+    expect(tryBody).toContain("await countActionableRecommendations({");
     // Including the write: a throw from the state setter is still a throw.
     expect(tryBody).toContain("setCount(");
+
+    const countTryBody: string =
+      COUNT_CODE.split("try {")[1]!.split("} catch")[0]!;
+
+    // Loading the type's two entries is a download too.
+    expect(countTryBody).toContain(
+      squash(
+        "await Promise.all([ loadRecommendationResourceDefinition(data.resourceType), loadResourceTypeDefinition(data.resourceType), ])",
+      ),
+    );
+    expect(countTryBody).toContain(
+      squash(
+        "await fetchRecommendationResource({ definition: resourceDefinition, resourceId: data.resourceId, })",
+      ),
+    );
+    expect(countTryBody).toContain("await loadResourceContext({");
+    expect(countTryBody).toContain(
+      "MonitorRecommendationCoverageApi.getCoveredRecommendationMonitorIds({",
+    );
+    expect(countTryBody).toContain(
+      "RecommendationDismissalUtil.getDismissals({",
+    );
+    expect(COUNT_CODE.split("} catch")[1]!).toContain("return undefined;");
   });
 
   /*
@@ -663,25 +758,70 @@ describe("the Recommendations side-menu badge cannot break the menu", () => {
    * with the language-agnostic count while the page listed the full set.
    */
   test("the badge fetches the resource before it asks the catalog", () => {
-    const fetchIndex: number = BADGE_CODE.indexOf("await ModelAPI.getItem({");
-    const contextIndex: number = BADGE_CODE.indexOf(
-      "await RecommendationResourceRegistry.loadContext({",
+    const loadIndex: number = COUNT_CODE.indexOf(
+      "loadResourceTypeDefinition(data.resourceType)",
     );
-    const catalogIndex: number = BADGE_CODE.indexOf(
-      "MonitorRecommendationCatalog.getRecommendations(",
+    const fetchIndex: number = COUNT_CODE.indexOf(
+      "await fetchRecommendationResource({",
+    );
+    const contextIndex: number = COUNT_CODE.indexOf(
+      "await loadResourceContext({",
+    );
+    const catalogIndex: number = COUNT_CODE.indexOf(
+      "definition.getRecommendations(",
     );
 
-    expect(fetchIndex).toBeGreaterThan(-1);
+    // Loading what the catalog offers the type is not asking it.
+    expect(loadIndex).toBeGreaterThan(-1);
+    expect(fetchIndex).toBeGreaterThan(loadIndex);
     expect(contextIndex).toBeGreaterThan(fetchIndex);
     expect(catalogIndex).toBeGreaterThan(contextIndex);
   });
 
   test("the badge narrows its catalog call by the context it just read", () => {
-    expect(BADGE_CODE).toContain(
+    expect(COUNT_CODE).toContain(
+      squash("definition.getRecommendations(resourceContext)"),
+    );
+    // Read with the registry's definition of the type, as the page reads it.
+    expect(COUNT_CODE).toContain(
       squash(
-        "MonitorRecommendationCatalog.getRecommendations( props.resourceType, resourceContext, )",
+        "await loadResourceContext({ definition: resourceDefinition, model: resource, })",
       ),
     );
+  });
+
+  /*
+   * One resource type's entries, not the catalog's and the registry's every
+   * type (#12734): either whole would bring every type's alert templates to
+   * a page that counts one resource's.
+   */
+  test("the badge loads its resource type's entries, not the whole catalog or registry", () => {
+    const imports: Array<string> = Array.from(
+      COUNT_CODE.matchAll(/import [^;]*? from "([^"]+)";/g),
+    ).map((match: RegExpMatchArray): string => {
+      return match[1]!;
+    });
+
+    expect(imports).toEqual(
+      expect.arrayContaining([
+        "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalogLoader",
+        "./RecommendationResourceRegistryLoader",
+        "./ResourceTypes/RecommendationResourceShared",
+      ]),
+    );
+    expect(
+      imports.filter((imported: string): boolean => {
+        return (
+          imported.endsWith("/MonitorRecommendationCatalog") ||
+          imported.endsWith("/RecommendationResourceRegistry") ||
+          (imported.includes("/Catalog/") &&
+            !imported.endsWith("/CatalogShared")) ||
+          (imported.includes("/ResourceTypes/") &&
+            imported.endsWith("RecommendationResource")) ||
+          imported.endsWith("AlertTemplates")
+        );
+      }),
+    ).toEqual([]);
   });
 
   test("the catch swallows rather than re-raising or surfacing an error", () => {

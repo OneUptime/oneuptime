@@ -110,7 +110,7 @@ describe("the SNMP Walk page's place in the product", () => {
     expect(wifi).toBeGreaterThan(walk);
   });
 
-  test("is reached from the Overview's Connectivity tools card, by every reader", () => {
+  test("is reached from the Overview's Connectivity card, by every reader", () => {
     const card: string = readCode(
       "Components",
       "NetworkDevice",
@@ -123,14 +123,23 @@ describe("the SNMP Walk page's place in the product", () => {
     expect(card).toContain(
       'template="See every OID this device answers with an {{walk}}."',
     );
-    // Outside the diagnostics permission's gate: the page says what one may do.
-    const gate: number = card.indexOf("props.canRunDiagnostics ?");
-    const gateEnd: number = card.indexOf("<></> )}", gate);
+    /*
+     * Outside the diagnostics permission's gate - the page says what one
+     * may do: drawn in the card's body, under no condition between the
+     * body's start and the link (DeviceDiagnosticsCard.test.tsx draws it
+     * for a reader who may not run a check).
+     */
+    const body: number = card.indexOf(
+      'data-testid="network-device-diagnostics-card"',
+    );
     const link: number = card.indexOf(
       'data-testid="network-device-snmp-walk-link"',
     );
-    expect(gate).toBeGreaterThan(-1);
-    expect(link).toBeGreaterThan(gateEnd);
+    expect(body).toBeGreaterThan(-1);
+    expect(link).toBeGreaterThan(body);
+    expect(card.slice(body, link)).not.toMatch(
+      /canRunDiagnostics|canPressButtons/,
+    );
   });
 
   test("is reached from the device's health OIDs in Settings", () => {

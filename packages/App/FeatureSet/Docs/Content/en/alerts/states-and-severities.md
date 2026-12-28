@@ -48,7 +48,7 @@ Every new project starts with three alert states, in this order:
 | **Acknowledged** | `2`     | `isAcknowledgedState` | `#ffbf53` | Someone is on it, and paging stops.             |
 | **Resolved**     | `3`     | `isResolvedState`     | `#2ab57d` | The alert is over and no longer counts as active. |
 
-The three flagged states carry a **Built-in** tag on the settings page. You can rename, recolor and drag them, but they keep their order, created before acknowledged before resolved, and they cannot be deleted: their **Delete** stays locked, and says why.
+The three flagged states carry a **Built-in** tag on the settings page. You can rename, recolor and drag them, but they keep their order, created before acknowledged before resolved, and they cannot be deleted: their **Delete** stays locked, and says why. They keep their flags too: a change sent through the API, Terraform or a workflow that would take a flag off, or give it to a second state, is refused, and says why.
 
 ## What each flag does
 
@@ -65,7 +65,7 @@ A state you add is a step your team walks through that the seeded three do not n
 :::steps
 ### Open the state list
 
-Go to **Alerts → Settings → Alert State**. The **Alert States** card lists your states in their order. Each row shows its color and name, what an alert in it **Counts as**, and its description.
+Go to **Alerts → Settings → States & Severities → Alert State**. The **Alert States** card lists your states in their order. Each row shows its color and name, what an alert in it **Counts as**, and its description.
 
 ### Create the state
 
@@ -91,7 +91,7 @@ Every state change of an alert is checked against the list, whoever makes it: th
 - **Moving to the state it is already in is refused**: "Alert state cannot be same as previous state."
 - **Pickers offer only the states after the current one**, so nobody is offered a move that would be refused.
 
-Alert episodes are held to the same list, in their own name ("Episode cannot transition to …"). The one move back up the list is OneUptime's own: a grouping rule that reopens a recently resolved episode. To put right a state set by mistake, delete its row on the alert's **State Timeline** page; the alert goes back to the state of its latest remaining row.
+Alert episodes are held to the same list, in their own name ("Episode cannot transition to …"). The one move back up the list is OneUptime's own: a grouping rule that reopens a recently resolved episode. To put right a state set by mistake, delete its row on the alert's **State Timeline** page; the alert goes back to the state of its latest remaining row. If the alert is then no longer acknowledged, paging goes on from where it stopped: each on-call policy pages its next level, and people whose rules still have something to send get it.
 
 ## The seeded severities
 
@@ -106,7 +106,7 @@ Incidents start with three severities and alerts with two. When a monitor recomm
 
 ## Editing severities
 
-Go to **Alerts → Settings → Alert Severity**. The **Alert Severities** card lists them most severe first; drag a row to change its rank. **Create Alert Severity** adds one at the end of the list, the least severe, with the same **Name**, **Description** and **Color** as a state.
+Go to **Alerts → Settings → States & Severities → Alert Severity**. The **Alert Severities** card lists them most severe first; drag a row to change its rank. **Create Alert Severity** adds one at the end of the list, the least severe, with the same **Name**, **Description** and **Color** as a state.
 
 The rank decides which severity wins where OneUptime compares them: an episode's severity rises to that of the most severe alert that joins it. Severities have no flags and no delete lock: any severity can be deleted, the seeded two included.
 
@@ -142,7 +142,7 @@ The header offers **Acknowledge** and **Resolve** while the alert is not acknowl
 An alert is acknowledged from the moment it moves into your acknowledged state, or into any state after it, a resolved one included. Then:
 
 - **On-call stops paging for it.** Its on-call policies do not page the next level.
-- **Acknowledge is no longer offered**, in the header or in Slack and Microsoft Teams, where acknowledging it again is refused with "Alert is already acknowledged." or "Alert is already resolved." Someone who answers their page after that has the page acknowledged, and the alert stays where it is.
+- **Acknowledge is no longer offered**, in the header or in Slack and Microsoft Teams, where a button pressed too late says who was quicker, and when, such as "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Someone who answers their page after that has the page acknowledged, and the alert stays where it is.
 - **The time to acknowledge is set**, from the first such move: the **Overview**'s first tile, and a measurement that ends when **The alert is acknowledged**.
 
 ## What resolving does
@@ -167,7 +167,7 @@ Writing it needs permission to edit the alert, apart from the permission to chan
 The alert's **State Timeline** page is the record of every state it has been in. Its card draws them as a timeline: a band with each state as long as it lasted, and under it every change, newest first. **Table**, in the card's header, lists them as rows instead, with **Alert Status**, **Starts At**, **Ends At** and **Duration**.
 
 - **View Cause** shows the root cause recorded with that change.
-- **View Logs** shows what OneUptime recorded when the alert changed, such as the monitor check that caused it.
+- **View Logs** shows what OneUptime recorded when the alert changed, such as the monitor check that caused it. Once the change is more than 90 days old, it shows only that check's summary, unless a self-hosted server keeps checks whole longer: see [Data Retention](/docs/telemetry/data-retention).
 
 Rows can be added and deleted, but not edited, and an alert always keeps at least one. Deleting the latest row puts the alert back in the state of the row before it.
 

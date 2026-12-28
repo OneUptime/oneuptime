@@ -56,6 +56,8 @@ Each of these can also be granted on its own, from creating a case to approving 
 
 Every source opens cases by default, except entity risk on projects created before it existed, which turn on **Risk Cases** first ([Entity Risk](/docs/telemetry/security-entity-risk)). A connection opens cases for **High and above** unless you choose another level; the alerts below it are still imported as events. **Your logs** does the same for the threats in your logs.
 
+When more threats arrive at once than can open cases right away, the most severe open theirs first and the others wait. OneUptime goes through them minute by minute, and **Connections** says how many still wait and since when, under a product's **Health** or on **Your logs**. At most 10,000 wait for one connection or for **Your logs**: the least severe beyond that open no case and are kept as events only. Of the alerts a product already had when you connected it, only the 200 most severe open cases. On an enabled connection, **Import this time range** opens cases for the alerts that no poll has read yet; older ones are kept as events only.
+
 ### How detections are grouped
 
 A detection is about an entity: the value its rule groups by, such as the IP address of a brute-force rule, or the indicator a threat intelligence match names. A detection without one stands alone.
@@ -150,7 +152,7 @@ A tick says someone did a step. OneUptime also checks the steps of a case's **Re
 - When a step that was done stops holding, the plan says so at its top, the case's **Timeline** says what OneUptime saw, and the people on the case are told: see [Notifications](#notifications).
 - OneUptime cannot see an address's requests when your app sends it no traces or logs, when its traces do not say which address each request came from, or when they carry the addresses of Cloudflare or a load balancer in front of your app instead of your visitors'. Record the connection's own address and the `X-Forwarded-For` header on your app's server spans, and make sure the proxy in front of it is one Security Events trusts: see [Which address an event names](/docs/telemetry/security-events#which-address-an-event-names).
 - OneUptime reads accounts and hosts through the project's connections to the products that hold them, the ones [Responding through OneUptime](#responding-through-oneuptime) uses. With none, it cannot tell.
-- A product that does not answer, or a read that fails, never counts as a step not done: the step says OneUptime could not check it just now, and OneUptime tries again in a few minutes.
+- A product that does not answer, or a read that fails, never counts as a step not done: the step says OneUptime could not check it just now, and OneUptime tries again in a few minutes, then twice as long each time it still cannot, and at least once an hour. Your app's requests from an address are counted once, a quarter hour at a time when it is an hour old, so each check reads only the last hour or so of your traces and logs, however much your app sends: a trace or log line that reaches OneUptime more than an hour after its request is not counted. A case whose requests are not counted yet, such as one that was open before you upgraded, is counted an hour of requests at a time, checking again each minute, and until it is, its steps say OneUptime could not read your app's requests just now.
 - A fix of a route is checked only once the attack itself is turned away: a deploy alone is not a fix. OneUptime waits for so many attacks turned away since the fix shipped that, at the rate they got through before, at least one would almost surely (95%) have got through had nothing changed, and never fewer than 3. The step says how many it waits for, and watches the route for 7 days after the fix ships, as in "Watching /api/search until Nov 27". When almost none got through before, the attacks cannot show a fix worked, and the step stays **Looks Done** for you to confirm.
 - OneUptime sees a fix ship when it sees the service's deploys: send them to OneUptime, or report `service.version` in your app's telemetry (see [Deploys and Changes](/docs/telemetry/change-events)). A pull request **Fix the code with AI** opened is kept on the case, and its deploy is matched to its commit. Requests stopped at your edge, by Cloudflare for example, never reached your app, so they say nothing of the fix.
 - Fixed the route in a pull request of your own? **Link Pull Request**, on the route's Fix step, takes its address. OneUptime follows it as it follows its own: it reads when it merges, matches its merge commit to the deploy that shipped it, and the step then says "Since v2.4.1 shipped..." with the pull request one click away. Its repository must be connected under Code (GitHub, GitLab, Forgejo or Gitea), so OneUptime can read it; a pull request elsewhere is refused, saying why, and the fix still counts once a deploy of the service is recorded. Linking one takes a role that can work the case's tasks; anyone who can see the case sees the links, and a link added or taken off, its merge and the deploy that shipped it as they happen, without reloading. The case's **Timeline** says who linked one, when it shipped, and who took one off.
@@ -225,7 +227,7 @@ The cards are drawn for the case's readers who may read the store and its findin
 
 ## Case priorities and statuses
 
-Each project keeps its own case priorities and statuses, under **Products → Security Events → Settings → Case Priorities** and **Case Statuses**. Rename them, recolor them, drag them into another order, and add your own, such as a "Triage" status or an "Emergency" priority above **Critical**. A new name shows everywhere at once: in the queue, on the case pages and the overview, in notifications, in Slack, Microsoft Teams and Mattermost, and in playbook messages.
+Each project keeps its own case priorities and statuses, under **Products → Security Events → Settings → Case Priorities** and **Case Statuses**. Rename them, recolor them, drag them into another order, and add your own, such as a "Triage" status or an "Emergency" priority above **Critical**. A new name shows everywhere at once: in the queue, on the case pages and the overview, in notifications, in Slack, Microsoft Teams, Mattermost and Matrix, and in playbook messages.
 
 Some are built in, because OneUptime reads what they mean. They can be renamed and recolored, but not deleted or archived, and they keep their order:
 
@@ -238,7 +240,7 @@ Some are built in, because OneUptime reads what they mean. They can be renamed a
 | The Critical, High, Medium, Low and Informational priorities | A detection opens its case at the one of its severity, and a case someone opens starts at Medium |
 
 - Where a status sits decides what a case in it counts as, as the **Counts as** column shows: from the acknowledged status down, acknowledged; from the contained status down, contained; from the closed status down, closed. A status you add goes just above the closed status, and moving a case into a status that closes it asks for a verdict first.
-- A priority's rank is how urgent it is, the most urgent first: **For Cases At Least**, the notification choices and the Slack, Microsoft Teams and Mattermost rules read this order. A priority you add goes to the end, and the **Detection severity** column shows which detections open their cases at each built-in priority.
+- A priority's rank is how urgent it is, the most urgent first: **For Cases At Least**, the notification choices and the Slack, Microsoft Teams, Mattermost and Matrix rules read this order. A priority you add goes to the end, and the **Detection severity** column shows which detections open their cases at each built-in priority.
 
 To stop using a status or priority of your own, use **Archive** on its row. Nobody can pick it again, and the API, Terraform and MCP refuse it, but the cases that have it keep it, and you can still filter by it. Archived values are listed in the folded **Archived Case Statuses** or **Archived Case Priorities** section under the table, where **Unarchive** puts one back. **Delete** is refused while cases have the value or a playbook runs from the priority.
 
@@ -287,10 +289,10 @@ OneUptime tells people about seven things on a case. Nobody has to set anything 
 | New security case | Everyone who can see the project's cases, when a case opens, or rises, at the priority they chose or above | Email and push, for High and Critical cases |
 | Security case assigned to me | The person the case is assigned to, and the members of the team it is assigned to | Email and push |
 | Playbook step waiting for my approval | The people on the case who can approve the step: the person it is assigned to and the members of its team. When none of them can approve, everyone in the project who can | Email and push |
-| Security case response target | The people on the case: the person it is assigned to and the members of its team. When nobody is on it, the people told about new cases at its priority | Email and push |
+| Security case response target | The people on the case: the person it is assigned to and the members of its team. When nobody is on it, or nobody on it can see it, the people told about new cases at its priority | Email and push |
 | Security case task assigned to me | The person a task on the case is handed to, unless they took it themselves | Email and push |
-| Security case step stopped holding | The people on the case, when a step OneUptime saw done stops holding: the person it is assigned to and the members of its team. When nobody is on it, the people told about new cases at its priority | Email and push |
-| OneUptime AI handed a security case to people | The people on the case, when OneUptime AI stops working it and says why: the person it is assigned to and the members of its team. When nobody is on it, the people told about new cases at its priority | Email and push |
+| Security case step stopped holding | The people on the case, when a step OneUptime saw done stops holding: the person it is assigned to and the members of its team. When nobody is on it, or nobody on it can see it, the people told about new cases at its priority | Email and push |
+| OneUptime AI handed a security case to people | The people on the case, when OneUptime AI stops working it and says why: the person it is assigned to and the members of its team. When nobody is on it, or nobody on it can see it, the people told about new cases at its priority | Email and push |
 
 - Only people who can see the case are told about it: Project Owners, Project Admins, and the Security Admin, Security Member and Security Viewer roles. A role limited to some labels is told only about the cases with those labels.
 - Nobody is told about what they did: the person who opens a case by hand, assigns it or starts a run is not notified of it.
@@ -319,9 +321,9 @@ WhatsApp messages are not sent for security cases. A push notification opens the
 
 A step waiting for your approval reaches you in Slack or Microsoft Teams as a message you can approve from, and its email says what the step will do and why: see [Approve from Slack and Microsoft Teams](#approve-from-slack-and-microsoft-teams).
 
-### Post to Slack, Microsoft Teams and Mattermost channels
+### Post to Slack, Microsoft Teams, Mattermost and Matrix channels
 
-To post to a channel, add a rule under **Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**). With none connected, the section's one entry is **Connect a workspace**. A rule names the channels to post to (and, in Microsoft Teams, the chats) and, if you want, the cases it is for:
+To post to a channel, add a rule under **Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**, or **Matrix**). With none connected, the section's one entry is **Connect a workspace**. A rule names the channels to post to (and, in Microsoft Teams, the chats) and, if you want, the cases it is for:
 
 | Condition | Matches on |
 | --- | --- |
@@ -355,6 +357,8 @@ Any enabled playbook can also be run by hand, with **Run Playbook** on a case. A
 - **Only For These Detection Rules**: only when it came from one of these rules.
 
 A disabled playbook runs neither by itself nor by hand.
+
+OneUptime keeps what a case has to start together with the case. When the database does not answer or the server restarts right then, it tries again for about 40 minutes, and each playbook still starts once. A playbook that could not be started is named on the case's **Timeline**: start it with **Run Playbook**.
 
 ### Steps
 
@@ -428,6 +432,8 @@ A step can wait on up to five results: pick each in **Run This Step**, and **Run
 ### Send a webhook
 
 **Send a webhook** posts the case as JSON to its **Webhook URL**, signed so the receiver can check it came from OneUptime. A receiver whose certificate it signed itself, or one your own CA signed, is refused until the step trusts it: nothing is sent, and the step fails saying what to change. Under **More fields**, paste the certificate that signed it in **CA certificate**: the CA's, or the receiver's own when it is self-signed. The step then checks the receiver's certificate against it, the host name and the dates included, so a server that only pretends to be the receiver is still refused. Turn on **Allow self-signed certificates** only when you cannot paste one: the step then checks no certificate at all, so anyone on the network path could read the case and change the answer. Both are off by default, and either applies to this step's request alone, never to another step, another request of OneUptime or the connection to an outbound proxy. A receiver with such a certificate is usually on your own network, which a playbook reaches only when a self-hosted administrator allows private network addresses for webhooks: see [Webhooks and workflows](/docs/self-hosted/private-network-access#webhooks-and-workflows).
+
+Every request carries `X-OneUptime-Signature`: `sha256=` followed by the HMAC-SHA256 of the raw body, in hex, made with the step's own secret. You see that secret once: when you save a new step, or when you first open **Signing Secret** in the step's menu. Give it to the receiver, and have the receiver check the header before it trusts a request: [Webhooks](/docs/notifications/notification-methods#webhooks) shows the check in code. After that, **Signing Secret** says how the secret ends, and **Rotate Secret** makes a new one, which signs every request from then on. Only people who can edit the playbook can open or rotate it.
 
 ### Responding through OneUptime
 
@@ -546,7 +552,7 @@ Above them, a strip shows how Security is set up: its sources, detections, cases
 
 - **Entity Risk** ranks the users, hosts and addresses by their risk score, the riskiest first, and the Overview's **Riskiest Entities** shows the top of the same list. Select an entity to see why it is risky. Under the list, **Look Up an Entity** looks any value up across 30 days of events, a domain or a file hash too, and opens it in **Correlate**.
 - **Rule Library** has ready-made detection rules, for identity, endpoint, cloud, network, web and Kubernetes threats. Each is a Sigma rule written for the fields every connected source is normalized to. Its row says what it finds, the MITRE ATT&CK tactics and techniques it is tagged with, the events it reads and whether any arrived in the last 7 days (**Receiving** or **Not receiving**), and its severity. Narrow the list by category, by the data the rules read and by whether you have added them, or search it by name, ATT&CK technique or severity; the page's address keeps the filters. Select a rule for its details: how to start sending the events it reads, how it runs, and its Sigma rule. **Add** creates it as a detection rule of yours, on, and opening cases rather than alerts; change it under **Detection Rules** like any other. The rules marked **Recommended** find threats in data OneUptime already has, and one button adds the ones you do not have yet.
-- **ATT&CK Coverage** lists the MITRE ATT&CK tactics, each with how many of its techniques your enabled rules cover, and how many more the **Rule Library** has rules for. Open a tactic for its techniques, or switch to **Matrix** for the whole matrix. Select a technique to see the library rules that cover it, and open the **Rule Library** on them.
+- **ATT&CK Coverage** lists the MITRE ATT&CK tactics, each with how many of its techniques your enabled rules cover, and how many more the **Rule Library** has rules for. Open a tactic for its techniques, or switch to **ATT&CK matrix** for the whole matrix. Select a technique to see the library rules that cover it, and open the **Rule Library** on them.
 
 ## Automate
 
@@ -574,7 +580,7 @@ The step says why, beside it. Most often your app sends OneUptime no traces or l
 :::
 
 :::details A playbook did not run
-Check that it is enabled, that its **Trigger** fits (Case Opened runs once, as a case opens), and that the case meets its **For Cases At Least**, **Only For Detections From** and **Only For These Detection Rules** settings. A case opened by hand has no detection, so a playbook limited to a source or to rules does not run on it.
+Look at the case's **Timeline** first: a playbook that OneUptime could not start is named there, and you start it with **Run Playbook**. Check that it is enabled, that its **Trigger** fits (Case Opened runs once, as a case opens), and that the case meets its **For Cases At Least**, **Only For Detections From** and **Only For These Detection Rules** settings. A case opened by hand has no detection, so a playbook limited to a source or to rules does not run on it.
 :::
 
 :::details A Contain step failed

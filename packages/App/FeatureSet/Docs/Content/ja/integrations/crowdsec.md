@@ -147,7 +147,7 @@ BAN の作成と終了の仕組み:
 
 - 各ブロックは、`cscli decisions add` と同じ方法で、シナリオ `oneuptime/blocklist` の下に作成される 1 つの BAN の決定です。CrowdSec はこれを手動の決定として保持するため、手動の決定を共有していない限り、CrowdSec の Central API と共有されることはありません。OneUptime が読み取って削除するのは自身の BAN だけで、人や CrowdSec が作成したものには触れません。
 - 終了日時のあるブロックは、まさにその日時までの BAN で、その時点で CrowdSec が、OneUptime から到達できるかどうかにかかわらず、自ら解除します。解除されるまで続くブロックは 7 日間の BAN で、残りが 3 日以下になると更新されるため、OneUptime がもう維持しない BAN は 1 週間以内に終わります。
-- **解除** は、次の処理で 1 分以内に BAN を削除します。CrowdSec で `cscli decisions delete` やフラッシュによって削除された BAN は、ブロックが続く限り次の処理で再び作成されます。
+- **解除** は、1 分以内に BAN を削除します。CrowdSec で `cscli decisions delete` やフラッシュによって削除された BAN は、ブロックが続く限り数分以内に再び作成されます。
 - CrowdSec の許可リストのいずれかにあるアドレスや範囲は BAN されません。ブロックには、そこでは適用されていないことが許可リストの名前とともに表示され、すでに作成された BAN は、許可リストにアドレスが入った時点で削除されます。
 - **信頼済みプロキシ**、ロードバランサー、エッジなど、プロジェクト自身のアドレスは、CrowdSec を含め、どこでもブロックされません。CrowdSec 自身がそのいずれかを BAN したときは、OneUptime がそれを知らせます ([CrowdSec がプロジェクト自身のアドレスを BAN したとき](#crowdsec-がプロジェクト自身のアドレスを-ban-したとき) を参照)。
 - ドメイン、URL、ファイルは CrowdSec に送られません。
@@ -276,7 +276,7 @@ CrowdSec Console は、組織が購読しているブロックリストを Raw I
 | **Sign in to the Local API** | `POST /v1/watchers/login` がマシンとそのパスワード、またはそのクライアント証明書を受け付け、サインインしたマシンを示すこと。 |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` が応答すること、および許可リストに含まれるアドレスと範囲の数。許可リストを持たない 1.6.8 より古い Local API は合格します。 |
 | **Block with CrowdSec** | **CrowdSec でアドレスをブロック** がオンの場合のみ。マシンが OneUptime の決定を読み戻せること、および有効な決定の数。何も変更しません。 |
-| **Background workers**, **Security event storage** | OneUptime 側の状態。CrowdSec が送信したものを保存する Worker キューのジョブをプロセスが取得していること、およびセキュリティイベントのストアが応答すること。 |
+| **Background workers**, **Security event storage** | OneUptime 側の状態。ブロックを CrowdSec に反映する Worker キューのジョブをプロセスが取得していること、および CrowdSec のアラートを保存するセキュリティイベントのストアが応答すること。 |
 | **Alerts received** | 保存済みの接続について、最後のアラートが届いた時刻。まだ届いていない場合は警告になり、テストアラートの送信方法が示されます。 |
 
 テストが BAN や削除を行うことはありません。**レポートをコピー** は、チェックリストをパスワードやトークンを含まない JSON としてコピーします。
@@ -317,7 +317,7 @@ CrowdSec Console は、組織が購読しているブロックリストを Raw I
 :::
 
 :::details CrowdSec はアラートを送信するが、何も保存されない
-CrowdSec が送信したものは、バックグラウンド worker が保存します。ジョブを処理する別の worker デプロイがないままアプリで `DISABLE_QUEUE_WORKERS=true` になっているセルフホスト環境では、アラートは受け付けられても保存されません。**接続をテスト** では、**Background workers** のチェックの失敗として表示されます。`false` に設定するか、worker デプロイを実行します（Helm: `worker.enabled: true`）。
+OneUptime は、CrowdSec が送信したものを、それを届けたリクエストの中で保存します。バックグラウンド worker が動いているかどうかには関係なく、後から保存されるものはありません。アラートを保存できないときは `Retry-After` 付きの `503` を返し、**接続をテスト** では **Security event storage** のチェックが失敗します。セルフホスト環境では、ClickHouse が動いていて、アプリから到達できることを確認してください。
 :::
 
 ## 次のステップ

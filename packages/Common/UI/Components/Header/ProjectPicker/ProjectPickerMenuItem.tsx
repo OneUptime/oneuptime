@@ -2,6 +2,10 @@ import LeaveGuard from "../../../Utils/LeaveGuard";
 import Navigation from "../../../Utils/Navigation";
 import MatchedText from "../../CommandPalette/MatchedText";
 import Icon from "../../Icon/Icon";
+import {
+  getProjectMonogramLetters,
+  getProjectMonogramToneClassName,
+} from "./ProjectMonogram";
 import Route from "../../../../Types/API/Route";
 import IconProp from "../../../../Types/Icon/IconProp";
 import Project from "../../../../Models/DatabaseModels/Project";
@@ -10,8 +14,8 @@ import useTranslator from "../../../Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
- * The row the arrow keys are on, while the search box has the focus: the
- * ground Search's (Ctrl K) row takes under its cursor, so a keyboard user
+ * The row the arrow keys are on, while the search box (or list) has focus:
+ * the ground Search's (Ctrl K) row takes under its cursor, so a keyboard user
  * sees it at a glance. A hover's light gray (bg-gray-50) is all but white
  * on white, and a row the keyboard is on must stand out from one the
  * pointer only passes over.
@@ -19,22 +23,17 @@ import React, { FunctionComponent, ReactElement } from "react";
 export const PROJECT_PICKER_ACTIVE_ROW_CLASS_NAME: string = "bg-indigo-50";
 
 /*
- * The open project's mark (#8050): the products menu's dot for the page
- * the person is on (NavBarMenuModal), right after the name, 6px from it
- * (-ms-1.5 takes back half the row's 12px gap, on the reading side). Small,
- * so a whole name still fits beside it on a 320px phone, where a check cut
- * "Acme Commerce Production" short. It never shrinks, so a long name cut
- * short still shows it. Hidden from a screen reader, which hears the row's
- * aria-current instead.
+ * The open project's mark: a clear trailing checkmark in the accent color,
+ * hidden from screen readers which hear the row's aria-current="true".
  */
 export const PROJECT_PICKER_OPEN_PROJECT_MARK_CLASS_NAME: string =
-  "-ms-1.5 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-indigo-500";
+  "flex-shrink-0 text-indigo-600";
 
 export const PROJECT_PICKER_OPEN_PROJECT_MARK_TEST_ID: string =
   "project-picker-open-project";
 
 export interface ComponentProps {
-  icon: IconProp;
+  icon?: IconProp | undefined;
   onProjectSelected: (project: Project) => void;
   project: Project;
   // The row's own id, unique on the page (aria-activedescendant names it).
@@ -80,10 +79,14 @@ const ProjectPickerMenuItem: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const title: string = props.project.name || "";
+  const monogramLetters: string = getProjectMonogramLetters(title);
+  const monogramToneClassName: string = getProjectMonogramToneClassName(
+    props.project.id?.toString() || title,
+  );
 
   return (
     <li
-      className={`text-gray-700 relative select-none py-2.5 px-3 mx-2 cursor-pointer hover:bg-gray-50 rounded-lg transition-colors duration-150 ${
+      className={`text-gray-700 relative select-none py-2 px-2 mx-1.5 sm:px-3 sm:mx-2 cursor-pointer hover:bg-gray-50 rounded-lg transition-colors duration-150 ${
         props.isActive && props.showsActive
           ? PROJECT_PICKER_ACTIVE_ROW_CLASS_NAME
           : ""
@@ -103,25 +106,34 @@ const ProjectPickerMenuItem: FunctionComponent<ComponentProps> = (
         openProjectFromPicker(props.project, props.onProjectSelected);
       }}
     >
-      <div className="flex items-center gap-3">
-        <Icon
-          icon={props.icon}
-          className="h-5 w-5 flex-shrink-0 text-gray-400"
-        />
-        <span className="text-sm font-medium text-gray-700 truncate" dir="auto">
-          <MatchedText text={title} search={props.searchText || ""} />
-        </span>
-        {props.isOpenProject && (
+      <div className="flex items-center gap-1.5 sm:gap-2.5">
+        {props.icon && props.icon !== IconProp.Folder ? (
+          <Icon
+            icon={props.icon}
+            className="h-5 w-5 flex-shrink-0 text-gray-400"
+          />
+        ) : (
           <span
             aria-hidden="true"
-            className={PROJECT_PICKER_OPEN_PROJECT_MARK_CLASS_NAME}
-            data-testid={PROJECT_PICKER_OPEN_PROJECT_MARK_TEST_ID}
-          />
+            data-testid="project-picker-monogram"
+            className={`flex h-5 w-5 text-[11px] sm:h-6 sm:w-6 sm:text-xs flex-shrink-0 items-center justify-center rounded-md font-semibold select-none ${monogramToneClassName}`}
+          >
+            {monogramLetters}
+          </span>
         )}
+        <span
+          className={`min-w-0 flex-1 text-sm truncate ${
+            props.isOpenProject
+              ? "font-semibold text-gray-900"
+              : "font-medium text-gray-700"
+          }`}
+          dir="auto"
+        >
+          <MatchedText text={title} search={props.searchText || ""} />
+        </span>
         {/*
          * A master admin blocked it: still listed, so it is not a project
-         * that vanished, and opening it says why it cannot be used. At the
-         * row's end, on the page's side of it (ms-auto).
+         * that vanished, and opening it says why it cannot be used.
          */}
         {props.project.isBlocked && (
           <span
@@ -129,6 +141,15 @@ const ProjectPickerMenuItem: FunctionComponent<ComponentProps> = (
             data-testid="project-picker-blocked"
           >
             {translator.translateText("Blocked")}
+          </span>
+        )}
+        {props.isOpenProject && (
+          <span
+            aria-hidden="true"
+            className={PROJECT_PICKER_OPEN_PROJECT_MARK_CLASS_NAME}
+            data-testid={PROJECT_PICKER_OPEN_PROJECT_MARK_TEST_ID}
+          >
+            <Icon icon={IconProp.Check} className="h-4 w-4" />
           </span>
         )}
       </div>

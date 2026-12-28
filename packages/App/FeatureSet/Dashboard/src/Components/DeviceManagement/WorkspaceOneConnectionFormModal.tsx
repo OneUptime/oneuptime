@@ -20,6 +20,8 @@ import Field from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { credentialOnEdit } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
+import SavedCredentials from "Common/Utils/SavedCredentials";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -134,6 +136,16 @@ const WorkspaceOneConnectionFormModal: FunctionComponent<ComponentProps> = (
     ? "A new one replaces the stored one. Leave blank to keep it."
     : "";
 
+  const clientSecret: Field<JSONObject> = {
+    field: { clientSecret: true },
+    title: "Client Secret",
+    description: "Workspace ONE shows it once, when the OAuth client is made.",
+    fieldType: FormFieldSchemaType.Password,
+    stepId: "oauth-client",
+    required: isOAuth,
+    disableSpellCheck: true,
+  };
+
   const fields: Array<Field<JSONObject>> = [
     {
       field: { tenant: true },
@@ -185,20 +197,29 @@ const WorkspaceOneConnectionFormModal: FunctionComponent<ComponentProps> = (
       },
       disableSpellCheck: true,
     },
-    {
-      field: { clientSecret: true },
-      title: "Client Secret",
-      description:
-        secretDescription ||
-        "Workspace ONE shows it once, when the OAuth client is made.",
-      fieldType: FormFieldSchemaType.Password,
-      stepId: "oauth-client",
-      required: (values: FormValues<JSONObject>): boolean => {
-        return !isEditing && isOAuth(values);
-      },
-      disableSpellCheck: true,
-      ...(isEditing ? { placeholder: "Unchanged" } : {}),
-    },
+    ...(isEditing
+      ? credentialOnEdit<JSONObject>({
+          kept: {
+            ...clientSecret,
+            description: secretDescription,
+            required: false,
+            placeholder: "Unchanged",
+          },
+          asked: { ...clientSecret, required: true },
+          // The token service of another region is another address.
+          isMoved: (values: FormValues<JSONObject>): boolean => {
+            return SavedCredentials.isMoved({
+              tableName: "DeviceManagementConnection",
+              saved: { region: stored.region },
+              changed: {
+                region: readDeviceManagerFormText(
+                  (values as JSONObject)["region"],
+                ),
+              },
+            });
+          },
+        })
+      : [clientSecret]),
     {
       field: { region: true },
       title: "Region",

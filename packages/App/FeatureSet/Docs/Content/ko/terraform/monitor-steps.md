@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | 웹사이트, API, Ping, IP, 포트, SSL 인증서, NTP | 확인할 URL, 호스트 이름 또는 IP 주소. `monitor_destination_type`이 필요합니다. |
 | `monitor_destination_type` | string | 위와 같음 | 모니터 유형이 받는 것에 맞춰 `URL`, `Hostname` 또는 `IP`. 웹사이트, API, SSL 인증서 모니터에는 URL을, Ping, IP, 포트, NTP 모니터에는 호스트 이름이나 IP 주소를 씁니다. |
 | `port` | number | 포트, NTP | 확인할 TCP 포트(예: `443`). NTP에서는 시간 서버가 응답하는 UDP 포트이며, 설정하지 않으면 `123`입니다. |
+| `require_ldap_answer` | bool | 포트 | 포트가 연결을 수락한 뒤 [LDAP 응답](/docs/monitor/port-monitor#디렉터리-서버)도 요구합니다. |
 | `request_type` | string | 웹사이트, API | HTTP 메서드: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` 또는 `PATCH`. 설정하지 않으면 서버가 `GET`을 씁니다. |
 | `request_headers` | map(string) | 웹사이트, API | 보낼 헤더: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | 텍스트로 쓴 요청 본문. |
@@ -380,7 +381,7 @@ criteria = [
 | 웹사이트 / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | 포트 | `Is Online`, `Response Time (in ms)`(대시보드의 총 연결 시간), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL 인증서 | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL 인증서 | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Supports Post-Quantum Key Exchange`, `Expires In Days`, `Expires In Hours` |
 | 수신 요청 | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | 수신 이메일 | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | 서버 | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)`(`disk_path`와 함께), `Server Process Name` |

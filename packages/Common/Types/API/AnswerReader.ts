@@ -1,4 +1,8 @@
 import UnreadableAnswerException from "../Exception/UnreadableAnswerException";
+import {
+  CountByGroupResult,
+  readCountByGroupResult,
+} from "../Database/CountByGroup";
 import { JSONArray, JSONObject, JSONObjectOrArray } from "../JSON";
 
 /*
@@ -74,6 +78,25 @@ export default class AnswerReader {
     }
 
     return count;
+  }
+
+  /*
+   * A grouped count's groups (POST <path>/count-by-group, #12436): each
+   * with its columns' values and a count, never a guess.
+   */
+  public static getCountByGroup(answer: ReadableAnswer): CountByGroupResult {
+    const result: CountByGroupResult | null = answer.isText
+      ? null
+      : readCountByGroupResult(answer.data);
+
+    if (!result) {
+      throw new UnreadableAnswerException(
+        "The answer to a grouped count's read held no groups.",
+        AnswerReader.describe(answer),
+      );
+    }
+
+    return result;
   }
 
   /*

@@ -3,7 +3,6 @@ import IconProp from "../../../Types/Icon/IconProp";
 import React, { ReactElement } from "react";
 import Tooltip from "../Tooltip/Tooltip";
 import { GetReactElementFunction } from "../../Types/FunctionTypes";
-import ColorSwatch from "../../../Types/ColorSwatch";
 
 export enum HeaderAlertType {
   SUCCESS = "Success",
@@ -27,7 +26,6 @@ export interface ComponentProps {
    * key reads as another word, as the Spanish "Red" (Network) read "Rojo".
    */
   isTooltipTranslated?: boolean | undefined;
-  colorSwatch?: ColorSwatch | undefined;
   suffix?: string | undefined;
 }
 
@@ -64,14 +62,6 @@ const HeaderAlert: (props: ComponentProps) => ReactElement = (
       hoverBgColor = "hover:bg-indigo-100";
       borderColor = "border-indigo-200";
       break;
-  }
-
-  // color swatch overrides the color.
-  if (props.colorSwatch) {
-    textColor = `text-${props.colorSwatch}-600`;
-    bgColor = `bg-${props.colorSwatch}-50`;
-    hoverBgColor = `hover:bg-${props.colorSwatch}-100`;
-    borderColor = `border-${props.colorSwatch}-200`;
   }
 
   const getElement: GetReactElementFunction = (): ReactElement => {

@@ -7,7 +7,9 @@ import Footer from "Common/UI/Components/Footer/Footer";
 import HelpAndSupport from "Common/UI/Utils/HelpAndSupport";
 import React, { FunctionComponent, ReactElement } from "react";
 import { useTranslation } from "react-i18next";
+import { isAlwaysLightPath } from "../../Utils/AccountsTheme";
 import LanguageSwitcher from "../LanguageSwitcher/LanguageSwitcher";
+import AccountsThemeSwitcher from "../ThemeSwitcher/ThemeSwitcher";
 
 export interface ComponentProps {
   /*
@@ -51,6 +53,10 @@ const AccountsFooter: FunctionComponent<ComponentProps> = (
     HelpAndSupport.getSettings(),
   );
 
+  const showThemeSwitcher: boolean =
+    typeof window === "undefined" ||
+    !isAlwaysLightPath(window.location.pathname);
+
   return (
     <Footer
       /*
@@ -76,6 +82,13 @@ const AccountsFooter: FunctionComponent<ComponentProps> = (
           to: URL.fromString("https://oneuptime.com/legal"),
           openInNewTab: true,
         },
+        ...(showThemeSwitcher
+          ? [
+              {
+                content: <AccountsThemeSwitcher />,
+              },
+            ]
+          : []),
         {
           content: <LanguageSwitcher />,
         },

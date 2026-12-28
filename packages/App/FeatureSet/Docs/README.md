@@ -1,15 +1,17 @@
 # Writing OneUptime docs
 
-The docs at `/docs` are served by this feature set: Markdown pages in
-`Content/<language>/<category>/<page>.md`, rendered on the server with the
-components described below, inside the views in `Views/`.
+The docs at `/docs` are Markdown pages in
+`Content/<language>/<category>/<page>.md`, rendered by the Rust server with the
+components described below, inside its views. The server's code for them is in
+`rust/crates/ou-frontend-host/src`: `docs.rs` and what is named `docs/...`
+below are in there, everything else in this folder.
 
 ```mermaid
 flowchart LR
-    MD["Content/&lt;lang&gt;/&lt;category&gt;/&lt;page&gt;.md"] --> P["Utils/Placeholders.ts<br/>fills {{TOKENS}}"]
-    P --> R["Common Markdown renderer<br/>+ MarkdownDocsExtensions.ts"]
-    R --> L["Utils/Render.ts<br/>labels, links, card icons<br/>in the reader's language"]
-    L --> V["Views/Index.ejs<br/>sidebar, contents, pager"]
+    MD["Content/&lt;lang&gt;/&lt;category&gt;/&lt;page&gt;.md"] --> P["docs/extensions/placeholders.rs<br/>fills {{TOKENS}}"]
+    P --> R["docs/extensions.rs<br/>Markdown and components, with<br/>labels in the reader's language"]
+    R --> L["docs/markdown.rs<br/>anchors, and links in<br/>the reader's language"]
+    L --> V["docs/views/index.html<br/>sidebar, contents, pager"]
     N["Utils/Nav.ts"] --> V
     T["Locales/&lt;lang&gt;.json"] --> V
 ```
@@ -31,20 +33,19 @@ flowchart LR
 
 URLs never change. The dashboard, the website and search engines link to
 them; when a page has to move, keep its file where it is and move its nav
-entry, or add a permanent redirect in `Index.ts`. Headings are part of the
-address too: other pages and the product link to `#anchors`, which are made
-from the heading text. Before renaming a heading, search for its anchor
+entry, or add a permanent redirect (`resolve_docs_permanent_redirect` in
+`docs/markdown.rs`). Headings are part of the address too: other pages and
+the product link to `#anchors`, which are made from the heading text. Before
+renaming a heading, search for its anchor
 (`grep -rn "<category>/<page>#" packages`); `DocsLinksResolve` fails on an
 English page or a literal product link that names a heading no longer there.
 
 A category's own address (`/docs/<category>`, or `/docs/<lang>/<category>`)
 is not a page, but people type it and other sites link it: it opens the
-category's first page in the nav (`Utils/Redirects.ts`), so list a
-category's overview first. Any other name is the docs' 404 page. Links in
-the product and on the website name the page they mean, never a category's
-own address: `DocsLinksResolve` fails one that does, and `WebsiteDocsLinks`
-follows every website link through the docs' routes to the page and heading
-it names.
+category's first page in the nav (`first_page_in_category` in `docs.rs`), so
+list a category's overview first. Any other name is the docs' 404 page. Links
+in the product and on the website name the page they mean, never a category's
+own address: `DocsLinksResolve` fails one that does.
 
 ## Search engines
 
@@ -53,12 +54,12 @@ so a new page or a new translation needs nothing more:
 
 - Every page in the nav is in the docs' sitemap (`/docs/sitemap.xml`, which
   the site's sitemap index lists as `/sitemap-docs.xml`), in English and in
-  each language it is translated into (`Utils/Sitemap.ts`).
+  each language it is translated into (`generate_sitemap_xml` in `docs.rs`).
 - A page names its canonical address and its translations in its `<head>`
-  (`Utils/Seo.ts`). A page served in English under another language's
+  (`page_seo` in `docs.rs`). A page served in English under another language's
   prefix - one with no copy in that language, or a copy that is still
   English - names the English page as canonical and is left out of the
-  sitemap. `Utils/Translations.ts` decides which copies are translations: a
+  sitemap. `docs/translations.rs` decides which copies are translations: a
   copy carrying a `TODO(i18n)` comment, or most of whose sentences are the
   English page's word for word, is still English.
 - An old address without a language (`/docs/<category>/<page>`) redirects
@@ -70,18 +71,19 @@ so a new page or a new translation needs nothing more:
 
 The docs' search box and the Documentation group of the product's Search
 (Cmd/Ctrl+K) both ask the docs server, `/docs/search/<lang>.json?q=`
-(`Utils/DocsSearch.ts`), as the reader types. It reads every page in the
-nav in full, split at its h2 and h3 headings, from the index Ask AI keeps
-per language (`Utils/AIDocsReader.ts`), so a new page or section needs
-nothing more to be found. It forgives:
+(`docs/search.rs`), as the reader types. It reads every page in the nav in
+full, split at its h2 and h3 headings, from the index that Ask AI's and the MCP
+server's `search_docs` and `read_docs` read too, one per language
+(`docs/ai_reader.rs`), so a new page or section needs nothing more to be found.
+It forgives:
 
 - a wrong letter (one up to seven letters, two from eight; never the first
   letter): *escalaton* finds escalation;
 - the start of a word as it is typed: *kube* finds Kubernetes;
 - a reader's word for what the docs call otherwise: *pager* finds on-call
-  (`DOCS_SEARCH_SYNONYMS` in `Utils/DocsSearchWords.ts`, a short list per
-  language, which Ask AI reads too). Every word a list names must be a word
-  that language's docs use; `DocsSearchRealDocs` fails one that is not.
+  (`SYNONYMS` in `docs/search_words/data.rs`, a short list per language, which
+  Ask AI reads too). Every word a list names must be a word that language's
+  docs use; `docs_search_suite.rs` fails one that is not.
 
 A page's title counts most, then a section's heading, then its text, and a
 phrase typed word for word lands on its section. A guide - a page written to
@@ -95,13 +97,16 @@ air-gapped server too, and the page titles embedded in each page answer
 when the server cannot be reached.
 
 The server builds a language's index the first time someone searches in
-it, in one to three seconds, and keeps it while people search in that
-language: 14 to 25 MB a language, its words as typed arrays and its text
-deflated (`Utils/DocsIndex.ts`). An index nobody has searched in for half
-an hour is let go, and the next search builds it again
-(`DOCS_INDEX_IDLE_MS` in `Utils/AIDocsReader.ts`).
-`DocsIndexRealDocs.test.ts` fails an index that holds more than three
-times its pages' Markdown.
+it, and keeps it while people search in that language, its text deflated
+(`docs/ai_index.rs`). An index nobody has searched in for half an hour is let
+go, and the next search builds it again (`DOCS_INDEX_IDLE` in
+`docs/ai_reader.rs`).
+
+The server's word lists were copied from `Utils/DocsSearchWords.ts`, which
+says beside each word why it is there: a list changed in one is changed in the
+other. The tests of both searches are `docs_search_suite.rs` and
+`docs_ai_reader_suite.rs` in `rust/crates/ou-frontend-host/tests/integration`;
+the second asks Ask AI's questions of the docs in every language.
 
 ## What a page looks like
 
@@ -157,10 +162,9 @@ Tables of fields, defaults and limits.
 
 The components are Markdown, so a page still reads well as plain text — the
 `/docs/as-markdown/...` endpoints and `llms-full.txt` serve the source as it
-is written. They are implemented in
-`Common/Server/Types/MarkdownDocsExtensions.ts`; the docs-only post-processing
-(translated labels, card icons, links in the reader's language) is in
-`Utils/Render.ts`.
+is written. They are implemented in `docs/extensions.rs`, with their labels in
+the reader's language; `docs/markdown.rs` keeps their links in it, and
+`docs/views.rs` draws the cards' icons.
 
 A container opens with `:::name` and closes with a `:::` line. Containers
 nest, and a `:::` line inside a fenced code block does not close anything. A
@@ -379,6 +383,11 @@ page with no translation is served in English.
 - Keep as written: code, commands, file names, URLs, environment variables,
   API fields, `{{PLACEHOLDERS}}`, the callout markers (`[!NOTE]`), component
   names (`:::steps`, `@tab`) and Mermaid node ids and keywords.
+- Give each line the facts of the English line in its place: the same numbers,
+  the same code, the same products (OpenStack, BigQuery) and as many names in
+  bold. Write a number as the language does: `۳۰`, `10.000`, `1万`, `18:00`
+  for 6 PM, and up to twelve also in words. A line that is not translated yet
+  holds the English line word for word.
 - Name dashboard screens and buttons exactly as the dashboard shows them in
   that language — the strings are in
   `../Dashboard/src/Locales/<language>.json`. Several tests check this.
@@ -390,11 +399,10 @@ page with no translation is served in English.
   in bold, which is for what the reader clicks or picks, and not as code,
   which a translation keeps in English. The monitor's name, which the
   dashboard fills in, is the English page's italic placeholder in the
-  reader's words (`MONITOR_NAME_PLACEHOLDER` in
-  `Tests/FeatureSet/Docs/DocsDefaultTitles.ts`); a variable the title keeps
-  until the incident is created stays as the Incident Title field shows it:
-  "Sonde afbrudt: {{disconnectedProbeNames}}".
-  `MonitorDefaultTitlesInReadersWordsDocs` checks every monitor page.
+  reader's words; a variable the title keeps until the incident is created
+  stays as the Incident Title field shows it:
+  "Sonde afbrudt: {{disconnectedProbeNames}}". `MonitorDefaultCriteriaDocs`
+  checks the titles on English pages only.
 - In-page links (`#anchor`) point at the translated heading: anchors are made
   from the heading text, so a translated heading has a translated anchor.
   Copy the English links as they are, then let
@@ -416,16 +424,14 @@ page with no translation is served in English.
   status (`200 OK`), must start with a letter and end with a letter or a
   digit (`HTTP 200 OK`, `config.toml (~/.codex)`): a line laid out right to
   left draws a number or punctuation that starts or ends it on its other
-  side. `DiagramReadingDirection` checks every line of every page.
+  side.
 - A browser never turns "→" round, so on a Persian page it points each step
   of a path back at the one before. Write "←" beside a step in Persian words
   (**تنظیمات پروژه ← پیشرفته**, `RunbookAgent` ← `Runner`), and keep "→"
   between two steps left in Latin letters, which are drawn from the left
   (**AWS Console → App Runner**). A page in any other language writes "←"
   only as the left arrow key's name. `PathArrowsInRightToLeftSentences`
-  draws every page as the docs do and checks each arrow; the translation
-  suites read a path's steps whichever way its arrows point
-  (`DocsPageShape`: `pathSteps`, `pathWithArrows`).
+  draws every page as the docs do and checks each arrow.
 
 ## Checking your work
 
@@ -448,8 +454,11 @@ npm run i18n:validate
 
 ### The content rules
 
-`DocsContentIntegrity` and `DocsTranslations` hold every page, in every
-language, to the rules in `Tests/FeatureSet/Docs/DocsContentRules.ts`:
+Every page, in every language, keeps these rules. `npm run i18n:validate`
+checks the nav, the titles, the components, and that a translation keeps its
+English page's shape and the facts of each line; `DocsLinksResolve` checks the
+links of the English pages, and `npm run docs:check-anchors` the links within
+every page.
 
 - the nav and the files agree, and each page has one title, on its first
   line;
@@ -468,27 +477,21 @@ language, to the rules in `Tests/FeatureSet/Docs/DocsContentRules.ts`:
 - every English page is translated, and each translation keeps its English
   page's shape: the same heading levels, code languages, components (with
   their tabs and steps), callouts, `{{PLACEHOLDERS}}`, linked pages and
-  images.
+  images;
+- each translated line gives the numbers, the code and the products of its
+  English line, and as many names in bold. The check
+  (`Scripts/I18n/DocsFacts.js`) names the line and what differs: look in the
+  code which of the two is true, since the English line can be the wrong one.
 
 So a change to an English page's shape (a section, a code sample, a
-component, a link to another page) is made in its translations in the same
-change.
+component, a link to another page) or to a fact on it (a number, a setting, a
+product) is made in its translations in the same change.
 
-The pages that broke a rule when these tests were added are listed, with the
-languages they broke it in, in `Tests/FeatureSet/Docs/DocsKnownFailures.ts`.
-That list only shrinks:
+### Tests of a page's facts
 
-- When you rewrite or translate a page, delete its block. The suites fail on
-  every entry that passes now, and say what to delete:
-  `monitor/website-monitor passes "sameShape" in de now: delete "de" ...`.
-- Never add an entry. A page that breaks a rule it kept fails the suites with
-  its line and what is wrong: fix the page.
-
-### Translation suites
-
-Each group of pages has a suite that holds its translations to the English
-pages, such as `Tests/FeatureSet/Docs/TelemetryDocsTranslations.test.ts`. A
-new suite imports its checks from
+Some pages have a test that holds what they say, in every language, to the
+product, such as `Tests/FeatureSet/Docs/StatusPageMenuPathsDocs.test.ts`. A new
+one imports its checks from
 `Tests/FeatureSet/Docs/DocsTranslationChecks.ts` (`strayMarkers`, `prose`,
 `boldSpans`, `tableShape` and the rest) instead of copying them, and reads a
 rendered page's text with `stripHtmlTags` from
@@ -497,7 +500,7 @@ expression of its own: one pass of `/<[^>]*>/g` is what code scanning
 reports as incomplete sanitization. `DocsTagStripGuard` fails on a copy.
 
 Code scanning reads the tests as closely as the product, so the rest of a
-suite's patterns go through the shared checks too:
+test's patterns go through the shared checks too:
 
 - A regular expression built from text escapes the text with
   `escapeRegExp`, which escapes every character a pattern reads as syntax.

@@ -10,7 +10,7 @@ Il lineage dice da quali tabelle viene costruita ogni tabella, e quali pipeline 
 | **dbt** | Da cosa viene costruito ogni modello, ogni build come esecuzione, e il risultato di ogni test |
 | **Fivetran e Airbyte** | Ogni sincronizzazione come esecuzione del suo connettore, e le tabelle grezze che carica |
 | **Job nei tuoi trace** | Un CronJob Kubernetes o una funzione pianificata, le sue esecuzioni, e le tabelle che le chiamate al suo database hanno letto e scritto |
-| **Viste** | Una vista viene costruita dalle tabelle su cui è definita (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, viste materializzate di ClickHouse, Databricks, MongoDB) |
+| **Viste** | Una vista viene costruita dalle tabelle su cui è definita (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, BigQuery, Athena, viste e viste materializzate di ClickHouse, Databricks, MongoDB) |
 | **Cronologia delle query** | Una query che ha letto una tabella e ne ha scritta un'altra (la cronologia degli accessi di Snowflake, i job di BigQuery, il log delle query di Redshift, il log delle query di ClickHouse, la tabella di lineage di Databricks) |
 
 La scheda **Derivazione** di una tabella mostra le tabelle da cui viene costruita, le pipeline che la scrivono con la loro ultima esecuzione, e le tabelle costruite a partire da essa. Ogni arco indica dove è stato osservato.
@@ -38,7 +38,7 @@ Ogni freccia è qualcosa che OneUptime ha registrato, mai una supposizione. I ri
 
 Cerca una tabella, un servizio, una pipeline o una dashboard per mantenere ciò che corrisponde e tutto ciò che sta a monte e a valle. Seleziona un riquadro per evidenziare tutta la sua derivazione, vedere da dove viene e dove va, e aprirne la pagina; **Mostra solo la sua derivazione** lascia sulla mappa solo quello. Gli interruttori accanto alla ricerca escludono servizi, pipeline o dashboard. **Elenco** mostra ogni freccia come una riga, ed è ciò che apre un telefono.
 
-Una mappa disegna fino a 400 riquadri, a partire dai flussi visti più di recente; quando il tuo progetto ne ha di più, la mappa lo dice. La stessa mappa è servita da `POST /api/data-observability/lineage/map`, per chiunque possa leggere gli asset di dati, e le loro chiavi API. Una mappa con più flussi dice quante tabelle ha lasciato fuori, ciascuna contata una volta, e può partire da altrove: scegli un database per mappare i flussi delle sue tabelle, le dashboard costruite su di esse e i riquadri che collegano, oppure digita un nome e scegli **Cerca in tutto il progetto** per mappare i flussi di ogni tabella, pipeline, servizio, dashboard, set di dati e origine dati il cui nome lo contiene, per quanto vecchi siano. **Mostra tutta la mappa** torna indietro. Per far partire da altrove la mappa dell'API, invia `{ "dataStoreId": "<database ID>" }` o `{ "search": "orders" }`.
+Una mappa disegna fino a 400 riquadri, a partire dai flussi visti più di recente; quando il tuo progetto ne ha di più, la mappa lo dice. La stessa mappa è servita da `POST /api/data-observability/lineage/map`, per chiunque possa leggere gli asset di dati, e le loro chiavi API. Una mappa con più flussi dice quante tabelle ha lasciato fuori, ciascuna contata una volta, e può partire da altrove: scegli un database per mappare i flussi delle sue tabelle, scegli uno strumento BI per mapparne le dashboard e le origini, oppure digita un nome e scegli **Cerca in tutto il progetto** per mappare i flussi di ogni tabella, pipeline, servizio, dashboard, set di dati e origine dati il cui nome lo contiene, per quanto vecchi siano. **Mostra tutta la mappa** torna indietro. Per far partire da altrove la mappa dell'API, invia `{ "dataStoreId": "<database ID>" }`, `{ "dataBiConnectionId": "<BI tool ID>" }` o `{ "search": "orders" }`.
 
 ## OpenLineage
 
@@ -105,7 +105,7 @@ Il vero impatto dei dati sbagliati è la dashboard che qualcuno apre. In **Dashb
 
 Hightouch e Census sono strumenti di reverse ETL: una sincronizzazione che copia una tabella in un CRM dipende da quella tabella come una dashboard, quindi viene letta allo stesso modo e nominata negli avvisi della tabella.
 
-Vengono letti solo nomi e link delle dashboard, le tabelle che interrogano e, per Power BI, chi le apre e come sono andati i loro aggiornamenti: mai i loro dati.
+Vengono letti solo nomi e link delle dashboard, le tabelle che interrogano e, per Power BI, chi le apre e come sono andati i loro aggiornamenti: mai i loro dati. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'indirizzo la richiede di nuovo.
 
 ### Visualizzazioni e aggiornamenti in Power BI
 
@@ -120,7 +120,7 @@ Le visualizzazioni, e gli aggiornamenti sulle capacità, non richiedono altro ch
 
 ### Avvisi sugli aggiornamenti non riusciti
 
-Attiva **Alert on Failed Refreshes** quando aggiungi o modifichi uno strumento Power BI (uno nuovo parte con l'opzione attiva) e OneUptime mantiene per lo strumento un monitor in **Monitor**, con il suo nome. Il monitor apre un avviso per ogni set di dati il cui ultimo aggiornamento non è riuscito o è stato annullato, con il set di dati e la sua area di lavoro nel titolo dell'avviso, e lo risolve non appena un aggiornamento successivo viene completato. Un set di dati pubblicato più tardi viene sorvegliato non appena viene letto. Disattivando l'interruttore, o rimuovendo lo strumento, il monitor viene rimosso; fino ad allora è un monitor come gli altri, con i suoi proprietari, le sue policy di reperibilità e le sue finestre di manutenzione.
+Attiva **Alert on Failed Refreshes** quando aggiungi o modifichi uno strumento Power BI (uno nuovo parte con l'opzione attiva) e OneUptime mantiene per lo strumento un monitor in **Monitor**, con il suo nome. Il monitor apre un avviso per ogni set di dati il cui ultimo aggiornamento non è riuscito o è stato annullato, con il set di dati e la sua area di lavoro nel titolo dell'avviso, e lo risolve non appena un aggiornamento successivo viene completato. Un set di dati pubblicato più tardi viene sorvegliato non appena viene letto. Disattivando l'interruttore, o rimuovendo lo strumento, il monitor viene rimosso; fino ad allora è un monitor come gli altri, con i suoi proprietari, le sue policy di reperibilità e le sue finestre di manutenzione. Il monitor viene creato con le autorizzazioni di chi salva lo strumento, anche tramite l'API, dove uno strumento nuovo parte con l'interruttore disattivato. Se non è stato possibile crearlo, l'elenco degli strumenti BI dice che per ora nessuno viene informato, e **Configura avviso** lo crea.
 
 Gli aggiornamenti non riusciti non usano i monitor delle pipeline. Un set di dati il cui aggiornamento non è riuscito continua a mostrare i dati del suo ultimo aggiornamento completato finché non se ne completa uno successivo, quindi il suo avviso resta aperto fino ad allora, mentre l'avviso di un'esecuzione non riuscita si chiude un'ora dopo l'esecuzione. E gli aggiornamenti vengono letti una volta all'ora: un aggiornamento letto fino a un'ora dopo la sua fine cadrebbe spesso fuori dall'ora che guarda **Pipeline Run Failed**, un set di dati aggiornato ogni mezz'ora diventerebbe continuamente **Pipeline Is Late**, e un aggiornamento finito ma non ancora letto sembrerebbe **Pipeline Run Unusually Long**.
 
@@ -153,7 +153,7 @@ Un controllo in errore o una tabella in ritardo avvisa i suoi proprietari, ma le
 - Anche una tabella in ritardo la ferma, una volta attivato **Ferma quando una tabella che legge è in ritardo** nella pagina **Circuit breaker** della pipeline. È disattivato per ogni pipeline, perché una tabella in ritardo può significare solo una giornata tranquilla.
 - Un controllo che non è stato possibile eseguire o che non è ancora stato eseguito, e una tabella senza controlli, non fermano nulla.
 
-Il passaggio chiede con una chiave API del progetto che possa leggere Osservabilità dei dati, e indica la pipeline come `namespace/name`, con il solo nome o con il suo ID. Il circuit breaker ricava dalla sua derivazione le tabelle che la pipeline legge. Una richiesta può anche indicare `tables`, o solo quelle, ognuna come `schema.table`, con il solo nome o con il suo ID; un nome che non corrisponde a nessuna tabella torna in `notFound`, e non conta mai come una tabella che ha superato il controllo. Vengono giudicate solo le tabelle che la chiave API può leggere.
+Il passaggio chiede con una chiave API del progetto che possa leggere Osservabilità dei dati, e indica la pipeline come `namespace/name`, con il solo nome o con il suo ID. Il circuit breaker ricava dalla sua derivazione le tabelle che la pipeline legge. Una richiesta può anche indicare `tables`, o solo quelle, ognuna come `schema.table`, con il solo nome o con il suo ID; un nome che non corrisponde a nessuna tabella torna in `notFound`, e non conta mai come una tabella che ha superato il controllo. Una tabella che la pipeline ha letto per l'ultima volta più di 30 giorni prima della sua ultima esecuzione non viene più giudicata; indicala in `tables` se la pipeline la legge ancora di tanto in tanto. Vengono giudicate solo le tabelle che la chiave API può leggere.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
@@ -216,6 +216,8 @@ Quando una tabella smette di essere aggiornata, ogni tabella costruita a partire
 
 - Parte nello stato **Riconosciuto**, così nessuno viene chiamato due volte per lo stesso problema, e si risolve da solo non appena i suoi dati tornano a posto.
 - Il suo feed e il suo riquadro **Dati** indicano quale avviso lo ha causato, e si unisce all'episodio della causa.
+
+Se per la causa non è stato chiamato nessuno, il nuovo avviso chiama come qualsiasi altro. Un avviso su un intero database vale come causa solo quando dice che il database non viene più letto, come fa **Table Health Stopped Reporting**.
 
 Il riquadro **Dati** della causa elenca il suo **Impatto a valle**: ogni avviso che ha causato. Il riquadro di un avviso su una tabella mostra anche i servizi che scrivono la tabella, con le loro scritture non riuscite, e i loro deploy e le altre modifiche nel giorno precedente l'avviso.
 

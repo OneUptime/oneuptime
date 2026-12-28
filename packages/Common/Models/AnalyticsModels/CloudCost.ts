@@ -39,6 +39,15 @@ import Permission from "../../Types/Permission";
  * of every daily partition of the metrics alive for as long (SloHistory
  * says why). Monthly partitions, kept CLOUD_COST_HISTORY_DAYS.
  *
+ * Each figure is kept in US dollars too (costInUsd, amortizedCostInUsd,
+ * netCostInUsd: #12585), as the cloud itself converted it - Azure Cost
+ * Management's CostUSD, a Google Cloud billing export's conversion rate -
+ * so figures in dollars count an account billed in another currency with
+ * the rest. A cost billed in dollars is its own figure in them; one whose
+ * cloud gave no dollars is 0 in them, and so is a row written before they
+ * were kept (their DEFAULT), until its day is read again. OneUptime never
+ * converts a cost itself.
+ *
  * Each cost keeps its tags (tags): a Google Cloud billing export's labels,
  * else the tags OneUptime holds for the resource it is billed to - so the
  * spend breaks down by any of them (CloudCostService sums by a tag's value,
@@ -116,7 +125,7 @@ export default class CloudCost extends AnalyticsBaseModel {
       crudApiPath: new Route("/cloud-cost"),
       enableDocumentation: true,
       tableDescription:
-        "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts). Query sums through /aggregate.",
+        "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.",
       accessControl: {
         read: readPermissions,
         create: createPermissions,
@@ -225,6 +234,30 @@ export default class CloudCost extends AnalyticsBaseModel {
           description: 'The currency the cost is in, e.g. "USD".',
           type: TableColumnType.Text,
           isLowCardinality: true,
+        }),
+        column({
+          key: "costInUsd",
+          title: "Cost in USD",
+          description:
+            "Billed, in US dollars: cost itself for a cost billed in dollars, else as the cloud converted it (Azure Cost Management's CostUSD, a Google Cloud billing export's conversion rate); 0 where the cloud gave no dollars. Rows read before dollars were kept read cost when billed in dollars, else 0.",
+          type: TableColumnType.Decimal,
+          defaultExpression: "if(upper(currency) = 'USD', cost, 0)",
+        }),
+        column({
+          key: "amortizedCostInUsd",
+          title: "Amortized Cost in USD",
+          description:
+            "Amortized, in US dollars, as costInUsd is billed: amortizedCost itself for a cost billed in dollars, else as the cloud converted it; 0 where the cloud gave no dollars.",
+          type: TableColumnType.Decimal,
+          defaultExpression: "if(upper(currency) = 'USD', amortizedCost, 0)",
+        }),
+        column({
+          key: "netCostInUsd",
+          title: "Net Cost in USD",
+          description:
+            "Net, in US dollars, as costInUsd is billed: netCost itself for a cost billed in dollars, else as the cloud converted it; 0 where the cloud gave no dollars.",
+          type: TableColumnType.Decimal,
+          defaultExpression: "if(upper(currency) = 'USD', netCost, 0)",
         }),
         column({
           key: "readAt",
@@ -368,6 +401,30 @@ export default class CloudCost extends AnalyticsBaseModel {
 
   public set currency(v: string | undefined) {
     this.setColumnValue("currency", v);
+  }
+
+  public get costInUsd(): number | undefined {
+    return this.getColumnValue("costInUsd") as number | undefined;
+  }
+
+  public set costInUsd(v: number | undefined) {
+    this.setColumnValue("costInUsd", v);
+  }
+
+  public get amortizedCostInUsd(): number | undefined {
+    return this.getColumnValue("amortizedCostInUsd") as number | undefined;
+  }
+
+  public set amortizedCostInUsd(v: number | undefined) {
+    this.setColumnValue("amortizedCostInUsd", v);
+  }
+
+  public get netCostInUsd(): number | undefined {
+    return this.getColumnValue("netCostInUsd") as number | undefined;
+  }
+
+  public set netCostInUsd(v: number | undefined) {
+    this.setColumnValue("netCostInUsd", v);
   }
 
   public get readAt(): Date | undefined {

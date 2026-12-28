@@ -1,4 +1,3 @@
-import { ReadinessStatus } from "../../../Server/Services/OnCallReadinessService";
 import {
   READY_READINESS_STATUS,
   hasNotificationSetupToFinish,
@@ -6,6 +5,12 @@ import {
 import fs from "fs";
 import path from "path";
 import { describe, expect, test } from "@jest/globals";
+
+enum ReadinessStatus {
+  Ready = "Ready",
+  PartiallyReady = "PartiallyReady",
+  NotReachable = "NotReachable",
+}
 
 /*
  * ONE RULE FOR "THIS PERSON HAS THEIR NOTIFICATION SETUP TO FINISH" (#7040):
@@ -70,7 +75,6 @@ describe("every place that says so reads this rule", () => {
   };
 
   test.each([
-    "Common/Server/Services/OnCallSetupReminderService.ts",
     "App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Readiness.tsx",
     "App/FeatureSet/Dashboard/src/Components/Header/NotificationSetupNudge.ts",
   ])("%s", (file: string) => {

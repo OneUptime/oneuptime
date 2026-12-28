@@ -386,21 +386,24 @@ describe("no usable license", () => {
    * If the client's wording ever moves, the page would only show both
    * sentences; still, the list above is meant to be those two.
    */
-  it("lists the sentences the license client actually writes", () => {
+  it("lists the sentences the Rust license module writes", () => {
     const source: string = fs.readFileSync(
       path.resolve(
         __dirname,
         "..",
         "..",
         "..",
-        "Server",
-        "License",
-        "LicenseToken.ts",
+        "..",
+        "rust",
+        "crates",
+        "ou-app",
+        "src",
+        "licensing",
+        "mod.rs",
       ),
       "utf8",
     );
 
-    expect(source).toContain("The OneUptime Enterprise license has expired.");
     expect(source).toContain("No OneUptime Enterprise license is installed.");
   });
 

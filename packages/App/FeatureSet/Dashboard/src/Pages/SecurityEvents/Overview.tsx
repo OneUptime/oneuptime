@@ -5,6 +5,7 @@ import SecurityCaseApi, {
   SecurityOverview,
 } from "../../Components/SecurityCase/SecurityCaseApi";
 import { SecurityOverviewValue } from "../../Components/SecurityCase/SecurityCaseApiTypes";
+import SecuritySetupApi from "../../Components/SecurityOverview/SecuritySetupApi";
 import { ATTACK_COVERAGE_QUERY_KEYS } from "../../Components/SecurityEvents/AttackCoverageCopy";
 import { RISKIEST_ENTITIES_DESCRIPTION } from "../../Components/SecurityEvents/EntityRisk/EntityRiskCopy";
 import { hasRiskyEntities } from "../../Components/SecurityEvents/EntityRisk/RiskiestEntitiesModel";
@@ -181,7 +182,7 @@ const SecurityOverviewPage: FunctionComponent<
             return err instanceof Error ? err : new Error(String(err));
           },
         ),
-        SecurityCaseApi.getSetupStatus().then(
+        SecuritySetupApi.getSetupStatus().then(
           (result: SecuritySetupStatus): SecuritySetupStatus | null => {
             return result;
           },

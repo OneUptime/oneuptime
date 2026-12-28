@@ -24,7 +24,7 @@ flowchart TB
 Öppna **Schemalagt underhåll → Underhållskalender** i avsnittet **Översikt** i sidomenyn. **Alla underhållshändelser** visar samma händelser som en lista.
 
 - Kalendern öppnas på den här månaden, med dagens datum markerat. **Månad**, **Vecka** och **Dag** ändrar hur mycket den visar; bläddra med pilarna och gå tillbaka med **Idag**. Tiderna visas i din egen tidszon.
-- Varje händelse är ett block i färgen för dess tillstånd, och tillståndens färger namnges under kalendern. Klicka på en händelse för att öppna den.
+- Varje händelse är ett block i färgen för dess tillstånd, och tillståndens färger namnges under kalendern. Klicka på en händelse för att se en sammanfattning av den och öppna den därifrån. Om du kan ändra dess tillstånd kan du också markera den som **Pågående** eller **Avslutad** där.
 - Filtren ovanför kalendern fungerar som i listan: välj ett tillstånd, en etikett eller en ägare för att bara se de händelserna.
 - En dag som ännu inte har kommit visar ett **+** när du pekar på dess vecka. Det öppnar **Skapa underhållshändelse** med **Börjar den** på den dagen, vid den timme formuläret skulle välja i dag. Du ser det bara om du får skapa händelser.
 - En vy visar upp till 500 händelser. En fullare månad säger till: begränsa den med filtren eller titta på en vecka.
@@ -38,7 +38,7 @@ Kalendersidan kan också visa händelserna från kalendrar utanför projektet: h
 :::steps
 ### Lägg till kalendern
 
-Välj **Lägg till extern kalender** i kalenderns **⋯**-meny, eller öppna **Schemalagt underhåll → Kalenderinställningar** i avsnittet **Inställningar** i sidomenyn och klicka på **Lägg till extern kalender**. Fyll i **Namn** och klistra in länken i **Kalenderlänk**. **Fler fält** innehåller dess **Färg** och **Uppdatera**, hur ofta den läses: **Varje timme** om du inte väljer något annat.
+Välj **Lägg till extern kalender** i kalenderns **⋯**-meny, eller öppna **Schemalagt underhåll → Inställningar → Kalenderinställningar** i avsnittet **Inställningar** i sidomenyn och klicka på **Lägg till extern kalender**. Fyll i **Namn** och klistra in länken i **Kalenderlänk**. **Fler fält** innehåller dess **Färg** och **Uppdatera**, hur ofta den läses: **Varje timme** om du inte väljer något annat.
 
 ### Kontrollera att den lästes
 

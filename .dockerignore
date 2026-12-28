@@ -14,6 +14,20 @@ node_modules
 
 # production
 /build
+# What a package's own `npm run compile` writes (tsc's outDir, build/dist).
+# The images copy their packages whole, so without this an image built from a
+# checkout where a package was compiled carried that output too, its compiled
+# tests included; release builds start from a clean checkout. No image reads
+# a package's build folder from the context: the App and Home images build
+# Common/build/mermaid-browser and Home's build/tailwind themselves (#12561).
+packages/*/build
+# Common/UI's component screenshots (Components/<Name>/Screenshots): only the
+# README beside them shows them, and nothing an image runs reads them. Every
+# image that copies packages/Common carried their 1.8 MB (#12658): the App's,
+# Nginx's, the Runner's, the Probe's, E2E's, Home's and the Test Server's.
+# Tests/Ops/ContainerImageHardening.test.js holds every picture under
+# Common/UI outside its Images folder to being left out here.
+packages/Common/UI/**/Screenshots
 
 # misc
 .DS_Store
@@ -52,6 +66,9 @@ HelmChart
 # The air-gapped image bundle script, which the App image serves at
 # /install/air-gapped (packages/App/Dockerfile.tpl).
 !HelmChart/AirGap/install.sh
+# The diagnostic script of a Helm install, which the App image serves at
+# /install/diagnose (packages/App/Dockerfile.tpl).
+!HelmChart/Public/diagnose.sh
 Scripts
 # Every Node image runs this while it is built (see the script's header).
 !Scripts/Docker/UpdateNpmCli.js
@@ -61,6 +78,15 @@ Scripts
 # The App and Probe images fetch Data Security's names-and-addresses model
 # with this, checking each file against its pinned SHA-256.
 !Scripts/Docker/FetchDataSecurityModel.js
+# The quickstart's doctor and the modules it shares with npm run doctor,
+# which the App image carries for compose.quickstart.yml's doctor service.
+!Scripts/Install/QuickstartDoctor.js
+!Scripts/Install/DoctorFinding.js
+!Scripts/Install/DoctorOutput.js
+!Scripts/Install/DoctorReport.js
+!Scripts/Install/ServerFindings.js
+!Scripts/Install/StartOutput.js
+!Scripts/Install/UncheckedChecks.js
 .git
 GoSDK
 
@@ -101,5 +127,12 @@ tests/coverage
 settings.json
 
 GoSDK/tester/
+
+# Rust workspace build artifacts (keep out of Docker build contexts): the
+# Community Edition's workspace and the Enterprise Edition's, which the
+# Enterprise image's COPY ./ee would otherwise carry.
+rust/target
+ee/Rust/target
+
 
 

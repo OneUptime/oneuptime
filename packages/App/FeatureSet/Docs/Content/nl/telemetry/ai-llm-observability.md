@@ -1,6 +1,6 @@
 # AI- / LLM-observability
 
-Lees elk gesprek dat je AI heeft gevoerd, speel het af zoals het gebeurde en krijg een melding wanneer de AI slecht antwoordt. OneUptime bouwt dat allemaal op standaard OpenTelemetry: als je app spans stuurt met de **GenAI-semantische conventies** (`gen_ai.*`), krijg je gesprekken, waarschuwingen, gebruik en kosten, zonder eigen SDK.
+Lees elk gesprek dat je AI heeft gevoerd, speel het af zoals het gebeurde en krijg een waarschuwing wanneer de AI slecht antwoordt. OneUptime bouwt dat allemaal op standaard OpenTelemetry: als je app spans stuurt met de **GenAI-semantische conventies** (`gen_ai.*`), krijg je gesprekken, waarschuwingen, gebruik en kosten, zonder eigen SDK.
 
 :::cards
 - [Drie manieren erin](#drie-manieren-erin): Je apps, je accounts bij AI-providers en de AI-tools van je bedrijf.
@@ -221,7 +221,7 @@ Het adres van de pagina bewaart het bericht waar een afspeelsessie stopte (`?ste
 
 Het tabblad **Waarschuwingen** toont de waarschuwingen die de meeste AI-apps willen. Kies er een en **Monitor maken** opent al ingevuld; je kunt alles aanpassen voordat je opslaat:
 
-| Waarschuwing | Wanneer je een melding krijgt | Ernst |
+| Waarschuwing | Wanneer je een waarschuwing krijgt | Ernst |
 | --- | --- | --- |
 | Antwoorden gaan mis | Meer dan 5% van de antwoorden in 15 minuten mislukt, wordt geweigerd, afgekapt, is leeg of gemarkeerd | Waarschuwing |
 | AI-aanroepen mislukken | Meer dan 10% van de aanroepen naar het model in 5 minuten eindigt met een fout | Critical |
@@ -280,7 +280,7 @@ Elk model wordt tegen zijn eigen tarief geprijsd, in welke vorm zijn id ook komt
 
 Tokens die een span meldt als gelezen uit of geschreven naar de promptcache van de aanbieder, worden geprijsd tegen de cachetarieven van de aanbieder, schrijfacties tegen het 5-minutentarief, en een model dat meer rekent voor een lange prompt, zoals Claude Haiku 5.5 boven 100.000 tokens, wordt geprijsd naar de lengte van de prompt. Schattingen zijn lijstprijzen: batchkortingen, snelle modi en regionale toeslagen worden niet toegepast.
 
-Om zelf een model te prijzen (een onderhandeld tarief, een fine-tune of een model dat je zelf host), voeg je het toe op het tabblad **Prijzen**, in **Aangepaste LLM-prijzen**: een **Modelvoorvoegsel**, een **Invoerprijs (USD per 1M tokens)** en een **Uitvoerprijs (USD per 1M tokens)**. Het langste overeenkomende voorvoegsel wint, over je eigen prijzen en de ingebouwde lijst heen; bij gelijkspel wint jouw prijs. Jouw prijs geldt voor elk invoertoken, uit de cache of niet. Een prijs geldt voor aanroepen die ongeveer een minuut na het opslaan binnenkomen; al opgeslagen aanroepen houden hun kosten.
+Om zelf een model te prijzen (een onderhandeld tarief, een fine-tune of een model dat je zelf host), voeg je het toe op het tabblad **Prijzen**, in **Aangepaste LLM-prijzen**: een **Modelvoorvoegsel**, een **Invoerprijs (USD per 1M tokens)** en een **Uitvoerprijs (USD per 1M tokens)**. Het langste overeenkomende voorvoegsel wint, over je eigen prijzen en de ingebouwde lijst heen; bij gelijkspel wint jouw prijs. Jouw prijs geldt voor elk invoertoken, uit de cache of niet. Een prijs geldt voor aanroepen die enkele seconden na het opslaan binnenkomen; al opgeslagen aanroepen houden hun kosten.
 
 ## Dagelijkse kostenbudgetten
 
@@ -347,7 +347,7 @@ OneUptime leest de OpenTelemetry-GenAI-conventies, en de spellingen die OpenLLMe
 | Eindreden | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Fout | `error.type` |
 
-Een span telt als AI-aanroep als hij een van deze waarden draagt, of een attribuut dat begint met `gen_ai.`, `llm.` of `traceloop.`. Het totaal aantal tokens is invoer plus uitvoer als er geen totaal wordt gemeld. De sleutels `gen_ai.usage.total_tokens` en `gen_ai.usage.cost` horen niet bij de conventies, die geen van beide definiëren; OneUptime leest ze omdat gangbare instrumentaties ze sturen.
+Een span telt als AI-aanroep als hij met een van deze sleutels een provider, een model, een bewerking, een agent of een tool noemt, of een attribuut draagt dat begint met `gen_ai.`, `llm.`, `openinference.` of `traceloop.`. Alleen een `session.id` of een `error.type` is niet genoeg, want gewone spans dragen die ook. Het totaal aantal tokens is invoer plus uitvoer als er geen totaal wordt gemeld. De sleutels `gen_ai.usage.total_tokens` en `gen_ai.usage.cost` horen niet bij de conventies, die geen van beide definiëren; OneUptime leest ze omdat gangbare instrumentaties ze sturen.
 
 De provider wordt opgeslagen onder de naam van de conventies, in welke spelling hij ook binnenkomt: `az.ai.openai` en `azure_openai` als `azure.ai.openai`, `az.ai.inference` als `azure.ai.inference`, `OpenAI` als `openai`. Een aanroep die een OpenAI-SDK `openai` noemt maar naar een endpoint van Azure OpenAI of Microsoft Foundry stuurt, herkend aan zijn `server.address` of aan `gen_ai.openai.api_base` van OpenLLMetry, wordt opgeslagen als `azure.ai.openai`. **Aanroepen** toont de provider bij naam, en de aanroep van een Azure-deployment toont de gevraagde deployment met daaronder het model dat hem bediende en zijn prijs bepaalt.
 
@@ -366,6 +366,8 @@ De gespreksweergave leest de berichten van een aanroep, in deze volgorde, uit:
 - de berichtarrays in `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` en `output.value`.
 
 Als de span van een aanroep geen prompt of geen antwoord bevat, wordt het gelezen uit de logrecords die het trace- en span-id van de aanroep dragen: dezelfde events, gestuurd via het logsignaal, met hun naam in het attribuut `event.name` van het record of in het veld voor de eventnaam. Een record met het id van de trace maar zonder span-id hoort bij de enige modelaanroep van de trace, of bij de aanroep waarin het werd gestuurd, en blijft buiten beschouwing als dat niet één aanroep is. Wat de span vastlegt gaat voor, dus een aanroep die op beide manieren is vastgelegd, toont elk bericht één keer.
+
+Berichten van het model in `gen_ai.output.messages` die niet zeggen waarom ze eindigden, zijn de delen van één antwoord en verschijnen als één. Als een client een prompt of een antwoord heeft afgekapt, zoals Gemini CLI doet na 10.000 tekens, toont het gesprek de berichten vóór de afkapping en zegt het dat de rest ontbreekt.
 
 ## Problemen oplossen
 

@@ -1,0 +1,52 @@
+[package]
+name = "ou-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bounded zero-unsafe JavaScript execution sandbox enforcing ADR-004 wall-clock, fuel, memory, SSRF-guarded HTTP bridge, crypto, TOTP, and timer caps"
+
+[lints]
+workspace = true
+
+[dependencies]
+ou-config.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+data-encoding.workspace = true
+encoding_rs.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+md-5.workspace = true
+ou-http-kit.workspace = true
+# `Intl` and the `toLocale…` methods.
+ou-intl.workspace = true
+# QuickJS, which runs the scripts.
+ou-js-engine.workspace = true
+ou-js-regexp.workspace = true
+ou-js-values.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+flate2.workspace = true
+# A test run again in a child process, NODE_EXTRA_CA_CERTS set, and the TLS of the server's programs.
+ou-http-kit = { workspace = true, features = ["openssl", "testing"] }
+# HTTPS servers for the tests, with certificates made when they run.
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+# The most memory a test took.
+ou-testkit.workspace = true

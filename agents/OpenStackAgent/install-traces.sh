@@ -51,9 +51,9 @@ SERVICE_NAME="oneuptime-openstack-traces"
 # The release the native service runs: the version docker-compose.traces.yml pins, each
 # archive held to a sha256 kept here rather than one fetched from the same release.
 # Tests/Ops/OpenStackAgentTraces.test.js holds these to install.sh, so bump them together.
-COLLECTOR_VERSION="0.165.0"
-COLLECTOR_SHA256_AMD64="bd6e73d94bf3359ad6fac25529a8ee308adb9b0b8a0e8af034ed3891fbe5aa33"
-COLLECTOR_SHA256_ARM64="376420729c862230807bc89811d07d10031eaeca3f6481fe371a2bdcefd2c8fa"
+COLLECTOR_VERSION="0.167.0"
+COLLECTOR_SHA256_AMD64="d18d46290e760f6bdd3bed1a5d867e3431609532f429976d70082f37418872b8"
+COLLECTOR_SHA256_ARM64="2d5c09d39b8bfb3d5d86c6d5646388ffbd59c08262129e1efa0e24a969ee14ad"
 
 # ----------------------------------------------------------------------------
 # .env quoting: see install.sh, whose helpers these are

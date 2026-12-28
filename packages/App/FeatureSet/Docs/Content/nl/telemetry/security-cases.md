@@ -56,6 +56,8 @@ Elk van deze rechten kan ook afzonderlijk worden toegekend, van het aanmaken van
 
 Elke bron opent standaard zaken, behalve entiteitrisico in projecten die zijn aangemaakt voordat het bestond: zet daar eerst **Risicozaken** aan ([Entiteitrisico](/docs/telemetry/security-entity-risk)). Een verbinding opent zaken voor **Hoog en hoger**, tenzij je een ander niveau kiest; de waarschuwingen daaronder worden nog steeds als gebeurtenissen geïmporteerd. **Uw logboeken** doet hetzelfde voor de bedreigingen in je logs.
 
+Komen er meer bedreigingen tegelijk binnen dan er meteen zaken kunnen openen, dan openen de ernstigste die van hen eerst en wachten de andere. OneUptime werkt ze minuut na minuut af, en **Verbindingen** toont hoeveel er nog wachten en sinds wanneer, onder de **Gezondheid** van een product of bij **Uw logboeken**. Er wachten er hoogstens 10.000 voor één verbinding of voor **Uw logboeken**: de minst ernstige daarboven openen geen zaak en blijven alleen als gebeurtenissen bewaard. Van de waarschuwingen die een product al had toen je het verbond, openen alleen de 200 ernstigste zaken. Bij een ingeschakelde verbinding opent **Dit tijdsbereik importeren** zaken voor de waarschuwingen die nog geen poll heeft gelezen; oudere blijven alleen als gebeurtenissen bewaard.
+
 ### Hoe detecties worden gegroepeerd
 
 Een detectie gaat over een entiteit: de waarde waarop haar regel groepeert, zoals het IP-adres bij een brute-forceregel, of de indicator die een threat-intelmatch noemt. Een detectie zonder entiteit staat op zichzelf.
@@ -104,7 +106,7 @@ Elke pagina houdt bovenaan de kop van de zaak: nummer, prioriteit, status en tit
 - **Impact**, op het **Overzicht**: wat de zaak in gevaar brengt: of OneUptime heeft gezien dat haar records vanaf het internet werden bereikt, wie de eigenaar is, wat er het laatst aan veranderde, en de gegevens in gevaar - de opslagen met gevoelige gegevens die de zaak noemt of waar haar gebruikers en rollen bij kunnen (zie [Integraties van Gegevensbeveiliging](/docs/data-security/integrations#security-operations)). Klap het open om te zien wat elk record aanroept en waardoor het wordt aangeroepen, welke monitors en statuspagina's het in de gaten houden en met welke machines de adressen van de zaak praatten.
 - **MITRE ATT&CK**, op het **Overzicht**: de tactieken en technieken waarop haar detecties zijn gemapt, elk gelinkt aan de bijbehorende pagina op attack.mitre.org.
 - **Tijdlijn**: alles wat er met de zaak gebeurde, met wie het deed.
-- **Verloop**: wat er gebeurde, op volgorde, in heel OneUptime: elke detectie en de beveiligingsgebeurtenissen erachter, hoe ver hun verzoeken kwamen, de uitzonderingen die ze opwierpen, de wijzigingen aan de records die de zaak noemt, de incidenten en meldingen die daarop ontstonden, en wat het team deed. De vele sondes van een scanner zijn één regel, en elke regel opent wat hij noemt, zoals de trace van het verzoek of de uitzondering.
+- **Verloop**: wat er gebeurde, op volgorde, in heel OneUptime: elke detectie en de beveiligingsgebeurtenissen erachter, hoe ver hun verzoeken kwamen, de uitzonderingen die ze opwierpen, de wijzigingen aan de records die de zaak noemt, de incidenten en waarschuwingen die daarop ontstonden, en wat het team deed. De vele sondes van een scanner zijn één regel, en elke regel opent wat hij noemt, zoals de trace van het verzoek of de uitzondering.
 - **Detecties**: wat afging en zo de zaak opende of eraan werd toegevoegd, hoe vaak, en de laatste overeenkomende gebeurtenis.
 - **Entiteiten**: de gebruikers, hosts en adressen waar de zaak over gaat, met hun activiteit in al je beveiligingsgebeurtenissen van de afgelopen 7 dagen. Elk ervan opent in **Correleren**.
 - **Verbonden signalen**: de hosts, clusters, services en leden die de zaak noemt, zoals OneUptime ze kent, en wat er op elk ervan gebeurde rond de detecties: hun logboeken, traces en metrieken, wat erop openstaat en wat er is veranderd. Zie [Verbonden signalen](/docs/telemetry/security-connected-signals).
@@ -225,7 +227,7 @@ De kaarten worden getoond aan de lezers van de zaak die ook de opslag en de bevi
 
 ## Zaakprioriteiten en zaakstatussen
 
-Elk project heeft zijn eigen zaakprioriteiten en zaakstatussen, onder **Producten → Beveiligingsgebeurtenissen → Instellingen → Zaakprioriteiten** en **Zaakstatussen**. Hernoem ze, geef ze een andere kleur, sleep ze in een andere volgorde en voeg je eigen toe, zoals een status "Triage" of een prioriteit "Noodgeval" boven **Kritiek**. Een nieuwe naam verschijnt overal tegelijk: in de wachtrij, op de zaakpagina's en het overzicht, in meldingen, in Slack, Microsoft Teams en Mattermost, en in playbookberichten.
+Elk project heeft zijn eigen zaakprioriteiten en zaakstatussen, onder **Producten → Beveiligingsgebeurtenissen → Instellingen → Zaakprioriteiten** en **Zaakstatussen**. Hernoem ze, geef ze een andere kleur, sleep ze in een andere volgorde en voeg je eigen toe, zoals een status "Triage" of een prioriteit "Noodgeval" boven **Kritiek**. Een nieuwe naam verschijnt overal tegelijk: in de wachtrij, op de zaakpagina's en het overzicht, in meldingen, in Slack, Microsoft Teams, Mattermost en Matrix, en in playbookberichten.
 
 Sommige zijn ingebouwd, omdat OneUptime leest wat ze betekenen. Je kunt ze hernoemen en een andere kleur geven, maar niet verwijderen of archiveren, en ze houden hun volgorde:
 
@@ -238,7 +240,7 @@ Sommige zijn ingebouwd, omdat OneUptime leest wat ze betekenen. Je kunt ze herno
 | De prioriteiten Kritiek, High, Medium, Low en Informatief | Een detectie opent haar zaak met de prioriteit van haar ernst, en een zaak die iemand opent, begint op Medium |
 
 - Waar een status staat, bepaalt hoe een zaak erin telt, zoals de kolom **Telt als** laat zien: vanaf de bevestigde status omlaag als bevestigd, vanaf de ingeperkte status omlaag als ingeperkt, vanaf de gesloten status omlaag als gesloten. Een status die je toevoegt, komt net boven de gesloten status, en wie een zaak in een status zet die haar sluit, wordt eerst om een oordeel gevraagd.
-- De rang van een prioriteit is hoe dringend ze is, de dringendste eerst: **Voor zaken van minstens**, de keuzes bij meldingen en de regels voor Slack, Microsoft Teams en Mattermost lezen deze volgorde. Een prioriteit die je toevoegt, komt achteraan, en de kolom **Ernst van de detectie** laat zien welke detecties hun zaken met welke ingebouwde prioriteit openen.
+- De rang van een prioriteit is hoe dringend ze is, de dringendste eerst: **Voor zaken van minstens**, de keuzes bij meldingen en de regels voor Slack, Microsoft Teams, Mattermost en Matrix lezen deze volgorde. Een prioriteit die je toevoegt, komt achteraan, en de kolom **Ernst van de detectie** laat zien welke detecties hun zaken met welke ingebouwde prioriteit openen.
 
 Wil je een eigen status of prioriteit niet meer gebruiken, gebruik dan **Archiveren** in de rij ervan. Niemand kan hem dan nog kiezen, en de API, Terraform en MCP weigeren hem, maar de zaken die hem hebben, houden hem, en je kunt er nog steeds op filteren. Gearchiveerde waarden staan in de ingeklapte sectie **Gearchiveerde zaakstatussen** of **Gearchiveerde zaakprioriteiten** onder de tabel, waar **Uit het archief halen** er een terugzet. **Verwijderen** wordt geweigerd zolang zaken de waarde hebben of een playbook vanaf de prioriteit draait.
 
@@ -287,10 +289,10 @@ OneUptime brengt mensen op de hoogte van zeven dingen op een zaak. Niemand hoeft
 | Nieuwe beveiligingszaak | Iedereen die de zaken van het project kan zien, wanneer een zaak wordt geopend of in prioriteit stijgt, op de prioriteit die hij koos of hoger | E-mail en push, voor zaken met High en Kritiek |
 | Beveiligingszaak aan mij toegewezen | De persoon aan wie de zaak is toegewezen, en de leden van het team waaraan ze is toegewezen | E-mail en push |
 | Playbookstap wacht op mijn goedkeuring | De mensen van de zaak die de stap mogen goedkeuren: de persoon aan wie ze is toegewezen en de leden van haar team. Mag geen van hen goedkeuren, dan iedereen in het project die het mag | E-mail en push |
-| Reactiedoel van een beveiligingszaak | De mensen die aan de zaak werken: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
+| Reactiedoel van een beveiligingszaak | De mensen die aan de zaak werken: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, of kan niemand van hen haar zien, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
 | Aan mij toegewezen taak van een beveiligingszaak | De persoon die een taak van de zaak krijgt, tenzij die hem zelf nam | E-mail en push |
-| Stap van een beveiligingszaak houdt geen stand meer | De mensen die aan de zaak werken, wanneer een stap die OneUptime afgerond zag geen stand meer houdt: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
-| OneUptime AI heeft een beveiligingszaak aan mensen overgedragen | De mensen die aan de zaak werken, wanneer OneUptime AI stopt met het behandelen ervan en zegt waarom: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
+| Stap van een beveiligingszaak houdt geen stand meer | De mensen die aan de zaak werken, wanneer een stap die OneUptime afgerond zag geen stand meer houdt: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, of kan niemand van hen haar zien, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
+| OneUptime AI heeft een beveiligingszaak aan mensen overgedragen | De mensen die aan de zaak werken, wanneer OneUptime AI stopt met het behandelen ervan en zegt waarom: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, of kan niemand van hen haar zien, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
 
 - Alleen mensen die de zaak kunnen zien, horen erover: Projecteigenaren, Projectbeheerders en de rollen Beveiligingsbeheerder, Beveiligingslid en Beveiligingskijker. Een rol die tot bepaalde labels is beperkt, hoort alleen over de zaken met die labels.
 - Niemand hoort over wat hij zelf deed: wie een zaak met de hand opent, haar toewijst of een uitvoering start, krijgt daar geen melding van.
@@ -319,9 +321,9 @@ Voor beveiligingszaken worden geen WhatsApp-berichten verstuurd. Een pushmelding
 
 Een stap die op uw goedkeuring wacht, bereikt u in Slack of Microsoft Teams als een bericht waaruit u hem kunt goedkeuren, en de e-mail ervan zegt wat de stap gaat doen en waarom: zie [Goedkeuren vanuit Slack en Microsoft Teams](#goedkeuren-vanuit-slack-en-microsoft-teams).
 
-### Plaatsen in kanalen van Slack, Microsoft Teams en Mattermost
+### Plaatsen in kanalen van Slack, Microsoft Teams, Mattermost en Matrix
 
-Om in een kanaal te plaatsen, voeg je een regel toe onder **Producten → Beveiligingsgebeurtenissen → Werkruimte → Slack** (of **Microsoft Teams** of **Mattermost**). Is er geen gekoppeld, dan is de enige vermelding in dat onderdeel **Werkruimte koppelen**. Een regel noemt de kanalen waarin hij plaatst (en, in Microsoft Teams, de chats) en, als je wilt, de zaken waarvoor hij geldt:
+Om in een kanaal te plaatsen, voeg je een regel toe onder **Producten → Beveiligingsgebeurtenissen → Werkruimte → Slack** (of **Microsoft Teams**, **Mattermost** of **Matrix**). Is er geen gekoppeld, dan is de enige vermelding in dat onderdeel **Werkruimte koppelen**. Een regel noemt de kanalen waarin hij plaatst (en, in Microsoft Teams, de chats) en, als je wilt, de zaken waarvoor hij geldt:
 
 | Voorwaarde | Matcht op |
 | --- | --- |
@@ -355,6 +357,8 @@ Elk ingeschakeld playbook kan ook met de hand worden uitgevoerd, met **Playbook 
 - **Alleen voor deze detectieregels**: alleen wanneer ze uit een van deze regels komt.
 
 Een uitgeschakeld playbook draait niet vanzelf en ook niet met de hand.
+
+OneUptime bewaart bij de zaak wat die moet starten. Als de database net dan niet antwoordt of de server opnieuw start, probeert OneUptime het ongeveer 40 minuten lang opnieuw, en elk playbook start nog steeds maar één keer. Een playbook dat niet kon worden gestart, staat op de **Tijdlijn** van de zaak: start het met **Playbook uitvoeren**.
 
 ### Stappen
 
@@ -428,6 +432,8 @@ Een stap kan op maximaal vijf resultaten wachten: kies elk in **Deze stap uitvoe
 ### Een webhook versturen
 
 **Een webhook versturen** stuurt de zaak als JSON naar de **Webhook-URL** van de stap, ondertekend zodat de ontvanger kan controleren dat hij van OneUptime komt. Een ontvanger waarvan het certificaat door hemzelf of door je eigen CA is ondertekend, wordt geweigerd totdat de stap hem vertrouwt: er wordt niets verzonden, en de stap mislukt en zegt wat je moet wijzigen. Plak onder **Meer velden** het certificaat dat het heeft ondertekend in **CA-certificaat**: dat van de CA, of dat van de ontvanger zelf als het zelfondertekend is. De stap controleert het certificaat van de ontvanger dan daartegen, hostnaam en geldigheidsdatums inbegrepen, zodat een server die zich alleen voordoet als de ontvanger nog steeds wordt geweigerd. Zet **Zelfondertekende certificaten toestaan** alleen aan als je er geen kunt plakken: de stap controleert dan helemaal geen certificaat, zodat iedereen op het netwerkpad de zaak kan lezen en het antwoord kan wijzigen. Beide staan standaard uit, en beide gelden alleen voor het verzoek van deze stap, nooit voor een andere stap, een ander verzoek van OneUptime of de verbinding met een uitgaande proxy. Een ontvanger met zo'n certificaat staat meestal in je eigen netwerk, dat een playbook alleen bereikt als een beheerder van een zelf gehoste installatie privénetwerkadressen voor webhooks toestaat: zie [Webhooks en workflows](/docs/self-hosted/private-network-access#webhooks-en-workflows).
+
+Elk verzoek bevat `X-OneUptime-Signature`: `sha256=` gevolgd door de HMAC-SHA256 van de ruwe body, in hex, gemaakt met het eigen geheim van de stap. Je ziet dat geheim één keer: wanneer je een nieuwe stap opslaat, of de eerste keer dat je **Ondertekeningsgeheim** in het menu van de stap opent. Geef het aan de ontvanger en laat die de header controleren voordat hij een verzoek vertrouwt: [Webhooks](/docs/notifications/notification-methods#webhooks) toont de controle in code. Daarna zegt **Ondertekeningsgeheim** waarop het geheim eindigt, en **Geheim roteren** maakt een nieuw geheim, dat vanaf dat moment elk verzoek ondertekent. Alleen wie het playbook kan bewerken, kan het openen of roteren.
 
 ### Reageren via OneUptime
 
@@ -546,7 +552,7 @@ Daarboven toont een strook hoe beveiliging is ingericht: de bronnen, detecties, 
 
 - **Entiteitrisico** rangschikt de gebruikers, hosts en adressen op hun risicoscore, de riskantste eerst, en **Riskantste entiteiten** op het overzicht toont de top van diezelfde lijst. Selecteer een entiteit om te zien waarom ze riskant is. Onder de lijst zoekt **Een entiteit opzoeken** elke waarde op in 30 dagen aan gebeurtenissen, ook een domein of een bestandshash, en opent die in **Correleren**.
 - **Regelbibliotheek** bevat kant-en-klare detectieregels voor dreigingen rond identiteit, endpoints, cloud, netwerk, web en Kubernetes. Elke regel is een Sigma-regel, geschreven voor de velden waarnaar elke gekoppelde bron wordt genormaliseerd. De rij van een regel toont wat hij vindt, de MITRE ATT&CK-tactieken en -technieken waarmee hij is gelabeld, de gebeurtenissen die hij leest en of daarvan in de afgelopen 7 dagen iets is binnengekomen (**Ontvangen** of **Niet ontvangen**), en zijn ernst. Beperk de lijst op categorie, op de gegevens die de regels lezen en op of u ze hebt toegevoegd, of doorzoek hem op naam, ATT&CK-techniek of ernst; het adres van de pagina bewaart de filters. Selecteer een regel voor de details: hoe u begint met het verzenden van de gebeurtenissen die hij leest, hoe hij draait en zijn Sigma-regel. **Toevoegen** maakt hem aan als een eigen detectieregel, ingeschakeld en zo ingesteld dat hij zaken opent in plaats van waarschuwingen; wijzig hem onder **Detectieregels** zoals elke andere. De regels die als **Aanbevolen** zijn gemarkeerd, vinden bedreigingen in gegevens die OneUptime al heeft, en één knop voegt de regels toe die u nog niet hebt.
-- **ATT&CK-dekking** toont de tactieken van MITRE ATT&CK, elk met hoeveel van haar technieken je ingeschakelde regels dekken en voor hoeveel meer de **Regelbibliotheek** regels heeft. Open een tactiek voor haar technieken, of schakel over naar **Matrix** voor de hele matrix. Selecteer een techniek om de regels uit de bibliotheek te zien die hem dekken, en open de **Regelbibliotheek** op die regels.
+- **ATT&CK-dekking** toont de tactieken van MITRE ATT&CK, elk met hoeveel van haar technieken je ingeschakelde regels dekken en voor hoeveel meer de **Regelbibliotheek** regels heeft. Open een tactiek voor haar technieken, of schakel over naar **ATT&CK-matrix** voor de hele matrix. Selecteer een techniek om de regels uit de bibliotheek te zien die hem dekken, en open de **Regelbibliotheek** op die regels.
 
 ## Automatiseren
 
@@ -574,7 +580,7 @@ De stap zegt ernaast waarom. Meestal stuurt je app OneUptime geen traces of logb
 :::
 
 :::details Een playbook draaide niet
-Controleer of het is ingeschakeld, of de **Trigger** klopt (Case Opened draait één keer, wanneer een zaak wordt geopend), en of de zaak voldoet aan de instellingen **Voor zaken van minstens**, **Alleen voor detecties uit** en **Alleen voor deze detectieregels**. Een met de hand geopende zaak heeft geen detectie, dus een playbook dat tot een bron of tot regels is beperkt, draait er niet op.
+Kijk eerst op de **Tijdlijn** van de zaak: een playbook dat OneUptime niet kon starten, staat daar, en je start het met **Playbook uitvoeren**. Controleer of het is ingeschakeld, of de **Trigger** klopt (Case Opened draait één keer, wanneer een zaak wordt geopend), en of de zaak voldoet aan de instellingen **Voor zaken van minstens**, **Alleen voor detecties uit** en **Alleen voor deze detectieregels**. Een met de hand geopende zaak heeft geen detectie, dus een playbook dat tot een bron of tot regels is beperkt, draait er niet op.
 :::
 
 :::details Een inperkingsstap is mislukt

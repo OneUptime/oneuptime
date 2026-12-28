@@ -3,7 +3,7 @@ import type { HostServiceKind as HostServiceKindType } from "../../FeatureSet/Da
 import type {
   HostServicePromQLSubject,
   HostServicePromQLWatch,
-} from "../../FeatureSet/Dashboard/src/Utils/HostServicePromQL";
+} from "Common/Utils/Monitor/HostServicePromQL";
 
 /*
  * WHETHER A PROMQL EXPRESSION WATCHES A SERVICE ON A HOST (#10452).
@@ -18,8 +18,8 @@ import type {
  * part of the expression that may leave the service out.
  */
 
-type PromQLModule =
-  typeof import("../../FeatureSet/Dashboard/src/Utils/HostServicePromQL");
+// Read on the server, which matches a service page's monitors (#12433).
+type PromQLModule = typeof import("Common/Utils/Monitor/HostServicePromQL");
 type PrefillModule =
   typeof import("../../FeatureSet/Dashboard/src/Utils/HostServiceMonitorPrefill");
 
@@ -39,9 +39,7 @@ beforeAll(async () => {
     },
   };
 
-  PromQL = await import(
-    "../../FeatureSet/Dashboard/src/Utils/HostServicePromQL"
-  );
+  PromQL = await import("Common/Utils/Monitor/HostServicePromQL");
 
   const Prefill: PrefillModule = await import(
     "../../FeatureSet/Dashboard/src/Utils/HostServiceMonitorPrefill"

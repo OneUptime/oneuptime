@@ -16,7 +16,7 @@ import path from "path";
  * reused outside CI, so a second run picks a port of its own:
  * HOST_COLLECTORS_FIXTURE_PORT=4871 CI=1 npm run test-host-collectors-ui.
  */
-const port: string = process.env["HOST_COLLECTORS_FIXTURE_PORT"] || "4371";
+const port: string = process.env["HOST_COLLECTORS_FIXTURE_PORT"] || "4372";
 
 export default defineConfig({
   testDir: "./HostCollectors",

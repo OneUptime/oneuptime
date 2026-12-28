@@ -1,0 +1,952 @@
+//! The query behind a citation, run again for someone who may read only part of what it read
+//! (#14462). Node ran it under the viewer's own props (`rerunInvestigationEvidence`), so it read
+//! what they may open in the dashboard and nothing more. Here the tool runs again on the
+//! project's read-only tools, held to the same:
+//! - Node's gate comes first (`AIToolbox.hasPermissionForTool`): for each kind of thing the tool
+//!   reads, the viewer holds one of the permissions that read it, and no team of theirs blocks
+//!   any of them, even on some labels. Else they are told "Permission denied for tool: <name>",
+//!   Node's words, and a model which permission is missing or blocked.
+//! - Its telemetry is read only from the resources whose telemetry the viewer may read, less
+//!   those a block takes away ([`TelemetryReadScopes`]), as Node's tools read it.
+//! - Its records are read under the viewer's own props: one they may not read is not listed, and
+//!   not found when it is the one asked about.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService, RbacEngine, ReadAudience};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use crate::ask_ai::tools::{readers_of, reads_whole_table, refused_by_permission};
+use crate::command_reach::{is_command_tool, CommandReach};
+use crate::incidents_tool_reads::{self, no_monitor_named};
+use crate::investigation_card::row_uuid;
+use crate::pipelines::AiState;
+use crate::run_shared::RunShared;
+use crate::telemetry_read_scope::{TelemetryReadScopes, TelemetryScope};
+use crate::toolbox::{
+    ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE,
+};
+
+/// What the viewer is told when what the tool read cannot be held to what they may read.
+pub(crate) const EVIDENCE_NOT_LOADED_MESSAGE: &str = "This evidence could not be loaded.";
+
+/// The most records the model service is asked about at once.
+const RECORDS_PER_READ: usize = 100;
+
+/// Who may read every kind of telemetry, and the project's records the tools list
+/// (`CONTEXT_READ_PERMISSIONS`, `DOCS_TOOL_PERMISSIONS`).
+const PROJECT_READERS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "TelemetryAdmin",
+    "TelemetryMember",
+    "TelemetryViewer",
+];
+
+/// Who may read the project's setup health (`SETUP_HEALTH_TOOL_PERMISSIONS`).
+const SETUP_HEALTH_READERS: &[&str] = &["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer"];
+
+/// Who may read data security (`DATA_SECURITY_READ_PERMISSIONS`).
+const DATA_SECURITY_READERS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "SecurityViewer",
+    "ReadDataStore",
+];
+
+/// The tables `query_telemetry_resources` reads (`RESOURCE_DESCRIPTORS`).
+const RESOURCE_TABLES: &[&str] = &[
+    "Host",
+    "KubernetesCluster",
+    "DockerHost",
+    "PodmanHost",
+    "DockerSwarmCluster",
+    "ProxmoxCluster",
+    "VMwareVCenter",
+    "CephCluster",
+    "OpenStackCloud",
+    "XcpNgPool",
+    "DatabaseServer",
+    "CloudResource",
+    "NetworkDevice",
+    "StorageArray",
+    "ServerlessFunction",
+    "IoTFleet",
+];
+
+/// The table a project's resources of the kind `name` are kept in.
+pub(crate) fn resource_table(name: &str) -> Option<&'static str> {
+    RESOURCE_TABLES
+        .iter()
+        .find(|table| **table == name)
+        .copied()
+}
+
+/// Who may run a tool (Node's `requiredPermissions`, or its `getRequiredPermissionGroups`).
+#[derive(Debug, Clone, Copy)]
+enum Reads {
+    /// Whoever may read records of this table, as the table says.
+    Table(&'static str),
+    /// Whoever may read records of one of these tables (one group of all their permissions).
+    AnyTable(&'static [&'static str]),
+    /// Whoever holds one of these.
+    AnyOf(&'static [&'static str]),
+    /// Whoever may read the telemetry the arguments' `signal` names: metrics, logs or traces.
+    Signal,
+    /// Whoever may read the parent infrastructure table named by `args["resourceType"]`.
+    ResourceType,
+}
+
+/// How one or more tools are held to what the viewer may read.
+#[derive(Debug)]
+struct Holding {
+    tools: &'static [&'static str],
+    /// Every one of these must admit the viewer.
+    reads: &'static [Reads],
+    /// The telemetry tables the tools read, each held to the viewer's resources.
+    telemetry: &'static [&'static str],
+    /// Whether the telemetry is read through the analytics routes, which hold it to the viewer
+    /// themselves ([`crate::shared_tool_reads`]). Otherwise the tool's own query is.
+    held_by_the_routes: bool,
+}
+
+const fn rows_of(tools: &'static [&'static str], reads: &'static [Reads]) -> Holding {
+    telemetry(tools, reads, &[])
+}
+
+const fn telemetry(
+    tools: &'static [&'static str],
+    reads: &'static [Reads],
+    tables: &'static [&'static str],
+) -> Holding {
+    Holding {
+        tools,
+        reads,
+        telemetry: tables,
+        held_by_the_routes: false,
+    }
+}
+
+const fn shared_telemetry(
+    tools: &'static [&'static str],
+    reads: &'static [Reads],
+    tables: &'static [&'static str],
+) -> Holding {
+    Holding {
+        held_by_the_routes: true,
+        ..telemetry(tools, reads, tables)
+    }
+}
+
+/// Every tool whose evidence is loaded again, as it is held to what the viewer may read.
+static HOLDINGS: &[Holding] = &[
+    Holding {
+        tools: &["lookup_context"],
+        reads: &[Reads::AnyOf(PROJECT_READERS)],
+        telemetry: &["LogItemV3", "MetricItemV3", "SpanItemV3", "ExceptionItemV3"],
+        held_by_the_routes: true,
+    },
+    rows_of(
+        &[
+            "query_incidents",
+            "search_incidents",
+            "get_incident_timeline",
+        ],
+        &[Reads::Table("Incident")],
+    ),
+    rows_of(
+        &["query_alerts", "search_alerts", "get_alert_timeline"],
+        &[Reads::Table("Alert")],
+    ),
+    rows_of(&["query_monitors"], &[Reads::Table("Monitor")]),
+    rows_of(
+        &["query_rum_applications"],
+        &[Reads::Table("RumApplication")],
+    ),
+    shared_telemetry(
+        &["query_rum_web_vitals"],
+        &[Reads::Table("RumApplication"), Reads::Table("MetricItemV3")],
+        &["MetricItemV3"],
+    ),
+    rows_of(
+        &["query_telemetry_resources"],
+        &[Reads::AnyTable(RESOURCE_TABLES)],
+    ),
+    shared_telemetry(
+        &["query_resource_telemetry"],
+        &[Reads::ResourceType, Reads::Signal],
+        &["MetricItemV3", "LogItemV3", "SpanItemV3"],
+    ),
+    shared_telemetry(
+        &["query_containers"],
+        &[
+            Reads::AnyTable(&["DockerHost", "PodmanHost"]),
+            Reads::Table("MetricItemV3"),
+        ],
+        &["MetricItemV3"],
+    ),
+    rows_of(
+        &["query_network_transceivers"],
+        &[Reads::Table("NetworkDevice")],
+    ),
+    rows_of(&["query_cloud_resource"], &[Reads::Table("CloudResource")]),
+    rows_of(&["query_cloud_accounts"], &[Reads::Table("CloudAccount")]),
+    rows_of(
+        &["query_scheduled_maintenance"],
+        &[Reads::Table("ScheduledMaintenance")],
+    ),
+    rows_of(
+        &["query_on_call_policies"],
+        &[Reads::Table("OnCallDutyPolicy")],
+    ),
+    rows_of(
+        &["get_on_call_status"],
+        &[Reads::AnyTable(&[
+            "OnCallDutyPolicySchedule",
+            "OnCallDutyPolicy",
+        ])],
+    ),
+    rows_of(
+        &["query_on_call_pages"],
+        &[Reads::Table("OnCallDutyPolicyExecutionLog")],
+    ),
+    rows_of(&["query_status_pages"], &[Reads::Table("StatusPage")]),
+    rows_of(
+        &["query_status_page_announcements"],
+        &[Reads::Table("StatusPageAnnouncement")],
+    ),
+    rows_of(&["query_slos"], &[Reads::Table("ServiceLevelObjective")]),
+    rows_of(&["query_runbooks"], &[Reads::Table("Runbook")]),
+    // Reads as the viewer themselves and answers in words ([`crate::workflow_reads`]).
+    rows_of(&["query_workflows"], &[Reads::Table("Workflow")]),
+    rows_of(&["query_probes"], &[Reads::Table("Probe")]),
+    rows_of(&["query_teams"], &[Reads::Table("Team")]),
+    // Read by the incidents domain as the viewer ([`read_incidents_for_viewer`]).
+    rows_of(&["who_is_told"], &[Reads::Table("Monitor")]),
+    rows_of(&["get_setup_health"], &[Reads::AnyOf(SETUP_HEALTH_READERS)]),
+    // OneUptime's own docs and Dashboard pages: nothing of the project's.
+    rows_of(
+        &["search_docs", "read_docs", "find_dashboard_page"],
+        &[Reads::AnyOf(PROJECT_READERS)],
+    ),
+    rows_of(&["query_ai_insights"], &[Reads::Table("AIInsight")]),
+    rows_of(&["query_data_stores"], &[Reads::Table("DataStore")]),
+    rows_of(
+        &["query_data_security_issues"],
+        &[Reads::Table("DataSecurityIssue")],
+    ),
+    rows_of(
+        &["query_data_store_access"],
+        &[Reads::Table("DataStoreAccess")],
+    ),
+    rows_of(
+        &["query_data_security_proposals"],
+        &[Reads::Table("DataSecurityAiProposal")],
+    ),
+    rows_of(
+        &["draft_data_security_rule"],
+        &[Reads::AnyOf(DATA_SECURITY_READERS)],
+    ),
+    // The platform answers these with the tables and pipelines the viewer may read alone.
+    rows_of(
+        &["get_data_table_freshness", "get_data_table_lineage"],
+        &[Reads::Table("DataAsset")],
+    ),
+    rows_of(&["top_exceptions"], &[Reads::Table("TelemetryException")]),
+    shared_telemetry(
+        &["search_logs", "log_histogram"],
+        &[Reads::Table("LogItemV3")],
+        &["LogItemV3"],
+    ),
+    shared_telemetry(
+        &["query_metrics", "baseline_anomaly"],
+        &[Reads::Table("MetricItemV3")],
+        &["MetricItemV3"],
+    ),
+    shared_telemetry(
+        &["query_traces", "get_trace", "query_feature_flag_impact"],
+        &[Reads::Table("SpanItemV3")],
+        &["SpanItemV3"],
+    ),
+    telemetry(
+        &[
+            "get_profile_hotspots",
+            "compare_profiles",
+            "get_profile_function",
+        ],
+        &[Reads::Table("ProfileItemV3")],
+        &["ProfileItemV3"],
+    ),
+    shared_telemetry(
+        &[
+            "search_security_events",
+            "security_event_summary",
+            "security_entity_activity",
+        ],
+        &[Reads::Table("SecurityEventItemV1")],
+        &["SecurityEventItemV1"],
+    ),
+    shared_telemetry(
+        &["lookup_threat_intel"],
+        &[Reads::Table("ThreatIntelIndicatorItemV1")],
+        &["ThreatIntelIndicatorItemV1"],
+    ),
+    rows_of(&["query_security_cases"], &[Reads::Table("SecurityCase")]),
+    rows_of(
+        &["query_security_playbooks"],
+        &[Reads::Table("SecurityPlaybook")],
+    ),
+    shared_telemetry(
+        &["recent_changes"],
+        &[Reads::Table("Monitor")],
+        &["ChangeEventV1"],
+    ),
+    shared_telemetry(
+        &["get_change_details"],
+        &[Reads::Table("Monitor"), Reads::Table("ChangeEventV1")],
+        &["ChangeEventV1"],
+    ),
+    rows_of(
+        &["find_code_for_exception"],
+        &[Reads::AnyTable(&["TelemetryException", "CodeRepository"])],
+    ),
+    rows_of(
+        &["list_code_repositories", "search_code", "read_code_file"],
+        &[Reads::Table("CodeRepository")],
+    ),
+    // The Builder's components and a draft's check: nothing of the project's here.
+    rows_of(
+        &["find_workflow_components", "check_workflow_draft"],
+        &[Reads::Table("Workflow")],
+    ),
+];
+
+/// How `tool` is held to what the viewer may read; none for a tool that is not loaded again.
+fn holding(tool: &str) -> Option<&'static Holding> {
+    HOLDINGS
+        .iter()
+        .find(|holding| holding.tools.contains(&tool))
+}
+
+/// How `tool` is held to whoever asks for it in Ask AI, and to the readers of a run's report.
+fn holding_of_reader(tool: &str) -> Option<&'static Holding> {
+    holding(tool).or_else(|| (tool == "get_ai_investigation").then_some(&AI_INVESTIGATION_HOLDING))
+}
+
+/// The groups of permissions `tool_name` takes one of each of, for what `args` ask of it
+/// (`getRequiredPermissionGroups`); none for a tool that is not held to its reader here.
+pub(crate) fn permission_groups(
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Vec<Vec<&'static str>> {
+    holding_of_reader(tool_name).map_or_else(Vec::new, |holding| holding.permission_groups(args))
+}
+
+/// The ClickHouse telemetry tables `tool_name` queries, if any (checked by
+/// `ask_ai::tools::reads_all_of_tool` before bypassing viewer scoping, #16578).
+pub(crate) fn telemetry_tables_of_tool(tool_name: &str) -> &'static [&'static str] {
+    holding(tool_name).map_or(&[], |holding| holding.telemetry)
+}
+
+/// The telemetry the arguments' `signal` names (`query_resource_telemetry`): metrics by default.
+fn signal_table(args: &Map<String, Value>) -> &'static str {
+    match args.get("signal").and_then(Value::as_str).map(str::trim) {
+        Some("logs") => "LogItemV3",
+        Some("traces") => "SpanItemV3",
+        _ => "MetricItemV3",
+    }
+}
+
+impl Reads {
+    /// The permissions the viewer holds one of, while no team of theirs blocks any of them, even
+    /// on some labels (`HeldPermissionsUtil.holdsAnyOf` with `labelledBlocksRefuse`). `None` when
+    /// `args` name no kind of resource, or none there is: the read refuses that itself, before it
+    /// reads anything.
+    fn permissions(self, args: &Map<String, Value>) -> Option<Vec<&'static str>> {
+        Some(match self {
+            Self::Table(table) => readers_of(&[table]),
+            Self::AnyTable(tables) => readers_of(tables),
+            Self::AnyOf(permissions) => permissions.to_vec(),
+            Self::Signal => readers_of(&[signal_table(args)]),
+            Self::ResourceType => {
+                let named = args.get("resourceType").and_then(Value::as_str)?;
+                readers_of(&[resource_table(named.trim())?])
+            }
+        })
+    }
+}
+
+impl Holding {
+    /// What every one of its [`Reads`] takes of the viewer, for what `args` ask.
+    fn permission_groups(&self, args: &Map<String, Value>) -> Vec<Vec<&'static str>> {
+        self.reads
+            .iter()
+            .filter_map(|reads| reads.permissions(args))
+            .collect()
+    }
+}
+
+/// Whether `props` read everything a tool reads: a server admin, and OneUptime itself unless it
+/// reads for everyone who may see what its run is about.
+fn sees_everything(props: &InteractionProps) -> bool {
+    props.reads_everything()
+}
+
+/// Holding for `get_ai_investigation`, which Ask AI offers to signed-in viewers (though it is
+/// excluded from investigation-evidence re-runs).
+static AI_INVESTIGATION_HOLDING: Holding =
+    rows_of(&["get_ai_investigation"], &[Reads::Table("AIRun")]);
+
+/// Viewer-scoped [`ObservabilityToolExecutor`] used by Ask AI turns (`ask_ai/routes.rs`) so
+/// every PG read tool runs through `PgService` under the caller's `InteractionProps` and every
+/// ClickHouse telemetry tool runs with the caller's `TelemetryScope` and `without_company_ai_chats`.
+/// A run nobody asked for reads through it as everyone who reads what the run writes
+/// ([`crate::run_readers`]).
+pub(crate) struct ViewerScopedToolExecutor {
+    pool: PgPool,
+    service: Arc<PgService>,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    telemetry_read_scopes: Option<Arc<dyn TelemetryReadScopes>>,
+    code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
+    viewer: InteractionProps,
+    project_id: Uuid,
+    ai_run_id: Option<Uuid>,
+    /// What commands may reach: nothing, but for an investigation. A turn of a chat runs its own.
+    command_reach: Arc<CommandReach>,
+    /// The code repositories a run's AI rules allow.
+    code_repositories: CodeRepositoryAllowance,
+    /// What the tools of its answer share.
+    run_shared: Arc<RunShared>,
+}
+
+impl std::fmt::Debug for ViewerScopedToolExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewerScopedToolExecutor")
+            .field("project_id", &self.project_id)
+            .field("user_id", &self.viewer.user_id)
+            .field("ai_run_id", &self.ai_run_id)
+            .field("has_code_commits", &self.code_commits.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ViewerScopedToolExecutor {
+    /// Creates a viewer-scoped Ask AI read tool executor for `viewer` in `project_id`.
+    pub(crate) fn new(
+        pool: PgPool,
+        service: Arc<PgService>,
+        clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+        telemetry_read_scopes: Option<Arc<dyn TelemetryReadScopes>>,
+        mut viewer: InteractionProps,
+        project_id: Uuid,
+    ) -> Self {
+        viewer.tenant_id = Some(project_id.to_string());
+        Self {
+            pool,
+            service,
+            clickhouse,
+            telemetry_read_scopes,
+            code_commits: None,
+            viewer,
+            project_id,
+            ai_run_id: None,
+            command_reach: Arc::default(),
+            code_repositories: EVERY_CODE_REPOSITORY,
+            run_shared: Arc::default(),
+        }
+    }
+
+    /// Associates the active `AIRun` ID with read-only command tool calls (`run_kubectl`,
+    /// `run_infrastructure_command`).
+    pub(crate) fn with_ai_run_id(mut self, ai_run_id: Option<Uuid>) -> Self {
+        self.ai_run_id = ai_run_id;
+        self
+    }
+
+    /// Lets the commands of a run nobody asked for reach `reach`: nothing before.
+    pub(crate) fn with_command_reach(mut self, reach: Arc<CommandReach>) -> Self {
+        self.command_reach = reach;
+        self
+    }
+
+    /// Shares `run_shared` with the other tools of its run.
+    pub(crate) fn with_run_shared(mut self, run_shared: Arc<RunShared>) -> Self {
+        self.run_shared = run_shared;
+        self
+    }
+
+    /// Reads, and names, only `repositories` of the project's code repositories.
+    pub(crate) fn with_code_repositories(mut self, repositories: CodeRepositoryAllowance) -> Self {
+        self.code_repositories = repositories;
+        self
+    }
+
+    /// Attaches a commit-history reader for `get_change_details` (`#16581`).
+    pub(crate) fn with_code_commits(
+        mut self,
+        code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
+    ) -> Self {
+        self.code_commits = code_commits;
+        self
+    }
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
+    async fn execute_observability_tool(
+        &self,
+        _project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        if is_command_tool(tool_name) {
+            let executor = PgClickHouseToolExecutor::new(
+                self.pool.clone(),
+                self.clickhouse.clone(),
+                ToolCallerContext {
+                    project_id: self.project_id,
+                    user_id: self
+                        .viewer
+                        .user_id
+                        .as_deref()
+                        .and_then(|id| Uuid::parse_str(id).ok()),
+                    ai_run_id: self.ai_run_id,
+                    allow_mutations: false,
+                    shared_report_of: None,
+                },
+            )
+            .with_run_shared(Arc::clone(&self.run_shared))
+            .with_command_reach(Arc::clone(&self.command_reach));
+            return executor
+                .execute_observability_tool(&self.project_id.to_string(), tool_name, arguments)
+                .await;
+        }
+        let Some(holding) = holding_of_reader(tool_name) else {
+            return Err(format!("Unknown AI read tool '{tool_name}'."));
+        };
+        execute_held_for_viewer(
+            ViewerRuntime {
+                pool: &self.pool,
+                service: &self.service,
+                clickhouse: self.clickhouse.clone(),
+                scopes_reader: self.telemetry_read_scopes.as_deref(),
+                code_commits: self.code_commits.clone(),
+                code_repositories: self.code_repositories.clone(),
+            },
+            &self.viewer,
+            self.project_id,
+            holding,
+            tool_name,
+            arguments,
+        )
+        .await
+    }
+
+    fn run_shared(&self) -> Option<&Arc<RunShared>> {
+        Some(&self.run_shared)
+    }
+}
+
+/// Shared datastores and optional readers used to run a read-only tool on behalf of a viewer.
+struct ViewerRuntime<'a> {
+    pool: &'a PgPool,
+    service: &'a Arc<PgService>,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    scopes_reader: Option<&'a dyn TelemetryReadScopes>,
+    code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
+    code_repositories: CodeRepositoryAllowance,
+}
+
+/// What the tool `tool_name` answers `args` with in `project`, held to what `viewer` may read;
+/// or why it is not loaded, in the words the viewer is told.
+pub(crate) async fn run_for_viewer(
+    state: &AiState,
+    service: &Arc<PgService>,
+    pool: &PgPool,
+    viewer: &InteractionProps,
+    project: Uuid,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Result<ToolExecutionOutcome, String> {
+    let Some(holding) = holding(tool_name) else {
+        return Err("This evidence can't be re-run.".to_string());
+    };
+    execute_held_for_viewer(
+        ViewerRuntime {
+            pool,
+            service,
+            clickhouse: state.clickhouse_client.clone(),
+            scopes_reader: state.telemetry_read_scopes().map(Arc::as_ref),
+            code_commits: state.code_commits.clone(),
+            code_repositories: EVERY_CODE_REPOSITORY,
+        },
+        viewer,
+        project,
+        holding,
+        tool_name,
+        args,
+    )
+    .await
+}
+
+async fn execute_held_for_viewer(
+    rt: ViewerRuntime<'_>,
+    viewer: &InteractionProps,
+    project: Uuid,
+    holding: &Holding,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Result<ToolExecutionOutcome, String> {
+    // OneUptime's own run holds no permission: its reads are held to its audience below.
+    if !viewer.is_root && !viewer.is_master_admin {
+        let held =
+            RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
+        let groups = holding.permission_groups(args);
+        if let Some((refused, _)) = refused_by_permission(tool_name, &held, groups) {
+            return Ok(refused);
+        }
+    }
+    if let Some(read) =
+        read_incidents_for_viewer(rt.service, viewer, project, tool_name, args).await
+    {
+        return read;
+    }
+    let repositories = rt.code_repositories;
+    if let Some(read) = read_code_for_viewer(viewer, project, &repositories, tool_name, args).await
+    {
+        return read;
+    }
+
+    let mut executor = PgClickHouseToolExecutor::new(
+        rt.pool.clone(),
+        rt.clickhouse,
+        ToolCallerContext {
+            project_id: project,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: viewer.audience().map(record_named_by),
+        },
+    )
+    .with_code_repositories(repositories);
+    if let Some(commits) = rt.code_commits {
+        executor = executor.with_code_commits(commits);
+    }
+    // A record's page is offered to a person, also to one who may read everything.
+    if !sees_everything(viewer) || tool_name == "find_dashboard_page" {
+        let mut scoped_viewer = viewer.clone();
+        scoped_viewer.tenant_id = Some(project.to_string());
+        executor = executor.with_viewer_resource_access(Arc::clone(rt.service), scoped_viewer);
+    }
+    let needs_telemetry_scopes = !holding.telemetry.is_empty() && !holding.held_by_the_routes;
+    if needs_telemetry_scopes && !sees_everything(viewer) {
+        let scopes = telemetry_scopes(rt.scopes_reader, viewer, holding.telemetry).await?;
+        executor = executor.with_telemetry_scopes(scopes);
+    }
+    // The company AI tools' chats, for whoever may read them; left out for anyone else.
+    if crate::telemetry_read_scope::reads_company_ai_chats(viewer, project) {
+        executor = executor.reading_company_ai_chats();
+    }
+    executor
+        .execute_observability_tool(&project.to_string(), tool_name, args)
+        .await
+}
+
+/// The incident or alert the subject of a run is or names itself, which its readers may read
+/// though it is private: the one investigated or fixed, or the one a security case declared. No
+/// record's id when there is none.
+fn record_named_by(audience: &ReadAudience) -> Uuid {
+    ["Incident", "Alert"]
+        .iter()
+        .filter_map(|kind| audience.named.get(*kind)?.first())
+        .find_map(|id| Uuid::parse_str(id).ok())
+        .unwrap_or_default()
+}
+
+/// Connected code reads (`find_code_for_exception`, `search_code`, `read_code_file`), read as
+/// the viewer themselves through `PgService` so only repositories and exceptions they may read
+/// are opened. `None` for any other tool.
+async fn read_code_for_viewer(
+    viewer: &InteractionProps,
+    project: Uuid,
+    repositories: &CodeRepositoryAllowance,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Option<Result<ToolExecutionOutcome, String>> {
+    let mut props = viewer.clone();
+    props.tenant_id = Some(project.to_string());
+    let readers = crate::code_reads::installed_repository_readers()
+        .map(|readers| Arc::new(readers.held_to(repositories.clone())));
+    crate::code_reads::run(readers, project, &props, tool_name, args).await
+}
+
+/// `who_is_told` and `get_setup_health`, read by the incidents domain as the viewer, as Node ran
+/// every tool again under the viewer's own props: Setup Health as they may see it, and a
+/// monitor's chain without what they may not read of it. The monitor itself must be one they
+/// may read, or it is not found, in Node's words. `None` for any other tool.
+async fn read_incidents_for_viewer(
+    service: &PgService,
+    viewer: &InteractionProps,
+    project: Uuid,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Option<Result<ToolExecutionOutcome, String>> {
+    let args = Value::Object(args.clone());
+    let read = match incidents_tool_reads::read(None, project, viewer, tool_name, &args).await? {
+        Ok(read) => read,
+        Err(error) => return Some(Err(error)),
+    };
+    let found = read.found_monitor.as_ref().map(|monitor| monitor.id);
+    if let Some(monitor) = found.filter(|_| !sees_everything(viewer)) {
+        match readable(service, viewer, "Monitor", &[monitor.to_string()]).await {
+            Ok(kept) if kept.contains(&monitor) => {}
+            Ok(_) => {
+                return Some(Err(no_monitor_named(
+                    incidents_tool_reads::monitor_argument(&args),
+                )))
+            }
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    Some(Ok(read.into_outcome()))
+}
+
+/// The resources whose rows of each of `tables` `viewer` may read.
+async fn telemetry_scopes(
+    scopes_reader: Option<&dyn TelemetryReadScopes>,
+    viewer: &InteractionProps,
+    tables: &[&str],
+) -> Result<BTreeMap<String, TelemetryScope>, String> {
+    let mut held = BTreeMap::new();
+    if let Some(audience) = viewer.audience() {
+        for table in tables {
+            let scope = TelemetryScope::of_audience(audience, table);
+            held.insert((*table).to_string(), scope);
+        }
+        return Ok(held);
+    }
+    if let Some(scopes) = scopes_reader {
+        for table in tables {
+            let scope = scopes.read_scope(viewer, table).await.map_err(|error| {
+                tracing::warn!(%error, table, "whose telemetry a viewer may read was not worked out");
+                TELEMETRY_NOT_HELD_MESSAGE.to_string()
+            })?;
+            held.insert((*table).to_string(), scope);
+        }
+        return Ok(held);
+    }
+    // Without a live `TelemetryReadScopes` resolver, only project-wide (unblocked, unlabelled)
+    // table grants can safely read telemetry; any label-scoped viewer fails closed.
+    let perms = RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
+    for table in tables {
+        if reads_whole_table(&perms, table) {
+            held.insert((*table).to_string(), TelemetryScope::project_wide());
+        } else {
+            return Err(TELEMETRY_NOT_HELD_MESSAGE.to_string());
+        }
+    }
+    Ok(held)
+}
+
+/// Which of `ids` (records of `table`) `viewer` may read, as the model service reads them for
+/// them: none of a table they may not read at all.
+async fn readable(
+    service: &PgService,
+    viewer: &InteractionProps,
+    table: &str,
+    ids: &[String],
+) -> Result<HashSet<Uuid>, String> {
+    let ids: Vec<String> = ids
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+        .collect::<BTreeSet<Uuid>>()
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    let Some(descriptor) = find_table(table) else {
+        return Ok(HashSet::new());
+    };
+    let mut kept = HashSet::new();
+    for chunk in ids.chunks(RECORDS_PER_READ) {
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": chunk }),
+        );
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let limit = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
+        match service
+            .find_by(
+                descriptor,
+                query,
+                Some(&select),
+                None,
+                0,
+                limit,
+                viewer,
+                false,
+            )
+            .await
+        {
+            Ok(found) => kept.extend(found.rows.iter().filter_map(|row| row_uuid(row.get("_id")))),
+            Err(error) if is_refusal(&error) => return Ok(HashSet::new()),
+            Err(error) => {
+                tracing::warn!(%error, table, "the records a viewer may read were not read");
+                return Err(EVIDENCE_NOT_LOADED_MESSAGE.to_string());
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// Whether the model service refused the read itself: the viewer may not read the table.
+fn is_refusal(error: &DbError) -> bool {
+    matches!(
+        error,
+        DbError::NotAuthorized(_)
+            | DbError::Forbidden(_)
+            | DbError::NotAuthenticated(_)
+            | DbError::PaymentRequired(_)
+            | DbError::SsoRequired(_)
+    )
+}
+
+#[cfg(test)]
+#[path = "evidence_for_viewer_tests.rs"]
+mod reads_for_others;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask_ai::tools::read_permissions_of;
+    use crate::investigation_report::is_rerunnable_evidence_tool;
+    use crate::setup_actions::holds_any_of;
+    use crate::toolbox::build_all_tool_metadata;
+    use ou_db_pg::{HeldPermissions, UserPermission, UserTenantAccessPermission};
+
+    const PROJECT: &str = "a1111111-1111-4111-8111-111111111111";
+
+    fn held(permissions: Vec<UserPermission>) -> HeldPermissions {
+        let mut props = InteractionProps::for_user("user", Some(PROJECT.to_owned()));
+        props.user_tenant_access_permission.insert(
+            PROJECT.to_owned(),
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        RbacEngine::held_permissions_for(&props, Some(PROJECT))
+    }
+
+    #[test]
+    fn every_tool_whose_evidence_is_loaded_again_is_held_to_its_viewer() {
+        let rerun: BTreeSet<String> = build_all_tool_metadata()
+            .into_iter()
+            .map(|tool| tool.name)
+            .filter(|name| is_rerunnable_evidence_tool(name))
+            .collect();
+        let held: BTreeSet<String> = HOLDINGS
+            .iter()
+            .flat_map(|holding| holding.tools.iter().map(|tool| (*tool).to_string()))
+            .collect();
+        assert_eq!(rerun, held);
+        // Each tool is held once, and every table it names is one this server knows.
+        assert_eq!(
+            HOLDINGS
+                .iter()
+                .map(|holding| holding.tools.len())
+                .sum::<usize>(),
+            held.len()
+        );
+        for holding in HOLDINGS {
+            assert!(!holding.reads.is_empty(), "{:?}", holding.tools);
+            for reads in holding.reads {
+                let tables: Vec<&str> = match *reads {
+                    Reads::Table(table) => vec![table],
+                    Reads::AnyTable(tables) => tables.to_vec(),
+                    Reads::AnyOf(_) | Reads::Signal => Vec::new(),
+                    Reads::ResourceType => RESOURCE_TABLES.to_vec(),
+                };
+                for table in tables {
+                    assert!(read_permissions_of(table).is_some(), "{table}");
+                }
+            }
+            for table in holding.telemetry {
+                assert!(ou_schema_ir::find_ch_table(table).is_some(), "{table}");
+            }
+        }
+    }
+
+    /// Whether `reads` admits someone who holds `permissions`, for what `args` ask.
+    fn admits(reads: Reads, permissions: Vec<UserPermission>, args: &Map<String, Value>) -> bool {
+        let held = held(permissions);
+        reads
+            .permissions(args)
+            .is_none_or(|group| holds_any_of(&held, &group))
+    }
+
+    #[test]
+    fn the_gate_asks_for_one_permission_and_refuses_a_block_on_any() {
+        let none = Map::new();
+        let monitors = Reads::Table("Monitor");
+        assert!(admits(
+            monitors,
+            vec![UserPermission::allow("ReadProjectMonitor")],
+            &none
+        ));
+        // Granted on some labels only: admitted, the rows are held to them afterwards.
+        assert!(admits(
+            monitors,
+            vec![UserPermission::allow("ReadProjectMonitor")
+                .with_labels(vec![Uuid::new_v4().to_string()])],
+            &none
+        ));
+        assert!(!admits(
+            monitors,
+            vec![UserPermission::allow("ReadProjectIncident")],
+            &none
+        ));
+        // A team's block on one of the permissions, even on one label, refuses the tool.
+        let block = UserPermission {
+            is_block_permission: true,
+            label_ids: vec![Uuid::new_v4().to_string()],
+            ..UserPermission::allow("ReadProjectMonitor")
+        };
+        assert!(!admits(
+            monitors,
+            vec![UserPermission::allow("ProjectMember"), block],
+            &none
+        ));
+        // Logs, traces or metrics, as the arguments' signal names.
+        let logs: Map<String, Value> = [("signal".to_string(), json!("logs"))]
+            .into_iter()
+            .collect();
+        let log_reader = || vec![UserPermission::allow("ReadTelemetryServiceLog")];
+        assert!(admits(Reads::Signal, log_reader(), &logs));
+        assert!(!admits(Reads::Signal, log_reader(), &none));
+        assert!(admits(
+            Reads::AnyOf(SETUP_HEALTH_READERS),
+            vec![UserPermission::allow("Viewer")],
+            &none
+        ));
+        // A kind of resource there is not is the read's own to refuse, whoever asks.
+        let of_kind = |kind: &str| Map::from_iter([("resourceType".to_string(), json!(kind))]);
+        assert!(admits(
+            Reads::ResourceType,
+            Vec::new(),
+            &of_kind("Mainframe")
+        ));
+        assert!(!admits(Reads::ResourceType, Vec::new(), &of_kind("Host")));
+    }
+}

@@ -51,22 +51,24 @@ Den som drifter sonden, slår på opptak der sonden kjører: dashbordet kan ikke
 | Vertsnettverk | Lar sonden se vertens egne grensesnitt, og en speilet port. Uten det ser sonden bare containerens nettverk. |
 | Capabilityen `NET_RAW` | Lar tcpdump ta opp. Docker gir den som standard. Kubernetes' Pod Security-standard «restricted» fjerner den, så legg den til. |
 
+Det offisielle sonde-imaget kjører som en annen bruker enn root (`65532`) og gir `NET_RAW` videre til `tcpdump`, så containeren trenger ikke root. Med en Docker-utgivelse før 26 utelater du `no-new-privileges`: den holder capabilityen unna alle andre brukere enn root.
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ Fyll ut **Vert eller nettverk**, **Port** og **Protokoll** for å avgrense oppta
 
 ### Sjekk grensene
 
-**Flere felt** inneholder **Varighet**, **Pakkegrense** og **Grense for filstørrelse (MB)**. Sammendraget sier når opptaket stopper: `Stopper etter 1 minutt, 100 000 pakker eller 10 MB, det som kommer først.`
+**Flere felt** inneholder **Varighet**, **Pakkegrense** og **Grense for filstørrelse (MB)**. Sammendraget sier når opptaket stopper: «Stopper etter 1 minutt, 100 000 pakker eller 10 MB, det som kommer først.»
 
 ### Klikk Start opptak
 
@@ -188,10 +190,10 @@ Et filter du skriver selv, er én linje på høyst 500 tegn, laget av bokstaver,
 
 | Tillatelse | Lar en person | Hvem har den som standard |
 | --- | --- | --- |
-| **Start Packet Capture** | Starte opptak, og stoppe dem | Prosjekteier, Prosjektadministrator |
-| **Download Packet Capture** | Laste ned opptaksfiler | Prosjekteier, Prosjektadministrator |
-| **Delete Packet Capture** | Slette opptak og filene deres | Prosjekteier, Prosjektadministrator |
-| **Read Packet Capture** | Se opptak: når de kjørte, på hvilken sonde og med hvilket filter | Prosjekteier, Prosjektadministrator, Prosjektmedlem, Leser |
+| **Start Packet Capture** | Starte opptak, og stoppe dem | Prosjekteier, Prosjektadministrator, Nettverksadministrator |
+| **Download Packet Capture** | Laste ned opptaksfiler | Prosjekteier, Prosjektadministrator, Nettverksadministrator |
+| **Delete Packet Capture** | Slette opptak og filene deres | Prosjekteier, Prosjektadministrator, Nettverksadministrator |
+| **Read Packet Capture** | Se opptak: når de kjørte, på hvilken sonde og med hvilket filter | Prosjekteier, Prosjektadministrator, Prosjektmedlem, Leser, Nettverksadministrator, Nettverksmedlem, Nettverksleser |
 
 For å gi et team **Start Packet Capture** eller **Download Packet Capture** åpner du det under **Innstillinger → Team** og legger til tillatelsen på siden **Tillatelser**. Se [Tillatelser](/docs/permissions/index).
 
@@ -209,6 +211,8 @@ Sonden kjører uten `PROBE_PACKET_CAPTURE_ENABLED=true`. Start den på nytt med 
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump kunne ikke åpne grensesnittet. Gi sondens container capabilityen `NET_RAW`: `--cap-add NET_RAW` med Docker, `cap_add` med Docker Compose, `securityContext.capabilities.add` med Kubernetes.
+
+Hvis containeren har capabilityen og opptaket likevel mislykkes, når ikke capabilityen frem til sonden: imaget er eldre enn utgivelse 18.8, eller `no-new-privileges` holder den ute med en Docker-utgivelse før 26. Oppdater imaget og utelat `no-new-privileges`, eller kjør også containeren som root (`--user root` med Docker, `user: root` med Docker Compose, `securityContext.runAsUser: 0` med Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

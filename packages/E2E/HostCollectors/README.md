@@ -19,7 +19,7 @@ npm run test-host-collectors-ui
 
 `Fixture/server.js` bundles the production layouts and pages with esbuild, serves them with the
 same Tailwind build, `tailwind.config`, `Theme.css` and Inter production uses, and listens on
-`127.0.0.1:4371` (`HOST_COLLECTORS_FIXTURE_PORT`). No Docker, no database, no sign-in. Only the
+`127.0.0.1:4372` (`HOST_COLLECTORS_FIXTURE_PORT`). No Docker, no database, no sign-in. Only the
 `ModelAPI` / `API` data boundary and the signed-in user are replaced, and a save of a config's
 YAML is checked by the real `HostCollectorConfigPolicy`, as the server checks it, so a refused
 save shows the server's own words. A count (the hosts that run a config, those it failed on,
@@ -43,8 +43,10 @@ Picked with query parameters:
 
 `window.__hostCollectorsFixture.register(name, osType)` is the one command running on a host:
 its collector registers, as a new host or, for a host of that name, handing that host over.
+`report(name)` is that host's first data arriving (its `lastSeenAt` now, its config started), and
+`failConfig(name)` the config OneUptime sent it not starting.
 The spec installs Playwright's clock before the page loads and moves it on by the last step's
-5 seconds to see the page look again.
+5 seconds to see the page look again, or by minutes to see what the step says when a stage is late.
 
 What the pages send is recorded on `window.__hostCollectorsFixture` (`creates`, `updates`,
 `deletes`) with every read and `unhandled` for anything the fixture does not model; the spec

@@ -171,9 +171,16 @@ describe("Create Team asks the Access question Create API Key asks", () => {
       path.join("Components", "Permission", "RoleAccess.ts"),
     ]);
 
+    /*
+     * Match the removed ApiKey/ApiKeyAccess module with a word boundary so
+     * unrelated modules whose names start with ApiKeyAccess (such as
+     * ApiKey/ApiKeyAccessSummary for the table's Access column) are not
+     * mistaken for the old Create API Key helper.
+     */
+    const oldApiKeyAccessHelper: RegExp = /\bApiKey\/ApiKeyAccess\b/;
     const importingTheOldHelper: Array<string> = listSources().filter(
       (file: string): boolean => {
-        return readSource(file).includes("ApiKey/ApiKeyAccess");
+        return oldApiKeyAccessHelper.test(readSource(file));
       },
     );
 

@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-연결 문자열은 `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` 입니다. OneUptime은 `pg_class`, `pg_stat_user_tables`, `pg_attribute` 를 읽습니다. 삽입, 업데이트, 삭제 카운터가 움직이면 테이블이 바뀐 것이고, 스캔 카운터가 움직이면 테이블이 읽힌 것입니다.
+PostgreSQL 10 이상이 필요합니다. 연결 문자열은 `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` 입니다. OneUptime은 `pg_class`, `pg_stat_user_tables`, `pg_attribute` 를 읽습니다. 삽입, 업데이트, 삭제 카운터가 움직이면 테이블이 바뀐 것이고, 스캔 카운터가 움직이면 테이블이 읽힌 것입니다.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` 가 있으면 OneUptime이 수집과 수집 사이의 쓰기와 읽기를 볼 수 있습니다. 없더라도 `information_schema.TABLES` 로 각 테이블이 마지막으로 바뀐 시점은 알 수 있습니다. 데이터베이스를 지정하면 그 데이터베이스만 지켜보고, 비워 두고 `orders.*` 대신 `*.*` 에 권한을 부여하면 서버 자체 데이터베이스를 제외한, 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다.
+MySQL 5.7 이상 또는 MariaDB 10.1 이상이 필요합니다. `performance_schema` 가 있으면 OneUptime이 수집과 수집 사이의 쓰기와 읽기를 볼 수 있습니다. 없더라도 `information_schema.TABLES` 로 각 테이블이 마지막으로 바뀐 시점은 알 수 있습니다. 데이터베이스를 지정하면 그 데이터베이스만 지켜보고, 비워 두고 `orders.*` 대신 `*.*` 에 권한을 부여하면 서버 자체 데이터베이스를 제외한, 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle은 Oracle 클라이언트를 설치하지 않고 자체 프로토콜로 읽습니다: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. 로그인은 읽을 수 있는 테이블만 봅니다. 모니터링할 각 테이블에 `READ`를 부여하세요. 쿼리는 할 수 있지만 잠그거나 변경할 수는 없습니다. `SELECT_CATALOG_ROLE`로 OneUptime은 모든 테이블의 크기를 읽고, `ALL_TAB_MODIFICATIONS`는 각 테이블의 마지막 통계 이후의 삽입, 업데이트, 삭제와 마지막 변경 시각을 제공합니다.
+Oracle Database 12.1 이상이 필요합니다. Oracle은 Oracle 클라이언트를 설치하지 않고 자체 프로토콜로 읽습니다: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. 로그인은 읽을 수 있는 테이블만 봅니다. 모니터링할 각 테이블에 `READ`를 부여하세요. 쿼리는 할 수 있지만 잠그거나 변경할 수는 없습니다. `SELECT_CATALOG_ROLE`로 OneUptime은 모든 테이블의 크기를 읽고, `ALL_TAB_MODIFICATIONS`는 각 테이블의 마지막 통계 이후의 삽입, 업데이트, 삭제와 마지막 변경 시각을 제공합니다.
 @tab Amazon Athena
 하나의 Glue 데이터베이스가 하나의 데이터베이스입니다. 테이블과 뷰, 그 열과 통계, 각 Iceberg 테이블의 마지막 커밋은 Glue Data Catalog API에서 읽으며, 데이터는 읽지 않고 비용도 들지 않습니다. 검사는 지정한 워크그룹에서 Athena 쿼리로 실행됩니다. `glue:GetDatabase`와 `glue:GetTables`를 호출할 수 있고, 검사를 위해 테이블 데이터에 대한 읽기 권한으로 워크그룹에서 Athena 쿼리를 실행할 수 있는 IAM 사용자 또는 역할의 키로 연결하세요:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB는 자체 드라이버로 읽습니다: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` 또는 레플리카 세트의 호스트를 지정한 `mongodb://`. 경로에 데이터베이스가 있으면 그 데이터베이스만 모니터링합니다. 없으면 로그인이 읽을 수 있는 모든 데이터베이스를 모니터링하며, `readAnyDatabase` 대신 `{ role: "read", db: "orders" }`를 부여하면 하나로 제한됩니다. 각 컬렉션의 문서, 크기, 쓰기는 `$collStats`에서, 마지막으로 문서를 받은 시각은 가장 최신 `_id`에서 가져옵니다. 필드는 검증기의 JSON 스키마에서, 없으면 가장 최신 문서 100개의 필드 이름과 유형에서 가져오며, 데이터베이스 안에서 계산되므로 어떤 값도 밖으로 나가지 않습니다. 문서는 세컨더리가 있으면 세컨더리에서 읽고, 사용자 지정 검사는 JSON 형식의 집계 파이프라인입니다.
+MongoDB 4.4 이상이 필요합니다. MongoDB는 자체 드라이버로 읽습니다: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` 또는 레플리카 세트의 호스트를 지정한 `mongodb://`. 경로에 데이터베이스가 있으면 그 데이터베이스만 모니터링합니다. 없으면 로그인이 읽을 수 있는 모든 데이터베이스를 모니터링하며, `readAnyDatabase` 대신 `{ role: "read", db: "orders" }`를 부여하면 하나로 제한됩니다. 각 컬렉션의 문서, 크기, 쓰기는 `$collStats`에서, 마지막으로 문서를 받은 시각은 가장 최신 `_id`에서 가져옵니다. 필드는 검증기의 JSON 스키마에서, 없으면 가장 최신 문서 100개의 필드 이름과 유형에서 가져오며, 데이터베이스 안에서 계산되므로 어떤 값도 밖으로 나가지 않습니다. 문서는 세컨더리가 있으면 세컨더리에서 읽고, 사용자 지정 검사는 JSON 형식의 집계 파이프라인입니다.
 @tab Microsoft Dataverse
 OneUptime은 앱으로 환경에 로그인합니다. Microsoft Entra ID에 앱을 등록하고 클라이언트 시크릿을 만듭니다. 그런 다음 그 앱을 애플리케이션 사용자로 환경에 추가합니다: Power Platform admin center에서 환경을 열고 **Settings** > **Users + permissions** > **Application users** > **New app user** 를 선택합니다. 감시할 테이블을 읽을 수 있는 보안 역할을 부여하세요.
 
@@ -161,6 +161,20 @@ Web API는 5분마다 각 테이블의 정의, 행 수, 가장 최신 `modifiedo
 검사는 환경의 TDS 엔드포인트(포트 1433 또는 5558)에서 같은 앱으로 로그인해 읽기 전용 SQL로 실행됩니다. TDS 엔드포인트는 관리자가 끄지 않았다면 켜져 있습니다. TDS 엔드포인트에 사용자 수준 액세스 제어가 켜져 있으면, 앱의 역할에 **Allow user to access TDS endpoint** 권한이 필요합니다. 이 SQL은 정규식, `WITH`, 샘플링을 지원하지 않으므로 Dataverse의 검사는 모든 행을 읽습니다.
 :::
 
+## PostgreSQL, Redshift, MySQL로의 TLS
+
+OneUptime이 TLS를 쓰는지, 무엇을 확인하는지는 연결 문자열이 정합니다. PostgreSQL이나 Redshift 문자열이 TLS를 요구하면 OneUptime은 언제나 인증서와 거기에 적힌 호스트를 확인합니다. 그래서 `psql`과 달리 `sslmode=require`는 `sslmode=verify-full`만큼 엄격합니다.
+
+| PostgreSQL과 Redshift | MySQL과 MariaDB | 하는 일 |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` 또는 `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | TLS로 연결하며, 인증서를 신뢰할 수 있고 연결 문자열의 호스트가 적힌 데이터베이스에만 연결합니다. |
+| | `ssl-mode=VERIFY_CA`와 `ssl-ca` | TLS로 연결하며, `ssl-ca`의 기관이 서명한 인증서를 가진 데이터베이스에만 연결합니다. 인증서에 어떤 호스트가 적혀 있는지는 따지지 않습니다. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | TLS로 연결하고 어떤 인증서든 받아들입니다. OneUptime과 데이터베이스 사이에 있는 누군가가 비밀번호와 데이터를 읽을 수 있으므로, 신뢰하는 네트워크에서만 사용하세요. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | TLS 없이 연결합니다. |
+| 위의 어느 것도 없음 | 위의 어느 것도 없음 | 데이터베이스가 TLS를 제공하면 어떤 인증서로든 TLS를 사용하고, 그렇지 않으면 TLS 없이 연결합니다. |
+
+공개 인증 기관이 서명한 인증서는 신뢰됩니다. 자체 기관이 서명한 인증서라면 프로브를 통해 연결하고, 그 기관의 인증서가 담긴 파일을 프로브에서의 경로로 지정하세요. PostgreSQL이나 Redshift 문자열에는 `sslrootcert=/path/to/ca.pem`을, MySQL 문자열에는 `ssl-ca=/path/to/ca.pem`을 추가합니다. OneUptime을 직접 운영한다면 대신 모든 연결에 대해 한 번에 [자체 인증 기관을 신뢰하게](/docs/self-hosted/private-network-access#자체-인증-기관-신뢰하기) 할 수 있습니다.
+
 ## 읽는 항목과 주기
 
 | 항목 | 시점 |
@@ -177,7 +191,7 @@ Web API는 5분마다 각 테이블의 정의, 행 수, 가장 최신 `modifiedo
 
 - **세부 정보 편집** 은 이름을 바꿉니다. 데이터 보안에도 같은 이름이 표시됩니다.
 - **연결 변경** 은 새 로그인, 다른 프로브 또는 Database Agent를 지정합니다. 저장된 연결 문자열은 다시 표시되지 않으므로, 유지하려면 필드를 비워 두세요. 데이터베이스를 Database Agent로 옮기면 저장된 연결 문자열이 삭제됩니다. 단, 데이터 보안이 그 연결 문자열로 데이터베이스의 콘텐츠를 샘플링하는 경우에는 삭제되지 않습니다.
-- **개요** 의 **감시 중지** 는 한동안 읽기를 멈추고 테이블과 그 기록을 유지합니다. **다시 감시** 로 다시 시작합니다.
+- **개요** 의 **감시 중지** 는 한동안 읽기를 멈추고 테이블과 그 기록을 유지합니다. **다시 감시** 로 다시 시작합니다. 다시 읽을 때까지 그 테이블은 최신성 대신 **감시 안 함** 으로 표시됩니다. 어느 테이블도 지연된 것으로 보지 않으며, 데이터 제품은 나머지 테이블로 판단합니다.
 - **데이터 관측 가능성에서 제거** 는 읽기를 멈추고 테이블, 그 검사, 그 기록을 지웁니다. 데이터 보안은 데이터베이스와 그 연결, 스캔에서 찾은 내용을 유지하며, 데이터베이스는 **연결할 수 있는 데이터베이스** 에 다시 표시됩니다.
 - **데이터베이스 삭제** 는 데이터 옵저버빌리티와 데이터 보안이 보관하는 내용과 함께 데이터베이스를 OneUptime에서 삭제합니다. 확인 창에 삭제되는 항목이 먼저 나열됩니다.
 

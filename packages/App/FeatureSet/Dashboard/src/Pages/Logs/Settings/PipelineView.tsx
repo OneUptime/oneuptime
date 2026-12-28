@@ -20,6 +20,7 @@ import LogPipelineProcessor from "Common/Models/DatabaseModels/LogPipelineProces
 import FilterQueryBuilder from "../../../Components/FilterQueryBuilder/FilterQueryBuilder";
 import LogFilterConfig from "../../../Components/FilterQueryBuilder/LogFilterConfig";
 import ProcessorForm from "../../../Components/LogPipeline/ProcessorForm";
+import NAMED_ATTRIBUTE_GUIDE from "../../../Components/Telemetry/NamedAttributeGuide";
 import React, {
   Fragment,
   FunctionComponent,
@@ -29,6 +30,8 @@ import React, {
 
 const processorsDocMarkdown: string = `
 Processors are the steps this pipeline runs on every log it matches, in order, each on what the one before it left. Drag a processor to change its place, and turn one off to skip it without deleting it.
+
+${NAMED_ATTRIBUTE_GUIDE}
 
 ## Grok Parser
 

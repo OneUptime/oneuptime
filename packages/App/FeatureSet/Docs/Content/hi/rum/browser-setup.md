@@ -166,7 +166,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 | --- | --- |
 | **अनुमत ऑरिजिन** | अनुरोध केवल इन ओरिजिन से स्वीकार होते हैं, हर एक अपनी स्कीम और पोर्ट (यदि हो) के साथ। होस्ट एक `*.` वाइल्डकार्ड से शुरू हो सकता है: `https://*.example.com` में `example.com` के सभी सबडोमेन आते हैं, लेकिन खुद `example.com` नहीं। |
 | **प्रति मिनट अनुरोध सीमा** | कुंजी इस्तेमाल करने वाले सभी विज़िटर के लिए एक ही सीमा: जब तक आप अपनी सीमा तय न करें, प्रति मिनट 6000 अनुरोध। |
-| **पिन किया गया सेवा नाम** | कुंजी जो कुछ भी लिखती है उस पर `service.name` लागू करता है, ताकि कोई कॉपी केवल उसी एक एप्लिकेशन में लिख सके। |
+| **पिन किया गया सेवा नाम** | कुंजी जो कुछ भी लिखती है उस पर `service.name` लागू करता है, ताकि कोई कॉपी केवल उसी एक एप्लिकेशन में लिख सके। सेशन रीप्ले और प्रोडक्ट एनालिटिक्स इवेंट केवल तभी लिए जाते हैं जब रिकॉर्डर का `appIdentifier` यही नाम हो। |
 | **इस समय समाप्त होता है** | इस तारीख के बाद कुंजी स्वीकार नहीं होती। |
 | **सक्षम** | लीक हुई कुंजी को तुरंत रोकने के लिए इसे बंद करें। |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-इन्हें उसी `resource` ऑब्जेक्ट से बनाएँ, ताकि इनके लॉग और मेट्रिक्स भी उसी एप्लिकेशन के तहत दर्ज हों।
+इन्हें उसी `resource` ऑब्जेक्ट से बनाएँ, ताकि इनके लॉग और मेट्रिक्स भी उसी एप्लिकेशन के तहत दर्ज हों। `temporalityPreference` से हर एक्सपोर्ट में वही होता है जो पिछले एक्सपोर्ट के बाद मापा गया, इसलिए हर माप एक ही बार भेजा जाता है।
 
 लॉग पाइपलाइन सिर्फ़ वे रिकॉर्ड भेजती है जो आपका कोड लिखता है, इसलिए जहाँ भी जानने लायक कुछ हो, वहाँ एक रिकॉर्ड लिखें:
 

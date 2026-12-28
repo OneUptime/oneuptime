@@ -87,8 +87,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Elke job labelt zijn reeksen met `scrape_endpoint: <endpoint>`**, zodat OneUptime weet van welke objecten een batch de volledige lijst is: zo verdwijnt een verwijderd object uit de inventaris. Laat de labels zoals ze worden geleverd.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **De latentie per volume en per host houdt drie dimensies** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); een regel in `metric_relabel_configs` laat de uitsplitsing naar QoS, wachtrij, SAN en servicetijd vallen, die het aantal reeksen van een grote array vermenigvuldigt. De uitsplitsing voor de hele array blijft behouden.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **Geen `send_batch_max_size`.** OneUptime bouwt de inventaris opnieuw op uit één volledige uitlezing, dus de processor `batch` splitst er nooit een.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **Geen bovengrens voor batchgrootte (`max_size: 0`).** OneUptime bouwt de inventaris opnieuw op uit één volledige uitlezing, dus `sending_queue.batch` van de exporter splitst er nooit een.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "Dit is de volledige `otel-collector-config.yaml` die de agent draait; het `.env`-bestand levert de waarden `${env:...}`:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

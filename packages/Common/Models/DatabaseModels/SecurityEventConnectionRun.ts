@@ -7,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -23,7 +21,6 @@ import {
   SecurityEventConnectionRunStatus,
   SecurityEventConnectionRunType,
 } from "../../Types/SecurityEvent/Connectors/SecurityEventConnectionDiagnostics";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -43,8 +40,15 @@ const readPermissions: Array<Permission> = [
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/security-event-connection-run"))
-@Entity({ name: "SecurityEventConnectionRun" })
-@Index(["projectId", "securityEventConnectionId", "createdAt"])
+/*
+ * The runs still in flight (SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES),
+ * by connection, then by when each was last written (#12204). Every minute
+ * the stale-run sweep reads every project's runs in flight last written
+ * over 20 minutes ago, and every enqueue, and every connection test's
+ * schedule check, reads its connection's run in flight. Partial: a run
+ * leaves it when it ends, so the reads cost a few rows however many runs
+ * the table keeps.
+ */
 @TableMetadata({
   tableName: "SecurityEventConnectionRun",
   singularName: "Security Event Connection Run",
@@ -69,33 +73,15 @@ export default class SecurityEventConnectionRun extends BaseModel {
     description: "Project for this run.",
     required: true,
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Project ID",
     description: "ID of the project for this run.",
     required: true,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -108,33 +94,15 @@ export default class SecurityEventConnectionRun extends BaseModel {
     description: "Connection for this run.",
     required: true,
   })
-  @ManyToOne(
-    () => {
-      return SecurityEventConnection;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityEventConnectionId" })
   public securityEventConnection?: SecurityEventConnection = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Connection ID",
     description: "ID of the connection for this run.",
     required: true,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityEventConnectionId?: ObjectID = undefined;
 
@@ -147,33 +115,15 @@ export default class SecurityEventConnectionRun extends BaseModel {
     description: "The user who requested this run, when it was on demand.",
     required: false,
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "requestedByUserId" })
   public requestedByUser?: User = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Requested By ID",
     description: "ID of the user who requested this run.",
     required: false,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public requestedByUserId?: ObjectID = undefined;
 
@@ -185,11 +135,6 @@ export default class SecurityEventConnectionRun extends BaseModel {
     description: "Operation of this connection run.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public type?: SecurityEventConnectionRunType = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -199,11 +144,6 @@ export default class SecurityEventConnectionRun extends BaseModel {
     title: "Status",
     description: "Status of this connection run.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public status?: SecurityEventConnectionRunStatus = undefined;
 
@@ -215,7 +155,6 @@ export default class SecurityEventConnectionRun extends BaseModel {
     description: "When this run started.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public startedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -226,7 +165,6 @@ export default class SecurityEventConnectionRun extends BaseModel {
     description: "When this run completed.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public completedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -237,7 +175,6 @@ export default class SecurityEventConnectionRun extends BaseModel {
     description:
       "Validated operation and selected time range. Contains no credentials.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public request?: JSONObject = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -248,7 +185,6 @@ export default class SecurityEventConnectionRun extends BaseModel {
     description:
       "Counts, requested time range, checks and a bounded preview of records.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public result?: JSONObject = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -258,6 +194,5 @@ export default class SecurityEventConnectionRun extends BaseModel {
     title: "Error",
     description: "The run failure with credentials redacted.",
   })
-  @Column({ type: ColumnType.VeryLongText, nullable: true })
   public error?: string = undefined;
 }

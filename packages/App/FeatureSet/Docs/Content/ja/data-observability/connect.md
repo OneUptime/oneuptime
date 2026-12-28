@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-接続文字列は `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` です。OneUptime は `pg_class`、`pg_stat_user_tables`、`pg_attribute` を読み取ります: 挿入、更新、削除のカウンターが動いたときにテーブルが変更されたとみなし、スキャンのカウンターが動いたときに読み取られたとみなします。
+PostgreSQL 10 以降が必要です。接続文字列は `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` です。OneUptime は `pg_class`、`pg_stat_user_tables`、`pg_attribute` を読み取ります: 挿入、更新、削除のカウンターが動いたときにテーブルが変更されたとみなし、スキャンのカウンターが動いたときに読み取られたとみなします。
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` があれば、OneUptime は収集と収集の間の書き込みと読み取りを把握できます。ない場合でも、 `information_schema.TABLES` から各テーブルが最後に変更された日時はわかります。データベースを指定するとそのデータベースだけを監視し、省略して `orders.*` の代わりに `*.*` に権限を付与すると、サーバー固有のデータベースを除く、ログインが読み取れるすべてのデータベースを監視します。
+MySQL 5.7 以降または MariaDB 10.1 以降が必要です。`performance_schema` があれば、OneUptime は収集と収集の間の書き込みと読み取りを把握できます。ない場合でも、 `information_schema.TABLES` から各テーブルが最後に変更された日時はわかります。データベースを指定するとそのデータベースだけを監視し、省略して `orders.*` の代わりに `*.*` に権限を付与すると、サーバー固有のデータベースを除く、ログインが読み取れるすべてのデータベースを監視します。
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle は Oracle クライアントをインストールせずに独自のプロトコルで読み取ります: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`。ログインは読み取り可能なテーブルだけを参照できます。監視する各テーブルに `READ` を付与してください。クエリはできますが、ロックや変更はできません。`SELECT_CATALOG_ROLE` で OneUptime は各テーブルのサイズを読み取り、`ALL_TAB_MODIFICATIONS` は各テーブルの最後の統計以降の挿入、更新、削除と、最後に変更された時刻を示します。
+Oracle Database 12.1 以降が必要です。Oracle は Oracle クライアントをインストールせずに独自のプロトコルで読み取ります: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`。ログインは読み取り可能なテーブルだけを参照できます。監視する各テーブルに `READ` を付与してください。クエリはできますが、ロックや変更はできません。`SELECT_CATALOG_ROLE` で OneUptime は各テーブルのサイズを読み取り、`ALL_TAB_MODIFICATIONS` は各テーブルの最後の統計以降の挿入、更新、削除と、最後に変更された時刻を示します。
 @tab Amazon Athena
 1 つの Glue データベースが 1 つのデータベースです。テーブルとビュー、その列と統計、各 Iceberg テーブルの最後のコミットは Glue Data Catalog の API から読み取り、データは読まず、費用もかかりません。チェックは指定したワークグループで Athena クエリとして実行されます。`glue:GetDatabase` と `glue:GetTables` を呼び出せ、チェックのためにテーブルのデータへの読み取りアクセスを持ってワークグループで Athena クエリを実行できる IAM ユーザーまたはロールのキーで接続します:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB は独自のドライバーで読み取ります: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`、またはレプリカセットのホストを指定した `mongodb://`。パスにデータベースがあれば、監視するのはそのデータベースだけです。ない場合はログインが読み取れるすべてのデータベースを監視し、`readAnyDatabase` の代わりに `{ role: "read", db: "orders" }` を付与するとひとつに限定できます。各コレクションのドキュメント、サイズ、書き込みは `$collStats` から、最後にドキュメントを受け取った時刻は最新の `_id` から取得します。フィールドはバリデーターの JSON スキーマから、ない場合は最新の 100 件のドキュメントのフィールド名と型から取得します。これらはデータベース内で算出されるため、値が外に出ることはありません。ドキュメントはセカンダリがあればセカンダリで読み取り、カスタムチェックは JSON 形式の集計パイプラインです。
+MongoDB 4.4 以降が必要です。MongoDB は独自のドライバーで読み取ります: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`、またはレプリカセットのホストを指定した `mongodb://`。パスにデータベースがあれば、監視するのはそのデータベースだけです。ない場合はログインが読み取れるすべてのデータベースを監視し、`readAnyDatabase` の代わりに `{ role: "read", db: "orders" }` を付与するとひとつに限定できます。各コレクションのドキュメント、サイズ、書き込みは `$collStats` から、最後にドキュメントを受け取った時刻は最新の `_id` から取得します。フィールドはバリデーターの JSON スキーマから、ない場合は最新の 100 件のドキュメントのフィールド名と型から取得します。これらはデータベース内で算出されるため、値が外に出ることはありません。ドキュメントはセカンダリがあればセカンダリで読み取り、カスタムチェックは JSON 形式の集計パイプラインです。
 @tab Microsoft Dataverse
 OneUptime はアプリとして環境にサインインします。Microsoft Entra ID でアプリを登録し、クライアントシークレットを作成します。次に、そのアプリをアプリケーションユーザーとして環境に追加します: Power Platform admin center で環境を開き、**Settings** > **Users + permissions** > **Application users** > **New app user** を選びます。監視するテーブルを読み取れるセキュリティロールを割り当ててください。
 
@@ -161,6 +161,20 @@ Web API は 5 分ごとに、各テーブルの定義、行数、最新の `modi
 チェックは、同じアプリとしてサインインし、環境の TDS エンドポイント (ポート 1433 または 5558) で読み取り専用の SQL として実行されます。TDS エンドポイントは、管理者がオフにしていない限りオンです。そのエンドポイントでユーザーレベルのアクセス制御がオンになっている場合は、アプリのロールに **Allow user to access TDS endpoint** 特権が必要です。その SQL は正規表現、`WITH`、サンプリングに対応していないため、Dataverse のチェックはすべての行を読み取ります。
 :::
 
+## PostgreSQL、Redshift、MySQL への TLS
+
+OneUptime が TLS を使うかどうか、何を確認するかは、接続文字列で決まります。PostgreSQL や Redshift の文字列が TLS を求める場合、OneUptime は必ず証明書とそこに書かれたホストを確認します。そのため `psql` と違い、`sslmode=require` は `sslmode=verify-full` と同じ厳しさです。
+
+| PostgreSQL と Redshift | MySQL と MariaDB | 動作 |
+| --- | --- | --- |
+| `sslmode=require`、`sslmode=verify-ca`、`sslmode=verify-full` のいずれか | `ssl-mode=VERIFY_IDENTITY` | TLS で接続します。証明書が信頼でき、接続文字列のホストが書かれているデータベースにだけ接続します。 |
+| | `ssl-mode=VERIFY_CA` と `ssl-ca` | TLS で接続します。`ssl-ca` の認証局が署名した証明書を持つデータベースにだけ接続し、証明書のホストは問いません。 |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | TLS で接続し、どの証明書でも受け入れます。OneUptime とデータベースの間にいる誰かがパスワードやデータを読める可能性があるので、信頼できるネットワークでだけ使ってください。 |
+| `sslmode=disable` | `ssl-mode=DISABLED` | TLS なしで接続します。 |
+| どれも指定しない | どれも指定しない | データベースが TLS に対応していれば、どの証明書でも TLS を使い、対応していなければ TLS なしで接続します。 |
+
+公的な認証局が署名した証明書は信頼されます。自分の認証局が署名した証明書の場合は、プローブ経由で接続し、認証局の証明書が入ったファイルをプローブ上のパスで指定します。PostgreSQL や Redshift の文字列には `sslrootcert=/path/to/ca.pem` を、MySQL の文字列には `ssl-ca=/path/to/ca.pem` を加えます。OneUptime を自分で運用している場合は、代わりにすべての接続についてまとめて[独自の認証局を信頼する](/docs/self-hosted/private-network-access#独自の認証局を信頼する)こともできます。
+
 ## 読み取る内容と頻度
 
 | 内容 | タイミング |
@@ -177,7 +191,7 @@ Web API は 5 分ごとに、各テーブルの定義、行数、最新の `modi
 
 - **詳細を編集** で名前を変更します。データセキュリティにも同じ名前が表示されます。
 - **接続を変更** で、新しいログイン、別のプローブ、または Database Agent を指定します。保存された接続文字列は二度と表示されません。保持するにはフィールドを空のままにしてください。データベースを Database Agent に切り替えると、保存された接続文字列は削除されます。ただし、データセキュリティがその接続文字列でデータベースの内容をサンプリングしている場合は削除されません。
-- **概要** の **監視を停止** は、しばらくの間読み取りを止め、テーブルとその履歴を残します。 **監視を再開** で再開します。
+- **概要** の **監視を停止** は、しばらくの間読み取りを止め、テーブルとその履歴を残します。 **監視を再開** で再開します。 再び読み取られるまで、そのテーブルは鮮度の代わりに **監視対象外** と表示されます。どのテーブルも遅延とは見なされず、データプロダクトはほかのテーブルで判断されます。
 - **データオブザーバビリティから削除** は、読み取りを止め、テーブル、そのチェック、履歴を破棄します。データセキュリティはデータベース、その接続、スキャンで見つかった内容を保持し、データベースは **接続できるデータベース** に再び表示されます。
 - **データベースを削除** は、データオブザーバビリティとデータセキュリティが保持している内容とともに、データベースを OneUptime から削除します。確認画面には、削除されるものが先に一覧表示されます。
 

@@ -4,9 +4,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import Card from "Common/UI/Components/Card/Card";
-import MetricQueryConfigData, {
-  ChartSeries,
-} from "Common/Types/Metrics/MetricQueryConfigData";
+import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import React, {
   Fragment,
@@ -22,7 +20,6 @@ import API from "Common/UI/Utils/API/API";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
-import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
 import KubernetesOverviewTab, {
@@ -45,6 +42,13 @@ import KubernetesResourceUtils from "../Utils/KubernetesResourceUtils";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
 } from "../Utils/KubernetesCpuUtils";
+import {
+  CONTAINER_CPU_SERIES_KEYS,
+  CONTAINER_SERIES_KEYS,
+  NODE_OF_SERIES_KEYS,
+  getContainerSeries,
+  getOneSeries,
+} from "../Utils/KubernetesMetricSeries";
 import useNodeAllocatableCpu from "../Utils/useNodeAllocatableCpu";
 import KubernetesYamlTab from "../../../Components/Kubernetes/KubernetesYamlTab";
 import StatusBadge, {
@@ -194,17 +198,6 @@ const KubernetesClusterPodDetail: FunctionComponent<
     ? { "resource.k8s.namespace.name": podNamespace }
     : {};
 
-  const getContainerSeries: (data: AggregateModel) => ChartSeries = (
-    data: AggregateModel,
-  ): ChartSeries => {
-    const attributes: Record<string, unknown> =
-      (data["attributes"] as Record<string, unknown>) || {};
-    const containerName: string =
-      (attributes["resource.k8s.container.name"] as string) ||
-      "Unknown Container";
-    return { title: containerName };
-  };
-
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "container_cpu",
@@ -227,9 +220,7 @@ const KubernetesClusterPodDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: CONTAINER_CPU_SERIES_KEYS,
     },
     getSeries: getContainerSeries,
     transformValue: KubernetesCpuUtils.makeCpuPercentTransform(allocatable),
@@ -257,9 +248,7 @@ const KubernetesClusterPodDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: CONTAINER_SERIES_KEYS,
     },
     getSeries: getContainerSeries,
     yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart,
@@ -287,10 +276,10 @@ const KubernetesClusterPodDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: NODE_OF_SERIES_KEYS,
     },
+    // One line, the pod's: grouped by its node only for the transform.
+    getSeries: getOneSeries(translator.translateText("CPU") || "CPU"),
     transformValue: KubernetesCpuUtils.makeCpuPercentTransform(allocatable),
   };
 
@@ -315,9 +304,6 @@ const KubernetesClusterPodDetail: FunctionComponent<
         },
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart,

@@ -16,7 +16,7 @@ En Server- / VM-monitor overvåger én maskine gennem OneUptimes infrastrukturag
 
 Agenten kører som en systemtjeneste. Hvert 30. sekund samler den en rapport og sender den til din OneUptime-URL, signeret med monitorens hemmelige nøgle. OneUptime gemmer tallene som monitorens metrikker og holder rapporten op mod monitorens kriterier.
 
-Stilhed kontrolleres for sig. Hvert minut evaluerer OneUptime igen **Er online**-kriterierne for hver Server- / VM-monitor, der ikke har rapporteret i 3 minutter eller mere, og en server, der er tavs længere, end dens kriterier tillader (som standard 3 minutter), regnes for offline. En monitor uden **Er online**-kriterium markeres aldrig som offline, blot fordi agenten er blevet tavs. Kun tid, hvor OneUptime modtog data, tæller med i den stilhed: tid, hvor OneUptime selv genstartede, blev opgraderet eller indhentede et efterslæb, tæller ikke, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
+Stilhed kontrolleres for sig. Hvert minut evaluerer OneUptime igen **Er online**-kriterierne for hver Server- / VM-monitor, der ikke har rapporteret i 3 minutter eller mere, og en server, der er tavs længere, end dens kriterier tillader (som standard 3 minutter), regnes for offline. En monitor uden **Er online**-kriterium markeres aldrig som offline, blot fordi agenten er blevet tavs. Det, de andre kriterier har åbnet, forbliver åbent imens: En hændelse om en fuld disk løses af en senere rapport, ikke af stilheden. Kun tid, hvor OneUptime modtog data, tæller med i den stilhed: tid, hvor OneUptime selv genstartede, blev opgraderet eller indhentede et efterslæb, tæller ikke, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
 
 ```mermaid title="Sådan får en Server- / VM-monitor sine data"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - En Server- / VM-monitor i dit projekt.
 - Tilladelse til at redigere monitorer. Den hemmelige nøgle og de opsætningskommandoer, der indeholder den, vises kun for dem, der kan redigere monitorer.
 - Root-adgang (Linux, macOS) eller administratoradgang (Windows) på serveren. Agenten installerer sig selv som en systemtjeneste.
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - Udgående HTTPS fra serveren til din OneUptime-URL, direkte eller gennem en HTTP-proxy.
 
 ## Forbind agenten
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-Når agenten starter, kontrollerer den den hemmelige nøgle hos OneUptime og sender sin første rapport med det samme. Så længe den ikke kan nå OneUptime, bliver den ved med at prøve: igen efter 5 sekunder og derefter dobbelt så længe hver gang, op til hvert 5. minut.
+Når agenten starter, kontrollerer den den hemmelige nøgle hos OneUptime og sender sin første rapport med det samme. Så længe den ikke kan nå OneUptime, bliver den ved med at prøve: igen efter 5 sekunder og derefter dobbelt så længe hver gang, op til cirka en gang i minuttet.
 
 ### Kontrollér, at den rapporterer
 
@@ -151,6 +152,12 @@ Kør `sudo oneuptime-infrastructure-agent status` (uden `sudo` på Windows): den
 :::
 
 ## Agentreference
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### Kommandoer
 
@@ -205,9 +212,11 @@ Hver rapport indeholder serverens værtsnavn og:
 | Belastning | Belastningsgennemsnit over 1, 5 og 15 minutter |
 | Netværk | For hver grænseflade: sendte og modtagne bytes og pakker, fejl og tabte pakker ind og ud; plus etablerede og lyttende forbindelser |
 | Vært | Styresystem, platform og version, kerneversion og arkitektur, oppetid, opstartstidspunkt, virtualisering og antal processer |
-| Processer | Hver kørende proces: navn, PID, kommando, CPU i %, hukommelse, status, tråde, bruger og starttidspunkt; en proces, hvis kommandolinje ikke kan læses, f.eks. en beskyttet Windows-proces, uden sin kommando |
+| Processer | Op til 100 processer, dem der bruger mest CPU og derefter hukommelse, og enhver anden proces, som monitorens procesfiltre navngiver: navn, PID, kommando, CPU i %, hukommelse, status, tråde, bruger og starttidspunkt; en proces, hvis kommandolinje ikke kan læses, f.eks. en beskyttet Windows-proces, uden sin kommando |
 
 Værdier, som styresystemet ikke leverer, udelades, og et kriterium for en værdi, rapporten ikke har, er ikke opfyldt: en manglende værdi er ikke 0. Monitorens fane **Metrikker** viser diagrammer over tilgængelighed, CPU, hukommelse, diskforbrug og disk-I/O, belastningsgennemsnit, swap, netværkstrafik og -fejl, forbindelser, oppetid og antal processer.
+
+På macOS deler en disks volumener dens ledige plads, så forbruget for hvert af dem, f.eks. `/`, er hele diskens. `df` tæller dér kun filerne på det ene volumen som brugt.
 
 ## Overvågningskriterier
 
@@ -229,6 +238,8 @@ Kriterier afgør, hvornår monitoren er online, forringet eller offline, og hvor
 | Serverprocessens PID | Om en proces med dette PID kører | Kører, Kører ikke |
 
 **Disksti** tager et monteringspunkt eller en enhed, f.eks. `/`, `/mnt/data`, `C:\` eller `/dev/sda1`; tomt er den `/`. Angiv `*` for at kontrollere hver disk, agenten rapporterer: hver disk, der krydser tærsklen, får sin egen advarsel, så en anden disk, der fyldes op, ikke skjules bag den førstes åbne advarsel. Store og små bogstaver og en afsluttende `/` eller `\` er ligegyldige, og en enhed står for den disk, der er monteret fra den. En sti, der ikke navngiver nogen disk, agenten rapporterer, matcher ikke. Kan agenten ikke læse serverens processer, har dens rapport ingen procesliste, og intet procesfilter matcher, hvad enten det kontrollerer, at en proces kører, eller at den ikke gør.
+
+Et procesfilter kontrollerer hver proces på serveren, ikke kun de 100, en rapport viser. Når agenten starter, og hvert 5. minut derefter, spørger den OneUptime om de navne, kommandolinjer og PID'er, som monitorens procesfiltre navngiver, og hver rapport tilføjer en proces for hver af dem, den finder blandt resten. Et filter, der er tilføjet eller ændret, siden agenten sidst spurgte, kontrollerer kun de processer, rapporten viser, indtil agenten spørger igen: en proces blandt dem kører, og om en proces uden for dem kører eller ej, vides ikke, så ingen af betingelserne er opfyldt. En agent i version 18.3.0 eller ældre spørger ikke, og en proces uden for de 100, den viser, regnes for ikke at køre: opgrader den, så hver proces kontrolleres.
 
 ### Evaluér over en periode
 
@@ -262,7 +273,7 @@ Kriterier afgør, hvornår monitoren er online, forringet eller offline, og hvor
 
 :::details Agenten rapporterer ikke
 - Kontrollér, at tjenesten kører: `sudo oneuptime-infrastructure-agent status`.
-- Læs dens log: `sudo oneuptime-infrastructure-agent logs -n 50`. En linje `Metrics successfully pushed to OneUptime server` betyder, at OneUptime har modtaget en rapport, ikke at det har accepteret den: OneUptime svarer, før det kontrollerer den hemmelige nøgle. At monitorens fane **Metrikker** viser diagrammer over serveren, viser, at det har accepteret dem.
+- Læs dens log: `sudo oneuptime-infrastructure-agent logs -n 50`. En linje `Metrics successfully pushed to OneUptime server` betyder, at OneUptime har kontrolleret den hemmelige nøgle og taget imod en rapport. Monitorens fane **Metrikker** viser diagrammer over serveren, så snart OneUptime har behandlet den.
 - Agenten kontrollerer den hemmelige nøgle, når den starter, og afslutter, hvis OneUptime afviser den, med logningen `Secret key is invalid`. Sammenlign nøglen med den på monitorens side **Indstillinger** under **Nulstil hemmelig nøgle for servermonitor**. Så længe OneUptime ikke kan nås, logger agenten `The secret key could not be verified with OneUptime yet` og prøver igen.
 - Sørg for, at serveren kan nå din OneUptime-URL over HTTPS, og at ingen firewall blokerer udgående forbindelser.
 :::

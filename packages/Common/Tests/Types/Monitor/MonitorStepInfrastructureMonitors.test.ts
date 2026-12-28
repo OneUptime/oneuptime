@@ -396,6 +396,18 @@ describe("Infrastructure MonitorStep utils", () => {
             seriesLabels: ["floating_ip_address", "project_id"],
           }),
         ).toEqual({ project_id: "4f2d" });
+
+        // What OneUptime works out for an instance.
+        expect(
+          getOpenStackFilterAttributes({
+            resourceFilters,
+            seriesLabels: [
+              "openstack.instance.id",
+              "openstack.project.id",
+              "hostname",
+            ],
+          }),
+        ).toEqual({ hostname: "compute-01", "openstack.project.id": "4f2d" });
       });
 
       test("a filter that is not text, or is only spaces, is no filter", () => {

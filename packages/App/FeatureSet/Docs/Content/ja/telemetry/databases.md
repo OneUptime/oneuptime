@@ -178,7 +178,7 @@ OneUptime が読み取るのは、Pod のメタデータ、ラベル、イメー
 
 OneUptime は 5 分ごとに、接続された各 Docker / Podman ホストのコンテナーを同じ方法でイメージにより分類し、その名前と Compose、Swarm、Testcontainers のラベルでまとめて絞り込みます。実行するコマンドで判断することはありません (後述)。1 つの Compose サービス (Compose のプロジェクトとサービスのラベルによる) や 1 つの Swarm サービスのコンテナーは、複数のメンバーを持つ 1 つのデータベースになり、そのワークロードはそのサービスです (`Compose service/<project>-<service>`、`Swarm service/<service>`)。それ以外のコンテナーは、正確な名前 (`Container/<name>`) でそれぞれ別のデータベースになるため、`redis-6379` と `redis-6380` は 2 つのままです。Testcontainers、`docker compose run` による使い捨ての実行、kubelet が Docker ノード上で実行するコンテナー (Kubernetes の検出で Pod として見つかります)、10 分未満しか動いていないコンテナーは、データベースになりません。コンテナーの経過時間は稼働時間なので、すでにそれだけ動いているコンテナーは、エージェントのインストール後の最初の実行でデータベースになります。**インスタンス** は実行中のコンテナーを数え、各コンテナーのページからはそのデータベースへリンクします (**Open database**)。同じ名前で 2 回登録されたホストは、最も最近確認された登録を通じて 1 回だけ読み取られます。
 
-エージェントは、`otel-collector-config.yaml` がそれらのラベルをコピーするようになると (`container_labels_to_metric_labels`)、各コンテナーのメトリクスと一緒にラベルを送信します。古い Docker / Podman エージェントはこれを行いません。更新してください。そうしないと、Testcontainers の実行や使い捨ての実行も含め、すべてのコンテナーがそれぞれ別のデータベースになります。
+エージェントは、`otel-collector-config.yaml` がそれらのラベルをコピーするようになると (`container_labels_to_resource_attributes`)、各コンテナーのメトリクスと一緒にラベルを送信します。古い Docker / Podman エージェントはこれを行いません。更新してください。そうしないと、Testcontainers の実行や使い捨ての実行も含め、すべてのコンテナーがそれぞれ別のデータベースになります。
 
 Kubernetes と違い、コンテナーのコマンドラインは読み取られません (シークレットを含む可能性があるため、エージェントは送信しません)。そのため、データベースイメージの長時間動くクライアントやデバッグ用のコンテナー (`sleep infinity`、`psql` や `redis-cli` のループ) は、10 分間動くとデータベースになります。不要ならアーカイブしてください。人がアーカイブしたデータベースはアーカイブされたままです。そのままにしておくと、コンテナーが停止してから 7 日後に [自動的にアーカイブ](#ライフサイクルアーカイブ保持期間) されます。
 
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI エージェント
 
-Database Agent の `docker-compose.yml` は **データベース AI エージェント** (`oneuptime-database-ai-agent` サービス、イメージ `oneuptime/resource-ai-agent:release`) も実行します。OneUptime AI がこのデータベースのインシデントやアラートを調査する間、エージェントに診断 (`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`) を依頼し、許可した場合に限り修正を適用します。修正とは、実行中のクエリを 1 つキャンセルするか、セッションを 1 つ終了することです。`db` は SQL ではありません。各コマンドは固定カタログの 1 つの操作で、エージェントがエンジン自身のドライバーを通じて、すべてのステートメントに時間制限のある読み取り専用のセッションで実行します。OneUptime AI が SQL、Redis のコマンド、MongoDB のシェルコードを書くことはなく、クエリのテキストはすべてのリテラルが `?` に置き換えられた状態で返されます。
+Database Agent の `docker-compose.yml` は **データベース AI エージェント** (`oneuptime-database-ai-agent` サービス、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) も実行します。OneUptime AI がこのデータベースのインシデントやアラートを調査する間、エージェントに診断 (`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`) を依頼し、許可した場合に限り修正を適用します。修正とは、実行中のクエリを 1 つキャンセルするか、セッションを 1 つ終了することです。`db` は SQL ではありません。各コマンドは固定カタログの 1 つの操作で、エージェントがエンジン自身のドライバーを通じて、すべてのステートメントに時間制限のある読み取り専用のセッションで実行します。OneUptime AI が SQL、Redis のコマンド、MongoDB のシェルコードを書くことはなく、クエリのテキストはすべてのリテラルが `?` に置き換えられた状態で返されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこのデータベースのインシデントやアラートを調査し、データベースの **概要** にエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - PostgreSQL、MySQL (と MariaDB、Percona Server)、Redis (と Valkey、KeyDB、Dragonfly)、MongoDB に対応しています。SQL Server、Oracle、Elasticsearch / OpenSearch、Memcached では何も実行せず、そのことをデータベースの **AI → AI エージェント** ページに表示します。
@@ -451,7 +451,7 @@ Database Agent の `docker-compose.yml` は **データベース AI エージェ
 | `ONEUPTIME_AI_DATABASE_USERNAME` | 監視用ログイン | AI エージェント専用のログイン。この二つのどちらかが設定されている場合、`DATABASE_USERNAME` / `DATABASE_PASSWORD` の代わりに使われます。そのまま書きます。Collector のログインと違い、`$` は二重にしません |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | そのログインのパスワード。単一引用符で囲みます |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: エージェントが接続するデータベース。MongoDB: ログインの認証データベース |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | コンテナーにマウントした PEM 形式の CA バンドル (`oneuptime-database-ai-agent` のコメントアウトされた `volumes` を参照)。`DATABASE_TLS_INSECURE=false` のとき、サーバーの証明書をこれで検証します |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | コンテナーにマウントした PEM 形式の CA バンドル (`oneuptime-database-ai-agent` のコメントアウトされた `volumes` を参照)。`DATABASE_TLS_INSECURE=false` のとき、サーバーの証明書をこれで検証します。 It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector の ID | AI エージェントを Collector とは別のデータベースとして登録します。OneUptime での ID または `<engine>\|<address>:<port>` を指定します。空のままにしてください |
 | `LOG_LEVEL` | `info` | AI エージェントのログレベル: `debug`、`info`、`warn`、`error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` でエージェントがこのサーバーのデータベースをデータオブザーバビリティ用に読み取れるようになります。それ以外の値ではオフのままです |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-これを `logs` パイプラインの `batch` の前に追加します。
+これを `logs` パイプラインに追加します。
 
 ## エンドポイントと 1 つの所有者のルール
 
@@ -651,7 +651,7 @@ processors:
 
 ## データベースのアラート
 
-データベースの **アラート** タブと **インシデント** タブには、そのデータベースを示すモニターが開いたものが表示されます。データベースが進行中の定期メンテナンスの時間帯にある間、それらのモニターは、時間帯の外にあるリソースも示している場合を除き、新しいインシデントやアラートを開きません。状態は引き続き更新され、時間帯の前に開いたものは引き続き解決されます。データベースは、ほかのリソースと同じように、インシデント、アラート、定期メンテナンスに手動で紐付けることもできます。データベース自身の **インシデント**、**アラート**、**定期メンテナンス** タブから作成すると、データベースが選択された状態で始まります。
+データベースの **アラート** タブと **インシデント** タブには、そのデータベースを示すモニターが開いたものが表示されます。データベースが進行中の定期メンテナンスの時間帯にある間、それらのモニターは、時間帯の外にあるものも監視している場合を除き、新しいインシデントやアラートを開きません。状態は引き続き更新され、時間帯の前に開いたものは引き続き解決されます。データベースは、ほかのリソースと同じように、インシデント、アラート、定期メンテナンスに手動で紐付けることもできます。データベース自身の **インシデント**、**アラート**、**定期メンテナンス** タブから作成すると、データベースが選択された状態で始まります。
 
 ### 推奨モニター
 
@@ -672,7 +672,7 @@ processors:
 
 ### 何でアラートを出すか
 
-しきい値のあるゲージ (上限に対する接続数、メモリ、レプリケーションの遅延、キャッシュヒット率、ブロックされたセッション)、または同じスクレイプから得た 2 つのゲージの比率です。累積カウンター (遅いクエリ、デッドロック、拒否された接続、エビクション) は増え続けるだけで、モニターにはレート関数がないため、生の値に対するしきい値は一度発火すると解除されません。それでも **メトリクス** タブはレートとしてグラフ表示します。カウンターでアラートを出すには、Collector で `cumulativetodelta` プロセッサーを使ってデルタに変換します。各ポイントが前のポイントからの増分になり、モニターのウィンドウ全体の合計 (Sum) にしきい値を適用できます。エージェントの `otel-collector-config.yaml` でプロセッサーを追加し、`metrics` パイプラインの `batch` の前に入れます:
+しきい値のあるゲージ (上限に対する接続数、メモリ、レプリケーションの遅延、キャッシュヒット率、ブロックされたセッション)、または同じスクレイプから得た 2 つのゲージの比率です。累積カウンター (遅いクエリ、デッドロック、拒否された接続、エビクション) は増え続けるだけで、モニターにはレート関数がないため、生の値に対するしきい値は一度発火すると解除されません。それでも **メトリクス** タブはレートとしてグラフ表示します。カウンターでアラートを出すには、Collector で `cumulativetodelta` プロセッサーを使ってデルタに変換します。各ポイントが前のポイントからの増分になり、モニターのウィンドウ全体の合計 (Sum) にしきい値を適用できます。エージェントの `otel-collector-config.yaml` でプロセッサーを追加し、`metrics` パイプラインに入れます:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 アラートに使うカウンターだけを列挙してください。それ以降、データベースのグラフはそれらのメトリクスを間隔ごとの値で表示します。アップグレードは設定を置き換え、編集したコピーをその横に残す ([アップグレードとアンインストール](#アップグレードとアンインストール) を参照) ので、アップグレードの後に編集を適用し直してください。
@@ -711,7 +711,6 @@ SQL Server の `sqlserver.*.rate` メトリクス (バッチ要求、コンパ�
 
 | 変数 | デフォルト | 制御する内容 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 10 分ごとの各実行が対象とする 15 分間の枠内で、トレースがエンドポイントのデータベースを作成するまでに必要なクエリ数 (`pg.connect` などの接続スパンは数えません) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | トレース、Kubernetes、Docker、Podman、Collector が新しいデータベースの作成をやめるまでに、プロジェクトが持てるアクティブでアーカイブされていない検出済みデータベースの数。例外は手動で作成したデータベースだけです。`0` で自動作成を無効にします |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 手付かずの検出済みデータベースが、確認されないままアーカイブされるまでの日数 (最小 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector が沈黙してからエンジンのメトリクスが切断済みと表示されるまでの分数 (最小 10)。最後のデータから少なくともこの時間が経過し、さらに最大で約 12 分かかります ([ライフサイクル](#ライフサイクルアーカイブ保持期間) を参照) |

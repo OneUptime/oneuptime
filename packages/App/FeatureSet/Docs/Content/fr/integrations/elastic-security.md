@@ -145,7 +145,7 @@ Chaque requête d'un test a un délai de 20 secondes. Un test n'importe jamais r
 
 ## Envoyer des événements de sécurité à Elastic Security
 
-OneUptime peut aussi envoyer ce qu'il trouve à Elasticsearch, sous forme de documents Elastic Common Schema (ECS) dans un flux de données, pour que les alertes, chronologies et règles de détection d'Elastic Security voient les détections de OneUptime à côté des vôtres. Une détection est un document avec `event.kind` `alert`, et tout autre événement a `event.kind` `event`.
+OneUptime peut aussi envoyer ce qu'il trouve à Elasticsearch, sous forme de documents Elastic Common Schema (ECS) dans un flux de données, pour que les alertes, chronologies et règles de détection d'Elastic Security voient les détections de OneUptime à côté des vôtres. Une détection est un document avec `event.kind` `alert`, et tout autre événement a `event.kind` `event`. Un événement qui a un `event.category` a aussi un `event.type`, par exemple `start` pour la connexion d'un utilisateur, `end` pour sa déconnexion, `connection` pour une connexion réseau et `denied` pour une connexion réseau bloquée.
 
 :::steps
 ### Créer une clé d'API qui peut écrire
@@ -154,7 +154,7 @@ Dans Kibana, ouvrez **Stack Management → API keys**, cliquez sur **Create API 
 
 ### Ajouter la destination
 
-Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Elastic Security sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**URL Elasticsearch**, le point de terminaison Elasticsearch du déploiement et non celui de Kibana, et collez la clé dans **Clé API**. **Flux de données** est facultatif : vide, les documents vont dans `logs-oneuptime.security-default`, qu'Elasticsearch crée à la première écriture.
+Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Elastic Security sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**URL Elasticsearch**, le point de terminaison Elasticsearch du déploiement et non celui de Kibana, et collez la clé dans **Clé API**. **Flux de données** est facultatif : vide, les documents vont dans `logs-oneuptime.security-default`, qu'Elasticsearch crée à la première écriture. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Envoyer un événement de test et commencer l'envoi
 
@@ -182,7 +182,11 @@ Les privilèges de la clé, pour le flux de données par défaut :
 ```
 
 - Les documents partent par lots de 500 au plus, chacun avec l'id propre de son événement, si bien qu'un événement envoyé deux fois est stocké une seule fois.
-- Un document qu'Elasticsearch ne peut pas mapper est laissé de côté et nommé dans **Voir l'erreur**, et un document qu'il ne peut pas accepter pour l'instant (`429`) est renvoyé.
+- Un document qu'Elasticsearch ne peut pas accepter pour l'instant (`429`) est réessayé.
+- Un document qu'Elasticsearch ne peut pas mapper est nommé dans **Voir l'erreur**, et le **Statut** indique **Certains événements non envoyés**. OneUptime le renvoie au bout de cinq minutes, puis moins souvent, pendant 7 jours au plus ; jusqu'à 200 événements attendent à la fois.
+- Quand Elasticsearch ne répond pas, ou refuse les paramètres ou tous les événements, la destination garde sa place et réessaie à l'exécution suivante. Son **Statut** indique alors **En échec**, et **Voir l'erreur** montre ce qu'a répondu Elasticsearch. Au bout d'une heure, vos Administrateurs de la sécurité, ou vos Propriétaires du projet s'il n'y en a aucun, reçoivent un e-mail.
+- Ce qui est arrivé il y a plus d'un jour et n'a pas encore pu être envoyé ne l'est plus. **Voir l'erreur** indique combien d'événements c'était et quand ils sont arrivés.
+- Un événement qui arrive plus d'un jour après s'être produit, par exemple depuis un ordinateur portable resté hors ligne, n'est pas envoyé. **Voir l'erreur** indique combien il y en a eu et quand ils sont arrivés.
 - Les alertes que OneUptime a importées d'Elastic Security ne lui sont jamais renvoyées.
 
 ## Dépannage

@@ -84,7 +84,7 @@ Click **Create Monitor**. OneUptime opens the monitor's page and evaluates it ev
 
 A filter narrows only a series that carries its label: `openstack_nova_up` has no project, so a project filter leaves it as it is.
 
-Keep the window at three collections or more of what you read: 6 minutes for compute, network, volume and placement, 15 for identity and image. A shorter one does not hold enough collections for **All Values** to mean a duration.
+Keep the window at three collections or more of what you read: 6 minutes for compute, network, volume and placement, 15 for identity and image. A shorter one does not hold enough collections for **All Values** to mean a duration. When a [probe collects the cloud](/docs/telemetry/openstack-agentless) less often than every 5 minutes, a check between two collections changes nothing, and **Cloud Stopped Reporting** fires once two collections in a row are missing.
 
 ## Identity attributes
 
@@ -308,7 +308,10 @@ An incident a template opens says what to run for the part it names, always read
 | A router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | A network | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | A project | `openstack limits show --absolute --project <project>` |
-| A bare metal node | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` once it is done with |
+| A Kubernetes cluster | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| A bare metal node | `openstack baremetal node show <node>` |
+
+When the work on a node is finished, `openstack baremetal node maintenance unset <node>` takes it out of maintenance. That changes the node, so no incident suggests it.
 
 ## Collected Metrics
 
@@ -735,7 +738,9 @@ Every service can report healthy while no one can boot an instance. `oslo.middle
 
 A lifecycle run reports once every 30 minutes, and a template reads several collections. So what the last run found is said again with each minute's API check, for as long as it is the last. An incident opens within minutes of a failed run, and closes within minutes of the next run that passes, whatever the interval is. A failed run's incident names the step and the fault Nova or Cinder gave, read from what the run reported. A fault is free text, so it is not a label: a boot that fails in a different way next time is still the same incident.
 
-Silence is not recovery. A verdict older than two and a half intervals is no longer said, and neither is anything once the probe stops, so an open incident stays open rather than reading as resolved.
+Silence is not recovery. A verdict older than two and a half intervals is no longer said, and neither is anything once the probe stops, so an open incident stays open rather than reading as resolved. A new interval counts from the last run, and what that run found is said until the next one has had time to finish.
+
+While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
 
 ### Building on these series
 
@@ -778,7 +783,7 @@ A monitor you do not build from a template starts with two criteria:
 | 2 | Check if _monitor name_ is online | The first query has data | Marks the monitor **Operational**. |
 
 > [!IMPORTANT]
-> A value of `0` is data, so a metric that is often zero, such as restarts or errors, does not make the monitor offline. To alert on a value, start from a template or add a criteria with a threshold. When no data arrives at all and no criteria matches, the monitor keeps its status and open incidents stay open: silence is not recovery. Time OneUptime itself was not receiving is never no data: a check whose window holds it waits instead, as [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving) explains.
+> A value of `0` is data, so a metric that is often zero, such as restarts or errors, does not make the monitor offline. To alert on a value, start from a template or add a criteria with a threshold. When no data arrives at all and no criteria matches, the monitor keeps its status and open incidents stay open: silence is not recovery. The same holds for one resource that goes silent while others report, until it reports again, is archived or has been silent for 24 hours. Time OneUptime itself was not receiving is never no data: a check whose window holds it waits instead, as [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving) explains.
 
 ## Terraform
 

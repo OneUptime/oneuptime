@@ -750,6 +750,59 @@ describe("the Setup check card: a connection", () => {
     expect(result.error).toBeUndefined();
   });
 
+  /*
+   * #12551: an Azure subscription whose resources the app registration may
+   * not read was a warning on a line that also said when it was read, beside
+   * a list that said it was working. Its read fails now: not working, with
+   * the role to give and where.
+   */
+  test("not working, an Azure app registration that may read no resource: the role, and where it belongs", () => {
+    expect(
+      line(
+        connection({
+          provider: LlmConnectionProvider.AzureOpenAI,
+          lastError:
+            "The app registration can see no Azure OpenAI or Foundry resource in subscription d0cfe6b2-9ac0-4464-9919-dccaee2e48c0: check that it is the subscription that holds them. Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them.",
+          failureKind: "permission",
+          lastSuccessfulReadAt: null,
+        }),
+      ),
+    ).toEqual({
+      key: "connection-c1",
+      tone: "error",
+      text: "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.",
+      detail:
+        "Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them. Then test again.",
+    });
+  });
+
+  /*
+   * A failed read keeps what the reads covered (#12551): the line still
+   * says it is not working, never "No usage since" about an account it
+   * could not read.
+   */
+  test("a connection whose last read failed is not working, whatever earlier reads covered", () => {
+    const result: LlmSetupCheckLine = line(
+      connection({
+        provider: LlmConnectionProvider.AzureOpenAI,
+        lastError: "HTTP 403: AuthorizationFailed",
+        failureKind: "permission",
+        lastReadAt: "2026-11-04T10:00:00.000Z",
+        lastSuccessfulReadAt: "2026-11-01T10:00:00.000Z",
+        resources: null,
+        readSince: "2026-10-01T00:00:00.000Z",
+        newestUsageAt: "2026-10-28T00:00:00.000Z",
+      }),
+    );
+
+    expect(result.tone).toBe("error");
+    expect(result.text).toBe(
+      "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.",
+    );
+    expect(result.text).not.toContain("No usage since");
+    expect(result.text).not.toContain("Last used");
+  });
+
   // "Fix the setting named below": the server's words are what name it.
   test("not working, a wrong setting: the advice, and the server's words that name the setting", () => {
     const result: LlmSetupCheckLine = line(

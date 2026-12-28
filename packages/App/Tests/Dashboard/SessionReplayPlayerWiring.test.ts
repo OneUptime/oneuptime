@@ -725,7 +725,9 @@ describe("live sessions", () => {
 
     expect(pollEffect).toContain("refresh: { viewId: viewId }");
     expect(pollEffect).toContain('type: "APPEND_ENTRIES"');
-    expect(pollEffect).toContain("setInterval(");
+    // Paused while the tab is hidden (#12692), not a setInterval of its own.
+    expect(pollEffect).toContain("useVisibilityAwareInterval(");
+    expect(pollEffect).not.toContain("setInterval(");
     expect(pollEffect).toContain("LIVE_MANIFEST_POLL_MS");
   });
 
@@ -770,7 +772,10 @@ describe("live sessions", () => {
     expect(SOURCE).toMatch(
       /const isAwaitingFinalization: boolean =\s*manifest !== null && isManifestAwaitingFinalization\(manifest\);/,
     );
-    expect(SOURCE).toMatch(/if \(!isAwaitingFinalization\) \{\s*return;\s*\}/);
+    expect(SOURCE).toMatch(
+      /isAwaitingFinalization \? LIVE_MANIFEST_POLL_MS : null/,
+    );
+    expect(SOURCE).not.toMatch(/isLive \? LIVE_MANIFEST_POLL_MS/);
     expect(SOURCE).not.toMatch(/if \(!isLive\) \{\s*return;\s*\}/);
   });
 

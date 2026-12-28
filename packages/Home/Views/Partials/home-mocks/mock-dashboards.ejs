@@ -1,0 +1,186 @@
+<%#
+  A custom multi-signal Dashboard in OneUptime (Production Executive Overview):
+  DashboardToolbar with template variable chip and live refresh countdown, and
+  a 12-column widget grid combining SLO/KPI tiles, a multi-series latency chart,
+  active monitors and incidents, a live log stream, and cluster resource gauges.
+-%>
+<%
+  const kpiWidgets = [
+    { label: 'Checkout SLO (30d)', value: '99.78%', badge: 'Burn rate 2.4x', badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200', valueTone: 'text-gray-950', bar: null },
+    { label: 'Global Request Rate', value: '14.8k/s', badge: '+12%', badgeTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', valueTone: 'text-gray-950', bar: null },
+    { label: 'p95 API Latency', value: '2.31 s', badge: 'Threshold breached', badgeTone: 'bg-red-50 text-red-700 ring-red-200', valueTone: 'text-red-600', bar: null },
+    { label: 'Error Budget Left', value: '64%', badge: '14d remaining', badgeTone: 'bg-indigo-50 text-indigo-700 ring-indigo-200', valueTone: 'text-gray-950', bar: 'w-[64%] bg-indigo-500' },
+  ];
+
+  const monitorIncidentRows = [
+    { name: 'Checkout API', meta: '99.78% uptime', status: 'Degraded', pill: 'bg-amber-50 text-amber-700 ring-amber-200', dot: 'bg-amber-500' },
+    { name: 'Payments Gateway', meta: '100% uptime', status: 'Operational', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+    { name: 'Storefront CDN', meta: '99.99% uptime', status: 'Operational', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+    { name: 'INC-1042', meta: 'Checkout p95 > 2s', status: 'Investigating', pill: 'bg-red-50 text-red-700 ring-red-200', dot: 'bg-red-500' },
+  ];
+
+  const liveLogs = [
+    { time: '17:52:18', level: 'WARN', tone: 'bg-amber-50 text-amber-700 ring-amber-200', msg: 'checkout-api p95 latency 2314ms > 2000ms SLA' },
+    { time: '17:52:14', level: 'ERROR', tone: 'bg-red-50 text-red-700 ring-red-200', msg: 'PoolExhaustedError: waiting for idle slot (10/10)' },
+    { time: '17:52:11', level: 'WARN', tone: 'bg-amber-50 text-amber-700 ring-amber-200', msg: 'orders-db primary connections at 96/100' },
+  ];
+-%>
+<div role="img" aria-label="A custom OneUptime Dashboard titled Production Executive Overview filtered to env: production over the past 6 hours. The 12-column widget grid displays four KPI widgets (Checkout SLO 99.78% with 2.4x burn rate, Global Request Rate 14.8k/s up 12%, p95 API Latency 2.31 s breaching threshold, and 64% Error Budget Left), a multi-series Checkout API latency and error rate chart with an INC-1042 marker, an Active Monitors and Incidents widget, a live checkout-api log stream, and Cluster CPU 62% and Memory 76% gauges with 12 of 12 nodes ready.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Dashboards <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="text-gray-700">Production Executive Overview</span></div>
+
+      <!-- DashboardToolbar Card -->
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3">
+        <div class="flex min-w-0 items-center gap-3">
+          <span class="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-indigo-600/10 text-indigo-600 ring-1 ring-inset ring-indigo-200">
+            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25a2.25 2.25 0 01-2.25-2.25v-2.25z" /></svg>
+          </span>
+          <div class="min-w-0">
+            <p class="truncate text-[14.5px] font-semibold text-gray-950">Production Executive Overview</p>
+            <p class="truncate text-[10.5px] text-gray-500">Checkout, infrastructure &amp; SLO health across Acme Commerce</p>
+          </div>
+        </div>
+        <div class="flex flex-none flex-wrap items-center gap-1.5 text-[10.5px]">
+          <span class="rounded-md bg-indigo-50 px-2 py-1 font-mono font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">env: production</span>
+          <span class="rounded-md border border-gray-200 bg-white px-2 py-1 text-gray-600">Past 6 hours</span>
+          <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 font-mono text-gray-600"><span class="h-2 w-2 rounded-full border-2 border-emerald-500 border-t-transparent"></span>30s</span>
+          <span class="rounded-md border border-gray-200 bg-white px-2 py-1 font-medium text-gray-700">Edit</span>
+          <span class="rounded-md border border-gray-200 bg-white px-2 py-1 text-gray-600">Full Screen</span>
+        </div>
+      </div>
+
+      <!-- 12-Column Widget Grid -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Row 1: 4 KPI / SLO Widgets -->
+        <% kpiWidgets.forEach(function (kpi) { -%>
+        <div class="col-span-3 rounded-xl border border-gray-200 bg-white p-3">
+          <p class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= kpi.label %></p>
+          <p class="mt-1 text-[18px] font-semibold leading-none tabular-nums <%= kpi.valueTone %>"><%= kpi.value %></p>
+          <% if (kpi.bar) { -%>
+          <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= kpi.bar %>"></div>
+          </div>
+          <% } -%>
+          <div class="mt-2">
+            <span class="inline-block truncate rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= kpi.badgeTone %>"><%= kpi.badge %></span>
+          </div>
+        </div>
+        <% }); -%>
+
+        <!-- Row 2 Left (col-span-7): Chart Widget -->
+        <div class="col-span-7 rounded-xl border border-gray-200 bg-white p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Checkout API Latency &amp; Error Rate</p>
+              <p class="text-[10px] text-gray-400">p50 · p95 · p99 percentiles with incident overlay</p>
+            </div>
+            <div class="flex items-center gap-2 text-[9.5px] text-gray-500">
+              <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>p50</span>
+              <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-indigo-500"></span>p95</span>
+              <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>p99</span>
+            </div>
+          </div>
+          <svg class="mt-2.5 h-[116px] w-full" viewBox="0 0 420 116" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="mockDashLatGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" style="stop-color:#6366f1;stop-opacity:0.18" />
+                <stop offset="100%" style="stop-color:#6366f1;stop-opacity:0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="29" x2="420" y2="29" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="58" x2="420" y2="58" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="87" x2="420" y2="87" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="292" y1="0" x2="292" y2="116" stroke="#ef4444" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.7" />
+            <!-- p99 -->
+            <polyline fill="none" stroke="#f59e0b" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,78 40,76 80,79 120,75 160,77 200,74 240,76 280,72 308,34 336,14 368,12 396,16 420,15" />
+            <!-- p95 fill & line -->
+            <path d="M0,90 L40,89 L80,91 L120,88 L160,89 L200,87 L240,89 L280,86 L308,52 L336,30 L368,26 L396,29 L420,28 L420,116 L0,116 Z" fill="url(#mockDashLatGrad)" />
+            <polyline fill="none" stroke="#6366f1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,90 40,89 80,91 120,88 160,89 200,87 240,89 280,86 308,52 336,30 368,26 396,29 420,28" />
+            <!-- p50 -->
+            <polyline fill="none" stroke="#10b981" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,104 40,103 80,104 120,102 160,103 200,102 240,104 280,101 308,96 336,92 368,90 396,92 420,91" />
+          </svg>
+          <div class="mt-1 flex justify-between font-mono text-[9.5px] text-gray-400">
+            <span>12:00</span><span>14:00</span><span>16:00</span><span class="font-semibold text-red-600">INC-1042</span><span>18:00</span>
+          </div>
+        </div>
+
+        <!-- Row 2 Right (col-span-5): Monitor & Incident List Widget -->
+        <div class="col-span-5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-3.5 py-2.5">
+            <p class="text-[12.5px] font-semibold text-gray-950">Active Monitors &amp; Incidents</p>
+            <span class="text-[10px] text-gray-400">Live</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% monitorIncidentRows.forEach(function (row) { -%>
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[11px]">
+              <div class="min-w-0">
+                <p class="truncate font-semibold text-gray-900"><%= row.name %></p>
+                <p class="truncate text-[10px] text-gray-500"><%= row.meta %></p>
+              </div>
+              <span class="inline-flex flex-none items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= row.pill %>"><span class="h-1.5 w-1.5 rounded-full <%= row.dot %>"></span><%= row.status %></span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Row 3 Left (col-span-6): Log Stream Widget -->
+        <div class="col-span-6 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-3.5 py-2">
+            <p class="text-[12px] font-semibold text-gray-950">Log Stream · checkout-api</p>
+            <span class="inline-flex items-center gap-1 text-[9.5px] font-medium text-emerald-600"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Streaming</span>
+          </div>
+          <div class="divide-y divide-gray-100 font-mono text-[10px]">
+            <% liveLogs.forEach(function (log) { -%>
+            <div class="flex items-center gap-2 px-3.5 py-2">
+              <span class="flex-none text-gray-400"><%= log.time %></span>
+              <span class="flex-none rounded px-1 py-0.5 text-[8.5px] font-semibold ring-1 ring-inset <%= log.tone %>"><%= log.level %></span>
+              <span class="min-w-0 truncate text-gray-800"><%= log.msg %></span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Row 3 Right (col-span-6): Cluster Gauges Widget -->
+        <div class="col-span-6 rounded-xl border border-gray-200 bg-white p-3.5">
+          <div class="flex items-center justify-between">
+            <p class="text-[12px] font-semibold text-gray-950">Cluster Health · prod-us-east-1</p>
+            <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[9.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>12/12 nodes ready</span>
+          </div>
+          <div class="mt-2.5 grid grid-cols-2 gap-3">
+            <!-- CPU Gauge -->
+            <div class="flex items-center gap-3 rounded-lg bg-gray-50/80 px-3 py-2 ring-1 ring-inset ring-gray-100">
+              <div class="relative h-12 w-12 flex-none">
+                <svg class="h-12 w-12" viewBox="0 0 48 48">
+                  <circle cx="24" cy="24" r="18" fill="none" stroke="#e5e7eb" stroke-width="5" />
+                  <circle cx="24" cy="24" r="18" fill="none" stroke="#6366f1" stroke-width="5" stroke-linecap="round" stroke-dasharray="70.1 113.1" transform="rotate(-90 24 24)" />
+                </svg>
+                <span class="absolute inset-0 flex items-center justify-center font-mono text-[10.5px] font-semibold text-gray-950">62%</span>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[11px] font-semibold text-gray-900">Cluster CPU</p>
+                <p class="text-[10px] text-gray-500">59.5 / 96 vCPU</p>
+              </div>
+            </div>
+            <!-- Memory Gauge -->
+            <div class="flex items-center gap-3 rounded-lg bg-gray-50/80 px-3 py-2 ring-1 ring-inset ring-gray-100">
+              <div class="relative h-12 w-12 flex-none">
+                <svg class="h-12 w-12" viewBox="0 0 48 48">
+                  <circle cx="24" cy="24" r="18" fill="none" stroke="#e5e7eb" stroke-width="5" />
+                  <circle cx="24" cy="24" r="18" fill="none" stroke="#f59e0b" stroke-width="5" stroke-linecap="round" stroke-dasharray="86.0 113.1" transform="rotate(-90 24 24)" />
+                </svg>
+                <span class="absolute inset-0 flex items-center justify-center font-mono text-[10.5px] font-semibold text-gray-950">76%</span>
+              </div>
+              <div class="min-w-0">
+                <p class="text-[11px] font-semibold text-gray-900">Memory</p>
+                <p class="text-[10px] text-gray-500">292 / 384 GiB</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

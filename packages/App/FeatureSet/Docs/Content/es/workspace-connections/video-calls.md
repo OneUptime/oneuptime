@@ -86,7 +86,7 @@ Las conexiones que iniciaron sesión con la misma cuenta comparten un único ini
 
 Eliminar una conexión retira el acceso de OneUptime en Zoom y Google en cuanto ninguna otra conexión usa ese inicio de sesión. En Microsoft, quita OneUptime en **My Apps** (myapps.microsoft.com) de la cuenta. Quitar OneUptime de tu cuenta de Zoom en el Zoom App Marketplace elimina su inicio de sesión de todas las conexiones que lo usaban con esa cuenta, y muestran **No funciona** hasta que se reconectan.
 
-Quitar OneUptime de tu cuenta de Zoom también elimina, en pocos minutos, las transcripciones de llamadas que OneUptime leyó con su inicio de sesión, y lo que la IA de OneUptime leyó en ellas: de sus llamadas, de los feeds de los incidentes y de los mensajes que OneUptime publicó en los canales de Slack, Microsoft Teams y Mattermost de los incidentes. El feed de cada incidente lo indica, y una transcripción que alguien añadió se queda. Eliminar una conexión conserva las llamadas que inició, con sus transcripciones, y lo mismo pasa al quitar OneUptime de una cuenta de Google o Microsoft. **Eliminar transcripción** en una llamada elimina su transcripción y lo que la IA de OneUptime leyó en ella de esos mismos lugares. Si OneUptime ya no puede eliminar un mensaje allí, porque su espacio de trabajo se desconectó o la app se quitó del canal, indica dónde se queda el mensaje. Una causa raíz o un post mortem que alguien escribió a partir de la llamada se queda. Eliminar un incidente elimina sus llamadas y sus transcripciones.
+Quitar OneUptime de tu cuenta de Zoom también elimina, en pocos minutos, las transcripciones de llamadas que OneUptime leyó con su inicio de sesión, y lo que la IA de OneUptime leyó en ellas: de sus llamadas, de los feeds de los incidentes y de los mensajes que OneUptime publicó en los canales de Slack, Microsoft Teams, Mattermost y Matrix de los incidentes. El feed de cada incidente lo indica, y una transcripción que alguien añadió se queda. Eliminar una conexión conserva las llamadas que inició, con sus transcripciones, y lo mismo pasa al quitar OneUptime de una cuenta de Google o Microsoft. **Eliminar transcripción** en una llamada elimina su transcripción y lo que la IA de OneUptime leyó en ella de esos mismos lugares. Si OneUptime ya no puede eliminar un mensaje allí, porque su espacio de trabajo se desconectó o la app se quitó del canal, indica dónde se queda el mensaje. Una causa raíz o un post mortem que alguien escribió a partir de la llamada se queda. Eliminar un incidente elimina sus llamadas y sus transcripciones.
 
 ### Si Microsoft pide un administrador
 
@@ -115,7 +115,7 @@ En la tarjeta **Videollamada** del incidente, **Obtener de Zoom**, **Obtener de 
 
 ### La IA de OneUptime la lee
 
-En uno o dos minutos, la tarjeta **OneUptime AI** del incidente muestra la **Causa raíz sugerida**, marcada como **Sin confirmar**, con las líneas de la transcripción en las que se basa, citadas con su hora y quién habló. Debajo, plegado, está el resto de lo que dijo la llamada: los hallazgos, separados en **Confirmado en la llamada** e **Hipótesis**, y luego lo que se intentó, las decisiones, los seguimientos y las preguntas abiertas. Lo que leyó la IA de OneUptime también se publica en el feed del incidente, y desde allí en los canales de Slack y Microsoft Teams del incidente.
+En uno o dos minutos, la tarjeta **OneUptime AI** del incidente muestra la **Causa raíz sugerida**, marcada como **Sin confirmar**, con las líneas de la transcripción en las que se basa, citadas con su hora y quién habló. Debajo, plegado, está el resto de lo que dijo la llamada: los hallazgos, separados en **Confirmado en la llamada** e **Hipótesis**, y luego lo que se intentó, las decisiones, los seguimientos y las preguntas abiertas. Lo que leyó la IA de OneUptime también se publica en el feed del incidente, y desde allí en los canales de Slack, Microsoft Teams, Mattermost y Matrix del incidente.
 
 ### Úsala o descártala
 
@@ -130,7 +130,7 @@ Para que nadie tenga que acordarse de grabar una llamada ni de obtener su transc
 
 - OneUptime pide a Zoom que grabe en la nube cada reunión de incidente que inicia, a Google Meet que la transcriba y a Microsoft Teams que la grabe y la transcriba automáticamente. El mensaje que publica la llamada lo indica antes de que nadie se una.
 - Cuando termina la llamada, OneUptime obtiene la transcripción por sí solo, como lo haría **Obtener de Zoom**, y la IA de OneUptime la lee. Hasta entonces, la tarjeta **Videollamada** indica que está esperándola.
-- Lo que leyó la IA de OneUptime va al feed del incidente y a sus canales de Slack y Microsoft Teams: la causa raíz sugerida, marcada como sin confirmar, y luego lo que se confirmó, se intentó y se decidió, los seguimientos y las preguntas abiertas.
+- Lo que leyó la IA de OneUptime va al feed del incidente y a sus canales de Slack, Microsoft Teams, Mattermost y Matrix: la causa raíz sugerida, marcada como sin confirmar, y luego lo que se confirmó, se intentó y se decidió, los seguimientos y las preguntas abiertas.
 - Si el incidente se resuelve antes de que llegue la transcripción, el borrador automático del post mortem la espera, para recoger lo que se dijo en la llamada: hasta seis horas mientras el proveedor prepara la transcripción, y una hora cuando todavía no hay señales de ella.
 
 Está desactivado por defecto, porque graba a personas: todos los que están en esas llamadas ven que se graban o se transcriben, así que comprueba que tu organización lo permite. Zoom solo guarda una transcripción cuando la cuenta graba en la nube con su transcripción de audio activada, y Google Meet solo en una edición de Google Workspace que tenga transcripciones. Las huddles de Slack y los enlaces de reunión no se graban, y tampoco las llamadas de las alertas: añade sus transcripciones a mano.
@@ -158,7 +158,7 @@ Leer una transcripción es trabajo de IA como una investigación: solo se ejecut
 
 Esta sección trata de conectar un proveedor con la identidad de servicio de tu propia app: una app Server-to-Server OAuth de Zoom, una cuenta de servicio de Google, un registro de aplicación de Microsoft Entra. Una identidad de servicio nunca depende de una persona, así que sigue funcionando se vaya quien se vaya. Para conectar iniciando sesión, consulta [Conectar con un clic](#conectar-con-un-clic).
 
-Las credenciales se cifran en reposo y la API nunca las devuelve. Cuando editas una conexión, una credencial que dejas en blanco conserva la guardada.
+Las credenciales se cifran en reposo y la API nunca las devuelve. Cuando editas una conexión, una credencial que dejas en blanco conserva la guardada. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar el inquilino o la cuenta, se vuelve a pedir.
 
 **Iniciar reunión de prueba** en el formulario de conexión, y **Probar** en la fila de una conexión, crean una reunión real con los ajustes de la conexión y muestran su enlace. Es la única comprobación que demuestra que las credenciales, el permiso en el lado del proveedor y el anfitrión funcionan juntos. No se publica nada en ningún sitio.
 

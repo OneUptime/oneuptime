@@ -365,6 +365,7 @@ import {
   PrivateRecordScopeContext,
 } from "../../../UI/Utils/PrivateRecordScope";
 import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import SubscriberNotificationResend from "../../../Types/StatusPage/SubscriberNotificationResend";
 import SubscriberUpdateNotification from "../../../Types/StatusPage/SubscriberUpdateNotification";
 import PrivateRecordPublicNotes, {
   PrivateRecordKind,
@@ -799,11 +800,16 @@ function createdPayload(index: number = 0): Record<string, unknown> {
   ) as Record<string, unknown>;
 }
 
-async function openActions(noteCard: HTMLElement): Promise<void> {
-  fireEvent.click(
-    within(noteCard).getByRole("button", { name: "Note actions" }),
-  );
-  await within(noteCard).findByRole("menuitem", { name: "Edit note" });
+async function openActions(noteCard: HTMLElement): Promise<HTMLElement> {
+  const trigger: HTMLElement = within(noteCard).getByRole("button", {
+    name: "Note actions",
+  });
+  fireEvent.click(trigger);
+  const menu: HTMLElement = await screen.findByRole("menu");
+  expect(menu).toHaveAttribute("aria-labelledby", trigger.id);
+  expect(trigger).toHaveAttribute("aria-controls", menu.id);
+  await within(menu).findByRole("menuitem", { name: "Edit note" });
+  return menu;
 }
 
 /*
@@ -831,6 +837,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   getListMock.mockReset();
   createMock.mockReset();
   updateMock.mockReset();
@@ -2002,23 +2009,17 @@ describe("event notes: permissions", () => {
     expect(screen.queryByTestId("notes-empty-cta")).toBeNull();
 
     // Edit and delete stay in the menu, locked, next to the id copier.
-    await act(async () => {
-      fireEvent.click(
-        within(card("Monitoring.")).getByRole("button", {
-          name: "Note actions",
-        }),
-      );
-    });
+    const menu: HTMLElement = await openActions(card("Monitoring."));
     expect(
-      within(card("Monitoring.")).getByRole("menuitem", { name: "Edit note" }),
+      within(menu).getByRole("menuitem", { name: "Edit note" }),
     ).toHaveAttribute("aria-disabled", "true");
     expect(
-      within(card("Monitoring.")).getByRole("menuitem", {
+      within(menu).getByRole("menuitem", {
         name: "Delete note",
       }),
     ).toHaveAttribute("aria-disabled", "true");
     expect(
-      within(card("Monitoring.")).getByRole("menuitem", {
+      within(menu).getByRole("menuitem", {
         name: "Copy note ID",
       }),
     ).toBeEnabled();
@@ -2402,10 +2403,8 @@ describe("event notes: drafting with AI", () => {
 describe("event notes: editing", () => {
   async function startEditing(text: string): Promise<HTMLElement> {
     const noteCard: HTMLElement = card(text);
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     return within(noteCard).findByTestId("note-edit-composer");
   }
 
@@ -2551,9 +2550,9 @@ describe("event notes: deleting", () => {
     await renderPublic();
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
+    const menu: HTMLElement = await openActions(noteCard);
     fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+      within(menu).getByRole("menuitem", { name: "Delete note" }),
     );
 
     const dialog: HTMLElement = screen.getByRole("dialog", {
@@ -2584,9 +2583,9 @@ describe("event notes: deleting", () => {
     await renderPrivate();
 
     const noteCard: HTMLElement = card("Rotated the cert");
-    await openActions(noteCard);
+    const menu: HTMLElement = await openActions(noteCard);
     fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+      within(menu).getByRole("menuitem", { name: "Delete note" }),
     );
     fireEvent.click(screen.getByText("Keep note"));
 
@@ -2604,9 +2603,9 @@ describe("event notes: deleting", () => {
     );
 
     const noteCard: HTMLElement = card("Rotated the cert");
-    await openActions(noteCard);
+    const menu: HTMLElement = await openActions(noteCard);
     fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+      within(menu).getByRole("menuitem", { name: "Delete note" }),
     );
     await act(async () => {
       fireEvent.click(
@@ -2717,6 +2716,48 @@ describe("event notes: subscriber notifications", () => {
         SubscriberUpdateNotification.resendQueuedMessage,
     });
   });
+
+  test.each([false, true])(
+    "an update notification whose Retry goes on can be sent to everybody again: %s",
+    async (isToEverybody: boolean) => {
+      seedPublicNotes();
+      tableOf(IncidentPublicNote).find((note: Row) => {
+        return note["_id"] === noteId(3);
+      })!["subscriberNotificationStatusMessageOnNoteUpdated"] =
+        `Update bounced. ${SubscriberNotificationResend.retryGoesOnMessage}`;
+      await renderPublic();
+
+      fireEvent.click(
+        within(card("Investigating reports")).getByTestId(
+          "note-update-notification-status",
+        ),
+      );
+      const dialog: HTMLElement = screen.getByRole("dialog", {
+        name: "Update notification",
+      });
+      const box: HTMLElement = within(dialog).getByTestId(
+        "note-notification-retry-to-everybody",
+      );
+      expect(box).not.toBeChecked();
+
+      if (isToEverybody) {
+        fireEvent.click(box);
+      }
+
+      await act(async () => {
+        fireEvent.click(within(dialog).getByText("Retry notification"));
+      });
+
+      expect(
+        (updateByIdMock.mock.calls[0]![0] as { miscDataProps?: JSONObject })
+          .miscDataProps,
+      ).toEqual(
+        isToEverybody
+          ? { sendNotificationToAllSubscribersAgain: true }
+          : undefined,
+      );
+    },
+  );
 
   test("a refused retry keeps the dialog open with the reason", async () => {
     seedPublicNotes();
@@ -3051,10 +3092,8 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: true });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     const composer: HTMLElement =
       await within(noteCard).findByTestId("note-edit-composer");
 
@@ -3083,10 +3122,8 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: true });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     const composer: HTMLElement =
       await within(noteCard).findByTestId("note-edit-composer");
     const audience: HTMLElement = within(composer).getByTestId("note-audience");
@@ -3103,10 +3140,8 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: true, eventNoun: "episode" });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     const composer: HTMLElement =
       await within(noteCard).findByTestId("note-edit-composer");
 
@@ -3120,9 +3155,9 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: true });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
+    const menu: HTMLElement = await openActions(noteCard);
     fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+      within(menu).getByRole("menuitem", { name: "Delete note" }),
     );
 
     const dialog: HTMLElement = screen.getByRole("dialog", {
@@ -3194,10 +3229,8 @@ describe("event notes: a private incident or episode", () => {
     await renderPublic({ isPrivateEvent: false });
 
     const noteCard: HTMLElement = card("Monitoring.");
-    await openActions(noteCard);
-    fireEvent.click(
-      within(noteCard).getByRole("menuitem", { name: "Edit note" }),
-    );
+    const menu: HTMLElement = await openActions(noteCard);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit note" }));
     const composer: HTMLElement =
       await within(noteCard).findByTestId("note-edit-composer");
 
@@ -3206,9 +3239,9 @@ describe("event notes: a private incident or episode", () => {
     );
 
     fireEvent.click(within(composer).getByText("Cancel"));
-    await openActions(card("Identified."));
+    const deleteMenu: HTMLElement = await openActions(card("Identified."));
     fireEvent.click(
-      within(card("Identified.")).getByRole("menuitem", {
+      within(deleteMenu).getByRole("menuitem", {
         name: "Delete note",
       }),
     );
@@ -3325,7 +3358,7 @@ describe("event notes: sending a note's notification again", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  test("a failed note offers Retry, which says a note goes to every page again", async () => {
+  test("a failed note whose message doesn't say whom Retry reaches goes to every page again", async () => {
     seedPublicNotes();
     await renderPublic(withResend());
 
@@ -3350,7 +3383,10 @@ describe("event notes: sending a note's notification again", () => {
 
     expect(
       within(confirm).getByTestId("note-notification-resend-description"),
-    ).toHaveTextContent(SubscriberNotificationResendCopy.noteRetryDescription);
+    ).toHaveTextContent(SubscriberNotificationResendCopy.noteResendDescription);
+    expect(
+      within(confirm).queryByTestId("note-notification-retry-to-everybody"),
+    ).toBeNull();
     expect(within(confirm).getByTestId("resend-audience")).toBeVisible();
 
     await act(async () => {
@@ -3363,6 +3399,66 @@ describe("event notes: sending a note's notification again", () => {
       (updateByIdMock.mock.calls[0]![0] as { id: ObjectID }).id.toString(),
     ).toBe(noteId(2));
   });
+
+  test.each([false, true])(
+    "Retry goes on with those who were not sent the note, or to everybody again: %s",
+    async (isToEverybody: boolean) => {
+      seedPublicNotes();
+      tableOf(IncidentPublicNote).find((note: Row) => {
+        return note["_id"] === noteId(2);
+      })!["subscriberNotificationStatusMessage"] =
+        `The SMTP relay refused. ${SubscriberNotificationResend.retryGoesOnMessage}`;
+      await renderPublic(withResend());
+
+      const details: HTMLElement = openPostedStatus("Identified.");
+      // It is asked where the choice is confirmed.
+      expect(
+        within(details).queryByTestId("note-notification-retry-to-everybody"),
+      ).toBeNull();
+
+      fireEvent.click(
+        within(details).getByText(
+          SubscriberNotificationResendCopy.retryNoteNotificationButton,
+        ),
+      );
+
+      const confirm: HTMLElement = screen.getByRole("dialog", {
+        name: SubscriberNotificationResendCopy.retryConfirmTitle,
+      });
+      const description: HTMLElement = within(confirm).getByTestId(
+        "note-notification-resend-description",
+      );
+      expect(description).toHaveTextContent(
+        SubscriberNotificationResendCopy.noteRetryDescription,
+      );
+
+      if (isToEverybody) {
+        fireEvent.click(
+          within(confirm).getByTestId("note-notification-retry-to-everybody"),
+        );
+        expect(description).toHaveTextContent(
+          SubscriberNotificationResendCopy.noteResendDescription,
+        );
+      }
+
+      await act(async () => {
+        fireEvent.click(
+          within(confirm).getByText(
+            SubscriberNotificationResendCopy.retryButton,
+          ),
+        );
+      });
+
+      expect(
+        (updateByIdMock.mock.calls[0]![0] as { miscDataProps?: JSONObject })
+          .miscDataProps,
+      ).toEqual(
+        isToEverybody
+          ? { sendNotificationToAllSubscribersAgain: true }
+          : undefined,
+      );
+    },
+  );
 
   test("Cancel sends nothing", async () => {
     seedPublicNotes();
@@ -3691,9 +3787,9 @@ describe("event notes: sending a note's notification again", () => {
       await renderPublic(withResend());
 
       const noteCard: HTMLElement = card("Monitoring.");
-      await openActions(noteCard);
+      const menu: HTMLElement = await openActions(noteCard);
       fireEvent.click(
-        within(noteCard).getByRole("menuitem", { name: "Edit note" }),
+        within(menu).getByRole("menuitem", { name: "Edit note" }),
       );
       const composer: HTMLElement =
         await within(noteCard).findByTestId("note-edit-composer");
@@ -4122,9 +4218,9 @@ describe("event notes: what the composer promises of a status page", () => {
   describe("a note being edited, and one being deleted", () => {
     async function startEditing(text: string): Promise<HTMLElement> {
       const noteCard: HTMLElement = card(text);
-      await openActions(noteCard);
+      const menu: HTMLElement = await openActions(noteCard);
       fireEvent.click(
-        within(noteCard).getByRole("menuitem", { name: "Edit note" }),
+        within(menu).getByRole("menuitem", { name: "Edit note" }),
       );
       return within(noteCard).findByTestId("note-edit-composer");
     }
@@ -4219,9 +4315,9 @@ describe("event notes: what the composer promises of a status page", () => {
       });
 
       const noteCard: HTMLElement = card("Monitoring.");
-      await openActions(noteCard);
+      const menu: HTMLElement = await openActions(noteCard);
       fireEvent.click(
-        within(noteCard).getByRole("menuitem", { name: "Delete note" }),
+        within(menu).getByRole("menuitem", { name: "Delete note" }),
       );
 
       const dialog: HTMLElement = screen.getByRole("dialog", {

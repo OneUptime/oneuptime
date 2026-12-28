@@ -2,7 +2,6 @@ import { refusedValue } from "../Utils/RefusedValue";
 import DatabaseProperty from "./Database/DatabaseProperty";
 import BadDataException from "./Exception/BadDataException";
 import { JSONObject, ObjectType } from "./JSON";
-import { FindOperator } from "typeorm";
 
 export interface RGB {
   red: number;
@@ -43,9 +42,7 @@ export default class Color extends DatabaseProperty {
     throw new BadDataException("Invalid JSON: " + JSON.stringify(json));
   }
 
-  public static override toDatabase(
-    value: Color | FindOperator<Color>,
-  ): string | null {
+  public static override toDatabase(value: Color): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new Color(value);

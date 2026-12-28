@@ -3,7 +3,6 @@ import path from "path";
 import { JSONObject } from "../../../Types/JSON";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
-import { EVERY_THIRTY_SECONDS } from "../../../Utils/CronTime";
 import HeartbeatSweepSchedule, {
   HEARTBEAT_CHECK_STAMP_FRESH_FOR_SECONDS,
   HEARTBEAT_CHECK_STAMP_WRITE_EVERY_SECONDS,
@@ -20,7 +19,6 @@ import MonitorOverviewPresentationUtil, {
   MonitorOverviewStatusRef,
 } from "../../../Utils/Monitor/MonitorOverviewPresentationUtil";
 import { MonitorOverviewProbeSummary } from "../../../Utils/Monitor/MonitorOverviewProbeUtil";
-import MonitorHeartbeatState from "../../../Server/Utils/Monitor/MonitorHeartbeatState";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -443,31 +441,34 @@ describe("HeartbeatSweepSchedule", () => {
     ).toBe(false);
   });
 
-  test("its numbers are the sweeps' and the write fence's own", () => {
-    expect(MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS).toBe(
-      HEARTBEAT_CHECK_STAMP_WRITE_EVERY_SECONDS,
-    );
-    expect(HEARTBEAT_SWEEP_EVERY_SECONDS).toBe(30);
-
-    const workers: string = path.resolve(
+  test("its numbers are those the server checks and stamps by", () => {
+    const crates: string = path.resolve(
       __dirname,
-      "../../../../App/FeatureSet/Workers/Jobs",
+      "../../../../../rust/crates",
+    );
+
+    expect(
+      fs.readFileSync(
+        path.join(crates, "ou-monitor/src/heartbeat_state.rs"),
+        "utf8",
+      ),
+    ).toContain(
+      `const CHECK_STAMP_WRITE_EVERY_SECONDS: u64 = ${HEARTBEAT_CHECK_STAMP_WRITE_EVERY_SECONDS};`,
+    );
+
+    const jobs: string = fs.readFileSync(
+      path.join(crates, "ou-workers/src/catalog_data.rs"),
+      "utf8",
     );
 
     for (const sweep of [
-      "IncomingRequestMonitor/CheckHeartbeat.ts",
-      "IncomingEmailMonitor/CheckOnlineStatus.ts",
+      "IncomingRequestMonitor:CheckHeartbeat",
+      "IncomingEmailMonitor:CheckOnlineStatus",
     ]) {
-      const source: string = fs.readFileSync(path.join(workers, sweep), "utf8");
-
-      expect({
-        sweep,
-        everyThirty: source.includes("EVERY_THIRTY_SECONDS"),
-      }).toEqual({ sweep, everyThirty: true });
+      expect(jobs.split(`"${sweep}"`)[1]?.split("}")[0]).toContain(
+        `schedule: "*/${HEARTBEAT_SWEEP_EVERY_SECONDS} * * * * *"`,
+      );
     }
-
-    // EVERY_THIRTY_SECONDS is the cron for thirty seconds.
-    expect(EVERY_THIRTY_SECONDS).toMatch(/\*\/30/);
   });
 
   test("the schedule's words are in every Dashboard language, one and other", () => {

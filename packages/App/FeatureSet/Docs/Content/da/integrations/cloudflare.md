@@ -60,7 +60,7 @@ Klik på **Test disse indstillinger** under **Test, før du gemmer**. Testen kon
 | **Zoner** | Valgfri. Tom læser hver aktiv zone på kontoen, også zoner, der tilføjes senere. En forbindelse læser højst 50 zoner. |
 | **API-token** | Kun tokenet, uden `Bearer`. Det krypteres, returneres aldrig af API'et og vises aldrig igen. Erstat det med **Opdater legitimationsoplysninger** på forbindelsen. |
 
-Trinnet **Hentning** har også en valgfri **Beskrivelse**, **Hentningsinterval (minutter)**, et heltal fra `1` til `1440`, der starter ved `5`, og **Aktiveret**, der starter slået til. Cloudflares hændelser er anmodninger, ikke alarmer, så formularen spørger ikke om **Åbn sager fra**: sager kommer fra de detektionsregler, der læser dem.
+Trinnet **Hentning** har også en valgfri **Beskrivelse**, **Hentningsinterval (minutter)**, et heltal fra `1` til `1440`, der starter ved `5`, og **Aktiveret**, der starter slået til. Cloudflares hændelser er anmodninger, ikke advarsler, så formularen spørger ikke om **Åbn sager fra**: sager kommer fra de detektionsregler, der læser dem.
 
 ### Skriveadgang er et særskilt valg
 

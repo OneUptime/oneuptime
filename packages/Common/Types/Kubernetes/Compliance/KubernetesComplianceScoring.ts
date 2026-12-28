@@ -5,7 +5,10 @@ import {
   checkCisPodControl,
   evaluateCisClusterControl,
 } from "./CisKubernetesBenchmark";
-import { OneUptimeAgentComponent } from "./KubernetesAgentWorkloads";
+import {
+  OneUptimeAgentComponent,
+  getNodeCollectorReads,
+} from "./KubernetesAgentWorkloads";
 import {
   ALL_KUBERNETES_COMPLIANCE_FRAMEWORKS,
   CIS_SCOPE_WITH_NODE_BENCHMARK,
@@ -17,6 +20,7 @@ import {
 } from "./KubernetesComplianceCatalog";
 import {
   KubernetesComplianceAcceptedFinding,
+  KubernetesComplianceAgentObject,
   KubernetesComplianceDetail,
   KubernetesComplianceFinding,
   KubernetesComplianceObject,
@@ -413,16 +417,47 @@ interface WorkloadFinding {
   details: Map<string, KubernetesComplianceDetail>;
   podCount: number;
   agentComponent?: OneUptimeAgentComponent | undefined;
+  // The node paths its failing pods mount, for what the node collector reads (#12522).
+  hostPaths: Set<string>;
 }
 
-// A workload the agent's chart made says whose it is (#9929).
+// The paths of the node a pod mounts with hostPath volumes.
+function getHostPaths(security: PodSecurity): Array<string> {
+  const paths: Array<string> = [];
+
+  for (const volume of security.volumes) {
+    if (volume.type === "hostPath" && volume.hostPath) {
+      paths.push(volume.hostPath);
+    }
+  }
+
+  return paths;
+}
+
+/*
+ * A workload the agent's chart made says whose it is (#9929), and the node
+ * collector what its pods read from the node, by the paths they mount
+ * (#12522).
+ */
 function withAgentComponent(
   finding: KubernetesComplianceFinding,
   component: OneUptimeAgentComponent | undefined,
+  hostPaths: Iterable<string>,
 ): KubernetesComplianceFinding {
-  return component
-    ? { ...finding, oneUptimeAgent: { nodesProxyReasons: [], component } }
-    : finding;
+  if (!component) {
+    return finding;
+  }
+
+  const agent: KubernetesComplianceAgentObject = {
+    nodesProxyReasons: [],
+    component,
+  };
+
+  if (component === OneUptimeAgentComponent.NodeCollector) {
+    agent.nodeReads = getNodeCollectorReads(Array.from(hostPaths));
+  }
+
+  return { ...finding, oneUptimeAgent: agent };
 }
 
 /*
@@ -456,9 +491,14 @@ function getPodControlFindings(
       details: new Map<string, KubernetesComplianceDetail>(),
       podCount: 0,
       agentComponent: pod.agentComponent,
+      hostPaths: new Set<string>(),
     };
 
     finding.podCount += 1;
+
+    for (const hostPath of getHostPaths(pod.security)) {
+      finding.hostPaths.add(hostPath);
+    }
 
     for (const detail of details) {
       if (finding.details.size < MAX_DETAILS_PER_FINDING) {
@@ -479,6 +519,7 @@ function getPodControlFindings(
         podCount: finding.podCount,
       },
       finding.agentComponent,
+      finding.hostPaths,
     );
   });
 
@@ -507,6 +548,7 @@ function getPodControlFindings(
             isFromTemplate: true,
           },
           template.agentComponent,
+          getHostPaths(template.security),
         ),
       );
     }

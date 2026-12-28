@@ -27,6 +27,8 @@ sequenceDiagram
 
 De sonde opent alleen TCP-verbindingen: een dienst die alleen op UDP luistert, zoals een SNMP-agent, kan niet met een poortmonitor worden gecontroleerd.
 
+Een directoryserver die hangt, neemt nog steeds verbindingen aan. Voor Active Directory, OpenLDAP en andere directory's kan de monitor ook [een LDAP-antwoord vereisen](#directoryservers).
+
 Wanneer een controle mislukt, traceert de sonde ook de route naar de host en zoekt zijn naam op, en voegt wat ze vond aan het resultaat toe als **Netwerkpad op het moment van de storing**, zodat u ziet waar de route brak. Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en kan uw dienst dus niet als offline markeren.
 
 ## Voordat u begint
@@ -68,6 +70,7 @@ Houd of wijzig de **Sondes** en het **Bewakingsinterval** (het begint bij **Elke
 | --- | --- | --- |
 | **Hostnaam of IP-adres** | Geen | De host, zoals `example.com`, `192.168.1.1` of `2001:db8::1`. Vul alleen de host in, zonder `http://`. |
 | **Poort** | Geen | De TCP-poort waarmee verbonden wordt, van `1` tot `65535`. |
+| **Een LDAP-antwoord vereisen** | Uit | Of de [directory achter de poort](#directoryservers) moet antwoorden. Wordt getoond bij de poorten `389`, `636`, `3268` en `3269`. |
 | **Aanvraagtime-out (seconden)** (onder **Meer velden**) | `60` | Hoe lang één poging mag duren, het DNS-opzoeken en de TCP-verbinding samen. Het maximum is 60 seconden. |
 | **Nieuwe pogingen bij mislukking** (onder **Meer velden**) | Standaard van de sonde, meestal `3` | Hoe vaak een mislukte poging opnieuw wordt geprobeerd. Het maximum is 3. |
 
@@ -80,14 +83,30 @@ Veelgebruikte poorten:
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP over TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Veel hostingproviders blokkeren uitgaande SMTP. Op een sonde die geen pings kan versturen, en zo merkt een sonde dat ze bij zo'n provider draait, telt een controle van poort `25` die een time-out bereikt als online. Om poort `25` van een mailserver betrouwbaar te controleren, draait u de monitor op een [aangepaste sonde](/docs/probe/custom-probe) die ermee mag verbinden.
+> Veel hostingproviders blokkeren uitgaande SMTP, en achter zo'n blokkade lijkt elke mailserver uitgevallen. Als een controle van poort `25` van een openbaar adres een time-out bereikt op een sonde die geen pings kan versturen, probeert de sonde daarom de mailservers van Google, Microsoft en Apple. De controle telt alleen als online als ook daarvan geen enkele antwoordt en de sonde sinds haar start geen openbare mailserver heeft bereikt. Om poort `25` van een mailserver betrouwbaar te controleren, draait u de monitor op een [aangepaste sonde](/docs/probe/custom-probe) die ermee mag verbinden.
+
+## Directoryservers
+
+Een directoryserver die hangt, neemt nog steeds verbindingen aan, dus zijn poort lijkt online terwijl niemand zich kan aanmelden. Met **Een LDAP-antwoord vereisen** ingeschakeld is de poort pas online zodra de directory erachter heeft geantwoord. Het selectievakje verschijnt onder de poort bij `389` en `636`, en bij `3268` en `3269`, de poorten van de globale catalogus van een Active Directory.
+
+Zodra de poort de verbinding heeft geaccepteerd, vraagt de sonde naar de hoofdvermelding van de directory, waarvoor geen aanmelding nodig is. Een weigering telt ook als antwoord, bijvoorbeeld van een directory die vóór een aanmelding niets toont. De controle mislukt wanneer:
+
+- Er geen antwoord komt binnen **Aanvraagtime-out (seconden)**, waaronder het DNS-opzoeken, de verbinding en het antwoord samen vallen. Dan is **Time-out van aanvraag** ook waar.
+- De server de verbinding zonder antwoord sluit, of iets stuurt dat geen LDAP is.
+- De directory antwoordt dat hij te druk of niet beschikbaar is.
+
+Op de poorten `636` en `3269` vraagt de sonde via TLS 1.2 of nieuwer, en op elke andere poort zonder TLS. Het certificaat controleert hij niet: dat doet een [SSL-certificaatmonitor](/docs/monitor/ssl-certificate-monitor). De [verbindingstijden](#verbindingstijden) bevatten het antwoord niet.
+
+Bij een aangepaste sonde die te oud is om te vragen, mislukt de controle en staat dat erbij: [werk hem bij](/docs/probe/custom-probe#een-sonde-bijwerken).
 
 ## Verbindingstijden
 
@@ -108,7 +127,7 @@ Criteria bepalen wanneer de poort als online, verminderd of offline telt, en of 
 
 | Filter | Voorwaarden | Wat het controleert |
 | --- | --- | --- |
-| **Is online** | **Waar**, **Onwaar** | Of de poort een verbinding accepteerde. |
+| **Is online** | **Waar**, **Onwaar** | Of de poort een verbinding accepteerde, en de directory erachter antwoordde als de monitor [dat vereist](#directoryservers). |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De volledige verbindingstijd, inclusief het DNS-opzoeken voor een hostnaam. |
 | **DNS-opzoektijd van poort (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Het DNS-opzoeken vóór de eerste TCP-poging. Het heeft geen waarde wanneer het doel een IP-adres is. |
 | **TCP-verbindingstijd van poort (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Van de eerste TCP-poging tot de verbinding wordt geaccepteerd, inclusief het wisselen tussen IPv6 en IPv4. |

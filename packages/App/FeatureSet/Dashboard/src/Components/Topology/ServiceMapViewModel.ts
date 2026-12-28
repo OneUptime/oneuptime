@@ -388,6 +388,10 @@ function addTraffic(
   totals.errors += Math.max(0, relationship.errorCount || 0);
 }
 
+/*
+ * By the calls of the latest minutes alone: a connection that had none in
+ * them stays on the map, and says nothing of how its two ends are now.
+ */
 function statusFor(entry: ServiceMapEntry): ServiceMapStatus {
   if (entry.inbound.calls > 0) {
     return entry.health === "critical"
@@ -396,14 +400,7 @@ function statusFor(entry: ServiceMapEntry): ServiceMapStatus {
         ? "degraded"
         : "healthy";
   }
-  if (entry.dependencies > 0) {
-    return "entry";
-  }
-  if (entry.callers > 0) {
-    // Called, but no call reported a count (e.g. a metric-less edge).
-    return "healthy";
-  }
-  return "isolated";
+  return entry.outbound.calls > 0 ? "entry" : "isolated";
 }
 
 /*

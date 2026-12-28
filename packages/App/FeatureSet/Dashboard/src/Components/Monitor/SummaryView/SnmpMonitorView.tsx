@@ -2,6 +2,7 @@ import OneUptimeDate from "Common/Types/Date";
 import PingMonitorResponse from "Common/Types/Monitor/PingMonitor/PingMonitorResponse";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
+import { translationKey } from "Common/Types/Translator";
 import SnmpMonitorResponse, {
   SnmpOidResponse,
 } from "Common/Types/Monitor/SnmpMonitor/SnmpMonitorResponse";
@@ -11,6 +12,7 @@ import useResizableColumns, {
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import PingFallbackFacts from "./PingFallbackFacts";
 import ProbeAttemptsView from "./ProbeAttemptsView";
 import ProbeMessageLine from "./ProbeMessageLine";
 import SnmpInterfacesView from "./SnmpInterfacesView";
@@ -86,6 +88,16 @@ const SnmpMonitorView: FunctionComponent<ComponentProps> = (
     ],
   });
 
+  const isOnline: boolean | undefined = props.probeMonitorResponse.isOnline;
+  let status: string = isOnline
+    ? translationKey("Online")
+    : translationKey("Offline");
+
+  // A probe that cannot ping may have heard nothing of the device (#17751).
+  if (isOnline === undefined && props.probeMonitorResponse.pingFallback) {
+    status = translationKey("Unknown");
+  }
+
   let responseTimeInMs: number = snmpResponse?.responseTimeInMs || 0;
 
   if (responseTimeInMs > 0) {
@@ -148,9 +160,7 @@ const SnmpMonitorView: FunctionComponent<ComponentProps> = (
         <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Status"
-          value={translator.translateTemplate(
-            props.probeMonitorResponse.isOnline ? "Online" : "Offline",
-          )}
+          value={translator.translateTemplate(status)}
         />
         <SummaryFact
           title="Response Time"
@@ -184,6 +194,9 @@ const SnmpMonitorView: FunctionComponent<ComponentProps> = (
           <></>
         )}
       </SummaryFacts>
+
+      {/* Its probe cannot ping it: says so, and why (#17751). */}
+      <PingFallbackFacts probeMonitorResponse={props.probeMonitorResponse} />
 
       {pingResponse && (
         <SummaryFacts dataTestId="snmp-monitor-ping-facts">

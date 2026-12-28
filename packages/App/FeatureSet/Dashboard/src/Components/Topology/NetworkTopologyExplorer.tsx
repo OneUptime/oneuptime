@@ -58,6 +58,7 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import {
   TemplateValue,
   translationKey,
@@ -356,24 +357,42 @@ const NetworkTopologyExplorer: FunctionComponent<ComponentProps> = (
     useRef<boolean>(isShowingDeviceGraph);
   isShowingDeviceGraphRef.current = isShowingDeviceGraph;
 
+  /*
+   * How many drills' own reads are running. A refresh started on top of one
+   * would take it over (requestSeq), and a refresh that then failed would
+   * leave the drill with neither its level nor its error.
+   */
+  const drillReadsRunning: React.MutableRefObject<number> = useRef<number>(0);
+
   useEffect(() => {
-    fetchLevel(currentSiteId, false).catch((err: Error) => {
-      setError(API.getFriendlyMessage(err));
-    });
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      if (isShowingDeviceGraphRef.current) {
-        return;
-      }
-      fetchLevel(currentSiteId, true).catch(() => {
-        // Background refresh failures are non-fatal; keep the last level.
+    drillReadsRunning.current += 1;
+    fetchLevel(currentSiteId, false)
+      .catch((err: Error) => {
+        setError(API.getFriendlyMessage(err));
+      })
+      .finally(() => {
+        drillReadsRunning.current -= 1;
       });
-    }, REFRESH_INTERVAL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
   }, [currentSiteId, fetchLevel]);
+
+  /*
+   * The level on screen, read again every minute while the tab is shown
+   * (#12441): none while it is hidden, one on coming back, and never on top
+   * of a read still running, the last refresh's or a drill's.
+   */
+  useVisibilityAwareInterval(async (): Promise<void> => {
+    if (isShowingDeviceGraphRef.current) {
+      return;
+    }
+    if (drillReadsRunning.current > 0) {
+      return;
+    }
+    try {
+      await fetchLevel(currentSiteId, true);
+    } catch {
+      // Background refresh failures are non-fatal; keep the last level.
+    }
+  }, REFRESH_INTERVAL_MS);
 
   /*
    * A drill clears everything that belonged to the level being left.

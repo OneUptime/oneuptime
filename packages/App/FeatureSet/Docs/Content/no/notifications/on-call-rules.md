@@ -25,7 +25,7 @@ flowchart TB
     ack["Du bekrefter"] -.->|"stopper resten"| third
 ```
 
-De fleste meldinger kan bekrefte tilkallingen: e-post, SMS og meldinger i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har en bekreftelseslenke, og et anrop ber deg trykke 1. Kan du ikke ta en tilkalling, kan du eskalere den fra de samme meldingene, og et anrop ber deg trykke 2: policyen varsler neste nivå med en gang, og du blir ikke varslet om det igjen. Se [Eskaler en varsling](/docs/on-call/escalation-rules#eskaler-en-varsling). Hver tilkalling du får, står under **Brukerinnstillinger → Vaktlogger**, der **Vis tidslinje** viser hver sendte melding og hva som ble av den, slik varslingsloggen sier det: **Levert** for en SMS som operatøren har levert, **Lest** for en WhatsApp-melding du har åpnet, og **Ringer** mens et anrop fortsatt ringer.
+De fleste meldinger kan bekrefte tilkallingen: e-post, SMS og meldinger i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har en bekreftelseslenke, og et anrop ber deg trykke 1. Kan du ikke ta en tilkalling, kan du eskalere den fra de samme meldingene, og et anrop ber deg trykke 2: policyen varsler neste nivå med en gang, og du blir ikke varslet om det igjen. Se [Eskaler en varsling](/docs/on-call/escalation-rules#eskaler-en-varsling). Hver tilkalling du får, står under **Brukerinnstillinger → Tilkallinger og anrop → Vaktlogger**, der **Vis tidslinje** viser hver sendte melding og hva som ble av den, slik varslingsloggen sier det: **Levert** for en SMS som operatøren har levert, **Lest** for en WhatsApp-melding du har åpnet, og **Ringer** mens et anrop fortsatt ringer.
 
 ### Hva et anrop sier
 
@@ -44,9 +44,11 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Trykker du på en tast anropet ikke tilbød, for eksempel 3, # eller *, sier anropet "That key does nothing." og ber om en tast på nytt. Det spør på nytt høyst to ganger, like mange ganger som det sier tastene når du ikke trykker på noen; etter det avslutter et trykk på feil tast anropet, og tilkallingen forblir ubekreftet. Tastene 1 og 2 virker som de alltid har gjort.
+Trykker du på en tast anropet ikke tilbød, for eksempel 3, # eller *, sier anropet "That key does nothing." og ber om en tast på nytt. Det spør på nytt høyst to ganger, like mange ganger som det sier tastene når du ikke trykker på noen; etter det avslutter et trykk på feil tast anropet, og tilkallingen forblir ubekreftet. Tastene 1 og 2 virker som de alltid har gjort. Et anrop gjennom deres egen [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) tilbyr også 3, som løser det tilkallingen handler om.
 
 Anropet nevner prosjektet ditt. Et anrop som ikke hører til et prosjekt, for eksempel en verifiseringskode, nevner OneUptime eller navnet den selvhostede installasjonen din bruker. En tittel på mer enn omtrent 100 tegn kortes ned etter et helt ord, og OneUptime tar vare på hele tittelen. Bokstavene i et nummer som `INC-42` sies én om gangen, slik at stemmen aldri leser dem som et ord.
+
+En Prosjekteier eller Prosjektadministrator kan velge hva anrop sier i stedet for tittelen, i **Melding for anrop**, sammenfoldet under **Flere innstillinger** på **Prosjektinnstillinger → Varslinger → Varslingskanaler**. En melding kan si hendelsens eller varselets `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` og `{{description}}`: med `{{severity}} on {{resourcesAffected}}. {{title}}.` sier anropet ovenfor "Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe." etter tastene, og igjen sammen med dem. Resten av anropet, fra hvem det er fra til tastene og avskjeden, forblir OneUptimes, på anropets språk; meldingen sies slik du skriver den. En setning som nevner noe hendelsen eller varselet ikke har, for eksempel en beskrivelse, hoppes over, og er det ingenting igjen å si, sier anropet tittelen. Et anrop sier opptil 150 tegn av meldingen og 100 av hver enkelt verdi, kortet ned etter et helt ord, og utelater nettadresser. Kortet viser anropet for en eksempelhendelse mens du skriver. Gjennom API-et er meldingen prosjektets `callMessageTemplate`.
 
 Et anrop er på språket du bruker OneUptime på når Twilio-kontoen det går ut gjennom, bruker en av OneUptimes stemmer: alt det sier, svarene på tastene dine medregnet, med en stemme på språket ditt, en kvinnestemme hvis kontoens stemme er en kvinnestemme, og en mannsstemme hvis den er en mannsstemme. Tastene er de samme: 1 for å bekrefte, 2 for å eskalere. Et anrop gjennom en konto som beholder standardstemmen sin, er på engelsk, og det samme er et anrop til noen som bruker OneUptime på persisk, som ingen stemme snakker: se [Stemmen anropene bruker](/docs/self-hosted/twilio-integration#stemmen-anropene-bruker).
 
@@ -54,12 +56,12 @@ Anropet som verifiserer telefonnummeret ditt, er også på språket ditt: det si
 
 ## Én rekkefølge for alt
 
-**Brukerinnstillinger → Slik når man meg** åpner med rekkefølgen din: nummererte trinn som hvert oppkall prøver etter tur, for hendelser, varsler og episoder av enhver alvorlighetsgrad. Hvert trinn er et tidspunkt, for eksempel med en gang eller etter 5 minutter, med de verifiserte metodene som sendes samtidig da. Et senere trinn sendes bare hvis ingen har bekreftet oppkallet innen da.
+**Brukerinnstillinger → Slik når man meg** åpner med rekkefølgen din: nummererte trinn som hvert oppkall prøver etter tur, for hendelser, varsler og episoder av enhver alvorlighetsgrad. Hvert trinn er et tidspunkt, for eksempel med en gang eller etter 5 minutter, med metodene som sendes samtidig da. Et senere trinn sendes bare hvis ingen har bekreftet oppkallet innen da.
 
 :::steps
 ### Legg til en måte å nå deg på
 
-Klikk på **Legg til** ved et trinn for å sende en av de verifiserte metodene dine på trinnets tidspunkt, eller på **Legg til trinn** for å starte et nytt trinn etter det siste. Et nummer eller en adresse som fortsatt venter på koden, står under **Ikke verifisert ennå**, med **Verifiser**. Uten å forlate siden sender **Legg til telefonen din** under trinnene en kode til nummeret ditt, og når det er verifisert, tilkaller nummeret deg via SMS og telefonsamtale; **Bruk denne nettleseren** og **Hent appen** legger til push på samme måte.
+Klikk på **Legg til** ved et trinn for å sende en av de verifiserte metodene dine på trinnets tidspunkt, eller på **Legg til trinn** for å starte et nytt trinn etter det siste. Et nummer eller en adresse som fortsatt venter på koden, står under **Ikke verifisert ennå**, med **Verifiser**. Et nummer for SMS eller telefonsamtaler som en administrator har lagt til for deg, kan komme på et trinn før du verifiserer det, merket **Ikke bekreftet**, hvis serveren din tillater det: se [Reglene til en kollega](#reglene-til-en-kollega). Uten å forlate siden sender **Legg til telefonen din** under trinnene en kode til nummeret ditt, og når det er verifisert, tilkaller nummeret deg via SMS og telefonsamtale; **Bruk denne nettleseren** og **Hent appen** legger til push på samme måte.
 
 ### Velg når den brukes
 
@@ -70,7 +72,7 @@ Klikk på tidspunktet til et trinn, for eksempel **Med en gang**, og velg et ann
 Klikk på **Lagre endringer**, som vises så snart noe er endret. Det skriver de samme reglene i hvert kort på hver fane: reglene du ville lagt til hvert kort for hånd.
 :::
 
-**Test oppkallene dine**, nederst på siden, sender deg et testoppkall gjennom dem.
+**Test oppkallene dine**, nederst på siden, sender deg et testoppkall gjennom dem. Under **Alvorlighetsgrad** velger du hvilke av dem du vil teste: reglene for hendelser, hendelsesepisoder, varsler eller varselepisoder med en bestemt alvorlighetsgrad.
 
 Når serveren din ikke kan sende e-post, SMS eller telefonanrop akkurat nå, er et trinn av den typen merket **Sendes ikke akkurat nå**, og siden sier én gang hvem som kan sette det opp.
 
@@ -95,7 +97,7 @@ En alvorlighetsgrad som prosjektet ditt har arkivert, kommer etter de andre, mer
 
 ## Reglene du starter med
 
-Hver metode du verifiserer, får en regel på hvert kort på hver fane, sendt så snart du blir tilkalt. Påloggings-e-posten din har dem fra dagen du ble medlem, slik at en tilkalling alltid når deg. Verifiser et telefonnummer for SMS, så sender hver tilkalling deg også en SMS. Når prosjektet ditt har en standardrekkefølge, følger en metode du verifiserer den i stedet: se [Standardrekkefølgen](#standardrekkefølgen).
+Hver metode du verifiserer, får en regel på hvert kort på hver fane, sendt så snart du blir tilkalt. Påloggings-e-posten din har dem fra dagen du ble medlem, slik at en tilkalling alltid når deg. Verifiser et telefonnummer for SMS, så sender hver tilkalling deg også en SMS. En alvorlighetsgrad du har slått av med vilje, forblir slått av. Når prosjektet ditt har en standardrekkefølge, følger en metode du verifiserer den i stedet: se [Standardrekkefølgen](#standardrekkefølgen).
 
 Det er en trygg start, og som regel for mye. Kutt det ned til det hver alvorlighetsgrad fortjener:
 
@@ -115,9 +117,9 @@ Med en standardrekkefølge får en metode du verifiserer, en regel ved hvert av 
 
 For å gi den til medlemmer som allerede har regler, bruker en administrator **Bruk standardrekkefølge** på siden Beredskap: se [Bruk standardrekkefølgen](/docs/on-call/readiness#bruk-standardrekkefølgen). Hver av dem får én e-post.
 
-For å følge den selv klikker du på **Start fra prosjektets standardrekkefølge**, ved siden av **Annerledes for noen alvorlighetsgrader**. Trinnene dine blir standardens, med dine egne verifiserte metoder: en måte du ikke har verifisert, utelates og nevnes, og du beholder dine egne trinn i stedet. Ingenting endres før du klikker på **Lagre endringer**.
+For å følge den selv klikker du på **Start fra prosjektets standardrekkefølge**, ved siden av **Annerledes for noen alvorlighetsgrader**. Trinnene dine blir standardens, med dine egne verifiserte metoder, eller et nummer merket **Ikke bekreftet** hvis serveren din tillater det: en måte som ennå ikke kan nå deg, utelates og nevnes, og du beholder dine egne trinn i stedet. Ingenting endres før du klikker på **Lagre endringer**.
 
-**Telefon for folk på vakt**, ved siden av, ber alle på vakt om å ha et verifisert nummer for SMS, telefonsamtaler eller WhatsApp. Så lenge du ikke har noe, sier denne siden det over **Legg til telefonen din**, og Beredskap og Oppsettets helse nevner deg. Ingen blir låst ute.
+**Telefon for folk på vakt**, ved siden av, ber alle på vakt om å ha et verifisert nummer for SMS, telefonsamtaler eller WhatsApp, eller et nummer for SMS eller telefonsamtaler merket **Ikke bekreftet** hvis serveren din tillater det. Så lenge du ikke har noe, sier denne siden det over **Legg til telefonen din**, og Beredskap og Oppsettets helse nevner deg. Ingen blir låst ute.
 
 ## Legg til en regel
 
@@ -128,7 +130,7 @@ Gå til **Brukerinnstillinger → Slik når man meg**, åpne fanen for typen til
 
 ### Velg metoden
 
-Klikk **Legg til varslingsregel**. Velg en av de verifiserte metodene dine under **Varslingsmetode**; en metode du ikke har verifisert, blir ikke tilbudt.
+Klikk **Legg til varslingsregel**. Velg en av de verifiserte metodene dine under **Varslingsmetode**; en metode du ikke har verifisert, blir ikke tilbudt, bortsett fra et nummer for SMS eller telefonsamtaler som en administrator har lagt til, hvis serveren din tillater det: under navnet står det **Lagt til av administrator · Aktiv (Ikke bekreftet)**.
 
 ### Velg hvordan en push høres ut
 
@@ -165,7 +167,7 @@ En alvorlighetsgrad prosjektet legger til senere, får regler innen noen minutte
 En tilkalling som likevel ikke finner noen regel, sendes til de verifiserte metodene dine uansett, og du får en e-post om det; se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
 
 :::details Slå av en alvorlighetsgrad med vilje
-API-et kan lagre en reservasjonsregel, med `isOptOut` satt og uten metode: da blir du ikke tilkalt i det hele tatt for den typen tilkalling og den alvorlighetsgraden, og ingenting trer inn i stedet. Raden viser **Dempet – varslinger er slått av for denne regelen**, og å slette den slår tilkallingene på igjen. En alvorlighetsgrad som legges til senere, blir også stum når hver regel du har på den fanen, er en reservasjon.
+API-et kan lagre en reservasjonsregel, med `isOptOut` satt og uten metode: da blir du ikke tilkalt i det hele tatt for den typen tilkalling og den alvorlighetsgraden, og ingenting trer inn i stedet. Raden viser **Dempet – varslinger er slått av for denne regelen**, og å slette den slår tilkallingene på igjen. Til du sletter den, får en metode du verifiserer senere, ingen regel der. En alvorlighetsgrad som legges til senere, blir også stum når hver regel du har på den fanen, er en reservasjon.
 :::
 
 :::details Slå av reserveløsningen for et helt prosjekt
@@ -175,6 +177,8 @@ En Prosjekteier, eller noen med **Manage Billing**, kan sette prosjektets `disab
 ## Reglene til en kollega
 
 Prosjekteiere og Prosjektadministratorer kan se og endre den samme siden for alle i prosjektet: Under **Brukere** åpner de personen, og deretter **Slik når man meg** i seksjonen **Vakt**. **Beredskap**, rett ved siden av, viser om hver alvorlighetsgrad når personen. Når noen andre legger til, endrer eller sletter reglene dine, får du en e-post om det, og hver endring står i prosjektets revisjonslogg.
+
+De kan også legge til et nummer for SMS eller telefonsamtaler for noen, under **Varslingsmetoder** rett ved siden av. Bare eieren kan verifisere det, men administratoren av en selvdriftet server kan la et oppkall nå det før det: se [Bekreft teammedlemmenes telefonnumre](/docs/self-hosted/twilio-integration#5-bekreft-teammedlemmenes-telefonnumre). Nummeret kan da komme på et trinn uten å vente, merket **Ikke bekreftet** der det velges og i trinnet sitt, og så snart eieren verifiserer det, forsvinner merket, og trinnene som nevner det, blir som de er. Med den innstillingen slått av, slik den alltid er på OneUptime Cloud, når et oppkall et nummer først når det er verifisert, og et trinn som fortsatt nevner et uverifisert nummer, er også merket **Ikke bekreftet**, med grunnen til at det ikke sendes.
 
 ## Feilsøking
 

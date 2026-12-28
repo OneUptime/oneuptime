@@ -250,6 +250,8 @@ function usageItems(): Array<string> {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(new Date(COMPLETED_AT));
+  // Each look of the card comes exactly on its interval (InvestigationPolling).
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   goTo(`/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID.toString()}`);
   eventSequence = 0;
 });

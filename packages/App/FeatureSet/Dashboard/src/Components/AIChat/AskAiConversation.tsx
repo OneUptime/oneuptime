@@ -3,11 +3,14 @@ import { ToolDecision } from "./ToolApprovalCard";
 import { ChatMessageFeedback, UseAiChat } from "./useAiChat";
 import AIConversationMessage from "Common/Models/DatabaseModels/AIConversationMessage";
 import AIChatMessageRole from "Common/Types/AI/AIChatMessageRole";
+import IconProp from "Common/Types/Icon/IconProp";
+import Icon from "Common/UI/Components/Icon/Icon";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -16,10 +19,14 @@ import React, {
 
 export interface ComponentProps {
   chat: UseAiChat;
+  onFocusComposer?: (() => void) | undefined;
 }
 
 // The room left above a question scrolled to the top: the thread's padding.
 const QUESTION_TOP_GAP_PX: number = 16;
+
+// Distance from the bottom of the scroll viewport before showing "Jump to bottom".
+export const JUMP_TO_BOTTOM_THRESHOLD_PX: number = 120;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -48,6 +55,40 @@ const AskAiConversation: FunctionComponent<ComponentProps> = (
   const lastTurnRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
   const [viewportHeight, setViewportHeight] = useState<number>(0);
+  const [showJumpToBottom, setShowJumpToBottom] = useState<boolean>(false);
+
+  const updateJumpToBottom: () => void = useCallback((): void => {
+    const container: HTMLDivElement | null = scrollRef.current;
+    if (!container) {
+      setShowJumpToBottom(false);
+      return;
+    }
+
+    const distanceFromBottom: number =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    const isScrollable: boolean =
+      container.scrollHeight >
+      container.clientHeight + JUMP_TO_BOTTOM_THRESHOLD_PX;
+    setShowJumpToBottom(
+      isScrollable && distanceFromBottom > JUMP_TO_BOTTOM_THRESHOLD_PX,
+    );
+  }, []);
+
+  const scrollToBottom: () => void = useCallback((): void => {
+    const container: HTMLDivElement | null = scrollRef.current;
+    if (!container) {
+      return;
+    }
+    if (typeof container.scrollTo === "function") {
+      container.scrollTo({
+        top: container.scrollHeight,
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    } else {
+      container.scrollTop = container.scrollHeight;
+    }
+    setShowJumpToBottom(false);
+  }, []);
 
   // The conversation window's height, followed as the panel resizes.
   useLayoutEffect(() => {
@@ -59,6 +100,7 @@ const AskAiConversation: FunctionComponent<ComponentProps> = (
 
     const measure: () => void = (): void => {
       setViewportHeight(container.clientHeight);
+      updateJumpToBottom();
     };
 
     measure();
@@ -76,7 +118,11 @@ const AskAiConversation: FunctionComponent<ComponentProps> = (
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [updateJumpToBottom]);
+
+  useEffect(() => {
+    updateJumpToBottom();
+  }, [chat.messages.length, chat.activeConversationId, updateJumpToBottom]);
 
   const questionCount: number = chat.messages.filter(
     (message: AIConversationMessage): boolean => {
@@ -144,75 +190,101 @@ const AskAiConversation: FunctionComponent<ComponentProps> = (
   }, [chat.activeConversationId, chat.isLoadingConversation, questionCount]);
 
   return (
-    <div
-      ref={scrollRef}
-      data-testid="ai-chat-thread"
-      /*
-       * overscroll-contain in addition to the page lock, not instead of
-       * it: it stops the wheel past the end of the thread from chaining
-       * outward at all, so no rubber-band or pull-to-refresh fires on the
-       * surface behind.
-       */
-      className="h-full overflow-y-auto overscroll-contain"
-    >
-      <div className="mx-auto w-full max-w-3xl p-4">
-        {chat.isLoadingConversation && chat.messages.length === 0 ? (
-          <div
-            role="status"
-            data-testid="ai-chat-thread-loading"
-            className="flex justify-center py-16"
-          >
-            <span className="sr-only">
-              {translator.translateText("Loading…")}
-            </span>
-            <span
-              aria-hidden="true"
-              className="h-5 w-5 animate-spin rounded-full border-2 border-gray-200 border-t-gray-500 motion-reduce:animate-none"
-            ></span>
-          </div>
-        ) : (
-          <ChatMessageList
-            /*
-             * One log region per conversation: a conversation opened from
-             * the history is read as it is, not announced message by
-             * message as if it were being written.
-             */
-            key={chat.activeConversationId || "new"}
-            messages={chat.messages}
-            latestRun={chat.latestRun}
-            isWorking={chat.isWorking}
-            runEvents={chat.runEvents}
-            lastTurnRef={lastTurnRef}
-            lastTurnMinHeight={
-              viewportHeight > 0
-                ? Math.max(viewportHeight - 2 * QUESTION_TOP_GAP_PX, 0)
-                : undefined
-            }
-            isSubmittingApproval={chat.isSubmittingApproval}
-            onRespondToApproval={(
-              assistantMessageId: string,
-              decisions: Array<ToolDecision>,
-            ) => {
-              chat
-                .respondToApproval(assistantMessageId, decisions)
-                .catch(() => {
+    <div className="relative h-full">
+      <div
+        ref={scrollRef}
+        data-testid="ai-chat-thread"
+        onScroll={updateJumpToBottom}
+        /*
+         * overscroll-contain in addition to the page lock, not instead of
+         * it: it stops the wheel past the end of the thread from chaining
+         * outward at all, so no rubber-band or pull-to-refresh fires on the
+         * surface behind.
+         */
+        className="h-full overflow-y-auto overscroll-contain"
+      >
+        <div className="mx-auto w-full max-w-3xl p-4">
+          {chat.isLoadingConversation && chat.messages.length === 0 ? (
+            <div
+              role="status"
+              data-testid="ai-chat-thread-loading"
+              className="flex justify-center py-16"
+            >
+              <span className="sr-only">
+                {translator.translateText("Loading…")}
+              </span>
+              <span
+                aria-hidden="true"
+                className="h-5 w-5 animate-spin rounded-full border-2 border-gray-200 border-t-gray-500 motion-reduce:animate-none"
+              ></span>
+            </div>
+          ) : (
+            <ChatMessageList
+              /*
+               * One log region per conversation: a conversation opened from
+               * the history is read as it is, not announced message by
+               * message as if it were being written.
+               */
+              key={chat.activeConversationId || "new"}
+              messages={chat.messages}
+              latestRun={chat.latestRun}
+              isWorking={chat.isWorking}
+              runEvents={chat.runEvents}
+              lastTurnRef={lastTurnRef}
+              lastTurnMinHeight={
+                viewportHeight > 0
+                  ? Math.max(viewportHeight - 2 * QUESTION_TOP_GAP_PX, 0)
+                  : undefined
+              }
+              isSubmittingApproval={chat.isSubmittingApproval}
+              onRespondToApproval={(
+                assistantMessageId: string,
+                decisions: Array<ToolDecision>,
+              ) => {
+                chat
+                  .respondToApproval(assistantMessageId, decisions)
+                  .catch(() => {
+                    // handled in the hook
+                  });
+              }}
+              onFeedback={(
+                messageId: string,
+                feedback: ChatMessageFeedback | null,
+              ) => {
+                chat.sendFeedback(messageId, feedback).catch(() => {
                   // handled in the hook
                 });
-            }}
-            onFeedback={(
-              messageId: string,
-              feedback: ChatMessageFeedback | null,
-            ) => {
-              chat.sendFeedback(messageId, feedback).catch(() => {
-                // handled in the hook
-              });
-            }}
-            onRetry={(assistantMessageId: string) => {
-              chat.retryAnswer(assistantMessageId);
-            }}
-          />
-        )}
+              }}
+              onRetry={(assistantMessageId: string) => {
+                chat.retryAnswer(assistantMessageId);
+              }}
+              onRegenerate={(assistantMessageId: string) => {
+                chat.retryAnswer(assistantMessageId);
+              }}
+              onEditAndReask={(prompt: string) => {
+                chat.setInputValue(prompt);
+                props.onFocusComposer?.();
+              }}
+            />
+          )}
+        </div>
       </div>
+      {showJumpToBottom ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
+          <button
+            type="button"
+            data-testid="ai-chat-jump-to-bottom"
+            aria-label={translator.translateText("Jump to bottom") as string}
+            onClick={scrollToBottom}
+            className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-gray-700 shadow-md transition-colors hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          >
+            <Icon icon={IconProp.ArrowDown} className="h-3.5 w-3.5" />
+            <span>{translator.translateText("Jump to bottom")}</span>
+          </button>
+        </div>
+      ) : (
+        <></>
+      )}
     </div>
   );
 };

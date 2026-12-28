@@ -444,7 +444,7 @@ describe("Add Multiple Monitor Groups", () => {
       expect(header).toHaveAttribute("aria-expanded", "false");
       expect(listedNames(header)).toContain("Tooltip");
       expect(
-        getByTextOutsideFoldedHeaders(view.container, "Show Uptime %"),
+        getByTextOutsideFoldedHeaders(view.baseElement, "Show Uptime %"),
       ).not.toBeVisible();
     });
 

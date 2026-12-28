@@ -72,7 +72,7 @@ Abra qualquer execução para ver sua checklist. O topo da página mostra o **St
 - **Aprovado por** em uma etapa que esperou uma aprovação, depois que ela rodou.
 - Enquanto a execução está pausada, **Pular** nas etapas automatizadas posteriores que não exigem aprovação.
 
-Enquanto a execução está em andamento, a página se atualiza sozinha a cada 30 segundos. Clique em **Atualizar** para ver o estado mais recente na hora.
+Enquanto a execução está em andamento, a página se atualiza sozinha a cada 2 segundos enquanto as etapas estão rodando e a cada 15 segundos enquanto aguarda uma etapa manual ou aprovação. Clique em **Atualizar** para ver o estado mais recente na hora.
 
 ## Concluir, aprovar e pular etapas
 

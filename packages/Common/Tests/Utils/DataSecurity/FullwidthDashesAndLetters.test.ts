@@ -2,10 +2,6 @@ import { describe, expect, test } from "@jest/globals";
 import { mayReadOtherwise } from "../../../Types/Telemetry/ScrubRule";
 import { DIGIT_ZEROS } from "../../../Utils/DataSecurity/DigitReadings";
 import {
-  FULLWIDTH_FORM_PREFILTER,
-  FULLWIDTH_LETTERS_PREFILTER,
-} from "../../../Utils/DataSecurity/DetectorPrefilter";
-import {
   foldFullwidthForms,
   foldFullwidthLetters,
   FULLWIDTH_FORMS,
@@ -326,15 +322,7 @@ describe("whatever text, each reading is null or its fold, as long as the text",
   });
 });
 
-describe("the texts a database search and a Custom Regex rule read again", () => {
-  // RE2's \x{...} written as JavaScript's \u{...}, for asking JavaScript what RE2 takes.
-  function asJavaScript(re2: string): RegExp {
-    return new RegExp(re2.split("\\x{").join("\\u{"), "u");
-  }
-
-  const FORMS: RegExp = asJavaScript(FULLWIDTH_FORM_PREFILTER);
-  const LETTERS: RegExp = asJavaScript(FULLWIDTH_LETTERS_PREFILTER);
-
+describe("the texts a Custom Regex rule reads again", () => {
   const TEXTS: ReadonlyArray<string> = [
     "０３ー１２３４ー５６７８",
     "536–22–8731",
@@ -359,8 +347,6 @@ describe("the texts a database search and a Custom Regex rule read again", () =>
       return [text];
     }),
   )("are exactly those each reading reads: %s", (text: string) => {
-    expect(FORMS.test(text)).toBe(holdsFullwidthFormOfANumber(text));
-    expect(LETTERS.test(text)).toBe(holdsFullwidthLettersOfAValue(text));
     expect(mayReadOtherwise(text)).toBe(
       text.indexOf("+") !== -1 ||
         holdsFullwidthFormOfANumber(text) ||

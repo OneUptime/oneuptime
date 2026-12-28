@@ -69,6 +69,9 @@ Mai ritardate e mai conteggiate:
 | Stato dell'istanza | Avvisi su Postgres, Valkey e ClickHouse agli amministratori dell'istanza |
 | Iscritti alle pagine di stato | Ogni e-mail che la tua pagina di stato invia ai tuoi iscritti |
 | Violazioni degli SLA | Un incidente di cui sei proprietario che supera la scadenza SLA di risposta o di risoluzione |
+| Casi di sicurezza | Un caso Critico, un passo in attesa della tua approvazione, un obiettivo di risposta che sta per essere mancato, o è stato mancato |
+| Approvazione delle note pubbliche | Una nota pubblica in attesa della tua approvazione |
+| Report dei costi cloud | Ogni report inviato a te o a un team di cui fai parte, con il suo file |
 
 Riguarda solo le e-mail. SMS, telefonate, notifiche push, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost e webhook vengono recapitati subito, esattamente come prima, anche per le notifiche la cui e-mail è stata trattenuta.
 
@@ -82,6 +85,8 @@ Riguarda solo le e-mail. SMS, telefonate, notifiche push, WhatsApp, Telegram, Sl
 | Ritardo aggiunto a una notifica trattenuta | Circa sei minuti, nel caso peggiore. |
 
 Il limite orario è imposto dal database, non da un timer, quindi regge anche durante una tempesta che dura ore.
+
+Quando il server di posta non accetta un'e-mail di riepilogo, nulla va perso: le sue notifiche restano in coda e partono con il riepilogo successivo, cinque minuti dopo, insieme a ciò che è stato trattenuto nel frattempo. OneUptime continua a provare per un giorno, oppure per un'ora quando il server di posta rifiuta l'e-mail stessa.
 
 ## Disattivare il riepilogo per te
 

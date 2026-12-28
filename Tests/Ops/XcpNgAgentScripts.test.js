@@ -1127,6 +1127,8 @@ describe("install.sh checks the secret with Xen Orchestra, and keeps it", () => 
         XO_OPENMETRICS_SECRET: SECRET.replace(/\$/g, "$$$$"),
         XO_NAME: "Lab XO #2",
         XO_TLS_SERVER_NAME: "",
+        // The Go runtime's, fixed at the memory limiter's limit (#12456).
+        GOMEMLIMIT: "512MiB",
       });
       // The certificates install.sh wrote, where the config reads them.
       expect(

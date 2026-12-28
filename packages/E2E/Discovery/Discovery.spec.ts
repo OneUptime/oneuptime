@@ -47,14 +47,12 @@ test("shows live large-range progress, zero-response progress and retained parti
   );
   await expect(active).toContainText("6,144 of 15,360 addresses swept");
   await expect(active).toContainText("Running for");
-  const actionBox: Awaited<ReturnType<Locator["boundingBox"]>> = await active
-    .getByRole("button", { name: /Review/ })
-    .boundingBox();
-  expect(actionBox).not.toBeNull();
-  expect(actionBox!.x + actionBox!.width).toBeLessThanOrEqual(1440);
-  const rowBox: Awaited<ReturnType<Locator["boundingBox"]>> =
-    await active.boundingBox();
-  expect(rowBox!.height).toBeLessThan(260);
+  const [actionBox, rowBox] = (await boxesInOneFrame([
+    active.getByRole("button", { name: /Review/ }),
+    active,
+  ])) as [FrameBox, FrameBox];
+  expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(1440);
+  expect(rowBox.height).toBeLessThan(260);
   const silent: Locator = page
     .getByRole("row")
     .filter({ hasText: "Branch offices" });
@@ -224,16 +222,31 @@ test("a finished recurring scan resumes live progress when its next run becomes 
 }: {
   page: Page;
 }) => {
-  await openPage(page);
+  /*
+   * The page reads the scans on the timer every poll of the Dashboard
+   * shares (#12692), whose wait is its ten seconds give or take a tenth: 9
+   * to 11. So the clock is faked before the page starts that timer and
+   * stopped once the page is up (P below): only the steps here move it,
+   * each long enough for a read wherever the jitter puts it, and short of
+   * the next run where it must be.
+   */
   await page.clock.install();
+  await openPage(page);
+  await page.clock.pauseAt(
+    await page.evaluate((): number => {
+      return Date.now() + 1000;
+    }),
+  );
   await page.evaluate((): void => {
     const fixture: FixtureControl = (
       window as unknown as { __discoveryFixture: FixtureControl }
     ).__discoveryFixture;
     fixture.complete();
+    // Its next run is due at P + 30 seconds.
     fixture.scheduleAgain();
   });
-  await page.clock.runFor(10001);
+  // The next read, by P + 11, finds it finished.
+  await page.clock.runFor(11000);
   await expect(
     page.getByText("Scan results up to date", { exact: true }),
   ).toBeVisible();
@@ -241,7 +254,8 @@ test("a finished recurring scan resumes live progress when its next run becomes 
     return (window as unknown as { __discoveryFixture: FixtureControl })
       .__discoveryFixture.requests.length;
   });
-  await page.clock.runFor(10000);
+  // To P + 26: the timer goes off at least once more, and reads nothing.
+  await page.clock.runFor(15000);
   expect(
     await page.evaluate((): number => {
       return (window as unknown as { __discoveryFixture: FixtureControl })
@@ -253,7 +267,8 @@ test("a finished recurring scan resumes live progress when its next run becomes 
       window as unknown as { __discoveryFixture: FixtureControl }
     ).__discoveryFixture.startAgain();
   });
-  await page.clock.runFor(10001);
+  // To P + 41: the first read once the run is due finds it started.
+  await page.clock.runFor(15000);
   const active: Locator = page
     .getByRole("row")
     .filter({ hasText: "Switch Discovery — WBHQ" });
@@ -467,19 +482,19 @@ test("Show details reveals the rest of a long status message and Hide details re
   await show.click();
   await expect(hide).toHaveAttribute("aria-expanded", "true");
   await expect(show).toHaveCount(0);
-  const expandedBox: Awaited<ReturnType<Locator["boundingBox"]>> =
-    await message.boundingBox();
-  expect(expandedBox!.height).toBeCloseTo(collapsed.fullHeight, 0);
-  expect(expandedBox!.height).toBeGreaterThan(collapsed.height);
+  const [expandedBox, hideBox] = (await boxesInOneFrame([message, hide])) as [
+    FrameBox,
+    FrameBox,
+  ];
+  expect(expandedBox.height).toBeCloseTo(collapsed.fullHeight, 0);
+  expect(expandedBox.height).toBeGreaterThan(collapsed.height);
   expect(
     await message.evaluate((element: HTMLElement): boolean => {
       return element.scrollHeight <= element.clientHeight + 1;
     }),
   ).toBe(true);
-  const hideBox: Awaited<ReturnType<Locator["boundingBox"]>> =
-    await hide.boundingBox();
-  expect(hideBox!.y).toBeGreaterThanOrEqual(
-    expandedBox!.y + expandedBox!.height - 1,
+  expect(hideBox.y).toBeGreaterThanOrEqual(
+    expandedBox.y + expandedBox.height - 1,
   );
   await expect(row.getByText(/Legacy v2c community\.$/)).toHaveCount(1);
   await row.screenshot({

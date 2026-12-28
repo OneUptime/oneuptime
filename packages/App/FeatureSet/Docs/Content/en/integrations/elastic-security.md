@@ -145,7 +145,7 @@ Every request in a test has a 20 second deadline. A test never imports anything 
 
 ## Send security events to Elastic Security
 
-OneUptime can also send what it finds to Elasticsearch, as Elastic Common Schema (ECS) documents in a data stream, so Elastic Security's alerts, timelines and detection rules see OneUptime's detections next to your own. A detection is a document with `event.kind` `alert`, and every other event has `event.kind` `event`.
+OneUptime can also send what it finds to Elasticsearch, as Elastic Common Schema (ECS) documents in a data stream, so Elastic Security's alerts, timelines and detection rules see OneUptime's detections next to your own. A detection is a document with `event.kind` `alert`, and every other event has `event.kind` `event`. An event with an `event.category` also has an `event.type`, such as `start` for a sign-in, `end` for a sign-out, `connection` for a network connection and `denied` for one that was blocked.
 
 :::steps
 ### Create an API key that can write
@@ -154,7 +154,7 @@ In Kibana, open **Stack Management → API keys**, click **Create API key**, giv
 
 ### Add the destination
 
-Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Elastic Security under **SIEM** and click **Next**. Fill in the **Elasticsearch URL**, the deployment's Elasticsearch endpoint rather than Kibana's, and paste the key into **API key**. **Data stream** is optional: left empty, documents go to `logs-oneuptime.security-default`, which Elasticsearch creates on the first write.
+Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Elastic Security under **SIEM** and click **Next**. Fill in the **Elasticsearch URL**, the deployment's Elasticsearch endpoint rather than Kibana's, and paste the key into **API key**. **Data stream** is optional: left empty, documents go to `logs-oneuptime.security-default`, which Elasticsearch creates on the first write. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### Send a test event and start sending
 
@@ -182,7 +182,11 @@ The key's privileges, for the default data stream:
 ```
 
 - Documents go in batches of up to 500, each with its event's own id, so an event sent twice is stored once.
-- A document Elasticsearch cannot map is left out and named in **View Error**, and one it cannot take for now (`429`) is sent again.
+- A document Elasticsearch cannot take for now (`429`) is tried again.
+- A document Elasticsearch cannot map is named in **View Error**, and the **Status** reads **Some events not sent**. OneUptime sends it again after five minutes, then less often, for up to 7 days; up to 200 events wait at a time.
+- When Elasticsearch does not answer, or refuses the settings or every event, the destination keeps its place and tries again on the next run. Its **Status** reads **Failing**, and **View Error** says what Elasticsearch answered. After an hour, your Security Admins, or your Project Owners where there is none, get an email.
+- What arrived more than a day ago and could not be sent yet is no longer sent. **View Error** says how many events that was, and when they arrived.
+- An event that arrives more than a day after it happened, such as from a laptop that was offline, is not sent. **View Error** says how many there were, and when they arrived.
 - Alerts OneUptime imported from Elastic Security are never sent back to it.
 
 ## Troubleshooting

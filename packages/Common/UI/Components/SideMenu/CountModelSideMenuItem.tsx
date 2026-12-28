@@ -31,13 +31,21 @@ export { REFRESH_SIDEBAR_COUNT_EVENT, refreshSideMenuCounts };
 export interface ComponentProps<TBaseModel extends BaseModel> {
   link: Link;
   activeRoute?: Link["to"] | undefined;
+  activeRoutes?: Array<Link["to"]> | undefined;
   modelType?: { new (): TBaseModel } | undefined;
   badgeType?: BadgeType | undefined;
+  badgeLabel?: string | undefined;
   countQuery?: Query<TBaseModel> | undefined;
   requestOptions?: RequestOptions | undefined;
   icon?: undefined | IconProp;
   className?: undefined | string;
   onCountFetchInit?: (() => void) | undefined;
+  /*
+   * How close together two counts may come while the server announces
+   * changes (UseLiveCount): LIVE_ROWS_MIN_INTERVAL_IN_MS unless the menu
+   * asks for a calmer pace for a busy table (the Monitors menu, #12671).
+   */
+  countMinIntervalInMs?: number | undefined;
 }
 
 // What one read of the count asks the server, and whom it tells it started.
@@ -59,7 +67,7 @@ interface CountQuestion<TBaseModel extends BaseModel> {
  *   - when the page asks every count to count again, as each change made
  *     from a list does (SideMenuCountRefresh);
  *   - when the server announces a change to a record of its kind, for a kind
- *     it announces (UseLiveCount).
+ *     it announces (UseLiveCount), at the menu's pace (countMinIntervalInMs).
  *
  * Counting the same question again keeps the count on show until the new
  * one arrives: a count that blinked out and back on every change would
@@ -216,14 +224,17 @@ const CountModelSideMenuItem: <TBaseModel extends BaseModel>(
     recount: (): Promise<void> => {
       return readCount({ isRecount: true });
     },
+    minIntervalInMs: props.countMinIntervalInMs,
   });
 
   return (
     <SideMenuItem
       link={props.link}
       activeRoute={props.activeRoute}
+      activeRoutes={props.activeRoutes}
       badge={count}
       badgeType={props.badgeType}
+      badgeLabel={props.badgeLabel}
       icon={props.icon}
       className={props.className}
     />

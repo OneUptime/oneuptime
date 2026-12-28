@@ -78,6 +78,18 @@ learned one can find their way around the next.
   step (#7759). Enforced by
   [HomePage](../../packages/Common/Tests/App/Dashboard/HomePage.test.tsx) for Home; elsewhere, not
   enforced: use judgement.
+- **A project teams share can show one team its own Home.** Teams that share a project each saw
+  every team's open work on Home (#12701). Home has the Owner chip every list has, right over its
+  health card. Set, it narrows the headline, the strip, Needs attention and Upcoming maintenance to
+  what the chip matches, and every number and View all opens its list with the same chip set, so the
+  list shows what Home counted. The totals that tell an empty project from a healthy one stay the
+  project's. Setup, and the work that has no owners - the products' own, such as exceptions - are
+  left out while Home is filtered, and Needs attention says that what the filter leaves out is not
+  listed. The page says it is filtered, says in its own words when nothing open matches - never "All
+  systems operational" - and Clear all brings the whole project back. The filter lives in Home's
+  address, so a link keeps it. A role that may not filter every kind Home counts gets no chip: one
+  unfiltered number would count other teams' work (#12729). Enforced by
+  [HomeOwnerFilter](../../packages/App/Tests/Dashboard/HomeOwnerFilter.test.ts).
 - **A job that crosses products is a guided setup, on one page.** "Know when my website is down" needs a
   monitor, who is told and a test page; three products would leave the person to find the chain. A
   guided setup draws its steps in `Components/GuidedSetup/GuidedSetupFrame`: each step saves real
@@ -105,6 +117,14 @@ product's own menu suite in `packages/Common/Tests/App/Dashboard` (`IncidentsSid
 `NetworkSideMenu`, `CloudSideMenus` and the other `*SideMenu*` suites) pins its order, counts, icons
 and phone summary: change the suite in the same pull request as the menu.
 
+- **Every page with a side menu highlights where the person is.** Landing on a section from the
+  navigation bar, opening a bare product index address, or opening a nested detail page must light
+  its side-menu entry and open its section so the person never sees an unhighlighted menu: Admin
+  Dashboard > Settings used to open on `/admin/settings/host` while Authentication linked to
+  `/admin/settings/authentication`, leaving every entry unlit (#13011), and bare index routes
+  (On-Call Duty, Data Security, Data Observability, Inventory, Topology) and nested rule detail
+  pages did the same. Enforced by
+  [SideMenuCurrentPageGuard](../../packages/Common/Tests/App/SideMenuCurrentPageGuard.test.tsx).
 - **Everyday sections start open; the rest start folded.** Settings, Rules, Workspace, AI, Logs,
   Advanced and Developer start collapsed, and open by themselves on their own pages, so folding never
   hides where the person is. A new section is a decision: it holds what people open the menu for, or
@@ -669,6 +689,13 @@ work out, starts from a default for everything else, and folds what most people 
 - **A bulk action shows its progress and can be stopped.** It runs through `runBulkAction`. Enforced
   by
   [BulkActionsRunThroughRunnerGuard](../../packages/Common/Tests/UI/BulkActionsRunThroughRunnerGuard.test.ts).
+- **A list's View opens a page that exists.** View, and a click on a row, open the list's view route
+  with the record's id after it. Where no page is routed there, the Dashboard draws its header and
+  side menu around nothing, with no error to say why. A list drawn as a tab of another page builds
+  View from its own route, never from the route it is shown on (`props.pageRoute`,
+  `Navigation.getCurrentRoute()`): Incidents > Settings > Templates & Notes sent View on a note or
+  postmortem template to `settings/templates-and-notes/<id>`, a blank page (#13271). Enforced by
+  [ViewPageRoutesResolveGuard](../../packages/Common/Tests/App/Dashboard/ViewPageRoutesResolveGuard.test.ts).
 - **The colours of the shared table hold in both themes.** Enforced by
   [TableSourceGuard](../../packages/Common/Tests/UI/Components/Table/TableSourceGuard.test.ts).
 - **An empty value is the quiet dash, never a hyphen a page writes.** An empty cell or detail field
@@ -933,7 +960,9 @@ what was further down.
   timeline's icon. Enforced by
   [ProviderLogosGuard](../../packages/Common/Tests/UI/Components/ProviderLogo/ProviderLogosGuard.test.ts)
   and [TimelineIconGuard](../../packages/App/Tests/Dashboard/TimelineIconGuard.test.ts).
-- **A person has one colour** on every on-call screen. Enforced by
+- **A person has one colour on a page,** and no two people on a schedule share one while a colour is
+  free: an on-call page colours its people together, and every card on it reads that colouring.
+  Enforced by
   [OnCallPersonColorGuard](../../packages/Common/Tests/App/Dashboard/OnCallPersonColorGuard.test.ts).
 - **Every page works in the dark theme.** Enforced by
   [AccountsDarkModeGuard](../../packages/App/Tests/Accounts/AccountsDarkModeGuard.test.ts) for the
@@ -958,6 +987,13 @@ what was further down.
   by the page within it (On-Call's policies and schedules) is listed in the guard with why. Enforced
   by
   [MenuEntriesNameTheirPagesGuard](../../packages/Common/Tests/App/Dashboard/MenuEntriesNameTheirPagesGuard.test.tsx).
+- **A path in copy walks the menus and tabs as drawn.** Any sentence in the server, Common, the
+  Dashboards or the docs that tells a person where to find a page or setting names each menu step
+  from left to right, including the consolidated settings page before its tab (such as
+  `Alerts > Settings > States & Severities > Alert Severity`) and the current menu title (`Health
+  log`, not `Instance Logs`). External products' consoles are told apart by a reasoned allowlist.
+  Enforced by
+  [MenuPathsInCopyGuard](../../packages/App/Tests/Dashboard/MenuPathsInCopyGuard.test.ts).
 - **Signing in is "Sign in" and signing out is "Sign out", never "log in", "login" or "log out".**
   One flow once said "Log Out" in the status page's nav, "Log out" and "Sign Out" in the Dashboard,
   and "Please login again" from the server (#9212). Now it is **Sign Out** in every menu, and
@@ -1236,11 +1272,9 @@ what was further down.
   [DurationWordsHeldInSentences](../../packages/Common/Tests/App/DurationWordsHeldInSentences.test.ts)
   (a sentence built in code, #8695),
   [TranslatedDurationWordsHeld](../../packages/Common/Tests/App/TranslatedDurationWordsHeld.test.ts)
-  (a wording and a page's English, #8770),
+  (a wording and a page's English, #8770) and
   [TranslationHoldsEnglishDurations](../../packages/Common/Tests/UI/Utils/TranslationHoldsEnglishDurations.test.tsx)
-  (an English key a page draws as written, #8811) and
-  [PageEnglishDurationsHeld](../../packages/App/Tests/Notification/PageEnglishDurationsHeld.test.ts)
-  (a module's own English fallback, and an email's English, #8811).
+  (an English key a page draws as written, #8811).
 - **A probe's message on a monitor's summary reads in the reader's language.** The probe stores why
   a check failed in English, and the summaries drew it as it came: "Request was tried 3 times and
   it timed out." stayed English on every page, and on an Arabic or Persian page an English message
@@ -1583,7 +1617,10 @@ then `npm run i18n:validate` from the root.
   no-break space (U+202F) before ; ! and ?, a no-break space (U+00A0) before : and » and after «.
   The Translator sets every sentence it fills, the server's messages too, and the docs set their
   French pages (`Common/Types/NoBreakSpaces`). A frontend hands i18next its locales through
-  `withNoBreakSpacesInLocale`, so a string read with `t()` holds them as well. Enforced by
+  `withNoBreakSpacesInLocale`, so a string read with `t()` holds them as well: the Dashboard's and
+  the Admin Dashboard's builds set their languages once (`setsNoBreakSpaces` in
+  `Common/UI/esbuild-locales.js`, #12409), and their pages set only a locale the build did not.
+  Enforced by
   [FrenchNoBreakSpacesGuard](../../packages/Common/Tests/App/FrenchNoBreakSpacesGuard.test.ts).
 - **An option reads the same in a filter's menu and in its chip.** An option's label is either the
   product's words, a key looked up in the reader's language wherever the option is drawn, or a name
@@ -1713,12 +1750,12 @@ person writes in Give Feedback also reaches whoever can answer it.
   admins, and nothing is sent anywhere else (#7209). On Cloud, docs answers, searches that find
   nothing (with any word that could name someone dropped) and docs links opened from the product
   go to product analytics only with consent (#7207). Enforced by
-  [DocsSearchAndFeedbackRoutes](../../packages/App/Tests/FeatureSet/Docs/DocsSearchAndFeedbackRoutes.test.ts).
+  [docs_suite](../../rust/crates/ou-frontend-host/tests/integration/docs_suite.rs).
 - **How Ask AI's answers were rated is counts, never words, and only for whom may read it.** A
   project's owners and admins see its answers' ratings and what the answers rated down read (a
   product, the docs, nothing), never a question or an answer: a conversation stays its person's
   (#7365). Enforced by
-  [AskAiRatingsRoute](../../packages/Common/Tests/Server/API/AskAiRatingsRoute.test.ts).
+  [pipelines_pg](../../rust/crates/ou-ai/tests/integration/pipelines_pg.rs).
 - **Before each release, someone who has not seen the changes walks the core jobs as a newcomer**,
   and posts what made them hesitate, guess or go back on the epic #6802:
   [the newcomer walkthrough](newcomer-walkthrough.md). Not enforced: use judgement.

@@ -1,3 +1,4 @@
+import { JSONValue } from "../JSON";
 import { RunbookStep } from "./RunbookStep";
 import RunbookStepExecutionStatus from "./RunbookStepExecutionStatus";
 
@@ -7,6 +8,12 @@ export interface RunbookStepExecutionState {
   startedAt?: string;
   completedAt?: string;
   output?: string;
+  /*
+   * Validated structured JSON returned by an AI step configured with an
+   * outputSchema. Stored alongside the pretty-printed JSON in output so
+   * downstream automation can read typed fields deterministically.
+   */
+  structuredOutput?: JSONValue;
   errorMessage?: string;
   // Who ticked off a Manual step, approved a step after it ran, or skipped it.
   completedByUserId?: string;

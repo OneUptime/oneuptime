@@ -91,9 +91,11 @@ Alvorligheden angives for data med følsomheden Begrænset, Fortrolig, Intern og
 | Kortnumre gemmes læsbart (`card-numbers-readable`) | Alle datalagre undtagen telemetri | Der blev fundet fulde kortnumre i læsbar form. PCI DSS kræver, at de er ulæselige, uanset hvor de gemmes. | Høj / Høj / Høj / Høj | Tokenisér kortnumre hos din betalingsudbyder, eller kryptér dem på feltniveau, og slet de læsbare kopier. |
 | Adgangskoder gemmes i klartekst (`plaintext-passwords`) | Alle datalagre undtagen telemetri | Et adgangskodefelt indeholder værdier, der ikke er adgangskode-hashes (bcrypt, argon2, scrypt eller PBKDF2). | Kritisk / Kritisk / Kritisk / Kritisk | Hash adgangskoder med bcrypt, scrypt eller argon2, migrér de gemte, og få alle konti til at nulstille deres adgangskode. |
 | Produktionsdata blev kopieret til et datalager uden for produktion (`production-data-in-non-production`) | Alle datalagre undtagen telemetri | Værdier fundet i et produktionsdatalager blev også fundet her, i et udviklings-, test- eller stagingdatalager. | Høj / Middel / — / — | Erstat kopien med maskerede eller syntetiske data, og slet de rigtige data fra datalageret uden for produktion. |
-| Følsomme data, som ingen har brugt i 90 dage (`stale-sensitive-data`) | Alle datalagre undtagen telemetri | Datalageret indeholder følsomme data og har ikke haft nogen læsninger eller skrivninger i 90 dage. | Middel / Lav / — / — | Bekræft, at dataene ikke længere er nødvendige, og arkiver dem derefter med en opbevaringsdato, eller slet dem. |
+| Følsomme data, som ingen har brugt i 90 dage (`stale-sensitive-data`) | Alle datalagre undtagen telemetri | Datalageret indeholder følsomme data, og ingen tjeneste er set bruge det i 90 dage. | Middel / Lav / — / — | Bekræft, at dataene ikke længere er nødvendige, og arkiver dem derefter med en opbevaringsdato, eller slet dem. |
 | En ny kolonne indeholder personoplysninger (`new-personal-data-column`) | Alle datalagre undtagen telemetri | En kolonne, der er tilføjet inden for de seneste 14 dage, har et navn, der siger, at den indeholder personoplysninger. | Høj / Høj / Middel / Middel | Bekræft, at kolonnen skal indeholde disse data, og notér hvorfor. Hvis den ikke skal, så fjern den, eller hold op med at skrive til den. |
 | Ingen ejer dette følsomme datalager (`no-owner`) | Alle datalagre | Datalageret indeholder følsomme data og har ingen ejer. | Middel / Lav / — / — | Tilføj en ejer på datalagerets side **Ejere** eller en ejerregel, der matcher dets tags. |
+
+Om et datalager stadig bruges, fremgår af dine tjenesters traces: Det seneste kald til det, som de viser, er **Seneste aktivitet** på datalagerets **Oversigt**. `stale-sensitive-data` kan ikke afgøre det for et datalager, som ingen tjeneste nogensinde er set kalde, og ikke for noget datalager, når dine traces i en uge ikke har vist noget kald til en database eller en ekstern vært.
 
 ### Telemetri
 
@@ -250,7 +252,7 @@ Fakta danner en gruppe, aldrig OneUptime AI. Problemer fra én kontrol på datal
 | Hvem der oprettede dem | Den identitet, der ifølge cloudens ændringslog oprettede dem, for datalagre, hvis tags ikke nævner noget, der skabte dem |
 | Et navnemønster | En del af deres navne, som få andre datalagre har, som `static-site-*` |
 
-En gruppe rummer mindst to problemer, et problem er højst i én gruppe, og et problem bliver i sin gruppe, så længe dets datalager har gruppens fakta til fælles. Mens **Arbejd med nye problemer** er slået til under **Datasikkerhed → AI**, navngiver OneUptime AI hver gruppe ud fra dens fakta, som "modulet static-site slår adgangslogge fra", og et navn, der siger noget, dens fakta ikke siger, beholdes ikke. Ellers navngives en gruppe efter sit fakta.
+En gruppe rummer mindst to problemer, et problem er højst i én gruppe, og et problem bliver i sin gruppe, så længe dets datalager har gruppens fakta til fælles. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Mens **Arbejd med nye problemer** er slået til under **Datasikkerhed → AI**, navngiver OneUptime AI hver gruppe ud fra dens fakta, som "modulet static-site slår adgangslogge fra", og et navn, der siger noget, dens fakta ikke siger, beholdes ikke. Ellers navngives en gruppe efter sit fakta.
 
 **Ret årsagen** på en gruppe siger, hvad den ændrer, hvad den udelader og hvorfor, før noget ændres:
 
@@ -283,7 +285,7 @@ Listen indeholder de fund, kontrollen tæller: dem, der er mindst middel sikre, 
 **Datasikkerhed → Indstillinger → Tjek** viser alle kontroller efter gruppe med det, de leder efter, og den alvorlighed, en fejl får for hver følsomhed. Hver kontrol kan tilpasses for projektet, og hver ændring gemmes med det samme:
 
 - **Dens kontakt** slår kontrollen fra, når den ikke passer til den måde, du arbejder på. Dens åbne og accepterede problemer løses og siger, at kontrollen ikke længere kører.
-- **Dens alvorlighed** er **Efter følsomhed** fra start eller én alvorlighed, som hver fejl i kontrollen får, uanset hvad dens datalager indeholder.
+- **Dens alvorlighed** er **Efter følsomhed** fra start eller én alvorlighed, som hver fejl i kontrollen får, uanset hvad dens datalager indeholder. Den gælder også for kontrollens åbne problemer, og et, der bliver kritisk af den, starter sin sag og sin advarsel på det tidspunkt (se [Datasikkerhedsintegrationer](/docs/data-security/integrations)).
 
 For kun at gøre en kontrol tavs på ét datalager accepterer du risikoen på det datalagers problem eller markerer problemet som ikke et problem. For et fund, der er forkert, snarere end et problem, der ikke betyder noget, markerer du i stedet fundet som ikke følsomt (se [Følsomme datatyper](/docs/data-security/data-types#ikke-følsom-og-aldrig-følsom)).
 

@@ -48,7 +48,7 @@ Elk nieuw project begint met drie waarschuwingsstatussen, in deze volgorde:
 | **Bevestigd**    | `2`     | `isAcknowledgedState` | `#ffbf53` | Iemand is ermee bezig, en het oproepen stopt.     |
 | **Opgelost**     | `3`     | `isResolvedState`     | `#2ab57d` | De waarschuwing is voorbij en telt niet meer als actief. |
 
-De drie statussen met een vlag hebben het label **Ingebouwd** op de instellingenpagina. Je kunt ze hernoemen, een andere kleur geven en verslepen, maar ze houden hun volgorde, aangemaakt voor bevestigd voor opgelost, en ze kunnen niet worden verwijderd: hun **Verwijderen** blijft vergrendeld en zegt waarom.
+De drie statussen met een vlag hebben het label **Ingebouwd** op de instellingenpagina. Je kunt ze hernoemen, een andere kleur geven en verslepen, maar ze houden hun volgorde, aangemaakt voor bevestigd voor opgelost, en ze kunnen niet worden verwijderd: hun **Verwijderen** blijft vergrendeld en zegt waarom. Ook hun vlaggen houden ze: een wijziging via de API, Terraform of een workflow die een vlag zou weghalen, of hem aan een tweede status zou geven, wordt geweigerd, met de reden.
 
 ## Wat elke vlag doet
 
@@ -65,7 +65,7 @@ Een status die je toevoegt, is een stap die je team doorloopt en die de drie voo
 :::steps
 ### De statuslijst openen
 
-Ga naar **Waarschuwingen → Instellingen → Status waarschuwing**. De kaart **Waarschuwingsstatussen** toont je statussen in hun volgorde. Elke rij toont haar kleur en naam, waarvoor een waarschuwing erin **Telt als**, en haar beschrijving.
+Ga naar **Waarschuwingen → Instellingen → Statussen en ernst → Status waarschuwing**. De kaart **Waarschuwingsstatussen** toont je statussen in hun volgorde. Elke rij toont haar kleur en naam, waarvoor een waarschuwing erin **Telt als**, en haar beschrijving.
 
 ### De status aanmaken
 
@@ -91,7 +91,7 @@ Elke statuswijziging van een waarschuwing wordt aan de lijst getoetst, wie haar 
 - **Een overgang naar de status waarin ze al staat, wordt geweigerd**: "Alert state cannot be same as previous state."
 - **Keuzelijsten bieden alleen de statussen na de huidige aan**, zodat niemand een overgang krijgt aangeboden die zou worden geweigerd.
 
-Voor waarschuwingsepisoden geldt dezelfde lijst, met hun eigen berichten ("Episode cannot transition to …"). De enige stap terug omhoog in de lijst is die van OneUptime zelf: een groeperingsregel die een onlangs opgeloste episode heropent. Om een per ongeluk gezette status te herstellen, verwijder je de rij ervan op de pagina **Statustijdlijn** van de waarschuwing; de waarschuwing gaat terug naar de status van haar nieuwste overgebleven rij.
+Voor waarschuwingsepisoden geldt dezelfde lijst, met hun eigen berichten ("Episode cannot transition to …"). De enige stap terug omhoog in de lijst is die van OneUptime zelf: een groeperingsregel die een onlangs opgeloste episode heropent. Om een per ongeluk gezette status te herstellen, verwijder je de rij ervan op de pagina **Statustijdlijn** van de waarschuwing; de waarschuwing gaat terug naar de status van haar nieuwste overgebleven rij. Is de waarschuwing dan niet meer bevestigd, dan gaat het oproepen verder waar het was gestopt: elk bereikbaarheidsbeleid roept zijn volgende niveau op, en mensen van wie de regels nog iets te versturen hebben, krijgen dat.
 
 ## De vooraf aangemaakte ernstniveaus
 
@@ -106,7 +106,7 @@ Incidenten beginnen met drie ernstniveaus en waarschuwingen met twee. Wanneer he
 
 ## Ernstniveaus bewerken
 
-Ga naar **Waarschuwingen → Instellingen → Ernst van waarschuwing**. De kaart **Ernstniveaus van waarschuwingen** toont ze met de ernstigste eerst; sleep een rij om haar rang te wijzigen. **Ernst van waarschuwing aanmaken** voegt er een toe aan het einde van de lijst, als minst ernstige, met dezelfde **Naam**, **Beschrijving** en **Kleur** als een status.
+Ga naar **Waarschuwingen → Instellingen → Statussen en ernst → Ernst van waarschuwing**. De kaart **Ernstniveaus van waarschuwingen** toont ze met de ernstigste eerst; sleep een rij om haar rang te wijzigen. **Ernst van waarschuwing aanmaken** voegt er een toe aan het einde van de lijst, als minst ernstige, met dezelfde **Naam**, **Beschrijving** en **Kleur** als een status.
 
 De rang bepaalt welk ernstniveau wint waar OneUptime ze vergelijkt: de ernst van een episode stijgt tot die van de ernstigste waarschuwing die zich erbij voegt. Ernstniveaus hebben geen vlaggen en geen verwijderslot: elk ernstniveau kan worden verwijderd, ook de twee vooraf aangemaakte.
 
@@ -142,7 +142,7 @@ De kop biedt **Bevestigen** en **Oplossen** zolang de waarschuwing nog niet is b
 Een waarschuwing is bevestigd vanaf het moment dat ze naar je bevestigde status gaat, of naar een status daarna, een opgeloste meegerekend. Dan:
 
 - **Het oproepen voor haar stopt.** Haar bereikbaarheidsbeleid roept het volgende niveau niet op.
-- **Bevestigen wordt niet meer aangeboden**, niet in de kop en niet in Slack en Microsoft Teams, waar opnieuw bevestigen wordt geweigerd met "Alert is already acknowledged." of "Alert is already resolved." Wie daarna zijn oproep beantwoordt, krijgt de oproep bevestigd, en de waarschuwing blijft waar ze is.
+- **Bevestigen wordt niet meer aangeboden**, niet in de kop en niet in Slack en Microsoft Teams, waar een knop die te laat wordt ingedrukt zegt wie eerder was en wanneer, zoals "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Wie daarna zijn oproep beantwoordt, krijgt de oproep bevestigd, en de waarschuwing blijft waar ze is.
 - **De tijd tot bevestiging ligt vast**, vanaf de eerste zo'n overgang: de eerste tegel van **Overzicht**, en een meting die eindigt wanneer **De waarschuwing wordt bevestigd**.
 
 ## Wat oplossen doet
@@ -167,7 +167,7 @@ Om hem in te vullen heb je toestemming nodig om de waarschuwing te bewerken, naa
 De pagina **Statustijdlijn** van een waarschuwing is het verslag van elke status waarin ze heeft gestaan. De kaart tekent ze als tijdlijn: een balk met elke status zo lang als die duurde, en daaronder elke wijziging, de nieuwste eerst. **Tabel**, in de kop van de kaart, toont ze in plaats daarvan als rijen, met **Waarschuwingsstatus**, **Begint op**, **Eindigt op** en **Duur**.
 
 - **Oorzaak bekijken** toont de hoofdoorzaak die bij die wijziging is vastgelegd.
-- **Logboeken bekijken** toont wat OneUptime vastlegde toen de waarschuwing veranderde, zoals de monitorcontrole die de wijziging veroorzaakte.
+- **Logboeken bekijken** toont wat OneUptime vastlegde toen de waarschuwing veranderde, zoals de monitorcontrole die de wijziging veroorzaakte. Is de wijziging ouder dan 90 dagen, dan toont het alleen de samenvatting van die controle, tenzij een zelfgehoste server controles langer volledig bewaart: zie [Gegevensbewaring](/docs/telemetry/data-retention).
 
 Rijen kunnen worden toegevoegd en verwijderd, maar niet bewerkt, en een waarschuwing houdt er altijd minstens één. Wie de nieuwste rij verwijdert, zet de waarschuwing terug in de status van de rij ervoor.
 

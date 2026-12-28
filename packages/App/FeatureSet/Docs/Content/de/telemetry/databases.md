@@ -178,7 +178,7 @@ OneUptime liest Pod-Metadaten, Labels, Images, deklarierte Ports und was die Bef
 
 Alle 5 Minuten werden die Container jedes verbundenen Docker- oder Podman-Hosts auf dieselbe Weise nach Image klassifiziert und dann nach ihren Namen und ihren Compose-, Swarm- und Testcontainers-Labels gruppiert und gefiltert – nie nach dem Befehl, den sie ausführen (siehe unten). Container eines Compose-Dienstes (nach den Compose-Labels für Projekt und Dienst) oder eines Swarm-Dienstes sind eine Datenbank mit mehreren Mitgliedern, und ihr Workload ist dieser Dienst (`Compose service/<project>-<service>`, `Swarm service/<service>`). Jeder andere Container ist eine eigene Datenbank unter seinem exakten Namen (`Container/<name>`), sodass `redis-6379` und `redis-6380` zwei bleiben. Testcontainers, einmalige `docker compose run`-Läufe, Container, die das kubelet auf einem Docker-Knoten ausführt (die Kubernetes-Erkennung findet diese als Pods), und Container, die weniger als 10 Minuten laufen, werden nie zu Datenbanken. Das Alter eines Containers ist seine Laufzeit, sodass einer, der schon so lange läuft, beim ersten Durchlauf nach der Installation des Agents zu einer Datenbank wird. **Instanzen** zählt die laufenden Container, und die Seite jedes Containers verlinkt zurück auf seine Datenbank (**Open database**). Ein zweimal unter demselben Namen registrierter Host wird einmal gelesen, über die zuletzt gesehene Registrierung.
 
-Der Agent sendet diese Labels mit den Metriken jedes Containers, sobald seine `otel-collector-config.yaml` sie kopiert (`container_labels_to_metric_labels`). Ein älterer Docker- oder Podman-Agent tut das nicht: Aktualisieren Sie ihn, sonst ist jeder Container eine eigene Datenbank, Testcontainers-Läufe und einmalige Läufe eingeschlossen.
+Der Agent sendet diese Labels mit den Metriken jedes Containers, sobald seine `otel-collector-config.yaml` sie kopiert (`container_labels_to_resource_attributes`). Ein älterer Docker- oder Podman-Agent tut das nicht: Aktualisieren Sie ihn, sonst ist jeder Container eine eigene Datenbank, Testcontainers-Läufe und einmalige Läufe eingeschlossen.
 
 Anders als in Kubernetes wird die Befehlszeile eines Containers nie gelesen – die Agents senden sie nicht, da sie Geheimnisse enthalten kann –, daher wird ein lang laufender Client- oder Debug-Container eines Datenbank-Images (`sleep infinity`, eine `psql`- oder `redis-cli`-Schleife) zu einer Datenbank, sobald er 10 Minuten gelaufen ist. Archivieren Sie ihn, um ihn loszuwerden: Eine Datenbank, die eine Person archiviert hat, bleibt archiviert. Unbeachtet wird sie 7 Tage nach dem Stopp des Containers [automatisch archiviert](#lebenszyklus-archivierung-und-aufbewahrung).
 
@@ -431,7 +431,7 @@ Der Agent meldet die Version seiner Dateien als seine **Agent-Version**: die Col
 
 ## KI-Agent
 
-Die `docker-compose.yml` des Database Agent führt auch den **Datenbank-KI-Agent** aus, den Dienst `oneuptime-database-ai-agent` (Image `oneuptime/resource-ai-agent:release`). Während OneUptime AI einen Vorfall oder eine Warnung zu dieser Datenbank untersucht, fragt es den Agent nach Diagnosen – `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` – und wendet nur, wenn Sie es erlauben, eine Korrektur an: das Abbrechen einer laufenden Abfrage oder das Beenden einer Sitzung. `db` ist kein SQL: Jeder Befehl ist eine Operation aus einem festen Katalog, die der Agent über den eigenen Treiber der Engine ausführt, in einer schreibgeschützten Sitzung mit einem Zeitlimit für jede Anweisung. OneUptime AI schreibt nie SQL, einen Redis-Befehl oder MongoDB-Shell-Code, und Abfragetext kommt mit jedem Literal durch `?` ersetzt zurück.
+Die `docker-compose.yml` des Database Agent führt auch den **Datenbank-KI-Agent** aus, den Dienst `oneuptime-database-ai-agent` (Image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Während OneUptime AI einen Vorfall oder eine Warnung zu dieser Datenbank untersucht, fragt es den Agent nach Diagnosen – `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` – und wendet nur, wenn Sie es erlauben, eine Korrektur an: das Abbrechen einer laufenden Abfrage oder das Beenden einer Sitzung. `db` ist kein SQL: Jeder Befehl ist eine Operation aus einem festen Katalog, die der Agent über den eigenen Treiber der Engine ausführt, in einer schreibgeschützten Sitzung mit einem Zeitlimit für jede Anweisung. OneUptime AI schreibt nie SQL, einen Redis-Befehl oder MongoDB-Shell-Code, und Abfragetext kommt mit jedem Literal durch `?` ersetzt zurück.
 
 - **KI-Untersuchungen sind standardmäßig aktiviert.** Sobald der Agent sich verbindet, untersucht OneUptime AI damit Vorfälle und Warnungen zu dieser Datenbank, und die **Übersicht** der Datenbank zeigt den Status des Agents. Zum Abschalten setzen Sie `ONEUPTIME_AI_INVESTIGATION=false` dort, wo der Agent läuft (**Ändern** unter **Was die KI tun darf** auf der Seite des KI-Agents zeigt, wie), oder lassen den Agent weg.
 - Er unterstützt PostgreSQL, MySQL (sowie MariaDB und Percona Server), Redis (sowie Valkey, KeyDB und Dragonfly) und MongoDB. Für SQL Server, Oracle, Elasticsearch / OpenSearch und Memcached führt er nichts aus und sagt das auf der Seite **KI → KI-Agent** der Datenbank.
@@ -451,7 +451,7 @@ Seine eigenen Variablen, in derselben `.env` (die Compose-Datei gibt sie nur an 
 | `ONEUPTIME_AI_DATABASE_USERNAME` | das Überwachungs-Login | Ein eigenes Login des KI-Agents, verwendet statt `DATABASE_USERNAME` / `DATABASE_PASSWORD`, wenn eine dieser beiden Variablen gesetzt ist. So geschrieben, wie es ist: Anders als beim Login des Collectors werden seine `$` nicht verdoppelt |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | Das Passwort dieses Logins; setzen Sie es in einfache Anführungszeichen |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: die Datenbank, mit der sich der Agent verbindet. MongoDB: die Authentifizierungsdatenbank des Logins |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Ein PEM-CA-Bundle, in den Container gemountet (siehe die auskommentierten `volumes` von `oneuptime-database-ai-agent`), gegen das das Zertifikat des Servers geprüft wird, wenn `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Ein PEM-CA-Bundle, in den Container gemountet (siehe die auskommentierten `volumes` von `oneuptime-database-ai-agent`), gegen das das Zertifikat des Servers geprüft wird, wenn `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | die Identität des Collectors | Registriert den KI-Agent als eine andere Datenbank als die des Collectors: ihre ID in OneUptime oder `<engine>\|<address>:<port>`. Lassen Sie es leer |
 | `LOG_LEVEL` | `info` | Die Log-Stufe des KI-Agents: `debug`, `info`, `warn` oder `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` lässt den Agent die Datenbanken dieses Servers für Data Observability lesen; alles andere lässt das ausgeschaltet |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Fügen Sie ihn der `logs`-Pipeline hinzu, vor `batch`.
+Fügen Sie ihn der `logs`-Pipeline hinzu.
 
 ## Endpunkte und die Ein-Eigentümer-Regel
 
@@ -651,7 +651,7 @@ Die **Übersicht** einer Datenbank sagt dasselbe: ihre Integrität im Kopfbereic
 
 ## Warnungen zu einer Datenbank
 
-Die Tabs **Warnungen** und **Vorfälle** einer Datenbank zeigen, was die Monitore geöffnet haben, die sie nennen. Solange sich die Datenbank in einem laufenden Fenster einer geplanten Wartung befindet, öffnen diese Monitore keine neuen Vorfälle oder Warnungen, es sei denn, sie nennen auch eine Ressource außerhalb des Fensters. Ihr Status wird trotzdem aktualisiert, und was sie vor dem Fenster geöffnet haben, wird weiterhin aufgelöst. Datenbanken lassen sich wie jede andere Ressource auch von Hand mit Vorfällen, Warnungen und geplanten Wartungen verknüpfen: Wenn Sie eine solche im eigenen Tab **Vorfälle**, **Warnungen** oder **Geplante Wartung** der Datenbank anlegen, ist die Datenbank bereits ausgewählt.
+Die Tabs **Warnungen** und **Vorfälle** einer Datenbank zeigen, was die Monitore geöffnet haben, die sie nennen. Solange sich die Datenbank in einem laufenden Fenster einer geplanten Wartung befindet, öffnen diese Monitore keine neuen Vorfälle oder Warnungen, es sei denn, sie überwachen auch etwas außerhalb des Fensters. Ihr Status wird trotzdem aktualisiert, und was sie vor dem Fenster geöffnet haben, wird weiterhin aufgelöst. Datenbanken lassen sich wie jede andere Ressource auch von Hand mit Vorfällen, Warnungen und geplanten Wartungen verknüpfen: Wenn Sie eine solche im eigenen Tab **Vorfälle**, **Warnungen** oder **Geplante Wartung** der Datenbank anlegen, ist die Datenbank bereits ausgewählt.
 
 ### Empfohlene Monitore
 
@@ -672,7 +672,7 @@ Nach `server.address` zu gruppieren verknüpft nichts: Gruppieren Sie nach `oneu
 
 ### Worauf Sie warnen sollten
 
-Schwellenwert-Gauges – Verbindungen gegenüber ihrem Limit, Speicher, Replikationsverzögerung, Cache-Trefferquote, blockierte Sitzungen – oder ein Verhältnis zweier Gauges aus demselben Scrape. Ein kumulativer Zähler (langsame Abfragen, Deadlocks, abgelehnte Verbindungen, Verdrängungen) wächst nur, und Monitore haben keine Ratenfunktion, daher löst ein Schwellenwert auf seinen Rohwert einmal aus und klingt nie ab; der Tab **Metriken** stellt ihn trotzdem als Rate dar. Um auf einen zu warnen, wandeln Sie ihn im Collector mit einem `cumulativetodelta`-Processor in Deltas um – jeder Punkt ist dann der Zuwachs seit dem vorigen, und eine Summe über das Fenster des Monitors setzt die Schwelle. Fügen Sie in der `otel-collector-config.yaml` des Agents den Processor hinzu und setzen Sie ihn in der `metrics`-Pipeline vor `batch`:
+Schwellenwert-Gauges – Verbindungen gegenüber ihrem Limit, Speicher, Replikationsverzögerung, Cache-Trefferquote, blockierte Sitzungen – oder ein Verhältnis zweier Gauges aus demselben Scrape. Ein kumulativer Zähler (langsame Abfragen, Deadlocks, abgelehnte Verbindungen, Verdrängungen) wächst nur, und Monitore haben keine Ratenfunktion, daher löst ein Schwellenwert auf seinen Rohwert einmal aus und klingt nie ab; der Tab **Metriken** stellt ihn trotzdem als Rate dar. Um auf einen zu warnen, wandeln Sie ihn im Collector mit einem `cumulativetodelta`-Processor in Deltas um – jeder Punkt ist dann der Zuwachs seit dem vorigen, und eine Summe über das Fenster des Monitors setzt die Schwelle. Fügen Sie in der `otel-collector-config.yaml` des Agents den Processor hinzu und setzen Sie ihn in der `metrics`-Pipeline ein:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Führen Sie nur die Zähler auf, auf die Sie warnen: Von da an zeigen die Diagramme der Datenbank diese Metriken pro Intervall. Ein Update ersetzt die Konfiguration und bewahrt Ihre bearbeitete Kopie daneben auf (siehe [Aktualisieren und deinstallieren](#aktualisieren-und-deinstallieren)); wenden Sie die Änderung danach also erneut an.
@@ -711,7 +711,6 @@ Self-Hosting-Installationen können die Erkennung mit diesen Umgebungsvariablen 
 
 | Variable | Standard | Was sie steuert |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Abfragen, die ein Endpunkt im 15-Minuten-Fenster jedes 10-minütigen Durchlaufs braucht, bevor Traces eine Datenbank für ihn anlegen (Verbindungs-Spans wie `pg.connect` zählen nicht) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Aktive, nicht archivierte erkannte Datenbanken, die ein Projekt haben kann, bevor Traces, Kubernetes, Docker, Podman und Collectors keine neuen mehr anlegen. Nur von Hand angelegte Datenbanken sind ausgenommen; `0` schaltet das automatische Anlegen aus |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Tage ohne Sichtung, bevor eine unberührte erkannte Datenbank archiviert wird (mindestens 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minuten Collector-Stille, bevor Engine-Metriken Getrennt anzeigt (mindestens 10) – mindestens so lange nach den letzten Daten und bis zu etwa 12 Minuten länger (siehe [Lebenszyklus](#lebenszyklus-archivierung-und-aufbewahrung)) |

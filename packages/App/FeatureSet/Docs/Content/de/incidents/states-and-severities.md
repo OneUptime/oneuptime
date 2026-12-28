@@ -69,10 +69,11 @@ Drei Status werden mit dem Projekt angelegt, in dieser Reihenfolge. Das Vorbeleg
 | `isAcknowledgedState` | Kennzeichnet den bestätigten Status des Projekts: den, in den **Bestätigen** einen Vorfall setzt und nach dem die Kennzahlenkachel für die Bestätigung benannt ist. Ein Vorfall in ihm, in einem Status danach oder ein behobener ist bestätigt – **Bestätigen** wird für ihn nicht mehr angeboten, die Bereitschaft alarmiert für ihn nicht mehr, und sein SLA gilt als beantwortet. |
 | `isResolvedState`     | Kennzeichnet den behobenen Status des Projekts: den, in den **Beheben** einen Vorfall setzt und den die Kennzahlenkachel für die Behebung zeigt. Ein Vorfall in ihm oder in einem Status danach ist behoben – er verlässt **Aktive Vorfälle** und den aktiven Bereich einer Statusseite, und sein SLA gilt als behoben. |
 
-Pro Projekt soll jeweils nur ein Status jedes Flag tragen – die Abfragen holen den ersten in der Reihenfolge. Die drei markierten Status tragen auf der Einstellungsseite das Etikett **Vordefiniert**; zeigen Sie darauf (oder springen Sie mit Tab hin), um zu lesen, was OneUptime mit dem Status tut. Sie lassen sich umbenennen, umfärben und ziehen, aber:
+Ein Projekt hat zu jedem Flag genau einen Status. Die drei markierten Status tragen auf der Einstellungsseite das Etikett **Vordefiniert**; zeigen Sie darauf (oder springen Sie mit Tab hin), um zu lesen, was OneUptime mit dem Status tut. Sie lassen sich umbenennen, umfärben und ziehen, aber:
 
 - **Sie behalten ihre Reihenfolge.** Der Erstellungsstatus kommt vor dem bestätigten, der bestätigte vor dem behobenen. Ein Ziehen, das das bricht – etwa **Behoben** über **Bestätigt** –, wird abgelehnt, die Zeilen springen zurück, und die Seite sagt, warum.
 - **Sie lassen sich nicht löschen.** Ihr **Löschen** bleibt im Zeilenmenü, gesperrt, mit Begründung. Ein Massenlöschen überspringt sie und listet sie als nicht gelöscht. Auch die API lehnt das Löschen des letzten Erstellungs-, bestätigten oder behobenen Status eines Projekts ab.
+- **Sie behalten ihr Flag, und kein anderer Status bekommt es.** Eine Änderung über die API, Terraform oder einen Workflow, die das Flag entfernen oder es auch einem anderen Status geben würde, wird mit Begründung abgelehnt: Benennen Sie stattdessen den Status mit dem Flag um. In einem Projekt, das von früher zwei Status mit demselben Flag hat, zählt der erste in der Reihenfolge. Beide lassen sich weiterhin umbenennen, umfärben und verschieben, und einem von ihnen lässt sich das Flag nehmen.
 
 Weil die Oberfläche Statusnamen dynamisch liest, ändert eine Umbenennung, was Sie überall sehen – die Kennzahlenkacheln (**Bestätigt nach** und **Behoben nach** mit den vorangelegten Namen), die Bestätigung **Vorfall als … markieren** eines eigenen Status und das Etikett in der Vorfallliste folgen alle dem Namen, den Sie der Zeile gegeben haben.
 
@@ -81,7 +82,7 @@ Weil die Oberfläche Statusnamen dynamisch liest, ändert eine Umbenennung, was 
 Jeder neue Vorfall beginnt in Ihrem Erstellungsstatus und wartet dort darauf, bestätigt zu werden. Melden Sie einen selbst, reagieren meist auch Sie darauf: Sie werden schon beim Melden sein Vorfall-Kommandant, und ihn zu bestätigen ist nur ein weiterer Klick. Ein Projekt kann diese Vorfälle stattdessen bestätigt beginnen lassen.
 
 :::steps
-1. Öffnen Sie **Vorfälle → Einstellungen → Vorfallsstatus** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Öffnen Sie **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsstatus** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Schalten Sie unter der Liste der Status **Manuell gemeldete Vorfälle als bestätigt starten** ein. Der Schalter speichert beim Umlegen sofort.
 :::
 
@@ -105,7 +106,7 @@ Ein Status, den Sie anlegen, ist ein Schritt Ihrer Reaktion, den die drei vorang
 :::steps
 ### Die Statusliste öffnen
 
-Gehen Sie zu **Vorfälle → Einstellungen → Vorfallsstatus**. Die Karte **Vorfallsstatus** listet Ihre Status in ihrer Reihenfolge, je eine Zeile: ein Griff zum Ziehen, Farbe und Name, was ein Vorfall darin **Zählt als** und die Beschreibung. Der Satz unter dem Titel sagt es klar: Vorfälle bewegen sich in dieser Liste nur nach unten.
+Gehen Sie zu **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsstatus**. Die Karte **Vorfallsstatus** listet Ihre Status in ihrer Reihenfolge, je eine Zeile: ein Griff zum Ziehen, Farbe und Name, was ein Vorfall darin **Zählt als** und die Beschreibung. Der Satz unter dem Titel sagt es klar: Vorfälle bewegen sich in dieser Liste nur nach unten.
 
 ### Den Status anlegen
 
@@ -135,22 +136,25 @@ Die drei Flags können Sie in diesem Formular nicht setzen – sie gehören zu d
 > [!TIP]
 > Eine verbreitete Form ist ein Schritt zur Eindämmung zwischen dem bestätigten und dem behobenen Status – legen Sie „Mitigated“ an, und er landet direkt über **Behoben**, nach **Bestätigt**, und zählt als bestätigt. Für einen Schritt zur Sichtung, bevor jemand den Vorfall bestätigt hat, ziehen Sie ihn über **Bestätigt**.
 
+> [!NOTE]
+> In OneUptime Cloud braucht das Hinzufügen oder Ändern von Vorfallstatus und Schweregraden den Plan **Growth** oder höher. Jeder Plan kann sie lesen, verwenden und hinzugefügte löschen.
+
 ## Die Reihenfolge ist eine echte Einschränkung, keine Anzeigevorliebe
 
 Die Reihenfolge wird durchgesetzt, wenn ein Statuswechsel geschrieben wird, nicht nur beim Zeichnen der Liste. Für jeden Statuswechsel eines Vorfalls, einer Warnung, einer Vorfall- oder Warnungsepisode und eines Wartungsereignisses gilt dieselbe Regel, gleich, wer oder was ihn vornimmt – das Dashboard, Slack, Microsoft Teams, die API, Terraform, ein Workflow oder OneUptime selbst – und ob er als Zeile der Statuszeitachse des Datensatzes oder als Aktualisierung seines aktuellen Status gesendet wird:
 
 - **Rückwärtsübergänge werden abgelehnt.** Einen Vorfall in einen Status zu verschieben, der in der Reihenfolge vor seinem aktuellen liegt, schlägt mit einem Fehler fehl, der beide Status nennt: „Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states.“ Für eine Episode gilt das genauso wie für die Vorfälle, die sie gruppiert, mit einer eigenen Fehlermeldung („Episode cannot transition to …“): Eine behobene Episode wird nicht in einen früheren Status zurückversetzt – und über sie auch keiner ihrer Vorfälle. Eine Aktualisierung, die einen Datensatz zurückversetzen würde, wird abgelehnt, bevor etwas gespeichert wird.
 - **Den aktuellen Status erneut zu wählen wird abgelehnt.** Einen Vorfall auf den Status zu setzen, in dem er schon ist, schlägt mit „Incident state cannot be same as previous state.“ fehl.
-- **Eine rückdatierte Zeile darf ihren Nachbarn nicht duplizieren.** Auch das Einfügen einer Zeitachsenzeile, deren Status dem der folgenden Zeile entspricht, wird abgelehnt.
+- **Eine rückdatierte Zeile muss zwischen ihre Nachbarn passen.** Auch das Einfügen einer Zeitachsenzeile wird abgelehnt, wenn die folgende Zeile denselben Status hat oder einen, der in der Reihenfolge davor steht. Ein Status, der beim Hinzufügen schon vorbei war, gehört nur zum Verlauf: Eigentümer und Statusseiten-Abonnenten werden nicht über ihn informiert, und Feed und Kanäle sagen, dass er dem Verlauf hinzugefügt wurde und von wann bis wann er galt.
 - **Die Schaltflächen der Kopfzeile folgen der Position der markierten Status in der Reihenfolge.** **Bestätigen** und **Beheben** werden danach angeboten, wo der aktuelle Status in der nach Reihenfolge sortierten Liste steht. Ein eigener Status, der *nach* dem behobenen Status platziert ist, zeigt nie eine Schaltfläche **Beheben**, weil ein Vorfall darin schon als behoben zählt. Das Statusmenü der Kopfzeile und das Formular zum Statuswechsel in Slack und Microsoft Teams bieten nur die Status nach dem aktuellen an; für einen Datensatz im letzten Status der Liste melden Slack und Teams „There is no later state to move this incident to.“, statt ein leeres Formular zu öffnen.
 
 Platzieren Sie einen neuen Status also dort, wo ein Vorfall ihn tatsächlich durchläuft. Eine falsche Reihenfolge sieht nicht nur merkwürdig aus – sie macht Übergänge unmöglich. Einen Status nach unten zu verschieben ändert sofort beim Loslassen, wie die Vorfälle darin zählen.
 
-Eine Episode verschiebt ihre Vorfälle nur dorthin, wohin sie gelangen können. Wechselt eine Episode ihren Status, wird jeder ihrer Vorfälle nur dann mitverschoben, wenn die eigene Reihenfolge des Vorfalls den Wechsel zulässt: Ein Vorfall, der schon in diesem Status ist oder ihn hinter sich hat – eigenständig behoben oder in einem Ihrer eigenen Status nach dem behobenen Status –, bleibt, wo er ist.
+Eine Episode verschiebt ihre Vorfälle nur dorthin, wohin sie gelangen können. Wechselt eine Episode ihren Status, wird jeder ihrer Vorfälle nur dann mitverschoben, wenn die eigene Reihenfolge des Vorfalls den Wechsel zulässt: Ein Vorfall, der schon in diesem Status ist oder ihn hinter sich hat – eigenständig behoben oder in einem Ihrer eigenen Status nach dem behobenen Status –, bleibt, wo er ist. Der Wechsel jedes Vorfalls steht in seiner eigenen Zeitachse und seinem eigenen Feed. In Slack und Microsoft Teams sagt der Statuswechsel der Episode selbst, wie viele ihrer Vorfälle mitgewechselt sind: eine Nachricht, nicht eine pro Vorfall. Ein Vorfall mit einem eigenen Kanal erfährt dort auch von seinem Wechsel, wie wenn er allein wechselt. Ein Kanal, in den Ihre Vorfallsregeln posten und der nichts von der Episode erfährt, erfährt einmal von den Vorfällen, die sie bewegt hat, in einer Nachricht, die sie nennt.
 
 Ein Wechsel führt in der Liste wieder nach oben: das Wiedereröffnen durch eine Gruppierungsregel. Eine Regel, die kürzlich behobene Episoden wiedereröffnen soll, eröffnet eine behobene Episode wieder, wenn innerhalb ihres Zeitfensters ein passender Vorfall eintrifft, und versetzt die Episode dabei zurück in Ihren Erstellungsstatus. Diesen Wechsel nimmt OneUptime selbst vor – nichts, was Sie senden, kann ihn anfordern –, und er eröffnet die Vorfälle der Episode nicht wieder.
 
-Um einen versehentlich gesetzten Status zu korrigieren, löschen Sie seine Zeile auf der Seite mit der Statuszeitachse des Datensatzes (siehe [Die Statuszeitachse](#die-statuszeitachse)). Der Datensatz kehrt in den Status seiner letzten verbleibenden Zeile zurück; löschen Sie bei einer Episode die Zeile, mit der sie behoben wurde, ist sie wieder offen, und ihr Behebungszeitpunkt wird geleert.
+Um einen versehentlich gesetzten Status zu korrigieren, löschen Sie seine Zeile auf der Seite mit der Statuszeitachse des Datensatzes (siehe [Die Statuszeitachse](#die-statuszeitachse)). Der Datensatz kehrt in den Status seiner letzten verbleibenden Zeile zurück; löschen Sie bei einer Episode die Zeile, mit der sie behoben wurde, ist sie wieder offen, und ihr Behebungszeitpunkt wird geleert. Ist der Datensatz dann nicht mehr bestätigt, geht die Alarmierung dort weiter, wo sie aufgehört hat: Jede Bereitschaftsrichtlinie alarmiert ihre nächste Stufe, und Personen, deren Regeln noch etwas zu senden haben, erhalten es.
 
 Über die API und Terraform ist die Reihenfolge die Spalte `order`: Kleinere Zahlen kommen zuerst. Ein ohne Zahl angelegter Status kommt direkt über den behobenen Status. Eine Zahl, die Sie schreiben, bleibt wie geschrieben und verschiebt keinen anderen Status, sodass ein von Terraform verwalteter Status die Zahl zurückliest, die er bekommen hat; von zwei Status mit derselben Zahl wird der ältere zuerst angezeigt. Die eingebauten Status behalten trotzdem ihre Reihenfolge: Ein Schreibvorgang, der zwei von ihnen auf dieselbe Zahl oder aus der Reihenfolge brächte, wird abgelehnt.
 
@@ -168,18 +172,18 @@ Der Schweregrad ist beim Melden eines Vorfalls Pflicht und ebenso bei jeder Vorf
 
 ## Schweregrade bearbeiten
 
-Gehen Sie zu **Vorfälle → Einstellungen → Vorfallsschweregrad**. Derselbe Aufbau wie die Statusseite – eine Zeile pro Schweregrad, der schwerste zuerst, ziehen Sie eine Zeile, um ihren Rang zu ändern, und **Vorfallsschweregrad erstellen** fügt einen am Ende hinzu (den leichtesten), mit **Name**, **Beschreibung** und **Farbe** im Formular, die Farbe wie im Statusformular schon gewählt.
+Gehen Sie zu **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsschweregrad**. Derselbe Aufbau wie die Statusseite – eine Zeile pro Schweregrad, der schwerste zuerst, ziehen Sie eine Zeile, um ihren Rang zu ändern, und **Vorfallsschweregrad erstellen** fügt einen am Ende hinzu (den leichtesten), mit **Name**, **Beschreibung** und **Farbe** im Formular, die Farbe wie im Statusformular schon gewählt.
 
 Der Rang zählt überall, wo OneUptime Schweregrade vergleicht: Eine Episode übernimmt den Schweregrad ihres schwersten Vorfalls, und Critical und Warning einer Monitor-Empfehlung entsprechen Ihrem ersten und zweiten Schweregrad.
 
 Zwei Unterschiede zu Status:
 
-- **Es gibt keinen Löschschutz.** Jeder Schweregrad kann gelöscht werden, auch die drei vorangelegten.
+- **Keiner ist eingebaut.** Jeder Schweregrad kann gelöscht werden, auch die drei vorangelegten, sobald kein Vorfall und keine Episode ihn mehr hat: siehe [Einen Status oder Schweregrad archivieren](#einen-status-oder-schweregrad-archivieren).
 - **Keine Flags zum Erben und kein „Zählt als“.** Ein neuer Schweregrad verhält sich genau wie die vorangelegten – eine Beschriftung mit Farbe und Rang.
 
 Wo der Schweregrad mehr tut als beschreiben: Unter **Vorfälle → Regeln → Bereitschaftsregeln** ist das Feld **Vorfallsschweregrade** einer Regel ein Kriterium. **Kritischer Vorfall** dort aufzuführen ist die Art, „bei allem Kritischen das Datenbankteam alarmieren“ auszudrücken – die Bereitschaftsrichtlinie liegt an der Regel, nicht am Schweregrad.
 
-**Den Schweregrad eines Vorfalls ändern** – über **Bearbeiten** auf der Karte **Vorfalldetails** des Vorfalls, über die API oder Terraform (`incidentSeverityId`), mit einem Workflow oder mit den KI-Werkzeugen – bewirkt auf jedem Weg dieselben vier Dinge: Der Vorfall-Feed erhält einen Eintrag **Incident updated**, der den neuen Schweregrad nennt, die SLA-Fristen des Vorfalls werden neu berechnet, seine Erinnerungsregel wird neu zugeordnet, und die Vorfallsmetriken zählen eine Schweregradänderung. Den Schweregrad zu speichern, den der Vorfall schon hat, bewirkt nichts davon; nur den Titel eines Vorfalls zu bearbeiten lässt also seine SLA-Fristen, Erinnerungen und den Zähler der Schweregradänderungen unverändert. Der Schweregrad einer Warnung funktioniert für ihren Feed-Eintrag und ihre Erinnerungen genauso.
+**Den Schweregrad eines Vorfalls ändern** – über **Bearbeiten** auf der Karte **Vorfalldetails** des Vorfalls, über die API oder Terraform (`incidentSeverityId`), mit einem Workflow oder mit den KI-Werkzeugen – bewirkt auf jedem Weg dieselben vier Dinge: Der Vorfall-Feed erhält einen Eintrag **Incident updated**, der den neuen Schweregrad nennt, die SLA-Fristen und der SLA-Status des Vorfalls werden neu berechnet, seine Erinnerungsregel wird neu zugeordnet, und die Vorfallsmetriken zählen eine Schweregradänderung. Den Schweregrad zu speichern, den der Vorfall schon hat, bewirkt nichts davon; nur den Titel eines Vorfalls zu bearbeiten lässt also seine SLA-Fristen, Erinnerungen und den Zähler der Schweregradänderungen unverändert. Der Schweregrad einer Warnung funktioniert für ihren Feed-Eintrag und ihre Erinnerungen genauso.
 
 ## Einen Status oder Schweregrad archivieren
 
@@ -214,7 +218,7 @@ Jeder dieser Wege schreibt eine Zeitachsenzeile. Ein Statuswechsel tut außerdem
 
 Ein Vorfall ist bestätigt ab dem Moment, in dem er in Ihren bestätigten Status wechselt, in einen Status danach – einen Status **Mitigated** oder **Investigating**, den Sie unter **Bestätigt** platziert haben – oder in einen behobenen Status, gleich auf welchem der fünf Wege oben er bewegt wird. Die Spalte **Zählt als** auf der Statuseinstellungsseite zeigt, welche Status das sind. Ist er bestätigt:
 
-- **Bestätigen wird nicht mehr angeboten.** Nicht in der Kopfzeile des Vorfalls, nicht in der mobilen App (ihre Schaltfläche und ihre Wischgeste), nicht in Slack oder Microsoft Teams und nicht über `acknowledge_incident` des OneUptime-MCP-Servers. Ihn trotzdem zu bestätigen – von einer Bereitschaftsalarmierung, aus Slack oder Teams – wird mit „Incident is already acknowledged.“ (oder „Incident is already resolved.“) abgelehnt, statt ihn in seiner Liste nach oben zurückzusetzen.
+- **Bestätigen wird nicht mehr angeboten.** Nicht in der Kopfzeile des Vorfalls, nicht in der mobilen App (ihre Schaltfläche und ihre Wischgeste), nicht in Slack oder Microsoft Teams und nicht über `acknowledge_incident` des OneUptime-MCP-Servers. Ihn trotzdem zu bestätigen – von einer Bereitschaftsalarmierung, aus Slack oder Teams – setzt ihn nicht in seiner Liste nach oben zurück: Die Antwort sagt, wer schneller war und wann, etwa „Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.“
 - **Die Bereitschaft alarmiert für ihn nicht mehr.** Ein Responder, der seine Alarmierung bestätigt, nachdem ein Kollege den Vorfall bestätigt oder weiterbewegt hat, bekommt seine Alarmierung bestätigt, und der Vorfall bleibt, wo er ist.
 - **Das SLA gilt als beantwortet**, beim ersten solchen Wechsel; spätere Status behalten diese Zeit.
 - **Die Zeit bis zur Bestätigung läuft bis zu diesem ersten Wechsel** – die Kennzahlenkachel der **Übersicht** des Vorfalls, die Metrik **Time to Acknowledge**, eine Messung, die bei **Der Vorfall wird bestätigt** endet, und die MTTA in Slack- und Microsoft-Teams-Zusammenfassungen. Ein Vorfall, der direkt von **Identifiziert** zu **Investigating** wechselt, wurde dann bestätigt; einer, der sofort behoben wird, wurde beim Beheben bestätigt.
@@ -243,16 +247,16 @@ Die Seite **Zustands-Zeitachse** im Seitenmenü des Vorfalls ist der Prüfpfad j
 
 - **Das Band** zeigt jeden Status als Abschnitt in seiner Farbe, so lang, wie der Vorfall darin war – so lässt sich der Verlauf des Vorfalls auf einen Blick ablesen. Solange der Vorfall offen ist, reicht das Band bis **Jetzt**; ist er gelöst, endet das Band kurz nach seiner letzten Änderung. Zeigen Sie auf einen Abschnitt, um zu sehen, wann er begann und wie lange er dauerte, und klicken Sie darauf, um seine Änderung in der Liste zu finden. Änderungen, die zu dicht beieinander liegen, um sie zu unterscheiden, werden als ein gestreifter Abschnitt gezeichnet: Klicken Sie darauf oder ziehen Sie über das Band, um hineinzuzoomen, und **Zoom zurücksetzen** führt zurück.
 - **Über dem Band** steht jeder Status mit der Zeit, die der Vorfall darin verbracht hat.
-- **Unter dem Band** steht jede Änderung, die neueste zuerst, nach Tagen gruppiert und in Ihrer Zeitzone: wann sie begann und endete, wie lange sie dauerte, wer sie vorgenommen hat und darunter **Statusseiten-Abonnenten:** ob die Statusseiten-Benachrichtigung für die Änderung gesendet, übersprungen wurde oder noch aussteht, mit einem Link **weitere Details** und – wenn das Senden fehlschlug – einer Aktion **Wiederholen**. **Wiederholen** sendet den Statuswechsel erneut an jede Statusseite, die der Vorfall jetzt erreicht, auch an die Abonnenten, die ihn schon erhalten haben.
+- **Unter dem Band** steht jede Änderung, die neueste zuerst, nach Tagen gruppiert und in Ihrer Zeitzone: wann sie begann und endete, wie lange sie dauerte, wer sie vorgenommen hat und darunter **Statusseiten-Abonnenten:** ob die Statusseiten-Benachrichtigung für die Änderung gesendet, übersprungen wurde oder noch aussteht, mit einem Link **weitere Details** und – wenn das Senden fehlschlug – einer Aktion **Wiederholen**. **Wiederholen** sendet den Statuswechsel nur an die Abonnenten, die ihn noch nicht erhalten haben, außer Sie verlangen, dass er erneut an alle Abonnenten geht.
 
 Jede Änderung hat zwei Aktionen:
 
 - **Ursache anzeigen** – öffnet einen Dialog **Grundursache** mit dem Markdown, das mit diesem Statuswechsel festgehalten wurde.
-- **Protokolle anzeigen** – öffnet einen Dialog, der erklärt, warum sich der Status geändert hat, mit einem Betrachter **Vorfallstatus-Protokoll**.
+- **Protokolle anzeigen** – öffnet einen Dialog, der erklärt, warum sich der Status geändert hat, mit einem Betrachter **Vorfallstatus-Protokoll**. Ist die Änderung älter als 90 Tage, zeigt der Betrachter nur die Zusammenfassung der Prüfung dahinter, sofern ein selbst gehosteter Server Prüfungen nicht länger vollständig aufbewahrt: siehe [Datenaufbewahrung](/docs/telemetry/data-retention).
 
 **Zeitachse** und **Tabelle** im Kopf der Karte wechseln zwischen der Zeitachse und der Tabelle, die die Seite früher war: eine Zeile pro Änderung mit **Beginnt am**, **Endet am** und **Dauer**, Filtern, gespeicherten Ansichten und Massenaktionen. Ihre Wahl wird in Ihrem Browser gespeichert, für jede Status-Zeitachse. Warnungen, Episoden und Wartungsereignisse zeichnen ihre Zustands-Zeitachsen genauso. Die **Status-Zeitachse** eines Monitors und eines Netzwerkstandorts öffnet stattdessen auf dem letzten Monat, gewählt wie jeder andere Zeitbereich, mit dem Zeitraum davor und danach nur einen Klick entfernt.
 
-Im Dashboard lassen sich Zeitachsenzeilen hinzufügen und löschen, aber nicht bearbeiten; ein Vorfall behält immer mindestens eine Zeile. Über die API lässt sich das `startsAt` einer Zeile korrigieren, und jede aus der Zeitachse berechnete Messung folgt dem.
+Im Dashboard lassen sich Zeitachsenzeilen hinzufügen und löschen, aber nicht bearbeiten; ein Vorfall behält immer mindestens eine Zeile. Über die API lässt sich das `startsAt` einer Zeile korrigieren, und jede aus der Zeitachse berechnete Messung folgt dem. Die Zeile davor endet dann zur neuen Zeit, die zwischen den Anfängen der Zeilen davor und danach liegen muss. Auch der Status einer Zeile lässt sich korrigieren, auf einen, der zwischen die Status der Zeilen davor und danach passt. Die letzte Zeile behält ihren Status, weil der Vorfall in ihm ist: Löschen Sie stattdessen diese Zeile.
 
 > [!WARNING]
 > Das Löschen der falschen Zeile schreibt die Geschichte des Vorfalls um – behandeln Sie es als Korrekturwerkzeug, nicht als Aufräumgewohnheit.
@@ -264,6 +268,8 @@ Im Dashboard lassen sich Zeitachsenzeilen hinzufügen und löschen, aber nicht b
 Der Eintrag im Seitenmenü trägt ein rotes Zähler-Badge mit derselben Abfrage, sodass Badge und Liste immer übereinstimmen. Gibt es nichts zu sehen, sagt die Seite das.
 
 Die praktische Folge: Ein eigener Status, den Sie über dem behobenen Status anlegen, hält Vorfälle in dieser Liste – „Mitigated“ heißt nicht „erledigt“ –, und einer, den Sie danach platzieren, nimmt sie heraus, wie der behobene Status selbst. Warnungen und Episoden folgen derselben Regel mit ihren eigenen Status, und die Zähler im Seitenmenü, Erinnerungen, Statusseiten und die mobile App lesen sie alle.
+
+**Alle Projekte**, oben in dieser Liste, wenn Sie zu mehr als einem Projekt gehören, öffnet sie für alle Projekte, zu denen Sie gehören, auf einmal, mit dem Projekt jedes Vorfalls daneben. Die Benachrichtigungsglocke und **Aktive Vorfälle** in der Befehlspalette öffnen sie ebenfalls. Die Vorfälle jedes Projekts folgen dessen eigenen Status, jeder Vorfall öffnet sich in seinem eigenen Projekt, und Sie sehen, was Sie in diesem Projekt sehen könnten: nichts aus einem Projekt, in dem Ihre Rolle keine Vorfälle lesen darf oder das Single Sign-On verlangt, bis Sie sich damit anmelden, und einen privaten Vorfall nur, wenn er Ihnen oder einem Ihrer Teams gehört. **Nicht bestätigt** beschränkt die Liste auf die Vorfälle, die noch im Erstellungsstatus ihres Projekts sind. Genau diese zählt die Glocke, und sie öffnet die Liste mit dieser Ansicht.
 
 ## Statusseiten-Abonnenten über einen Statuswechsel informieren
 
@@ -286,6 +292,7 @@ Die Benachrichtigung wird pro Zeitachsenzeile über **Statusseiten-Abonnenten be
 **Die eingereihte Zeile wird dann übersprungen, wenn eines davon zutrifft:**
 
 - **Der neue Status ist der Erstellungsstatus.** Die Abonnenten wurden schon beim Melden des Vorfalls informiert, die erste Zeitachsenzeile schickt also bewusst keine zweite Nachricht.
+- **Der Status war schon vorbei, als er hinzugefügt wurde.** Eine rückdatierte Zeile, auf die eine spätere folgt, berichtigt nur den Verlauf: Der Vorfall ist in einem anderen Status.
 - **Der Vorfall hat keine Monitore.** Ohne Ressourcen gibt es keine Statusseite, der der Vorfall zugeordnet werden könnte.
 - **Der Vorfall ist auf der Statusseite nicht sichtbar** (`isVisibleOnStatusPage` ist aus).
 - **Die Statusseite hat Vorfälle ausgeschaltet** (`showIncidentsOnStatusPage` ist aus). Das gilt pro Statusseite – andere Seiten, die denselben Monitor zeigen, werden trotzdem benachrichtigt.

@@ -12,19 +12,12 @@ import {
   TelemetryIngestionBudgetScopeStatus,
   TelemetryIngestionBudgetStatus,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
-import {
-  countOtlpLogRecords,
-  countOtlpMetricPoints,
-  countOtlpProfiles,
-  countOtlpSpans,
-} from "../../../Utils/Telemetry/OtlpRecordCount";
 
 /*
  * A team's or a label's ingestion budget (issue #6386), as the types have
  * it: the signals it budgets, the budget in force - its own, held to the
  * project's - and what the Dashboard reads back of the status API's
- * teamsAndLabels. And the OTLP record counts a batch's bytes are shared out
- * over its resources by.
+ * teamsAndLabels.
  */
 
 const GB: number = TELEMETRY_INGESTION_BUDGET_BYTES_PER_GB;
@@ -183,53 +176,5 @@ describe("the teams and labels of a status, as the Dashboard reads them", () => 
       ["team", "first"],
       ["label", undefined],
     ]);
-  });
-});
-
-describe("the OTLP records of a resource block", () => {
-  test("counts each block's log records, spans and profiles across its scopes", () => {
-    expect(
-      countOtlpLogRecords({
-        scopeLogs: [{ logRecords: [{}, {}] }, { logRecords: [{}] }],
-      }),
-    ).toBe(3);
-    expect(countOtlpSpans({ scopeSpans: [{ spans: [{}, {}, {}, {}] }] })).toBe(
-      4,
-    );
-    expect(countOtlpProfiles({ scopeProfiles: [{ profiles: [{}] }, {}] })).toBe(
-      1,
-    );
-  });
-
-  test("counts each metric's points, of every kind, and a metric with none as one", () => {
-    expect(
-      countOtlpMetricPoints({
-        scopeMetrics: [
-          {
-            metrics: [
-              { gauge: { dataPoints: [{}, {}] } },
-              { sum: { dataPoints: [{}] } },
-              { histogram: { dataPoints: [{}, {}, {}] } },
-              { exponentialHistogram: { dataPoints: [{}] } },
-              { summary: { dataPoints: [{}] } },
-              { name: "no points" },
-            ],
-          },
-        ],
-      }),
-    ).toBe(9);
-  });
-
-  test("counts nothing in what is not a block", () => {
-    for (const block of [undefined, null, "x", 7, {}, { scopeLogs: "x" }]) {
-      expect(countOtlpLogRecords(block)).toBe(0);
-      expect(countOtlpSpans(block)).toBe(0);
-      expect(countOtlpProfiles(block)).toBe(0);
-      expect(countOtlpMetricPoints(block)).toBe(0);
-    }
-
-    expect(
-      countOtlpLogRecords({ scopeLogs: [null, { logRecords: "x" }] }),
-    ).toBe(0);
   });
 });

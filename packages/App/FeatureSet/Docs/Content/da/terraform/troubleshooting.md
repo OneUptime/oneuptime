@@ -27,7 +27,7 @@ Slå den meddelelse, Terraform skrev, eller det, du så ske, op i tabellen neden
 | `with the same name already exists` | Giv den et navn, som ingen anden af samme slags har, eller importér den post, der har det: se [Navne, som en anden post allerede har](#navne-som-en-anden-post-allerede-har) |
 | `already exists` for et domæne eller et værtsnavn | Giv den en værdi, som ingen anden post har, eller importér den post, der har den: se [Domæner og identifikatorer, som en anden post allerede har](#domæner-og-identifikatorer-som-en-anden-post-allerede-har) |
 | `Cannot import non-existent remote object` | Kontrollér ID'et og nøglens tilladelser: se [Import af ressourcer](/docs/terraform/importing-resources#fejlfinding) |
-| `Provider produced inconsistent result after apply` | Opgradér provideren: se [Inkonsistent resultat efter apply](#inkonsistent-resultat-efter-apply) |
+| `Provider produced inconsistent result after apply` | Opgradér provideren, eller skriv værdien, som OneUptime gemmer den: se [Inkonsistent resultat efter apply](#inkonsistent-resultat-efter-apply) |
 | En plan opretter en ressource, du ikke har tilføjet | Nøglen kan ikke længere læse den, og OneUptime svarede `404`: giv nøglen dens læseadgang tilbage, og importér derefter ressourcen med `terraform import`: se [En ressource forlader state, og næste apply opretter den igen](#en-ressource-forlader-state-og-næste-apply-opretter-den-igen) |
 | En `priority` eller `order` ændres efter apply | Giv hver enkelt et nummer, som ingen anden har: se [En prioritet eller rækkefølge, der flytter sig](#en-prioritet-eller-rækkefølge-der-flytter-sig) |
 | `Invalid Configuration for Read-Only Attribute` | Fjern attributten fra konfigurationen: se [Skrivebeskyttede attributter](#skrivebeskyttede-attributter) |
@@ -134,10 +134,27 @@ En værdi, som kun en arkiveret post har, fx en arkiveret værts værtsnavn, mis
 
 `Provider produced inconsistent result after apply` betyder, at provideren returnerede andre værdier, end den havde planlagt. Ældre providere gjorde det med værdier, som serveren beregner: standardværdier, som serveren tilføjer inde i `monitor_steps`, tidsstempler, som serveren skrev på en anden måde, indpakkede værdier som `probe_version`, og attributter, som serveren holder opdateret, som hvornår en monitor af indgående forespørgsler sidst modtog sit heartbeat. De læste også et decimaltal som null, når API'et sendte det som tekst, så hver apply af en farveregel for statussidebjælker fejlede på `uptime_percent_greater_than_or_equal_to`. Nuværende providere håndterer alt dette: tidsstempler sammenlignes som tidspunkter, lister af etiketter er mængder, tal læses tilbage, som du skrev dem, og en attribut, du ikke har angivet, beholder sin planlagte værdi, indtil næste genindlæsning læser serverens.
 
+OneUptime gemmer også nogle værdier i sin egen skrivemåde, for eksempel et link med et `/` efter værtsnavnet. Det tog ældre providere også for en anden værdi. En nuværende provider beholder sådan en værdi i state, som din konfiguration skriver den, og planlægger først en ændring, når OneUptime har en anden.
+
 :::steps
 1. Opgradér provideren: behold `version = "{{TERRAFORM_PROVIDER_VERSION}}"` i providerkravet, og kør `terraform init -upgrade`.
 2. Anvend igen. En ressource, som den fejlede apply efterlod markeret som tainted, erstattes én gang, og planerne er tomme derefter. For i stedet at beholde ressourcen, som den er, skal du først fjerne markeringen via dens adresse: `terraform untaint oneuptime_status_page_history_chart_bar_color.operational`.
 :::
+
+Kan du ikke opgradere endnu, så skriv værdien, som OneUptime gemmer den. Fejlen viser den efter `but now`:
+
+| Ressource | Attribut | I stedet for | Skriv |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+Alle andre links og e-mailadresser gemmes på samme måde.
 
 Hvis en nuværende provider stadig fejler på denne måde, så rapportér det på [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues), med providerversionen, ressourcetypen, den mindste `resource`-blok, der fejler, og hele fejlen. Fejlen nævner den attribut, hvis værdi ændrede sig, og det er det mest nyttige at sende.
 
@@ -156,10 +173,10 @@ Det sker, når den nøgle, der styrer en ressource, ikke længere kan læse den:
 
 ### En prioritet eller rækkefølge, der flytter sig
 
-Hver liste, du sætter i rækkefølge i dashboardet, beholder det nummer, hver ressource får: monitorstatusser (`priority`), hændelses- og alarmtilstande og -alvorligheder, brugerdefinerede felter, logpipelines og drop-filtre (`sort_order`), statussidegrupper og -ressourcer, eskaleringsregler, vagtplanlag og resten. Et nummer, der sættes, placerer den ressource og flytter ingen anden, så en konfiguration, der nummererer en hel liste, som `order = index(local.severities, each.key) + 1` over en `for_each` af `local.severities`, anvendes præcis som skrevet, uanset i hvilken rækkefølge providerens skrivninger lander, og den næste plan er tom.
+Hver liste, du sætter i rækkefølge i dashboardet, beholder det nummer, hver ressource får: monitorstatusser (`priority`), hændelses- og advarselstilstande og -alvorligheder, brugerdefinerede felter, logpipelines og drop-filtre (`sort_order`), statussidegrupper og -ressourcer, eskaleringsregler, vagtplanlag og resten. Et nummer, der sættes, placerer den ressource og flytter ingen anden, så en konfiguration, der nummererer en hel liste, som `order = index(local.severities, each.key) + 1` over en `for_each` af `local.severities`, anvendes præcis som skrevet, uanset i hvilken rækkefølge providerens skrivninger lander, og den næste plan er tom.
 
 - Giv hver ressource sit eget nummer: to med samme nummer beholder det begge, side om side, i en rækkefølge, du ikke vælger.
-- En ressource, der oprettes uden nummer, kommer sidst i sin liste. En ny hændelses- eller alarmtilstand kommer i stedet lige over den løste tilstand, og en ny monitorstatus lige over offline-statussen.
+- En ressource, der oprettes uden nummer, kommer sidst i sin liste. En ny hændelses- eller advarselstilstand kommer i stedet lige over den løste tilstand, og en ny monitorstatus lige over offline-statussen.
 - Sletter du en ressource, efterlader det et hul i numrene, hvilket intet ændrer: en liste går efter sine numre, ikke efter optælling.
 - Trækker du en ressource i OneUptime-dashboardet, nummereres hele dens liste igen fra toppen, og den næste plan viser det som ændringer. Sæt de ressourcer, Terraform styrer, i rækkefølge i Terraform.
 - De indbyggede tilstande beholder deres rækkefølge: en ændring, der ville give to af dem samme nummer eller bringe dem ud af rækkefølge, afvises med en begrundelse. Når en apply flytter indbyggede tilstande forbi hinandens gamle numre, kan en af dens skrivninger lande først og møde den afvisning; kør apply igen, så bliver den færdig.
@@ -187,7 +204,7 @@ moved {
 
 ### Monitorer fra før trin-ID'er
 
-ID'erne inde i en monitor trin - for hvert trin, kriterium og hver hændelses- og alarmskabelon - er serverens at give. Ældre OneUptime-versioner gav kun kriterier ID'er, og et nyt sæt ved hver skrivning, så en monitor, der blev skrevet via API'et, som hver monitor, provideren lavede, blev gemt med et trin uden ID. Dens sonder tjekkede den stadig, og dens status ændrede sig stadig, men monitorens side kunne ikke finde dens tjek, dens hændelser kunne ikke løse sig selv, og hver `terraform apply`, der ændrede `monitor_steps`, rev åbne hændelser løs fra deres kriterier.
+ID'erne inde i en monitor trin - for hvert trin, kriterium og hver hændelses- og advarselsskabelon - er serverens at give. Ældre OneUptime-versioner gav kun kriterier ID'er, og et nyt sæt ved hver skrivning, så en monitor, der blev skrevet via API'et, som hver monitor, provideren lavede, blev gemt med et trin uden ID. Dens sonder tjekkede den stadig, og dens status ændrede sig stadig, men monitorens side kunne ikke finde dens tjek, dens hændelser kunne ikke løse sig selv, og hver `terraform apply`, der ændrede `monitor_steps`, rev åbne hændelser løs fra deres kriterier.
 
 Den nuværende OneUptime giver hver af dem et ID ved oprettelse, beholder dem ved hver apply, og udfylder de manglende på eksisterende monitorer, når den opgraderes. Intet ændres i din konfiguration: der er stadig ingen ID'er at skrive. En hændelse, som den gamle opførsel efterlod åben, lukkes ved monitorens næste gendannelse, så længe det kriterium, der åbnede den, stadig findes; en, hvis kriterium en tidligere apply erstattede, skal løses én gang i hånden.
 

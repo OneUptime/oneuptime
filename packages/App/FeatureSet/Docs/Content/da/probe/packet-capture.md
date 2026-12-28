@@ -51,22 +51,24 @@ Den, der driver sonden, slår opsamlinger til der, hvor sonden kører: dashboard
 | Værtsnetværk | Lader sonden se værtens egne interfaces og en spejlet port. Uden det ser sonden kun sin containers netværk. |
 | Capability'en `NET_RAW` | Lader tcpdump opsamle. Docker giver den som standard. Kubernetes' Pod Security-standard 'restricted' fjerner den, så tilføj den. |
 
+Det officielle sonde-image kører som en anden bruger end root (`65532`) og giver `NET_RAW` videre til `tcpdump`, så containeren ikke behøver root. Med en Docker-udgivelse før 26 skal du udelade `no-new-privileges`: den holder capability'en fra enhver anden bruger end root.
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ Udfyld **Vært eller netværk**, **Port** og **Protokol** for at afgrænse opsam
 
 ### Tjek grænserne
 
-**Flere felter** indeholder **Varighed**, **Pakkegrænse** og **Grænse for filstørrelse (MB)**. Dets resumé fortæller, hvornår opsamlingen stopper: `Stopper efter 1 minut, 100.000 pakker eller 10 MB, alt efter hvad der kommer først.`
+**Flere felter** indeholder **Varighed**, **Pakkegrænse** og **Grænse for filstørrelse (MB)**. Dets resumé fortæller, hvornår opsamlingen stopper: »Stopper efter 1 minut, 100.000 pakker eller 10 MB, alt efter hvad der kommer først.«
 
 ### Klik på Start opsamling
 
@@ -188,10 +190,10 @@ Et filter, du selv skriver, er én linje på højst 500 tegn, lavet af bogstaver
 
 | Tilladelse | Lader en person | Hvem har den som standard |
 | --- | --- | --- |
-| **Start Packet Capture** | Starte opsamlinger og standse dem | Projektejer, Projektadministrator |
-| **Download Packet Capture** | Downloade opsamlingsfiler | Projektejer, Projektadministrator |
-| **Delete Packet Capture** | Slette opsamlinger og deres filer | Projektejer, Projektadministrator |
-| **Read Packet Capture** | Se opsamlinger: hvornår de kørte, på hvilken sonde og med hvilket filter | Projektejer, Projektadministrator, Projektmedlem, Seer |
+| **Start Packet Capture** | Starte opsamlinger og standse dem | Projektejer, Projektadministrator, Netværksadministrator |
+| **Download Packet Capture** | Downloade opsamlingsfiler | Projektejer, Projektadministrator, Netværksadministrator |
+| **Delete Packet Capture** | Slette opsamlinger og deres filer | Projektejer, Projektadministrator, Netværksadministrator |
+| **Read Packet Capture** | Se opsamlinger: hvornår de kørte, på hvilken sonde og med hvilket filter | Projektejer, Projektadministrator, Projektmedlem, Seer, Netværksadministrator, Netværksmedlem, Netværksseer |
 
 For at give et team **Start Packet Capture** eller **Download Packet Capture** skal du åbne det under **Indstillinger → Teams** og tilføje tilladelsen på dets side **Tilladelser**. Se [Tilladelser](/docs/permissions/index).
 
@@ -209,6 +211,8 @@ Sonden kører uden `PROBE_PACKET_CAPTURE_ENABLED=true`. Genstart den med indstil
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump kunne ikke åbne interfacet. Giv sondens container capability'en `NET_RAW`: `--cap-add NET_RAW` med Docker, `cap_add` med Docker Compose, `securityContext.capabilities.add` med Kubernetes.
+
+Hvis containeren har capability'en, og opsamlingen stadig fejler, når capability'en ikke frem til sonden: dens image er ældre end udgivelse 18.8, eller `no-new-privileges` holder den ude med en Docker-udgivelse før 26. Opdater imaget, og udelad `no-new-privileges`, eller kør også containeren som root (`--user root` med Docker, `user: root` med Docker Compose, `securityContext.runAsUser: 0` med Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

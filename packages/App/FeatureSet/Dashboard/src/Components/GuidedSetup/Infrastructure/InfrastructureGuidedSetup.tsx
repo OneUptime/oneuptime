@@ -365,9 +365,15 @@ const InfrastructureGuidedSetup: FunctionComponent = (): ReactElement => {
             <p className="text-sm text-gray-600">
               {translate(INFRASTRUCTURE_SETUP_COPY.connectHostHelp)}
             </p>
+            {/*
+             * Done when the host's first data arrives, not when its
+             * collector registers: the step verifies first data, and a
+             * host whose config did not start registers but never reports
+             * - the guide's last step says why, and the step waits on.
+             */}
             <AddHostGuide
               isBare={true}
-              onHostConnected={(host: Host) => {
+              onHostReporting={(host: Host) => {
                 const id: string = host._id?.toString() || "";
                 if (id) {
                   confirmConnected({

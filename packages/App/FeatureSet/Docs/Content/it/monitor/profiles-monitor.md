@@ -82,7 +82,7 @@ Inserite l'ID del servizio in `telemetryServiceIds`, oppure lasciate vuoto l'ele
 | `telemetryServiceIds` | Profili di uno qualsiasi di questi servizi di telemetria. | Vuoto: ogni servizio |
 | `entityKeys` | Profili di uno qualsiasi di questi host, pod, container e altre entità dell'infrastruttura. | Vuoto: ogni entità |
 | `attributes` | Profili i cui attributi hanno questi valori. | Vuoto: nessuna condizione |
-| `lastXSecondsOfProfiles` | Profili iniziati entro questo numero di secondi prima della valutazione. | Nessuno: impostatelo sempre, altrimenti viene contato ogni profilo memorizzato e il conteggio non scende mai a 0 |
+| `lastXSecondsOfProfiles` | Profili iniziati entro questo numero di secondi prima della valutazione. | `300`: gli ultimi cinque minuti |
 
 Tutti i filtri che impostate devono corrispondere perché un profilo venga letto. Nel modulo, **Funzione** imposta `functionName`, **Cosa analizzare** imposta `profileTypes` (**Ogni tipo di profilo** lo lascia vuoto), **Monitora i profili per (tempo)** imposta `lastXSecondsOfProfiles`, e **Filtra per servizio** e **Filtra per entità dell'infrastruttura** impostano `telemetryServiceIds` ed `entityKeys`.
 
@@ -90,7 +90,7 @@ Tutti i filtri che impostate devono corrispondere perché un profilo venga letto
 
 - **Ogni minuto.** Un monitor profili non viene controllato da sonde, quindi non ha un intervallo da impostare né una pagina **Sonde e intervallo**.
 - **Due numeri per valutazione.** Il monitor conta i profili che corrispondono a ogni filtro e sono iniziati entro `lastXSecondsOfProfiles`, e misura la quota della funzione negli stessi profili. Un profiler carica i dati a intervalli regolari, quindi lasciate alla finestra spazio per diversi caricamenti.
-- **Un'unità alla volta.** Una quota somma campioni di una sola unità: quando i tipi letti mescolano unità, come il tempo CPU in nanosecondi da un SDK e i conteggi di campioni da eBPF, legge l'unità con più campioni nella finestra.
+- **Un'unità alla volta.** Una quota somma campioni di una sola unità: quando i tipi letti mescolano unità, come il tempo CPU in nanosecondi da un SDK e i conteggi di campioni da eBPF, legge l'unità con più campioni nella finestra. What an evaluation says, and so the root cause of an incident or alert, names the kind that was read. With **Every kind of profile** it can be another one in the next window: pick one kind for a threshold that always means the same.
 - **Nessun profilo significa un conteggio di 0 e nessuna quota.** Un servizio il cui profiler smette di caricare dati produce un conteggio di 0, e un criterio **Quota della funzione (in %)** non corrisponde a una finestra vuota: avvisate sul **Numero di profili** per sapere che la profilazione si è fermata.
 - **L'interruzione di OneUptime stesso non è silenzio.** Finché la finestra di tempo contiene un periodo in cui OneUptime stesso non riceveva dati (si stava riavviando, veniva aggiornato o recuperava un arretrato), il controllo attende: lo stato non cambia e nessun incidente o avviso viene aperto o risolto. Vedete [Quando OneUptime non riceve dati](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criteri dall'alto verso il basso.** Decide il primo criterio che corrisponde, quindi mettete per primo il più grave.

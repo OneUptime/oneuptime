@@ -82,7 +82,7 @@ Mettez l'ID du service dans `telemetryServiceIds`, ou laissez la liste vide pour
 | `telemetryServiceIds` | Les profils de l'un de ces services de télémétrie. | Vide : tous les services |
 | `entityKeys` | Les profils de l'un de ces hôtes, pods, conteneurs et autres entités d'infrastructure. | Vide : toutes les entités |
 | `attributes` | Les profils dont les attributs ont ces valeurs. | Vide : aucune condition |
-| `lastXSecondsOfProfiles` | Les profils qui ont commencé dans ce nombre de secondes avant l'évaluation. | Aucun : définissez-le toujours, sinon chaque profil stocké est compté et le décompte ne tombe jamais à 0 |
+| `lastXSecondsOfProfiles` | Les profils qui ont commencé dans ce nombre de secondes avant l'évaluation. | `300` : les cinq dernières minutes |
 
 Tous les filtres que vous définissez doivent correspondre pour qu'un profil soit lu. Dans le formulaire, **Fonction** définit `functionName`, **Quoi analyser** définit `profileTypes` (**Tous les types de profils** le laisse vide), **Surveiller les profils sur (durée)** définit `lastXSecondsOfProfiles`, et **Filtrer par service** et **Filtrer par entité d'infrastructure** définissent `telemetryServiceIds` et `entityKeys`.
 
@@ -90,7 +90,7 @@ Tous les filtres que vous définissez doivent correspondre pour qu'un profil soi
 
 - **Chaque minute.** Un moniteur de profils n'est pas vérifié par des sondes ; il n'a donc pas d'intervalle à régler ni de page **Sondes et intervalle**.
 - **Deux nombres par évaluation.** Le moniteur compte les profils qui correspondent à chaque filtre et ont commencé dans `lastXSecondsOfProfiles`, et mesure la part de la fonction dans ces mêmes profils. Un profileur envoie ses données à intervalle régulier ; laissez donc à la fenêtre la place pour plusieurs envois.
-- **Une unité à la fois.** Une part additionne des échantillons d'une seule unité : quand les types lus mélangent les unités, comme du temps CPU en nanosecondes venant d'un SDK et des nombres d'échantillons venant d'eBPF, il lit l'unité qui a le plus d'échantillons dans la fenêtre.
+- **Une unité à la fois.** Une part additionne des échantillons d'une seule unité : quand les types lus mélangent les unités, comme du temps CPU en nanosecondes venant d'un SDK et des nombres d'échantillons venant d'eBPF, il lit l'unité qui a le plus d'échantillons dans la fenêtre. What an evaluation says, and so the root cause of an incident or alert, names the kind that was read. With **Every kind of profile** it can be another one in the next window: pick one kind for a threshold that always means the same.
 - **Aucun profil, c'est un décompte de 0 et aucune part.** Un service dont le profileur cesse d'envoyer produit un décompte de 0, et un critère **Part de la fonction (en %)** ne correspond pas à une fenêtre vide : alertez sur le **Nombre de profils** pour savoir que le profilage s'est arrêté.
 - **L'indisponibilité d'OneUptime lui-même n'est pas un silence.** Tant que la fenêtre de temps contient une période où OneUptime lui-même ne recevait pas de données – il redémarrait, était mis à jour ou rattrapait un retard –, la vérification attend : le statut ne change pas, et aucun incident ni aucune alerte n'est ouvert ni résolu. Voir [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Les critères de haut en bas.** Le premier critère qui correspond décide ; placez donc le plus grave en premier.

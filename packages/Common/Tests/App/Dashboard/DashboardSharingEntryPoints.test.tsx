@@ -17,7 +17,6 @@ import {
 import * as React from "react";
 import { ReactElement } from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
-import { getJestSpyOn } from "../../Spy";
 
 // Badge counts: nothing open, nothing to count, no network.
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
@@ -361,12 +360,11 @@ describe("the dashboard's page", () => {
       .spyOn(Navigation, "getLastParamAsObjectID")
       .mockReturnValue(new ObjectID(MODEL_ID));
 
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation((): void => {
-      return undefined;
-    });
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation((): void => {
+        return undefined;
+      });
 
     await act(async () => {
       render(<DashboardViewPage {...PAGE_PROPS} />);

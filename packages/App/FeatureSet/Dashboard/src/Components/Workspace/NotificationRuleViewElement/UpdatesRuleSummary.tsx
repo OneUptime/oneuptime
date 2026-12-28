@@ -1,4 +1,5 @@
 import { StoredRuleUpdates } from "Common/Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import {
   getInlineSeparator,
   Translator,
@@ -39,8 +40,11 @@ import {
  */
 
 export interface ComponentProps {
-  rule: StoredRuleUpdates;
+  rule: StoredRuleUpdates & {
+    shouldPostToExistingChannel?: boolean | undefined;
+  };
   eventType: UpdatesEventType;
+  workspaceType?: WorkspaceType | undefined;
 }
 
 const UpdatesRuleSummary: FunctionComponent<ComponentProps> = (
@@ -51,6 +55,7 @@ const UpdatesRuleSummary: FunctionComponent<ComponentProps> = (
   const summary: UpdatesSummary = getUpdatesSummary({
     rule: props.rule,
     eventType: props.eventType,
+    workspaceType: props.workspaceType,
     translator: translator,
   });
 
@@ -101,6 +106,16 @@ const UpdatesRuleSummary: FunctionComponent<ComponentProps> = (
           data-testid="notification-rule-updates-summary-mention"
         >
           {summary.mention}
+        </p>
+      ) : (
+        <></>
+      )}
+      {summary.thread ? (
+        <p
+          className="mt-0.5 text-gray-500"
+          data-testid="notification-rule-updates-summary-thread"
+        >
+          {summary.thread}
         </p>
       ) : (
         <></>

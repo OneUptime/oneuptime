@@ -174,7 +174,7 @@ Inscrivez une application et donnez-lui un secret client, comme dans [Inscrire u
 
 ### Ajouter la destination
 
-Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Microsoft Sentinel sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**ID de l'annuaire (tenant)**, l'**ID d'application (client)** et le **Secret client**, le **Point de terminaison d'ingestion des journaux** depuis la page **Overview** du point de terminaison de collecte de données (ou de la règle), et l'**ID immuable de la règle de collecte de données** depuis la **JSON View** de la règle. **Flux** est facultatif : vide, c'est `Custom-OneUptimeSecurityEvents_CL`.
+Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Microsoft Sentinel sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**ID de l'annuaire (tenant)**, l'**ID d'application (client)** et le **Secret client**, le **Point de terminaison d'ingestion des journaux** depuis la page **Overview** du point de terminaison de collecte de données (ou de la règle), et l'**ID immuable de la règle de collecte de données** depuis la **JSON View** de la règle. **Flux** est facultatif : vide, c'est `Custom-OneUptimeSecurityEvents_CL`. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Envoyer un événement de test et commencer l'envoi
 
@@ -224,7 +224,11 @@ Le fichier d'exemple, une ligne avec chaque colonne de la table :
 ]
 ```
 
-- L'API Logs Ingestion accepte jusqu'à 1 Mo par appel, donc les lignes partent par lots de 500 au plus. Un lot qu'Azure refuse est divisé jusqu'à trouver la ligne qu'il n'accepte pas, qui est laissée de côté, et la limitation (`429`) est réessayée.
+- L'API Logs Ingestion accepte jusqu'à 1 Mo par appel, donc les lignes partent par lots de 500 au plus. Un lot qu'Azure refuse est divisé jusqu'à trouver la ligne qu'il n'accepte pas, et la limitation (`429`) est réessayée.
+- Un événement qu'Azure refuse est nommé dans **Voir l'erreur**, et le **Statut** indique **Certains événements non envoyés**. OneUptime le renvoie au bout de cinq minutes, puis moins souvent, pendant 7 jours au plus ; jusqu'à 200 événements attendent à la fois.
+- Quand Azure ne répond pas, ou refuse les paramètres ou tous les événements, la destination garde sa place et réessaie à l'exécution suivante. Son **Statut** indique alors **En échec**, et **Voir l'erreur** montre ce qu'a répondu Azure. Au bout d'une heure, vos Administrateurs de la sécurité, ou vos Propriétaires du projet s'il n'y en a aucun, reçoivent un e-mail.
+- Ce qui est arrivé il y a plus d'un jour et n'a pas encore pu être envoyé ne l'est plus. **Voir l'erreur** indique combien d'événements c'était et quand ils sont arrivés.
+- Un événement qui arrive plus d'un jour après s'être produit, par exemple depuis un ordinateur portable resté hors ligne, n'est pas envoyé. **Voir l'erreur** indique combien il y en a eu et quand ils sont arrivés.
 - Un `403` signifie que l'application n'a pas **Monitoring Metrics Publisher** sur la règle, et un `404` un ID immuable ou un flux erroné.
 - Les incidents que OneUptime a importés de Microsoft Sentinel ne lui sont jamais renvoyés.
 
@@ -239,7 +243,7 @@ La **Dernière erreur** de la connexion conserve le message d'erreur complet, id
   - `AADSTS90002` ou `HTTP 404` : ce locataire n'existe pas. Le **ID de l'annuaire (tenant)** est erroné, ou il est dans l'autre cloud : vérifiez **Cloud**.
   - `HTTP 429` ou `HTTP 5xx` : Microsoft Entra ID limite les requêtes ou est indisponible. L'interrogation suivante réessaie.
 - `Microsoft Sentinel token request returned ...` : Microsoft Entra ID a répondu par quelque chose d'inutilisable, par exemple un corps qui n'est pas du JSON ou sans `access_token`. C'est généralement un proxy ou une passerelle entre les deux.
-- `Microsoft Sentinel token request failed:`, sans statut, ou `Microsoft Sentinel token request timed out after ... seconds with no response` : la requête n'a reçu aucune réponse. Vérifiez le DNS, le TLS et le HTTPS sortant de l'application et des workers OneUptime vers `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...` : la requête n'a pas reçu de réponse : un délai dépassé, un nom qui ne se résout pas, un certificat auquel OneUptime ne fait pas confiance, ou une adresse refusée. Vérifiez le DNS, le TLS et le HTTPS sortant de l'application et des workers OneUptime vers `login.microsoftonline.com`.
 :::
 
 :::details Dernière erreur commence par `Microsoft Sentinel incidents list`
@@ -250,7 +254,7 @@ La **Dernière erreur** de la connexion conserve le message d'erreur complet, id
   - `HTTP 429` ou `HTTP 5xx` : Azure Resource Manager limite les requêtes ou est indisponible. L'interrogation suivante réessaie.
   - `HTTP 400` : Azure Resource Manager a refusé la requête, que construit OneUptime et non vos réglages. Envoyez le message au support de OneUptime.
 - `Microsoft Sentinel incidents list returned ...` : Azure a répondu `200`, mais sans page d'incidents lisible, ou avec un `nextLink` vers un autre hôte, que la connexion refuse pour que le jeton ne quitte jamais Azure Resource Manager. C'est signalé plutôt que pris pour une fenêtre vide, pour que le curseur ne dépasse jamais des incidents que personne n'a lus.
-- `Microsoft Sentinel incidents list failed:`, sans statut, ou `Microsoft Sentinel incidents list timed out after ... seconds with no response` : la requête n'a reçu aucune réponse. Vérifiez le HTTPS sortant des workers OneUptime vers `management.azure.com`, ou `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...` : la requête n'a pas reçu de réponse : un délai dépassé, un nom qui ne se résout pas, un certificat auquel OneUptime ne fait pas confiance, ou une adresse refusée. Vérifiez le HTTPS sortant des workers OneUptime vers `management.azure.com`, ou `management.usgovcloudapi.net`.
 :::
 
 :::details Dernière interrogation vaut Never et Dernière erreur est vide

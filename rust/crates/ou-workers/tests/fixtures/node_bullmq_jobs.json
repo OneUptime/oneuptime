@@ -1,0 +1,309 @@
+{
+ "RecordCreatedFollowUp:record-created-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1": {
+  "type": "hash",
+  "value": {
+   "name": "RecordCreatedFollowUp",
+   "data": "{\"recordType\":\"Alert\",\"recordId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1\",\"projectId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f0000000001\",\"stage\":\"FirstSteps\",\"context\":{\"isCreatedAsRoot\":true},\"alertId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1\"}",
+   "opts": "{\"attempts\":5,\"backoff\":{\"type\":\"exponential\",\"delay\":15000},\"priority\":1,\"delay\":45000,\"jobId\":\"record-created-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1\"}",
+   "timestamp": "1798110302558",
+   "delay": "45000",
+   "priority": "1",
+   "progress": "{\"done\":[\"pages\"],\"values\":{}}"
+  }
+ },
+ "RecordCreatedFollowUp:record-state-change-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1-x": {
+  "type": "hash",
+  "value": {
+   "name": "RecordStateChangeFollowUp",
+   "data": "{\"recordType\":\"Alert\",\"recordId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1\",\"projectId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f0000000001\",\"alertId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1\"}",
+   "opts": "{\"removeOnFail\":true,\"attempts\":5,\"backoff\":{\"type\":\"exponential\",\"delay\":15000},\"removeOnComplete\":true,\"de\":{\"id\":\"record-state-change-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1\",\"keepLastIfActive\":true},\"priority\":1,\"jobId\":\"record-state-change-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1-x\"}",
+   "timestamp": "1798110302560",
+   "delay": "0",
+   "priority": "1",
+   "deid": "record-state-change-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1"
+  }
+ },
+ "RecordCreatedFollowUp:record-created-follow-up-incident-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e2": {
+  "type": "hash",
+  "value": {
+   "name": "RecordCreatedFollowUp",
+   "data": "{\"recordType\":\"Incident\",\"recordId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e2\",\"projectId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f0000000001\",\"stage\":\"Rest\",\"context\":{},\"incidentId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e2\",\"readyAt\":1798110302559}",
+   "opts": "{\"attempts\":5,\"backoff\":{\"type\":\"exponential\",\"delay\":15000},\"priority\":2,\"delay\":45000,\"jobId\":\"record-created-follow-up-incident-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e2\"}",
+   "timestamp": "1798110302559",
+   "delay": "0",
+   "priority": "2"
+  }
+ },
+ "RecordCreatedFollowUp:de:record-state-change-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1": {
+  "type": "string",
+  "value": "record-state-change-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1-x"
+ },
+ "RecordCreatedFollowUp:de:episode-members-added-post-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000f1": {
+  "type": "string",
+  "value": "episode-members-added-post-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000f1-y"
+ },
+ "RecordCreatedFollowUp:delayed": {
+  "type": "zset",
+  "value": [
+   "episode-members-added-post-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000f1-y",
+   "7365059922169856",
+   "record-created-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1",
+   "7365059983597568"
+  ]
+ },
+ "RecordCreatedFollowUp:episode-members-added-post-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000f1-y": {
+  "type": "hash",
+  "value": {
+   "name": "EpisodeMembersAddedPost",
+   "data": "{\"memberType\":\"Alert\",\"episodeId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000f1\",\"projectId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f0000000001\",\"alertEpisodeId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000f1\"}",
+   "opts": "{\"backoff\":{\"type\":\"exponential\",\"delay\":15000},\"removeOnFail\":true,\"attempts\":5,\"priority\":1,\"de\":{\"id\":\"episode-members-added-post-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000f1\",\"keepLastIfActive\":true},\"removeOnComplete\":true,\"delay\":30000,\"jobId\":\"episode-members-added-post-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000f1-y\"}",
+   "timestamp": "1798110302561",
+   "delay": "30000",
+   "priority": "1",
+   "deid": "episode-members-added-post-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000f1"
+  }
+ },
+ "RecordCreatedFollowUp:id": {
+  "type": "string",
+  "value": "4"
+ },
+ "RecordCreatedFollowUp:marker": {
+  "type": "zset",
+  "value": [
+   "0",
+   "0",
+   "1",
+   "1798110332561"
+  ]
+ },
+ "RecordCreatedFollowUp:meta": {
+  "type": "hash",
+  "value": {
+   "opts.maxLenEvents": "10000",
+   "version": "bullmq:5.76.2"
+  }
+ },
+ "RecordCreatedFollowUp:pc": {
+  "type": "string",
+  "value": "2"
+ },
+ "RecordCreatedFollowUp:prioritized": {
+  "type": "zset",
+  "value": [
+   "record-state-change-follow-up-alert-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e1-x",
+   "4294967298",
+   "record-created-follow-up-incident-0a5a4bd1-0d0e-4b4e-9f3a-1f00000000e2",
+   "8589934593"
+  ]
+ },
+ "Telemetry:active": {
+  "type": "list",
+  "value": [
+   "logs-running",
+   "logs-killed"
+  ]
+ },
+ "Telemetry:delayed": {
+  "type": "zset",
+  "value": [
+   "logs-failed-once",
+   "7365059819569152"
+  ]
+ },
+ "Telemetry:id": {
+  "type": "string",
+  "value": "5"
+ },
+ "Telemetry:logs-failed-once": {
+  "type": "hash",
+  "value": {
+   "ats": "1",
+   "data": "{\"type\":\"logs\",\"projectId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f0000000001\",\"mark\":\"failed-once\"}",
+   "timestamp": "1798110302510",
+   "priority": "0",
+   "processedOn": "1798110302511",
+   "name": "ProcessTelemetry",
+   "opts": "{\"backoff\":{\"type\":\"exponential\",\"delay\":5000},\"jobId\":\"logs-failed-once\",\"attempts\":3}",
+   "delay": "5000",
+   "failedReason": "ClickHouse refused",
+   "atm": "1"
+  }
+ },
+ "Telemetry:logs-killed": {
+  "type": "hash",
+  "value": {
+   "name": "ProcessTelemetry",
+   "data": "{\"type\":\"logs\",\"projectId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f0000000001\",\"mark\":\"killed\"}",
+   "opts": "{\"backoff\":{\"type\":\"exponential\",\"delay\":5000},\"jobId\":\"logs-killed\",\"attempts\":3}",
+   "timestamp": "1798110302499",
+   "delay": "0",
+   "priority": "0",
+   "processedOn": "1798110302508",
+   "ats": "1"
+  }
+ },
+ "Telemetry:logs-running": {
+  "type": "hash",
+  "value": {
+   "name": "ProcessTelemetry",
+   "data": "{\"type\":\"logs\",\"projectId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f0000000001\",\"mark\":\"running\"}",
+   "opts": "{\"backoff\":{\"type\":\"exponential\",\"delay\":5000},\"jobId\":\"logs-running\",\"attempts\":3}",
+   "timestamp": "1798110302514",
+   "delay": "0",
+   "priority": "0",
+   "processedOn": "1798110302519",
+   "ats": "1"
+  }
+ },
+ "Telemetry:logs-running:lock": {
+  "type": "string",
+  "value": "alive-token"
+ },
+ "Telemetry:logs-waiting": {
+  "type": "hash",
+  "value": {
+   "name": "ProcessTelemetry",
+   "data": "{\"type\":\"logs\",\"projectId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f0000000001\",\"requestHeaders\":{},\"ingestionTimestamp\":\"2026-12-20T10:00:00.000Z\",\"bodyKey\":\"telemetry:body:0a5a4bd1-0d0e-4b4e-9f3a-1f00000000b1\",\"bodyFormat\":\"json\",\"bodyEncoding\":\"none\",\"productType\":\"Logs\"}",
+   "opts": "{\"backoff\":{\"type\":\"exponential\",\"delay\":5000},\"jobId\":\"logs-waiting\",\"attempts\":3}",
+   "timestamp": "1798110302521",
+   "delay": "0",
+   "priority": "0"
+  }
+ },
+ "Telemetry:marker": {
+  "type": "zset",
+  "value": [
+   "0",
+   "0",
+   "1",
+   "1798110307512"
+  ]
+ },
+ "Telemetry:meta": {
+  "type": "hash",
+  "value": {
+   "opts.maxLenEvents": "10000",
+   "version": "bullmq:5.76.2"
+  }
+ },
+ "Telemetry:syslog-waiting": {
+  "type": "hash",
+  "value": {
+   "name": "ProcessTelemetry",
+   "data": "{\"type\":\"syslog-staged\",\"projectId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f0000000001\",\"requestHeaders\":{},\"ingestionTimestamp\":\"2026-12-20T10:00:00.000Z\",\"bodyKey\":\"telemetry:body:0a5a4bd1-0d0e-4b4e-9f3a-1f00000000b2\",\"bodyFormat\":\"json\",\"bodyEncoding\":\"none\",\"stagedBodyBytes\":40}",
+   "opts": "{\"backoff\":{\"type\":\"exponential\",\"delay\":5000},\"jobId\":\"syslog-waiting\",\"attempts\":3}",
+   "timestamp": "1798110302522",
+   "delay": "0",
+   "priority": "0"
+  }
+ },
+ "Telemetry:wait": {
+  "type": "list",
+  "value": [
+   "syslog-waiting",
+   "logs-waiting"
+  ]
+ },
+ "Workflow:0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c0": {
+  "type": "hash",
+  "value": {
+   "name": "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c0",
+   "data": "{\"workflowId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000a1\",\"workflowLogId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c0\",\"data\":{},\"callChain\":[],\"runOnlyComponentId\":null}",
+   "opts": "{\"attempts\":0,\"jobId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c0\"}",
+   "timestamp": "1798110302522",
+   "delay": "0",
+   "priority": "0",
+   "processedOn": "1798110302527",
+   "ats": "1"
+  }
+ },
+ "Workflow:0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c1": {
+  "type": "hash",
+  "value": {
+   "name": "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c1",
+   "data": "{\"data\":{\"webhook\":{\"body\":{\"order\":7}}},\"workflowLogId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c1\",\"workflowId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000a1\",\"callChain\":[],\"runOnlyComponentId\":null,\"isTestRun\":true,\"testRunStartedBy\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000d1\"}",
+   "opts": "{\"attempts\":0,\"jobId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c1\"}",
+   "timestamp": "1798110302557",
+   "delay": "0",
+   "priority": "0"
+  }
+ },
+ "Workflow:0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c2-resume-1": {
+  "type": "hash",
+  "value": {
+   "name": "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c2-resume",
+   "data": "{\"data\":{},\"workflowId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000a1\",\"workflowLogId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c2\",\"isResume\":true}",
+   "opts": "{\"delay\":3600000,\"jobId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c2-resume-1\",\"attempts\":0}",
+   "timestamp": "1798110302557",
+   "delay": "3600000",
+   "priority": "0"
+  }
+ },
+ "Workflow:active": {
+  "type": "list",
+  "value": [
+   "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c0"
+  ]
+ },
+ "Workflow:delayed": {
+  "type": "zset",
+  "value": [
+   "repeat:d724799d249befa3da50e6321ab78725:1798110600000",
+   "7365061017600000",
+   "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c2-resume-1",
+   "7365074544873472"
+  ]
+ },
+ "Workflow:id": {
+  "type": "string",
+  "value": "4"
+ },
+ "Workflow:marker": {
+  "type": "zset",
+  "value": [
+   "0",
+   "0",
+   "1",
+   "1798110600000"
+  ]
+ },
+ "Workflow:meta": {
+  "type": "hash",
+  "value": {
+   "opts.maxLenEvents": "10000",
+   "version": "bullmq:5.76.2"
+  }
+ },
+ "Workflow:repeat": {
+  "type": "zset",
+  "value": [
+   "d724799d249befa3da50e6321ab78725",
+   "1798110600000"
+  ]
+ },
+ "Workflow:repeat:d724799d249befa3da50e6321ab78725": {
+  "type": "hash",
+  "value": {
+   "name": "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000a1",
+   "pattern": "*/5 * * * *"
+  }
+ },
+ "Workflow:repeat:d724799d249befa3da50e6321ab78725:1798110600000": {
+  "type": "hash",
+  "value": {
+   "name": "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000a1",
+   "data": "{\"workflowId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000a1\",\"workflowLogId\":null,\"data\":{},\"callChain\":[],\"runOnlyComponentId\":null}",
+   "opts": "{\"jobId\":\"repeat:d724799d249befa3da50e6321ab78725:1798110600000\",\"repeat\":{\"count\":1,\"jobId\":\"0a5a4bd1-0d0e-4b4e-9f3a-1f00000000a1\",\"pattern\":\"*\\/5 * * * *\"},\"timestamp\":1798110302555,\"prevMillis\":1798110600000,\"delay\":297445,\"attempts\":0}",
+   "timestamp": "1798110302555",
+   "delay": "297445",
+   "priority": "0",
+   "rjk": "d724799d249befa3da50e6321ab78725"
+  }
+ },
+ "Workflow:wait": {
+  "type": "list",
+  "value": [
+   "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c1"
+  ]
+ }
+}

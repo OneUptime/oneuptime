@@ -47,14 +47,16 @@ Esta página explica qué incluye cada edición, cómo ejecutar la Enterprise Ed
 | Listas de IP permitidas para páginas de estado, paneles públicos y formularios | No | Sí | Plan Scale y superiores |
 | Controles de acceso de las páginas de estado: cuánto tiempo siguen con la sesión iniciada los lectores de una página de estado privada, y quién puede suscribirse | No | Sí | Plan Scale y superiores |
 | Ocultar «Powered by OneUptime» en las páginas de estado | No | Sí | Plan Scale y superiores |
-| Paneles **Health** de la administración: resumen de la instancia, colas en segundo plano, logs de la instancia, PostgreSQL, Valkey, clúster de ClickHouse, logs de diagnóstico e ingesta de telemetría | No | Sí | No aplica |
-| **Query Console** de la administración | No | Sí | No disponible |
+| Paneles de **Estado de OneUptime** de la administración: resumen de la instancia, colas en segundo plano, PostgreSQL, Valkey, clúster de ClickHouse e ingesta de telemetría | No | Sí | No aplica |
+| **Consola de consultas** de la administración | No | Sí | No disponible |
 | Alertas de salud de PostgreSQL y Valkey (Redis) | No | Sí | No aplica |
 | [Copias de seguridad](/docs/installation/backups) de PostgreSQL y ClickHouse en un almacenamiento propio, según una programación, con restauración | No | Sí | No aplica |
 | [Canales de notificación personalizados](/docs/self-hosted/custom-notification-channels): avisar a las personas a través de su propio servicio, como la aplicación de su empresa | No | Sí | No aplica |
 | [Duración de la sesión](/docs/self-hosted/session-length): cuánto tiempo permanecen las personas con la sesión iniciada, y cuánto tiempo sin usar OneUptime | No | Sí | No aplica |
+| [Ayuda y soporte](/docs/self-hosted/help-and-support): dirige el correo de soporte, el chat, los enlaces de ayuda, los comentarios, los avisos de la app móvil y los mensajes de inicio de sesión a tu propio equipo | No | Sí | No aplica |
 | Vista de capacidad de ClickHouse, alertas de capacidad y depuración automática del disco | Sí | Sí | No aplica |
-| Estado de las migraciones, paquete de soporte y sondas globales en el panel de administración | Sí | Sí | No aplica |
+| Estado de OneUptime: lo que necesita atención, la capacidad con alertas por correo, los avisos de caídas y el registro de salud | Sí | Sí | No aplica |
+| El estado de las migraciones, el paquete de soporte, los registros de diagnóstico, las sondas globales, las esperas de bloqueo de PostgreSQL, por qué fallaron los trabajos en segundo plano, lo que necesitó atención y cuándo, y lo que cambió en el servidor, en el Admin Dashboard | Sí | Sí | No aplica |
 | Gestión de la licencia Enterprise, de los puestos y de las instancias | No | Sí | No aplica |
 
 El inicio de sesión único incluye «Require SSO to sign in» para proyectos, páginas de estado privadas y toda la instancia, en ambas ediciones.
@@ -121,6 +123,14 @@ La licencia se gestiona en **Admin Dashboard > Ajustes > Licencia**: allí los a
 
 OneUptime Enterprise comprado en AWS Marketplace, Microsoft Marketplace o Google Cloud Marketplace no necesita clave de licencia: la suscripción del marketplace le da la licencia y factura cada usuario por hora. Consulte [Marketplaces en la nube](/docs/installation/cloud-marketplaces).
 
+### La página de su licencia
+
+Cuando OneUptime emite su licencia, envía por correo electrónico a cada contacto de la licencia un enlace a la página de la licencia. Allí ve la licencia, sus usuarios y las instalaciones que la usan, copia o descarga la clave de licencia, crea tokens de licencia sin conexión y encuentra los pasos para aplicar la licencia.
+
+Cada enlace es para la persona a la que se envió y funciona durante 14 días. Para obtener uno nuevo, abra [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) e introduzca su dirección de correo electrónico: solo se envía un enlace a un contacto de una licencia. Para añadir o quitar un contacto, escriba a [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Antes de que caduque la licencia, OneUptime escribe a sus contactos y a los administradores maestros de las instalaciones que se sincronizan con ella: con semanas de antelación, y luego 14 días, 7 días y 1 día antes. Si caduca, se les avisa el mismo día, una semana antes de que termine el periodo de gracia y cuando termina. Cada recordatorio se envía una sola vez. También se les avisa, como mucho una vez por semana, cuando sus instalaciones tienen más usuarios de los que permite la licencia, y cuando se renueva la licencia: una instalación activada en línea recoge la renovación por sí sola, y una instalación aislada de la red necesita un nuevo token de licencia sin conexión.
+
 ### Activación en línea (clave de licencia)
 
 :::steps
@@ -138,7 +148,7 @@ Una instalación sin ruta hacia Internet puede usar un **token de licencia firma
 
 :::steps
 1. Inicie sesión como administrador maestro, abra **Admin Dashboard > Ajustes > Licencia**, cambie a la activación sin conexión y anote el **ID de instancia**.
-2. Pida a OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) un token de licencia sin conexión para ese ID de instancia.
+2. Cree un token de licencia sin conexión para ese ID de instancia en [la página de su licencia](#la-página-de-su-licencia), o pida uno a OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)).
 3. Pegue el token en el campo de token y actívelo.
 :::
 
@@ -146,6 +156,45 @@ La instalación verifica el token por sí misma, con las claves de firma de OneU
 
 > [!IMPORTANT]
 > **La activación sin conexión necesita una versión que confíe en la clave de firma de licencias de OneUptime.** Si su versión aún no incluye esa clave, la activación falla con «this build does not trust the key that signed this token». En ese caso, active en línea o actualice a una versión que incluya la clave.
+
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
 
 ### Qué envía la sincronización diaria de la licencia
 
@@ -187,7 +236,7 @@ stateDiagram-v2
 | --- | --- |
 | **Licencia válida** | Todas las funciones Enterprise funcionan. No se pueden añadir usuarios nuevos más allá del número de puestos con licencia. Los usuarios existentes nunca se eliminan. |
 | **Prueba o periodo de gracia** (los primeros 14 días de una instalación sin licencia, o 30 días después de que caduque una licencia), o una instalación con una licencia cuya caducidad nunca se registró | Todas las funciones Enterprise funcionan y la etiqueta de edición muestra un aviso. Durante el periodo de gracia posterior a una caducidad, el límite de puestos sigue aplicándose. Una instalación con una licencia sin caducidad registrada pasa por la misma prueba de 14 días que una instalación sin licencia, y el límite de puestos no se aplica, porque el registro de licencia que tiene ya está incompleto. |
-| **Después de la prueba o del periodo de gracia** (licencia caducada, ausente o no válida, o una licencia que no incluye la función) | El aprovisionamiento SCIM, el registro de auditoría y las anulaciones de retención **se detienen** (vea más abajo). La configuración Enterprise pasa a ser de **solo lectura**: puede verla y eliminarla, pero no crearla ni cambiarla. Un cambio funciona siempre, para que pueda responder a un incidente: sustituir un token bearer de SCIM. Las páginas de ajustes de SCIM lo ofrecen mientras todo lo demás es de solo lectura: **Restablecer token Bearer** en una configuración SCIM, que muestra el token nuevo una sola vez. Por la API, envíe `bearerToken` solo (como mínimo 32 caracteres). El registro de auditoría no se puede activar ni ampliar. Los paneles Health Enterprise y la Query Console quedan bloqueados. El límite de puestos deja de aplicarse. |
+| **Después de la prueba o del periodo de gracia** (licencia caducada, ausente o no válida, o una licencia que no incluye la función) | El aprovisionamiento SCIM, el registro de auditoría y las anulaciones de retención **se detienen** (vea más abajo). La configuración Enterprise pasa a ser de **solo lectura**: puede verla y eliminarla, pero no crearla ni cambiarla. Un cambio funciona siempre, para que pueda responder a un incidente: sustituir un token bearer de SCIM. Las páginas de ajustes de SCIM lo ofrecen mientras todo lo demás es de solo lectura: **Restablecer token Bearer** en una configuración SCIM, que muestra el token nuevo una sola vez. Por la API, envíe `bearerToken` solo (como mínimo 32 caracteres). El registro de auditoría no se puede activar ni ampliar. Los paneles Enterprise de Estado de OneUptime y la Consola de consultas quedan bloqueados. El límite de puestos deja de aplicarse. |
 
 Qué se detiene cuando una licencia caduca:
 
@@ -195,13 +244,15 @@ Qué se detiene cuando una licencia caduca:
 - **El registro de auditoría deja de grabar.** Los registros de auditoría grabados hasta entonces se conservan.
 - **Las anulaciones de retención dejan de aplicarse.** La telemetría nueva se conserva durante la retención predeterminada del proyecto. La telemetría ya almacenada conserva la retención con la que se escribió. Todavía puede borrar una anulación por la API, pero no configurar una.
 - **Las páginas de estado vuelven a mostrar Powered by OneUptime.** Una página que oculta la línea la muestra hasta que se activa una licencia. El ajuste se conserva.
-- **Las copias de seguridad programadas se detienen.** No se hace ninguna copia nueva. Las copias ya hechas siguen en su destino, y todavía puede restaurarlas y eliminarlas.
+- **Las copias de seguridad programadas y los simulacros de restauración se detienen.** No se hace ninguna copia nueva. Las copias ya hechas siguen en su destino, y todavía puede restaurarlas y eliminarlas.
 - **Los canales personalizados se detienen.** No se envía ningún aviso ni notificación a un canal personalizado, y no se ofrece ninguno en las reglas de guardia. Los canales y las reglas que los usan se conservan, y todavía puede eliminar un canal.
+- **Las alertas de salud de PostgreSQL y Valkey se detienen.** Ya no se envían por correo electrónico a los administradores maestros. Los paneles Enterprise de Estado de OneUptime y la Consola de consultas quedan bloqueados.
+- **Ayuda y soporte vuelve a los valores predeterminados de OneUptime.** Cada enlace y mensaje muestra el valor predeterminado de OneUptime hasta que se active una licencia. Tus ajustes guardados se conservan.
 
 Qué **no** se detiene:
 
 - **El inicio de sesión único.** El inicio de sesión SAML y OIDC en proyectos, páginas de estado privadas, toda la instancia (SSO global) y las aplicaciones móviles, así como «Require SSO to sign in», forman parte de todas las ediciones. Una licencia caducada no cambia nada de esto, y la configuración del inicio de sesión único sigue siendo editable.
-- **La monitorización básica nunca se ve afectada**: monitores, alertas, incidentes, guardias, páginas de estado y telemetría siguen funcionando.
+- **La monitorización básica nunca se ve afectada**: monitores, alertas, incidentes, guardias, páginas de estado y telemetría siguen funcionando. Los avisos se siguen enviando por correo electrónico, SMS, llamada, notificación push y chat.
 - **Los administradores maestros siempre pueden iniciar sesión con su contraseña.**
 - **Los roles personalizados, las listas de IP permitidas y los controles de acceso de las páginas de estado siguen aplicándose.** Puede quitarlos, pero no crearlos ni cambiarlos.
 - **Las duraciones de la sesión siguen aplicándose.** Puede quitarlas, pero no establecerlas ni cambiarlas.
@@ -223,8 +274,9 @@ Su configuración se queda en la base de datos. Volver a la imagen Enterprise lo
 - **Las páginas de estado vuelven a mostrar Powered by OneUptime.** El ajuste se queda en la base de datos y vuelve a ocultar la línea cuando regresa.
 - **Los roles personalizados, las listas de IP permitidas y los controles de acceso de las páginas de estado siguen aplicándose.** Sus ajustes muestran un aviso para mejorar el plan, con lo que sigue configurado y un botón para quitarlo.
 - **Las duraciones de la sesión dejan de aplicarse.** Cada inicio de sesión dura lo mismo que en la Community Edition. Las duraciones se quedan en la base de datos y vuelven a aplicarse cuando vuelva a cambiar.
+- **Ayuda y soporte vuelve a los valores predeterminados de OneUptime.** Tus ajustes guardados permanecen en la base de datos y vuelven a aplicarse cuando cambias de nuevo.
 - **Las páginas de ajustes Enterprise muestran un aviso para mejorar el plan.** Por la API todavía puede leer y eliminar la configuración Enterprise y restablecer un token bearer de SCIM, pero no crear ni cambiar nada más. El registro de auditoría no se puede activar.
-- **Los paneles Health Enterprise, la Query Console y las alertas de salud de PostgreSQL y Valkey se detienen.** La supervisión de capacidad y la depuración de ClickHouse, el estado de las migraciones y el paquete de soporte siguen funcionando.
+- **Los paneles Enterprise de Estado de OneUptime, la Consola de consultas y las alertas de salud de PostgreSQL y Valkey se detienen.** La supervisión de capacidad y la depuración de ClickHouse, el estado de las migraciones y el paquete de soporte siguen funcionando.
 
 > [!CAUTION]
 > **Antes de pasar a la imagen Community una instalación cuyo proveedor de identidad desaprovisiona usuarios mediante SCIM, revise quién tiene acceso.** Sin SCIM, las personas que quita en su proveedor de identidad conservan sus cuentas de OneUptime y, salvo que «Require SSO to sign in» se les aplique, cualquiera que todavía pueda acceder al buzón de correo de una de esas cuentas puede establecer una contraseña e iniciar sesión. Elimine primero a esos usuarios.

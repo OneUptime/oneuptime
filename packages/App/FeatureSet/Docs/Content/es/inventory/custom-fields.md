@@ -11,7 +11,7 @@ OneUptime descubre lo que hay en tu infraestructura. Los campos personalizados r
 
 ## Cómo funcionan los campos personalizados
 
-Un campo se define una vez para el proyecto, y cada elemento puede llevar un valor para él: los que OneUptime descubrió, los que replica y los que añadiste a mano. Un campo se convierte en un filtro sobre la lista, en una columna opcional y en una columna de la exportación CSV. La API lee y escribe los mismos valores, en `customFields` de cada elemento.
+Un campo se define una vez para el proyecto, y cada elemento puede llevar un valor para él: los que OneUptime descubrió, los que replica y los que añadiste a mano. Un campo se convierte en un filtro sobre la lista, en una columna opcional y en una columna de la exportación CSV. La API lee y escribe los mismos valores, en `customFields` de cada elemento. Una solicitud que los escribe los sustituye todos, así que un campo que omite pierde su valor: consulta [Escribir de vuelta](/docs/inventory/cmdb-sync#escribir-de-vuelta).
 
 ```mermaid title="De una definición a cada elemento"
 flowchart TB
@@ -91,7 +91,7 @@ Las columnas de campos personalizados empiezan ocultas: actívalas desde el sele
 
 ## Notas y límites
 
-- Los valores se guardan en cada elemento con el nombre del campo. Cambiar el nombre de un campo no mueve los valores ya guardados con el nombre anterior. Los campos personalizados de incidentes son la excepción: cambiar el nombre de uno mueve sus valores (consulta [Cambiar el nombre de un campo](/docs/incidents/settings#renombrar-un-campo)).
+- Los valores se guardan en cada elemento con el nombre del campo. Cambiar el nombre de un campo mueve sus valores al nuevo nombre en cada elemento (consulta [Cambiar el nombre de un campo](/docs/incidents/settings#renombrar-un-campo)).
 - Las opciones de un desplegable se pueden añadir, renombrar, arrastrar a un nuevo orden y quitar después de que los elementos tengan valores. Renombrar una opción la cambia en cada elemento que la tiene; una opción quitada sigue en los elementos que la tienen, mostrada como que ya no es una opción, salvo que elijas otra para ellos (consulta [Cambiar las opciones de un desplegable](/docs/incidents/settings#cambiar-las-opciones-de-un-desplegable)).
 - Nada hace único un valor. Dos elementos pueden llevar el mismo número de serie, y nada te lo impide.
 - Las fechas se guardan como marcas de tiempo ISO-8601 en UTC y se muestran en tu propia zona horaria.

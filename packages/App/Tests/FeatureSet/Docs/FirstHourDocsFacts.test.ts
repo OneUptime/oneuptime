@@ -16,6 +16,7 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * A NEW PERSON'S FIRST HOUR, AS THE DOCS TELL IT.
@@ -41,6 +42,7 @@ import path from "path";
  */
 
 const PACKAGES: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES, "..");
 const CONTENT: string = path.resolve(
   __dirname,
   "../../../FeatureSet/Docs/Content",
@@ -55,7 +57,13 @@ const SWITCH: string = "Page this policy for every new incident and alert";
 const STAYING_INFORMED: string = "Staying informed";
 
 function read(...segments: Array<string>): string {
-  return fs.readFileSync(path.join(...segments), "utf8");
+  const fullPath: string = path.join(...segments);
+
+  if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 function page(language: string, relative: string): string {
@@ -76,9 +84,13 @@ const RULES: string = read(
   PACKAGES,
   "Common/Types/OnCallDutyPolicy/EveryNewEventRules.ts",
 );
-const SERVICE: string = read(
-  PACKAGES,
-  "Common/Server/Services/OnCallDutyPolicyService.ts",
+const ONCALL_HOOKS: string = read(
+  REPO_ROOT,
+  "rust/crates/ou-domain-incidents/src/hooks/oncall",
+);
+const PG_SCHEMA: string = read(
+  REPO_ROOT,
+  "rust/crates/ou-db-pg/baseline/schema.sql",
 );
 
 const TRANSLATIONS: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
@@ -126,21 +138,13 @@ describe("the Quickstart's first on-call policy", () => {
   });
 
   it("finds the rule the switch added where the side menu keeps it, matching All incidents", () => {
-    // The rule matches every incident: it names no monitor, severity, label or pattern.
-    const rule: string = SERVICE.slice(
-      SERVICE.indexOf("private getEveryNewIncidentRule("),
-      SERVICE.indexOf("private getEveryNewAlertRule("),
+    expect(ONCALL_HOOKS).toMatch(
+      /registry\.register\(\s*"OnCallDutyPolicy",\s*Arc::new\(PolicyHooks\b/,
     );
-
-    for (const filter of [
-      "monitors",
-      "incidentSeverities",
-      "incidentLabels",
-      "monitorLabels",
-      "incidentTitlePattern",
-    ]) {
-      expect(rule).not.toContain(`rule.${filter} =`);
-    }
+    // It reads the switch under the key the setup sends.
+    expect(ONCALL_HOOKS).toContain(
+      `const PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY: &str = "${PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY}";`,
+    );
 
     // What the rule form calls a rule with no conditions.
     expect(
@@ -198,8 +202,8 @@ describe("On-Call Policies and the On-Call overview", () => {
   });
 
   it("say what it adds: a rule for incidents and one for alerts, where those rules are listed", () => {
-    expect(SERVICE).toContain("await IncidentOnCallRuleService.create({");
-    expect(SERVICE).toContain("await AlertOnCallRuleService.create({");
+    expect(PG_SCHEMA).toContain('CREATE TABLE public."IncidentOnCallRule"');
+    expect(PG_SCHEMA).toContain('CREATE TABLE public."AlertOnCallRule"');
 
     expect(page("en", POLICIES)).toContain(
       "It adds a rule under **Incidents → Rules → On-Call Rules** and one under **Alerts → Rules → On-Call Rules**, each matching everything and running this policy.",

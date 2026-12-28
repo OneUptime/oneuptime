@@ -147,7 +147,7 @@ CrowdSec 警报没有自己的严重程度，因此 OneUptime 依据场景检测
 
 - 每个封禁都是一个封禁决策，像 `cscli decisions add` 那样创建，场景为 `oneuptime/blocklist`。CrowdSec 把它作为手动决策保存，因此除非你共享手动决策，否则它绝不会与 CrowdSec 的 Central API 共享。OneUptime 只读取和移除自己的封禁，绝不动人或 CrowdSec 创建的封禁。
 - 有结束时间的封禁会一直持续到恰好那个时间，届时无论 OneUptime 能否访问 CrowdSec，CrowdSec 都会自行解除它。直到被解除为止的封禁在 CrowdSec 中是一个 7 天的封禁，剩余 3 天或更少时会续期，因此 OneUptime 不再维持的封禁会在一周内结束。
-- **解除** 会在下一轮处理时、1 分钟内移除该封禁。在 CrowdSec 中通过 `cscli decisions delete` 或清空（flush）移除的封禁，只要封禁仍然有效，就会在下一轮处理时重新创建。
+- **解除** 会在 1 分钟内移除该封禁。在 CrowdSec 中通过 `cscli decisions delete` 或清空（flush）移除的封禁，只要封禁仍然有效，就会在几分钟内重新创建。
 - 位于 CrowdSec 某个允许列表中的地址或范围绝不会被封禁：封禁会显示它在那里未生效，并指明该允许列表；已创建的封禁会在允许列表包含该地址后被移除。
 - 你项目自己的地址，例如你的 **受信任的代理**、负载均衡器和边缘网络，在任何地方都不会被封禁，包括 CrowdSec。当 CrowdSec 自己封禁了其中一个时，OneUptime 会告诉你（见 [当 CrowdSec 封禁你自己的某个地址时](#当-crowdsec-封禁你自己的某个地址时)）。
 - 域名、URL 或文件不会发送给 CrowdSec。
@@ -276,7 +276,7 @@ CrowdSec Console 以 Raw IP List 集成的形式提供你的组织订阅的封�
 | **Sign in to the Local API** | `POST /v1/watchers/login` 接受该机器及其密码，或其客户端证书，并指明它以哪台机器的身份登录。 |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` 有响应，以及允许列表中有多少地址和范围。早于 1.6.8 的 Local API 没有允许列表，会通过此检查。 |
 | **Block with CrowdSec** | 仅在开启 **用 CrowdSec 封禁地址** 时：该机器能读回 OneUptime 的决策，以及有多少个正在生效。它不更改任何内容。 |
-| **Background workers**、**Security event storage** | OneUptime 自身的一侧：有进程在处理 Worker 队列的作业（这些作业存储 CrowdSec 发送的内容），安全事件存储能够响应。 |
+| **Background workers**、**Security event storage** | OneUptime 自身的一侧：有进程在处理 Worker 队列的作业（这些作业把你的封禁写入 CrowdSec），存放 CrowdSec 警报的安全事件存储能够响应。 |
 | **Alerts received** | 针对已保存的连接：最后一个警报何时到达。尚无警报时为警告，并说明如何发送测试警报。 |
 
 测试从不封禁或移除任何内容。**复制报告** 会把检查清单复制为 JSON，不包含密码或令牌。
@@ -317,7 +317,7 @@ CrowdSec Console 以 Raw IP List 集成的形式提供你的组织订阅的封�
 :::
 
 :::details CrowdSec 发送了警报，但没有存储任何警报
-CrowdSec 发送的内容由后台工作进程存储：在应用上设置了 `DISABLE_QUEUE_WORKERS=true` 且没有单独工作进程部署的自托管安装中，警报会被接收，却永远不会被存储。**测试连接** 会把它显示为失败的 **Background workers** 检查。把它设为 `false`，或运行工作进程部署（Helm：`worker.enabled: true`）。
+OneUptime 在送来内容的那个请求之内就存储 CrowdSec 发送的内容，无论后台工作进程是否在运行：之后不会再存储任何内容。当警报无法存储时，它会返回带有 `Retry-After` 的 `503`，**测试连接** 会显示失败的 **Security event storage** 检查。在自托管安装中，请检查 ClickHouse 是否在运行，以及应用能否访问它。
 :::
 
 ## 后续步骤

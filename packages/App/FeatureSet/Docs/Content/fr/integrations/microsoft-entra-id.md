@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-Importez les connexions, les modifications d'annuaire et les détections de risque de [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) dans les événements de sécurité de OneUptime et, si vous le souhaitez, les connexions que les applications font en arrière-plan et l'activité d'Exchange, SharePoint, OneDrive et Teams du [journal d'audit Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Vous les y recherchez à côté de vos logs, traces et métriques, vous les corrélez avec toutes les autres sources, et vous prévenez l'astreinte pour celles qui comptent. OneUptime les lit avec une inscription d'application que vous créez, et ne modifie rien dans votre locataire.
+Importez les connexions, les modifications d'annuaire et les détections de risque de [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) dans les événements de sécurité de OneUptime et, si vous le souhaitez, les connexions que les applications font en arrière-plan et l'activité d'Exchange, SharePoint, OneDrive et Teams du [journal d'audit Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Vous les y recherchez à côté de vos logs, traces et métriques, vous les corrélez avec toutes les autres sources, et vous prévenez l'astreinte pour celles qui comptent. OneUptime les lit avec une inscription d'application que vous créez, et ne modifie rien dans votre locataire, sauf si vous laissez vos [playbooks](/docs/telemetry/security-cases#confinement) y suspendre et déconnecter des utilisateurs.
 
 :::cards
 - [Configurer la connexion](#configurer-la-connexion): Une inscription d'application, ses autorisations et le formulaire de la connexion.
 - [Ce qui est importé](#ce-qui-est-importé): Quels enregistrements, et comment chacun devient un événement de sécurité.
-- [Fonctionnement des interrogations](#fonctionnement-des-interrogations): La fenêtre que lit chaque interrogation, et pourquoi elle chevauche la précédente de 30 minutes.
+- [Fonctionnement des interrogations](#fonctionnement-des-interrogations): La fenêtre que lit chaque interrogation, et pourquoi elle chevauche la précédente de 10 minutes.
 - [Dépannage](#dépannage): Ce que signifie chaque erreur, et ce qu'il faut changer.
 :::
 
@@ -92,7 +92,7 @@ Avec **Journal d'audit Microsoft 365** activé, les enregistrements sur lesquels
 | Une cmdlet Exchange, comme `New-InboxRule` ou `Set-Mailbox`, une règle de boîte de réception créée dans Outlook, ou un e-mail envoyé au nom de quelqu'un d'autre | API Activity (`6003`) | Medium quand elle transfère du courrier, avec `microsoft365.forwardsMail` à `true` |
 | Une autorisation de boîte aux lettres accordée, comme `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | Un fichier partagé dans SharePoint ou OneDrive | File Hosting Activity (`6006`) | Low avec un invité ou un lien que tout le monde peut ouvrir, avec `microsoft365.sharedOutside` à `true` |
-| Un administrateur de collection de sites ajouté ou retiré | User Access Management (`3005`) | Low |
+| Un administrateur de collection de sites ajouté ou retiré | User Access Management (`3005`) | Low à l'ajout, Informational au retrait |
 | Un e-mail malveillant ou d'hameçonnage trouvé par Microsoft Defender for Office 365 | Detection Finding (`2004`) | High pour un logiciel malveillant, Medium pour l'hameçonnage |
 | Une alerte levée par Microsoft 365 | Detection Finding (`2004`) | Celle de l'alerte |
 | Une application, un bot ou un connecteur ajouté à une équipe | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ Les mêmes connexions, modifications d'annuaire et détections de risque peuvent
 
 - **Les enregistrements sont lus selon le moment où Entra ID les a enregistrés**, `activityDateTime` pour une modification, `createdDateTime` pour une connexion et `detectedDateTime` pour une détection de risque.
 - **La première interrogation remonte 24 heures en arrière**, si bien qu'une nouvelle connexion montre tout de suite ses enregistrements récents.
-- **Chaque interrogation suivante commence 30 minutes avant le curseur enregistré.** Microsoft indique que les deux journaux arrivent avec quelques minutes de retard, le chevauchement lit donc un enregistrement en retard à l'interrogation suivante, et les doublons sont écartés par ID d'enregistrement dans le projet.
+- **Chaque interrogation suivante commence 10 minutes avant le curseur enregistré.** Microsoft indique que les deux journaux arrivent avec quelques minutes de retard, le chevauchement lit donc un enregistrement en retard à l'interrogation suivante, et les doublons sont écartés par ID d'enregistrement dans le projet. Une fois par heure, une interrogation relit aussi les 3 heures précédant le curseur, et sa vérification **Read late records** indique ce qu'elle a trouvé, si bien qu'un enregistrement que Microsoft rend lisible jusqu'à 2 heures en retard est lu en une heure environ.
 - **Une interrogation lit au plus 24 heures au-delà du curseur.** Une connexion dont le curseur a pris du retard le rattrape en une suite de fenêtres de 24 heures.
 - **Un locataire sans Microsoft Entra ID P1 ou P2** importe ses modifications d'annuaire, et la vérification **Read sign-ins** de chaque exécution avertit que les connexions n'ont pas été lues.
 - **Une exécution en échec ne change rien.** Après une erreur réseau, ou un statut d'erreur de Graph, le curseur et la longueur de fenêtre restent tels quels, et l'interrogation suivante relit la même fenêtre. La seule exception est une requête qui a expiré : le curseur reste, mais la fenêtre suivante est deux fois plus courte, car une fenêtre trop lourde pour recevoir une réponse à temps expirerait à chaque essai.

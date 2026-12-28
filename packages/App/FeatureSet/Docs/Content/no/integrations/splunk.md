@@ -150,7 +150,7 @@ Hver forespørsel i en test har en frist på 20 sekunder. En test importerer ald
 
 ## Send sikkerhetshendelser til Splunk
 
-OneUptime kan også sende det den finner til Splunk, gjennom HTTP Event Collector (HEC), slik at søkene og dashbordene dine ser OneUptimes deteksjoner ved siden av dine egne. Hver sikkerhetshendelse er én HEC-hendelse med sourcetypen `oneuptime:security`, og feltene heter det Splunks Common Information Model kaller dem: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` og `severity`.
+OneUptime kan også sende det den finner til Splunk, gjennom HTTP Event Collector (HEC), slik at søkene og dashbordene dine ser OneUptimes deteksjoner ved siden av dine egne. Hver sikkerhetshendelse er én HEC-hendelse med sourcetypen `oneuptime:security`, og feltene heter det Splunks Common Information Model kaller dem: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` og `severity`. For en pålogging er `action` `success` eller `failure`, og for alle andre hendelser `allowed` eller `blocked`.
 
 :::steps
 ### Opprett et HEC-token
@@ -159,7 +159,7 @@ OneUptime kan også sende det den finner til Splunk, gjennom HTTP Event Collecto
 
 ### Legg til målet
 
-Åpne **Produkter → Sikkerhetshendelser → Tilkoblinger**. Klikk på **Legg til mål** under **Send til SIEM-et ditt**, velg Splunk under **SIEM**, og klikk på **Neste**. Fyll inn **HEC-URL**, og lim inn tokenet i **HEC-token**. **Indeks** og **Kildetype** er valgfrie: står de tomme, går hendelsene til tokenets standardindeks med sourcetypen `oneuptime:security`.
+Åpne **Produkter → Sikkerhetshendelser → Tilkoblinger**. Klikk på **Legg til mål** under **Send til SIEM-et ditt**, velg Splunk under **SIEM**, og klikk på **Neste**. Fyll inn **HEC-URL**, og lim inn tokenet i **HEC-token**. **Indeks** og **Kildetype** er valgfrie: står de tomme, går hendelsene til tokenets standardindeks med sourcetypen `oneuptime:security`. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ### Send en testhendelse og begynn å sende
 
@@ -167,7 +167,11 @@ Klikk på **Send en testhendelse**: én informativ hendelse går til Splunk med 
 :::
 
 - **HEC-URL** må bruke `https`, med et sertifikat OneUptime stoler på: sertifikatkontroller hoppes aldri over.
-- Hendelser sendes i bunter på opptil 500. En hendelse Splunk avviser, utelates og nevnes i **Vis feil**, en travel collector (`503`) prøves på nytt, og et avvist token eller en avvist indeks stopper sendingen til du retter det.
+- Hendelser sendes i bunter på opptil 500, og en travel collector (`503`) prøves på nytt.
+- En hendelse Splunk avviser, nevnes i **Vis feil**, og **Status** viser **Noen hendelser ikke sendt**. OneUptime sender den på nytt etter fem minutter, deretter sjeldnere, i opptil 7 dager; opptil 200 hendelser venter om gangen.
+- Når Splunk ikke svarer, eller avviser innstillingene eller alle hendelser, beholder målet plassen sin og prøver igjen ved neste kjøring. **Status** viser da **Feiler**, og **Vis feil** viser hva Splunk svarte. Etter en time får Sikkerhetsadministratorene dine, eller Prosjekteierne dine der det ikke finnes noen, en e-post.
+- Det som kom inn for mer enn et døgn siden og ennå ikke kunne sendes, sendes ikke lenger. **Vis feil** sier hvor mange hendelser det var, og når de kom inn.
+- En hendelse som kommer inn mer enn et døgn etter at den skjedde, for eksempel fra en bærbar PC som var offline, sendes ikke. **Vis feil** sier hvor mange det var, og når de kom inn.
 - Notable events som OneUptime har importert fra Splunk, sendes aldri tilbake dit.
 
 ## Feilsøking

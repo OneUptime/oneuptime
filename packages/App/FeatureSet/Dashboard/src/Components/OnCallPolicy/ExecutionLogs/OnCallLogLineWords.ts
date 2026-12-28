@@ -1,4 +1,7 @@
-import { getResultLineSentence } from "../../OnCallTestPage/OnCallTestPageWords";
+import {
+  getAcknowledgedSentence,
+  getResultLineSentence,
+} from "../../OnCallTestPage/OnCallTestPageWords";
 import OneUptimeDate from "Common/Types/Date";
 import { describeOnCallAcknowledgementTimeout } from "Common/Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import {
@@ -170,6 +173,7 @@ export const RUN_LINE_SENTENCES: Readonly<{
   wentThroughEveryRule: string;
   everybodyEscalated: string;
   nobodyNotified: string;
+  nobodyReached: string;
   policyArchivedNotRun: string;
   policyArchivedStopped: string;
   policyHasNoRules: string;
@@ -180,6 +184,9 @@ export const RUN_LINE_SENTENCES: Readonly<{
   ),
   nobodyNotified: translationKey(
     "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.",
+  ),
+  nobodyReached: translationKey(
+    "Execution completed, but no one was notified: nobody this policy pages could be reached. Each person's line says why.",
   ),
   policyArchivedNotRun: translationKey(
     "Not executed: this on-call policy is archived, so it paged no one. Unarchive it to use it again.",
@@ -240,6 +247,7 @@ export const RUN_RECORD_RESOLVED_SENTENCES: Readonly<
 export const LOG_OWN_LINE_SENTENCES: Readonly<{
   runScheduled: string;
   runStarted: string;
+  runFirstLevelPaged: string;
   runPagingStarted: string;
   runTimedOut: string;
   runNeverStarted: string;
@@ -249,6 +257,7 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   pagingAgain: string;
   testPageSentToFirstLevel: string;
   levelSkippedByEscalation: string;
+  levelNotDelivered: string;
   skippedAsEscalated: string;
   directPageNobodyToPage: string;
   pageSent: string;
@@ -268,6 +277,7 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
 }> = {
   runScheduled: translationKey("Scheduled to start."),
   runStarted: translationKey("Execution started."),
+  runFirstLevelPaged: translationKey("First escalation rule executed."),
   runPagingStarted: translationKey("Paging started."),
   runTimedOut: translationKey("Timed out: this run did not finish starting."),
   runNeverStarted: translationKey("Timed out: this run never started."),
@@ -284,6 +294,10 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   ),
   levelSkippedByEscalation: translationKey(
     "Skipped: the page was escalated past this level.",
+  ),
+  // A level none of whose pages was delivered (#12945).
+  levelNotDelivered: translationKey(
+    "No page at this level was delivered, so the policy moved on at once.",
   ),
   skippedAsEscalated: translationKey(
     "Skipped because they escalated this page.",
@@ -309,9 +323,9 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   workspaceMessageSent: translationKey("Message sent on {{name}}."),
   sentWithMessageId: translationKey("Sent with message ID {{id}}."),
   callPlaced: translationKey("Call placed with call ID {{id}}."),
-  // A call still ringing (#11525): Twilio will tell how it ended.
+  // A call still ringing (#11525): its provider will tell how it ended.
   callAwaitingOutcome: translationKey(
-    "Call placed with call ID {{id}}. Twilio will say how it ended.",
+    "Call placed with call ID {{id}}. The provider will say how it ended.",
   ),
   lastTryFailedWith: translationKey("The last try failed with: {{error}}"),
 };
@@ -482,13 +496,18 @@ export const LOG_MERGED_PAGE_SENTENCES: Readonly<{
   ),
 };
 
-// A provider's delivery report, by the status it says (SmsStatus, WhatsAppStatus).
+/*
+ * A provider's delivery report, by the status it says (SmsStatus,
+ * WhatsAppStatus) - and an email's bounce, which the server's own mail
+ * service reported (MailStatus.Bounced, #13086).
+ */
 export const LOG_PROVIDER_STATUS_SENTENCES: Readonly<Record<string, string>> = {
   Delivered: translationKey("The provider delivered it."),
   Undelivered: translationKey("The provider could not deliver it."),
   Failed: translationKey("The provider could not send it."),
   Sent: translationKey("The provider sent it."),
   Read: translationKey("The person read it."),
+  Bounced: translationKey("The recipient's mail server refused it."),
 };
 
 // A person's page that stopped because its record was acknowledged.
@@ -587,6 +606,9 @@ export const LOG_CALL_OUTCOME_SENTENCES: Readonly<
   ),
   [CallOutcomeLine.VoicemailNoMessage]: translationKey(
     "The call was not answered: it went to voicemail, and no message was left.",
+  ),
+  [CallOutcomeLine.Voicemail]: translationKey(
+    "The call was not answered: it went to voicemail.",
   ),
   [CallOutcomeLine.Fax]: translationKey(
     "The call was not answered: a fax machine picked up.",
@@ -731,6 +753,14 @@ function getPageLineSentence(
             { setsValuesApart: true },
           )
         : null;
+    case OnCallLogLineCode.PageAnsweredBy:
+      return line.name
+        ? translator.translateTemplate(
+            "{{name}} answered the page.",
+            { name: line.name },
+            { setsValuesApart: true },
+          )
+        : null;
     case OnCallLogLineCode.PageSeenByObserver:
       return line.recordKind && line.name
         ? translator.translateTemplate(
@@ -816,6 +846,7 @@ const WHOLE_LINE_SENTENCES: Readonly<
 > = {
   [OnCallLogLineCode.RunScheduled]: "runScheduled",
   [OnCallLogLineCode.RunStarted]: "runStarted",
+  [OnCallLogLineCode.RunFirstLevelPaged]: "runFirstLevelPaged",
   [OnCallLogLineCode.RunPagingStarted]: "runPagingStarted",
   [OnCallLogLineCode.RunTimedOut]: "runTimedOut",
   [OnCallLogLineCode.RunNeverStarted]: "runNeverStarted",
@@ -823,6 +854,7 @@ const WHOLE_LINE_SENTENCES: Readonly<
   [OnCallLogLineCode.DirectPageTimedOut]: "directPageTimedOut",
   [OnCallLogLineCode.DirectPageNeverStarted]: "directPageNeverStarted",
   [OnCallLogLineCode.LevelSkippedByEscalation]: "levelSkippedByEscalation",
+  [OnCallLogLineCode.LevelNotDelivered]: "levelNotDelivered",
   [OnCallLogLineCode.SkippedAsEscalated]: "skippedAsEscalated",
   [OnCallLogLineCode.DirectPageNobodyToPage]: "directPageNobodyToPage",
   [OnCallLogLineCode.PageSent]: "pageSent",
@@ -840,6 +872,7 @@ const WHOLE_LINE_SENTENCES: Readonly<
 const TEST_PAGE_ONLY_LOG_CODES: ReadonlyArray<OnCallLogLineCode> = [
   OnCallLogLineCode.TestPageSent,
   OnCallLogLineCode.TestPageSentToFirstLevel,
+  OnCallLogLineCode.TestPageAcknowledged,
 ];
 
 // "less than a minute", "37 minutes": how long the tries went on.
@@ -933,6 +966,23 @@ export function getOnCallLogOwnLineSentence(
       return translator.translateTemplate(
         LOG_OWN_LINE_SENTENCES.testPageSentToFirstLevel,
       );
+    case OnCallLogLineCode.TestPageAcknowledged:
+      return getAcknowledgedSentence(translator, {
+        acknowledgedByName: line.name,
+        acknowledgedChannel: line.channel,
+        acknowledgedAfterSeconds: line.seconds,
+      });
+    case OnCallLogLineCode.RunEndedWhileWaiting:
+      return line.recordKind
+        ? joinSentences([
+            translator.translateTemplate(
+              RUN_RECORD_HANDLED_SENTENCES[line.recordKind],
+            ),
+            translator.translateTemplate(
+              LOG_OWN_LINE_SENTENCES.directPageNobodyPaged,
+            ),
+          ])
+        : null;
     case OnCallLogLineCode.PagingAgain:
       return line.pageAgainNumber && line.pagesAgainAtMost && line.minutes
         ? translator.translateTemplate(
@@ -1147,6 +1197,8 @@ export function getOnCallPolicyRunLineSentence(
       );
     case OnCallPolicyRunLineCode.NobodyNotified:
       return translator.translateTemplate(RUN_LINE_SENTENCES.nobodyNotified);
+    case OnCallPolicyRunLineCode.NobodyReached:
+      return translator.translateTemplate(RUN_LINE_SENTENCES.nobodyReached);
     case OnCallPolicyRunLineCode.PolicyArchivedNotRun:
       return translator.translateTemplate(
         RUN_LINE_SENTENCES.policyArchivedNotRun,

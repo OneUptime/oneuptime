@@ -34,6 +34,7 @@ import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { refreshSideMenuCounts } from "Common/UI/Components/SideMenu/SideMenuCountRefresh";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
 import Toast from "Common/UI/Utils/Toast";
@@ -403,6 +404,8 @@ export function useCloudSavingsActionDialogs(
       setError(API.getFriendlyMessage(caught));
     }
 
+    // The count of changes waiting, beside Savings in the side menu, counts again.
+    refreshSideMenuCounts();
     setIsActing(false);
   };
 

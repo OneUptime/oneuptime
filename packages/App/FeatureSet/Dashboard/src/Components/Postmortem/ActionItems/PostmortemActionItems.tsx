@@ -1,4 +1,5 @@
 import ActionItemCodeTaskModal from "./ActionItemCodeTaskModal";
+import ActionItemDescription from "./ActionItemDescription";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
@@ -957,9 +958,7 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
             <IsolatedText text={item.title || ""} />
           </p>
           {item.description ? (
-            <p className="line-clamp-2 break-words text-xs text-gray-500">
-              <IsolatedText text={item.description} />
-            </p>
+            <ActionItemDescription description={item.description} />
           ) : (
             <></>
           )}

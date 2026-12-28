@@ -1,0 +1,598 @@
+//! A citation's evidence loaded again for someone who may read only part of what it read
+//! (#14462), on PostgreSQL: as Node ran the tool under the viewer's own props, they are shown
+//! what of it they may read - the monitors their labels reach, the telemetry of the resources
+//! they may read, the setup health and the chain of a monitor as they may see them - and
+//! refused, in Node's words, a tool whose permissions a team of theirs blocks.
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::Utc;
+use http_body_util::BodyExt as _;
+use ou_ai::data_security_actions::install_data_security_buttons;
+use ou_ai::incidents_tool_reads::{
+    install_incidents_tool_reader, no_monitor_named, FoundMonitor, IncidentsToolRead,
+    IncidentsToolReader,
+};
+use ou_ai::*;
+use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{
+    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+use crate::ask_ai_operational_actions_live::StandInButtons;
+use crate::shared_reads::{store_log_line, store_sign_in, WithStore};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// A model that is never asked: the run is seeded as the runner wrote it.
+#[derive(Debug)]
+struct Silent;
+
+#[async_trait]
+impl LlmCompletionBackend for Silent {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        Err(LlmError::InvalidConfig(
+            "no model is asked in this test".to_string(),
+        ))
+    }
+}
+
+/// A telemetry store that is read through its own client alone.
+#[derive(Debug)]
+struct Telemetry;
+
+#[async_trait]
+impl ClickHouseQueryClient for Telemetry {
+    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+        Err(format!("no evidence is read with: {sql}"))
+    }
+}
+
+/// The incidents domain, as the app installs it: it says whom it read as, and finds a monitor
+/// by its name among `monitors`.
+#[derive(Debug)]
+struct Incidents {
+    monitors: Vec<(&'static str, Uuid)>,
+}
+
+#[async_trait]
+impl IncidentsToolReader for Incidents {
+    async fn setup_health(
+        &self,
+        _project_id: Uuid,
+        props: &InteractionProps,
+        _include_dismissed: bool,
+    ) -> Result<IncidentsToolRead, String> {
+        Ok(IncidentsToolRead::json(
+            &json!({ "readAs": props.user_id }),
+            0,
+        ))
+    }
+
+    async fn who_is_told(
+        &self,
+        _project_id: Uuid,
+        props: &InteractionProps,
+        monitor: &str,
+    ) -> Result<IncidentsToolRead, String> {
+        let (_, id) = self
+            .monitors
+            .iter()
+            .find(|(name, _)| *name == monitor)
+            .ok_or_else(|| no_monitor_named(monitor))?;
+        Ok(IncidentsToolRead {
+            text: format!(
+                "{monitor} tells the on-call team (read as {}).",
+                props.user_id.as_deref().unwrap_or_default()
+            ),
+            row_count: 1,
+            found_monitor: Some(FoundMonitor {
+                id: *id,
+                name: monitor.to_owned(),
+            }),
+        })
+    }
+
+    async fn reach_of(
+        &self,
+        _project_id: Uuid,
+        _user_id: Uuid,
+    ) -> Result<Option<ou_notifications::paging_methods::Reach>, String> {
+        Ok(None)
+    }
+}
+
+fn provider() -> LLMProviderConfig {
+    LLMProviderConfig {
+        llm_type: LlmType::OpenAI,
+        api_key: Some("test-key".to_string()),
+        base_url: None,
+        model_name: Some("gpt-4o-mini".to_string()),
+        is_global_provider: false,
+        request_timeout_in_seconds: None,
+        azure_api_version: None,
+    }
+}
+
+/// A signed-in person.
+#[derive(Debug, Clone)]
+struct Caller {
+    user_id: Uuid,
+    jwt: String,
+    project: Uuid,
+}
+
+async fn one(pool: &PgPool, sql: &str, project: Uuid, text: &str) -> AnyResult<Uuid> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(project)
+        .bind(text)
+        .fetch_one(pool)
+        .await?)
+}
+
+async fn caller(
+    pool: &PgPool,
+    resolver: &InMemoryAuthResolver,
+    project: Uuid,
+    permissions: Vec<UserPermission>,
+) -> AnyResult<Caller> {
+    let user_id = Uuid::new_v4();
+    let email = format!("user-{user_id}@example.test");
+    sqlx::query(r#"INSERT INTO "User" ("_id", version, email, slug) VALUES ($1, 1, $2, $2)"#)
+        .bind(user_id)
+        .bind(&email)
+        .execute(pool)
+        .await?;
+    resolver.set_user_tenant_permissions(
+        user_id.to_string(),
+        project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions,
+        },
+        vec![],
+    );
+    let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: user_id.to_string(),
+        session_id: Some(format!("session-{user_id}")),
+        is_master_admin: false,
+        exp: Some(Utc::now().timestamp() + 3600),
+    })?;
+    Ok(Caller {
+        user_id,
+        jwt,
+        project,
+    })
+}
+
+async fn seed_incident(
+    pool: &PgPool,
+    project: Uuid,
+    title: &str,
+    private: bool,
+) -> AnyResult<Uuid> {
+    let state = one(
+        pool,
+        r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState")
+           VALUES (1, $1, 'Created', $2, '#ef4444', 1, TRUE) RETURNING "_id""#,
+        project,
+        &format!("created-{}", Uuid::new_v4().simple()),
+    )
+    .await?;
+    let severity = one(
+        pool,
+        r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'Sev1', $2, '#ef4444', 1) RETURNING "_id""#,
+        project,
+        &format!("sev-{}", Uuid::new_v4().simple()),
+    )
+    .await?;
+    Ok(sqlx::query_scalar(
+        r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "isPrivate")
+           VALUES (1, $1, $2, $3, $4, $5, $6) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(title)
+    .bind(format!("incident-{}", Uuid::new_v4().simple()))
+    .bind(state)
+    .bind(severity)
+    .bind(private)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn post(app: &axum::Router, caller: &Caller, body: Value) -> AnyResult<(StatusCode, Value)> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/ai-investigation/evidence")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {}", caller.jwt))
+        .header("tenantid", caller.project.to_string())
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let response = app.clone().oneshot(request).await?;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+/// What the evidence's table says in `column`, from its first row on.
+fn shown(rows: &Value, column: &str) -> AnyResult<Vec<String>> {
+    let listed = rows["widget"]["data"]["rows"].as_array();
+    let listed = listed.ok_or_else(|| format!("the evidence has no table: {rows}"))?;
+    let cells = listed.iter().filter_map(|row| row[column].as_str());
+    Ok(cells.map(str::to_owned).collect())
+}
+
+#[tokio::test]
+async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, store) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3", "SecurityEventItemV1"]).await?
+    );
+    crate::shared_reads::install();
+    install_data_security_buttons(Arc::new(StandInButtons));
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug, "enableAi") VALUES (1, 'Evidence', $1, TRUE) RETURNING "_id""#,
+    )
+    .bind(format!("evidence-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let resolver = Arc::new(InMemoryAuthResolver::new("evidence-for-viewer-jwt-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+
+    // Two monitors, one of them labelled "checkout".
+    let checkout = one(
+        &pool,
+        r#"INSERT INTO "Label" (version, "projectId", name, slug, color) VALUES (1, $1, 'checkout', $2, '#000000') RETURNING "_id""#,
+        project,
+        &format!("checkout-{}", Uuid::new_v4().simple()),
+    )
+    .await?;
+    let online = one(
+        &pool,
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", priority)
+           VALUES (1, $1, 'Online', $2, '#22c55e', TRUE, 1) RETURNING "_id""#,
+        project,
+        &format!("online-{}", Uuid::new_v4().simple()),
+    )
+    .await?;
+    let mut monitors = Vec::new();
+    for name in ["Checkout API", "Billing API"] {
+        let monitor: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+               VALUES (1, $1, $2, $3, 'API', $4) RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(name)
+        .bind(format!("monitor-{}", Uuid::new_v4().simple()))
+        .bind(online)
+        .fetch_one(&pool)
+        .await?;
+        monitors.push(monitor);
+    }
+    sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
+        .bind(monitors[0])
+        .bind(checkout)
+        .execute(&pool)
+        .await?;
+    install_incidents_tool_reader(Arc::new(Incidents {
+        monitors: vec![("Checkout API", monitors[0]), ("Billing API", monitors[1])],
+    }));
+    // And two workflows, one of them labelled "checkout" too.
+    let mut workflows = Vec::new();
+    for name in ["Tell checkout", "Tell billing"] {
+        let workflow = one(
+            &pool,
+            &format!(
+                r#"INSERT INTO "Workflow" (version, "projectId", name, slug)
+                   VALUES (1, $1, '{name}', $2) RETURNING "_id""#
+            ),
+            project,
+            &format!("workflow-{}", Uuid::new_v4().simple()),
+        )
+        .await?;
+        workflows.push(workflow);
+    }
+    sqlx::query(r#"INSERT INTO "WorkflowLabel" ("workflowId", "labelId") VALUES ($1, $2)"#)
+        .bind(workflows[0])
+        .bind(checkout)
+        .execute(&pool)
+        .await?;
+
+    // The incident investigated, and a private one only its owners and the admins read.
+    let incident = seed_incident(&pool, project, "Checkout API 503 spike", false).await?;
+    let private = seed_incident(&pool, project, "Private incident", true).await?;
+
+    let labelled = |permission: &str| {
+        UserPermission::allow(permission).with_labels(vec![checkout.to_string()])
+    };
+    let owner = caller(
+        &pool,
+        &resolver,
+        project,
+        vec![UserPermission::allow("ProjectOwner")],
+    )
+    .await?;
+    // Reads every incident, and the monitors and workflows labelled "checkout".
+    let pat = caller(
+        &pool,
+        &resolver,
+        project,
+        vec![
+            UserPermission::allow("ReadProjectIncident"),
+            labelled("ReadProjectMonitor"),
+            labelled("ReadWorkflow"),
+        ],
+    )
+    .await?;
+    // Reads every incident and nothing else.
+    let ines = caller(
+        &pool,
+        &resolver,
+        project,
+        vec![UserPermission::allow("ReadProjectIncident")],
+    )
+    .await?;
+    // Reads the project, but a team of theirs blocks the monitors labelled "checkout".
+    let bea = caller(
+        &pool,
+        &resolver,
+        project,
+        vec![
+            UserPermission::allow("Viewer"),
+            UserPermission {
+                is_block_permission: true,
+                ..labelled("ReadProjectMonitor")
+            },
+        ],
+    )
+    .await?;
+    // Reads every incident, and the logs and security events of one service alone.
+    let lou = caller(
+        &pool,
+        &resolver,
+        project,
+        vec![
+            UserPermission::allow("ReadProjectIncident"),
+            labelled("ReadTelemetryServiceLog"),
+            labelled("ReadSecurityEvent"),
+        ],
+    )
+    .await?;
+    let mut services = Vec::new();
+    for (name, body) in [("checkout", "pool exhausted"), ("billing", "pool drained")] {
+        let writer = one(
+            &pool,
+            &format!(
+                r#"INSERT INTO "Service" (version, "projectId", name, slug)
+                   VALUES (1, $1, '{name}', $2) RETURNING "_id""#
+            ),
+            project,
+            &format!("service-{}", Uuid::new_v4().simple()),
+        )
+        .await?;
+        store_log_line(&store, project, writer, "Error", body).await?;
+        store_sign_in(&store, project, writer, "alice").await?;
+        services.push(writer);
+    }
+    let service_of_lou = services[0];
+    sqlx::query(r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ($1, $2)"#)
+        .bind(service_of_lou)
+        .bind(checkout)
+        .execute(&pool)
+        .await?;
+
+    // The run, with the tool calls its report cites, as the runner writes them.
+    let run: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "triggeredByIncidentId", "createdAt", "startedAt", "completedAt")
+           VALUES (1, $1, 'Investigation', 'Completed', $2, now(), now(), now()) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(incident)
+    .fetch_one(&pool)
+    .await?;
+    let calls = [
+        ("C1", "query_monitors", json!({})),
+        ("C2", "get_setup_health", json!({})),
+        ("C3", "search_logs", json!({ "bodySearchText": "pool" })),
+        (
+            "C4",
+            "get_incident_timeline",
+            json!({ "incidentId": private.to_string() }),
+        ),
+        ("C5", "who_is_told", json!({ "monitor": "Checkout API" })),
+        ("C6", "who_is_told", json!({ "monitor": "Billing API" })),
+        ("C7", "query_workflows", json!({})),
+        (
+            "C8",
+            "security_entity_activity",
+            json!({ "values": ["alice"] }),
+        ),
+        ("C9", "query_data_security_proposals", json!({})),
+    ];
+    for (sequence, (citation, tool, arguments)) in (1_i32..).zip(calls) {
+        sqlx::query(
+            r#"INSERT INTO "AIRunEvent" (version, "projectId", "aiRunId", sequence, "eventType", "toolName", "toolArguments", "resultSummary", "citationId", "createdAt")
+               VALUES (1, $1, $2, $3, 'ToolCallCompleted', $4, $5, $6, $7, now())"#,
+        )
+        .bind(project)
+        .bind(run)
+        .bind(sequence)
+        .bind(tool)
+        .bind(&arguments)
+        .bind(json!({ "rowCount": 1 }))
+        .bind(citation)
+        .execute(&pool)
+        .await?;
+    }
+
+    let telemetry = Arc::new(WithStore(Telemetry, store));
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&service),
+    ));
+    let state = AiState::with_pipeline_store(provider(), billing, Arc::new(Silent), store)
+        .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
+        .with_server_products(ServerProducts::new(Arc::clone(&service), "", false))
+        .with_clickhouse_client(telemetry as Arc<dyn ClickHouseQueryClient>);
+    let app = build_app_pipelines_router(Arc::new(state));
+    let evidence = |citation: &str| {
+        let mut body = Map::new();
+        body.insert("subjectType".to_string(), json!("incident"));
+        body.insert("subjectId".to_string(), json!(incident.to_string()));
+        body.insert("investigationRunId".to_string(), json!(run.to_string()));
+        body.insert("citationId".to_string(), json!(citation));
+        Value::Object(body)
+    };
+
+    // The monitors: the owner reads both, Pat the one their label reaches.
+    for (viewer, names) in [
+        (&owner, &["Billing API", "Checkout API"][..]),
+        (&pat, &["Checkout API"]),
+    ] {
+        let (status, rows) = post(&app, viewer, evidence("C1")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        assert_eq!(shown(&rows, "name")?, names, "{rows}");
+        assert_eq!(rows["rowCount"], json!(names.len()));
+        assert_eq!(rows["toolName"], json!("query_monitors"));
+        assert_eq!(rows["isTruncated"], json!(false));
+    }
+
+    // The workflows are read as the viewer too.
+    for (viewer, names) in [
+        (&owner, &["Tell billing", "Tell checkout"][..]),
+        (&pat, &["Tell checkout"]),
+    ] {
+        let (status, rows) = post(&app, viewer, evidence("C7")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let mut told = shown(&rows, "name")?;
+        told.sort_unstable();
+        assert_eq!(told, names, "{rows}");
+        assert_eq!(rows["rowCount"], json!(names.len()));
+    }
+
+    // Who may not read monitors, or is blocked from some, is refused the tool in Node's words.
+    for (viewer, citation, tool) in [
+        (&ines, "C1", "query_monitors"),
+        (&bea, "C1", "query_monitors"),
+        (&ines, "C3", "search_logs"),
+        (&ines, "C2", "get_setup_health"),
+        (&ines, "C7", "query_workflows"),
+    ] {
+        let (status, answer) = post(&app, viewer, evidence(citation)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(
+            answer["message"],
+            json!(format!("Permission denied for tool: {tool}"))
+        );
+    }
+
+    // The setup health is read again as the viewer, who is told only of what they may read. A
+    // model reads it as JSON, a person in lines.
+    for viewer in [&bea, &owner] {
+        let (status, rows) = post(&app, viewer, evidence("C2")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        assert_eq!(rows["text"], json!(format!("Read as: {}", viewer.user_id)));
+        assert_eq!(rows["toolName"], json!("get_setup_health"));
+    }
+
+    // Who a monitor tells is read again as the viewer, of a monitor they may read; one their
+    // labels do not reach is not found, in Node's words.
+    let (status, rows) = post(&app, &pat, evidence("C5")).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(
+        rows["text"],
+        json!(format!(
+            "Checkout API tells the on-call team (read as {}).",
+            pat.user_id
+        ))
+    );
+    assert_eq!(rows["rowCount"], json!(1));
+    let (status, answer) = post(&app, &pat, evidence("C6")).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["message"], json!(no_monitor_named("Billing API")));
+    let (status, rows) = post(&app, &owner, evidence("C6")).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(
+        rows["text"],
+        json!(format!(
+            "Billing API tells the on-call team (read as {}).",
+            owner.user_id
+        ))
+    );
+
+    // The logs are read from the resources the viewer may read, and from every one for the
+    // owner.
+    for (viewer, wanted) in [
+        (&lou, vec!["pool exhausted"]),
+        (&owner, vec!["pool drained", "pool exhausted"]),
+    ] {
+        let (status, rows) = post(&app, viewer, evidence("C3")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let mut told = shown(&rows, "body")?;
+        told.sort_unstable();
+        assert_eq!(told, wanted, "{rows}");
+        assert_eq!(rows["rowCount"], json!(wanted.len()));
+    }
+
+    // So are the security events: two services saw a sign-in of Alice.
+    for (viewer, events) in [(&lou, 1), (&owner, 2)] {
+        let (status, rows) = post(&app, viewer, evidence("C8")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        assert_eq!(shown(&rows, "value")?, ["alice"], "{rows}");
+        let seen = &rows["widget"]["data"]["rows"][0]["events"];
+        assert_eq!(seen.as_u64(), Some(events), "{rows}");
+        assert_eq!(rows["rowCount"], json!(1));
+    }
+
+    // What Data Security's own code answers is shown as it answers it.
+    let (status, rows) = post(&app, &owner, evidence("C9")).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(rows["text"], json!("The issue is Open."));
+
+    // A private incident Pat may not read is not found, as Node's tool said; the owner reads
+    // its timeline.
+    let (status, rows) = post(&app, &pat, evidence("C4")).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(
+        rows["text"],
+        json!(format!("Incident {private} was not found in this project."))
+    );
+    assert_eq!(rows["rowCount"], json!(0));
+    let (status, rows) = post(&app, &owner, evidence("C4")).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(
+        rows["text"],
+        json!(format!(
+            "Incident {private} timeline (0 entries)\n(no rows found)"
+        ))
+    );
+    Ok(())
+}

@@ -3,7 +3,8 @@
  *
  * A run of an on-call policy - or a direct page, a test page, a page again
  * - is written Scheduled, then Started, then handed to its escalation, and
- * its status message says which, in English, for every reader. A person's
+ * its status message says which, in English, for every reader. Once a
+ * policy's run paged its first level, it says that until it ends. A person's
  * page (UserOnCallLog) the same. The worker that times out a run or a page
  * that did not finish starting (OnCallDutyPolicyExecutionLog and
  * UserOnCallLog:TimeoutStuckExecutions) says so in its message too.
@@ -21,6 +22,10 @@ export const ON_CALL_RUN_SCHEDULED_MESSAGE: string = "Scheduled.";
 // A policy's run that started, and goes through its escalation rules.
 export const ON_CALL_RUN_EXECUTION_STARTED_MESSAGE: string =
   "Execution started...";
+
+// A policy's run whose first escalation rule paged its people.
+export const ON_CALL_RUN_FIRST_LEVEL_PAGED_MESSAGE: string =
+  "First escalation rule executed...";
 
 // A direct page or a test page that started paging its people.
 export const ON_CALL_RUN_PAGING_STARTED_MESSAGE: string = "Paging started...";

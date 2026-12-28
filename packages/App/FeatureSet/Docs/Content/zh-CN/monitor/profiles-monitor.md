@@ -82,7 +82,7 @@ OneUptime 每分钟读取与监视器过滤器匹配、且在其时间窗口内�
 | `telemetryServiceIds` | 来自这些遥测服务之一的剖析数据。 | 空：所有服务 |
 | `entityKeys` | 来自这些主机、Pod、容器和其他基础设施实体之一的剖析数据。 | 空：所有实体 |
 | `attributes` | 属性具有这些值的剖析数据。 | 空：无条件 |
-| `lastXSecondsOfProfiles` | 在评估前这么多秒内开始的剖析数据。 | 无：务必设置，否则会统计所有已存储的剖析数据，计数永远不会降到 0 |
+| `lastXSecondsOfProfiles` | 在评估前这么多秒内开始的剖析数据。 | `300`：最近五分钟 |
 
 剖析数据必须匹配您设置的所有过滤器才会被读取。在表单中，**函数** 设置 `functionName`，**分析内容** 设置 `profileTypes`（选 **所有类型的性能剖析** 时为空），**监控性能剖析的时长（时间）** 设置 `lastXSecondsOfProfiles`，**按服务筛选** 和 **按基础设施实体过滤** 设置 `telemetryServiceIds` 和 `entityKeys`。
 
@@ -90,7 +90,7 @@ OneUptime 每分钟读取与监视器过滤器匹配、且在其时间窗口内�
 
 - **每分钟。** 性能剖析监视器不由探测器检查，因此没有可设置的间隔，也没有 **探测器与间隔** 页面。
 - **每次评估两个数字。** 监视器统计与所有过滤器匹配、且在 `lastXSecondsOfProfiles` 内开始的剖析数据，并测量该函数在这些剖析数据中的占比。剖析器按固定间隔上传，所以请给时间窗口留出容纳多次上传的余地。
-- **一次一种单位。** 占比只累加同一种单位的样本：当读取的类型混合了单位，例如来自 SDK 的以纳秒计的 CPU 时间和来自 eBPF 的样本数，它会读取窗口中样本最多的单位。
+- **一次一种单位。** 占比只累加同一种单位的样本：当读取的类型混合了单位，例如来自 SDK 的以纳秒计的 CPU 时间和来自 eBPF 的样本数，它会读取窗口中样本最多的单位。 What an evaluation says, and so the root cause of an incident or alert, names the kind that was read. With **Every kind of profile** it can be another one in the next window: pick one kind for a threshold that always means the same.
 - **没有剖析数据就是计数 0，也没有占比。** 剖析器停止上传的服务计数为 0，而 **函数占比（%）** 条件不会匹配空的窗口：请对 **性能剖析数量** 警报，以便知道剖析已停止。
 - **OneUptime 自身的停机不算沉默。** 只要时间窗口中包含 OneUptime 自身未接收数据的时间（正在重启、升级或追赶积压），检查就会等待：状态不会改变，也不会打开或解决任何事件或警报。请参阅 [OneUptime 未接收数据时](/docs/monitor/when-oneuptime-is-not-receiving)。
 - **条件从上到下。** 第一个匹配的条件决定结果，因此请把最严重的放在最前面。

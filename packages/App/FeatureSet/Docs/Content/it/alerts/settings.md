@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Che cosa riceve"]
         direction LR
-        label["Regole<br/>etichette"] --> oncall["Regole di<br/>reperibilità"]
+        label["Regole<br/>etichette"] --> oncall["Regole di<br/>reperibilità"] --> grouping["Regole di<br/>raggruppamento"]
     end
     subgraph page["Che cosa avvia"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Dopo"]
         direction LR
-        grouping["Regole di<br/>raggruppamento"] --> reminder["Regole di<br/>promemoria"]
+        reminder["Regole di<br/>promemoria"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ Le regole differiscono nel modo in cui si risolvono più corrispondenze:
 
 **Regole di reperibilità**, **Regole del proprietario**, **Regole etichette** e **Regole di privacy** hanno due schede: **Regole degli avvisi**, per gli avvisi, ed **Regole degli episodi**, che agiscono allo stesso modo su ogni nuovo episodio di avviso. Una nuova regola parte abilitata; disattivate **Abilitato** nel suo modulo di modifica per sospenderla, e l'elenco mostra un **Abilitato** verde o un **Disabilitato** grigio per ogni regola.
 
-La maggior parte delle regole agisce sugli avvisi e sugli episodi creati dopo il salvataggio. Per applicare una regola del proprietario, delle etichette o di privacy a quelli che avete già, usate **Esegui ora**: vedere [Eseguire le regole sulle risorse esistenti](/docs/configuration/run-rules-now). Le regole di promemoria sono l'eccezione: salvarne una ricalcola ogni avviso aperto.
+La maggior parte delle regole agisce sugli avvisi e sugli episodi creati dopo il salvataggio. Per applicare una regola del proprietario, delle etichette o di privacy a quelli che avete già, usate **Esegui ora**: vedere [Eseguire le regole sulle risorse esistenti](/docs/configuration/run-rules-now). Le regole di promemoria sono l'eccezione: salvarne una ricalcola ogni avviso aperto. Se ne cambiate solo il nome o la descrizione, i prossimi promemoria restano come sono.
 
 ### Condizioni
 
@@ -92,6 +92,8 @@ Una gravità da sola non chiama nessuno: una regola di reperibilità che corrisp
 Una regola di reperibilità può anche verificare chi è il proprietario dell'avviso. **Proprietario dell'avviso** con **È uno tra** è vera quando una delle persone e dei team che scegli è tra i proprietari dell'avviso, e con **Non è nessuno tra** quando nessuno lo è. Contano solo le persone e i team aggiunti come proprietari: essere membro di un team proprietario non conta. I proprietari vengono spesso aggiunti dopo la creazione dell'avviso, a mano, da un flusso di lavoro o da Slack. Quando un proprietario viene aggiunto a un avviso non risolto o rimosso, le regole con una condizione **Proprietario dell'avviso** vengono verificate di nuovo: una regola a cui ora l'avviso corrisponde chiama le sue policy, una volta, e il feed dell'avviso spiega perché. **Quando va giù** confronta queste regole con i proprietari che avrà un avviso aperto da un monitor: le persone e i team indicati dai suoi criteri, i proprietari del dispositivo di rete che controlla e quelli che aggiungono le regole del proprietario.
 
 Una regola chiama appena un avviso corrisponde. Perché attenda invece l'orario di lavoro, rispondete **Solo durante l'orario di lavoro** a **Quando deve chiamare questa regola?** sotto **Altri campi**. L'**Orario di lavoro** parte dal lunedì al venerdì, dalle 09:00 alle 17:00, nel vostro fuso orario: scegliete altri giorni, un'altra **Ora di inizio** o **Ora di fine**, o un altro **Fuso orario**, e una frase sotto la scelta dice cosa succederà. Nell'elenco, la regola mostra il suo orario sotto il nome. Un avviso che corrisponde fuori da quell'orario riceve un'esecuzione che attende e non chiama nessuno; quando inizia l'orario, la policy chiama con la sua prima regola di escalation ed esegue l'escalation come sempre. Se l'avviso viene riconosciuto o risolto prima, nessuno viene chiamato. Se l'avviso cambia mentre attende e ora corrisponde a una regola che chiama subito, per esempio perché ne è stata alzata la gravità, l'esecuzione inizia a chiamare in quel momento, e il feed dell'avviso dice perché. Due regole che attivano la stessa policy la attivano appena una delle due lo consente: una regola per le gravità più alte che chiama subito, accanto a una regola per il resto che attende l'orario di lavoro, tiene tranquille le notti.
+
+L'orario di lavoro può anche escludere le festività di un team: scegliete un calendario delle festività in **Festività**, sotto l'orario (vedere [Pianificazioni di reperibilità](/docs/on-call/schedules)), e un avviso che corrisponde in una delle sue festività attende il giorno lavorativo successivo. Con un orario di lavoro dal lunedì al venerdì, dalle 08:00 alle 16:00, in Europe/Copenhagen e un calendario che contiene il 25 dicembre, per un avviso delle 17:00 di giovedì 24 dicembre le chiamate iniziano alle 08:00 di lunedì 28 dicembre. Nell'elenco, la regola dice sotto il nome che non chiama nelle festività. Tramite l'API, il calendario è il `workingHoursHolidayCalendarId` della regola.
 
 L'orario di lavoro scritto con l'API, Terraform o il server MCP cade nei giorni che indica: i `startTime` e `endTime` di ogni fascia settimanale devono cadere nei suoi `startDay` e `endDay` nel `workingHoursTimezone` della regola, altrimenti la scrittura viene rifiutata con un `400` che indica la fascia e dà un orario nel giorno indicato da inviare. Un giorno omesso viene ricavato dal suo orario, e un nuovo `workingHoursTimezone` scritto senza l'orario lo mantiene sul suo orologio, come fa il modulo. L'aggiornamento di OneUptime ha spostato ogni fascia salvata i cui orari cadevano in un giorno diverso da quello che indicava, e in nessun fuso orario in quel giorno, nel giorno che indica alla stessa ora del giorno, e lo ha annotato nel feed di ogni policy di reperibilità che la regola attiva. Una fascia che un fuso orario poteva spiegare è stata lasciata com'è, così che la regola chiami come prima: la regola mostra **Orario di lavoro da verificare** sotto il nome, e il suo modulo dice come è stata salvata la fascia. Scegliete i giorni che intendete, poi salvate la regola.
 
@@ -151,21 +153,21 @@ I proprietari ricevono ogni promemoria come **Promemoria avviso**, attivo via e-
 
 ### Modelli di note
 
-**Avvisi → Impostazioni → Modelli di note** contiene testo già pronto per le note private. La scheda **Modelli di nota privata per gli avvisi** li elenca; **Crea: Modello di nota per avvisi** chiede un **Nome del modello**, una **Descrizione del modello** e la **Nota**. Un modello viene proposto quando qualcuno scrive una nota privata su un avviso o un episodio, e quando ne riconosce o ne risolve uno, e il suo testo può essere modificato prima della pubblicazione. I modelli di nota degli avvisi sono testo semplice: a differenza dei modelli di nota degli incidenti, non compilano variabili.
+**Avvisi → Impostazioni → Modelli e campi → Modelli di note** contiene testo già pronto per le note private. La scheda **Modelli di nota privata per gli avvisi** li elenca; **Crea: Modello di nota per avvisi** chiede un **Nome del modello**, una **Descrizione del modello** e la **Nota**. Un modello viene proposto quando qualcuno scrive una nota privata su un avviso o un episodio, e quando ne riconosce o ne risolve uno, e il suo testo può essere modificato prima della pubblicazione. I modelli di nota degli avvisi sono testo semplice: a differenza dei modelli di nota degli incidenti, non compilano variabili.
 
 ### Campi personalizzati
 
-**Avvisi → Impostazioni → Campi personalizzati** aggiunge i vostri campi a ogni avviso, come un livello del cliente o un riferimento a un ticket. Compilateli nella pagina **Campi personalizzati** di un avviso, o tramite l'API come `customFields`. Un campo può copiare il suo valore da un campo personalizzato del monitor invece di essere digitato: vedere [Campi copiati da un monitor](/docs/incidents/settings#campi-copiati-da-un-monitor), che funziona allo stesso modo per gli avvisi.
+**Avvisi → Impostazioni → Modelli e campi → Campi personalizzati** aggiunge i vostri campi a ogni avviso, come un livello del cliente o un riferimento a un ticket. Compilateli nella pagina **Campi personalizzati** di un avviso, o tramite l'API come `customFields`. Un campo può copiare il suo valore da un campo personalizzato del monitor invece di essere digitato: vedere [Campi copiati da un monitor](/docs/incidents/settings#campi-copiati-da-un-monitor), che funziona allo stesso modo per gli avvisi.
 
 ### Misurazioni
 
-**Avvisi → Impostazioni → Misurazioni** misura quanto tempo richiedono le cose su ogni avviso. Scegliete **Tempo di riconoscimento** o **Tempo di risoluzione**, o due momenti vostri, come quando **L'avviso viene creato** e quando entra in uno stato che scegliete. Ogni misurazione è mostrata nella pagina dell'avviso e riportata nei grafici come `oneuptime.alert.measurement.<key>`. Vedere [Misurazioni](/docs/incidents/settings#misurazioni), che funziona allo stesso modo per gli avvisi.
+**Avvisi → Impostazioni → Modelli e campi → Misurazioni** misura quanto tempo richiedono le cose su ogni avviso. Scegliete **Tempo di riconoscimento** o **Tempo di risoluzione**, o due momenti vostri, come quando **L'avviso viene creato** e quando entra in uno stato che scegliete. Ogni misurazione è mostrata nella pagina dell'avviso e riportata nei grafici come `oneuptime.alert.measurement.<key>`. Vedere [Misurazioni](/docs/incidents/settings#misurazioni), che funziona allo stesso modo per gli avvisi.
 
 La misurazione **Tempo di riconoscimento dopo la chiamata** conta da **Qualcuno viene chiamato per la prima volta**, quando una policy di reperibilità o una chiamata diretta ha chiamato per la prima volta qualcuno per l'avviso, anziché da quando è stato creato: a un avviso scattato di notte e per cui qualcuno viene chiamato al mattino la notte non viene addebitata. Un avviso per cui nessuno è stato chiamato non ha alcun valore. Vedere [Tempo di riconoscimento dopo la chiamata](/docs/incidents/settings#tempo-di-riconoscimento-dopo-la-chiamata).
 
 ### Appartenenza agli episodi
 
-**Avvisi → Impostazioni → Appartenenza agli episodi** decide se un avviso può far parte di più di un episodio. Attivate **Un avviso può far parte di un solo episodio** e un avviso che fa parte di un episodio non viene aggiunto a nessun altro, né dalla dashboard né tramite l'API, un flusso di lavoro o una regola di raggruppamento, se prima non viene tolto da quell'episodio. È disattivato finché non lo attivate, e solo i Proprietari del progetto e gli Amministratori del progetto possono cambiarlo. Attivarlo non toglie nessun avviso da un episodio. Vedere [Un solo episodio per incidente](/docs/incidents/episodes#un-solo-episodio-per-incidente), che funziona allo stesso modo per gli avvisi.
+**Avvisi → Impostazioni → Modelli e campi → Appartenenza agli episodi** decide se un avviso può far parte di più di un episodio. Attivate **Un avviso può far parte di un solo episodio** e un avviso che fa parte di un episodio non viene aggiunto a nessun altro, né dalla dashboard né tramite l'API, un flusso di lavoro o una regola di raggruppamento, se prima non viene tolto da quell'episodio. È disattivato finché non lo attivate, e solo i Proprietari del progetto e gli Amministratori del progetto possono cambiarlo. Attivarlo non toglie nessun avviso da un episodio. Vedere [Un solo episodio per incidente](/docs/incidents/episodes#un-solo-episodio-per-incidente), che funziona allo stesso modo per gli avvisi.
 
 ### Numerazione
 

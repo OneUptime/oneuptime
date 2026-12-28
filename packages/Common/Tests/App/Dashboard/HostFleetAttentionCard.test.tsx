@@ -19,14 +19,21 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The Hosts list's fleet Needs attention card (Components/Host/
  * HostFleetAttentionCard), rendered for real with only its one read stood
  * in: POST /host/needs-attention answers the hosts past one of HostHealth's
  * lines, and the card says which need attention, the most urgent first. It
- * reads again every minute and when the list is refreshed, says a failed
- * read in its own frame with Refresh, and lets only the newest read land.
+ * reads again every minute while its tab is shown and when the list is
+ * refreshed, says a failed read in its own frame with Refresh, and lets
+ * only the newest read land.
  */
 
 jest.mock("react-i18next", () => {
@@ -143,6 +150,7 @@ function answerWith(
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  tickOnTheInterval();
   answers = [];
   requests = [];
   jest.spyOn(API, "post").mockImplementation((async (
@@ -161,6 +169,7 @@ afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
   jest.useRealTimers();
+  resetTabVisibility();
 });
 
 async function settle(): Promise<void> {
@@ -314,5 +323,82 @@ describe("the Hosts list's Needs attention card", () => {
     });
     await settle();
     expect(rowKeys()).toEqual([DB["_id"]]);
+  });
+});
+
+/*
+ * #12441: the card's minute ran on a setInterval of its own, on and on in a
+ * tab left hidden - the Hosts list is one people leave open. It now reads
+ * only while the tab is shown (useVisibilityAwareInterval).
+ */
+// A host as the route answers it now: seen, and read, a minute ago.
+function seenJustNow(host: JSONObject): JSONObject {
+  const minuteAgo: JSONObject = {
+    _type: "DateTime",
+    value: new Date(Date.now() - MINUTE).toISOString(),
+  };
+  return { ...host, lastSeenAt: minuteAgo, readingsUpdatedAt: minuteAgo };
+}
+
+describe("while its tab is hidden", () => {
+  test("it reads nothing; shown again, it reads once at once, and again a minute later", async () => {
+    answers.push(answerWith([CALM]));
+    await draw();
+    expect(requests).toHaveLength(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(requests).toHaveLength(1);
+
+    // The database filled up while nobody looked.
+    answers.push(answerWith([seenJustNow(DB)]));
+    await setTabVisibility("visible");
+    expect(requests).toHaveLength(2);
+    expect(rowKeys()).toEqual([DB["_id"]]);
+
+    answers.push(answerWith([DB]));
+    await advance(HOST_FLEET_ATTENTION_REFRESH_MS - 1_000);
+    expect(requests).toHaveLength(2);
+    await advance(1_000);
+    expect(requests).toHaveLength(3);
+  });
+
+  test("a read that outlasts the minute is left to land: no read starts on top of it", async () => {
+    answers.push(answerWith([CALM]));
+    await draw();
+
+    let releaseSlow: () => void = () => {};
+    answers.push((): Promise<HTTPResponse<JSONObject>> => {
+      return new Promise<HTTPResponse<JSONObject>>(
+        (resolve: (value: HTTPResponse<JSONObject>) => void) => {
+          releaseSlow = () => {
+            resolve(
+              new HTTPResponse<JSONObject>(
+                200,
+                { hosts: [DB], isTruncated: false },
+                {},
+              ),
+            );
+          };
+        },
+      );
+    });
+    await advance(HOST_FLEET_ATTENTION_REFRESH_MS);
+    expect(requests).toHaveLength(2);
+
+    // Three minutes go by while it runs: not a read among them.
+    await advance(3 * HOST_FLEET_ATTENTION_REFRESH_MS);
+    expect(requests).toHaveLength(2);
+
+    await act(async () => {
+      releaseSlow();
+    });
+    await settle();
+    expect(rowKeys()).toEqual([DB["_id"]]);
+
+    // The next minute reads once more, not the three it skipped.
+    answers.push(answerWith([DB]));
+    await advance(HOST_FLEET_ATTENTION_REFRESH_MS);
+    expect(requests).toHaveLength(3);
   });
 });

@@ -113,6 +113,11 @@ const ScheduledEventList: React.LazyExoticComponent<
 > = lazy(() => {
   return import("./Pages/ScheduledEvent/List");
 });
+const Requests: React.LazyExoticComponent<
+  typeof import("./Pages/Requests/Requests").default
+> = lazy(() => {
+  return import("./Pages/Requests/Requests");
+});
 const EmailSubscribe: React.LazyExoticComponent<
   typeof import("./Pages/Subscribe/EmailSubscribe").default
 > = lazy(() => {
@@ -601,6 +606,18 @@ const App: () => JSX.Element = () => {
             element={
               <ScheduledEventList
                 pageRoute={RouteMap[PageMap.SCHEDULED_EVENT_LIST] as Route}
+                onLoadComplete={() => {
+                  onPageLoadComplete();
+                }}
+              />
+            }
+          />
+
+          <PageRoute
+            path={RouteMap[PageMap.REQUESTS]?.toString() || ""}
+            element={
+              <Requests
+                pageRoute={RouteMap[PageMap.REQUESTS] as Route}
                 onLoadComplete={() => {
                   onPageLoadComplete();
                 }}
@@ -1134,6 +1151,18 @@ const App: () => JSX.Element = () => {
                 pageRoute={
                   RouteMap[PageMap.PREVIEW_SCHEDULED_EVENT_LIST] as Route
                 }
+              />
+            }
+          />
+
+          <PageRoute
+            path={RouteMap[PageMap.PREVIEW_REQUESTS]?.toString() || ""}
+            element={
+              <Requests
+                onLoadComplete={() => {
+                  onPageLoadComplete();
+                }}
+                pageRoute={RouteMap[PageMap.PREVIEW_REQUESTS] as Route}
               />
             }
           />

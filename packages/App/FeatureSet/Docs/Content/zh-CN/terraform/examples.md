@@ -1,6 +1,6 @@
 # 示例
 
-适用于大多数项目最先创建的资源的现成配置。每个块都可以直接在下面的提供程序设置之上应用，其中大多数来自提供程序的端到端测试，这些测试在每次变更时都会把它们应用到真实的 OneUptime 上。
+适用于大多数项目最先创建的资源的现成配置。每个块都可以直接在下面的提供程序设置之上应用，但“自定义域名”除外：它需要在两次应用之间添加 TXT 记录。其中大多数来自提供程序的端到端测试，这些测试在每次变更时都会把它们应用到真实的 OneUptime 上。
 
 :::cards
 - [监视器](#监视器): 网站、API、ping、端口、SSL 证书、heartbeat 和手动监视器。
@@ -474,11 +474,25 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### 自定义域名
 
-三个资源协同工作：项目的域名、状态页面，以及把两者连接起来的状态页面域名。`full_domain` 和 CNAME 验证令牌由服务器填写：不要设置它们。端到端测试 `12-status-page-domain` 和 `25-status-page-with-domain` 会应用这套设置：
+三个资源协同工作：项目的域名、状态页面，以及把两者连接起来的状态页面域名。`full_domain` 和 CNAME 验证令牌由服务器填写：不要设置它们。状态页面只接受已验证的域名，因此这套设置分两次应用。第一次创建域名，并输出用于验证它的文本：
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
+}
+
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+在你的 DNS 提供商处，为该域名添加一条包含这段文本的 TXT 记录。然后设置 `is_verified = true`，添加状态页面域名，并再次运行 `terraform apply`：
+
+```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
 }
 
 resource "oneuptime_status_page_domain" "status" {
@@ -493,7 +507,9 @@ output "status_page_address" {
 }
 ```
 
-新域名必须先通过 DNS 验证，状态页面才会在该域名上响应。
+OneUptime 会在这次运行期间查找 TXT 记录。如果记录还不存在，运行会停止，并说明缺少哪条记录：等 DNS 提供商发布该记录后再运行一次。域名一旦通过验证就保持已验证状态，无论配置怎么写。
+
+添加 CNAME 记录后，状态页面才会在该地址上响应：请参阅[状态页品牌与域名](/docs/status-pages/branding-and-domains)。
 
 ## 团队和值班
 

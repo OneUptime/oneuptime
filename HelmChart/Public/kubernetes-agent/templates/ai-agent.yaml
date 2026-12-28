@@ -1,7 +1,8 @@
 {{- /*
 Kubernetes AI agent: one small pod that runs kubectl on behalf of OneUptime
 AI, read-only unless aiAgent.fixes is a level other than off (or, on a
-release that does not set it, aiAgent.remediation.enabled). On by default.
+release that does not set it, aiAgent.remediation.enabled). Off unless
+aiAgent.enabled is set (or profile=full).
 It is not a
 OneUptime Runner: it registers through the server's
 /kubernetes-ai-agent-ingest API and shows on the cluster's AI → Agent page,
@@ -26,19 +27,35 @@ tests/ai-agent_test.yaml renders the older shapes and checks that they do.
 {{- $allowNodeOperations := $settings.allowNodeOperations -}}
 {{- $writeNamespaces := $settings.writeNamespaces | default list -}}
 {{- $image := $aiAgent.image | default dict -}}
-{{- $imageRepository := $image.repository | default "oneuptime/kubernetes-ai-agent" -}}
-{{- $imageTag := $image.tag | default "release" -}}
+{{- $imageRepository := $image.repository | default "oneuptime/agent" -}}
+{{- if regexMatch "(^|/)kubernetes-ai-agent$" (toString $imageRepository) }}
+{{- fail (printf "aiAgent.image.repository (%s) names the removed Node kubernetes-ai-agent image, which crashes when passed --collector=k8s-ai. Switch aiAgent.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`." $imageRepository) }}
+{{- end }}
 {{- /*
-`release` is a moving tag: the release pipeline re-points it at every
-OneUptime version (the chart's other OneUptime images track it the same way).
-With IfNotPresent a node that cached an older `release` would keep running
-that agent, and its policy re-check, after every upgrade, so a moving tag is
-always pulled. A pinned tag keeps IfNotPresent. An explicit pullPolicy wins.
+A published chart carries its release's version in .Chart.AppVersion (the
+release pipeline packages it with --version <release> --app-version <release>
+and pushes oneuptime/agent:<release> first). Running that tag
+keeps the agent at the same release as the chart and its server (#13276). A
+source render carries the development placeholder appVersion "1.0.0" (or a
+pre-release), which has no versioned image, so it falls back to `release`.
+An explicit aiAgent.image.tag always wins.
+*/ -}}
+{{- $chartReleaseTag := "" -}}
+{{- $appVersion := toString (.Chart.AppVersion | default "") | trim | trimPrefix "v" -}}
+{{- if and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $appVersion) (ne $appVersion "1.0.0") -}}
+{{- $chartReleaseTag = $appVersion -}}
+{{- end -}}
+{{- $imageTag := $image.tag | default ($chartReleaseTag | default "release") -}}
+{{- /*
+`release` is a moving tag: with IfNotPresent a node that cached an older
+`release` would keep running that agent, and its policy re-check, after every
+upgrade, so a moving tag is always pulled. A release or pinned tag keeps
+IfNotPresent. An explicit pullPolicy wins.
 */ -}}
 {{- $movingTag := has $imageTag (list "release" "enterprise-release" "latest") -}}
 {{- $imagePullPolicy := $image.pullPolicy | default (ternary "Always" "IfNotPresent" $movingTag) -}}
 {{- $imagePullSecrets := $aiAgent.imagePullSecrets | default list -}}
-{{- $defaultResources := dict "requests" (dict "cpu" "50m" "memory" "64Mi") "limits" (dict "cpu" "500m" "memory" "256Mi") -}}
+{{- $defaultResources := dict "requests" (dict "cpu" "25m" "memory" "32Mi") "limits" (dict "cpu" "250m" "memory" "128Mi") -}}
 {{- /* An explicit `resources: {}` means "no requests or limits" and is honoured; only an absent key falls back. */ -}}
 {{- $resources := ternary $aiAgent.resources $defaultResources (hasKey $aiAgent "resources") -}}
 {{- $extraEnv := $settings.extraEnv | default list -}}
@@ -56,6 +73,7 @@ to take, so they are not on the list.
 {{- $_ := set $reservedEnv "ONEUPTIME_URL" "the chart sets it from oneuptime.url" -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_API_KEY" "the chart sets it from oneuptime.apiKey, or from the Secret oneuptime.existingSecretName names" -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_INGESTION_KEY" "the chart sets the ingestion key from oneuptime.ingestionKey (or legacy oneuptime.apiKey), or from the Secret oneuptime.existingSecretName names" -}}
+{{- $_ := set $reservedEnv "CLUSTER_NAME" "the chart sets it from clusterName" -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_KUBERNETES_CLUSTER_NAME" "the chart sets it from clusterName" -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION" "the chart sets it to its own version" -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_KUBECTL_ALLOW_WRITES" "the chart sets it from aiAgent.fixes (or aiAgent.remediation.enabled) so it always matches the RBAC it grants; change that value instead" -}}
@@ -66,6 +84,7 @@ to take, so they are not on the list.
 {{- $_ := set $reservedEnv "ONEUPTIME_AI_AGENT_POD_NAMESPACE" "the chart sets it to the agent pod's own namespace through the downward API" -}}
 {{- $_ := set $reservedEnv "HOME" "the chart points it at the writable scratch volume kubectl needs on a read-only root filesystem" -}}
 {{- $_ := set $reservedEnv "KUBECACHEDIR" "the chart points it at the writable scratch volume kubectl needs on a read-only root filesystem" -}}
+{{- $_ := set $reservedEnv "HEALTH_PORT" "the chart sets it to the port the health probes use" -}}
 {{- $_ := set $reservedEnv "PORT" "the chart sets it to the port the health probes use" -}}
 {{- range $index, $env := $extraEnv }}
 {{- $envName := required (printf "%s[%d] has no name: every entry is a Kubernetes EnvVar with a name and a value (or valueFrom)." $extraEnvKey $index) $env.name -}}
@@ -451,11 +470,14 @@ spec:
       # RuntimeDefault seccomp). The agent only talks HTTPS to OneUptime and
       # to the cluster's API server.
       securityContext:
-        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000) | nindent 8 }}
+        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 65532 "runAsGroup" 65532 "fsGroup" 65532) | nindent 8 }}
       containers:
         - name: ai-agent
           image: "{{ $imageRepository }}:{{ $imageTag }}"
           imagePullPolicy: {{ $imagePullPolicy }}
+          args:
+            - --collector=k8s-ai
+            - --health-port=3876
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -474,6 +496,8 @@ spec:
                   name: {{ include "kubernetes-agent.apiKeySecretName" . }}
                   key: api-key
             - name: ONEUPTIME_KUBERNETES_CLUSTER_NAME
+              value: {{ include "kubernetes-agent.clusterName" . | quote }}
+            - name: CLUSTER_NAME
               value: {{ include "kubernetes-agent.clusterName" . | quote }}
             - name: ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION
               value: {{ .Chart.Version | quote }}
@@ -520,6 +544,8 @@ spec:
               value: /tmp
             - name: KUBECACHEDIR
               value: /tmp/kube-cache
+            - name: HEALTH_PORT
+              value: "3876"
             - name: PORT
               value: "3876"
             {{- with $extraEnv }}

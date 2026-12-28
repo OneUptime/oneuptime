@@ -33,7 +33,7 @@ flowchart LR
 | セクション | ページ | 詳しい説明 |
 | --- | --- | --- |
 | **基本** | **プロジェクト**、**製品**、**ラベル**、**データソースを接続**、**メンバーのオンボーディング** | [プロジェクトの詳細](#プロジェクトの詳細)、[一意の名前](#一意の名前)、[製品](#製品)、[ラベル](#ラベル) |
-| **ワークスペース** | **Slack**、**Microsoft Teams**、**Mattermost**、**通知ルール**、**ビデオ通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[ビデオ通話](/docs/workspace-connections/video-calls) |
+| **ワークスペース** | **Slack**、**Microsoft Teams**、**Mattermost**、**Matrix**、**通知ルール**、**ビデオ通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[Matrix](/docs/workspace-connections/matrix)、[ビデオ通話](/docs/workspace-connections/video-calls) |
 | **テレメトリと APM** | **取り込みキー**、**データ保持**、**プライバシーとスクラブ**、**使用量** | [取り込みキー](/docs/telemetry/ingestion-keys)、[データ保持](/docs/telemetry/data-retention)、[破棄フィルターとスクラブルール](/docs/telemetry/drop-filters-and-scrub-rules)、[テレメトリ使用量](/docs/telemetry/usage) |
 | **通知** | **通知チャネル**、**通知ログ**、**モバイルアプリ** | [通知](#通知) |
 | **AI** | **AI 機能**、**LLM プロバイダー**、**AI クレジット**、**MCP サーバー**、**外部 MCP サーバー**、**AI の成果**、**AI アクティビティ** | [LLM プロバイダー](/docs/ai/llm-provider)、[外部 MCP サーバー](/docs/ai/external-mcp-servers)、[MCP サーバー](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#コスト管理) |
@@ -62,7 +62,7 @@ flowchart LR
 
 新しいプロジェクトではオンになっています。以前からあるプロジェクトではオフのままです。そのプロジェクトの API クライアントや Terraform の構成が、重複する名前に頼っていることがあるためです。準備ができたらオンにしてください。
 
-スイッチの下のカードには、プロジェクト内で二回以上使われている名前が種類ごとに一覧表示され、各レコードへのリンクと作成日が付きます。OpenStack の予算はそのクラウドの**支出**ページで、ワークスペースのサマリーはその Slack、Microsoft Teams、Mattermost のページの**概要**タブで開きます。AI エージェントにはダッシュボードのページがないため、カードはリンクなしで名前を示し、そのことを伝えます。スイッチをオンにしても、すでにあるものは何も拒否されません。それらのレコードは誰かが名前を変更するまでそのまま動作し、重複しない名前が必要なのは新しいレコードと名前の変更だけです。レコードを自身の名前のまま (大文字と小文字を問わず) 保存し直すのは、名前の変更にはなりません。
+スイッチの下のカードには、プロジェクト内で二回以上使われている名前が種類ごとに一覧表示され、各レコードへのリンクと作成日が付きます。OpenStack の予算はそのクラウドの**支出**ページで、ワークスペースのサマリーはその Slack、Microsoft Teams、Mattermost、Matrix のページの**概要**タブで開きます。AI エージェントにはダッシュボードのページがないため、カードはリンクなしで名前を示し、そのことを伝えます。スイッチをオンにしても、すでにあるものは何も拒否されません。それらのレコードは誰かが名前を変更するまでそのまま動作し、重複しない名前が必要なのは新しいレコードと名前の変更だけです。レコードを自身の名前のまま (大文字と小文字を問わず) 保存し直すのは、名前の変更にはなりません。
 
 各種類の一覧でも、それらのレコードに**ほかのモニターと同じ名前** (またはテンプレート、キーなど) と各レコードの作成日が表示され、一覧の上にその件数が示されます。一覧で印が付くのは、開けるレコードだけです。
 
@@ -118,13 +118,13 @@ OneUptime Cloud でラベルを作成・変更するには Growth プランが�
 
 **プロジェクト設定 → 通知** では、プロジェクトの通知の送り方を設定します。
 
-- **通知チャネル**: **通知チャネル** カードで、プロジェクトの SMS、電話、WhatsApp、Telegram をオンまたはオフにします。最初はすべてオフです。オンにするのはプロジェクト所有者、**請求管理者**、または **Manage Billing** を持つ人です。このページの **その他の設定** には、メンバーのデフォルトの呼び出し方 ( **新しいメンバーのデフォルトの連絡手順** と **オンコール担当者の電話**、[デフォルトの連絡手順](/docs/notifications/on-call-rules#デフォルトの連絡手順) を参照)、オンコール通話で留守番電話と人を区別するかどうか ( **オンコール通話の留守番電話** 、 [オンコール通話の留守番電話](/docs/self-hosted/twilio-integration#オンコール通話の留守番電話) を参照)、プロジェクト独自のメールサーバー (**カスタム SMTP 設定**、[SMTP](/docs/emails/smtp) を参照) と独自の Twilio アカウント ([Twilio 統合](/docs/self-hosted/twilio-integration) を参照) もあります。OneUptime Cloud では、これらのメッセージの支払いに使う残高もここにあります。[前払い残高](/docs/configuration/billing#前払い残高) を参照してください。
+- **通知チャネル**: **通知チャネル** カードで、プロジェクトの SMS、電話、WhatsApp、Telegram をオンまたはオフにします。最初はすべてオフです。オンにするのはプロジェクト所有者、**請求管理者**、または **Manage Billing** を持つ人です。このページの **その他の設定** には、メンバーのデフォルトの呼び出し方 ( **新しいメンバーのデフォルトの連絡手順** と **オンコール担当者の電話**、[デフォルトの連絡手順](/docs/notifications/on-call-rules#デフォルトの連絡手順) を参照)、オンコール通話で留守番電話と人を区別するかどうか ( **オンコール通話の留守番電話** 、 [オンコール通話の留守番電話](/docs/self-hosted/twilio-integration#オンコール通話の留守番電話) を参照)、オンコール通話がタイトルの代わりに話す内容 ( **通話のメッセージ** 、 [電話で話される内容](/docs/notifications/on-call-rules#電話で話される内容) を参照)、プロジェクト独自のメールサーバー (**カスタム SMTP 設定**、[SMTP](/docs/emails/smtp) を参照) と独自の Twilio アカウント ([Twilio 統合](/docs/self-hosted/twilio-integration) を参照) もあります。OneUptime Cloud では、これらのメッセージの支払いに使う残高もここにあります。[前払い残高](/docs/configuration/billing#前払い残高) を参照してください。
 - **通知ログ**: プロジェクトが送信したすべての通知。チャネルごとにタブがあります: **メール**、**SMS**、**WhatsApp**、**Telegram**、**Webhook**、**電話**、**プッシュ**、**ワークスペース**。 **Webhook** タブは各アドレスのスキームとホストだけを残します。残りは Webhook のシークレットです。各ステータスの意味は [通知ログ](/docs/notifications/notification-logs) をご覧ください。
 - **モバイルアプリ**: iOS 版と Android 版のアプリの入手先。[アプリの概要](/docs/mobile-desktop-apps/index) を参照してください。
 
 ## プロジェクトを削除する
 
-プロジェクトを削除すると、その中のすべてが、すべてのメンバーにとって削除されます。モニター、インシデント、ステータスページ、オンコールの設定、テレメトリです。元に戻す方法はありません。
+プロジェクトを削除すると、その中のすべてが、すべてのメンバーにとって削除されます。モニター、インシデント、ステータスページ、オンコールの設定はすぐに、テレメトリは1日以内に削除されます。元に戻す方法はありません。
 
 :::steps
 ### 危険な操作を開く

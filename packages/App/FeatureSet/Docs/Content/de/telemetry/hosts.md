@@ -1,6 +1,6 @@
 # Hosts
 
-Fügen Sie OneUptime mit einem einzigen Befehl einen Linux-, Windows- oder macOS-Rechner hinzu. Der Befehl installiert den OpenTelemetry Collector auf dem Host, und OneUptime sendet dem Collector seine Konfiguration und hält sie aktuell: Es gibt keine `config.yaml`, die Sie schreiben, auf jeden Host kopieren oder abgleichen müssten. Um zu ändern, was Ihre Hosts erfassen, bearbeiten Sie eine Collector-Konfiguration einmal, und jeder Host, für den sie gilt, erhält die Änderung innerhalb einer Minute.
+Fügen Sie OneUptime mit einem einzigen Befehl einen Linux-, Windows- oder macOS-Rechner hinzu. Der Befehl installiert den OpenTelemetry Collector auf dem Host, und OneUptime sendet dem Collector seine Konfiguration und hält sie aktuell: Es gibt keine `config.yaml`, die Sie schreiben, auf jeden Host kopieren oder abgleichen müssten. Um zu ändern, was Ihre Hosts erfassen, bearbeiten Sie eine Collector-Konfiguration einmal, und jeder Host, für den sie gilt, erhält die Änderung innerhalb von zwei Minuten.
 
 :::cards
 - [Einen Host hinzufügen](#einen-host-hinzufügen): Ein Befehl unter Linux, Windows oder macOS.
@@ -17,13 +17,13 @@ Der Befehl installiert zwei Programme aus den Releases des OpenTelemetry Collect
 ```mermaid title="Ein Befehl, dann hält OneUptime den Host konfiguriert"
 flowchart TB
     command["Der Installationsbefehl<br/>auf dem Host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"fragt nach seiner Konfiguration<br/>alle 30 Sekunden"| oneuptime["OneUptime"]
+    supervisor -->|"fragt nach seiner Konfiguration<br/>alle 2 Minuten"| oneuptime["OneUptime"]
     oneuptime -->|"die Konfiguration,<br/>die der Host ausführt"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP über HTTPS"| oneuptime
 ```
 
-Der Supervisor fragt OneUptime etwa alle 30 Sekunden mit Ihrem Ingestion-Schlüssel nach der Konfiguration des Hosts und meldet, welche Konfiguration der Host ausführt und ob sie gestartet ist. Der Host wird unter **Hosts** registriert, sobald sich der Supervisor zum ersten Mal verbindet, benannt nach seinem Hostnamen, und seine Seiten füllen sich, während seine Metriken und Logs eintreffen.
+Der Supervisor fragt OneUptime etwa alle 2 Minuten mit Ihrem Ingestion-Schlüssel nach der Konfiguration des Hosts und meldet, welche Konfiguration der Host ausführt und ob sie gestartet ist. Der Host wird unter **Hosts** registriert, sobald sich der Supervisor zum ersten Mal verbindet, benannt nach seinem Hostnamen, und seine Seiten füllen sich, während seine Metriken und Logs eintreffen.
 
 Jeder Host führt eine Konfiguration aus, gewählt in dieser Reihenfolge:
 
@@ -33,7 +33,7 @@ Jeder Host führt eine Konfiguration aus, gewählt in dieser Reihenfolge:
 | Die erste der **Collector-Konfigurationen**, die für ihn gilt | Eine Konfiguration gilt, wenn sie für das System des Hosts ist und, falls sie Beschriftungen nennt, der Host eine davon hat. |
 | Den OneUptime-Standard für sein System | Keine Konfiguration gilt. |
 
-Der OneUptime-Standard liest auf jedem System CPU, Arbeitsspeicher, Datenträger, Dateisysteme, Netzwerk und Prozesse; unter Linux das Journal und systemd-Units, wo der Host sie hat; unter Windows die Ereignisprotokolle System, Application und Security, die Protokolle von Sysmon, Microsoft Defender und PowerShell, wo der Host sie hat, sowie die Windows-Dienste; und unter macOS die Install- und WLAN-Logs in `/var/log`. Er lässt die Dateisysteme aus, die konstruktionsbedingt voll sind, etwa snap-Pakete und `/dev` unter macOS, sodass sie die Vorlage High Filesystem Usage nie dauerhaft auslösen. Er folgt den Releases von OneUptime, sodass ein Host mit dem Standard die Verbesserungen von OneUptime daran erhält.
+Der OneUptime-Standard liest auf jedem System CPU, Arbeitsspeicher, Datenträger, Dateisysteme, Netzwerk und Prozesse; unter Linux das Journal und systemd-Units, wo der Host sie hat; unter Windows die Ereignisprotokolle System, Application und Security, die Protokolle von Sysmon, Microsoft Defender und PowerShell, wo der Host sie hat, sowie die Windows-Dienste; und unter macOS die Install- und WLAN-Logs in `/var/log`. Auf einem Domänencontroller liest er auch die Ereignisprotokolle und Zahlen des Verzeichnisses. Er lässt die Dateisysteme aus, die konstruktionsbedingt voll sind, etwa snap-Pakete und `/dev` unter macOS, sodass sie die Vorlage High Filesystem Usage nie dauerhaft auslösen. Er folgt den Releases von OneUptime, sodass ein Host mit dem Standard die Verbesserungen von OneUptime daran erhält.
 
 ## Bevor Sie beginnen
 
@@ -47,7 +47,7 @@ Der OneUptime-Standard liest auf jedem System CPU, Arbeitsspeicher, Datenträger
 :::steps
 ### Host hinzufügen öffnen
 
-Öffnen Sie **Produkte → Infrastruktur → Hosts** und wählen Sie **Host hinzufügen**. Wählen Sie, was auf dem Host läuft: Linux, Windows oder macOS. Die Knoten eines Kubernetes-Clusters überwacht stattdessen der [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Öffnen Sie **Produkte → Infrastruktur → Hosts** und wählen Sie **Host hinzufügen**. Wählen Sie, was auf dem Host läuft: Linux, Windows oder macOS. Die Knoten eines Kubernetes-Clusters überwacht stattdessen der [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Android-Kiosks, POS-Terminals und Handhelds nutzen den [Android-Agent](/docs/telemetry/android-agent).
 
 ### Einen Ingestion-Schlüssel wählen
 
@@ -76,7 +76,7 @@ Jede OneUptime-Instanz stellt ihre eigenen Installer bereit, sodass eine selbst 
 
 ### Auf den Host warten
 
-Der letzte Schritt des Dialogs zeigt an, wann sich der Host verbindet, mit einem Link zu ihm. In der Liste erscheint er als **Wird gestartet**, bis seine ersten Metriken eintreffen, meist innerhalb einer Minute, danach mit seiner Integrität, **Fehlerfrei**, wenn nichts an ihm geprüft werden muss, und dem Collector im Zustand **Wird ausgeführt**. Die Seite **Topologie** des Hosts zeichnet als eine Karte, was auf ihm läuft, was ihn aufruft und was er aufruft: siehe [Topologie](/docs/telemetry/topology#die-eigene-karte-einer-ressource-öffnen).
+Der letzte Schritt des Dialogs verfolgt den Host: Er zeigt an, wann sich der Host verbindet und wann seine ersten Daten eintreffen, meist innerhalb einer Minute, mit einem Link zum Host. Meldet der Collector des Hosts ein Problem, etwa eine Konfiguration, die nicht gestartet ist, nennt der Schritt es, mit einem Link zur Seite **Collector** des Hosts. Hat sich der Host nach ein paar Minuten nicht verbunden oder keine Daten gesendet, sagt der Schritt, was zu prüfen ist, mit dem Befehl, der das Log des Collectors auf dem Host liest. In der Liste erscheint er als **Wird gestartet**, bis seine ersten Metriken eintreffen, danach mit seiner Integrität, **Fehlerfrei**, wenn nichts an ihm geprüft werden muss, und dem Collector im Zustand **Wird ausgeführt**. Die Seite **Topologie** des Hosts zeichnet als eine Karte, was auf ihm läuft, was ihn aufruft und was er aufruft: siehe [Topologie](/docs/telemetry/topology#die-eigene-karte-einer-ressource-öffnen).
 :::
 
 ## Was als Host zählt
@@ -100,7 +100,7 @@ Darunter sagt der **Status** jedes Hosts in einem Wort, wie es ihm geht, mit dem
 | **Fehlerfrei** | Er meldet, und nichts an ihm muss geprüft werden. |
 | **Beeinträchtigt** | Etwas sollte geprüft werden: ein Dateisystem oder seine Inodes zu mehr als 85 % voll, Arbeitsspeicher zu mehr als 90 % belegt, Swap zu mehr als 80 % belegt, ein 15-Minuten-Lastdurchschnitt über dem Doppelten seiner Kerne, eine fehlgeschlagene Systemd-Unit oder eine Collector-Konfiguration, die nicht gestartet ist. |
 | **Fehlerhaft** | Etwas ist kritisch: ein Dateisystem oder seine Inodes zu mehr als 95 % voll oder Arbeitsspeicher zu mehr als 95 % belegt. |
-| **Meldet nicht** | Seit 15 Minuten ist nichts von ihm eingetroffen. Seine letzten Werte stimmen nicht mehr, daher zeigt seine Zeile keine Zahlen und sagt, wann er zuletzt gemeldet hat. |
+| **Meldet nicht** | Seit 15 Minuten ist nichts von ihm eingetroffen, oder zwei Messungen hintereinander fehlen, wenn eine Sonde ihn seltener als alle 5 Minuten liest. Seine letzten Werte stimmen nicht mehr, daher zeigt seine Zeile keine Zahlen und sagt, wann er zuletzt gemeldet hat. |
 | **Wird gestartet** | Sein Collector hat sich in den letzten zehn Minuten registriert, und seine ersten Metriken sind unterwegs. Ein Host, der danach nichts gesendet hat, zeigt **Noch keine Daten**. |
 | **Meldet** | Er meldet, sendet aber keinen der Werte, die diese Regeln beurteilen, etwa ein Host, dessen Collector ohne `hostmetrics` konfiguriert wurde. |
 
@@ -144,10 +144,14 @@ Wählen Sie auf der Seite der Konfiguration **Konfiguration bearbeiten**, änder
 
 ### Zusehen, wie sie die Hosts erreicht
 
-Jede gespeicherte Änderung ist eine neue Version, und die Hosts, für die sie gilt, erhalten sie innerhalb einer Minute. Der Tab **Hosts** der Konfiguration zeigt jeden Host, den Zustand seines Collectors und die Version, die er ausführt.
+Jede gespeicherte Änderung ist eine neue Version, und die Hosts, für die sie gilt, erhalten sie innerhalb von zwei Minuten. Der Tab **Hosts** der Konfiguration zeigt jeden Host, den Zustand seines Collectors und die Version, die er ausführt.
 :::
 
 Ein Host führt die erste Konfiguration der Liste aus, die für ihn gilt: Ziehen Sie die Zeilen unter **Collector-Konfigurationen**, um die Reihenfolge zu ändern. Setzen Sie die engsten Konfigurationen nach oben, etwa eine für Webserver mit `env:production`, und breite, etwa eine für jeden Linux-Host, darunter. Jede Zeile zeigt, wie viele Hosts die Konfiguration ausführen und auf wie vielen sie fehlgeschlagen ist. Die Karte **OneUptime-Standards** unter der Liste zeigt, was ein Host ausführt, wenn keine Konfiguration gilt, und wie viele Hosts das tun. Um das für ein System zu ändern, wählen Sie bei seinem Standard **Konfiguration anzeigen** und dann **Konfiguration daraus erstellen**.
+
+Der OneUptime-Standard für Windows liest aus dem Ereignisprotokoll Security nur die Ereignisse, die OneUptimes [Sicherheitsereignisse](/docs/telemetry/security-events) lesen: An- und Abmeldungen, gestartete Prozesse, Änderungen an Konten, Gruppen, Diensten, geplanten Aufgaben und der Überwachungsrichtlinie sowie das Löschen des Protokolls. Von einem Domänencontroller kommen Änderungen an Gruppenrichtlinien, Vertrauensstellungen und der Kennwortrichtlinie hinzu, Kopien der Kennworthashes der Domäne sowie Kerberos-Tickets in RC4, die sich knacken lassen. Netzwerk- und Dienstanmeldungen und alle übrigen Kerberos-Tickets, der Großteil des Protokolls eines Domänencontrollers oder Dateiservers, bleiben auf dem Host. Um das ganze Protokoll zu senden, erstellen Sie eine Konfiguration aus dem Windows-Standard und setzen in deren Receiver `windows_event_log/security` den Eintrag `channel: Security` an die Stelle der `query` und der `operators`: Der Receiver nimmt einen Kanal oder eine Abfrage, nicht beides.
+
+Von einem Domänencontroller sendet der OneUptime-Standard für Windows auch die Fehler und Warnungen der Ereignisprotokolle Directory Service, DFS Replication und DNS Server, jeweils mit ihrem Protokoll und ihrer Ereignis-ID in den Attributen `winlog.channel` und `winlog.event_id`, und fünf Zahlen des Verzeichnisses: LDAP-Sitzungen, Bindungen und Suchen pro Sekunde, die Dauer der letzten erfolgreichen Bindung und die wartenden Replikationsvorgänge. Andere Windows-Hosts senden, was sie von den drei Protokollen haben, etwa das eines DNS-Servers. Ein Host ohne sie sendet nichts zusätzlich, und das Log seines Collectors nennt beim Start die fehlenden. Ihre eigene Collector-Konfiguration bleibt, wie sie ist: Um sie dort aufzunehmen, kopieren Sie die vier Receiver aus **Konfiguration anzeigen** des Windows-Standards und nennen Sie sie in den Pipelines der Konfiguration. Die Anleitung [Active Directory](/docs/telemetry/active-directory) macht daraus ein Dashboard, Warnungen und Sicherheitsregeln.
 
 ### Versionen und Wiederherstellen
 
@@ -213,11 +217,13 @@ Führen Sie den Befehl erneut aus, um eine davon zu ändern oder auf ein neueres
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Wo OneUptime ist. |
 | `--key KEY` | `-Key KEY` | Ein Telemetrie-Ingestion-Schlüssel Ihres Projekts. |
+| `--host-name NAME` | `-HostName NAME` | Welcher Host in OneUptime die Maschine ist, angegeben mit dessen **Hostname (host.name)**, egal wie sich die Maschine selbst nennt. Der Befehl auf der eigenen Seite **Collector** eines Hosts enthält die Option. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Beschriftet den Host. Wiederholen Sie sie für weitere Beschriftungen; unter Windows listen Sie sie mit Kommas auf. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Gibt dem Collector eine Umgebungsvariable, für Konfigurationen, die `${env:NAME}` lesen. |
-| `--version VERSION` | `-Version VERSION` | Das zu installierende Collector-Release, standardmäßig 0.165.0. |
+| `--version VERSION` | `-Version VERSION` | Das zu installierende Collector-Release, standardmäßig 0.167.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Lädt die Releases von einem Spiegel mit derselben Ordnerstruktur wie bei GitHub. |
 | `--proxy URL` | `-Proxy URL` | Leitet die Downloads und den gesamten Verkehr des Collectors über einen HTTP-Proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | Wie viel Arbeitsspeicher der Collector höchstens belegen darf, in MiB: standardmäßig 1024, mindestens 512, oder 0 für keine Grenze. Unter Linux wird der Collector neu gestartet, wenn er mehr belegt. |
 | `--replace-existing` | `-ReplaceExisting` | Stoppt und deaktiviert einen von Hand installierten Collector. |
 | `--uninstall` | `-Uninstall` | Entfernt den Collector und alles, was der Befehl installiert hat. |
 
@@ -254,6 +260,10 @@ HTTP `404`: Die Adresse, unter der der Collector nach seiner Konfiguration fragt
 Prüfen Sie, ob der Host Ihre OneUptime-URL über HTTPS erreicht, und lesen Sie dann das Log des Collectors mit dem Befehl für sein System unter [Den Collector eines Hosts prüfen](#den-collector-eines-hosts-prüfen).
 :::
 
+:::details Der Host verbindet sich, aber es kommen keine Daten an
+Der Collector verbindet sich unter Ihrer OneUptime-URL gefolgt von `/telemetry/opamp/v1`, sendet seine Daten aber an Ihre OneUptime-URL gefolgt von `/otlp`. Steht ein Proxy, eine Firewall oder ein Load Balancer zwischen dem Host und OneUptime, muss dort auch `/otlp` durchgelassen werden. Das Log des Collectors zeigt, was er nicht senden konnte: siehe [Den Collector eines Hosts prüfen](#den-collector-eines-hosts-prüfen).
+:::
+
 :::details Der Host meldet, dass seine Konfiguration fehlgeschlagen ist
 Seine Seite **Collector** zeigt, warum die Konfiguration nicht gestartet ist. Der Host führt weiter die letzte funktionierende Konfiguration aus und erhält die fehlgeschlagene erneut, wenn sich die Konfiguration ändert oder Sie **Erneut versuchen** wählen.
 :::
@@ -263,14 +273,16 @@ OneUptime hat seit mehr als 15 Minuten nichts vom Supervisor des Hosts gehört. 
 :::
 
 :::details CPU, Arbeitsspeicher oder Datenträger eines Hosts zeigen einen Strich
-OneUptime zeigt lieber keine Zahl als eine alte: Der Host hat seit 15 Minuten nicht gemeldet, oder sein Collector sendet kein `hostmetrics`. Ein Collector, den Sie selbst konfiguriert haben, braucht den Receiver `hostmetrics` mit seinen Scrapern `cpu`, `memory` und `filesystem`, wie in [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector).
+OneUptime zeigt lieber keine Zahl als eine alte: Der Host gilt als **Meldet nicht**, oder sein Collector sendet kein `hostmetrics`. Ein Collector, den Sie selbst konfiguriert haben, braucht den Receiver `hostmetrics` mit seinen Scrapern `cpu`, `memory` und `filesystem`, wie in [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector).
 :::
 
 ## Nächste Schritte
 
 :::cards
+- [Hosts ohne Agent](/docs/telemetry/hosts-agentless): Linux-, Windows-, SNMP- oder Bare-Metal-BMC-Hosts über eine Sonde überwachen, ohne einen Agent zu installieren.
 - [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector): Den Collector stattdessen selbst installieren und seine Konfiguration schreiben.
 - [Host-Monitor](/docs/monitor/host-monitor): Bei dem alarmieren, was Ihre Hosts melden.
 - [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys): Die Schlüssel erstellen, eingrenzen und rotieren, mit denen Hosts senden.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Die Knoten und Workloads eines Clusters überwachen.
+- [Android-Agent](/docs/telemetry/android-agent): Android-Kiosks, POS-Terminals und Handhelds über Ihren Geräte-Manager überwachen.
 :::

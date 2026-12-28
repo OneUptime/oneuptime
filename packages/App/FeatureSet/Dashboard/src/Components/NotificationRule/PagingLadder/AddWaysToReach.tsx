@@ -1,4 +1,4 @@
-import { PagingMethodChoice } from "./PagingLadderMethods";
+import { PagingMethodChoice, isPagedMethodChoice } from "./PagingLadderMethods";
 import { PAGING_LADDER_COPY } from "./PagingLadderWords";
 import OnCallSetupApi, {
   AddedNumber,
@@ -167,9 +167,17 @@ export const getWaysToOffer: (data: {
     },
   );
 
+  /*
+   * A number a page reaches: verified, or one an administrator added that
+   * this server pages unverified - which On-Call Readiness counts for the
+   * project's ask for a phone too (#12627).
+   */
   const hasVerifiedPhone: boolean = data.methods.some(
     (method: PagingMethodChoice): boolean => {
-      return PHONE_COLUMNS.includes(method.methodColumn) && method.isVerified;
+      return (
+        PHONE_COLUMNS.includes(method.methodColumn) &&
+        isPagedMethodChoice(method)
+      );
     },
   );
 

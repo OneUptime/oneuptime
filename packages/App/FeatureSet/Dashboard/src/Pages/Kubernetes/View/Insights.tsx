@@ -3,7 +3,9 @@ import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import EmbeddedMetricCard from "../../../Components/Metrics/EmbeddedMetricCard";
-import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
+import MetricQueryConfigData, {
+  ChartSeries,
+} from "Common/Types/Metrics/MetricQueryConfigData";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -25,6 +27,13 @@ import KubernetesCpuUtils, {
   NodeAllocatableCpu,
 } from "../Utils/KubernetesCpuUtils";
 import useNodeAllocatableCpu from "../Utils/useNodeAllocatableCpu";
+import {
+  CLUSTER_POD_CPU_SERIES_KEYS,
+  CLUSTER_POD_SERIES_KEYS,
+  NODE_SERIES_KEYS,
+  getClusterPodSeries,
+  getNodeSeries,
+} from "../Utils/KubernetesMetricSeries";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
@@ -39,6 +48,32 @@ import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/C
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translateText, Translator } from "Common/UI/Utils/TranslateTemplate";
 
+/*
+ * WHAT EACH CHART DRAWS, AND WHAT IT GROUPS ITS METRIC BY (#12713).
+ *
+ * Each chart grouped its read by every series' whole attribute map and gave
+ * no getSeries, so it drew every series of the cluster as ONE line: each
+ * minute of it held a point for every node, or every pod, and the line
+ * zig-zagged between them instead of drawing any one of them, or a total.
+ * Every row carried its series' whole map too. And the memory and
+ * filesystem charts summed a node's samples in a bucket: at the agent's
+ * 30-second interval a minute holds two, and a node read twice its memory.
+ *
+ * Now each chart draws what its words say, grouped by exactly that:
+ *
+ *   - a node's CPU, memory and filesystem: a line a node, its average in
+ *     the bucket (CPU as a share of the node's allocatable CPU, which
+ *     makeCpuPercentTransform reads by the node's name);
+ *   - a pod's CPU: a line a pod, by its namespace and name, with its node
+ *     for the share;
+ *   - the pods' memory: one line, every pod's average added up per bucket
+ *     (sumSeries), so a pod counts once however many samples a bucket
+ *     holds.
+ *
+ * The charts of a line a node or a pod show their top 10 lines by default,
+ * with MetricView's Top-N controls, as every grouped chart does; the total
+ * reads every pod.
+ */
 interface MetricSpec {
   variable: string;
   title: string;
@@ -46,7 +81,11 @@ interface MetricSpec {
   legend: string;
   legendUnit: string;
   metricName: string;
-  aggregation: AggregationType;
+  // What a line is read by.
+  seriesKeys: Array<string>;
+  getSeries?: ((data: AggregatedModel) => ChartSeries) | undefined;
+  // Every line added up into one: a total taken from its parts.
+  sumSeries?: boolean | undefined;
   yAxisFormatter?: (value: number) => string;
   transformValue?:
     | ((value: number, dataPoint: AggregatedModel) => number)
@@ -71,13 +110,17 @@ function buildQuery(
         attributes: {
           "resource.k8s.cluster.name": clusterIdentifier,
         },
-        aggegationType: spec.aggregation,
+        /*
+         * A gauge's average in the bucket, each line's: a bucket may hold
+         * more than one of a node's or a pod's samples.
+         */
+        aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: spec.seriesKeys,
     },
+    getSeries: spec.getSeries,
+    sumSeries: spec.sumSeries,
     yAxisValueFormatter: spec.yAxisFormatter,
     transformValue: spec.transformValue,
   };
@@ -107,7 +150,7 @@ function getSectionTitle(
   );
 }
 
-function getNodeQueries(
+export function getNodeQueries(
   cluster: string,
   allocatable: NodeAllocatableCpu | null,
 ): Array<MetricQueryConfigData> {
@@ -121,7 +164,8 @@ function getNodeQueries(
         legend: "CPU",
         legendUnit: "%",
         metricName: "k8s.node.cpu.utilization",
-        aggregation: AggregationType.Avg,
+        seriesKeys: NODE_SERIES_KEYS,
+        getSeries: getNodeSeries,
         transformValue: KubernetesCpuUtils.makeCpuPercentTransform(allocatable),
       },
       cluster,
@@ -135,7 +179,8 @@ function getNodeQueries(
         legend: "Memory",
         legendUnit: "",
         metricName: "k8s.node.memory.usage",
-        aggregation: AggregationType.Sum,
+        seriesKeys: NODE_SERIES_KEYS,
+        getSeries: getNodeSeries,
         yAxisFormatter: KubernetesResourceUtils.formatBytesForChart,
       },
       cluster,
@@ -149,7 +194,8 @@ function getNodeQueries(
         legend: "Filesystem",
         legendUnit: "",
         metricName: "k8s.node.filesystem.usage",
-        aggregation: AggregationType.Sum,
+        seriesKeys: NODE_SERIES_KEYS,
+        getSeries: getNodeSeries,
         yAxisFormatter: KubernetesResourceUtils.formatBytesForChart,
       },
       cluster,
@@ -157,7 +203,7 @@ function getNodeQueries(
   ];
 }
 
-function getPodQueries(
+export function getPodQueries(
   cluster: string,
   allocatable: NodeAllocatableCpu | null,
 ): Array<MetricQueryConfigData> {
@@ -171,7 +217,8 @@ function getPodQueries(
         legend: "Pod CPU",
         legendUnit: "%",
         metricName: "k8s.pod.cpu.utilization",
-        aggregation: AggregationType.Avg,
+        seriesKeys: CLUSTER_POD_CPU_SERIES_KEYS,
+        getSeries: getClusterPodSeries,
         transformValue: KubernetesCpuUtils.makeCpuPercentTransform(allocatable),
       },
       cluster,
@@ -185,7 +232,8 @@ function getPodQueries(
         legend: "Pod Memory",
         legendUnit: "",
         metricName: "k8s.pod.memory.usage",
-        aggregation: AggregationType.Sum,
+        seriesKeys: CLUSTER_POD_SERIES_KEYS,
+        sumSeries: true,
         yAxisFormatter: KubernetesResourceUtils.formatBytesForChart,
       },
       cluster,

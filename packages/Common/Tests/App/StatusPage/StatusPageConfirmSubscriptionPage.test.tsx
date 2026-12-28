@@ -34,8 +34,10 @@ import { getJestSpyOn } from "../../Spy";
  * is not valid: a part missing, another subscription's code, a subscription
  * a newer sign-up replaced - confirms nothing, and the page says so in the
  * reader's language, with the one way to get a new link: Subscribe again,
- * to the Subscribe page of email, or else SMS. Anything else that goes
- * wrong - the server, the network - is shown as it is.
+ * to the Subscribe page of email, or else SMS. A subscription that was
+ * cancelled stays cancelled: the page says so and offers the same (#20882).
+ * Anything else that goes wrong - the server, the network - is shown as it
+ * is.
  *
  * The real page renders; the page chrome and the network are stubbed. Copy
  * resolves against the status page's real en.json.
@@ -281,6 +283,51 @@ describe("a link to confirm a subscription, opened", () => {
       expect(subscribeAgain()).toHaveTextContent(COPY["subscribeAgain"]!);
     },
   );
+
+  test("of a subscription that was cancelled says that it is, never that it is confirmed", async () => {
+    answer = new HTTPErrorResponse(
+      409,
+      { message: "This subscription has been cancelled." },
+      {},
+    );
+
+    await renderPage();
+
+    const cancelled: HTMLElement = await screen.findByTestId(
+      "confirm-subscription-cancelled",
+    );
+    expect(cancelled).toHaveTextContent(
+      English.subscribe.unsubscribe.alreadyUnsubscribed,
+    );
+    expect(cancelled).toContainElement(subscribeAgain());
+    expect(screen.queryByText(COPY["success"]!)).toBeNull();
+    expect(screen.queryByText(COPY["successTitle"]!)).toBeNull();
+    expect(linkNotValidShown()).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(subscribeAgain()!);
+    });
+
+    expect(navigatedTo).toEqual([
+      RouteMap[PageMap.SUBSCRIBE_EMAIL]!.toString(),
+    ]);
+  });
+
+  test("of a cancelled subscription, on a page that takes no more sign-ups, says so alone", async () => {
+    answer = new HTTPErrorResponse(409, { message: "cancelled" }, {});
+
+    await renderPage({
+      enableEmailSubscribers: false,
+      enableSMSSubscribers: false,
+    });
+
+    expect(
+      await screen.findByText(
+        English.subscribe.unsubscribe.alreadyUnsubscribed,
+      ),
+    ).toBeInTheDocument();
+    expect(subscribeAgain()).toBeNull();
+  });
 
   test("Subscribe again leads to the email Subscribe page", async () => {
     answer = new HTTPErrorResponse(400, { message: "expired" }, {});

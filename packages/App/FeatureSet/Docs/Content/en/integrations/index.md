@@ -53,17 +53,17 @@ Start from the top of the table: the higher a way is, the less there is to maint
 | [Huntress](/docs/integrations/huntress) | Inbound | Page on-call for Huntress incident reports, and resolve the incident when the report closes. |
 | [Google SecOps](/docs/integrations/google-secops) | Both | Bring Google SecOps detections and indicators into Security Events, and send it what OneUptime finds. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Both | Bring Microsoft Sentinel incidents into Security Events, and send it what OneUptime finds. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Inbound | Bring Microsoft Defender XDR alerts into Security Events. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Inbound | Bring CrowdStrike Falcon alerts into Security Events. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Both | Bring Microsoft Defender XDR alerts into Security Events, and block the domains, addresses and files on your blocklist in Defender. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Both | Bring CrowdStrike Falcon alerts into Security Events, and block the files on your blocklist in CrowdStrike. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Both | Bring Splunk notable events into Security Events, and send it what OneUptime finds. |
 | [Elastic Security](/docs/integrations/elastic-security) | Both | Bring Elastic Security detection alerts into Security Events, and send it what OneUptime finds. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | Inbound | Bring AWS Security Hub findings into Security Events. |
-| [Okta System Log](/docs/integrations/okta) | Inbound | Bring Okta sign-ins, account changes and threat detections into Security Events. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Inbound | Bring Microsoft Entra ID sign-ins and directory changes, and the Microsoft 365 audit log, into Security Events. |
-| [Google Workspace](/docs/integrations/google-workspace) | Inbound | Bring Google Workspace sign-ins, admin changes and Google's own findings into Security Events. |
-| [Cloudflare](/docs/integrations/cloudflare) | Inbound | Bring what Cloudflare's firewall blocked, challenged and logged into Security Events, beside what reached your app. |
-| [CrowdSec](/docs/integrations/crowdsec) | Inbound | Bring CrowdSec's alerts into Security Events, and ban the addresses you block in CrowdSec. |
-| [NeuVector](/docs/integrations/neuvector) | Inbound | Bring NeuVector container runtime alerts and CVE scan reports into Security Events, and quarantine compromised containers from playbooks. |
+| [Okta System Log](/docs/integrations/okta) | Both | Bring Okta sign-ins, account changes and threat detections into Security Events, and suspend users in Okta from playbooks. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Both | Bring Microsoft Entra ID sign-ins and directory changes, and the Microsoft 365 audit log, into Security Events, and suspend users in Microsoft Entra ID from playbooks. |
+| [Google Workspace](/docs/integrations/google-workspace) | Both | Bring Google Workspace sign-ins, admin changes and Google's own findings into Security Events, and suspend users in Google Workspace from playbooks. |
+| [Cloudflare](/docs/integrations/cloudflare) | Both | Bring what Cloudflare's firewall blocked, challenged and logged into Security Events, beside what reached your app, and block the addresses on your blocklist in Cloudflare. |
+| [CrowdSec](/docs/integrations/crowdsec) | Both | Bring CrowdSec's alerts into Security Events, and ban the addresses you block in CrowdSec. |
+| [NeuVector](/docs/integrations/neuvector) | Both | Bring NeuVector container runtime alerts and CVE scan reports into Security Events, and quarantine compromised containers from playbooks. |
 
 ### Ticketing and IT service management
 

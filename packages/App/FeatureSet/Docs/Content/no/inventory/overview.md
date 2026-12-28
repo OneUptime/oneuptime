@@ -28,8 +28,8 @@ flowchart TB
 
 | Kilde | I API-et | Hvor det kommer fra | Hvor lenge det blir |
 | --- | --- | --- | --- |
-| **Oppdaget** | `discovered` | OpenTelemetry-ressursattributter, lest etter hvert som telemetri kommer inn: en tjeneste, en vert, et Kubernetes-objekt eller en virtuell maskin som sender telemetri. | Registreres på nytt med hver batch. Fjernes når det har vært stille lenger enn vinduet for typen sin (se nedenfor). |
-| **Speilet** | `inventory` | En post som en OneUptime-poller vedlikeholder: nettverksenheter, skyressurser, IoT-enheter, serverløse funksjoner, RUM-applikasjoner, Docker-verter, Podman-verter og enhetene som en MDM-tilkobling importerer. Kopieres hvert 15. minutt. En administrert enhet hver gang tilkoblingen dens leses. | Så lenge posten finnes. Slett posten, og elementet forsvinner med den. |
+| **Oppdaget** | `discovered` | OpenTelemetry-ressursattributter, lest etter hvert som telemetri kommer inn: en tjeneste, en vert, et Kubernetes-objekt eller en virtuell maskin som sender telemetri. | Registreres på nytt med hver batch. Fjernes når det har vært stille lenger enn vinduet for typen sin, eller arkiveres hvis du har skrevet noe på det (se nedenfor). |
+| **Speilet** | `inventory` | En post som en OneUptime-poller vedlikeholder: nettverksenheter, skyressurser, IoT-enheter, serverløse funksjoner, RUM-applikasjoner, Docker-verter, Podman-verter og enhetene som en MDM-tilkobling importerer. Kopieres hvert 15. minutt. En administrert enhet hver gang tilkoblingen dens leses. | Så lenge posten finnes. Slett posten, og elementet forsvinner med den, eller arkiveres hvis du har skrevet noe på det. |
 | **Lagt til av deg** | `manual` | Lagt til av deg, for noe OneUptime ikke kan se: et tredjeparts-API, en database som en leverandør administrerer, en appliance i et rack. | Til du sletter det. Ingenting får det til å utløpe. |
 
 Et oppdaget eller speilet element kan ikke gis nytt navn eller en annen type: kilden ville overskrevet endringen ved neste gjennomgang. Elementets side **Innstillinger** forteller i stedet hvor en varig endring skal gjøres. Det du alltid kan legge til på et hvilket som helst element, uansett kilde, er verdier i egendefinerte felt: se [Egendefinerte inventarfelt](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ Et oppdaget element har et hjerteslag. Hver gang det kommer telemetri for det, f
 | **Nylig** | Sett i løpet av det siste døgnet. |
 | **Foreldet** | Ikke sett på mer enn et døgn. Siden **Blitt stille** viser dem. |
 
-Hver tredje time fjerner OneUptime de oppdagede elementene som har vært stille lenger enn vinduet for typen sin, også de arkiverte, og verdiene deres i egendefinerte felt forsvinner med dem. Speilede elementer og de du har lagt til, fjernes aldri på denne måten.
+Hver tredje time fjerner OneUptime de oppdagede elementene som har vært stille lenger enn vinduet for typen sin, også de arkiverte. Et element som inneholder noe du har skrevet (en verdi i et egendefinert felt, en beskrivelse eller en relasjon du har lagt til via API-et), arkiveres i stedet, og er tilbake i listen så snart det kommer telemetri for det igjen. Speilede elementer og de du har lagt til, fjernes aldri på denne måten.
 
 | Type element | Fjernes etter så lang tid uten telemetri |
 | --- | --- |
@@ -145,7 +145,7 @@ OneUptime finner elementet til en enhet etter navnet i Esper, deretter etter ser
 
 En Android-enhet som ikke har sjekket inn på 30 minutter, er **Offline** og viser hvor lenge siden den sist gjorde det; en iPhone, iPad eller Apple TV, som sjekker inn når Apples push-tjeneste vekker den, ofte med timers mellomrom, er **Offline** etter et døgn. **Status** for elementet følger den siste innsjekkingen, eller telemetrien når den er nyere, så en enhet som har vært stille i et døgn, står på siden **Blitt stille**.
 
-En enhet som fjernes fra Esper, merkes **Fjernet**, og elementet arkiveres: det forsvinner fra listen og venter under **Avansert → Arkivert**. En enhet som kommer tilbake til Esper, kommer tilbake i listen. 30 dager etter at den forsvant, slettes enheten, og det samme gjør elementet, med mindre telemetri eller du har lagt til noe på det.
+En enhet som fjernes fra Esper, merkes **Fjernet**, og elementet arkiveres: det forsvinner fra listen og venter under **Avansert → Arkivert**. En enhet som kommer tilbake til Esper, kommer tilbake i listen. 30 dager etter at den forsvant, slettes enheten, og det samme gjør elementet, med mindre telemetri også rapporterer det, eller du har skrevet noe på det. Et element du har skrevet på, blir liggende under **Avansert → Arkivert** til du sletter det. Hvis enheten senere kommer tilbake til Esper, er elementet dens igjen, tilbake i listen med alt du skrev.
 
 ### Få et varsel når en enhet slutter å sjekke inn
 
@@ -187,7 +187,7 @@ Gå til **Produkter → Ressurser → Inventar**, deretter **Administrerte enhet
 
 En enhet sjekker inn hos Intune omtrent hver åttende time, og den siste innsjekkingen er når den sist gjorde det: en enhet som ikke har gjort det på et døgn, er **Offline**. Appene er de Intune har funnet på enheten, som Microsoft Graph bare viser i betaversjonen sin: for en personlig enhet, appene Intune administrerer. Gruppene i Intune er Microsoft Entra-grupper, som denne tillatelsen ikke leser, så gruppen til en enhet er enhetskategorien. Ingenting om brukeren av en enhet leses.
 
-Intune gir en enhet navnet eieren ga den, så to enheter kan ha samme navn: alle iPhone-er ingen har gitt nytt navn, heter `iPhone`. Et navn som to enheter i en tilkobling deler, tilhører ingen av dem i inventaret: hver får i stedet navn etter serienummeret og får navnet tilbake så snart ingen annen enhet har det.
+Intune gir en enhet navnet eieren ga den, så to enheter kan ha samme navn: alle iPhone-er ingen har gitt nytt navn, heter `iPhone`. Inventaret setter serienummeret bak et navn som en annen enhet også har, uansett hvilken MDM de kommer fra: `iPhone (F2LXK1ABCD)`. Så snart ingen annen enhet har navnet, heter enheten bare det igjen.
 
 For å få et varsel når en enhet slutter å sjekke inn, klikker du **Sett opp varsler** på raden til tilkoblingen og oppretter **Intune Device Stopped Checking In**. Den åpner ett varsel for hver enhet som ikke har sjekket inn hos Intune på over et døgn, oppkalt etter enheten. En bærbar som er slått av en helg, ser lik ut, så øk terskelen til monitoren hvis et døgn er for kort for dine. **Intune Security Patch Out of Date** varsler for hver Android-enhet med et sikkerhetspatchnivå som er mer enn 90 dager gammelt, slik malen til Esper gjør. **Intune Low Battery**, **Intune Storage Nearly Full** og **Intune Connection Stopped Reading** varsler slik malene til Esper gjør. Intune kjenner bare batteriet til en iPhone eller en iPad, slik det var da den sist sjekket inn, så **Intune Low Battery** varsler om dem.
 
@@ -206,7 +206,7 @@ Gå til `Groups & Settings`, deretter `Configurations`, deretter `OAuth Client M
 
 ### Koble til serveren
 
-Gå til **Produkter → Ressurser → Inventar**, deretter **Administrerte enheter**, klikk på **Koble til MDM**, og velg **Workspace ONE UEM**. Fyll inn **REST API-URL**, som `Groups & Settings`, `All Settings`, `System`, `Advanced`, `API`, `REST API` viser, for eksempel `https://as1234.awmdm.com`. Behold **OAuth-klient** under **Logg på med**, fyll inn **Klient-ID** og **Klienthemmelighet**, og velg **Region** for tokentjenesten til datasenteret ditt. **Koble til** tester klienten før noe lagres: den sier hvor mange enheter en lesing vil importere, eller hva som er galt og hvordan det rettes.
+Gå til **Produkter → Ressurser → Inventar**, deretter **Administrerte enheter**, klikk på **Koble til MDM**, og velg **Workspace ONE UEM**. Fyll inn **REST API-URL**, som `Groups & Settings`, `All Settings`, `System`, `Advanced`, `API`, `REST API` viser, for eksempel `https://as1234.awmdm.com`. Behold **OAuth-klient** under **Logg på med**, fyll inn **Klient-ID** og **Klienthemmelighet**, og velg **Region** for tokentjenesten til datasenteret ditt. **Koble til** tester klienten før noe lagres: den sier hvor mange enheter en lesing vil importere, eller hva som er galt og hvordan det rettes. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres regionen, må den oppgis på nytt.
 :::
 
 En Workspace ONE-server i egen drift har ingen tokentjeneste: velg **Administratorkonto** under **Logg på med**, og fyll inn **Brukernavn** og **Passord** til en administrator med den skrivebeskyttede rollen, og **REST API-nøkkel** fra de samme REST API-innstillingene, der basisautentisering må være tillatt. OneUptime Cloud leser bare servere på det offentlige internett, så en server på et privat nettverk leses av en selvhostet OneUptime.
@@ -280,7 +280,7 @@ Arkivering tar et element ut av listen mens det beholder identiteten, historikke
 For å arkivere elementer merker du dem i **Alle elementer** og arkiverer dem på én gang, eller du åpner et element og bruker kortet **Arkiver** på siden **Innstillinger**. Arkiverte elementer ligger under **Inventar → Avansert → Arkivert**, der du kan merke dem og gjenopprette dem.
 
 > [!NOTE]
-> Når en speilet enhet fjernes fra sin egen post, fjerner OneUptime også elementet, med mindre elementet har verdier i egendefinerte felt som du har lagt inn. De verdiene er den eneste kopien, og det finnes ingen angrefunksjon, så elementet arkiveres i stedet for å bli slettet. Du finner det under **Avansert → Arkivert** med alt du skrev, i behold.
+> OneUptime sletter aldri et element som inneholder noe du har skrevet: verdier i egendefinerte felt, en beskrivelse eller en relasjon du har lagt til via API-et. Det er den eneste kopien, og det finnes ingen angrefunksjon, så når elementets post slettes eller telemetrien stopper, arkiveres elementet i stedet. Du finner det under **Avansert → Arkivert** med alt du skrev, i behold, til du sletter det.
 
 ## Relasjoner og topologi
 

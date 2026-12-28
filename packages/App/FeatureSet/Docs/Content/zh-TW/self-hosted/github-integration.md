@@ -79,6 +79,8 @@ sequenceDiagram
 | Pull requests | Read and write | 建立和更新 pull request，並發布審查 |
 | Issues | Read and write | 發布應用程式的留言——**包括在 pull request 上**，GitHub 透過 issues API 處理 pull request 的對話 |
 | Checks | Read and write | 選用。讀取修正 pull request 的 CI 結果，並為每次正式環境審查新增一個檢查。設為 Read-only 時會讀取 CI 結果，但不新增檢查；沒有它，修正 pull request 的 CI 狀態會維持未驗證 |
+| Actions | Read-only | 選用。讀取修正 pull request 中失敗的 GitHub Actions 工作的日誌，以修復其 CI。沒有它，修復只會讀取失敗的檢查所回報的內容 |
+| Deployments | Read-only | 選用。接收每個 GitHub 部署的最終狀態，將其記錄為一次部署 |
 | Metadata | Read-only | 儲存庫的基本中繼資料（GitHub 要求） |
 
 **讓應用程式具備互動能力的是 Issues: Read and write。** 沒有它，提及會被接收，但應用程式嘗試回覆時會無聲失敗——GitHub 透過 issues API 提供 pull request 對話中的留言，因此應用程式寫出的每一則回覆都取決於這一項權限。請參閱 [在 GitHub 中使用 OneUptime](/docs/ai/github-app)。
@@ -91,19 +93,24 @@ OneUptime 使用兩組事件，它們負責不同的工作。
 
 **儲存庫同步**：`installation` 和 `installation_repositories`。GitHub App 會自動收到這些事件；它們讓已連接的儲存庫集合與應用程式的安裝範圍保持一致。
 
-**互動式應用程式**：這些事件必須明確訂閱，每一個都啟用一種把工作交給應用程式的特定方式：
+**互動式應用程式**：這些事件必須明確訂閱，每一個都啟用一項特定功能：
 
 | 事件 | 啟用的功能 |
 | --- | --- |
+| **Check run** | 修復 CI 失敗的修正 pull request：OneUptime 讀取失敗的檢查所回報的內容，並將修正推送到該 pull request 的分支，最多兩次。GitHub 只向擁有 **Checks** 權限的應用程式提供此事件 |
+| **Check suite** | 修正 pull request 的 CI 一結束就讀取其 CI 結果。GitHub 只向擁有 **Checks** 權限的應用程式提供此事件 |
+| **Deployment status** | 將每個結束的 GitHub 部署（`success`、`failure`、`error` 或 `inactive`）記錄到 [部署與變更](/docs/telemetry/change-events) 中。GitHub 只向擁有 **Deployments** 權限的應用程式提供此事件 |
 | **Issue comment** | 在 issue **和** pull request 上的 `@mention` 指令 |
 | **Issues** | 把 issue 指派給應用程式，以及儲存庫的觸發標籤 |
 | **Pull request** | 請應用程式進行審查，以及拉取請求開啟和變更時的正式環境審查 |
 | **Pull request review** | 已送出審查本文中的提及 |
 | **Pull request review comment** | diff 中行內留言裡的提及 |
+| **Release** | 將每個已發布的發行版連同其標籤、提交以及它提到的 pull request 記錄到 [部署與變更](/docs/telemetry/change-events) 中 |
+| **Workflow run** | 根據失敗工作的日誌，修復 GitHub Actions 工作流程失敗的修正 pull request。GitHub 只向擁有 **Actions** 權限的應用程式提供此事件 |
 
 如果一個都沒有訂閱，GitHub App 仍然會連接儲存庫，也仍然會從 OneUptime 建立修正 pull request——只是對在 GitHub 中寫下的任何內容都不會回應。這是「機器人不理我」最常見的原因。指令有哪些、誰可以使用，請參閱 [在 GitHub 中使用 OneUptime](/docs/ai/github-app)。
 
-其他事件（**Push**、**Workflow run**）會被確認後忽略；訂閱它們不會啟用通知或 CI/CD 自動化。
+其他事件（例如 **Push**）會被確認後忽略；訂閱它們不會啟用任何功能。
 
 ### 選擇應用程式可以安裝的位置
 
@@ -189,7 +196,7 @@ OneUptime 恢復執行後，**程式碼** 會顯示 **連接 GitHub**，而不�
 
 **如果應用程式已安裝在該帳號上**（為另一個專案安裝，或直接從 GitHub 安裝），再次安裝並不會連接它：GitHub 只會開啟該安裝的設定，而且不會把你送回來。請改為點選 **連接 GitHub** 下方的 **連接現有安裝**。你登入 GitHub 後，OneUptime 會連接你的 GitHub 帳號管理的安裝。如果它管理多個安裝，**程式碼** 會列出它們：選擇專案要使用其儲存庫的那個帳號。
 
-**誰可以連接。** 連接會把安裝中的儲存庫匯入專案，因此需要新增程式碼儲存庫的權限：**專案擁有者**、**專案管理員**、**專案成員**、**設定管理員**、**設定成員**，或擁有 **Create Code Repository** 的團隊。封鎖該權限的團隊會收回它。在 OneUptime Cloud 上，程式碼儲存庫需要 Growth 方案或更高方案。對其他人來說，卡片會被鎖定，並說明需要什麼。在 GitHub 上，安裝或連接應用程式的帳號必須管理該安裝：個人帳號的擁有者，或對該安裝可存取的每個儲存庫都有 admin 權限的人，組織的擁有者就有這種權限。只對其中某個儲存庫有讀取權限是不夠的。
+**誰可以連接。** 連接會把安裝中的儲存庫匯入專案，因此需要新增程式碼儲存庫的權限：**專案擁有者**、**專案管理員**、**專案成員**、**設定管理員**、**設定成員**、**程式碼管理員**、**程式碼成員**，或擁有 **Create Code Repository** 的團隊。封鎖該權限的團隊會收回它。在 OneUptime Cloud 上，程式碼儲存庫需要 Growth 方案或更高方案。對其他人來說，卡片會被鎖定，並說明需要什麼。在 GitHub 上，安裝或連接應用程式的帳號必須管理該安裝：個人帳號的擁有者，或對該安裝可存取的每個儲存庫都有 admin 權限的人，組織的擁有者就有這種權限。只對其中某個儲存庫有讀取權限是不夠的。
 
 **請在 15 分鐘內以同一個瀏覽器完成。** 連結只能在發起它的瀏覽器中使用一次，有效 15 分鐘。GitHub 把你送回時，OneUptime 會在匯入任何內容前再次檢查權限。
 

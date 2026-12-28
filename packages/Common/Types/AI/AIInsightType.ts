@@ -7,9 +7,10 @@
  */
 enum AIInsightType {
   /*
-   * A telemetry exception first seen within the last 24 hours that is
-   * already recurring (not resolved, not archived) — a brand-new failure
-   * mode in the code.
+   * A telemetry exception first seen within the last 48 hours that recurs
+   * and still occurs (not resolved, not archived): a new failure mode in the
+   * code. Of a service known for less than a day only a frequent one is
+   * told, as nobody can say yet what is new in it.
    */
   NewException = "NewException",
   /*
@@ -19,9 +20,9 @@ enum AIInsightType {
    */
   ExceptionSpike = "ExceptionSpike",
   /*
-   * The project's Error/Fatal log volume in the last hour spiked well above
-   * its average hourly rate over the prior 24 hours, attributed to the top
-   * contributing services.
+   * A service, a host or another resource wrote far more Error/Fatal lines in
+   * the last hour than its own hourly average of the 24 hours before. Told
+   * once some hours of its logs were seen.
    */
   ErrorLogSpike = "ErrorLogSpike",
   /*
@@ -48,6 +49,13 @@ enum AIInsightType {
    * types first seen in the version it shipped (ChangeImpact's thresholds).
    */
   DeployRegression = "DeployRegression",
+  /*
+   * A feature flag variant whose cohort regressed measurably against its
+   * baseline/control variant in span error rate, p99 latency, exception rate,
+   * or RUM error session rate (extracted from OpenTelemetry feature_flag.*
+   * attributes and span events).
+   */
+  FeatureFlagRegression = "FeatureFlagRegression",
   /*
    * Slow code: a function of a service's own code that takes a large share
    * of the service's time in its profiles, or whose share grew well beyond
@@ -139,6 +147,42 @@ enum AIInsightType {
    * every span.
    */
   MetricMissingRequestMetrics = "MetricMissingRequestMetrics",
+  /*
+   * A service, model, or operation whose AI/LLM bad-answer rate (Failed,
+   * Refused, Cut off, Empty, or failing gen_ai.evaluation.result) spiked
+   * sharply above its own baseline over OpenTelemetry gen_ai.* spans.
+   */
+  LlmBadAnswerSpike = "LlmBadAnswerSpike",
+  /*
+   * An AI/LLM agent service or conversation exhibiting repeated identical
+   * tool calls or a sharp spike in turns per conversation above baseline.
+   */
+  LlmToolLoop = "LlmToolLoop",
+  /*
+   * A service, model, or operation whose average AI/LLM USD cost or token
+   * usage per call or per conversation regressed sharply above its prior
+   * baseline or following a deploy.
+   */
+  LlmCostRegression = "LlmCostRegression",
+  /*
+   * A RUM application route where user frustration signals (rage clicks,
+   * dead clicks, error clicks, refresh rage, or custom frustration signals)
+   * jumped sharply above its 24-hour per-session baseline over the last hour
+   * or following a release.
+   */
+  RumFrustrationSpike = "RumFrustrationSpike",
+  /*
+   * A RUM application or route whose Core Web Vitals p75 (LCP, INP, or CLS)
+   * crossed into the Poor threshold or regressed significantly compared to
+   * its prior baseline.
+   */
+  RumWebVitalsRegression = "RumWebVitalsRegression",
+  /*
+   * A product analytics funnel step whose conversion rate dropped sharply
+   * compared to its prior baseline, optionally correlated with client errors,
+   * slow/failing network calls, or a recent release/deploy.
+   */
+  ProductFunnelDrop = "ProductFunnelDrop",
 }
 
 export default AIInsightType;

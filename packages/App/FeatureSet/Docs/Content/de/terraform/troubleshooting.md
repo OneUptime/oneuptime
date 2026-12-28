@@ -27,7 +27,7 @@ Suchen Sie die Meldung, die Terraform ausgegeben hat, oder das, was Sie beobacht
 | `with the same name already exists` | Geben Sie ihm einen Namen, den kein anderer Datensatz derselben Art hat, oder importieren Sie den Datensatz, der ihn hat: siehe [Namen, die schon ein anderer Datensatz hat](#namen-die-schon-ein-anderer-datensatz-hat) |
 | `already exists` für eine Domain oder einen Hostnamen | Geben Sie ihm einen Wert, den kein anderer Datensatz hat, oder importieren Sie den Datensatz, der ihn hat: siehe [Domains und Kennungen, die schon ein anderer Datensatz hat](#domains-und-kennungen-die-schon-ein-anderer-datensatz-hat) |
 | `Cannot import non-existent remote object` | Prüfen Sie die ID und die Berechtigungen des Schlüssels: siehe [Ressourcen importieren](/docs/terraform/importing-resources#fehlerbehebung) |
-| `Provider produced inconsistent result after apply` | Aktualisieren Sie den Provider: siehe [Inkonsistentes Ergebnis nach dem Apply](#inkonsistentes-ergebnis-nach-dem-apply) |
+| `Provider produced inconsistent result after apply` | Aktualisieren Sie den Provider, oder schreiben Sie den Wert so, wie OneUptime ihn speichert: siehe [Inkonsistentes Ergebnis nach dem Apply](#inkonsistentes-ergebnis-nach-dem-apply) |
 | Ein Plan legt eine Ressource an, die Sie nicht hinzugefügt haben | Der Schlüssel kann sie nicht mehr lesen, und OneUptime hat mit `404` geantwortet: Geben Sie dem Schlüssel den Lesezugriff zurück, dann importieren Sie die Ressource mit `terraform import`: siehe [Eine Ressource verlässt den State, und das nächste Apply legt sie erneut an](#eine-ressource-verlässt-den-state-und-das-nächste-apply-legt-sie-erneut-an) |
 | Eine `priority` oder `order` ändert sich nach dem Apply | Geben Sie jeder eine Nummer, die keine andere hat: siehe [Eine Priorität oder Reihenfolge, die wandert](#eine-priorität-oder-reihenfolge-die-wandert) |
 | `Invalid Configuration for Read-Only Attribute` | Entfernen Sie das Attribut aus der Konfiguration: siehe [Schreibgeschützte Attribute](#schreibgeschützte-attribute) |
@@ -134,10 +134,27 @@ Ein Wert, den nur ein archivierter Datensatz hat, etwa der Hostname eines archiv
 
 `Provider produced inconsistent result after apply` bedeutet, dass der Provider andere Werte zurückgegeben hat, als er geplant hatte. Ältere Provider taten das bei Werten, die der Server ermittelt: Standardwerte, die der Server in `monitor_steps` ergänzt, Zeitstempel, die der Server anders schrieb, umhüllte Werte wie `probe_version`, und Attribute, die der Server aktuell hält, etwa wann ein Monitor für eingehende Anfragen zuletzt seinen Heartbeat bekam. Sie lasen außerdem eine Dezimalzahl als null, wenn die API sie als Text schickte, sodass jedes Apply einer Farbregel für die Balken einer Statusseite an `uptime_percent_greater_than_or_equal_to` scheiterte. Aktuelle Provider behandeln all das: Zeitstempel werden als Zeitpunkte verglichen, Listen von Beschriftungen sind Mengen, Zahlen werden so zurückgelesen, wie Sie sie geschrieben haben, und ein Attribut, das Sie nicht gesetzt haben, behält seinen geplanten Wert, bis das nächste Aktualisieren den des Servers liest.
 
+Manche Werte speichert OneUptime außerdem in einer eigenen Schreibweise, etwa einen Link mit einem `/` hinter dem Host. Auch das hielten ältere Provider für einen anderen Wert. Ein aktueller Provider behält einen solchen Wert im State so, wie Ihre Konfiguration ihn schreibt, und plant erst dann eine Änderung, wenn OneUptime einen anderen hat.
+
 :::steps
 1. Aktualisieren Sie den Provider: Behalten Sie `version = "{{TERRAFORM_PROVIDER_VERSION}}"` in der Anforderung des Providers, und führen Sie `terraform init -upgrade` aus.
 2. Wenden Sie erneut an. Eine Ressource, die das gescheiterte Apply als tainted markiert hat, wird einmal ersetzt, und danach sind die Pläne leer. Um die Ressource stattdessen zu behalten, wie sie ist, heben Sie die Markierung zuerst über ihre Adresse auf: `terraform untaint oneuptime_status_page_history_chart_bar_color.operational`.
 :::
+
+Können Sie noch nicht aktualisieren, schreiben Sie den Wert so, wie OneUptime ihn speichert. Der Fehler zeigt ihn hinter `but now`:
+
+| Ressource | Attribut | Statt | Schreiben Sie |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+Jeder andere Link und jede andere E-Mail-Adresse wird genauso gespeichert.
 
 Scheitert ein aktueller Provider weiterhin so, melden Sie es unter [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues), mit der Version des Providers, dem Ressourcentyp, dem kleinsten `resource`-Block, der scheitert, und dem ganzen Fehler. Der Fehler nennt das Attribut, dessen Wert sich geändert hat, und das ist das Nützlichste, was Sie schicken können.
 

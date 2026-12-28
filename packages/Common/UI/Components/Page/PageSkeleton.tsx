@@ -1,4 +1,7 @@
-import { CARD_FRAME_CLASS_NAME, CARD_PADDING_CLASS_NAME } from "../Card/Card";
+import {
+  CARD_FRAME_CLASS_NAME,
+  CARD_PADDING_CLASS_NAME,
+} from "../Card/CardClasses";
 import { DETAIL_SKELETON_BAR_CLASS_NAME } from "../Detail/DetailSkeleton";
 import { ChartSkeletonBars } from "../Skeleton/ChartSkeleton";
 import { TableSkeletonBars } from "../Skeleton/TableSkeleton";

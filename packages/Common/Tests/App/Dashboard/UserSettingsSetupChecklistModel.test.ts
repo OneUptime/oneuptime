@@ -778,6 +778,61 @@ describe("setup checklist - paging rules", () => {
     );
   });
 
+  // Rules, none of which can page: "no rule" would be untrue (#18293).
+  test("says of severities whose rules cannot page that none works, and which channels are off", () => {
+    const detailWith: (
+      names: Array<string>,
+      extra: Partial<ReadinessCoverageCellWire>,
+    ) => string = (
+      names: Array<string>,
+      extra: Partial<ReadinessCoverageCellWire>,
+    ): string => {
+      const checklist: SetupChecklist = buildSetupChecklist(
+        makeInput({
+          readiness: makeReadiness({
+            status: "PartiallyReady",
+            coverage: [
+              ...names.map((name: string): ReadinessCoverageCellWire => {
+                return {
+                  ...makeCell({
+                    ruleType: NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
+                    severityId: name,
+                    severityName: name,
+                    hasRule: false,
+                  }),
+                  hasUnusableRule: name !== "Unruled",
+                  ...(name === "Unruled" ? {} : extra),
+                };
+              }),
+            ],
+          }),
+        }),
+      );
+      const step: SetupStep = findStep(checklist, "incident-rules")!;
+
+      expect(step.status).toBe(SetupStepStatus.Incomplete);
+
+      return step.detail;
+    };
+
+    expect(detailWith(["Sev1"], { channelsOff: ["SMS", "Call"] })).toBe(
+      "Sev1: no rule works now. Switched off: SMS, Phone call.",
+    );
+    // A push device that no longer receives: no channel is off.
+    expect(detailWith(["Sev1", "Sev2"], {})).toBe(
+      "Sev1, Sev2: no rule works now.",
+    );
+    expect(
+      detailWith(["Sev1", "Sev2", "Sev3", "Sev4"], { channelsOff: ["Push"] }),
+    ).toBe(
+      "Sev1, Sev2, Sev3, …: no rule works now. Switched off: Push notification.",
+    );
+    // Beside one with no rule at all: each said.
+    expect(detailWith(["Unruled", "Sev1"], { channelsOff: ["SMS"] })).toBe(
+      "Unruled has no rule. Sev1: no rule works now. Switched off: SMS.",
+    );
+  });
+
   /*
    * An opted-out cell is deliberate silence, which readiness treats as covered.
    * The checklist must agree, or it will nag somebody about a choice they made
@@ -898,6 +953,7 @@ describe("setup checklist - staying informed", () => {
     expect(step!.status).toBe(SetupStepStatus.Incomplete);
     expect(step!.importance).toBe(SetupStepImportance.Recommended);
     expect(step!.pageMap).toBe(PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS);
+    expect(step!.pageQuery).toEqual({ tab: "on-call" });
   });
 
   /*
@@ -966,6 +1022,79 @@ describe("setup checklist - staying informed", () => {
       "You switched on SMS and Call, but have no verified method there, so those updates are not sent.",
     );
     expect(step!.pageMap).toBe(PageMap.USER_SETTINGS_NOTIFICATION_METHODS);
+    expect(step!.pageQuery).toBeUndefined();
+  });
+
+  test.each([
+    ["Push", { tab: "push-notifications" }],
+    ["Webhook", { tab: "webhooks" }],
+    ["Slack", { tab: "workspace-apps" }],
+    ["Microsoft Teams", { tab: "workspace-apps" }],
+    ["Mattermost", { tab: "workspace-apps" }],
+  ])(
+    "deep-links deliverable-settings straight to the %s tab of Notification Methods",
+    (channel: string, expectedQuery: Record<string, string>) => {
+      const checklist: SetupChecklist = buildSetupChecklist(
+        makeInput({
+          deliverableSettings: {
+            isKnown: true,
+            undeliverableChannels: [channel],
+          },
+        }),
+      );
+
+      const step: SetupStep | undefined = findStep(
+        checklist,
+        "deliverable-settings",
+      );
+
+      expect(step!.pageMap).toBe(PageMap.USER_SETTINGS_NOTIFICATION_METHODS);
+      expect(step!.pageQuery).toEqual(expectedQuery);
+    },
+  );
+
+  test("deep-links verify-methods to the tab of the first unverified method when it is not on Direct Contact", () => {
+    const pushChecklist: SetupChecklist = buildSetupChecklist(
+      makeInput({
+        readiness: makeReadiness({
+          methods: [
+            {
+              methodId: "m-email",
+              methodType: "Email",
+              maskedIdentifier: "a***@example.com",
+              isVerified: true,
+            },
+            {
+              methodId: "m-push",
+              methodType: "Push",
+              maskedIdentifier: "iPhone",
+              isVerified: false,
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(findStep(pushChecklist, "verify-methods")!.pageQuery).toEqual({
+      tab: "push-notifications",
+    });
+
+    const smsChecklist: SetupChecklist = buildSetupChecklist(
+      makeInput({
+        readiness: makeReadiness({
+          methods: [
+            {
+              methodId: "m-sms",
+              methodType: "SMS",
+              maskedIdentifier: "+1***1234",
+              isVerified: false,
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(findStep(smsChecklist, "verify-methods")!.pageQuery).toBeUndefined();
   });
 
   test("is complete when every switched-on channel has a verified method", () => {

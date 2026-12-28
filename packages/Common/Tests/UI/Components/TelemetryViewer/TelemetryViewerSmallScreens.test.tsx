@@ -361,7 +361,7 @@ describe("the toolbar below md", () => {
     expect(toolbarButtons).toEqual([
       "Filters",
       "Saved views",
-      "Paused",
+      "Live",
       "Refresh",
     ]);
   });

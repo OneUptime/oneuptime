@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Planen | En pris pr. bruger pr. måned, faktureret månedligt eller årligt. Hver person i projektet er en plads. |
 | Telemetri | $0.10 pr. indtaget GB, med 15 dages opbevaring. Længere opbevaring koster mere, og opbevaring under 7 dage faktureres som 7 dage: se [Hvad opbevaring koster](/docs/telemetry/data-retention#hvad-opbevaring-koster). |
-| Session replays | $2 pr. GB, med 15 dages opbevaring. |
+| Session replays | $2 pr. GB, med 15 dages opbevaring. Kun på Growth-planen og højere planer: på en lavere plan optages intet, og intet faktureres. |
 | Aktive monitorer | $1 pr. monitor pr. måned. Enhver monitor undtagen en manuel er aktiv, også mens den er slået fra. |
 | SMS, opkald, WhatsApp og Telegram | Betales fra projektets saldo, efterhånden som hver besked sendes. |
 | OneUptime AI | Betales fra projektets AI-kreditter, medmindre den kører på din egen LLM-udbyder. |
@@ -65,6 +65,8 @@ Klik på **Gem ændringer**. En betalt plan faktureres fra det øjeblik, du skif
 
 API-nøgler virker kun på Growth-planen eller en højere plan, og under Scale-planen fjerner SCIM-forbindelser kun folk. En plan, der stopper dem, siger hvor mange, før du vælger den, og siden **Fakturering** viser **Ikke inkluderet i dette abonnement**, så længe de er stoppet. Intet slettes: de virker igen på en plan, der omfatter dem.
 
+Tilsidesættelser af opbevaring, der stadig er angivet, bliver ved med at gælde under Scale-planen, og telemetri faktureres for de dage, de angiver. Du kan [fjerne dem](/docs/telemetry/data-retention#når-abonnementet-eller-licensen-ikke-længere-omfatter-tilsidesættelser) på alle planer.
+
 > [!NOTE]
 > Har du købt OneUptime via en forhandler eller en cloud-markedsplads (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace eller Vercel Marketplace)? Siden **Fakturering** siger det. En forhandler skifter din plan for dig, og en markedsplads fakturerer projektets plan og forbrug på din cloud-regning.
 
@@ -92,7 +94,7 @@ Kortet **Virksomhedsoplysninger / faktureringsadresse** rummer det, dine faktura
 | Trin | Felter |
 | --- | --- |
 | **Faktureringsadresse** | **Virksomhedsoplysninger / faktureringsadresse**: virksomhedens juridiske navn, adresse og moms- eller skatte-ID. **Land**: dit faktureringsland. |
-| **Fakturaer** | **E-mail til økonomi/regnskab**: hvor fakturaer, kvitteringer og faktureringsbeskeder sendes hen, flere adresser adskilt af kommaer. **Send fakturaer via e-mail**: send hver faktura dertil, så snart den udstedes. |
+| **Fakturaer** | **E-mail til økonomi/regnskab**: hvor fakturaer, kvitteringer og faktureringsbeskeder sendes hen, flere adresser adskilt af kommaer. **Send fakturaer via e-mail**: send hver faktura dertil, så snart den udstedes, og fakturaen for en opfyldning, når den er betalt. |
 
 ## Fakturaer
 
@@ -113,7 +115,7 @@ Når din bank stadig behandler en betaling, siger OneUptime det: nogle banker er
 | **Dag** | Den dag, den blev sendt. |
 | **Tjeneste** | Tjenesten, eller værten, klyngen eller den anden ressource, der sendte den. |
 | **Indtaget data (i GB)** | Hvor meget der kom ind. |
-| **Dataopbevaring (i dage)** | Hvor længe den opbevares. |
+| **Dataopbevaring (i dage)** | Hvor længe den opbevares: gennemsnittet, når noget af den opbevares længere end resten. Hver post faktureres for de dage, den opbevares. |
 | **Samlede omkostninger** | Hvad den kostede, i amerikanske dollar. |
 
 En dags forbrug vises, når dagen er slut, senest omkring kl. 08:00 UTC dagen efter. Filtrér efter **Produkt**, **Dag** eller **Tjeneste** for at finde det, der er vokset.
@@ -171,6 +173,8 @@ I OneUptime Cloud kræver disse administrationsindstillinger en plan. En side, h
 | Tilsidesættelser af opbevaring | Scale |
 | Auditlogs | Enterprise |
 
+[Sessionsafspilning](/docs/telemetry/session-replay) og [Produktanalyse](/docs/rum/product-analytics) kræver også Growth-planen.
+
 ## Opsig planen
 
 For at holde op med at betale for pladser flytter du projektet til gratisplanen. Klik på **Skift til gratisplanen** på kortet **Opsig plan**: OneUptime fortæller, hvad gratisplanen stopper, og flytter projektet, når du klikker på **Skift til gratisplanen** igen. Det kræver en Projektejer eller **Manage Billing** og en betalingsmetode, som enhver planændring gør.
@@ -179,7 +183,7 @@ For at holde op med at betale for pladser flytter du projektet til gratisplanen.
 - **Forbrug faktureres stadig.** Betaling efter forbrug fortsætter på gratisplanen: den telemetri, dine tjenester sender, og hver monitor, der ikke er en manuel monitor. Stop med at sende telemetri, og slet de monitorer, du ikke længere har brug for, for også at stoppe de gebyrer.
 - **Spørgsmål til din regning?** Klik på **Kontakt support** på samme kort for at skrive til support@oneuptime.com.
 
-Når du sletter projektet, stopper al fakturering, og alt i det fjernes for altid: se [Slet projektet](/docs/configuration/project-settings#slet-projektet). Et projekt købt via en forhandler opsiges hos forhandleren, og et købt via en cloud-markedsplads på markedspladsen.
+Når du sletter projektet, stopper al fakturering, og alt i det fjernes for altid, telemetrien inden for et døgn: se [Slet projektet](/docs/configuration/project-settings#slet-projektet). Et projekt købt via en forhandler opsiges hos forhandleren, og et købt via en cloud-markedsplads på markedspladsen.
 
 ## Fejlfinding
 
@@ -189,6 +193,13 @@ Et projekt på Free-planen skal have en betalingsmetode, før det opretter aktiv
 
 :::details Et rødt banner siger, at der er ubetalte fakturaer
 Et projekt med ubetalte fakturaer bliver inaktivt og slettes, hvis de forbliver ubetalte. Åbn **Fakturaer**, og klik på **Betal faktura** på hver, der stadig er ubetalt.
+:::
+
+:::details Et rødt banner siger, at købet på en markedsplads er ophørt
+Købet på AWS Marketplace, Microsoft Marketplace eller Google Cloud Marketplace, der betalte for projektet, er blevet opsagt. Projektet er inaktivt: intet i det overvåges, og alt i det bevares. En Projektejer eller en person med **Manage Billing** kan fortsætte med det på to måder. Det virker igen med det samme, og det, projektet har brugt før, faktureres ikke igen.
+
+- **Betal med kort.** Tilføj en betalingsmetode på siden **Fakturering**, klik på **Betal med kort** på kortet **Aktuel plan**, vælg en plan, og klik på **Gem ændringer**. Planen faktureres på kortet fra da af.
+- **Køb OneUptime igen** på en af disse markedspladser, og vælg dette projekt, når du sætter købet op.
 :::
 
 :::details Skift plan åbner Add a Payment Method

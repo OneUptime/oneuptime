@@ -1,0 +1,1435 @@
+[
+ {
+  "name": "several apps and buffers, with a note",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "debug"
+  },
+  "lines": [
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Start proc com.shop.printer",
+    "attributes": {
+     "android.log.tag": "ActivityManager",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.251Z",
+    "severityNumber": 13,
+    "severityText": "Information",
+    "body": "Low on memory",
+    "attributes": {
+     "android.log.tag": "lowmemorykiller",
+     "process.pid": 1,
+     "thread.id": 2,
+     "android.log.buffer": "system"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:10.000Z",
+    "severityNumber": 17,
+    "severityText": "Information",
+    "body": "FATAL EXCEPTION: main\r\njava.lang.IllegalStateException: Printer offline\n\tat com.shop.printer.Main.onCreate(Main.kt:20)\n",
+    "attributes": {
+     "android.log.tag": "AndroidRuntime",
+     "process.pid": 43210,
+     "thread.id": 432109,
+     "android.log.buffer": "crash"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:11.007Z",
+    "severityNumber": 5,
+    "severityText": "Information",
+    "body": "Second line of main",
+    "attributes": {
+     "android.log.tag": "Zygote",
+     "process.pid": "7",
+     "thread.id": "7",
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:12.100Z",
+    "severityNumber": 1,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ 🔍",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:13.999Z",
+    "severityNumber": 21,
+    "severityText": "Information",
+    "body": "Fatal signal 11",
+    "attributes": {
+     "android.log.tag": "libc",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "crash"
+    }
+   }
+  ],
+  "added": [
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Debug and above, as logcat -v threadtime, times in UTC\n--------- beginning of main\n12-23 18:30:09.250  1201  1301 I ActivityManager: Start proc com.shop.printer\n--------- beginning of system\n12-23 18:30:09.251     1     2 W lowmemorykiller: Low on memory\n--------- beginning of crash\n12-23 18:30:10.000 43210 432109 E AndroidRuntime: FATAL EXCEPTION: main\n12-23 18:30:10.000 43210 432109 E AndroidRuntime: java.lang.IllegalStateException: Printer offline\n12-23 18:30:10.000 43210 432109 E AndroidRuntime: \tat com.shop.printer.Main.onCreate(Main.kt:20)\n12-23 18:30:10.000 43210 432109 E AndroidRuntime: \n12-23 18:30:11.007     7     7 D Zygote  : Second line of main\n12-23 18:30:12.100  1201  1301 V Kiosk   : Ünïcödé ✓ 🔍\n12-23 18:30:13.999  1201  1301 F libc    : Fatal signal 11\n",
+   "lineCount": 6,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "without a note",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "minimumLevel": "debug"
+  },
+  "lines": [
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Start proc com.shop.printer",
+    "attributes": {
+     "android.log.tag": "ActivityManager",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.251Z",
+    "severityNumber": 13,
+    "severityText": "Information",
+    "body": "Low on memory",
+    "attributes": {
+     "android.log.tag": "lowmemorykiller",
+     "process.pid": 1,
+     "thread.id": 2,
+     "android.log.buffer": "system"
+    }
+   }
+  ],
+  "added": [
+   true,
+   true
+  ],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Debug and above, as logcat -v threadtime, times in UTC\n--------- beginning of main\n12-23 18:30:09.250  1201  1301 I ActivityManager: Start proc com.shop.printer\n--------- beginning of system\n12-23 18:30:09.251     1     2 W lowmemorykiller: Low on memory\n",
+   "lineCount": 2,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "no lines yet",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "debug"
+  },
+  "lines": [],
+  "added": [],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Debug and above, as logcat -v threadtime, times in UTC\n--------- OneUptime: no lines from this session yet.\n",
+   "lineCount": 0,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "nothing known but its device",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "kiosk"
+  },
+  "lines": [
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Start proc com.shop.printer",
+    "attributes": {
+     "android.log.tag": "ActivityManager",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   }
+  ],
+  "added": [
+   true
+  ],
+  "node": {
+   "fileName": "kiosk-log-session.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on kiosk\n--------- Info and above, as logcat -v threadtime, times in UTC\n--------- beginning of main\n12-23 18:30:09.250  1201  1301 I ActivityManager: Start proc com.shop.printer\n",
+   "lineCount": 1,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "every level a session may ask for, and one it may not",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "verbose"
+  },
+  "lines": [],
+  "added": [],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Verbose and above, as logcat -v threadtime, times in UTC\n--------- OneUptime: no lines from this session yet.\n",
+   "lineCount": 0,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "the quietest level",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "info"
+  },
+  "lines": [],
+  "added": [],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Info and above, as logcat -v threadtime, times in UTC\n--------- OneUptime: no lines from this session yet.\n",
+   "lineCount": 0,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "a level nobody knows",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "error"
+  },
+  "lines": [],
+  "added": [],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Info and above, as logcat -v threadtime, times in UTC\n--------- OneUptime: no lines from this session yet.\n",
+   "lineCount": 0,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "names that would start a line of their own",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "kiosk\n12-23 00:00:00.000     1     1 E fake: injected",
+   "requestedBy": " Dana \t Reyes ",
+   "note": "first\r\n\r\nsecond"
+  },
+  "lines": [],
+  "added": [],
+  "node": {
+   "fileName": "kiosk-12-23-00-00-00.000-1-1-E-fake-injected-log-session.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on kiosk 12-23 00:00:00.000 1 1 E fake: injected, requested by Dana Reyes\n--------- Note: first second\n--------- Info and above, as logcat -v threadtime, times in UTC\n--------- OneUptime: no lines from this session yet.\n",
+   "lineCount": 0,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "a device's name that is no file name",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "Store 0412 / Kiosk #2 (front)",
+   "requestedAt": "2026-01-09T09:05:59.999Z"
+  },
+  "lines": [],
+  "added": [],
+  "node": {
+   "fileName": "Store-0412-Kiosk-2-front-log-session-2026-01-09-09-05.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on Store 0412 / Kiosk #2 (front) on 2026-01-09 09:05 UTC\n--------- Info and above, as logcat -v threadtime, times in UTC\n--------- OneUptime: no lines from this session yet.\n",
+   "lineCount": 0,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "a name of dots",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "../.."
+  },
+  "lines": [],
+  "added": [],
+  "node": {
+   "fileName": "device-log-session.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on ../..\n--------- Info and above, as logcat -v threadtime, times in UTC\n--------- OneUptime: no lines from this session yet.\n",
+   "lineCount": 0,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "a name of other letters",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "Kasse 3 Größe Ü",
+   "requestedAt": "2026-01-09T09:05:59.999Z"
+  },
+  "lines": [],
+  "added": [],
+  "node": {
+   "fileName": "Kasse-3-Gr-e-log-session-2026-01-09-09-05.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on Kasse 3 Größe Ü on 2026-01-09 09:05 UTC\n--------- Info and above, as logcat -v threadtime, times in UTC\n--------- OneUptime: no lines from this session yet.\n",
+   "lineCount": 0,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "a name longer than a file's",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "-.front-desk-front-desk-front-desk-front-desk-front-desk-front-desk-front-desk-front-desk-front-desk-"
+  },
+  "lines": [],
+  "added": [],
+  "node": {
+   "fileName": "front-desk-front-desk-front-desk-front-desk-front-desk-front-log-session.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on -.front-desk-front-desk-front-desk-front-desk-front-desk-front-desk-front-desk-front-desk-front-desk-\n--------- Info and above, as logcat -v threadtime, times in UTC\n--------- OneUptime: no lines from this session yet.\n",
+   "lineCount": 0,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "levels by number and by word",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "debug"
+  },
+  "lines": [
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 1,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 4,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 5,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 8,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 9,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 12,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 13,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 16,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 17,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 20,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 21,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 24,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 25,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": "13",
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": null,
+    "severityText": "Error",
+    "body": "by number",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "Trace",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "verbose",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "Debug",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "Information",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "INFO",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "Warning",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "WARN",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "Error",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "Fatal",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "assert",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "Unspecified",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": " error ",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": "",
+    "body": "by word",
+    "attributes": {}
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "severityNumber": 0,
+    "severityText": null,
+    "body": "by word",
+    "attributes": {}
+   }
+  ],
+  "added": [
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Debug and above, as logcat -v threadtime, times in UTC\n12-23 18:30:09.250     0     0 E         : by number\n12-23 18:30:09.250     0     0 V         : by number\n12-23 18:30:09.250     0     0 V         : by number\n12-23 18:30:09.250     0     0 D         : by number\n12-23 18:30:09.250     0     0 D         : by number\n12-23 18:30:09.250     0     0 I         : by number\n12-23 18:30:09.250     0     0 I         : by number\n12-23 18:30:09.250     0     0 W         : by number\n12-23 18:30:09.250     0     0 W         : by number\n12-23 18:30:09.250     0     0 E         : by number\n12-23 18:30:09.250     0     0 E         : by number\n12-23 18:30:09.250     0     0 F         : by number\n12-23 18:30:09.250     0     0 F         : by number\n12-23 18:30:09.250     0     0 E         : by number\n12-23 18:30:09.250     0     0 W         : by number\n12-23 18:30:09.250     0     0 E         : by number\n12-23 18:30:09.250     0     0 V         : by word\n12-23 18:30:09.250     0     0 V         : by word\n12-23 18:30:09.250     0     0 D         : by word\n12-23 18:30:09.250     0     0 I         : by word\n12-23 18:30:09.250     0     0 I         : by word\n12-23 18:30:09.250     0     0 W         : by word\n12-23 18:30:09.250     0     0 W         : by word\n12-23 18:30:09.250     0     0 E         : by word\n12-23 18:30:09.250     0     0 F         : by word\n12-23 18:30:09.250     0     0 F         : by word\n12-23 18:30:09.250     0     0 I         : by word\n12-23 18:30:09.250     0     0 E         : by word\n12-23 18:30:09.250     0     0 I         : by word\n12-23 18:30:09.250     0     0 I         : by word\n",
+   "lineCount": 30,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "what a line lacks",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "debug"
+  },
+  "lines": [
+   {
+    "time": "2026-12-23T18:30:09.250Z"
+   },
+   {
+    "body": "no time"
+   },
+   {
+    "time": "not a time",
+    "body": "no time"
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "body": "",
+    "attributes": {
+     "process.pid": "12abc",
+     "thread.id": "x",
+     "android.log.tag": 7,
+     "android.log.buffer": "  "
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.250Z",
+    "body": "a tag of eight",
+    "attributes": {
+     "android.log.tag": "Größe✓",
+     "android.log.buffer": " radio "
+    }
+   }
+  ],
+  "added": [
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Debug and above, as logcat -v threadtime, times in UTC\n12-23 18:30:09.250     0     0 I         : \n12-23 18:30:09.250    12     0 I         : \n--------- beginning of radio\n12-23 18:30:09.250     0     0 I Größe✓  : a tag of eight\n",
+   "lineCount": 3,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "more lines than a file holds",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "debug"
+  },
+  "lines": [
+   {
+    "time": "2026-12-23T18:30:09.000Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 0",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.001Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 1",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.002Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 2",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.003Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 3",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.004Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 4",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   }
+  ],
+  "limits": {
+   "maxLines": 3
+  },
+  "total": 254331,
+  "added": [
+   true,
+   true,
+   true,
+   false,
+   false
+  ],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Debug and above, as logcat -v threadtime, times in UTC\n--------- beginning of main\n12-23 18:30:09.000  1201  1301 I Kiosk   : line 0\n12-23 18:30:09.001  1201  1301 I Kiosk   : line 1\n12-23 18:30:09.002  1201  1301 I Kiosk   : line 2\n--------- OneUptime: the first 3 lines of 254331. A file holds at most 3 lines and 32 MB; read the rest in Logs.\n",
+   "lineCount": 3,
+   "isTruncated": true
+  }
+ },
+ {
+  "name": "as many lines as a file holds",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "debug"
+  },
+  "lines": [
+   {
+    "time": "2026-12-23T18:30:09.000Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 0",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.001Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 1",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.002Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 2",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   }
+  ],
+  "limits": {
+   "maxLines": 3
+  },
+  "total": 3,
+  "added": [
+   true,
+   true,
+   true
+  ],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Debug and above, as logcat -v threadtime, times in UTC\n--------- beginning of main\n12-23 18:30:09.000  1201  1301 I Kiosk   : line 0\n12-23 18:30:09.001  1201  1301 I Kiosk   : line 1\n12-23 18:30:09.002  1201  1301 I Kiosk   : line 2\n",
+   "lineCount": 3,
+   "isTruncated": false
+  }
+ },
+ {
+  "name": "more than a file holds, and nobody knows how many",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "debug"
+  },
+  "lines": [
+   {
+    "time": "2026-12-23T18:30:09.000Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 0",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.001Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 1",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.002Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 2",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.003Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 3",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.004Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "line 4",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   }
+  ],
+  "limits": {
+   "maxLines": 3
+  },
+  "added": [
+   true,
+   true,
+   true,
+   false,
+   false
+  ],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Debug and above, as logcat -v threadtime, times in UTC\n--------- beginning of main\n12-23 18:30:09.000  1201  1301 I Kiosk   : line 0\n12-23 18:30:09.001  1201  1301 I Kiosk   : line 1\n12-23 18:30:09.002  1201  1301 I Kiosk   : line 2\n--------- OneUptime: the first 3 lines. A file holds at most 3 lines and 32 MB; read the rest in Logs.\n",
+   "lineCount": 3,
+   "isTruncated": true
+  }
+ },
+ {
+  "name": "more bytes than a file holds",
+  "header": {
+   "sessionId": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+   "deviceName": "pixel-7-front-desk",
+   "requestedBy": "Dana Reyes",
+   "requestedAt": "2026-12-23T18:29:41.000Z",
+   "note": "Why does the printer app stop after 6pm?",
+   "minimumLevel": "debug"
+  },
+  "lines": [
+   {
+    "time": "2026-12-23T18:30:09.000Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.001Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.002Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.003Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.004Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.005Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.006Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.007Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.008Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.009Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.010Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.011Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.012Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.013Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.014Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.015Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.016Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.017Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.018Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.019Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.020Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.021Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.022Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.023Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.024Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.025Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.026Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.027Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.028Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.029Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.030Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.031Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.032Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.033Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.034Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.035Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.036Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.037Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.038Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   },
+   {
+    "time": "2026-12-23T18:30:09.039Z",
+    "severityNumber": 9,
+    "severityText": "Information",
+    "body": "Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ ",
+    "attributes": {
+     "android.log.tag": "Kiosk",
+     "process.pid": 1201,
+     "thread.id": 1301,
+     "android.log.buffer": "main"
+    }
+   }
+  ],
+  "limits": {
+   "maxBytes": 1024
+  },
+  "total": 500,
+  "added": [
+   true,
+   true,
+   true,
+   true,
+   true,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false
+  ],
+  "node": {
+   "fileName": "pixel-7-front-desk-log-session-2026-12-23-18-29.txt",
+   "content": "--------- OneUptime log session 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f on pixel-7-front-desk, requested by Dana Reyes on 2026-12-23 18:29 UTC\n--------- Note: Why does the printer app stop after 6pm?\n--------- Debug and above, as logcat -v threadtime, times in UTC\n--------- beginning of main\n12-23 18:30:09.000  1201  1301 I Kiosk   : Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ \n12-23 18:30:09.001  1201  1301 I Kiosk   : Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ \n12-23 18:30:09.002  1201  1301 I Kiosk   : Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ \n12-23 18:30:09.003  1201  1301 I Kiosk   : Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ \n12-23 18:30:09.004  1201  1301 I Kiosk   : Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ Ünïcödé ✓ \n--------- OneUptime: the first 5 lines of 500. A file holds at most 100000 lines and 0 MB; read the rest in Logs.\n",
+   "lineCount": 5,
+   "isTruncated": true
+  }
+ }
+]

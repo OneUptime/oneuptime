@@ -101,6 +101,7 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import TraceRow from "./TraceRow";
+import TraceListHeader from "./TraceListHeader";
 import SpanDetailsPanel from "./SpanDetailsPanel";
 import TelemetrySavedViewsControl from "../Telemetry/TelemetrySavedViewsControl";
 import TelemetryFirstStepsEmptyState from "../Telemetry/TelemetryFirstStepsEmptyState";
@@ -118,6 +119,19 @@ import {
   SavedViewFilterTuple,
 } from "Common/Utils/Telemetry/SavedViewFilters";
 import TraceSavedView from "Common/Models/DatabaseModels/TraceSavedView";
+import {
+  DEFAULT_TRACE_SORT_FIELD,
+  DEFAULT_TRACE_SORT_ORDER,
+  TraceSortField,
+  TraceSortState,
+  buildTraceSortUrlParams,
+  getNextTraceSort,
+  isDefaultTraceSort,
+  readTraceSortFromSavedView,
+  readTraceSortFromUrl,
+  toSpanApiSort,
+  toTraceSortSavedViewFields,
+} from "Common/Types/Telemetry/TraceSort";
 import TelemetrySavedViewState from "Common/Types/Telemetry/TelemetrySavedViewState";
 import Search from "Common/Types/BaseDatabase/Search";
 import TracesAnalyticsView, {
@@ -141,6 +155,7 @@ import {
 import SpanUtil from "../../Utils/SpanUtil";
 import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRange";
 import escapeRegExp from "Common/Utils/RegExpEscape";
+import { addToOwnList } from "Common/Utils/LookupTable";
 import { buildUrlScopeOverrides } from "../../Utils/InitialSavedView";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -196,6 +211,7 @@ import {
   getTraceChipFacetKey,
   getTraceChosenFacetKeys,
   hasTraceDurationFilter,
+  hasTraceExclusionsOfTheListAlone,
   isTraceFieldOfFacet,
   parseTraceSearch,
   readTraceExclusions,
@@ -215,10 +231,9 @@ import { isExcludeFacetKey } from "Common/Types/Telemetry/FacetExcludeKey";
 import {
   FacetCountAnswer,
   FacetCountRequestPart,
-  mergeFacetCountAnswers,
   planFacetCountRequests,
-  readFacetCountAnswer,
 } from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
+import { askFacetCounts } from "Common/UI/Components/TelemetryViewer/FacetCountRequests";
 import { shouldAdoptTimeRangeOverride } from "../../Utils/SharedTelemetryTimeCursor";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import {
@@ -503,6 +518,8 @@ interface InitialUrlState {
   timeRange: RangeStartAndEndDateTime;
   page: number;
   pageSize: number;
+  sortField: TraceSortField;
+  sortOrder: SortOrder;
   viewMode: "spans" | "analytics";
   // Which spans the list shows: Entry (the default), Root or All spans.
   spanType: TraceSpanType;
@@ -607,6 +624,12 @@ function readInitialUrlState(defaultSpanType: TraceSpanType): InitialUrlState {
       ? Math.max(1, parseInt(pageSizeRaw, 10))
       : DEFAULT_PAGE_SIZE;
 
+  const initialSort: TraceSortState = readTraceSortFromUrl(
+    (name: string): string | null => {
+      return params.get(name);
+    },
+  );
+
   const viewMode: "spans" | "analytics" =
     params.get("view") === "analytics" ? "analytics" : "spans";
 
@@ -641,6 +664,8 @@ function readInitialUrlState(defaultSpanType: TraceSpanType): InitialUrlState {
     timeRange,
     page,
     pageSize,
+    sortField: initialSort.field,
+    sortOrder: initialSort.order,
     viewMode,
     spanType,
     savedViewId,
@@ -863,6 +888,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           },
         page: 1,
         pageSize: props.limit || DEFAULT_PAGE_SIZE,
+        sortField: DEFAULT_TRACE_SORT_FIELD,
+        sortOrder: DEFAULT_TRACE_SORT_ORDER,
         viewMode: "spans",
         // Host scope may pin it; a snapshot otherwise shows every span it matched.
         spanType: spanScope.rootOnly ? TraceSpanType.Root : defaultSpanType,
@@ -928,6 +955,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   const [resultTotalRefreshKey, setResultTotalRefreshKey] = useState<number>(0);
   const [page, setPage] = useState<number>(initialUrlState.page);
   const [pageSize, setPageSize] = useState<number>(initialUrlState.pageSize);
+  const [sortField, setSortField] = useState<TraceSortField>(
+    initialUrlState.sortField,
+  );
+  const [sortOrder, setSortOrder] = useState<SortOrder>(
+    initialUrlState.sortOrder,
+  );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   /*
@@ -1115,6 +1148,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
    * load at all: the sidebar says so instead of "No values" or zeros.
    */
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
+  const [sampledFacets, setSampledFacets] = useState<Record<string, number>>(
+    {},
+  );
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -1130,9 +1167,43 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   >({});
 
   const [isLive, setIsLive] = useState<boolean>(false);
+  const [isScrollAutoPaused, setIsScrollAutoPaused] = useState<boolean>(false);
+  const [liveResumeOverride, setLiveResumeOverride] = useState<boolean>(false);
+  const [lastLiveUpdatedAt, setLastLiveUpdatedAt] = useState<Date | null>(null);
 
   // spanId of the row whose inline detail panel is open (null = all collapsed).
   const [expandedSpanId, setExpandedSpanId] = useState<string | null>(null);
+  const [pinnedExpandedSpan, setPinnedExpandedSpan] = useState<Span | null>(
+    null,
+  );
+
+  const isInspectingSpan: boolean = expandedSpanId !== null;
+  const isLiveAutoPaused: boolean =
+    isLive && !liveResumeOverride && (isInspectingSpan || isScrollAutoPaused);
+
+  useEffect(() => {
+    if (!isInspectingSpan && !isScrollAutoPaused && liveResumeOverride) {
+      setLiveResumeOverride(false);
+    }
+  }, [isInspectingSpan, isScrollAutoPaused, liveResumeOverride]);
+
+  /*
+   * Keep the pinned expanded span synced when it is still in the visible list,
+   * and keep it mounted if a live refresh pushes the row off page 1 so the
+   * details panel never slams shut mid-read.
+   */
+  useEffect(() => {
+    if (!expandedSpanId) {
+      setPinnedExpandedSpan(null);
+      return;
+    }
+    const matchingSpan: Span | undefined = spans.find((span: Span): boolean => {
+      return (span.spanId?.toString() || "") === expandedSpanId;
+    });
+    if (matchingSpan) {
+      setPinnedExpandedSpan(matchingSpan);
+    }
+  }, [spans, expandedSpanId]);
 
   // Telemetry attribute state for attribute-based search
   const [telemetryAttributes, setTelemetryAttributes] = useState<Array<string>>(
@@ -1217,10 +1288,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
      * The host's stored span scope, written BEFORE the user's filters so a
      * facet click or a typed token on the same column narrows within it
      * rather than being overwritten by it — the same precedence
-     * `props.primaryEntityId` has always had. `attributes` is the documented
-     * exception: it rides compileTraceAttributeFilters' `scope`, which owns
-     * its keys outright. `entityKeys` is merged after the facets, with the
-     * entityKeysFilter prop.
+     * `props.primaryEntityId` has always had. `attributes` rides
+     * compileTraceAttributeFilters' `scope`, where the user's filters on the
+     * same attribute join it. `entityKeys` is merged after the facets, with
+     * the entityKeysFilter prop.
      */
     for (const [key, value] of Object.entries(spanScope.passthrough)) {
       (query as Record<string, unknown>)[key] = value;
@@ -1342,16 +1413,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         const attrKey: string = filter.facetKey.substring(
           ATTRIBUTE_CHIP_PREFIX.length,
         );
-        if (!attributeChipValues[attrKey]) {
-          attributeChipValues[attrKey] = [];
-        }
-        attributeChipValues[attrKey]!.push(filter.value);
+        addToOwnList(attributeChipValues, attrKey, filter.value);
         continue;
       }
-      if (!facetGroups[filter.facetKey]) {
-        facetGroups[filter.facetKey] = [];
-      }
-      facetGroups[filter.facetKey]!.push(filter.value);
+      addToOwnList(facetGroups, filter.facetKey, filter.value);
     }
 
     /*
@@ -1558,20 +1623,18 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         parsed: parsed.attributeFilters,
         legacyContainsChips: attributeSearchChips,
         scope: { ...(props.attributeFilters || {}), ...spanScope.attributes },
+        /*
+         * Attribute filters the scope reader could not model ride the LIST
+         * only: the analytics compiler understands more value shapes than the
+         * aggregation payload does, and a narrower list with a hint beats a
+         * list that quietly shows spans the monitor never matched. The
+         * widening of the chart is reported through spanScope.notCarried.
+         */
+        listOnlyScope: spanScope.attributesPassthrough,
       });
-    /*
-     * Attribute filters the scope reader could not model ride the LIST only:
-     * the analytics compiler understands more value shapes than the
-     * aggregation payload does, and a narrower list with a hint beats a list
-     * that quietly shows spans the monitor never matched. The widening of the
-     * chart is reported through spanScope.notCarried.
-     */
-    const queryAttributes: Record<string, unknown> = {
-      ...spanScope.attributesPassthrough,
-      ...attributeFilters.queryAttributes,
-    };
-    if (Object.keys(queryAttributes).length > 0) {
-      (query as Record<string, unknown>)["attributes"] = queryAttributes;
+    if (Object.keys(attributeFilters.queryAttributes).length > 0) {
+      (query as Record<string, unknown>)["attributes"] =
+        attributeFilters.queryAttributes;
     }
 
     const scopedEntityKeys: Array<string> = [
@@ -1684,6 +1747,16 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     if (pageSize !== DEFAULT_PAGE_SIZE) {
       params.set("pageSize", String(pageSize));
     }
+    const sortParams: Dictionary<string | null> = buildTraceSortUrlParams({
+      field: sortField,
+      order: sortOrder,
+    });
+    for (const name of Object.keys(sortParams)) {
+      const value: string | null = sortParams[name] ?? null;
+      if (value) {
+        params.set(name, value);
+      }
+    }
     if (viewMode === "analytics") {
       params.set("view", "analytics");
     }
@@ -1711,6 +1784,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     timeRange,
     page,
     pageSize,
+    sortField,
+    sortOrder,
     viewMode,
     spanType,
     defaultSpanType,
@@ -1786,11 +1861,20 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   const histogramRequestSeqRef: React.MutableRefObject<number> =
     useRef<number>(0);
 
+  const histogramInFlightRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   // Fetch spans list
   const fetchSpans: (options?: {
     skipLoadingState?: boolean;
+    refreshLiveWindow?: boolean;
   }) => Promise<void> = useCallback(
-    async (options: { skipLoadingState?: boolean } = {}) => {
+    async (
+      options: {
+        skipLoadingState?: boolean;
+        refreshLiveWindow?: boolean;
+      } = {},
+    ) => {
       // Analytics mode hides the list — skip the fetch until switched back.
       if (viewMode === "analytics") {
         return;
@@ -1806,17 +1890,28 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       }
       setError("");
       const skip: number = (page - 1) * pageSize;
+      const effectiveQuery: Query<Span> =
+        options.refreshLiveWindow && timeRange.range !== TimeRange.CUSTOM
+          ? ((): Query<Span> => {
+              const liveRange: InBetween<Date> =
+                RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+              return {
+                ...baseQuery,
+                startTime: new InBetween<Date>(
+                  liveRange.startValue,
+                  liveRange.endValue,
+                ),
+              };
+            })()
+          : baseQuery;
       try {
         const result: ListResult<Span> = await AnalyticsModelAPI.getList<Span>({
           modelType: Span,
-          query: baseQuery,
+          query: effectiveQuery,
           limit: pageSize,
           skip: skip,
           select: listSelect,
-          sort: { startTime: SortOrder.Descending } as Record<
-            string,
-            SortOrder
-          >,
+          sort: toSpanApiSort({ field: sortField, order: sortOrder }),
           requestOptions: {},
         });
         if (isSuperseded()) {
@@ -1825,8 +1920,11 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         setSpans(result.data);
         setTotalCount(result.count);
         setListError(undefined);
+        if (options.skipLoadingState) {
+          setLastLiveUpdatedAt(new Date());
+        }
         setListAnswer({
-          query: baseQuery,
+          query: effectiveQuery,
           page: {
             rowCount: result.data.length,
             skip: skip,
@@ -1857,7 +1955,16 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         }
       }
     },
-    [baseQuery, page, pageSize, listSelect, viewMode],
+    [
+      baseQuery,
+      page,
+      pageSize,
+      sortField,
+      sortOrder,
+      listSelect,
+      viewMode,
+      timeRange,
+    ],
   );
 
   /*
@@ -1935,16 +2042,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
             const attrKey: string = filter.facetKey.substring(
               ATTRIBUTE_CHIP_PREFIX.length,
             );
-            if (!attributeChipValues[attrKey]) {
-              attributeChipValues[attrKey] = [];
-            }
-            attributeChipValues[attrKey]!.push(filter.value);
+            addToOwnList(attributeChipValues, attrKey, filter.value);
             continue;
           }
-          if (!groups[filter.facetKey]) {
-            groups[filter.facetKey] = [];
-          }
-          groups[filter.facetKey]!.push(filter.value);
+          addToOwnList(groups, filter.facetKey, filter.value);
         }
 
         const parsed: ParsedTraceSearch = parseTraceSearch(submittedSearch);
@@ -1955,10 +2056,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           if (omitFacetKey && isTraceFieldOfFacet(key, omitFacetKey)) {
             continue;
           }
-          if (!groups[key]) {
-            groups[key] = [];
-          }
-          groups[key]!.push(...fieldFilters[key]!);
+          addToOwnList(groups, key, ...fieldFilters[key]!);
         }
 
         /*
@@ -2348,28 +2446,6 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       return facetsPayload;
     };
 
-    const facetsAnswer: () => Promise<FacetCountAnswer> =
-      async (): Promise<FacetCountAnswer> => {
-        const responses: Array<HTTPResponse<JSONObject>> = await Promise.all(
-          facetParts.map(
-            (
-              part: FacetCountRequestPart,
-            ): Promise<HTTPResponse<JSONObject>> => {
-              return postApi("/telemetry/traces/facets", facetsPayloadOf(part));
-            },
-          ),
-        );
-
-        return mergeFacetCountAnswers(
-          facetParts,
-          responses.map(
-            (response: HTTPResponse<JSONObject>): FacetCountAnswer => {
-              return readFacetCountAnswer(response.data);
-            },
-          ),
-        );
-      };
-
     const [histogramResult, facetsResult] = await Promise.allSettled([
       postApi(
         isLatencyChart
@@ -2377,7 +2453,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           : "/telemetry/traces/histogram",
         histogramPayload,
       ),
-      facetsAnswer(),
+      askFacetCounts(
+        facetParts,
+        (part: FacetCountRequestPart): Promise<HTTPResponse<JSONObject>> => {
+          return postApi("/telemetry/traces/facets", facetsPayloadOf(part));
+        },
+      ),
     ]);
 
     // A newer window or filter asked again meanwhile: its answer wins.
@@ -2422,8 +2503,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     }
 
     if (facetsResult.status === "fulfilled") {
-      const facetsRaw: Record<string, Array<FacetValue>> = facetsResult.value
-        .facets;
+      const answer: FacetCountAnswer = facetsResult.value;
+      const facetsRaw: Record<string, Array<FacetValue>> = answer.facets;
 
       /*
        * statusCode values come back as numeric strings from ClickHouse — map
@@ -2468,18 +2549,26 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       setFacetData(mappedFacets);
 
       // The server names isEntrySpan / isRootSpan; the sidebar, Span Type.
-      const stopped: Array<string> = facetsResult.value.timedOutFacets;
+      const inSidebar: (facetKey: string) => string = (
+        facetKey: string,
+      ): string => {
+        return facetKey === "isRootSpan" || facetKey === "isEntrySpan"
+          ? SPAN_TYPE_FACET_KEY
+          : facetKey;
+      };
       setTimedOutFacets(
-        Array.from(
-          new Set<string>(
-            stopped.map((facetKey: string): string => {
-              return facetKey === "isRootSpan" || facetKey === "isEntrySpan"
-                ? SPAN_TYPE_FACET_KEY
-                : facetKey;
-            }),
+        Array.from(new Set<string>(answer.timedOutFacets.map(inSidebar))),
+      );
+      setFailedFacets(
+        Object.fromEntries(
+          Object.entries(answer.failedFacets || {}).map(
+            ([facetKey, reason]: [string, string]): [string, string] => {
+              return [inSidebar(facetKey), reason];
+            },
           ),
         ),
       );
+      setSampledFacets(answer.sampledFacets || {});
       setFacetError(undefined);
     } else {
       /*
@@ -2491,6 +2580,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         [SPAN_TYPE_FACET_KEY]: buildTraceSpanTypeFacetValues({}),
       });
       setTimedOutFacets([SPAN_TYPE_FACET_KEY]);
+      setFailedFacets({});
+      setSampledFacets({});
       setFacetError(TelemetryLoadErrorUtil.fromError(facetsResult.reason));
     }
 
@@ -2506,6 +2597,86 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     viewMode,
   ]);
 
+  // Silently refresh histogram during live polls without showing loading skeletons
+  const refreshHistogramSilent: () => Promise<void> = useCallback(async () => {
+    if (viewMode === "analytics" || histogramInFlightRef.current) {
+      return;
+    }
+
+    const startingSeq: number = histogramRequestSeqRef.current;
+    histogramInFlightRef.current = true;
+
+    const dateRange: InBetween<Date> =
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+    const bucketSizeInMinutes: number = computeBucketSizeInMinutes(
+      dateRange.startValue,
+      dateRange.endValue,
+    );
+    const isLatencyChart: boolean = chartMetric !== "count";
+    const histogramTimezone: Timezone | undefined =
+      getHistogramRequestTimezone();
+
+    const baseLivePayload: JSONObject = {
+      ...aggregationRequest,
+      ...(timeRange.range !== TimeRange.CUSTOM
+        ? {
+            startTime: dateRange.startValue.toISOString(),
+            endTime: dateRange.endValue.toISOString(),
+          }
+        : {}),
+      bucketSizeInMinutes,
+      ...(histogramTimezone ? { timezone: histogramTimezone } : {}),
+    };
+
+    const histogramPayload: JSONObject = isLatencyChart
+      ? {
+          ...baseLivePayload,
+          chartType: "timeseries",
+          metric: chartMetric,
+        }
+      : baseLivePayload;
+
+    try {
+      const response: HTTPResponse<JSONObject> = await postApi(
+        isLatencyChart
+          ? "/telemetry/traces/analytics"
+          : "/telemetry/traces/histogram",
+        histogramPayload,
+      );
+
+      if (startingSeq !== histogramRequestSeqRef.current) {
+        return;
+      }
+
+      if (isLatencyChart) {
+        const rows: Array<{ time: string; value: number }> = (response.data[
+          "data"
+        ] || []) as unknown as Array<{
+          time: string;
+          value: number;
+        }>;
+        setHistogramBuckets(
+          rows.map((row: { time: string; value: number }): HistogramBucket => {
+            return { time: row.time, series: "latency", count: row.value };
+          }),
+        );
+      } else {
+        const buckets: Array<HistogramBucket> = (response.data["buckets"] ||
+          []) as unknown as Array<HistogramBucket>;
+        setHistogramBuckets(buckets);
+      }
+      setHistogramBucketIntervalMs(bucketSizeInMinutes * 60 * 1000);
+      setHistogramBucketTimezone(
+        readHistogramBucketTimezone(response.data["bucketTimezone"]),
+      );
+      setHistogramError(undefined);
+    } catch {
+      // Silent live refresh leaves existing histogram data intact on transient failure.
+    } finally {
+      histogramInFlightRef.current = false;
+    }
+  }, [aggregationRequest, chartMetric, timeRange, viewMode]);
+
   useEffect(() => {
     void fetchSpans();
   }, [fetchSpans]);
@@ -2513,6 +2684,22 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   useEffect(() => {
     void fetchHistogramAndFacets();
   }, [fetchHistogramAndFacets]);
+
+  /*
+   * Gate live polling on page 1, newest-first sort (`startTime: Descending`),
+   * list view, and not auto-paused while inspecting or scrolled away —
+   * matching LogsViewer.
+   */
+  const isNewestFirstSort: boolean = isDefaultTraceSort({
+    field: sortField,
+    order: sortOrder,
+  });
+  const isLivePollingEligible: boolean =
+    isLive &&
+    !isLiveAutoPaused &&
+    page === 1 &&
+    isNewestFirstSort &&
+    viewMode !== "analytics";
 
   // Live polling (visibility-aware, jittered, overlap-guarded)
   useVisibilityAwareInterval(
@@ -2525,10 +2712,57 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       if (spansInFlightRef.current) {
         return undefined;
       }
-      return fetchSpans({ skipLoadingState: true });
+      void refreshHistogramSilent();
+      return fetchSpans({
+        skipLoadingState: true,
+        refreshLiveWindow: true,
+      });
     },
-    isLive ? LIVE_POLL_INTERVAL_MS : null,
+    isLivePollingEligible ? LIVE_POLL_INTERVAL_MS : null,
   );
+
+  const handleLiveToggle: (nextLive: boolean) => void = useCallback(
+    (nextLive: boolean): void => {
+      if (nextLive) {
+        if (page !== 1) {
+          setPage(1);
+        }
+        if (sortField !== DEFAULT_TRACE_SORT_FIELD) {
+          setSortField(DEFAULT_TRACE_SORT_FIELD);
+        }
+        if (sortOrder !== DEFAULT_TRACE_SORT_ORDER) {
+          setSortOrder(DEFAULT_TRACE_SORT_ORDER);
+        }
+        setLiveResumeOverride(false);
+      } else {
+        setIsScrollAutoPaused(false);
+        setLiveResumeOverride(false);
+      }
+      setIsLive(nextLive);
+    },
+    [page, sortField, sortOrder],
+  );
+
+  const handleSortChange: (clickedField: TraceSortField) => void = useCallback(
+    (clickedField: TraceSortField): void => {
+      const nextSort: TraceSortState = getNextTraceSort(
+        { field: sortField, order: sortOrder },
+        clickedField,
+      );
+      setSortField(nextSort.field);
+      setSortOrder(nextSort.order);
+      setPage(1);
+      if (!isDefaultTraceSort(nextSort)) {
+        setIsLive(false);
+      }
+    },
+    [sortField, sortOrder],
+  );
+
+  const handleLiveResume: () => void = useCallback((): void => {
+    setIsScrollAutoPaused(false);
+    setLiveResumeOverride(true);
+  }, []);
 
   // Max duration in visible set — for duration bar scaling
   const maxDurationNano: number = useMemo(() => {
@@ -3647,7 +3881,11 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       Boolean(props.timeRangeOverride) ||
       initialUrlState.search.length > 0 ||
       initialUrlState.filters.length > 0 ||
-      initialUrlState.timeRange.range !== TimeRange.PAST_ONE_HOUR
+      initialUrlState.timeRange.range !== TimeRange.PAST_ONE_HOUR ||
+      !isDefaultTraceSort({
+        field: initialUrlState.sortField,
+        order: initialUrlState.sortOrder,
+      })
     );
   }, [initialUrlState, props.timeRangeOverride, hostOwnsView]);
 
@@ -3663,8 +3901,17 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         pageSize: pageSize,
         // spanType, and rootOnly for readers that only know it.
         ...toTraceSpanTypeSavedViewFields(spanType),
+        ...toTraceSortSavedViewFields({ field: sortField, order: sortOrder }),
       };
-    }, [submittedSearch, activeFilters, timeRange, pageSize, spanType]);
+    }, [
+      submittedSearch,
+      activeFilters,
+      timeRange,
+      pageSize,
+      spanType,
+      sortField,
+      sortOrder,
+    ]);
 
   // Apply a saved view's state back into the explorer.
   const applySavedViewState: (state: TelemetrySavedViewState) => void =
@@ -3701,18 +3948,37 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
          * either) opens the default, entry spans.
          */
         setSpanType(readTraceSpanTypeFromSavedView(state, defaultSpanType));
+        const nextSort: TraceSortState = readTraceSortFromSavedView(state);
+        setSortField(nextSort.field);
+        setSortOrder(nextSort.order);
+        if (!isDefaultTraceSort(nextSort)) {
+          setIsLive(false);
+        }
         setPage(1);
       },
       [defaultSpanType],
     );
 
   /*
-   * The half of the host's scope the aggregation payload cannot express. The
-   * list applies it, the chart and the facet counts above the list do not, so
-   * it is named on screen — the module computes it precisely so this never
-   * has to be silent.
+   * What the aggregation payload cannot express of the host's scope and of
+   * the chips. The list applies it, the chart and the facet counts above the
+   * list do not, so it is named on screen.
    */
-  const hasScopeHint: boolean = spanScope.notCarried.length > 0;
+  const listOnlyFilters: Array<string> = [...spanScope.notCarried];
+
+  if (
+    hasTraceExclusionsOfTheListAlone(
+      baseQuery as unknown as Record<string, unknown>,
+      readTraceExclusions({
+        chips: activeFilters,
+        attributeFacetKeys: ATTRIBUTE_FACET_KEYS,
+      }),
+    )
+  ) {
+    listOnlyFilters.push(translationKey("excluded values"));
+  }
+
+  const hasScopeHint: boolean = listOnlyFilters.length > 0;
 
   // What a pivot or the chart leaves out, each in its sentence's language.
   const getNotCarriedList: (labels: Array<string>) => ComposedValue = (
@@ -4028,6 +4294,13 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
        * entry spans are counted as such.
        */
       itemLabel={getTraceSpanTypeItemLabel(spanType)}
+      listHeader={
+        <TraceListHeader
+          sortField={sortField}
+          sortOrder={sortOrder}
+          onSortChange={handleSortChange}
+        />
+      }
       renderRow={(span: Span): ReactElement => {
         /*
          * A loaded Service renders exactly as before; any other entity (a RUM
@@ -4055,7 +4328,13 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
               maxDurationNano={maxDurationNano}
               isExpanded={isExpanded}
               onToggle={() => {
-                setExpandedSpanId(isExpanded ? null : spanKey || null);
+                if (isExpanded) {
+                  setExpandedSpanId(null);
+                  setPinnedExpandedSpan(null);
+                } else {
+                  setExpandedSpanId(spanKey || null);
+                  setPinnedExpandedSpan(spanKey ? span : null);
+                }
               }}
             />
             {isExpanded && (
@@ -4075,6 +4354,15 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
                     buildSearchTokenValue(value),
                   );
                   setExpandedSpanId(null);
+                  setPinnedExpandedSpan(null);
+                }}
+                onExcludeByAttribute={(key: string, value: string) => {
+                  handleFacetExclude(
+                    `${ATTRIBUTE_CHIP_PREFIX}${key}`,
+                    buildSearchTokenValue(value),
+                  );
+                  setExpandedSpanId(null);
+                  setPinnedExpandedSpan(null);
                 }}
               />
             )}
@@ -4084,11 +4372,78 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       getRowKey={(span: Span, index: number): string => {
         return `${span.spanId?.toString() || "row"}-${index}`;
       }}
+      isInspecting={isInspectingSpan}
+      pinnedDetailContent={
+        pinnedExpandedSpan &&
+        expandedSpanId &&
+        !spans.some((span: Span): boolean => {
+          return (span.spanId?.toString() || "") === expandedSpanId;
+        })
+          ? ((): ReactElement => {
+              const pinnedEntity: {
+                service?: Service | undefined;
+                entity?: ResolvedTelemetryEntity | undefined;
+              } = getSpanEntity({
+                spanEntityId: pinnedExpandedSpan.primaryEntityId,
+                serviceById,
+                entityNames,
+              });
+              return (
+                <div
+                  className="border-b border-gray-200 bg-gray-50/40"
+                  data-testid="pinned-span-details-panel"
+                >
+                  <div className="flex items-center justify-between border-b border-gray-200 px-3 py-1.5">
+                    <span className="truncate font-mono text-xs font-medium text-gray-700">
+                      {pinnedExpandedSpan.name?.toString() ||
+                        pinnedExpandedSpan.spanId?.toString() ||
+                        translator.translateText("Selected span")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandedSpanId(null);
+                        setPinnedExpandedSpan(null);
+                      }}
+                      className="rounded p-1 text-gray-500 transition-colors hover:bg-gray-200/70 hover:text-gray-800"
+                      title={translator.translateText("Close")}
+                      aria-label={translator.translateText("Close")}
+                    >
+                      <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <SpanDetailsPanel
+                    span={pinnedExpandedSpan}
+                    service={pinnedEntity.service}
+                    entity={pinnedEntity.entity}
+                    traceRoute={getTraceRoute(pinnedExpandedSpan)}
+                    onFilterByAttribute={(key: string, value: string) => {
+                      handleFacetInclude(
+                        `${ATTRIBUTE_CHIP_PREFIX}${key}`,
+                        buildSearchTokenValue(value),
+                      );
+                      setExpandedSpanId(null);
+                      setPinnedExpandedSpan(null);
+                    }}
+                    onExcludeByAttribute={(key: string, value: string) => {
+                      handleFacetExclude(
+                        `${ATTRIBUTE_CHIP_PREFIX}${key}`,
+                        buildSearchTokenValue(value),
+                      );
+                      setExpandedSpanId(null);
+                      setPinnedExpandedSpan(null);
+                    }}
+                  />
+                </div>
+              );
+            })()
+          : undefined
+      }
       // Search
       searchValue={searchValue}
       onSearchChange={setSearchValue}
-      onSearchSubmit={() => {
-        setSubmittedSearch(searchValue);
+      onSearchSubmit={(search: string = searchValue) => {
+        setSubmittedSearch(search);
         setPage(1);
       }}
       searchPlaceholder="Search traces — e.g. service:api status:error @http.method:GET"
@@ -4140,6 +4495,42 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         handleFacetInclude(chip.facetKey, chip.value);
         return;
       }}
+      onSearchFieldValueExclude={(fieldKey: string, value: string) => {
+        const lowerFieldKey: string = fieldKey.toLowerCase();
+        const predicate: SearchValuePredicate = parseSearchValue(value);
+        const isPlainEquality: boolean =
+          predicate.operator === SearchValueOperator.Equals &&
+          predicate.value.length > 0;
+
+        if (isPlainEquality && lowerFieldKey === "status") {
+          handleFacetExclude(
+            "statusCode",
+            String(toSpanStatusCode(predicate.value)),
+          );
+          return;
+        }
+
+        if (isPlainEquality && lowerFieldKey === "kind") {
+          handleFacetExclude("kind", toSpanKind(predicate.value));
+          return;
+        }
+
+        const chip: TraceSearchChip | null = resolveTraceSearchChip(
+          fieldKey,
+          value,
+        );
+
+        if (!chip) {
+          return false;
+        }
+
+        if (chip.value.length === 0) {
+          return;
+        }
+
+        handleFacetExclude(chip.facetKey, chip.value);
+        return;
+      }}
       searchFieldAliasMap={TRACE_FIELD_ALIAS_MAP}
       searchHelpRows={SEARCH_HELP_ROWS}
       searchHelpCombinedExample="status:error @http.status_code:>499 -@http.method:GET"
@@ -4154,7 +4545,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       // Live
       live={{
         isLive,
-        onToggle: setIsLive,
+        isAutoPaused: isLiveAutoPaused,
+        pollIntervalMs: LIVE_POLL_INTERVAL_MS,
+        lastUpdatedAt: lastLiveUpdatedAt,
+        onToggle: handleLiveToggle,
+        onResume: handleLiveResume,
+        onScrollPauseChange: setIsScrollAutoPaused,
       }}
       // Facets
       showFacetSidebar={true}
@@ -4162,6 +4558,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       facetConfigs={facetConfigs}
       facetLoading={facetLoading}
       timedOutFacets={timedOutFacets}
+      failedFacets={failedFacets}
+      sampledFacets={sampledFacets}
       facetError={facetError}
       onRetryFacets={() => {
         void fetchHistogramAndFacets();
@@ -4267,7 +4665,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       totalCount={totalCount}
       hasMore={listAnswer?.page.hasMore}
       resultTotal={resultTotal}
-      onPageChange={setPage}
+      onPageChange={(nextPage: number) => {
+        setPage(nextPage);
+        if (nextPage !== 1) {
+          setIsLive(false);
+        }
+      }}
       onPageSizeChange={(size: number) => {
         setPageSize(size);
         setPage(1);
@@ -4299,7 +4702,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       <div className="text-xs text-gray-500">
         {translator.translateTemplate(
           "The chart and facet counts above are not narrowed by: {{filters}}. The list is.",
-          { filters: getNotCarriedList(spanScope.notCarried) },
+          { filters: getNotCarriedList(listOnlyFilters) },
         )}
       </div>
       {viewer}

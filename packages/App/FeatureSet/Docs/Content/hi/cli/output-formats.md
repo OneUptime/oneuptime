@@ -149,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | कुछ न पाने वाला `list` | `No results found.` | `[]` |
 | `get` या `create` | हर फ़ील्ड के लिए एक पंक्ति | रिकॉर्ड |
 | `count` | संख्या | संख्या |
+| `count-by-group` | हर समूह के लिए एक पंक्ति, उसकी गिनती के साथ | `groups` और `hasMore` |
 | `update` | एक खाली पंक्ति | `{}` |
 | `delete` | `Monitor <id> deleted successfully.` | रिकॉर्ड की `_id` और `"deleted": true` |
 | `acknowledge`, `resolve`, `start` या `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | रिकॉर्ड की `_id`, `action`, बदला या नहीं यह बताने वाला `changed`, और उसका `state` |

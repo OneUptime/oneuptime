@@ -14,7 +14,7 @@ En API-monitor kalder et HTTP-endpoint efter en tidsplan, med den metode, de hea
 
 ## Sådan virker det
 
-Ved hvert tjek sender en sonde anmodningen, følger omdirigeringer og registrerer statuskoden, svartiden, headerne og brødteksten. En anmodning, der fejler, får timeout, svarer med en status `4xx` eller `5xx` eller tager længere end 10 sekunder, forsøges igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
+Ved hvert tjek sender en sonde anmodningen, følger omdirigeringer og registrerer statuskoden, svartiden, headerne og brødteksten. En anmodning, der fejler, får timeout, svarer med en status `4xx` eller `5xx` eller tager længere end 10 sekunder, forsøges igen, op til det antal genforsøg, du tillader. Det sker ikke, når monitorens kriterier accepterer svaret, som det er. Derefter kører OneUptime resultatet gennem monitorens kriterier.
 
 ```mermaid title="Ét tjek af en API"
 sequenceDiagram
@@ -35,7 +35,7 @@ En sonde, der har mistet sin egen netværksforbindelse, rapporterer intet result
 ## Før du starter
 
 - **En rolle, der kan oprette monitorer**: Projektejer, Projektadministrator, Projektmedlem, Monitoradministrator eller Monitormedlem eller en brugerdefineret rolle med tilladelsen Create Monitor.
-- **En sonde, der kan nå API'et.** Dit projekts standardsonder vælges for hver ny monitor. Står der en firewall foran API'et, så tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). En API på et privat netværk har brug for en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk, som må nå private adresser: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
+- **En sonde, der kan nå API'et.** Dit projekts standardsonder vælges for hver ny monitor. Står der en firewall foran API'et, så tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Tjekkene bærer `User-Agent` `OneUptime-Probe/<version>`, medmindre monitoren sætter sin egen, så et botfilter kan lukke dem ind på navnet `OneUptime-Probe`. Enhver klient kan sende det navn, så gå efter adresserne, hvor du kender dem. En API på et privat netværk har brug for en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk, som må nå private adresser: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
 - **Legitimationsoplysninger som monitorhemmeligheder.** Har API'et brug for en nøgle eller et token, så gem det først som en [monitorhemmelighed](/docs/monitor/monitor-secrets), så monitoren kun indeholder en henvisning til den.
 
 ## Opret en API-monitor
@@ -98,7 +98,7 @@ Brug `{{random}}` på samme måde: `https://api.example.com/health?nocache={{ran
 
 ### API-anmodningstype
 
-Den HTTP-metode, der sendes. **GET** er standard; de andre er **POST**, **PUT**, **PATCH**, **DELETE** og **HEAD**. Får en anmodning **HEAD** et svar med status `4xx` eller `5xx`, gentager sonden den som `GET`.
+Den HTTP-metode, der sendes. **GET** er standard; de andre er **POST**, **PUT**, **PATCH**, **DELETE** og **HEAD**. Får en anmodning **HEAD** et svar med status `4xx` eller `5xx`, gentager sonden den som `GET`. Når en server har svaret `HEAD` med `405` eller `501`, sender den monitor `GET` med det samme den næste time.
 
 ### Flere felter
 
@@ -150,9 +150,9 @@ Klientcertifikatet præsenteres kun, så længe anmodningen bliver på URL'ens o
 
 #### Genforsøg og timeouts
 
-**Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Sonden venter et sekund mellem forsøgene, og hvert forsøg får hele **Anmodningstimeout (sekunder)**.
+**Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Sonden venter et sekund mellem forsøgene. Et tjek skal passe ind i 90 % af overvågningsintervallet: hvert forsøg får hele **Anmodningstimeout (sekunder)**, eller den tid, der er tilbage, når den er kortere, og et mislykket forsøg prøves kun igen, når der er tid tilbage til et lige så langt. En monitor, der tjekkes hvert minut med standardværdien på 60 sekunder, får ét forsøg på 54 sekunder, når intet svarer.
 
-Disse fejl forsøges igen: forbindelsesfejl, timeouts, svar `4xx` og `5xx` og svar, der er langsommere end 10 sekunder. Disse gør ikke, fordi et nyt forsøg ikke kan ændre dem: en ugyldig eller blokeret URL, mere end 10 omdirigeringer og et svar større end 512 KiB.
+Disse fejl forsøges igen: forbindelsesfejl, timeouts, svar `4xx` og `5xx` og svar, der er langsommere end 10 sekunder. Disse gør ikke, fordi et nyt forsøg ikke kan ændre dem: en ugyldig eller blokeret URL, mere end 10 omdirigeringer og et svar større end 512 KiB. Det gør en status `4xx` eller `5xx` heller ikke, når dine kriterier tæller den som online, som `401` fra en side bag et login eller `404` fra en adresse, der skal forblive væk. Et svar, der er langsommere end 10 sekunder, forsøges kun igen, når et kriterium læser svartiden.
 
 ## Overvågningskriterier
 
@@ -232,7 +232,7 @@ For at komme igennem en genstart skal du slå **Evaluér disse kriterier over en
 ## Fejlfinding
 
 :::details API'et svarer på mine anmodninger, men monitoren er offline
-Sonden fik et andet svar end dig. Hændelsens grundårsag og **Overvågningslogs** på monitoren viser, hvad sonden så. Tjek, at sonden sender det, API'et forventer: metoden, headeren `Authorization`, brødteksten. En firewall eller en hastighedsbegrænser foran API'et kan også blokere sonderne: tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses).
+Sonden fik et andet svar end dig. Hændelsens grundårsag og **Overvågningslogs** på monitoren viser, hvad sonden så. Tjek, at sonden sender det, API'et forventer: metoden, headeren `Authorization`, brødteksten. En firewall eller en hastighedsbegrænser foran API'et kan også blokere sonderne: tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et botfilter kan også lukke tjekkene ind på den `User-Agent`, de bærer, `OneUptime-Probe/<version>`.
 :::
 
 :::details Monitoren sender `{{monitorSecrets.NAME}}` bogstaveligt

@@ -17,11 +17,14 @@ export const RUNNER_ALIVE_WINDOW_IN_MINUTES: number = 5;
  * What a Runner's heartbeat actually says about it right now.
  *
  * Deliberately NOT the same thing as the persisted RunnerConnectionStatus
- * column. That column is written exactly twice — Disconnected when the row is
- * created, Connected on the first heartbeat — and nothing ever writes it back,
- * so a Runner that ran once last March still reads "connected" today. Every
- * server-side liveness check already ignores it and compares lastAlive against
- * the window above; this enum lets the dashboard tell the user the same truth.
+ * column. That column is Disconnected when the row is created, Connected on
+ * every heartbeat, Disconnected when the Runner signs off, and Disconnected
+ * once its last heartbeat is older than the window above - written once a
+ * minute by Workers Runner:UpdateLiveStatus (#12963), in the time OneUptime
+ * was receiving, and not in the grace after OneUptime's own downtime. So it
+ * trails lastAlive by up to a minute, and more after OneUptime was down.
+ * Every server-side liveness check compares lastAlive against the window
+ * above instead; this enum lets the dashboard tell the user the same truth.
  */
 export enum RunnerLiveStatus {
   /* Heartbeated within the window: it is polling for work right now. */

@@ -53,6 +53,8 @@ flowchart TB
 
 Et løst `key:value`, hvis nøgle ikke er et kendt felt, behandles som en attribut, så `k8s.pod:api-0` og `@k8s.pod:api-0` betyder det samme. Præfikset `@` betyder altid "søg i attributterne", med én undtagelse: i udforskeren for undtagelser filtrerer `@type:`, `@service:`, `@env:` og `@class:` stadig de felter.
 
+En attribut, som rækken ikke selv har, læses fra dens ressource, hvor OpenTelemetry lægger `service.name` og `host.name`. Derfor finder både `@service.name:checkout` og `@resource.service.name:checkout` det, som tjenesten `checkout` har sendt.
+
 Tekst, der blot indeholder et kolon, forbliver tekst: `https://example.com` og `12:30` søges som ord og læses ikke som filtre.
 
 ## Matchning af værdier
@@ -197,6 +199,7 @@ Chips er en del af den gemte visning og af sidens URL, så et filter overlever e
 - Numeriske sammenligninger virker på attributværdier, der er gemt som tekst; en værdi, der ikke er et tal, opfylder aldrig en sammenligning.
 - I logs og spor slås en præcis værdi, f.eks. `@http.route:/orders`, `@k:(a OR b)` eller en værdi, du klikker på i facetsidepanelet, op i et indeks, så en søgning efter en værdi, som få rækker har, forbliver hurtig over lange tidsintervaller. Jokertegn, "indeholder", udelukkelser og sammenligninger læser hver loglinje eller hvert span i intervallet: når en af dem er langsom, så tilføj en præcis værdi, eller vælg et kortere interval.
 - En søgning, der kører i mere end 45 sekunder, stoppes. Udforskeren siger det dér, hvor resultaterne ville stå, beholder din søgning og dine filtre, som de var, og tilbyder **Prøv igen**; diagrammet og filtertællingerne siger det på deres egen plads, når tiden løber ud for dem. Vælg et kortere interval, eller tilføj en præcis værdi, for at få den igennem.
+- Når mere end 10.000 spans matcher, tæller facetsidepanelet typer, navne og attributter i de nyeste 10.000 af dem og siger det dér. Tjenester og andre ressourcer, statusser, spantyper og undtagelser tælles i hvert span i intervallet.
 - Så snart du skriver `@key:` og holder en pause, foreslår søgefeltet værdier af den attribut fra det viste interval. Forslagene kommer fra et udsnit af intervallet, så en sjældent brugt værdi kan mangle: skriv den, og tryk på Enter.
 
 ## Næste trin
@@ -204,6 +207,6 @@ Chips er en del af den gemte visning og af sidens URL, så et filter overlever e
 :::cards
 - [Zoom ind på et tidsinterval](/docs/telemetry/charts-and-time-ranges): Indsnævr udforskerne til det øjeblik, der betyder noget.
 - [Logpipelines](/docs/telemetry/log-pipelines): Gør dele af en loglinje til søgbare attributter.
-- [Log-monitor](/docs/monitor/logs-monitor): Få en alarm, når de logs, du søger efter, dukker op.
+- [Log-monitor](/docs/monitor/logs-monitor): Få en advarsel, når de logs, du søger efter, dukker op.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Send logs, metrikker og spor, der kan søges i.
 :::

@@ -128,7 +128,7 @@ describe("NetworkTopologyUtil.buildTopology — CDP merge and enrichment", () =>
     name: "Core Switch",
     hostname: "core-1",
     sysName: "core-1.example.com",
-    lastSeenAt: now,
+    isReachable: true,
     vendor: "Cisco",
     deviceModel: "WS-C3850",
   };
@@ -138,7 +138,7 @@ describe("NetworkTopologyUtil.buildTopology — CDP merge and enrichment", () =>
     name: "Edge Router",
     hostname: "edge-1",
     sysName: "edge-1.example.com",
-    lastSeenAt: now,
+    isReachable: true,
     vendor: "Juniper",
     deviceModel: "MX204",
   };

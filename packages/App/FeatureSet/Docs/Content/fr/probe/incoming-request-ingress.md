@@ -52,12 +52,12 @@ Réglez `PROBE_INGRESS_PORT` sur le port que doit utiliser l'écouteur. Toute va
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_INGRESS_PORT=3875 \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Sans `--network host`, publiez le port avec `-p 3875:3875`.
@@ -65,7 +65,7 @@ Sans `--network host`, publiez le port avec `-p 3875:3875`.
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -73,7 +73,7 @@ services:
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_INGRESS_PORT=3875
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 Sans `network_mode: host`, publiez le port sous `ports:` avec `"3875:3875"`.
@@ -94,7 +94,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -160,10 +160,10 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 
 | Quoi | Comment la sonde le gère |
 | --- | --- |
-| La réponse | `200` avec un objet JSON vide (`{}`), envoyée avant que la requête soit transmise. Comme sur OneUptime, elle est envoyée quoi qu'il arrive ensuite : une clé secrète erronée la reçoit aussi. De même pour la vérification de l'URL par un service, à laquelle OneUptime lui-même répond comme le service l'attend : envoyez Slack, Microsoft Graph, Okta et Azure Event Grid vers l'URL propre de OneUptime. |
+| La réponse | `200` avec un objet JSON vide (`{}`), envoyée avant que la requête soit transmise. Comme sur OneUptime, elle est envoyée quoi qu'il arrive ensuite : une clé secrète erronée la reçoit aussi. De même pour la vérification de l'URL par un service, à laquelle OneUptime lui-même répond comme le service l'attend : envoyez Slack, Microsoft Graph, Okta et Azure Event Grid vers l'URL propre de OneUptime. Tant que trop de requêtes attendent d'être transmises, par exemple parce que OneUptime est injoignable, les suivantes reçoivent un `503` et ne sont pas transmises ; le journal de la sonde indique combien, une fois par minute. |
 | Les méthodes | `POST` est transmise en `POST`. `GET`, et `HEAD`, sont transmises en `GET`. Les autres méthodes reçoivent un `404` de la sonde. |
 | Les en-têtes | Tous, sauf les en-têtes hop-by-hop (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`, `Upgrade`) et `Content-Encoding`, car la sonde transmet le corps décompressé. La sonde ajoute `OneUptime-Probe-Id`. |
-| Le corps | Les corps JSON, de formulaire, en texte brut et `+json` jusqu'à 50 Mo, comme quand vous envoyez directement à OneUptime : un corps en texte brut ou `+json` est transmis tel qu'il est arrivé, avec son `Content-Type`. Comme là-bas, tout autre corps arrive vide au moniteur. Le corps d'une requête signée, quel que soit son type, est transmis octet pour octet, pour que sa signature corresponde toujours quand OneUptime la vérifie. |
+| Le corps | Les corps JSON, de formulaire, en texte brut et `+json` jusqu'à 50 Mo, comme quand vous envoyez directement à OneUptime : un corps en texte brut ou `+json` est transmis tel qu'il est arrivé, avec son `Content-Type`. Comme là-bas, tout autre corps arrive vide au moniteur. Le corps d'une requête signée, quel que soit son type, est transmis octet pour octet, pour que sa signature corresponde toujours quand OneUptime la vérifie. Un corps que OneUptime refuse, la sonde le refuse aussi et ne le transmet pas, et l'`error` de la réponse dit pourquoi : `413` s'il dépasse 50 Mo ou compte plus de champs que OneUptime n'en lit, `400` s'il n'est pas le JSON qu'annonce son `Content-Type` ou ne se décompresse pas, et `415` s'il est dans un jeu de caractères que OneUptime ne lit pas. |
 | Les nouvelles tentatives | Quand une transmission échoue, la sonde réessaie jusqu'à `PROBE_INGRESS_FORWARD_RETRY_LIMIT` fois, en attendant 2 s, puis 4 s, puis 8 s, et jamais plus de 15 s. Ensuite elle journalise l'échec et abandonne la requête. |
 | Les proxys | La transmission passe par le proxy de la sonde quand `HTTP_PROXY_URL` ou `HTTPS_PROXY_URL` est défini. |
 | La destination | `ONEUPTIME_URL` suivi de `/incoming-request-ingest/incoming-request/<secret-key>`. |

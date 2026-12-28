@@ -1,0 +1,1232 @@
+//! Resource-scoped and per-series Scheduled Maintenance suppression
+//! (`MonitorMaintenanceSuppression.ts`, `OpenStackMaintenanceParts.ts`, issue `#11746`).
+//!
+//! Complements the monitor-level `disableActiveMonitoringBecauseOfScheduledMaintenanceEvent`
+//! flag (which only fires when a monitor itself is attached to a maintenance event):
+//!
+//! 1. **Per-series suppression** (grouped / wildcard monitors): suppresses incident and alert
+//!    creation for individual breaching series whose underlying resource (Host, DockerHost,
+//!    PodmanHost, KubernetesCluster, ProxmoxCluster, OpenStackCloud / OpenStack hypervisor or
+//!    availability zone, VMwareVCenter, XcpNgPool, CephCluster, StorageArray,
+//!    DockerSwarmCluster, IoTFleet, Service, or DatabaseServer) is inside an ongoing
+//!    Scheduled Maintenance window, while peer resources outside the window keep alerting.
+//! 2. **Whole-monitor suppression** (monitors whose configuration names one or more
+//!    DatabaseServer, CloudResource, or Data Observability DataStore): silences creation while
+//!    everything that the monitor watches is under an ongoing maintenance window (`watched.rs`).
+//!    Status timelines still update normally (except OpenStack per-series monitors whose every
+//!    breaching series is under maintenance) and open records still auto-resolve. The monitors of
+//!    reconciliations and data products have rules of their own (`compared_data.rs`).
+//!
+//! Cached per-project for 60 seconds keyed by the shared Valkey generation namespace
+//! `"monitor-maintenance-suppression-generation"` bumped by
+//! `ou-workers/src/executors/scheduled_maintenance.rs` whenever maintenance events transition
+//! state, so changes propagate immediately across pods.
+
+use crate::criteria::PerSeriesMatch;
+use crate::criteria_types::monitor_type;
+use crate::json::truthy;
+use ou_cache::CacheBackend;
+use ou_domain_core::openstack_reach::{hosts_of_zone, machine_of_host};
+use ou_workers::monitor_resources::refs::series_refs;
+use ou_workers::monitor_resources::steps::steps_of;
+use ou_workers::monitor_resources::{ResolvedResources, ResourceKind};
+use parking_lot::Mutex;
+use serde_json::{Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+mod compared_data;
+mod watched;
+
+use compared_data::ComparedData;
+
+/// Shared cache generation namespace matching `MonitorMaintenanceSuppression.CACHE_NAMESPACE`
+/// and `ou-workers/src/executors/scheduled_maintenance.rs`.
+pub const MAINTENANCE_SUPPRESSION_NAMESPACE: &str = "monitor-maintenance-suppression-generation";
+
+/// Local cache entry TTL (`MonitorMaintenanceSuppression.CACHE_TTL_MS`).
+pub const MAINTENANCE_SUPPRESSION_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Maximum cached project entries (`MonitorMaintenanceSuppression.MAX_CACHED_PROJECTS`).
+pub const MAX_CACHED_PROJECTS: usize = 10_000;
+
+/// Maximum rows loaded per project (`LIMIT_PER_PROJECT`).
+const LIMIT_PER_PROJECT: i64 = 10_000;
+
+/// OpenStack series labels naming a host/hypervisor (`OPENSTACK_SERIES_HOST_LABELS`).
+const OPENSTACK_SERIES_HOST_LABELS: [&str; 4] = [
+    "hostname",
+    "hypervisor_hostname",
+    "openstack.hypervisor.name",
+    "host",
+];
+
+/// OpenStack series label naming a region (`OPENSTACK_SERIES_REGION_LABEL`).
+const OPENSTACK_SERIES_REGION_LABEL: &str = "openstack.region.name";
+
+/// IDs and identifier names of one resource kind currently inside an ongoing maintenance window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResourceKeySet {
+    pub ids: HashSet<String>,
+    pub names: HashSet<String>,
+}
+
+impl ResourceKeySet {
+    fn is_empty(&self) -> bool {
+        self.ids.is_empty() && self.names.is_empty()
+    }
+
+    fn insert_id(&mut self, id: String) {
+        if !id.is_empty() {
+            self.ids.insert(id);
+        }
+    }
+
+    fn insert_name(&mut self, name: Option<String>) {
+        if let Some(n) = name.filter(|s| !s.is_empty()) {
+            self.names.insert(n);
+        }
+    }
+}
+
+/// One part (hypervisor or expanded availability zone) of an OpenStack cloud under maintenance
+/// (`OpenStackMaintainedPart`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenStackMaintainedPart {
+    pub region_name: Option<String>,
+    pub host_names: Vec<String>,
+}
+
+/// One OpenStack cloud with partial maintenance windows (`OpenStackMaintainedCloud`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenStackMaintainedCloud {
+    pub cloud_id: String,
+    pub cloud_name: Option<String>,
+    pub parts: Vec<OpenStackMaintainedPart>,
+}
+
+/// Snapshot of every resource under an ongoing Scheduled Maintenance window in one project
+/// (`MaintainedResourceKeys`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaintainedResourceKeys {
+    pub hosts: ResourceKeySet,
+    pub docker_hosts: ResourceKeySet,
+    pub podman_hosts: ResourceKeySet,
+    pub kubernetes_clusters: ResourceKeySet,
+    pub proxmox_clusters: ResourceKeySet,
+    pub open_stack_clouds: ResourceKeySet,
+    pub open_stack_parts: Vec<OpenStackMaintainedCloud>,
+    pub vmware_vcenters: ResourceKeySet,
+    pub xcp_ng_pools: ResourceKeySet,
+    pub ceph_clusters: ResourceKeySet,
+    pub storage_arrays: ResourceKeySet,
+    pub docker_swarm_clusters: ResourceKeySet,
+    pub iot_fleets: ResourceKeySet,
+    pub services: ResourceKeySet,
+    pub data_store_ids: HashSet<Uuid>,
+    pub database_servers: ResourceKeySet,
+    pub cloud_resources: ResourceKeySet,
+}
+
+impl MaintainedResourceKeys {
+    /// Returns `true` when at least one resource of any kind is under an ongoing window.
+    pub fn has_any(&self) -> bool {
+        !self.hosts.is_empty()
+            || !self.docker_hosts.is_empty()
+            || !self.podman_hosts.is_empty()
+            || !self.kubernetes_clusters.is_empty()
+            || !self.proxmox_clusters.is_empty()
+            || !self.open_stack_clouds.is_empty()
+            || !self.open_stack_parts.is_empty()
+            || !self.vmware_vcenters.is_empty()
+            || !self.xcp_ng_pools.is_empty()
+            || !self.ceph_clusters.is_empty()
+            || !self.storage_arrays.is_empty()
+            || !self.docker_swarm_clusters.is_empty()
+            || !self.iot_fleets.is_empty()
+            || !self.services.is_empty()
+            || !self.data_store_ids.is_empty()
+            || !self.database_servers.is_empty()
+            || !self.cloud_resources.is_empty()
+    }
+
+    fn key_set_for_kind(&self, kind: ResourceKind) -> Option<&ResourceKeySet> {
+        match kind {
+            ResourceKind::Host => Some(&self.hosts),
+            ResourceKind::DockerHost => Some(&self.docker_hosts),
+            ResourceKind::PodmanHost => Some(&self.podman_hosts),
+            ResourceKind::KubernetesCluster => Some(&self.kubernetes_clusters),
+            ResourceKind::Service => Some(&self.services),
+            ResourceKind::ProxmoxCluster => Some(&self.proxmox_clusters),
+            ResourceKind::OpenStackCloud => Some(&self.open_stack_clouds),
+            ResourceKind::VMwareVCenter => Some(&self.vmware_vcenters),
+            ResourceKind::XcpNgPool => Some(&self.xcp_ng_pools),
+            ResourceKind::CephCluster => Some(&self.ceph_clusters),
+            ResourceKind::DockerSwarmCluster => Some(&self.docker_swarm_clusters),
+            ResourceKind::IoTFleet => Some(&self.iot_fleets),
+            ResourceKind::DatabaseServer => Some(&self.database_servers),
+            ResourceKind::StorageArray => Some(&self.storage_arrays),
+            ResourceKind::CloudResource => Some(&self.cloud_resources),
+            ResourceKind::NetworkDevice => None,
+        }
+    }
+
+    /// Whether each of these resources is under maintenance.
+    fn holds_all(&self, resources: &ResolvedResources) -> bool {
+        resources.non_empty().all(|(kind, ids)| {
+            let maintained = self.key_set_for_kind(kind);
+            maintained.is_some_and(|maintained| ids.iter().all(|id| maintained.ids.contains(id)))
+        })
+    }
+}
+
+/// Outcome of evaluating scheduled maintenance suppression for one monitor evaluation
+/// (`MonitorMaintenanceSuppressionResult`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MonitorMaintenanceSuppressionResult {
+    pub suppressed_series_fingerprints: HashSet<String>,
+    pub suppressing_database_server_ids: Vec<String>,
+    pub suppressing_cloud_resource_ids: Vec<String>,
+    pub suppressing_data_store_ids: Vec<String>,
+    /// Whether that maintenance is over, and what the monitor found was measured during it.
+    pub is_over: bool,
+}
+
+impl MonitorMaintenanceSuppressionResult {
+    /// Returns `true` when the entire monitor evaluation is silenced by maintenance
+    /// (`MonitorMaintenanceSuppression.isMonitorSuppressed`).
+    pub fn is_monitor_suppressed(&self) -> bool {
+        !self.suppressing_database_server_ids.is_empty()
+            || !self.suppressing_cloud_resource_ids.is_empty()
+            || !self.suppressing_data_store_ids.is_empty()
+    }
+
+    /// Describes the resources silencing this monitor (`describeSuppressingResources`).
+    pub fn describe_suppressing_resources(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let mut database_ids: Vec<&str> = self
+            .suppressing_database_server_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        database_ids.extend(self.suppressing_data_store_ids.iter().map(String::as_str));
+
+        if !self.suppressing_cloud_resource_ids.is_empty() {
+            if self.suppressing_cloud_resource_ids.len() == 1 {
+                parts.push(format!(
+                    "the cloud resource {}",
+                    self.suppressing_cloud_resource_ids[0]
+                ));
+            } else {
+                parts.push(format!(
+                    "the cloud resources {}",
+                    self.suppressing_cloud_resource_ids.join(", ")
+                ));
+            }
+        }
+        if !database_ids.is_empty() {
+            if database_ids.len() == 1 {
+                parts.push(format!("the database {}", database_ids[0]));
+            } else {
+                parts.push(format!("the databases {}", database_ids.join(", ")));
+            }
+        }
+        let total = self.suppressing_cloud_resource_ids.len() + database_ids.len();
+        let resources = parts.join(" and ");
+        if self.is_over {
+            let verb = if total == 1 { "was" } else { "were" };
+            return format!("what it found was measured while {resources} {verb}");
+        }
+        let verb = if total == 1 { "is" } else { "are" };
+        format!("{resources} this monitor watches {verb}")
+    }
+}
+
+/// One row of `"ScheduledMaintenanceState"` needed to determine in-progress states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceStateRow {
+    pub id: Uuid,
+    pub order: i64,
+    pub is_ongoing: bool,
+    pub is_ended: bool,
+    pub is_resolved: bool,
+}
+
+/// Computes the project's in-progress maintenance state IDs (`ScheduledMaintenanceStartUtil.getInProgressStateIds`):
+/// the built-in Ongoing state plus every custom state placed strictly after Ongoing and
+/// before Ended (or Resolved if Ended is absent), such as `"Verifying"`.
+pub fn in_progress_state_ids(states: &[MaintenanceStateRow]) -> Vec<Uuid> {
+    let ongoing_order = states.iter().find(|s| s.is_ongoing).map(|s| s.order);
+    let ended_order = states
+        .iter()
+        .filter(|s| s.is_ended || s.is_resolved)
+        .map(|s| s.order)
+        .min();
+
+    states
+        .iter()
+        .filter(|s| {
+            if s.is_ongoing {
+                return true;
+            }
+            if s.is_ended || s.is_resolved {
+                return false;
+            }
+            match (ongoing_order, ended_order) {
+                (Some(ongoing), Some(ended)) => s.order > ongoing && s.order < ended,
+                (Some(ongoing), None) => s.order > ongoing,
+                (None, _) => false,
+            }
+        })
+        .map(|s| s.id)
+        .collect()
+}
+
+/// Pure per-series matching step (`MonitorMaintenanceSuppression.getSuppressedFingerprintsForMaintainedResources`).
+pub fn get_suppressed_fingerprints_for_maintained_resources(
+    matches: &[&PerSeriesMatch],
+    monitor_type_str: &str,
+    maintained: &MaintainedResourceKeys,
+) -> HashSet<String> {
+    let mut suppressed = HashSet::new();
+    for m in matches {
+        if m.fingerprint.is_empty() || m.identity().is_empty() {
+            continue;
+        }
+        let refs = series_refs(m.identity(), monitor_type_str);
+        let under_maintenance = intersects(refs.ids(ResourceKind::Host), &maintained.hosts.ids)
+            || intersects(refs.names(ResourceKind::Host), &maintained.hosts.names)
+            || intersects(
+                refs.ids(ResourceKind::DockerHost),
+                &maintained.docker_hosts.ids,
+            )
+            || intersects(
+                refs.names(ResourceKind::DockerHost),
+                &maintained.docker_hosts.names,
+            )
+            || intersects(
+                refs.ids(ResourceKind::PodmanHost),
+                &maintained.podman_hosts.ids,
+            )
+            || intersects(
+                refs.names(ResourceKind::PodmanHost),
+                &maintained.podman_hosts.names,
+            )
+            || intersects(
+                refs.ids(ResourceKind::KubernetesCluster),
+                &maintained.kubernetes_clusters.ids,
+            )
+            || intersects(
+                refs.names(ResourceKind::KubernetesCluster),
+                &maintained.kubernetes_clusters.names,
+            )
+            || intersects(
+                refs.names(ResourceKind::ProxmoxCluster),
+                &maintained.proxmox_clusters.names,
+            )
+            || intersects(
+                refs.names(ResourceKind::OpenStackCloud),
+                &maintained.open_stack_clouds.names,
+            )
+            || intersects(
+                refs.names(ResourceKind::VMwareVCenter),
+                &maintained.vmware_vcenters.names,
+            )
+            || intersects(
+                refs.names(ResourceKind::XcpNgPool),
+                &maintained.xcp_ng_pools.names,
+            )
+            || intersects(
+                refs.names(ResourceKind::CephCluster),
+                &maintained.ceph_clusters.names,
+            )
+            || intersects(
+                refs.names(ResourceKind::StorageArray),
+                &maintained.storage_arrays.names,
+            )
+            || intersects(
+                refs.names(ResourceKind::DockerSwarmCluster),
+                &maintained.docker_swarm_clusters.names,
+            )
+            || intersects(
+                refs.names(ResourceKind::IoTFleet),
+                &maintained.iot_fleets.names,
+            )
+            || intersects(refs.ids(ResourceKind::Service), &maintained.services.ids)
+            || intersects(
+                refs.names(ResourceKind::Service),
+                &maintained.services.names,
+            )
+            || intersects(
+                refs.ids(ResourceKind::DatabaseServer),
+                &maintained.database_servers.ids,
+            );
+
+        if under_maintenance {
+            suppressed.insert(m.fingerprint.clone());
+        }
+    }
+    suppressed
+}
+
+/// Whether one OpenStack series is about a machine inside `parts`
+/// (`isOpenStackSeriesOnMaintainedPart`).
+pub fn is_openstack_series_on_maintained_part(
+    labels: &Map<String, Value>,
+    parts: &[OpenStackMaintainedPart],
+) -> bool {
+    if parts.is_empty() {
+        return false;
+    }
+    let read_label = |key: &str| -> Option<String> {
+        let prefixed = format!("resource.{key}");
+        for candidate in [key, prefixed.as_str()] {
+            if let Some(val) = labels
+                .get(candidate)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(val.to_string());
+            }
+        }
+        None
+    };
+
+    let machines: Vec<String> = OPENSTACK_SERIES_HOST_LABELS
+        .iter()
+        .filter_map(|k| read_label(k))
+        .map(|raw| machine_of_host(&raw))
+        .filter(|m| !m.is_empty())
+        .collect();
+    if machines.is_empty() {
+        return false;
+    }
+    let region = read_label(OPENSTACK_SERIES_REGION_LABEL);
+
+    parts.iter().any(|part| {
+        if part.region_name.as_deref() != region.as_deref() {
+            return false;
+        }
+        part.host_names.iter().any(|host_name| {
+            let machine = machine_of_host(host_name);
+            !machine.is_empty() && machines.contains(&machine)
+        })
+    })
+}
+
+/// OpenStack per-series suppression matching whole-cloud and hypervisor/AZ maintenance
+/// (`MonitorMaintenanceSuppression.getOpenStackSuppressedFingerprints`).
+pub fn get_openstack_suppressed_fingerprints(
+    monitor_type_str: &str,
+    monitor_steps: &Value,
+    matches: &[&PerSeriesMatch],
+    maintained: &MaintainedResourceKeys,
+) -> HashSet<String> {
+    let mut suppressed = HashSet::new();
+    if monitor_type_str != monitor_type::OPENSTACK {
+        return suppressed;
+    }
+    let mut clouds: Vec<(String, Option<String>)> = Vec::new();
+    for step in steps_of(Some(monitor_steps)) {
+        if let Some(cfg) = step.get("openstackMonitor").and_then(Value::as_object) {
+            if let Some(name) = cfg
+                .get("cloudIdentifier")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let id = cfg
+                    .get("resourceId")
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("value").and_then(Value::as_str))
+                    })
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+                clouds.push((name.to_string(), id));
+            }
+        }
+    }
+
+    let whole_cloud_under_maintenance = clouds.iter().any(|(name, id)| {
+        maintained.open_stack_clouds.names.contains(name)
+            || id
+                .as_deref()
+                .is_some_and(|cid| maintained.open_stack_clouds.ids.contains(cid))
+    });
+
+    let parts_of_cloud: Vec<&OpenStackMaintainedCloud> = maintained
+        .open_stack_parts
+        .iter()
+        .filter(|mc| {
+            clouds.iter().any(|(name, id)| {
+                mc.cloud_name.as_deref() == Some(name.as_str())
+                    || id
+                        .as_deref()
+                        .is_some_and(|cid| mc.cloud_id.eq_ignore_ascii_case(cid))
+            })
+        })
+        .collect();
+
+    for m in matches {
+        if m.fingerprint.is_empty() {
+            continue;
+        }
+        if whole_cloud_under_maintenance
+            || parts_of_cloud
+                .iter()
+                .any(|cloud| is_openstack_series_on_maintained_part(&m.labels, &cloud.parts))
+        {
+            suppressed.insert(m.fingerprint.clone());
+        }
+    }
+    suppressed
+}
+
+/// Whether an OpenStack per-series monitor should keep its current monitor status because
+/// every breaching series of alert/incident-creating criteria is under maintenance
+/// (`MonitorMaintenanceSuppression.isEveryBreachUnderMaintenance`).
+pub fn is_every_breach_under_maintenance(
+    monitor_type_str: &str,
+    is_per_series: bool,
+    status_criteria: Option<&Map<String, Value>>,
+    breaching_fingerprints: &HashSet<String>,
+    suppressed_fingerprints: &HashSet<String>,
+) -> bool {
+    if monitor_type_str != monitor_type::OPENSTACK
+        || !is_per_series
+        || breaching_fingerprints.is_empty()
+    {
+        return false;
+    }
+    let Some(criteria) = status_criteria else {
+        return false;
+    };
+    if !truthy(criteria.get("createIncidents")) && !truthy(criteria.get("createAlerts")) {
+        return false;
+    }
+    breaching_fingerprints
+        .iter()
+        .all(|fp| suppressed_fingerprints.contains(fp))
+}
+
+type CachedMaintenanceEntry = (Instant, Arc<MaintainedResourceKeys>);
+
+/// Per-project generation-keyed cache of maintained resources backed by Valkey and PostgreSQL
+/// (`MonitorMaintenanceSuppression`).
+#[derive(Clone, Default)]
+pub struct MaintenanceSuppressionCache {
+    cache: Option<Arc<dyn CacheBackend>>,
+    entries: Arc<Mutex<HashMap<String, CachedMaintenanceEntry>>>,
+}
+
+impl std::fmt::Debug for MaintenanceSuppressionCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MaintenanceSuppressionCache")
+            .field("has_cache", &self.cache.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl MaintenanceSuppressionCache {
+    /// Creates an uncached reader (queries PostgreSQL directly on each breaching evaluation).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a cache keyed by the shared Valkey generation token under
+    /// [`MAINTENANCE_SUPPRESSION_NAMESPACE`].
+    pub fn with_cache(cache: Arc<dyn CacheBackend>) -> Self {
+        Self {
+            cache: Some(cache),
+            entries: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Reads the resources under ongoing maintenance for `project_id`, honoring the shared
+    /// Valkey generation key when a [`CacheBackend`] is configured. What could not be read is not
+    /// kept, so the next check asks again.
+    pub async fn get_resources_under_ongoing_maintenance(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+    ) -> Result<Arc<MaintainedResourceKeys>, sqlx::Error> {
+        let Some(cache) = &self.cache else {
+            let read = load_resources_under_ongoing_maintenance(pool, project_id);
+            return Ok(Arc::new(read.await?));
+        };
+        let project_key = project_id.to_string().to_ascii_lowercase();
+        let gen_key = format!("{MAINTENANCE_SUPPRESSION_NAMESPACE}-{project_key}");
+        let generation = match cache.get(&gen_key).await {
+            Ok(Some(token)) if !token.trim().is_empty() => token.trim().to_string(),
+            Ok(_) => "0".to_string(),
+            Err(err) => {
+                tracing::debug!(
+                    project_id = %project_id,
+                    error = %err,
+                    "maintenance suppression generation lookup failed; reading PostgreSQL directly"
+                );
+                let read = load_resources_under_ongoing_maintenance(pool, project_id);
+                return Ok(Arc::new(read.await?));
+            }
+        };
+
+        let cache_key = format!("{project_key}:{generation}");
+        let now = Instant::now();
+        {
+            let guard = self.entries.lock();
+            if let Some((expires_at, snapshot)) = guard.get(&cache_key) {
+                if *expires_at > now {
+                    return Ok(Arc::clone(snapshot));
+                }
+            }
+        }
+
+        let read = load_resources_under_ongoing_maintenance(pool, project_id);
+        let loaded = Arc::new(read.await?);
+        let mut guard = self.entries.lock();
+        if guard.len() >= MAX_CACHED_PROJECTS {
+            guard.retain(|_, (exp, _)| *exp > now);
+            if guard.len() >= MAX_CACHED_PROJECTS {
+                guard.clear();
+            }
+        }
+        guard.insert(
+            cache_key,
+            (now + MAINTENANCE_SUPPRESSION_CACHE_TTL, Arc::clone(&loaded)),
+        );
+        Ok(loaded)
+    }
+
+    /// Evaluates both per-series and whole-monitor scheduled maintenance suppression for one
+    /// monitor evaluation (`MonitorMaintenanceSuppression.getMaintenanceSuppression`).
+    ///
+    /// # Errors
+    ///
+    /// When PostgreSQL does not say what is under maintenance, or what the monitor watches.
+    pub async fn evaluate(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        monitor_type_str: &str,
+        monitor_steps: &Value,
+        matches: &[&PerSeriesMatch],
+    ) -> Result<MonitorMaintenanceSuppressionResult, sqlx::Error> {
+        let mut result = MonitorMaintenanceSuppressionResult::default();
+        let compared = ComparedData::of(monitor_type_str, monitor_steps);
+        let can_be_quiet_as_a_whole =
+            watched::names_a_database_or_cloud_resource(monitor_type_str, monitor_steps);
+        if matches.is_empty() && !can_be_quiet_as_a_whole && compared.is_none() {
+            return Ok(result);
+        }
+
+        let maintained = self
+            .get_resources_under_ongoing_maintenance(pool, project_id)
+            .await?;
+        if let Some(compared) = compared {
+            if let Some(quiet) = compared.kept_quiet(pool, project_id, &maintained).await? {
+                result.suppressing_data_store_ids = quiet.data_store_ids;
+                result.is_over = quiet.is_over;
+            }
+            return Ok(result);
+        }
+
+        let is_any_maintained = !maintained.data_store_ids.is_empty()
+            || !maintained.database_servers.is_empty()
+            || !maintained.cloud_resources.is_empty();
+        if can_be_quiet_as_a_whole && is_any_maintained {
+            let steps = (monitor_type_str, monitor_steps);
+            result = watched::kept_quiet_by(pool, project_id, steps, &maintained).await?;
+        }
+        if !matches.is_empty() && maintained.has_any() {
+            result.suppressed_series_fingerprints =
+                get_suppressed_fingerprints_for_maintained_resources(
+                    matches,
+                    monitor_type_str,
+                    &maintained,
+                );
+            let of_openstack = get_openstack_suppressed_fingerprints(
+                monitor_type_str,
+                monitor_steps,
+                matches,
+                &maintained,
+            );
+            result.suppressed_series_fingerprints.extend(of_openstack);
+        }
+        Ok(result)
+    }
+}
+
+fn intersects(values: &[String], set: &HashSet<String>) -> bool {
+    values.iter().any(|v| set.contains(v))
+}
+
+#[derive(Debug, Clone)]
+struct ParsedOpenStackPart {
+    cloud_id: String,
+    is_zone: bool,
+    name: String,
+    region_name: Option<String>,
+}
+
+fn parse_openstack_parts(value: Option<&Value>) -> Vec<ParsedOpenStackPart> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(cloud_id) = obj
+            .get("openStackCloudId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(name) = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let is_zone = match obj.get("kind").and_then(Value::as_str) {
+            Some("Hypervisor") => false,
+            Some("AvailabilityZone") => true,
+            _ => continue,
+        };
+        let region_name = obj
+            .get("regionName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        parts.push(ParsedOpenStackPart {
+            cloud_id: cloud_id.to_ascii_lowercase(),
+            is_zone,
+            name: name.to_string(),
+            region_name,
+        });
+    }
+    parts
+}
+
+/// The resources of one kind that are attached to the events: the event, the id and the name of
+/// each.
+async fn load_joined_id_and_name(
+    pool: &PgPool,
+    event_ids: &[Uuid],
+    sql: &'static str,
+) -> Result<Vec<(Uuid, Uuid, Option<String>)>, sqlx::Error> {
+    sqlx::query_as(sql).bind(event_ids).fetch_all(pool).await
+}
+
+async fn load_joined_ids_only(
+    pool: &PgPool,
+    event_ids: &[Uuid],
+    sql: &'static str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(sql)
+        .bind(event_ids)
+        .fetch_all(pool)
+        .await?;
+    Ok(ids.iter().map(Uuid::to_string).collect())
+}
+
+/// Queries PostgreSQL for every resource currently inside an in-progress scheduled
+/// maintenance window in `project_id` (`loadResourcesUnderOngoingMaintenance`).
+///
+/// # Errors
+///
+/// When any of it cannot be read: a host that is missing here pages in the middle of its
+/// maintenance.
+pub async fn load_resources_under_ongoing_maintenance(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<MaintainedResourceKeys, sqlx::Error> {
+    let mut maintained = MaintainedResourceKeys::default();
+
+    let in_progress_ids = read_in_progress_states(pool, project_id).await?;
+    if in_progress_ids.is_empty() {
+        return Ok(maintained);
+    }
+
+    let event_rows = sqlx::query(
+        r#"SELECT "_id", "dataStoreIds", "openStackParts"
+           FROM "ScheduledMaintenance"
+           WHERE "projectId" = $1
+             AND "currentScheduledMaintenanceStateId" = ANY($2)
+             AND "deletedAt" IS NULL
+           LIMIT $3"#,
+    )
+    .bind(project_id)
+    .bind(&in_progress_ids)
+    .bind(LIMIT_PER_PROJECT)
+    .fetch_all(pool)
+    .await?;
+    if event_rows.is_empty() {
+        return Ok(maintained);
+    }
+
+    let mut event_ids: Vec<Uuid> = Vec::with_capacity(event_rows.len());
+    let mut clouds_with_parts_by_event: HashMap<Uuid, HashSet<String>> = HashMap::new();
+    let mut all_openstack_parts: Vec<ParsedOpenStackPart> = Vec::new();
+
+    for row in event_rows {
+        let Ok(eid) = row.try_get::<Uuid, _>("_id") else {
+            continue;
+        };
+        event_ids.push(eid);
+        if let Ok(Some(Value::Array(stores))) = row.try_get::<Option<Value>, _>("dataStoreIds") {
+            let stores = stores.iter().filter_map(Value::as_str);
+            let stores = stores.filter_map(|id| Uuid::parse_str(id.trim()).ok());
+            maintained.data_store_ids.extend(stores);
+        }
+        if let Ok(parts_val) = row.try_get::<Option<Value>, _>("openStackParts") {
+            let parsed = parse_openstack_parts(parts_val.as_ref());
+            if !parsed.is_empty() {
+                let cloud_set = clouds_with_parts_by_event.entry(eid).or_default();
+                for p in parsed {
+                    cloud_set.insert(p.cloud_id.clone());
+                    all_openstack_parts.push(p);
+                }
+            }
+        }
+    }
+
+    populate_maintained_resource_joins(
+        pool,
+        &event_ids,
+        &clouds_with_parts_by_event,
+        &mut maintained,
+    )
+    .await?;
+    load_data_stores_on_maintained_databases(pool, project_id, &mut maintained).await?;
+
+    if !all_openstack_parts.is_empty() {
+        maintained.open_stack_parts =
+            load_maintained_openstack_clouds(pool, project_id, &all_openstack_parts).await?;
+    }
+
+    Ok(maintained)
+}
+
+/// The states of the project's events in which their maintenance is in progress.
+async fn read_in_progress_states(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let state_rows = sqlx::query(
+        r#"SELECT "_id", "order", "isOngoingState", "isEndedState", "isResolvedState"
+           FROM "ScheduledMaintenanceState"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC
+           LIMIT $2"#,
+    )
+    .bind(project_id)
+    .bind(LIMIT_PER_PROJECT)
+    .fetch_all(pool)
+    .await?;
+
+    let parsed_states: Vec<MaintenanceStateRow> = state_rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(MaintenanceStateRow {
+                id: row.try_get("_id").ok()?,
+                order: i64::from(row.try_get::<i16, _>("order").ok().unwrap_or(0)),
+                is_ongoing: row.try_get("isOngoingState").ok().unwrap_or(false),
+                is_ended: row.try_get("isEndedState").ok().unwrap_or(false),
+                is_resolved: row.try_get("isResolvedState").ok().unwrap_or(false),
+            })
+        })
+        .collect();
+    Ok(in_progress_state_ids(&parsed_states))
+}
+
+async fn populate_maintained_resource_joins(
+    pool: &PgPool,
+    event_ids: &[Uuid],
+    clouds_with_parts_by_event: &HashMap<Uuid, HashSet<String>>,
+    maintained: &mut MaintainedResourceKeys,
+) -> Result<(), sqlx::Error> {
+    type KeySetSelector = fn(&mut MaintainedResourceKeys) -> &mut ResourceKeySet;
+    let named_specs: [(&'static str, KeySetSelector); 12] = [
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."hostIdentifier" AS res_name FROM "ScheduledMaintenanceHost" j INNER JOIN "Host" r ON r."_id" = j."hostId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.hosts,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."hostIdentifier" AS res_name FROM "ScheduledMaintenanceDockerHost" j INNER JOIN "DockerHost" r ON r."_id" = j."dockerHostId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.docker_hosts,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."hostIdentifier" AS res_name FROM "ScheduledMaintenancePodmanHost" j INNER JOIN "PodmanHost" r ON r."_id" = j."podmanHostId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.podman_hosts,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."clusterIdentifier" AS res_name FROM "ScheduledMaintenanceKubernetesCluster" j INNER JOIN "KubernetesCluster" r ON r."_id" = j."kubernetesClusterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.kubernetes_clusters,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceProxmoxCluster" j INNER JOIN "ProxmoxCluster" r ON r."_id" = j."proxmoxClusterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.proxmox_clusters,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceVMwareVCenter" j INNER JOIN "VMwareVCenter" r ON r."_id" = j."vmwareVCenterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.vmware_vcenters,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."poolIdentifier" AS res_name FROM "ScheduledMaintenanceXcpNgPool" j INNER JOIN "XcpNgPool" r ON r."_id" = j."xcpNgPoolId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.xcp_ng_pools,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceCephCluster" j INNER JOIN "CephCluster" r ON r."_id" = j."cephClusterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.ceph_clusters,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceStorageArray" j INNER JOIN "StorageArray" r ON r."_id" = j."storageArrayId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.storage_arrays,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceDockerSwarmCluster" j INNER JOIN "DockerSwarmCluster" r ON r."_id" = j."dockerSwarmClusterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.docker_swarm_clusters,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceIoTFleet" j INNER JOIN "IoTFleet" r ON r."_id" = j."iotFleetId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.iot_fleets,
+        ),
+        (
+            r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceService" j INNER JOIN "Service" r ON r."_id" = j."serviceId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+            |m| &mut m.services,
+        ),
+    ];
+
+    for (sql, target) in named_specs {
+        for (_, id, name) in load_joined_id_and_name(pool, event_ids, sql).await? {
+            let set = target(maintained);
+            set.insert_id(id.to_string());
+            set.insert_name(name);
+        }
+    }
+
+    for (eid, id, name) in load_joined_id_and_name(
+        pool,
+        event_ids,
+        r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceOpenStackCloud" j INNER JOIN "OpenStackCloud" r ON r."_id" = j."openStackCloudId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+    )
+    .await?
+    {
+        let lower_id = id.to_string();
+        if !clouds_with_parts_by_event
+            .get(&eid)
+            .is_some_and(|set| set.contains(&lower_id))
+        {
+            maintained.open_stack_clouds.insert_id(lower_id);
+            maintained.open_stack_clouds.insert_name(name);
+        }
+    }
+
+    for id in load_joined_ids_only(
+        pool,
+        event_ids,
+        r#"SELECT r."_id" AS res_id FROM "ScheduledMaintenanceDatabaseServer" j INNER JOIN "DatabaseServer" r ON r."_id" = j."databaseServerId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+    )
+    .await?
+    {
+        maintained.database_servers.insert_id(id);
+    }
+    for id in load_joined_ids_only(
+        pool,
+        event_ids,
+        r#"SELECT r."_id" AS res_id FROM "ScheduledMaintenanceCloudResource" j INNER JOIN "CloudResource" r ON r."_id" = j."cloudResourceId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
+    )
+    .await?
+    {
+        maintained
+            .cloud_resources
+            .insert_id(id);
+    }
+    Ok(())
+}
+
+async fn load_data_stores_on_maintained_databases(
+    pool: &PgPool,
+    project_id: Uuid,
+    maintained: &mut MaintainedResourceKeys,
+) -> Result<(), sqlx::Error> {
+    if maintained.database_servers.ids.is_empty() {
+        return Ok(());
+    }
+    let db_uuids: Vec<Uuid> = maintained
+        .database_servers
+        .ids
+        .iter()
+        .filter_map(|s| Uuid::parse_str(s).ok())
+        .collect();
+    if db_uuids.is_empty() {
+        return Ok(());
+    }
+    let stores: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DataStore"
+           WHERE "projectId" = $1 AND "databaseServerId" = ANY($2) AND "deletedAt" IS NULL
+           LIMIT $3"#,
+    )
+    .bind(project_id)
+    .bind(&db_uuids)
+    .bind(LIMIT_PER_PROJECT)
+    .fetch_all(pool)
+    .await?;
+    maintained.data_store_ids.extend(stores);
+    Ok(())
+}
+
+async fn load_maintained_openstack_clouds(
+    pool: &PgPool,
+    project_id: Uuid,
+    parts: &[ParsedOpenStackPart],
+) -> Result<Vec<OpenStackMaintainedCloud>, sqlx::Error> {
+    let cloud_uuids: Vec<Uuid> = parts
+        .iter()
+        .filter_map(|p| Uuid::parse_str(&p.cloud_id).ok())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if cloud_uuids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let clouds: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id", "name" FROM "OpenStackCloud"
+           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(&cloud_uuids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(clouds.len());
+    for (cloud_uuid, cloud_name) in clouds {
+        let cloud_id = cloud_uuid.to_string();
+        let mut maintained_parts = Vec::new();
+        for part in parts.iter().filter(|p| p.cloud_id == cloud_id) {
+            let host_names = if part.is_zone {
+                hosts_of_zone(
+                    pool,
+                    project_id,
+                    cloud_uuid,
+                    &part.name,
+                    part.region_name.as_deref(),
+                )
+                .await?
+            } else {
+                vec![part.name.clone()]
+            };
+            maintained_parts.push(OpenStackMaintainedPart {
+                region_name: part.region_name.clone(),
+                host_names,
+            });
+        }
+        out.push(OpenStackMaintainedCloud {
+            cloud_id,
+            cloud_name,
+            parts: maintained_parts,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn series_match(fp: &str, labels: Value) -> PerSeriesMatch {
+        PerSeriesMatch {
+            criteria_id: "c1".to_string(),
+            root_cause: "breach".to_string(),
+            criteria: Arc::default(),
+            fingerprint: fp.to_string(),
+            labels: labels.as_object().cloned().unwrap_or_default(),
+            attributes: None,
+            context: None,
+            conditions_met: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn in_progress_state_ids_includes_ongoing_and_custom_states_before_ended() {
+        let sched = Uuid::new_v4();
+        let confirmed = Uuid::new_v4();
+        let ongoing = Uuid::new_v4();
+        let verifying = Uuid::new_v4();
+        let ended = Uuid::new_v4();
+        let completed = Uuid::new_v4();
+        let rows = vec![
+            MaintenanceStateRow {
+                id: sched,
+                order: 1,
+                is_ongoing: false,
+                is_ended: false,
+                is_resolved: false,
+            },
+            MaintenanceStateRow {
+                id: confirmed,
+                order: 2,
+                is_ongoing: false,
+                is_ended: false,
+                is_resolved: false,
+            },
+            MaintenanceStateRow {
+                id: ongoing,
+                order: 3,
+                is_ongoing: true,
+                is_ended: false,
+                is_resolved: false,
+            },
+            MaintenanceStateRow {
+                id: verifying,
+                order: 4,
+                is_ongoing: false,
+                is_ended: false,
+                is_resolved: false,
+            },
+            MaintenanceStateRow {
+                id: ended,
+                order: 5,
+                is_ongoing: false,
+                is_ended: true,
+                is_resolved: false,
+            },
+            MaintenanceStateRow {
+                id: completed,
+                order: 6,
+                is_ongoing: false,
+                is_ended: false,
+                is_resolved: true,
+            },
+        ];
+        assert_eq!(in_progress_state_ids(&rows), vec![ongoing, verifying]);
+    }
+
+    #[test]
+    fn per_series_suppression_silences_only_maintained_hosts_and_clusters() {
+        let mut maintained = MaintainedResourceKeys::default();
+        maintained.hosts.insert_name(Some("web-01".to_string()));
+        maintained
+            .kubernetes_clusters
+            .insert_name(Some("prod-eu".to_string()));
+
+        let m1 = series_match("fp-web-01", json!({ "resource.host.name": "web-01" }));
+        let m2 = series_match("fp-web-02", json!({ "resource.host.name": "web-02" }));
+        let m3 = series_match(
+            "fp-k8s-eu",
+            json!({ "resource.k8s.cluster.name": "prod-eu" }),
+        );
+        let suppressed = get_suppressed_fingerprints_for_maintained_resources(
+            &[&m1, &m2, &m3],
+            monitor_type::METRICS,
+            &maintained,
+        );
+        assert!(suppressed.contains("fp-web-01"));
+        assert!(!suppressed.contains("fp-web-02"));
+        assert!(suppressed.contains("fp-k8s-eu"));
+    }
+
+    #[test]
+    fn openstack_part_suppression_matches_short_host_and_exact_region() {
+        let mut maintained = MaintainedResourceKeys::default();
+        maintained.open_stack_parts.push(OpenStackMaintainedCloud {
+            cloud_id: "11111111-1111-1111-1111-111111111111".to_string(),
+            cloud_name: Some("openstack-prod".to_string()),
+            parts: vec![OpenStackMaintainedPart {
+                region_name: Some("RegionOne".to_string()),
+                host_names: vec!["compute-01.corp.local".to_string()],
+            }],
+        });
+
+        let steps = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "openstackMonitor": {
+                            "cloudIdentifier": "openstack-prod",
+                            "resourceId": "11111111-1111-1111-1111-111111111111"
+                        }
+                    }
+                }]
+            }
+        });
+        let m_hit = series_match(
+            "fp-hit",
+            json!({
+                "openstack.region.name": "RegionOne",
+                "host": "compute-01@ceph#pool0"
+            }),
+        );
+        let m_other_region = series_match(
+            "fp-other-region",
+            json!({
+                "openstack.region.name": "RegionTwo",
+                "host": "compute-01"
+            }),
+        );
+        let m_other_host = series_match(
+            "fp-other-host",
+            json!({
+                "openstack.region.name": "RegionOne",
+                "host": "compute-02"
+            }),
+        );
+
+        let suppressed = get_openstack_suppressed_fingerprints(
+            monitor_type::OPENSTACK,
+            &steps,
+            &[&m_hit, &m_other_region, &m_other_host],
+            &maintained,
+        );
+        assert_eq!(suppressed, HashSet::from(["fp-hit".to_string()]));
+
+        // Status hold only triggers when EVERY breaching series is suppressed.
+        let crit = json!({ "createAlerts": true })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(is_every_breach_under_maintenance(
+            monitor_type::OPENSTACK,
+            true,
+            Some(&crit),
+            &HashSet::from(["fp-hit".to_string()]),
+            &suppressed,
+        ));
+        assert!(!is_every_breach_under_maintenance(
+            monitor_type::OPENSTACK,
+            true,
+            Some(&crit),
+            &HashSet::from(["fp-hit".to_string(), "fp-other-host".to_string()]),
+            &suppressed,
+        ));
+    }
+
+    #[test]
+    fn an_event_on_a_host_named_by_its_address_is_on_that_host_only() {
+        let parts = [OpenStackMaintainedPart {
+            region_name: None,
+            host_names: vec!["192.0.2.7".to_string()],
+        }];
+        let is_quiet = |host: &str| {
+            let labels = Map::from_iter([("host".to_string(), json!(host))]);
+            is_openstack_series_on_maintained_part(&labels, &parts)
+        };
+        assert!(is_quiet("192.0.2.7"));
+        assert!(!is_quiet("192.0.2.8"));
+    }
+}

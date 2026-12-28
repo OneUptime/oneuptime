@@ -54,7 +54,7 @@ O aplicativo de desktop é o próprio painel, numa janela própria. Ele mostra n
 Baixe-o na [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) num iPhone ou iPad, ou no [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) no Android. Para um celular Android sem Google Play, instale o [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk). Os mesmos links estão no painel, em **Configurações do projeto → Notificações → Aplicativos móveis**.
 
 ### Conectá-lo ao seu OneUptime
-Abra o aplicativo, mantenha `https://oneuptime.com` para o OneUptime Cloud ou digite o endereço do seu próprio OneUptime, e faça login com a sua senha, uma chave de acesso ou login único.
+Abra o aplicativo: ele abre na tela de login do OneUptime Cloud, `https://oneuptime.com`. Em um OneUptime auto-hospedado, toque em **Using self-hosted? Change server** e digite o endereço do seu próprio OneUptime. Depois faça login com a sua senha, uma chave de acesso ou login único, ou com Google ou Microsoft quando o seu OneUptime os oferece.
 
 ### Permitir as notificações
 Permita-as quando o celular perguntar. O aplicativo registra o celular em cada um dos seus projetos, e os seus acionamentos de plantão passam a chegar a ele.

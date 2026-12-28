@@ -593,7 +593,7 @@ Hvad det betyder for tallene:
 
 ### Priser
 
-Priser er dine og valgfri. Uden dem viser siden forbrug. Under **Priser** angiver du en valuta og en pris pr. time for en vCPU, en GB hukommelse, en GB volumen, en flydende IP, en GB image og en GB snapshot. **Avanceret** har en pris pr. instanstime efter flavor, som så er hele den flavors pris, en pris efter volumentype og en kontakt til at udelade slukkede instanser. En måned er omkring 730 timer.
+Priser er dine og valgfri. Uden dem viser siden forbrug. Under **Priser** angiver du en valuta og en pris pr. time for en vCPU, en GB hukommelse, en GB volumen, en flydende IP, en GB image og en GB snapshot. **Flere felter** har en pris pr. instanstime efter flavor, som så er hele den flavors pris, en pris efter volumentype og en kontakt til at udelade slukkede instanser. En måned er omkring 730 timer.
 
 En pris på nul betyder ingen pris, ikke en gratis cloud. Det, der ikke har nogen pris, siges ikke at have nogen, og et projekt, der brugte noget uden pris, tælles på siden, så en total af det, der har pris, aldrig udgives for at være det hele. Dagens priser gælder hele hver viste periode, også sidste måneds, så en ændret pris ikke ser ud som et projekts forbrug, der flytter sig. En pris ændret nu vises inden for 15 minutter.
 
@@ -611,7 +611,7 @@ Hvis clouden kører [CloudKitty](https://github.com/openstack/cloudkitty), ersta
 
 ### Budgetter
 
-Et budget siger, hvad et projekt, eller en hel cloud, må løbe op i på en måned, i valutaen for dine priser. Som med [en forbundet clouds budgetter](/docs/telemetry/cloud-costs) rejser det en advarsel første gang i en måned, estimatet passerer hver andel af det (80 % og 100 %, medmindre du siger andet), og en, når det, der holdes nu, ville passere det, før måneden er omme. En ny måned starter fra ingenting, og sidste måneds advarsler løses. Et budget advarer kun: det stopper intet. Uden priser eller CloudKitty er der intet at sammenligne, så det forholder sig stille, og dets række siger, at det ikke er blevet tjekket.
+Et budget siger, hvad et projekt, eller en hel cloud, må løbe op i på en måned, i valutaen for dine priser. Som med [en forbundet clouds budgetter](/docs/telemetry/cloud-costs) rejser det en advarsel første gang i en måned, estimatet passerer hver andel af det (80 % og 100 %, medmindre du siger andet), og en, når det, der holdes nu, ville passere det, før måneden er omme. En ny måned starter fra ingenting, og sidste måneds advarsler løses. At slå et budget fra eller slette det løser også dets advarsler. Ændrer du dets beløb i løbet af måneden, går den næste aflæsning efter det nye: en advarsel, der ikke længere gælder, løses, og når en andel af det nye beløb passeres, rejses der en advarsel igen. Et budget advarer kun: det stopper intet. Uden priser eller CloudKitty er der intet at sammenligne, så det forholder sig stille, og dets række siger, at det ikke er blevet tjekket.
 
 ### Hvad der kunne frigives
 
@@ -1536,7 +1536,11 @@ Gem din [OSProfiler](#spor-forespørgsler-gennem-kontrolplanet)-nøgle på siden
 
 #### Slå det fra
 
-Slå tjekket fra, og ingen flere kørsler starter. Indtil intet opkaldt efter det er tilbage, bliver sonden ved med at køre janitoren alene, og derfor beholdes legitimationen så længe. Derefter glemmer OneUptime legitimationen og nøglen, og du kan slette projektet. At slette clouden i OneUptime glemmer dem med det samme og rydder intet op, så slå først tjekket fra, og vent, til siden holder op med at sige, at den rydder op. Hvis legitimationen er væk først, så find det, der er tilbage, ved navn:
+Slå tjekket fra, og ingen flere kørsler starter. Indtil intet opkaldt efter det er tilbage, bliver sonden ved med at køre janitoren alene, og derfor beholdes legitimationen så længe. Derefter glemmer OneUptime legitimationen og nøglen, og du kan slette projektet.
+
+API-tjekkene forbliver slået til med den legitimation, som en sonde indsamler clouden med. En cloud, som agenten indsamler, har ingen på en sonde, og tjek, der går til deres egen adresse eller gennem deres egen sonde, kan ikke bruge den, så de beholder livscyklustjekkets legitimation, og det siger siden. Når den holder op med at sige, at den rydder op, så vælg **Rediger** på **API-kontroller**, og angiv en anden legitimation til dem. Slet først projektet derefter, ellers åbner **Token Issue Failing** for hver region.
+
+At slette clouden i OneUptime glemmer legitimationen og nøglen med det samme og rydder intet op, så slå først tjekket fra, og vent, til siden holder op med at sige, at den rydder op. Hvis legitimationen er væk først, så find det, der er tilbage, ved navn:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
@@ -1547,7 +1551,7 @@ At arkivere clouden slår intet af dette fra. En arkiveret cloud er kun skjult i
 
 ## AI-agent
 
-Agentens `docker-compose.yml` kører også **OpenStack AI-agent**, `oneuptime-openstack-ai-agent` (image `oneuptime/resource-ai-agent:release`). Mens OneUptime AI undersøger en hændelse eller advarsel på denne cloud, kører den skrivebeskyttede `openstack`-kommandoer gennem den — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — og angiver, hvad den kørte. Der er ingen `openstack`-binær i agenten og intet shell: hver kommando bliver til ét `GET` til den tjeneste, der besvarer den, med agentens egen legitimation. Agenten registrerer sig med det samme `OPENSTACK_CLOUD_NAME`, collectoren rapporterer, så den betjener denne cloud.
+Agentens `docker-compose.yml` kører også **OpenStack AI-agent**, `oneuptime-openstack-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Mens OneUptime AI undersøger en hændelse eller advarsel på denne cloud, kører den skrivebeskyttede `openstack`-kommandoer gennem den — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — og angiver, hvad den kørte. Der er ingen `openstack`-binær i agenten og intet shell: hver kommando bliver til ét `GET` til den tjeneste, der besvarer den, med agentens egen legitimation. Agenten registrerer sig med det samme `OPENSTACK_CLOUD_NAME`, collectoren rapporterer, så den betjener denne cloud.
 
 - **AI-undersøgelser er slået til som standard.** Når agenten forbinder, undersøger OneUptime AI hændelser og advarsler på denne cloud med den, og cloudens **Oversigt** viser agentens status. For at stoppe skal du sætte `ONEUPTIME_AI_INVESTIGATION=false`, hvor agenten kører. **AI → AI-agent** har agentens status, **Test forbindelse**, **Nulstil agent** og installationsvejledningen, **AI → Indsigter** hvad den har gjort og **AI → Protokoller** de kommandoer, den kørte.
 - **Den læser, til du siger andet.** Rettelser er slået fra, til du vælger dem til to gange, og bruger en legitimation for sig: se [Rettelser](#rettelser). Keystones brugere, legitimationer og rolletildelinger, konsoller, hvad en gæst udskrev, og Barbicans hemmeligheder er forbudt for den, både at læse og at ændre.
@@ -1741,17 +1745,17 @@ Imagene er låst fast i `docker-compose.yml`, så det, du spejler, er præcis de
 
 | Image | Hvor det kommer fra | Hvad det er til |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Collectoren. Altid, og profilerne for [logs](#tjenesteprotokoller) og [spor](#spor-forespørgsler-gennem-kontrolplanet) kører den samme |
+| `otel/opentelemetry-collector-contrib:0.167.0` | Docker Hub | Collectoren. Altid, og profilerne for [logs](#tjenesteprotokoller) og [spor](#spor-forespørgsler-gennem-kontrolplanet) kører den samme |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | Den medfølgende exporter og den, der læser projektkvoter. Ikke nødvendig, hvis du [kører din egen exporter](#installér-og-start-agenten) |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | [AI-agenten](#ai-agent). Ikke nødvendig, hvis du tager dens tjeneste ud af `docker-compose.yml`. Tagget `release` flytter sig med hver OneUptime-udgivelse, så kopiér det igen, når du opgraderer |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [AI-agenten](#ai-agent). Ikke nødvendig, hvis du tager dens tjeneste ud af `docker-compose.yml`. Tagget følger din OneUptime-udgivelse, så kopiér den nye udgivelses tag, når du opgraderer |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Kun [databasestien](/docs/telemetry/openstack-very-large-clouds#databasestien) |
 
 De to, der nævner en digest, kopieres efter digest, så et spejl, der beholder digesten, rummer de samme bytes. På en maskine, der når internettet og dit register, beholder `crane copy` den (`skopeo copy --all --preserve-digests` gør det også). Eller gem dem i en fil med `docker save`, bær den over, og `docker load` den på agentens maskine.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.167.0 registry.example.com/otel/opentelemetry-collector-contrib:0.167.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 Kør derefter på agentens maskine [installationsscriptet](#installér-og-start-agenten) som sædvanligt, fra din egen OneUptime. Det forsøger at hente imagene, siger det, når det ikke kan, og starter med dem, maskinen har. Med et register skal du ændre hver `image:` i `docker-compose.yml` til din kopi og køre `docker compose up -d`. `install.sh` erstatter `docker-compose.yml` hver gang, det kører, og beholder din redigerede som `docker-compose.yml.bak.<timestamp>`, så foretag ændringen igen efter en [opgradering](#opgradering-af-agenten).

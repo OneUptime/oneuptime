@@ -13,6 +13,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
@@ -36,7 +37,11 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Loader, { LoaderType } from "Common/UI/Components/Loader/Loader";
 import SummaryInfo from "../../Monitor/SummaryView/SummaryInfo";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  createTranslator,
+  Translator,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import MonitorTestVerdict from "./MonitorTestVerdict";
@@ -44,18 +49,83 @@ import { WhoIsToldDraftInput } from "../../Monitor/Overview/WhoIsToldApi";
 import { getDraftLabelIds } from "../../Monitor/Overview/MonitorDraftWhoIsTold";
 
 /*
- * How often the dashboard asks whether the probe has reported back, and how
- * many times it is willing to ask. Exported so a test can advance timers by a
- * named value instead of re-stating the magic numbers - the same reason
- * DeviceDiagnostics exports its own poll constants.
+ * Stepped fast polling schedule for on-demand monitor tests.
  *
- * The floor on the answer is not this interval: a probe pulls its queue every
- * ten seconds (Probe/Jobs/Monitor/FetchMonitorTest.ts) and then has to run the
- * steps, so the budget below - two and a half minutes - is what makes "slow
- * probe" and "no probe is listening" look different to a waiting user.
+ * Instead of waiting a flat 15 seconds before the very first check, the
+ * dashboard starts polling after 2 seconds and backs off smoothly up to 8s
+ * over the same 2.5-minute total timeout budget (150,000ms). Exported so tests
+ * can advance fake timers using the exact schedule without magic numbers.
  */
-export const MONITOR_TEST_POLL_INTERVAL_IN_MS: number = 15000;
-export const MONITOR_TEST_MAX_POLL_ATTEMPTS: number = 10;
+export const MONITOR_TEST_POLL_SCHEDULE_IN_MS: ReadonlyArray<number> = [
+  2000, 2000, 3000, 5000, 8000,
+];
+export const MONITOR_TEST_POLL_INTERVAL_IN_MS: number =
+  MONITOR_TEST_POLL_SCHEDULE_IN_MS[0]!;
+export const MONITOR_TEST_TOTAL_TIMEOUT_IN_MS: number = 150000;
+
+export function getMonitorTestPollDelayInMs(attemptIndex: number): number {
+  const clampedIndex: number = Math.max(
+    0,
+    Math.min(attemptIndex, MONITOR_TEST_POLL_SCHEDULE_IN_MS.length - 1),
+  );
+
+  return MONITOR_TEST_POLL_SCHEDULE_IN_MS[clampedIndex]!;
+}
+
+// How many stepped polls fit into the 2.5-minute timeout budget (22).
+export const MONITOR_TEST_MAX_POLL_ATTEMPTS: number = ((): number => {
+  let elapsed: number = 0;
+  let attempts: number = 0;
+
+  while (elapsed < MONITOR_TEST_TOTAL_TIMEOUT_IN_MS) {
+    elapsed += getMonitorTestPollDelayInMs(attempts);
+    attempts++;
+  }
+
+  return attempts;
+})();
+
+export const MONITOR_TEST_STAGE_LABELS: ReadonlyArray<string> = [
+  translationKey("Queued"),
+  translationKey("Checking"),
+  translationKey("Evaluating criteria"),
+];
+
+export function getMonitorTestStageIndex(data: {
+  hasCreatedTest: boolean;
+  pollAttempt: number;
+}): number {
+  if (!data.hasCreatedTest || data.pollAttempt < 1) {
+    return 0;
+  }
+
+  if (data.pollAttempt < 3) {
+    return 1;
+  }
+
+  return 2;
+}
+
+const ENGLISH_TRANSLATOR: Translator = createTranslator(undefined);
+
+/*
+ * Formats elapsed test time as "0:04" using the reader's digits.
+ */
+export function formatMonitorTestElapsedTime(
+  elapsedSeconds: number,
+  translator: Translator = ENGLISH_TRANSLATOR,
+): string {
+  const totalSeconds: number = Math.max(0, Math.floor(elapsedSeconds));
+  const minutes: number = Math.floor(totalSeconds / 60);
+  const seconds: number = totalSeconds % 60;
+  const formattedMinutes: string = translator.formatNumber(minutes);
+  const formattedSeconds: string =
+    seconds < 10
+      ? `${translator.formatNumber(0)}${translator.formatNumber(seconds)}`
+      : translator.formatNumber(seconds);
+
+  return `${formattedMinutes}:${formattedSeconds}`;
+}
 
 /*
  * What the budget running out says (#6836). Most often no probe picked the
@@ -107,6 +177,7 @@ export interface ComponentProps {
    */
   buttonTitle?: string | undefined;
   isButtonTitleTranslated?: boolean | undefined;
+  isTitleHiddenOnPhone?: boolean | undefined;
   dataTestId?: string | undefined;
   /*
    * Classes for the wrapper around the trigger button. None by default: the
@@ -212,10 +283,14 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
   const [error, setError] = useState<string | null>(null);
   const [monitorStepProbeResponse, setMonitorStepProbeResponse] =
     useState<MonitorStepProbeResponse | null>(null);
-  // The probe the test runs on, named in its result as on the overview.
+  // The probe the test runs on, named in its result and kept for Run Again.
   const [testedProbeName, setTestedProbeName] = useState<string | undefined>(
     undefined,
   );
+  const [lastProbeId, setLastProbeId] = useState<ObjectID | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+  const [pollAttempt, setPollAttempt] = useState<number>(0);
+  const [hasCreatedTest, setHasCreatedTest] = useState<boolean>(false);
   /*
    * The steps as the test ran them: what would follow the result is read
    * for them, not for whatever the form holds by the time it arrives.
@@ -223,28 +298,34 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
   const [testedSteps, setTestedSteps] = useState<MonitorSteps | null>(null);
 
   /*
-   * The poll that is currently in flight, so it can be stopped. Without this,
-   * closing the result modal, starting a second test, or navigating away left
-   * the interval running for its full budget - still fetching every fifteen
-   * seconds and still calling setState, on a component that may no longer be
-   * mounted. Two overlapping runs also raced: whichever finished second
-   * overwrote the other's result, so a good result could be replaced by the
-   * loser's "took too long" message.
+   * The stepped poll timeout and elapsed-second timer currently in flight,
+   * paired with a monotonic run id so closing, re-running, or unmounting
+   * cancels every pending timer and ignores any late promise resolution.
    */
-  const pollIntervalRef: React.MutableRefObject<NodeJS.Timeout | null> =
+  const pollTimeoutRef: React.MutableRefObject<NodeJS.Timeout | null> =
     useRef<NodeJS.Timeout | null>(null);
+  const elapsedTimerRef: React.MutableRefObject<NodeJS.Timeout | null> =
+    useRef<NodeJS.Timeout | null>(null);
+  const activeRunIdRef: React.MutableRefObject<number> = useRef<number>(0);
 
   /*
-   * The create round trip happens before there is an interval to cancel, so
+   * The create round trip happens before there is a timer to cancel, so
    * unmounting during it would otherwise start a poll that nothing owns.
    */
   const isMountedRef: React.MutableRefObject<boolean> = useRef<boolean>(true);
 
   type StopPollingFunction = () => void;
   const stopPolling: StopPollingFunction = (): void => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
+    activeRunIdRef.current = activeRunIdRef.current + 1;
+
+    if (pollTimeoutRef.current) {
+      clearTimeout(pollTimeoutRef.current);
+      pollTimeoutRef.current = null;
+    }
+
+    if (elapsedTimerRef.current) {
+      clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
     }
   };
 
@@ -282,12 +363,18 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
   const processResult: ProcessResultFunction = async (
     probeId: ObjectID,
   ): Promise<void> => {
-    try {
-      // A previous run must not keep writing over this one's state.
-      stopPolling();
+    // A previous run must not keep writing over this one's state.
+    stopPolling();
+    const runId: number = activeRunIdRef.current;
 
+    try {
       setError(null);
+      setMonitorStepProbeResponse(null);
       setIsLoading(true);
+      setElapsedSeconds(0);
+      setPollAttempt(0);
+      setHasCreatedTest(false);
+      setLastProbeId(probeId);
       setTestedProbeName(
         props.probes
           .find((probe: Probe): boolean => {
@@ -299,7 +386,16 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
       setShowResultModal(true);
       setTestedSteps(props.monitorSteps);
 
-      // now we need to run the probe and get the result.
+      // Tick the elapsed clock once per second while waiting for the probe.
+      elapsedTimerRef.current = setInterval(() => {
+        if (!isMountedRef.current || activeRunIdRef.current !== runId) {
+          return;
+        }
+
+        setElapsedSeconds((seconds: number): number => {
+          return seconds + 1;
+        });
+      }, 1000);
 
       // save the monitor step to the database.
       const monitorTestObj: MonitorTest = new MonitorTest();
@@ -311,78 +407,96 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
         monitorTestObj.monitorId = props.monitorId;
       }
 
-      // save the monitor test to the database.
-
       const monitorTest: HTTPResponse<MonitorTest> = (await ModelAPI.create({
         model: monitorTestObj,
         modelType: MonitorTest,
       })) as HTTPResponse<MonitorTest>;
 
-      // now we need to fetch the result of this result every 15 seconds.
-
-      const monitorTestId: ObjectID = monitorTest.data.id!;
-
-      if (!isMountedRef.current) {
-        // The user left while the row was being created. Nothing to poll for.
+      if (!isMountedRef.current || activeRunIdRef.current !== runId) {
+        // The user left or started a newer run while creating the test row.
         return;
       }
 
+      setHasCreatedTest(true);
+
+      const monitorTestId: ObjectID = monitorTest.data.id!;
       let attempts: number = 0;
+      let elapsedWaitMs: number = 0;
 
-      const interval: NodeJS.Timeout = setInterval(async () => {
-        /*
-         * A poll that throws - a network blip, or a row this user may not read
-         * back - used to become an unhandled rejection every fifteen seconds,
-         * because the try/catch below has long since returned by the time the
-         * first tick fires. Count the failure as an attempt and let the budget
-         * decide, so one bad response does not end a test that is still coming.
-         */
-        let result: MonitorTest | null = null;
+      const scheduleNextPoll: () => void = (): void => {
+        if (!isMountedRef.current || activeRunIdRef.current !== runId) {
+          return;
+        }
 
-        try {
-          result = (await ModelAPI.getItem({
-            modelType: MonitorTest,
-            id: monitorTestId,
-            select: {
-              monitorStepProbeResponse: true,
-            },
-          })) as MonitorTest | null;
-        } catch (err) {
-          result = null;
+        const delayMs: number = getMonitorTestPollDelayInMs(attempts);
 
-          if (attempts + 1 > MONITOR_TEST_MAX_POLL_ATTEMPTS) {
-            stopPolling();
-            setIsLoading(false);
-            setError(API.getFriendlyMessage(err));
+        pollTimeoutRef.current = setTimeout(async () => {
+          pollTimeoutRef.current = null;
+
+          if (!isMountedRef.current || activeRunIdRef.current !== runId) {
             return;
           }
-        }
 
-        if (result?.monitorStepProbeResponse) {
-          //set the response and clear the interval.
+          attempts++;
+          elapsedWaitMs += delayMs;
+          setPollAttempt(attempts);
 
-          setMonitorStepProbeResponse(result.monitorStepProbeResponse);
-          stopPolling();
-          setIsLoading(false);
-          setError(null);
-        }
+          /*
+           * Count a transient poll failure against the budget rather than
+           * ending a test that may still report back on the next tick.
+           */
+          let result: MonitorTest | null = null;
+          let pollError: unknown = null;
 
-        // if we have tried 10 times, then we should stop trying.
+          try {
+            result = (await ModelAPI.getItem({
+              modelType: MonitorTest,
+              id: monitorTestId,
+              select: {
+                monitorStepProbeResponse: true,
+              },
+            })) as MonitorTest | null;
+          } catch (err) {
+            result = null;
+            pollError = err;
+          }
 
-        attempts++;
+          if (!isMountedRef.current || activeRunIdRef.current !== runId) {
+            return;
+          }
 
-        if (
-          attempts > MONITOR_TEST_MAX_POLL_ATTEMPTS &&
-          !result?.monitorStepProbeResponse
-        ) {
-          stopPolling();
-          setIsLoading(false);
-          setError(MONITOR_TEST_TIMED_OUT_MESSAGE);
-        }
-      }, MONITOR_TEST_POLL_INTERVAL_IN_MS); // 15 seconds.
+          if (result?.monitorStepProbeResponse) {
+            setMonitorStepProbeResponse(result.monitorStepProbeResponse);
+            stopPolling();
+            setIsLoading(false);
+            setError(null);
+            return;
+          }
 
-      pollIntervalRef.current = interval;
+          if (
+            elapsedWaitMs >= MONITOR_TEST_TOTAL_TIMEOUT_IN_MS ||
+            attempts >= MONITOR_TEST_MAX_POLL_ATTEMPTS
+          ) {
+            stopPolling();
+            setIsLoading(false);
+            setError(
+              pollError
+                ? API.getFriendlyMessage(pollError)
+                : MONITOR_TEST_TIMED_OUT_MESSAGE,
+            );
+            return;
+          }
+
+          scheduleNextPoll();
+        }, delayMs);
+      };
+
+      scheduleNextPoll();
     } catch (err) {
+      if (!isMountedRef.current || activeRunIdRef.current !== runId) {
+        return;
+      }
+
       stopPolling();
       setError(API.getFriendlyMessage(err));
       setIsLoading(false);
@@ -417,6 +531,50 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
       }
     : null;
 
+  const activeStageIndex: number = getMonitorTestStageIndex({
+    hasCreatedTest: hasCreatedTest,
+    pollAttempt: pollAttempt,
+  });
+
+  const isCompleted: boolean =
+    !isLoading && Boolean(monitorStepProbeResponse || error);
+
+  const completedFooterActions: ReactElement | undefined = isCompleted ? (
+    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+      {lastProbeId ? (
+        <Button
+          buttonStyle={ButtonStyleType.NORMAL}
+          title="Run Again"
+          icon={IconProp.Refresh}
+          dataTestId="test-monitor-run-again-button"
+          onClick={() => {
+            void processResult(lastProbeId);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+      {props.probes.length > 1 ? (
+        <Button
+          buttonStyle={ButtonStyleType.OUTLINE}
+          title="Test Another Probe"
+          icon={IconProp.Signal}
+          dataTestId="test-monitor-another-probe-button"
+          onClick={() => {
+            stopPolling();
+            setMonitorStepProbeResponse(null);
+            setError(null);
+            setIsLoading(false);
+            setShowResultModal(false);
+            setShowTestModal(true);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+    </div>
+  ) : undefined;
+
   return (
     <div>
       <div className={props.className}>
@@ -427,6 +585,7 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
           isTitleTranslated={
             props.buttonTitle ? props.isButtonTitleTranslated : false
           }
+          isTitleHiddenOnPhone={props.isTitleHiddenOnPhone}
           dataTestId={props.dataTestId || "test-monitor-button"}
           icon={IconProp.Play}
           onClick={() => {
@@ -529,6 +688,7 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
           submitButtonText="Close"
           submitButtonType={ButtonType.Button}
           submitButtonStyleType={ButtonStyleType.NORMAL}
+          leftFooterElement={completedFooterActions}
           onSubmit={() => {
             /*
              * Closing the result is the user saying they are done waiting, so
@@ -543,18 +703,114 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
           <div>
             {error && <ErrorMessage message={error} />}
             {isLoading && (
-              <div className="w-full text-center mt-10 mb-10">
+              <div
+                data-testid="test-monitor-running-state"
+                className="mx-auto my-8 max-w-lg text-center"
+              >
+                <div className="mb-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-sm text-gray-700">
+                  {testedProbeName ? (
+                    <span data-testid="test-monitor-running-probe">
+                      <TranslatedSentence
+                        template="Running check from {{probe}}"
+                        slots={{
+                          probe: (
+                            <span
+                              className="font-semibold text-gray-900"
+                              dir="auto"
+                            >
+                              {testedProbeName}
+                            </span>
+                          ),
+                        }}
+                      />
+                    </span>
+                  ) : (
+                    <span>{translator.translateText("Running check")}</span>
+                  )}
+                  <span
+                    data-testid="test-monitor-elapsed-time"
+                    className="font-mono text-xs font-medium tabular-nums text-gray-600"
+                  >
+                    {formatMonitorTestElapsedTime(elapsedSeconds, translator)}
+                  </span>
+                </div>
+
                 <Loader
                   className="m-auto"
                   loaderType={LoaderType.Bar}
                   size={200}
                 />
 
-                <div className="text-xs text-gray-500 text-center mt-3">
-                  {translator.translateText(
-                    "Running monitor test on a probe. This usually takes a minute or two to complete because we need to notify the probe to run the test.",
+                <ol
+                  aria-label={translator.translateText("Test progress")}
+                  data-testid="test-monitor-stage-progress"
+                  className="mt-6 flex items-center justify-center gap-2"
+                >
+                  {MONITOR_TEST_STAGE_LABELS.map(
+                    (stageLabel: string, index: number): ReactElement => {
+                      const isDone: boolean = index < activeStageIndex;
+                      const isCurrent: boolean = index === activeStageIndex;
+
+                      return (
+                        <React.Fragment key={stageLabel}>
+                          {index > 0 ? (
+                            <li
+                              aria-hidden="true"
+                              className={`h-px w-6 flex-shrink-0 ${
+                                isDone || isCurrent
+                                  ? "bg-indigo-300"
+                                  : "bg-gray-200"
+                              }`}
+                            />
+                          ) : (
+                            <></>
+                          )}
+                          <li
+                            data-testid={`test-monitor-stage-${index}`}
+                            aria-current={isCurrent ? "step" : undefined}
+                            className="flex items-center gap-1.5"
+                          >
+                            {isDone ? (
+                              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                                <Icon
+                                  icon={IconProp.Check}
+                                  className="h-3 w-3"
+                                />
+                              </span>
+                            ) : isCurrent ? (
+                              <span
+                                aria-hidden="true"
+                                className="inline-block h-2.5 w-2.5 rounded-full bg-indigo-600 animate-pulse motion-reduce:animate-none"
+                              />
+                            ) : (
+                              <span
+                                aria-hidden="true"
+                                className="inline-block h-2.5 w-2.5 rounded-full border border-gray-300 bg-white"
+                              />
+                            )}
+                            <span
+                              className={`text-xs ${
+                                isCurrent
+                                  ? "font-semibold text-gray-900"
+                                  : isDone
+                                    ? "font-medium text-emerald-700"
+                                    : "text-gray-500"
+                              }`}
+                            >
+                              {translator.translateText(stageLabel)}
+                            </span>
+                          </li>
+                        </React.Fragment>
+                      );
+                    },
                   )}
-                </div>
+                </ol>
+
+                <p className="mt-4 text-xs text-gray-500">
+                  {translator.translateText(
+                    "Waiting for the probe to run the check and report back. Results appear here automatically.",
+                  )}
+                </p>
               </div>
             )}
             {monitorStepProbeResponse && (

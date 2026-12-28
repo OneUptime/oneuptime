@@ -1,4 +1,9 @@
-import Span, { SpanKind, SpanStatus } from "Common/Models/AnalyticsModels/Span";
+import Span, {
+  SpanEvent,
+  SpanEventType,
+  SpanKind,
+  SpanStatus,
+} from "Common/Models/AnalyticsModels/Span";
 import { SpanData } from "Common/Utils/Traces/CriticalPath";
 
 /*
@@ -24,6 +29,10 @@ export interface WaterfallSpan {
    * outside a pod. Its logs are read by this key when none carry the trace.
    */
   k8sPodEntityKey?: string | undefined;
+  /** True when the span recorded at least one exception event. */
+  hasException?: boolean | undefined;
+  /** Timestamps of recorded exception events when full events are loaded. */
+  exceptionEventTimesUnixNano?: Array<number> | undefined;
 }
 
 export interface WaterfallNode {
@@ -107,6 +116,22 @@ export function toWaterfallSpans(spans: Array<Span>): Array<WaterfallSpan> {
         ? durationFromRow
         : Math.max(0, endTimeUnixNano - startTimeUnixNano);
 
+    const exceptionEventTimesUnixNano: Array<number> = Array.isArray(
+      span.events,
+    )
+      ? span.events
+          .filter((event: SpanEvent): boolean => {
+            return event?.name?.toLowerCase() === SpanEventType.Exception;
+          })
+          .map((event: SpanEvent): number => {
+            const rawTime: number = toFiniteNumber(event.timeUnixNano);
+            const time: number = rawTime > 0 ? rawTime : startTimeUnixNano;
+            return Math.min(endTimeUnixNano, Math.max(startTimeUnixNano, time));
+          })
+      : [];
+    const hasException: boolean =
+      Boolean(span.hasException) || exceptionEventTimesUnixNano.length > 0;
+
     return {
       spanId: span.spanId?.toString() || `${MISSING_SPAN_ID_PREFIX}${index}`,
       parentSpanId: span.parentSpanId?.toString().trim() || "",
@@ -118,6 +143,10 @@ export function toWaterfallSpans(spans: Array<Span>): Array<WaterfallSpan> {
       isError: span.statusCode === SpanStatus.Error,
       kind: span.kind,
       k8sPodEntityKey: span.k8sPodEntityKey?.toString().trim() || "",
+      ...(hasException ? { hasException: true } : {}),
+      ...(exceptionEventTimesUnixNano.length > 0
+        ? { exceptionEventTimesUnixNano }
+        : {}),
     };
   });
 }

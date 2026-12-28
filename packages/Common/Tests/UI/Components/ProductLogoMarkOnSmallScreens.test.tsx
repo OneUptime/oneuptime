@@ -19,19 +19,27 @@ import React from "react";
  * itself - the Admin Dashboard's header, the sign-in pages - is unchanged.
  *
  * Jest hands every .svg the same stand-in, so the mark and the wordmark are
- * told apart here by the files themselves (read from disk below) and in a
- * browser by the offline header suite (HeaderOnPhones.spec.ts), which reads
- * the image the browser drew at each width.
+ * told apart here by OneUptimeLogoImages, stood in for below with an address
+ * for each file, and by the files themselves (read from disk below), and in
+ * a browser by the offline header suite (HeaderOnPhones.spec.ts), which
+ * reads the image the browser drew at each width.
  */
 
 /*
- * Every .svg import as esbuild hands it to the components: a data: URL,
- * with the dark text the dark theme recolours and the mark's green.
+ * Each of OneUptime's four images as a production build hands it to the
+ * components: the address of a file of its own (#12421).
  */
-jest.mock("../../../UI/Images/logos/OneUptimeSVG/3-transparent.svg", () => {
-  return `data:image/svg+xml;base64,${Buffer.from(
-    '<svg xmlns="http://www.w3.org/2000/svg"><path fill="#121212"/><rect fill="#7ed957"/></svg>',
-  ).toString("base64")}`;
+jest.mock("../../../UI/Components/ProductLogo/OneUptimeLogoImages", () => {
+  return {
+    ONEUPTIME_LOGO: {
+      light: "/dashboard/dist/assets/3-transparent-LOGOLITE.svg",
+      dark: "/dashboard/dist/assets/3-transparent-dark-LOGODARK.svg",
+    },
+    ONEUPTIME_MARK: {
+      light: "/dashboard/dist/assets/mark-transparent-MARKLITE.svg",
+      dark: "/dashboard/dist/assets/mark-transparent-dark-MARKDARK.svg",
+    },
+  };
 });
 
 jest.mock("react-i18next", () => {
@@ -47,7 +55,6 @@ jest.mock("react-i18next", () => {
 });
 
 import ProductLogo, {
-  getDarkThemeLogo,
   getProductLogoSource,
   getProductMarkSource,
   SMALL_SCREEN_MEDIA_QUERY,
@@ -59,6 +66,10 @@ import DashboardLogo, {
   HEADER_PRODUCT_NAME_CLASS_NAME,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Logo";
 import { TAILWIND_BREAKPOINTS_IN_PX } from "../../ResponsiveVisibility";
+import {
+  ONEUPTIME_LOGO,
+  ONEUPTIME_MARK,
+} from "../../../UI/Components/ProductLogo/OneUptimeLogoImages";
 
 const LOGOS_DIR: string = path.resolve(
   __dirname,
@@ -104,10 +115,6 @@ function smallScreenSource(container: HTMLElement): HTMLSourceElement | null {
   return container.querySelector("picture > source");
 }
 
-function decode(dataUrl: string): string {
-  return Buffer.from(dataUrl.split("base64,")[1]!, "base64").toString("utf8");
-}
-
 // The SVG's viewBox as width / height.
 function aspectOf(file: string): number {
   const svg: string = fs.readFileSync(path.join(LOGOS_DIR, file), "utf8");
@@ -133,13 +140,16 @@ describe("the mark a small screen draws", () => {
     const source: string = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../../../UI/Components/ProductLogo/ProductLogo.tsx",
+        "../../../UI/Components/ProductLogo/OneUptimeLogoImages.ts",
       ),
       "utf8",
     );
 
     expect(source).toContain(
       'import OneUptimeMark from "../../Images/logos/OneUptimeSVG/mark-transparent.svg";',
+    );
+    expect(source).toContain(
+      'import OneUptimeMarkForDarkTheme from "../../Images/logos/OneUptimeSVG/mark-transparent-dark.svg";',
     );
     expect(aspectOf("3-transparent.svg")).toBeGreaterThan(4.5);
     expect(aspectOf("mark-transparent.svg")).toBeLessThan(2);
@@ -161,27 +171,21 @@ describe("the mark a small screen draws", () => {
     expect(svg.length).toBeLessThan(8 * 1024);
   });
 
-  test("in the dark theme the mark's dark letters are recoloured, as the wordmark's are, and its green kept", () => {
-    const svg: string = fs.readFileSync(
-      path.join(LOGOS_DIR, "mark-transparent.svg"),
+  test("the mark's file for the dark theme has its dark letters light, as the wordmark's has, and its green kept", () => {
+    const dark: string = fs.readFileSync(
+      path.join(LOGOS_DIR, "mark-transparent-dark.svg"),
       "utf8",
     );
-    const dataUrl: string = `data:image/svg+xml;base64,${Buffer.from(
-      svg,
-    ).toString("base64")}`;
-
-    const dark: string = decode(getDarkThemeLogo(dataUrl));
 
     expect(dark).not.toContain("#121212");
     expect(dark).toContain('fill="#f8fafc"');
     expect(dark).toContain('fill="#7ed957"');
   });
 
-  test("OneUptime's: the mark, recoloured in the dark theme", () => {
-    expect(getProductMarkSource(Theme.Light)).toMatch(/^data:image\/svg\+xml/);
-    expect(decode(getProductMarkSource(Theme.Light)!)).toContain("#121212");
-    expect(decode(getProductMarkSource(Theme.Dark)!)).toContain("#f8fafc");
-    expect(decode(getProductMarkSource(Theme.Dark)!)).toContain("#7ed957");
+  test("OneUptime's: the mark, its dark file in the dark theme", () => {
+    expect(getProductMarkSource(Theme.Light)).toBe(ONEUPTIME_MARK.light);
+    expect(getProductMarkSource(Theme.Dark)).toBe(ONEUPTIME_MARK.dark);
+    expect(ONEUPTIME_MARK.dark).not.toBe(ONEUPTIME_MARK.light);
   });
 
   test("an installation's own logo: its own tab icon, in both themes", () => {
@@ -244,17 +248,11 @@ describe("a logo that asks for the mark on small screens", () => {
       />,
     );
 
-    expect(screen.getByRole("img")).toHaveAttribute(
-      "src",
-      getProductLogoSource(Theme.Dark)!,
-    );
+    expect(screen.getByRole("img")).toHaveAttribute("src", ONEUPTIME_LOGO.dark);
     expect(smallScreenSource(container)).toHaveAttribute(
       "srcset",
-      getProductMarkSource(Theme.Dark)!,
+      ONEUPTIME_MARK.dark,
     );
-    expect(
-      decode(smallScreenSource(container)!.getAttribute("srcset")!),
-    ).toContain("#f8fafc");
   });
 
   test("follows a theme switched while it is drawn", () => {

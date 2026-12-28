@@ -144,6 +144,7 @@ GitHub 命令是事件和警示之外的 AI 工作，因此不適用每日修正
 
 | 事件 | 用途 |
 | --- | --- |
+| **Check suite** | 修正 pull request 的 CI 一結束就讀取其 CI 結果。GitHub 只向擁有 **Checks** 權限的應用程式提供此事件 |
 | **Issue comment** | issue 和拉取請求上的 `@mention` 命令 |
 | **Issues** | 把 issue 指派給應用程式，以及觸發標籤 |
 | **Pull request** | 向應用程式要求的審查，以及拉取請求開啟和變更時的正式環境審查 |

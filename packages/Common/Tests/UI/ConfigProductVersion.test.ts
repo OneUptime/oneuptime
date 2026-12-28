@@ -168,26 +168,26 @@ describe("a page's VERSION", () => {
 
 describe("the version reaches the page from the image", () => {
   test("the server hands APP_VERSION to every page in env.js", () => {
-    setPageEnvironment({ APP_VERSION: "14.3.0" });
+    const spaSource: string = fs.readFileSync(
+      path.join(
+        REPOSITORY_ROOT,
+        "rust/crates/ou-frontend-host/src/spa/env_and_assets.rs",
+      ),
+      "utf8",
+    );
+    const listStart: number = spaSource.indexOf(
+      "pub const FRONTEND_ENV_ALLOW_LIST",
+    );
 
-    let frontendEnvironment: Record<string, unknown> = {};
-
-    jest.isolateModules(() => {
-      const environmentConfig: {
-        getFrontendEnvVars: () => Record<string, unknown>;
-      } = jest.requireActual(
-        path.join(COMMON_ROOT, "Server/EnvironmentConfig"),
-      ) as { getFrontendEnvVars: () => Record<string, unknown> };
-
-      frontendEnvironment = environmentConfig.getFrontendEnvVars();
-    });
-
-    expect(frontendEnvironment["APP_VERSION"]).toBe("14.3.0");
+    expect(listStart).toBeGreaterThan(-1);
+    expect(
+      spaSource.slice(listStart, spaSource.indexOf("];", listStart)),
+    ).toContain('"APP_VERSION"');
   });
 
   test("the App image sets APP_VERSION from its build argument before the frontends are built", () => {
     const dockerfile: string = fs.readFileSync(
-      path.join(REPOSITORY_ROOT, "packages/App/Dockerfile.tpl"),
+      path.join(REPOSITORY_ROOT, "rust/Dockerfile.app"),
       "utf8",
     );
 

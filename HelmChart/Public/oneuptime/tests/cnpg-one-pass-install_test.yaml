@@ -1,0 +1,188 @@
+# The bundled CloudNativePG subchart ships its CRDs as templates, so on a
+# cluster without CloudNativePG an install with postgresOperator.cnpg.enabled
+# aborted with `no matches for kind "Cluster"`, and the docs asked for the CRDs
+# to be applied by hand first. In exactly that install the Cluster (and its
+# ScheduledBackup) now go into a post-install hook that applies them once the
+# operator serves them; the next upgrade takes them into the release. The
+# kubernetesProvider below stands in for a real cluster (lookup finds
+# kube-system).
+suite: CloudNativePG in one install, even on a cluster without it
+templates:
+  - templates/postgresql-cnpg-cluster.yaml
+  - templates/postgresql-cnpg-scheduledbackup.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: on a real cluster without CloudNativePG, applies the Cluster from a hook Job instead of the release
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+    template: templates/postgresql-cnpg-cluster.yaml
+    asserts:
+      - containsDocument:
+          kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg
+          any: true
+        not: true
+      - containsDocument:
+          kind: Job
+          apiVersion: batch/v1
+          name: ou-cnpg-apply
+          any: true
+
+  - it: hands the Job the Cluster and its ScheduledBackup, with Helm's ownership on them
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    template: templates/postgresql-cnpg-cluster.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["cnpg.yaml"]
+          pattern: "kind: Cluster\\n"
+      - matchRegex:
+          path: data["cnpg.yaml"]
+          pattern: "\\n---\\napiVersion: postgresql.cnpg.io/v1\\nkind: ScheduledBackup\\n"
+      - matchRegex:
+          path: data["cnpg.yaml"]
+          pattern: "meta\\.helm\\.sh/release-name: ou\\n"
+      - matchRegex:
+          path: data["cnpg.yaml"]
+          pattern: "helm\\.sh/resource-policy: keep"
+
+  - it: does not also render the ScheduledBackup in the release on that install
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    template: templates/postgresql-cnpg-scheduledbackup.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets the Job apply CloudNativePG objects in its own namespace and nothing else
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+    template: templates/postgresql-cnpg-cluster.yaml
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["postgresql.cnpg.io"]
+              resources: ["clusters", "scheduledbackups"]
+              verbs: ["get", "list", "create", "update", "patch"]
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,post-upgrade
+
+  - it: renders the Cluster in the release once the cluster serves CloudNativePG
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        containsDocument:
+          kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg
+          any: true
+      - template: templates/postgresql-cnpg-cluster.yaml
+        containsDocument:
+          kind: Job
+          apiVersion: batch/v1
+          name: ou-cnpg-apply
+          any: true
+        not: true
+      - template: templates/postgresql-cnpg-scheduledbackup.yaml
+        containsDocument:
+          kind: ScheduledBackup
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg-backup
+          any: true
+
+  - it: renders the Cluster in the release under helm template, where lookup cannot reach a cluster
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+    template: templates/postgresql-cnpg-cluster.yaml
+    asserts:
+      - containsDocument:
+          kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg
+          any: true
+      - hasDocuments:
+          count: 1

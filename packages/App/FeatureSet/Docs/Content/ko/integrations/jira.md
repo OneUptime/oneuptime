@@ -71,7 +71,7 @@ flowchart TB
 | Add Jira comments to the alert as private notes | 연결된 이슈의 댓글을 하나씩 경고에 비공개 노트로 복사합니다. | Site URL, API URL, API token, 그리고 **Comment created**용 Jira 웹훅 |
 | Add Jira issue changes to the alert as private notes | 우선순위, 담당자, 요약 같은 연결된 이슈의 편집을 하나씩 경고에 비공개 노트로 기록합니다. 상태 변경은 위 템플릿에 맡깁니다. | Site URL과 **Issue updated**용 Jira 웹훅 |
 
-OneUptime → Jira 템플릿은 [**비공개 인시던트**](/docs/incidents/declaring-incidents#1단계-인시던트-세부-정보)로 표시된 인시던트나 **비공개 경고**로 표시된 경고를 Jira로 보내지 않습니다. 켜지 않는 한 레코드, 그 상태, 노트, 편집 모두 보내지 않습니다. [제한 사항](#제한-사항)을 참고하세요.
+OneUptime → Jira 템플릿은 [**비공개 인시던트**](/docs/incidents/declaring-incidents#1단계-인시던트-세부-정보)로 표시된 인시던트나 **비공개 경고**로 표시된 경고를 Jira로 보내지 않습니다. 레코드, 그 상태, 노트, 편집 모두 보내지 않습니다. [제한 사항](#제한-사항)을 참고하세요.
 
 ### 경고의 차이점
 
@@ -82,7 +82,7 @@ OneUptime → Jira 템플릿은 [**비공개 인시던트**](/docs/incidents/dec
 - **심각도가 두 가지이므로 Medium은 Low가 됩니다.** 새 프로젝트에는 인시던트 심각도가 세 가지인 반면 경고 심각도는 High와 Low 두 가지입니다. 생성 템플릿은 Jira의 우선순위를 프로젝트에 있는 심각도에 나눠 배정합니다. 기본 두 가지에서는 Highest, High, Critical, Blocker가 High가 되고, Medium과 Major를 포함한 그 밖의 우선순위는 모두 Low가 됩니다. Medium을 High로 보내려면 `prepare-alert-1` 스크립트의 `PRIORITY_RANK`에서 `medium: 1`을 `medium: 0`으로 바꾸세요.
 - **경고의 링크와 레이블.** 이슈는 `/dashboard/<project id>/alerts/<alert id>`로 연결되고 `oneuptime-alert-<alert id>` 레이블이 붙습니다.
 - **번호가 무엇의 번호인지 알려 줍니다.** 기본 접두사 `#`에서는 경고와 인시던트가 모두 `#12`일 수 있으므로, 템플릿은 `Alert #12` 또는 `Incident #12`로 씁니다. `ALT-12`처럼 자체 접두사가 있는 번호는 그대로 씁니다.
-- **비공개 경고.** 직접 또는 경고 개인 정보 규칙에 의해 **비공개 경고**로 표시된 경고는 `SYNC_PRIVATE_ALERTS`를 `true`로 설정하지 않는 한 Jira로 가지 않습니다.
+- **비공개 경고.** 직접 또는 경고 개인 정보 규칙에 의해 **비공개 경고**로 표시된 경고는 Jira로 가지 않습니다.
 
 **모니터는 스스로 경고를 발생시키며, 그 수가 많을 수 있습니다.** **Create a Jira issue when an alert is created**는 그 모든 경고에 이슈를 만듭니다. 모든 경고에 티켓이 필요한 것이 아니라면 Jira 단계 앞에 조건을 두세요. High 경고에만 이슈를 만들려면:
 
@@ -183,7 +183,7 @@ project = OPS AND issuetype = Alert AND (labels is EMPTY OR labels != oneuptime)
 각 실행의 **단계**에 템플릿이 한 일이 나오므로, **실행 기록**에서 실행을 열고 어떻게 끝났는지 보세요:
 
 - **실행됨**: 할 일을 마쳤고, 마지막 단계에 이슈, 인시던트 또는 경고가 나옵니다.
-- **실행됨**이고 **JavaScript로 확인** 단계가 **아니오**로 감: 일부러 이벤트를 건너뛰었고, 그 단계가 이유를 알려 줍니다. 이슈가 이 종류의 레코드에 연결되지 않았거나, 노트가 Jira에서 왔거나, 레코드가 비공개이거나, 새 상태에 매핑된 Jira 상태가 없는 경우입니다.
+- **실행됨**이고 **JavaScript로 확인** 단계가 **아니오**로 감: 일부러 이벤트를 건너뛰었고, 그 단계가 이유를 알려 줍니다. 이슈가 이 종류의 레코드에 연결되지 않았거나, 노트가 Jira에서 왔거나, 새 상태에 매핑된 Jira 상태가 없는 경우입니다.
 - **오류**: 단계가 실패했고, **단계**에 있는 그 항목에 이유가 나옵니다. Jira 호출이라면 Jira의 응답도 포함됩니다.
 - `link-issue-1`에서 **오류**: Jira 이슈에서 레코드를 만드는 템플릿이 레코드를 만들었지만 Jira가 연결 레이블을 받지 않아 다른 템플릿이 아직 찾을 수 없습니다. 레이블을 직접 추가하세요.
 
@@ -255,8 +255,6 @@ const STATE_TO_JIRA_STATUS = {
 | --- | --- | --- |
 | `STATE_TO_JIRA_STATUS` | Move the Jira issue when the incident (or alert) is acknowledged or resolved — `plan-transition-1` | `{ Resolved: 'Resolved', Acknowledged: 'In Progress' }`처럼 OneUptime 상태 이름을 Jira 상태 이름에 매핑합니다. 목록에 없는 상태는 의미로 판단합니다. 확인되면 이슈를 In Progress 상태로, 해결되면 Done 상태로 옮기고, 그 밖의 상태는 건너뜁니다. 실행 로그에서 요청하면 여기에 상태를 지정하세요. [전환 템플릿이 상태를 고르는 방식](#전환-템플릿이-상태를-고르는-방식)을 참고하세요. |
 | `PREFERRED_STATUS`, `NEVER_GUESS` | Move the Jira issue when the incident (or alert) is acknowledged or resolved — `plan-transition-1` | 템플릿이 의미로 판단할 때 선호하는 상태 이름과, `STATE_TO_JIRA_STATUS`에 지정하지 않는 한 고르지 않는 상태 이름. 둘 다 대소문자를 구분하지 않고 상태 이름과 비교하는 정규식입니다. |
-| `SYNC_PRIVATE_INCIDENTS` | 모든 OneUptime → Jira 인시던트용 템플릿 — `prepare-issue-1`, `plan-transition-1` 또는 `build-comment-1` | `false`는 **비공개 인시던트**로 표시된 인시던트를 Jira에 보내지 않습니다. 이슈를 만들지 않고, 그 이슈를 옮기지 않으며, 노트와 편집도 게시하지 않습니다. 그래도 보내려면 `true`로 설정하세요. 템플릿마다 사본이 따로 있으므로, 보내야 하는 모든 템플릿에서 설정하세요. |
-| `SYNC_PRIVATE_ALERTS` | 모든 OneUptime → Jira 경고용 템플릿 — `prepare-issue-1`, `plan-transition-1` 또는 `build-comment-1` | **비공개 경고**로 표시된 경고에 대해 같은 일을 합니다. `false`는 같은 방식으로 Jira에 보내지 않고, `true`는 그래도 보냅니다. 보내야 하는 모든 경고용 템플릿에서 설정하세요. |
 | `JIRA_STATUS_TO_STATE` | Acknowledge or resolve the incident (or alert) when its Jira issue moves — `read-event-1` | `{ 'In Review': 'Monitoring' }`처럼 Jira 상태 이름을 OneUptime 상태 이름에 매핑합니다. 목록에 없는 상태는 Jira의 상태 범주로 판단합니다. In Progress는 인시던트나 경고를 확인하고, Done은 해결하며, To Do는 아무것에도 매핑되지 않습니다. |
 | `PRIORITY_RANK` | Declare an incident when a Jira issue is created — `prepare-incident-1`; Create an alert when a Jira issue is created — `prepare-alert-1` | 소문자로 쓴 Jira 우선순위를 `0`(가장 높은 심각도), `1` 또는 `2`(가장 낮은 심각도)에 매핑하며, 그 사이의 심각도는 범위에 걸쳐 나눠 배정합니다. 목록에 없는 우선순위는 가운데에 놓입니다. 새 프로젝트에 있는 두 가지 경고 심각도에서는 `0`이 High이고 `1`과 `2`가 모두 Low이므로, `medium: 0`으로 바꾸지 않는 한 Medium은 Low가 됩니다. |
 | `EVENTS` | Add Jira comments to the incident (or alert) as private notes — `read-comment-1` | 노트가 되는 댓글 이벤트. 편집도 복사하려면 `'comment_updated'`를 추가하고(각 편집은 새 노트가 됩니다), Jira 웹훅에서 **Comment updated**도 선택하세요. |
@@ -272,12 +270,12 @@ const STATE_TO_JIRA_STATUS = {
 
 - **Jira Cloud 전용.** 템플릿은 Basic 인증으로 Jira Cloud REST API v3를 호출합니다. Data Center에는 v3가 없고 개인용 액세스 토큰을 `Bearer`로 받으므로, 모든 API 블록에 [Jira Data Center](#jira-data-center)의 변경이 필요합니다. `/rest/api/2/...` 경로, Atlassian Document Format 본문 대신 일반 문자열, 그리고 헤더입니다. 가장 많이 바뀌는 것은 `find-issue-1` 블록입니다. Data Center에는 `/search/jql`이 없으므로 대신 `/rest/api/2/search`로 `POST`해야 합니다.
 - **Jira에서 선언된 인시던트는 조용합니다.** 이슈의 텍스트는 고객을 위해 쓴 것이 아니므로, 상태 페이지에서 숨긴 채 상태 페이지 구독자에게 알리지 않고 만들어집니다. 표시하려면 인시던트의 **설정** 페이지에서 **상태 페이지에 표시**를 켜거나([인시던트를 상태 페이지에 표시하지 않기](/docs/incidents/states-and-severities#인시던트를-상태-페이지에-내보내지-않기) 참고), 템플릿의 `incident-from-another-tool-1` 블록에서 **추가 필드** 아래의 **상태 페이지에 표시**를 켜세요.
-- **비공개 인시던트와 경고는 OneUptime에 머뭅니다.** OneUptime → Jira 템플릿은 이를 건너뛰고, 건너뛸 때마다 **실행 기록**에 그 사실이 남습니다. 그래도 보내려면 `SYNC_PRIVATE_INCIDENTS` 또는 `SYNC_PRIVATE_ALERTS`를 `true`로 설정하세요. 나중에 레코드를 비공개로 바꾸면 그때부터 동기화가 멈추지만, Jira에 이미 있는 것은 되돌리지 않습니다. Jira → OneUptime 템플릿은 이를 확인하지 않으므로, 연결된 이슈의 댓글, 편집, 상태 변경은 비공개 레코드에도 계속 도달합니다.
+- **비공개 인시던트와 경고는 OneUptime에 머뭅니다.** 이런 레코드에서는 [워크플로가 시작되지 않으므로](/docs/workflows/configuration#워크플로-단계가-할-수-있는-일) 아무것도 Jira로 가지 않고, **실행 기록**에도 실행이 남지 않습니다. 나중에 레코드를 비공개로 바꾸면 그때부터 동기화가 멈추지만, Jira에 이미 있는 것은 되돌리지 않습니다. 연결된 이슈의 댓글, 편집, 상태 변경도 비공개 레코드에는 도달하지 않습니다.
 - **아무것도 뒤로 가지 않습니다.** Jira 이슈를 다시 열어도 OneUptime에서는 아무것도 바뀌지 않으며, To Do 범주의 상태는 어떤 상태에도 매핑되지 않습니다. [순서는 실제 제약입니다](/docs/incidents/states-and-severities#순서는-표시-취향이-아니라-실제-제약입니다)를 참고하세요. 전환 템플릿도 이슈를 앞선 상태 범주로 옮기지 않습니다.
 - **모든 경고에 이슈가 생깁니다.** 비공개 경고를 제외하면, 이슈를 만드는 경고용 템플릿은 모니터가 발생시키는 것까지 포함해 모든 경고에 이슈를 만듭니다. 조건을 추가하는 방법은 [경고의 차이점](#경고의-차이점)에 있습니다.
 - **처음 몇 초 동안은 이슈를 놓칠 수 있습니다.** Jira 검색은 이슈가 바뀐 뒤 잠시 후에 따라잡으므로, 레코드를 만든 직후 몇 초 안에 있었던 노트, 상태 변경, 편집은 새 이슈를 찾지 못하고 `No Jira issue is labelled …` 건너뛰기로 끝날 수 있습니다. 그 실행은 다시 시도되지 않습니다. Jira에서 레코드가 만들어진 직후에도 레이블이 붙기 전까지는 마찬가지입니다.
 - **Jira에서 비공개와 공개는 의미가 다릅니다.** Jira Service Management 프로젝트에서는 근본 원인과 해결 내용을 담은 비공개 노트와 편집 댓글이 내부 댓글이 되고, 인시던트의 공개 노트는 고객이 볼 수 있는 댓글이 됩니다. 그 밖의 프로젝트에서는 모두 이슈를 볼 수 있는 사람이면 누구나 읽을 수 있는 일반 댓글입니다.
-- **편집 댓글은 변경이 아니라 저장을 따릅니다.** 인시던트와 경고의 세부 정보 양식은 저장할 때마다 제목과 심각도를 보내므로, 레이블이나 비공개 설정만 바꾸고 저장해도 이전과 같은 값으로 댓글이 게시됩니다. 트리거는 무엇이 바뀌었는지가 아니라 현재 상태의 레코드를 워크플로에 넘깁니다.
+- **편집 댓글은 무엇이 바뀌었는지가 아니라 레코드의 현재 내용을 알려 줍니다.** 트리거는 현재 상태의 레코드를 워크플로에 넘기므로, 댓글에는 어떤 필드가 편집되었는지 나오지 않습니다. 레이블만 바꿀 때처럼 제목, 심각도, 설명, 근본 원인, 해결 노트가 그대로인 저장은 댓글을 게시하지 않습니다.
 - **서식은 넘어가지 않습니다.** 노트는 일반 텍스트로 Jira에 게시되므로 Markdown은 원래 문자 그대로 도착합니다. Jira의 서식 있는 텍스트는 Jira 웹훅이 보내는 `*bold*` 같은 위키 마크업으로 OneUptime에 도착하며, 쓰인 그대로 읽힙니다. 이슈, 댓글, 상태, 이름에 입력한 이미지, 링크, HTML, 다이어그램, `<!channel>` 같은 채팅 멘션은 이를 시작하는 문자 뒤에 보이지 않는 word joiner가 들어가므로 문자로만 표시되고 아무 동작도 하지 않습니다. 텍스트를 복사해도 word joiner는 남습니다. 이슈 링크는 워크플로의 **Jira Site URL**이 가리키는 사이트로 갑니다. 워크플로는 만들 때의 스크립트를 유지하므로, 이전 버전의 템플릿으로 만든 워크플로는 그 버전 방식대로 텍스트를 씁니다. 이 동작을 원하면 템플릿에서 다시 만드세요.
 - **Jira Site URL 이전에 만든 워크플로는 이벤트가 가리키는 사이트로 이슈를 연결합니다.** 워크플로는 만들 때의 스크립트와 설정을 유지하므로, 템플릿이 **Jira Site URL**을 묻기 전에 만든 이슈에서 만들기, 댓글, 이슈 변경 워크플로는 여전히 이벤트에 있는 이슈 주소에서 링크의 사이트를 가져옵니다. 자신의 사이트로 연결하려면 **Jira Site URL**을 묻는 템플릿에서 워크플로를 다시 만드세요. 새 워크플로를 켜고, 그 웹훅 URL을 이전 URL 대신 Jira 웹훅에 붙여 넣은 다음(워크플로마다 URL이 다릅니다), 이전 워크플로를 삭제하세요.
 - **틀리거나 만료된 토큰은 그렇다고 잘 알려 주지 않습니다.** 사이트 URL에서 Jira는 인증할 수 없는 호출에 `401`이 아니라 익명 방문자에게 하듯 응답합니다. 그래서 틀리거나 만료된 토큰은 생성 템플릿의 `The target project doesn't exist or you don't have permission to create issues in it`(`400`), `Issue does not exist or you do not have permission to see it`(`404`), 또는 건너뛰기 `No Jira issue is labelled oneuptime-incident-<id>, or the Jira credentials cannot see it.`로 나타납니다. 그냥 `401`을 돌려주는 것은 주로 `api.atlassian.com` 주소입니다. 값을 테스트하려면 `/rest/api/3/myself`로 보내세요. 값이 유효하면 계정의 이름과 이메일로, 유효하지 않으면 `401`로 응답합니다.

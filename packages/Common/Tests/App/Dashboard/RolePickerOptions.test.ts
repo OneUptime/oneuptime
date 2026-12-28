@@ -27,10 +27,8 @@ import {
   RoleLevel,
   RoleReach,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/RoleCatalog";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE } from "../../../Types/Team/CustomRole";
 import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 

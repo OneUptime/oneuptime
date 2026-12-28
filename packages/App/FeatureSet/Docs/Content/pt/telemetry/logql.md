@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## O que o LogQL cobre
 
-- **Consultas de logs**: seletores de stream com `=`, `!=`, `=~` e `!~`; filtros de linha `|=`, `!=`, `|~` e `!~`, com `or`; os parsers `json` e `logfmt`; filtros de rótulos sobre texto, números, durações e tamanhos, com `and`, `or` e `__error__`; `line_format` com `{{.label}}`; `drop`, `keep` e `decolorize`.
+- **Consultas de logs**: seletores de stream com `=`, `!=`, `=~` e `!~`; filtros de linha `|=`, `!=`, `|~` e `!~`, com `or`; os parsers `json` e `logfmt`; filtros de rótulos sobre texto, números, durações e tamanhos, com `and`, `or` e `__error__`; `line_format` com `{{.label}}` e `{{__line__}}`; `drop`, `keep` e `decolorize`.
 - **Consultas de métricas**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` e `absent_over_time`; sobre um rótulo tomado com `unwrap` (com `duration()` ou `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` e `quantile_over_time`; e `offset`.
 - **Ao redor delas**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` e `bottomk`, com `by` ou `without`; aritmética, comparações (com `bool`), `and`, `or` e `unless`, com `on`, `ignoring`, `group_left` e `group_right`; `sort`, `sort_desc`, `label_replace` e `vector()`.
 
-Os parsers `pattern`, `regexp` e `unpack`, `label_format`, `json` com campos nomeados, os filtros `ip()` e os modelos de `line_format` além de `{{.label}}` ainda não estão disponíveis. Uma consulta que use um deles é recusada com uma mensagem que o nomeia.
+Os parsers `pattern`, `regexp` e `unpack`, `label_format`, `json` e `logfmt` com campos nomeados ou flags, `drop` e `keep` com um valor, os filtros `ip()` e os modelos de `line_format` além de `{{.label}}` e `{{__line__}}` ainda não estão disponíveis. Uma consulta que use um deles é recusada com uma mensagem que o nomeia.
 
 ## A API
 
@@ -110,6 +110,8 @@ A API responde às rotas da API HTTP do Loki, com `GET` ou `POST`, em `/api/loki
 
 Os instantes são nanossegundos desde 1970, segundos Unix ou RFC 3339, e um intervalo é a hora antes de `end`, a menos que se diga outra coisa. Uma consulta de logs responde com `limit` linhas, 100 por padrão, as mais recentes primeiro, a menos que haja `direction=forward`. As respostas estão no formato do Loki, e os erros são texto simples, como o Loki os escreve. `/loki/api/v1/status/buildinfo` responde como um servidor Loki 3.
 
+As respostas das consultas de métricas são guardadas por alguns segundos. Uma consulta de métricas cujo instante é agora, ou cujo intervalo termina agora, é calculada no máximo uma vez a cada 15 segundos e compartilhada por todos que a fazem e podem ler os mesmos serviços; um intervalo de mais de uma hora é calculado no máximo a cada 30 segundos, de mais de um dia a cada 45, e de uma semana ou mais a cada 60. Assim, quem vê um painel compartilha uma resposta, e o ponto mais recente dela pode ter esse tanto de segundos. Uma consulta de métricas de um instante ou intervalo anterior responde exatamente pelo instante que pede, e uma consulta de logs lê as suas linhas todas as vezes. Uma consulta de métricas atendida por uma resposta guardada conta para as 12.000 requisições por minuto, mas não para as 1.200.
+
 ## Limites
 
 Toda consulta é limitada, para que um painel com muitos gráficos não possa sobrecarregar o OneUptime:
@@ -120,10 +122,13 @@ Toda consulta é limitada, para que um painel com muitos gráficos não possa so
 | Logs que uma consulta de logs lê, quando filtros depois dos seus parsers descartam alguns | 20.000 |
 | Logs que uma consulta de métricas lê sozinha, quando o ClickHouse não consegue contá-los | 100.000 |
 | Séries com que uma consulta de métricas responde | 500 |
+| Rótulos ou valores que uma lista pode conter | 10.000 |
+| Logs com que se monta uma lista de rótulos, valores ou séries, os mais recentes primeiro | 10.000.000 ou 2 GB |
 | Pontos em uma série de uma consulta de intervalo | 11.000 |
 | Logs que uma leitura devolve | 64 MB |
 | Tempo que uma leitura pode levar | 30 segundos |
-| Consultas que um projeto pode enviar por minuto | 1.200 |
+| Requisições que um projeto pode enviar por minuto | 12.000 |
+| Requisições por minuto não atendidas por uma resposta guardada | 1.200 |
 
 Uma consulta de métricas cujo pipeline é só de filtros de linha, como `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, é contada onde os logs estão, então não lê nenhuma linha.
 
@@ -138,7 +143,7 @@ O seletor encontra logs sem nomear um valor, como `{service_name=~".*"}`. Adicio
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Os painéis e os clientes do projeto enviaram mais de 1.200 consultas à API neste minuto. Os gráficos voltam a carregar no minuto seguinte; atualize os painéis com menos frequência para ficar abaixo disso.
+Os painéis e os clientes do projeto enviaram neste minuto mais de 1.200 requisições não atendidas por uma resposta guardada, ou mais de 12.000 no total. Os gráficos voltam a carregar no minuto seguinte; atualize os painéis com menos frequência para ficar abaixo disso.
 :::
 
 ## Próximos passos

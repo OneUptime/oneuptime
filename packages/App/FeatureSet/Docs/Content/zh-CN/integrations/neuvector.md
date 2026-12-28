@@ -121,7 +121,7 @@ NeuVector 的响应规则通过 JSON Webhook 将匹配的安全事件和 CVE 扫
 | 隔离报告该工作负载无法被隔离 | 使用主机网络的 Pod（`hostNetwork: true`）以及 NeuVector 自身的系统容器在 NeuVector 中的 `cap_quarantine: false`，无法被隔离。 |
 
 :::details NeuVector 发送了警报，但没有存储任何警报
-NeuVector 发送的内容由后台工作进程存储：在应用上设置了 `DISABLE_QUEUE_WORKERS=true` 且没有单独工作进程部署的自托管安装中，警报会被接收，却永远不会被存储。**测试连接** 会把它显示为失败的 **Background workers** 检查。把它设为 `false`，或运行工作进程部署（Helm：`worker.enabled: true`）。
+OneUptime 在送来内容的那个请求之内就存储 NeuVector 发送的内容，无论后台工作进程是否在运行：之后不会再存储任何内容。当警报无法存储时，它会返回带有 `Retry-After` 的 `503`，**测试连接** 会显示失败的 **Security event storage** 检查。在自托管安装中，请检查 ClickHouse 是否在运行，以及应用能否访问它。
 :::
 
 ## 后续步骤

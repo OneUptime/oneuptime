@@ -2,7 +2,6 @@ import DatabaseProperty from "../Database/DatabaseProperty";
 import Dictionary from "../Dictionary";
 import BadDataException from "../Exception/BadDataException";
 import { JSONObject, ObjectType } from "../JSON";
-import { FindOperator } from "typeorm";
 import { refusedValue } from "../../Utils/RefusedValue";
 
 export default class Route extends DatabaseProperty {
@@ -111,9 +110,7 @@ export default class Route extends DatabaseProperty {
     return this;
   }
 
-  public static override toDatabase(
-    value: Route | FindOperator<Route>,
-  ): string | null {
+  public static override toDatabase(value: Route): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new Route(value);

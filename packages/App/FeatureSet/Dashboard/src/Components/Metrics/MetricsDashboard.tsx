@@ -11,18 +11,11 @@ import React, {
 import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import Service from "Common/Models/DatabaseModels/Service";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
-import Metric from "Common/Models/AnalyticsModels/Metric";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import AnalyticsModelAPI, {
-  ListResult as AnalyticsListResult,
-} from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import TelemetryServiceUtil from "Common/UI/Utils/TelemetryService";
 import API from "Common/UI/Utils/API/API";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import Query from "Common/Types/BaseDatabase/Query";
-import Select from "Common/Types/BaseDatabase/Select";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ObjectID from "Common/Types/ObjectID";
 import RecordsById from "Common/UI/Utils/RecordsById";
@@ -41,10 +34,12 @@ import PageMap from "../../Utils/PageMap";
 import Route from "Common/Types/API/Route";
 import AppLink from "../AppLink/AppLink";
 import TelemetryServiceScopePicker from "../Telemetry/TelemetryServiceScopePicker";
-import Includes from "Common/Types/BaseDatabase/Includes";
 import MetricSavedView from "Common/Models/DatabaseModels/MetricSavedView";
 import Navigation from "Common/UI/Utils/Navigation";
 import HintChip from "./HintChip";
+import DescribedPartHint from "../Telemetry/DescribedPartHint";
+import { fetchMetricsInsights } from "../Telemetry/TelemetryInsightsApi";
+import { ServiceMetrics } from "../../Utils/TelemetryInsights";
 import {
   ServiceScopedInsightsUrlScope,
   TelemetryFilterTuple,
@@ -245,7 +240,7 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
   const [carriedSearch] = useState<string | null>(initialUrlScope.search);
 
   /*
-   * The services the loaded points name, read by their ids (with the
+   * The services that sent metrics, read by their ids (with the
    * synthetic "Unknown Service" when some point names none): every card's
    * service, however many the project has.
    */
@@ -263,15 +258,18 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
    * project that had more (#10921).
    */
   const [cataloguedTypes, setCataloguedTypes] = useState<number>(0);
-  const [activeMetrics, setActiveMetrics] = useState<Array<Metric>>([]);
+  // The names of the metrics that each service sent.
+  const [sentMetrics, setSentMetrics] = useState<Array<ServiceMetrics>>([]);
+  // Since when the range is described, where it is too large to read whole.
+  const [describedSince, setDescribedSince] = useState<Date | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   /*
    * Generation token for the in-flight batch. Both the scope picker and the
    * time picker commit immediately, and the loading state still renders
-   * both, so two quick changes leave two capped 5000-point fetches racing.
-   * Without this the batch that RESOLVES last wins rather than the one the
-   * user asked for last. Same guard the Logs Insights page has always had.
+   * both, so two quick changes leave two reads racing. Without this the
+   * batch that RESOLVES last wins rather than the one the user asked for
+   * last. Same guard the Logs Insights page has always had.
    */
   const loadGenerationRef: React.MutableRefObject<number> = useRef<number>(0);
   const [error, setError] = useState<string>("");
@@ -282,6 +280,7 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
     try {
       setIsLoading(true);
       setError("");
+      setDescribedSince(null);
 
       const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
       if (!projectId) {
@@ -292,7 +291,7 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
       const dateRange: InBetween<Date> =
         RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
 
-      const [servicesCountResult, metricTypesCountResult, metricsResult] =
+      const [servicesCountResult, metricTypesCountResult, insights] =
         await Promise.all([
           /*
            * How many services the project has: one row and the count, never
@@ -315,40 +314,16 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
             skip: 0,
             sort: {},
           }),
-          AnalyticsModelAPI.getList<Metric>({
-            modelType: Metric,
-            query: {
-              projectId,
-              time: new InBetween<Date>(
-                dateRange.startValue,
-                dateRange.endValue,
-              ),
-              /*
-               * The service scope carried from the Viewer tab. Applied to
-               * the fetch rather than filtered client-side: the fetch is
-               * capped, so filtering after it would leave the numbers
-               * describing whichever 5000 points came back rather than the
-               * services the user selected.
-               */
-              ...(selectedServiceIds.length > 0
-                ? { primaryEntityId: new Includes(selectedServiceIds) }
-                : {}),
-            } as Query<Metric>,
-            limit: 5000,
-            skip: 0,
-            select: {
-              name: true,
-              primaryEntityId: true,
-              time: true,
-            } as Select<Metric>,
-            sort: { time: SortOrder.Descending } as Record<string, SortOrder>,
-            requestOptions: {},
+          /*
+           * The service scope carried from the Viewer tab goes with the
+           * question: the server reads the services the user selected.
+           */
+          fetchMetricsInsights({
+            startTime: dateRange.startValue,
+            endTime: dateRange.endValue,
+            serviceIds: selectedServiceIds,
           }),
         ]);
-
-      const loadedMetrics: Array<Metric> = ((
-        metricsResult as AnalyticsListResult<Metric>
-      ).data || []) as Array<Metric>;
 
       // A batch the user has already moved on from must not commit.
       if (loadGenerationRef.current !== generation) {
@@ -366,9 +341,9 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
        * page already does.
        */
       const referencedServiceIds: Set<string> = new Set(
-        loadedMetrics
-          .map((metric: Metric): string => {
-            return metric.primaryEntityId?.toString() || "";
+        insights.services
+          .map((sent: ServiceMetrics): string => {
+            return sent.serviceId;
           })
           .filter((id: string): boolean => {
             return Boolean(id);
@@ -419,7 +394,8 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
           metricTypesCountResult.data?.length || 0,
         ),
       );
-      setActiveMetrics(loadedMetrics);
+      setSentMetrics(insights.services);
+      setDescribedSince(insights.describedSince);
     } catch (err) {
       if (loadGenerationRef.current !== generation) {
         return;
@@ -567,34 +543,20 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
     setSavedViewId(null);
   };
 
-  // Aggregate client-side from analytics result
   const stats: {
     activeMetricNames: Set<string>;
-    activeServiceIds: Set<string>;
-    metricNamesByService: Map<string, Set<string>>;
+    metricNamesByService: Map<string, Array<string>>;
     categoryCounts: Map<string, number>;
-    totalDataPoints: number;
   } = useMemo(() => {
     const activeMetricNames: Set<string> = new Set();
-    const activeServiceIds: Set<string> = new Set();
-    const metricNamesByService: Map<string, Set<string>> = new Map();
+    const metricNamesByService: Map<string, Array<string>> = new Map();
     const categoryCounts: Map<string, number> = new Map();
 
-    for (const m of activeMetrics) {
-      const name: string | undefined = m.name as unknown as string | undefined;
-      const primaryEntityId: ObjectID | undefined = m.primaryEntityId;
-      if (!name) {
-        continue;
+    for (const sent of sentMetrics) {
+      for (const name of sent.metricNames) {
+        activeMetricNames.add(name);
       }
-      activeMetricNames.add(name);
-      if (primaryEntityId) {
-        const sid: string = primaryEntityId.toString();
-        activeServiceIds.add(sid);
-        if (!metricNamesByService.has(sid)) {
-          metricNamesByService.set(sid, new Set());
-        }
-        metricNamesByService.get(sid)!.add(name);
-      }
+      metricNamesByService.set(sent.serviceId, sent.metricNames);
     }
 
     for (const name of activeMetricNames) {
@@ -602,14 +564,8 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
       categoryCounts.set(cat, (categoryCounts.get(cat) || 0) + 1);
     }
 
-    return {
-      activeMetricNames,
-      activeServiceIds,
-      metricNamesByService,
-      categoryCounts,
-      totalDataPoints: activeMetrics.length,
-    };
-  }, [activeMetrics]);
+    return { activeMetricNames, metricNamesByService, categoryCounts };
+  }, [sentMetrics]);
 
   const categories: Array<MetricCategory> = useMemo(() => {
     return Array.from(stats.categoryCounts.entries())
@@ -668,8 +624,8 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
       }
       out.push({
         service,
-        metricCount: names.size,
-        metricNames: Array.from(names).slice(0, 6),
+        metricCount: names.length,
+        metricNames: names.slice(0, 6),
         hasSystemMetrics: hasSystem,
         hasAppMetrics: hasApp,
       });
@@ -765,6 +721,7 @@ const MetricsDashboard: FunctionComponent = (): ReactElement => {
             )}
           </div>
         )}
+        <DescribedPartHint describedSince={describedSince} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-[16rem]">

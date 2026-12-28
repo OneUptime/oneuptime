@@ -12,6 +12,7 @@ import {
   readOnCallEmptyLevelLine,
 } from "Common/Types/OnCallDutyPolicy/OnCallEmptyLevel";
 import { isOnCallLevelSkippedByEscalationMessage } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
+import { isOnCallLevelNotDeliveredMessage } from "Common/Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import {
   getOnCallDeletedLevelWords,
   ON_CALL_DELETED_LEVEL_TEMPLATE,
@@ -96,6 +97,17 @@ export const MOVED_ON_AT_ONCE_LABEL: string =
   translationKey("Moved on at once");
 
 /*
+ * A level none of whose pages was delivered (OnCallUndeliveredLevel,
+ * #12945): every page it sent was reported undelivered, so the policy moved
+ * on to the next level without waiting. Its line names nobody - each
+ * person's row above says how their page failed - and says so, with "Moved
+ * on at once" under it.
+ */
+export const LEVEL_NOT_DELIVERED_LABEL: string = translationKey(
+  "No page at this level was delivered",
+);
+
+/*
  * A level the person escalating skipped for a later one: its line names
  * nobody, and says so - in grey, not the amber of a level that paged
  * nobody, since nothing went wrong (OnCallPagePassOn's level choice).
@@ -162,6 +174,28 @@ export const getDeletedLevelText: (
   return (
     translator.translateText(DELETED_ESCALATION_RULE_LABEL) ||
     DELETED_ESCALATION_RULE_LABEL
+  );
+};
+
+/*
+ * "Moved on at once", under the line of a level the policy did not wait
+ * out: one that paged nobody, or none of whose pages was delivered.
+ */
+const getMovedOnAtOnceNote: (translator: Translator) => ReactElement = (
+  translator: Translator,
+): ReactElement => {
+  return (
+    <span
+      data-testid="on-call-timeline-moved-on-at-once"
+      className="inline-flex items-center gap-1 text-xs text-gray-500"
+    >
+      <Icon
+        icon={IconProp.Forward}
+        className="h-3 w-3 flex-shrink-0 text-gray-400"
+        isMirroredRightToLeft={true}
+      />
+      {translator.translateText(MOVED_ON_AT_ONCE_LABEL)}
+    </span>
   );
 };
 
@@ -472,6 +506,32 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
               }
 
               /*
+               * A level none of whose pages was delivered: the policy moved
+               * on from it without waiting, as from a level that paged
+               * nobody.
+               */
+              if (
+                isOnCallLevelNotDeliveredMessage(
+                  item["statusMessage"] as string | undefined,
+                )
+              ) {
+                return (
+                  <span
+                    data-testid="on-call-timeline-level-not-delivered"
+                    className="flex min-w-0 flex-col items-start gap-1"
+                  >
+                    <Pill
+                      text={LEVEL_NOT_DELIVERED_LABEL}
+                      tone={PillTone.Warning}
+                      icon={IconProp.Alert}
+                      isWrapping={true}
+                    />
+                    {getMovedOnAtOnceNote(translator)}
+                  </span>
+                );
+              }
+
+              /*
                * The level's own line: it paged nobody, and - since a level
                * with nobody to page is passed at once - the policy moved
                * on without waiting. "Moved on at once" sits under it, as
@@ -501,21 +561,7 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                       icon={IconProp.Alert}
                       isWrapping={true}
                     />
-                    {movedOnAtOnce ? (
-                      <span
-                        data-testid="on-call-timeline-moved-on-at-once"
-                        className="inline-flex items-center gap-1 text-xs text-gray-500"
-                      >
-                        <Icon
-                          icon={IconProp.Forward}
-                          className="h-3 w-3 flex-shrink-0 text-gray-400"
-                          isMirroredRightToLeft={true}
-                        />
-                        {translator.translateText(MOVED_ON_AT_ONCE_LABEL)}
-                      </span>
-                    ) : (
-                      <></>
-                    )}
+                    {movedOnAtOnce ? getMovedOnAtOnceNote(translator) : <></>}
                   </span>
                 );
               }

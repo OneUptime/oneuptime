@@ -14,6 +14,7 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import RoleLabel from "Common/UI/Components/RoleLabel/RoleLabel";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
+import ModelListCache from "Common/UI/Utils/ModelListCache";
 import IncidentRole from "Common/Models/DatabaseModels/IncidentRole";
 import useArchivableValues, {
   ArchivableValues,
@@ -107,6 +108,8 @@ const IncidentRoles: FunctionComponent<
         }}
         onFetchSuccess={(roles: Array<IncidentRole>) => {
           setPrimaryRoleIds(getPrimaryIncidentRoleIds(roles));
+          // A monitor's criteria read the new list, not a cached one (#12706).
+          ModelListCache.invalidate(IncidentRole);
         }}
         formFields={[
           {

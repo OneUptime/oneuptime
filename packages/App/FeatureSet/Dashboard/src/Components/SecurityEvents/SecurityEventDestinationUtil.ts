@@ -13,6 +13,7 @@ import SecurityEventDestinationScope, {
   isSecurityEventDestinationScope,
 } from "Common/Types/SecurityEvent/Destinations/SecurityEventDestinationScope";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import SavedCredentials from "Common/Utils/SavedCredentials";
 
 /*
  * The "Send to your SIEM" form and table, without React: what the form's
@@ -154,6 +155,28 @@ export function readSecurityEventDestinationForm(
 }
 
 /*
+ * Whether the form sends events to another address than the saved destination
+ * does: its key is asked for again there.
+ */
+export function isDestinationMoved(data: {
+  values: JSONObject;
+  destination?: SecurityEventDestination | undefined;
+}): boolean {
+  if (!data.destination?.id) {
+    return false;
+  }
+
+  return SavedCredentials.isMoved({
+    tableName: "SecurityEventDestination",
+    saved: data.destination.config || {},
+    changed: readSecurityEventDestinationForm(
+      data.values,
+      data.destination.provider,
+    ).config,
+  });
+}
+
+/*
  * What the form tests: the settings as typed, never saved. On edit, the
  * saved destination's id with the edits over it - a blank key is tested
  * with the stored one, which the server reads and never returns.
@@ -197,7 +220,8 @@ export function securityEventDestinationUpdatePayload(
 
 /*
  * Why the form's test cannot run yet: a new destination has no stored key
- * to fall back on, so the key has to be pasted first.
+ * to fall back on, and neither has one at another address, so the key has to
+ * be pasted first.
  */
 export function destinationTestDisabledReason(data: {
   values: JSONObject;
@@ -230,7 +254,7 @@ export function destinationTestDisabledReason(data: {
     return translationKey("Fill in the settings above to send a test event.");
   }
 
-  if (data.destination?.id) {
+  if (data.destination?.id && !isDestinationMoved(data)) {
     return undefined;
   }
 
@@ -256,6 +280,8 @@ export function destinationTestDisabledReason(data: {
 export enum SecurityEventDestinationHealth {
   Paused = "Paused",
   Failing = "Failing",
+  // The SIEM takes events, but not each of them: View Error names the others.
+  Partial = "Some events not sent",
   Sending = "Sending",
   // Tried, nothing to send yet: no detection since it was set up.
   Waiting = "Waiting for events",
@@ -279,6 +305,12 @@ export const SECURITY_EVENT_DESTINATION_HEALTH_TEXTS: Record<
       "The last send failed. Open View Error to see why, fix the settings, then send a test event.",
     ),
   },
+  [SecurityEventDestinationHealth.Partial]: {
+    title: translationKey("Some events not sent"),
+    description: translationKey(
+      "Your SIEM did not get every event. Open View Error to see how many, since when and why.",
+    ),
+  },
   [SecurityEventDestinationHealth.Sending]: {
     title: translationKey("Sending"),
     description: translationKey(
@@ -297,10 +329,18 @@ export const SECURITY_EVENT_DESTINATION_HEALTH_TEXTS: Record<
   },
 };
 
+/*
+ * lastError says two things: why the last send failed, and which events the
+ * SIEM did not get although it worked. The last result tells them apart.
+ */
 export function getSecurityEventDestinationHealth(
   destination: Pick<
     SecurityEventDestination,
-    "isEnabled" | "lastError" | "lastSentAt" | "lastAttemptAt"
+    | "isEnabled"
+    | "lastError"
+    | "lastSentAt"
+    | "lastAttemptAt"
+    | "lastSendResult"
   >,
 ): SecurityEventDestinationHealth {
   if (destination.isEnabled === false) {
@@ -308,7 +348,9 @@ export function getSecurityEventDestinationHealth(
   }
 
   if (destination.lastError) {
-    return SecurityEventDestinationHealth.Failing;
+    return destination.lastSendResult?.["failure"] === ""
+      ? SecurityEventDestinationHealth.Partial
+      : SecurityEventDestinationHealth.Failing;
   }
 
   if (destination.lastSentAt) {
@@ -330,6 +372,7 @@ export function getSecurityEventDestinationHealthColor(
       return Red;
     case SecurityEventDestinationHealth.Sending:
       return Green;
+    case SecurityEventDestinationHealth.Partial:
     case SecurityEventDestinationHealth.Paused:
       return Yellow;
     default:

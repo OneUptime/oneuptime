@@ -18,6 +18,10 @@ import {
   FacetValue,
   SearchHelpRow,
 } from "Common/UI/Components/TelemetryViewer/types";
+import {
+  FacetCountAnswer,
+  readFacetCountAnswer,
+} from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import Service from "Common/Models/DatabaseModels/Service";
 import Incident from "Common/Models/DatabaseModels/Incident";
@@ -47,6 +51,7 @@ import Select from "Common/Types/BaseDatabase/Select";
 import ObjectID from "Common/Types/ObjectID";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
 import ProjectUtil from "Common/UI/Utils/Project";
 import {
   ServiceNameSearch,
@@ -75,7 +80,6 @@ import OneUptimeDate from "Common/Types/Date";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
 import MetricsQuery from "Common/Types/Metrics/MetricsQuery";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
-import AggregateBy from "Common/Types/BaseDatabase/AggregateBy";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import MetricRow from "./MetricRow";
@@ -152,6 +156,7 @@ import {
   METRICS_FIELD_ALIAS_MAP,
   METRICS_KNOWN_FIELD_KEYS,
   MetricNameFilter,
+  MetricsAttributeFilterValue,
   MetricsAttributeFilters,
   MetricsTextMatcher,
   ParsedMetricsSearch,
@@ -184,71 +189,6 @@ async function postApi(
   }
 
   return response;
-}
-
-/*
- * Entity-scoped sparkline aggregates. MetricUtil.fetchSparklineAggregates has
- * no entityKeys passthrough, so the per-metric aggregate is issued directly
- * with the same `hasAny(entityKeys, [...])` constraint as the list query —
- * otherwise the sparkline numbers would span the whole project.
- */
-async function fetchEntityScopedSparklineAggregates(data: {
-  metricNames: Array<string>;
-  attributes: MetricsAttributeFilters;
-  startAndEndDate: InBetween<Date>;
-  entityKeys: Array<string>;
-  entityScope?: EntityScopeFilter | undefined;
-  getAggregationType: (metricName: string) => MetricsAggregationType;
-}): Promise<Map<string, AggregatedResult>> {
-  const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-  if (!projectId || data.metricNames.length === 0) {
-    return new Map();
-  }
-
-  const results: Array<[string, AggregatedResult]> = await Promise.all(
-    data.metricNames.map(
-      async (name: string): Promise<[string, AggregatedResult]> => {
-        try {
-          const query: Query<Metric> = {
-            projectId,
-            time: data.startAndEndDate,
-            name,
-          } as Query<Metric>;
-          if (Object.keys(data.attributes).length > 0) {
-            (query as Record<string, unknown>)["attributes"] = data.attributes;
-          }
-          if (data.entityKeys.length > 0) {
-            (query as Record<string, unknown>)["entityKeys"] = new Includes(
-              data.entityKeys,
-            );
-          }
-          if (data.entityScope) {
-            (query as Record<string, unknown>)["entityScope"] =
-              data.entityScope;
-          }
-          const result: AggregatedResult =
-            await AnalyticsModelAPI.aggregate<Metric>({
-              modelType: Metric,
-              aggregateBy: {
-                query,
-                aggregationType: data.getAggregationType(name),
-                aggregateColumnName: "value",
-                aggregationTimestampColumnName: "time",
-                startTimestamp: data.startAndEndDate.startValue,
-                endTimestamp: data.startAndEndDate.endValue,
-                limit: LIMIT_PER_PROJECT,
-                skip: 0,
-              } as AggregateBy<Metric>,
-            });
-          return [name, result];
-        } catch {
-          return [name, { data: [] }];
-        }
-      },
-    ),
-  );
-
-  return new Map(results);
 }
 
 const DEFAULT_PAGE_SIZE: number = 50;
@@ -854,6 +794,7 @@ const MetricsViewer: FunctionComponent<Props> = (
    * (issue #4707): the sidebar says so instead of "No values" or zeros.
    */
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -1809,16 +1750,16 @@ const MetricsViewer: FunctionComponent<Props> = (
         /*
          * The host's own values first; the default aggregate skips those
          * names. A host's values cover its whole scope, so they step aside
-         * while the user narrows the list by an attribute of their own.
+         * while the user narrows the list by an attribute, the page's own
+         * included.
          */
-        const hasUserAttributeFilters: boolean = Object.keys(
+        const hasUserAttributeFilters: boolean = Object.entries(
           effectiveAttributes,
-        ).some((key: string): boolean => {
-          return !(
-            attributeFilters &&
-            Object.prototype.hasOwnProperty.call(attributeFilters, key)
-          );
-        });
+        ).some(
+          ([key, value]: [string, MetricsAttributeFilterValue]): boolean => {
+            return value !== attributeFilters?.[key];
+          },
+        );
         let overrides: MetricRowValueOverrideMap = new Map();
         if (props.fetchRowValueOverrides && !hasUserAttributeFilters) {
           try {
@@ -1865,42 +1806,33 @@ const MetricsViewer: FunctionComponent<Props> = (
         };
 
         /*
-         * Backend-aggregated fetch (one parallel call per metric name).
-         * The previous getList path with `limit: 5000` truncated by
-         * time when a host emitted many per-attribute-combo rows
-         * (e.g. process.* metrics: ~700 rows/min each), so the right
-         * side of every sparkline flatlined at 0. The aggregate API
-         * returns one bucketed point per minute (~60 rows/metric for a
-         * 1h window) and reuses the explorer's dedup/result cache.
+         * Backend-aggregated fetch: the page's names read together
+         * (`name IN (...)`, grouped by name), one request per aggregation
+         * for a page, under the list's scope and the filters its names were
+         * matched on, exactly as matched (#12599). A list pinned to an entity
+         * read one request a row until #12432. The previous getList path
+         * with `limit: 5000` truncated by time when a host emitted many
+         * per-attribute-combo rows (e.g. process.* metrics: ~700
+         * rows/min each), so the right side of every sparkline flatlined
+         * at 0. The aggregate API returns one bucketed point per minute
+         * (~60 rows/metric for a 1h window) and reuses the explorer's
+         * dedup/result cache.
          */
-        const entityKeys: Array<string> = entityKeysFilter || [];
-        const isEntityScoped: boolean =
-          entityKeys.length > 0 || Boolean(entityScope);
         const aggregates: Map<string, AggregatedResult> =
           defaultNames.length === 0
             ? new Map()
-            : isEntityScoped
-              ? await fetchEntityScopedSparklineAggregates({
-                  metricNames: defaultNames,
-                  attributes: effectiveAttributes,
-                  startAndEndDate: new InBetween<Date>(
-                    dateRange.startValue,
-                    dateRange.endValue,
-                  ),
-                  entityKeys,
-                  entityScope: entityScope,
-                  getAggregationType: getAggregationType,
-                })
-              : await MetricUtil.fetchSparklineAggregates({
-                  metricNames: defaultNames,
-                  attributes:
-                    effectiveAttributes as Dictionary<DictionaryEntryValue>,
-                  startAndEndDate: new InBetween<Date>(
-                    dateRange.startValue,
-                    dateRange.endValue,
-                  ),
-                  getAggregationType: getAggregationType,
-                });
+            : await MetricUtil.fetchSparklineAggregates({
+                metricNames: defaultNames,
+                attributes:
+                  effectiveAttributes as Dictionary<DictionaryEntryValue>,
+                startAndEndDate: new InBetween<Date>(
+                  dateRange.startValue,
+                  dateRange.endValue,
+                ),
+                getAggregationType: getAggregationType,
+                entityKeys: entityKeysFilter || [],
+                entityScope: entityScope,
+              });
 
         const last: Record<string, number> = {};
         const out: Record<string, Array<SparklinePoint>> = {};
@@ -2068,19 +2000,16 @@ const MetricsViewer: FunctionComponent<Props> = (
         "/telemetry/metrics/facets",
         payload,
       );
-      const facets: FacetData = (response.data["facets"] ||
-        {}) as unknown as FacetData;
-      setFacetData(facets);
-      setTimedOutFacets(
-        Array.isArray(response.data["timedOutFacets"])
-          ? (response.data["timedOutFacets"] as Array<string>)
-          : [],
-      );
+      const answer: FacetCountAnswer = readFacetCountAnswer(response.data);
+      setFacetData(answer.facets);
+      setTimedOutFacets(answer.timedOutFacets);
+      setFailedFacets(answer.failedFacets || {});
       setFacetError(undefined);
     } catch (err) {
       // Non-critical: the sidebar says why the facets are missing.
       setFacetData({});
       setTimedOutFacets([]);
+      setFailedFacets({});
       setFacetError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
       setFacetLoading(false);
@@ -2244,9 +2173,17 @@ const MetricsViewer: FunctionComponent<Props> = (
        */
       const presetAttributes: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(effectiveAttributes)) {
-        if (value) {
-          presetAttributes[key] = value;
+        if (value === undefined || value === null) {
+          continue;
         }
+        /*
+         * As the list matched the row's name on them (#12631). A value typed
+         * as empty (`@k:""`) goes as "is empty": the rows a missing key or an
+         * empty value read alike, and the chart's form, its reads and its
+         * link speak it, where a bare "" is a form's blank row. Several
+         * filters on one key (`@k:a* @k:*b`, an array) go whole.
+         */
+        presetAttributes[key] = value === "" ? new IsNull() : value;
       }
 
       /*
@@ -2754,8 +2691,8 @@ const MetricsViewer: FunctionComponent<Props> = (
         // Search
         searchValue={searchValue}
         onSearchChange={setSearchValue}
-        onSearchSubmit={() => {
-          setSubmittedSearch(searchValue);
+        onSearchSubmit={(search: string = searchValue) => {
+          setSubmittedSearch(search);
           setPage(1);
         }}
         searchPlaceholder="Search metrics — e.g. name:http.server.* service:api @container.name:postgres"
@@ -2833,6 +2770,7 @@ const MetricsViewer: FunctionComponent<Props> = (
         facetConfigs={facetConfigs}
         facetLoading={facetLoading}
         timedOutFacets={timedOutFacets}
+        failedFacets={failedFacets}
         facetError={facetError}
         onRetryFacets={() => {
           void fetchFacets();

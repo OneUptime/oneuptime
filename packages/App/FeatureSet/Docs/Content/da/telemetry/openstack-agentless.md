@@ -197,7 +197,7 @@ Ironic viser et projekt kun de noder, det ejer, og nægter det listen over condu
 
 | Indstilling | Standard | Noter |
 |---|---|---|
-| Indsaml hvert | 2 minutter | Fra 1 til 60 minutter. Indsaml en stor cloud sjældnere for at skåne den. Keystone og Glance læses cirka hvert femte minut, uanset hvor ofte resten læses. |
+| Indsaml hvert | 2 minutter | Fra 1 til 60 minutter. Indsaml en stor cloud sjældnere for at skåne den. Keystone og Glance læses cirka hvert femte minut, uanset hvor ofte resten læses. En cloud, der indsamles sjældnere end hvert 5. minut, får først status **Afbrudt**, når to indsamlinger i træk mangler, og ikke efter 15 minutter, og dens monitor [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) venter lige så længe. |
 | Endpoint-grænseflade | public | Hvilken af katalogets URL'er der bruges: public, internal eller admin. |
 | Indsamlinger på én gang | 4 pr. sonde | En indsamling, der er langsommere end sit interval, springes over og stables aldrig. |
 | Største upload | 48 MiB | En indsamling sendes i så mange, som der skal til, op til ti. Ud over [5.000 instanser](/docs/telemetry/openstack-very-large-clouds#oversigtstilstand) går det, der ikke er ændret, på skift. |

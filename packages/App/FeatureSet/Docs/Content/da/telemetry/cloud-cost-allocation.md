@@ -41,7 +41,9 @@ flowchart TB
 | **Efter et tag** | En gruppe for hver værdi af et tag, som dine omkostninger har, fx `team` eller `cost-center`. |
 | **Dine egne grupper** | En tom visning. Du skriver selv hver gruppes regler. |
 
-OneUptime opretter grupperne i en visning efter tag eller efter ejer-team, når du gemmer den, og derefter hver time, efterhånden som nye tag-værdier og ejere dukker op. Du kan omdøbe disse grupper, knytte dem til et team eller dele dem. Deres regler forbliver OneUptimes. For at oprette de manglende grupper nu skal du åbne visningen og klikke på **Opret grupper nu**.
+OneUptime opretter grupperne i en visning efter tag eller efter ejer-team, når du gemmer den, og derefter hver time, efterhånden som nye tag-værdier og ejere dukker op. Du kan omdøbe disse grupper, knytte dem til et team eller dele dem. Deres regler forbliver OneUptimes. For at oprette de manglende grupper nu skal du åbne visningen og klikke på **Opret grupper nu**. Det opretter også dem, du har slettet, som OneUptime ikke opretter igen af sig selv.
+
+Hvis du vil sortere efter et andet tag, skal du ændre visningens **Tag-nøgle** eller skifte dens **Grupper** mellem et tag og ejer-teams. OneUptime sætter grupperne for det nye tag eller for teamene i stedet for dem, det oprettede før. Grupper, du selv har oprettet, beholder deres plads og deres regler. OneUptime fjerner ingen gruppe, der er ændret, siden den blev oprettet, eller som et budget, en post, en rapport, et dashboard eller en delt gruppes procenter nævner. Så længe visningen har sådan en gruppe, afvises ændringen: opret en ny visning i stedet. Hvis du ændrer **Grupper** til **Grupper, du selv skriver**, bliver de grupper, OneUptime har oprettet, og du kan ændre deres regler.
 
 ## Skriv en gruppes regler
 
@@ -159,7 +161,7 @@ OneUptime opretter de manglende grupper hver time: én for hver tag-værdi i de 
 :::
 
 :::details Tallene udelader en konto
-En visnings tal er i den valuta, de fleste af dine konti faktureres i. En konto, der faktureres i en anden, er udeladt af dem, og det samme er en post i en anden valuta.
+En visnings tal er i den valuta, de fleste af dine konti faktureres i, eller i amerikanske dollars, hvor deres clouds omregner nok af dem. En konto, der ikke kan tælles med i den, er udeladt af dem, og det samme er en post i en anden valuta.
 :::
 
 ## Næste trin

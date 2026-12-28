@@ -8,16 +8,22 @@ import {
   getExternalMcpServerHeadersProblem,
   getExternalMcpServerSecretProblem,
   getExternalMcpServerSignInProblem,
+  getExternalMcpServerToolCallTimeoutProblem,
   getExternalMcpServerUrlProblem,
   isValidExternalMcpHeaderName,
   isValidExternalMcpHeaderValue,
   readExternalMcpServerHeaders,
+  readExternalMcpServerToolCallTimeoutMs,
 } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerSettingsCheck";
 import {
   MAX_EXTERNAL_MCP_HEADER_VALUE_CHARS,
   MAX_EXTERNAL_MCP_SECRET_CHARS,
   MAX_EXTERNAL_MCP_SERVER_HEADERS,
+  MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+  MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
   MAX_EXTERNAL_MCP_URL_CHARS,
+  MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+  MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
 } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerLimits";
 import { describe, expect, test } from "@jest/globals";
 
@@ -370,6 +376,70 @@ describe("ExternalMcpServerAuthType", () => {
     );
     expect(readExternalMcpServerAuthType("BearerToken")).toBe(
       ExternalMcpServerAuthType.BearerToken,
+    );
+  });
+});
+
+describe("getExternalMcpServerToolCallTimeoutProblem & readExternalMcpServerToolCallTimeoutMs", () => {
+  test("accepts empty values and whole integers in [1, 3600]", () => {
+    for (const valid of [
+      undefined,
+      null,
+      "",
+      "   ",
+      MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+      60,
+      300,
+      MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+      "1",
+      " 900 ",
+      "3600",
+    ]) {
+      expect(getExternalMcpServerToolCallTimeoutProblem(valid)).toBeNull();
+    }
+  });
+
+  test("refuses zero, negative, above-max, decimal, scientific-notation, and non-numeric values", () => {
+    for (const invalid of [
+      0,
+      -5,
+      MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS + 1,
+      12.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      "0",
+      "-10",
+      "3601",
+      "60.5",
+      "60.0",
+      "1e2",
+      "0x10",
+      "+60",
+      "abc",
+      true,
+      {},
+    ]) {
+      expect(getExternalMcpServerToolCallTimeoutProblem(invalid)).toBe(
+        `The tool call timeout must be a whole number of seconds from ${MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS} to ${MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS}. Leave it empty for the default.`,
+      );
+    }
+  });
+
+  test("readExternalMcpServerToolCallTimeoutMs converts seconds to clamped milliseconds or undefined", () => {
+    expect(readExternalMcpServerToolCallTimeoutMs(undefined)).toBeUndefined();
+    expect(readExternalMcpServerToolCallTimeoutMs(null)).toBeUndefined();
+    expect(readExternalMcpServerToolCallTimeoutMs("")).toBeUndefined();
+    expect(readExternalMcpServerToolCallTimeoutMs(0)).toBeUndefined();
+    expect(readExternalMcpServerToolCallTimeoutMs(-1)).toBeUndefined();
+    expect(readExternalMcpServerToolCallTimeoutMs("nope")).toBeUndefined();
+
+    expect(readExternalMcpServerToolCallTimeoutMs(1)).toBe(
+      MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+    );
+    expect(readExternalMcpServerToolCallTimeoutMs(600)).toBe(600_000);
+    expect(readExternalMcpServerToolCallTimeoutMs("900")).toBe(900_000);
+    expect(readExternalMcpServerToolCallTimeoutMs(99999)).toBe(
+      MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
     );
   });
 });

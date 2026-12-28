@@ -90,7 +90,7 @@ Ogni attributo di messaggistica in OpenTelemetry è ancora contrassegnato come i
 - **La destinazione**: la prima delle chiavi `messaging.destination.template`, `messaging.destination.name`, `messaging.source.template`, `messaging.source.name`, `messaging.destination` e `message_bus.destination` presente nello span. Uno span che non ne ha nessuna ricorre alle chiavi proprie del suo sistema: l'URL della coda SQS (`aws.sqs.queue.url`, `aws.queue_url`, o l'URL di una coda in `messaging.url`, `server.address` o `net.peer.name`), l'ARN del topic SNS (`aws.sns.topic.arn`) e, per RabbitMQ, la routing key (`messaging.rabbitmq.destination.routing_key` o `messaging.rabbitmq.routing_key`), che è il nome della coda quando un messaggio passa per l'exchange predefinito.
 - **La direzione**: prima `messaging.operation.type`, poi il tipo di span (PRODUCER pubblica, CONSUMER consuma), poi il vecchio `messaging.operation`, poi `messaging.operation.name` e, per SQS e SNS, l'operazione dell'SDK AWS in `rpc.method` (`SendMessage`, `ReceiveMessage`, …). Il tipo ha la precedenza sulle chiavi più vecchie perché alcune strumentazioni le compilavano in modo sbagliato: confluent-kafka per Python scriveva `receive` sui suoi span di producer.
 
-Una coda viene **creata** dalle tracce non appena i suoi span nella finestra di 15 minuti che un'esecuzione esamina sono almeno 3 (`MESSAGE_QUEUE_MIN_SPANS`), così uno script occasionale non ne crea una, e solo finché il progetto è sotto il suo [limite di creazione automatica](#il-budget-di-creazione-automatica). Gli span che non creano una coda contano comunque per una coda esistente.
+Una coda viene **creata** dalle tracce non appena i suoi span nella finestra di 15 minuti che un'esecuzione esamina sono almeno 3, così uno script occasionale non ne crea una, e solo finché il progetto è sotto il suo [limite di creazione automatica](#il-budget-di-creazione-automatica). Gli span che non creano una coda contano comunque per una coda esistente.
 
 Ogni span di messaggistica viene anche contrassegnato con la sua coda al momento dell'acquisizione, quindi la scheda **Tracce** della coda mostra ogni span che la indica, compresi gli span inviati prima che la coda fosse creata.
 
@@ -156,7 +156,7 @@ OneUptime preferisce sbagliare dalla parte di nessuna coda: un nome inventato pe
 
 ### Il budget di creazione automatica
 
-Le tracce e le metriche del broker creano code da sole solo finché il progetto ha meno di 500 code rilevate attive e non archiviate (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, vedi [Regolazione per installazioni self-hosted](#regolazioni-per-linstallazione-self-hosted)). Le code che crei a mano non contano mai e non vengono mai bloccate; le code archiviate non contano, quindi l'[archiviazione automatica](#ciclo-di-vita-e-archiviazione) libera spazio nel limite; e le code già esistenti continuano a essere associate e aggiornate.
+Le tracce e le metriche del broker creano code da sole solo finché il progetto ha meno di 500 code rilevate attive e non archiviate. Le code che crei a mano non contano mai e non vengono mai bloccate; le code archiviate non contano, quindi l'[archiviazione automatica](#ciclo-di-vita-e-archiviazione) libera spazio nel limite; e le code già esistenti continuano a essere associate e aggiornate.
 
 ### Ciclo di vita e archiviazione
 
@@ -239,20 +239,20 @@ receivers:
           namespace: AWS/SNS
         limit: 500
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [aws_cloudwatch/sns]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -287,20 +287,20 @@ receivers:
         # Metrics per scrape: about nine per queue. Must be set.
         limit: 500
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [aws_cloudwatch/sqs]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -327,21 +327,21 @@ receivers:
       cert_file: /etc/otelcol/tls/server.crt
       key_file: /etc/otelcol/tls/server.key
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [awscloudwatchmetricstreams_encoding]
   pipelines:
     metrics:
       receivers: [awsfirehose]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -419,20 +419,20 @@ receivers:
     # tls:
     #   ca_file: /etc/kafka/ca.pem
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [kafka_metrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -466,20 +466,20 @@ receivers:
               regex: "pulsar_(msg_backlog|subscription_back_log|storage_backlog_age_seconds|in_messages_total|out_messages_total)"
               action: keep
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -521,20 +521,20 @@ receivers:
           static_configs:
             - targets: ["rocketmq-broker-a:5557", "rocketmq-broker-b:5557"]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -573,21 +573,21 @@ receivers:
       - Microsoft.EventGrid/domains
     maximum_number_of_records_per_resource: 1000
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor/eventgrid]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -627,21 +627,21 @@ receivers:
         ThrottledRequests: [Total]
         Size: [Average]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor/eventhubs]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -700,21 +700,21 @@ receivers:
         ThrottledRequests: [Total]
         ServerSendLatency: [Average]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor/servicebus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -770,23 +770,26 @@ processors:
     metric_statements:
       - set(datapoint.attributes["messaging.system"], "bullmq") where datapoint.attributes["bullmq.queue.name"] != nil and datapoint.attributes["messaging.system"] == nil
       - set(datapoint.attributes["messaging.destination.name"], datapoint.attributes["bullmq.queue.name"]) where datapoint.attributes["messaging.system"] == "bullmq" and datapoint.attributes["messaging.destination.name"] == nil
-  batch: {}
 
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [transform/bullmq, batch]
+      processors: [transform/bullmq]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [transform/bullmq, batch]
+      processors: [transform/bullmq]
       exporters: [otlphttp]
 ```
 
@@ -834,20 +837,20 @@ receivers:
       - metric_name: pubsub.googleapis.com/subscription/ack_message_count
       - metric_name: pubsub.googleapis.com/topic/send_request_count
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [googlecloudmonitoring]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -892,20 +895,20 @@ receivers:
           static_configs:
             - targets: ["nats-exporter:7777"]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -933,20 +936,20 @@ receivers:
     password: ${env:RABBITMQ_PASSWORD}
     collection_interval: 30s
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [rabbitmq]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -998,19 +1001,22 @@ processors:
       metrics:
         - rabbitmq.message.published.delta
       match_type: strict
-  batch: {}
 
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [rabbitmq]
-      processors: [transform/alerting, cumulative_to_delta/alerting, batch]
+      processors: [transform/alerting, cumulative_to_delta/alerting]
       exporters: [otlphttp]
 ```
 
@@ -1047,8 +1053,6 @@ Le installazioni self-hosted possono regolare il rilevamento con queste variabil
 
 | Variabile | Predefinito | Che cosa controlla |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | Span di cui una destinazione ha bisogno nella finestra di 15 minuti che ogni esecuzione di 10 minuti esamina prima che le tracce creino una coda per essa |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | Code rilevate attive e non archiviate che un progetto può avere prima che le tracce e le metriche del broker smettano di crearne di nuove. Le code create a mano sono escluse; `0` disattiva la creazione automatica |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | Giorni senza avvistamenti prima che una coda rilevata e non modificata venga archiviata (minimo 1) |
 
 ## Risoluzione dei problemi

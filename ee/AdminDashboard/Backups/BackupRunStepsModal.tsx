@@ -230,9 +230,10 @@ const BackupRunStepsModal: FunctionComponent<ComponentProps> = (
   const steps: Array<BackupStep> = readBackupSteps(run.steps);
   const status: BackupRunStatus = run.status || BackupRunStatus.Queued;
   const isRestore: boolean = run.kind === BackupRunKind.Restore;
-  const backupTime: unknown = isRestore
-    ? run.manifest?.["startedAt"]
-    : run.startedAt;
+  // A restore drill (#12907) restores a backup too, into a scratch database.
+  const isDrill: boolean = run.kind === BackupRunKind.Drill;
+  const backupTime: unknown =
+    isRestore || isDrill ? run.manifest?.["startedAt"] : run.startedAt;
   const timeText: string = backupTime
     ? formatBackupDateTime(new Date(String(backupTime)), clock)
     : "";
@@ -252,9 +253,11 @@ const BackupRunStepsModal: FunctionComponent<ComponentProps> = (
   return (
     <Modal
       title={translator.translateTemplate(
-        isRestore
-          ? BackupsCopy.stepsTitleRestore
-          : BackupsCopy.stepsTitleBackup,
+        isDrill
+          ? BackupsCopy.stepsTitleDrill
+          : isRestore
+            ? BackupsCopy.stepsTitleRestore
+            : BackupsCopy.stepsTitleBackup,
         { time: timeText },
       )}
       isTitleTranslated={true}
@@ -289,7 +292,7 @@ const BackupRunStepsModal: FunctionComponent<ComponentProps> = (
            * A backup's title is when it started; a restore's names the
            * backup it restores, so when the restore started is said here.
            */}
-          {run.startedAt && isRestore ? (
+          {run.startedAt && (isRestore || isDrill) ? (
             <span>
               {translator.translateTemplate(BackupsCopy.stepsStarted, {
                 time: formatBackupDateTime(new Date(run.startedAt), clock),

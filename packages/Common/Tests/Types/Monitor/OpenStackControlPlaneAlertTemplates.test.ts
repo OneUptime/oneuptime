@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { describe, expect, test } from "@jest/globals";
 import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData";
 import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
@@ -25,6 +27,12 @@ import {
 } from "../../../Types/Monitor/OpenStackControlPlaneAlertTemplates";
 import { getAllOpenStackLogAlertTemplates } from "../../../Types/Monitor/OpenStackLogAlertTemplates";
 import { getOpenStackMetricByMetricName } from "../../../Types/Monitor/OpenStackMetricCatalog";
+import MonitorRecommendationCatalog from "../../../Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+import {
+  MonitorRecommendation,
+  MonitorRecommendationResourceType,
+} from "../../../Types/Monitor/Recommendation/MonitorRecommendationTypes";
+import MonitorRecommendationUtil from "../../../Types/Monitor/Recommendation/MonitorRecommendationUtil";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
 import RollingTimeUtil from "../../../Types/RollingTime/RollingTimeUtil";
 import ObjectID from "../../../Types/ObjectID";
@@ -259,6 +267,17 @@ describe("what a cloud stands on: the rules every template keeps", () => {
     },
   );
 
+  test("openstack-galera-cluster-size-dropped recovers on <= 0 missing nodes (including expanded clusters)", () => {
+    const template: OpenStackAlertTemplate = getOpenStackAlertTemplateById(
+      "openstack-galera-cluster-size-dropped",
+    )!;
+    const [, recovery] = criteriaOf(template);
+    const filter: CriteriaFilter = filtersOf(recovery)[0]!;
+
+    expect(filter.filterType).toBe(FilterType.LessThanOrEqualTo);
+    expect(filter.value).toBe(0);
+  });
+
   test.each(CASES)(
     "%s has a one-line summary with no metric names",
     (_id: string, template: OpenStackAlertTemplate) => {
@@ -354,6 +373,106 @@ describe("one failure, one incident: who waits for whom", () => {
       expect(getOpenStackTemplateParents(child)).toContain(id);
       expect(getOpenStackTemplateChildren(child)).not.toContain(id);
     }
+  });
+
+  /*
+   * Both lists are kept by hand. A service that came to the templates later was in neither, and
+   * paged beside the incident that said what had happened.
+   */
+  test("every API waits for all three that it stands on, and every worker for the queue and the database", () => {
+    const agentState: RegExp = /_agent_state$/;
+    const readsWorkers: (template: OpenStackAlertTemplate) => boolean = (
+      template: OpenStackAlertTemplate,
+    ): boolean => {
+      const [firing] = criteriaOf(template);
+
+      return (
+        filtersOf(firing)[0]!.filterType === FilterType.LessThan &&
+        queriesOf(template).some((query: MetricQueryConfigData): boolean => {
+          return agentState.test(
+            String(query.metricQueryData.filterData.metricName),
+          );
+        })
+      );
+    };
+    const waitsFor: Record<string, Array<string>> = {};
+
+    for (const template of getAllOpenStackAlertTemplates()) {
+      if (template.id.endsWith("-api-down") || readsWorkers(template)) {
+        waitsFor[template.id] = getOpenStackTemplateParents(template.id);
+      }
+    }
+
+    const apis: Array<string> = Object.keys(waitsFor).filter(
+      (id: string): boolean => {
+        return id.endsWith("-api-down");
+      },
+    );
+
+    expect(apis.length).toBeGreaterThanOrEqual(17);
+    expect(Object.keys(waitsFor).length - apis.length).toBeGreaterThanOrEqual(
+      9,
+    );
+
+    for (const [id, parents] of Object.entries(waitsFor)) {
+      expect([id, parents]).toEqual([
+        id,
+        expect.arrayContaining([
+          "openstack-rabbitmq-down",
+          "openstack-mariadb-cluster-down",
+          ...(apis.includes(id) ? ["openstack-haproxy-down"] : []),
+        ]),
+      ]);
+    }
+  });
+
+  /*
+   * The server links a new monitor to the others of its cloud by a list of its own, which knows
+   * an alert by what its monitor watches. Once a template here changes, the monitors made from it
+   * are linked no more until the list says the same.
+   */
+  test("the server knows the same alerts, by what they watch, and who waits for whom", () => {
+    const recommendations: Array<MonitorRecommendation> =
+      MonitorRecommendationCatalog.getAllPossibleRecommendations(
+        MonitorRecommendationResourceType.OpenStack,
+      );
+    const watches: Record<string, unknown> = {};
+    const waitedForBy: Record<string, ReadonlyArray<string>> = {};
+    const allWatched: Set<string> = new Set<string>();
+
+    for (const recommendation of recommendations) {
+      const id: string = recommendation.templateId;
+      const children: ReadonlyArray<string> = getOpenStackTemplateChildren(id);
+      const [watched]: Array<string> =
+        MonitorRecommendationUtil.getSerializedFingerprintsForRecommendation({
+          recommendation,
+          args: { ...ARGS, resourceIdentifier: "{{cloud}}" },
+        });
+
+      allWatched.add(watched!);
+
+      if (children.length > 0) {
+        waitedForBy[id] = children;
+      }
+
+      if (children.length > 0 || getOpenStackTemplateParents(id).length > 0) {
+        watches[id] = JSON.parse(watched!);
+      }
+    }
+
+    const serverList: unknown = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          __dirname,
+          "../../../../../rust/crates/ou-model-hooks/src/openstack_alerts.json",
+        ),
+        "utf8",
+      ),
+    );
+
+    expect(serverList).toEqual({ watches, waitedForBy });
+    // No two of them watch the same: one could not be told from the other.
+    expect(allWatched.size).toBe(recommendations.length);
   });
 
   test("libvirt going speaks for what nova-compute says of itself, and nothing else waits for it", () => {

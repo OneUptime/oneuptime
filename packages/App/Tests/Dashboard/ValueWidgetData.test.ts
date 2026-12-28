@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "@jest/globals";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
+import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import OneUptimeDate from "Common/Types/Date";
 import Timezone from "Common/Types/Timezone";
@@ -8,12 +9,14 @@ import {
   aggregateValues,
   collectDataPoints,
   getMetricValueWidgetBucketWidthMs,
+  getMetricValueWidgetReading,
   getMetricValueWidgetReduce,
   getMetricValueWidgetSeries,
   getMetricValueWidgetSparkline,
   getNumericValues,
   getResultsErrorMessage,
   isAdditiveAggregation,
+  MetricValueWidgetReading,
 } from "../../FeatureSet/Dashboard/src/Components/Dashboard/Components/ValueWidgetData";
 import {
   getValueWidgetTrend,
@@ -613,5 +616,105 @@ describe("ValueWidgetData.getMetricValueWidgetSparkline over days and weeks in t
         window: MONTH,
       }),
     ).toEqual(getMetricValueWidgetSeries(results, AggregationType.Avg));
+  });
+});
+
+/*
+ * "Convert to per-second rate" on a Value widget, which its settings offer as
+ * a chart's do (#20443): requests per second, out of how many there were.
+ */
+describe("ValueWidgetData.getMetricValueWidgetReading", () => {
+  const HOUR: { startDate: Date; endDate: Date } = {
+    startDate: new Date("2026-06-01T10:00:00.000Z"),
+    endDate: new Date("2026-06-01T11:00:00.000Z"),
+  };
+
+  // A value for each minute of the hour, newest first, as the API answers.
+  const everyMinute: (
+    valueAt: (minute: number) => number,
+    measuredPer?: AggregationInterval,
+  ) => AggregatedResult = (
+    valueAt: (minute: number) => number,
+    measuredPer?: AggregationInterval,
+  ): AggregatedResult => {
+    return {
+      data: Array.from(
+        { length: 60 },
+        (_unused: unknown, minute: number): AggregatedModel => {
+          return {
+            timestamp: new Date(HOUR.startDate.getTime() + minute * 60_000),
+            value: valueAt(minute),
+          };
+        },
+      ).reverse(),
+      measuredPer: measuredPer,
+    };
+  };
+
+  // 60 requests a minute in the first half of the hour, 180 in the second.
+  const REQUESTS: AggregatedResult = everyMinute((minute: number): number => {
+    return minute < 30 ? 60 : 180;
+  }, AggregationInterval.Minute);
+
+  const read: (
+    result: AggregatedResult,
+    isPerSecond: boolean,
+  ) => MetricValueWidgetReading = (
+    result: AggregatedResult,
+    isPerSecond: boolean,
+  ): MetricValueWidgetReading => {
+    return getMetricValueWidgetReading({
+      results: [result],
+      aggregationType: AggregationType.Count,
+      isPerSecond: isPerSecond,
+      window: HOUR,
+    });
+  };
+
+  test("a count is how many there were in the time range", () => {
+    const reading: MetricValueWidgetReading = read(REQUESTS, false);
+
+    expect(reading.value).toBe(7200);
+    expect(reading.points[0]!.value).toBe(60);
+    expect(reading.trend!.firstHalfValue).toBe(1800);
+    expect(reading.trend!.secondHalfValue).toBe(5400);
+  });
+
+  test("per second, it is how many there were in each second, in the line and in the arrow too", () => {
+    const reading: MetricValueWidgetReading = read(REQUESTS, true);
+
+    expect(reading.value).toBe(2);
+    expect(reading.points).toHaveLength(60);
+    expect(reading.points[0]!.value).toBe(1);
+    expect(reading.points[59]!.value).toBe(3);
+    expect(reading.trend!.firstHalfValue).toBe(1);
+    expect(reading.trend!.secondHalfValue).toBe(3);
+    expect(reading.trend!.percent).toBe(200);
+  });
+
+  test("per second, none of a metric that did report is 0, and a metric that did not has no number", () => {
+    expect(
+      read({ data: [], measuredPer: AggregationInterval.Minute }, true).value,
+    ).toBe(0);
+    expect(read({ data: [] }, true).value).toBeNull();
+    // Not converted, no reading is still no number.
+    expect(
+      read({ data: [], measuredPer: AggregationInterval.Minute }, false).value,
+    ).toBeNull();
+  });
+
+  test("per second, a counter is how fast its total grew, over its restarts too", () => {
+    const total: AggregatedResult = everyMinute((minute: number): number => {
+      return minute * 120;
+    });
+    const restarted: AggregatedResult = everyMinute(
+      (minute: number): number => {
+        return minute === 0 ? 5000 : 0;
+      },
+    );
+
+    expect(read(total, true).value).toBe(2);
+    expect(read(total, true).points).toHaveLength(59);
+    expect(read(restarted, true).value).toBe(0);
   });
 });

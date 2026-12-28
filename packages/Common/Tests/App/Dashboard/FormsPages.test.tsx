@@ -244,9 +244,8 @@ import {
 } from "../../UI/Components/FoldedSection/FoldedSectionQueries";
 import FormViewSubmissions from "../../../../App/FeatureSet/Dashboard/src/Pages/Forms/View/Submissions";
 import FormTemplatesPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Forms/View/Templates";
-import FormDuplicate, {
-  prepareFormCopy,
-} from "../../../../App/FeatureSet/Dashboard/src/Pages/Forms/View/Duplicate";
+import FormDuplicate from "../../../../App/FeatureSet/Dashboard/src/Pages/Forms/View/Duplicate";
+import FormDuplicatePlan from "../../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/FormDuplicatePlan";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap, {
   FormsRoutePath,
@@ -923,10 +922,10 @@ describe("Templates and Duplicate Form", () => {
 
     const duplicate: Record<string, unknown> = lastRecorded("duplicate");
 
-    expect(duplicate["modelType"]).toBe(Form);
+    expect(duplicate["plan"]).toBe(FormDuplicatePlan);
+    expect(FormDuplicatePlan.modelType).toBe(Form);
+    expect(FormDuplicatePlan.description).toBe(FormsCopy.duplicateFormNote);
     expect(String(duplicate["modelId"])).toBe(FORM_ID);
-    expect(duplicate["description"]).toBe(FormsCopy.duplicateFormNote);
-    expect(duplicate["prepareCopy"]).toBe(prepareFormCopy);
     expect(String(duplicate["navigateToOnSuccess"])).toMatch(/\/forms$/);
   });
 

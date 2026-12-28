@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OneUptime On-Call MQTT</string>
+
+    <string name="channel_oncall_critical_name">Critical On-Call Pages</string>
+    <string name="channel_oncall_critical_desc">High-priority on-call incident and alert notifications delivered via internal MQTT.</string>
+    <string name="channel_mqtt_service_name">MQTT Connection Status</string>
+    <string name="channel_mqtt_service_desc">Persistent foreground connection to the internal MQTT broker.</string>
+
+    <string name="restriction_broker_url_title">MQTT Broker URL</string>
+    <string name="restriction_broker_url_desc">Internal TLS broker URL, e.g. mqtts://mqtt.corp.internal:8883.</string>
+    <string name="restriction_mqtt_topic_title">MQTT Topic</string>
+    <string name="restriction_mqtt_topic_desc">Topic to subscribe to, e.g. oneuptime/pages/alice@corp.internal.</string>
+    <string name="restriction_mqtt_qos_title">MQTT QoS</string>
+    <string name="restriction_mqtt_qos_desc">MQTT Quality of Service (0, 1, or 2). Recommended: 1.</string>
+    <string name="restriction_mqtt_client_id_title">MQTT Client ID</string>
+    <string name="restriction_mqtt_client_id_desc">Optional unique MQTT client identifier. Auto-generated if empty.</string>
+    <string name="restriction_mqtt_username_title">MQTT Username</string>
+    <string name="restriction_mqtt_username_desc">Optional broker authentication username.</string>
+    <string name="restriction_mqtt_password_title">MQTT Password</string>
+    <string name="restriction_mqtt_password_desc">Optional broker authentication password.</string>
+    <string name="restriction_mqtt_keep_alive_title">MQTT Keep-Alive (seconds)</string>
+    <string name="restriction_mqtt_keep_alive_desc">Keep-alive heartbeat interval in seconds (default 45).</string>
+    <string name="restriction_oneuptime_base_url_title">OneUptime Base URL</string>
+    <string name="restriction_oneuptime_base_url_desc">Trusted HTTPS origin for signed 1-tap action callbacks and deep links, e.g. https://oneuptime.corp.internal.</string>
+    <string name="restriction_hmac_secret_title">Signing Secret (HMAC-SHA256)</string>
+    <string name="restriction_hmac_secret_desc">Optional channel signing secret to verify X-OneUptime-Signature MQTT 5.0 user properties.</string>
+    <string name="restriction_custom_ca_pem_title">Custom Internal CA Certificate (PEM)</string>
+    <string name="restriction_custom_ca_pem_desc">Optional internal PKI root/intermediate CA certificate bundle in PEM format.</string>
+    <string name="restriction_client_cert_pem_title">mTLS Client Certificate (PEM)</string>
+    <string name="restriction_client_cert_pem_desc">Optional client certificate chain in PEM format for mutual TLS with the broker.</string>
+    <string name="restriction_client_key_pem_title">mTLS Client Private Key (PKCS#8 PEM)</string>
+    <string name="restriction_client_key_pem_desc">Optional unencrypted PKCS#8 PEM private key matching the mTLS client certificate.</string>
+</resources>

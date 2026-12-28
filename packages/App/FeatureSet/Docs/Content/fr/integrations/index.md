@@ -53,17 +53,17 @@ Commencez par le haut du tableau : plus une façon est haute, moins il y a à ma
 | [Huntress](/docs/integrations/huntress) | Entrant | Prévient l'astreinte pour les rapports d'incident Huntress, et résout l'incident quand le rapport est clos. |
 | [Google SecOps](/docs/integrations/google-secops) | Les deux | Amène les détections et les indicateurs de Google SecOps dans les Événements de sécurité, et lui envoie ce que OneUptime trouve. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Les deux | Amène les incidents de Microsoft Sentinel dans les Événements de sécurité, et lui envoie ce que OneUptime trouve. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Entrant | Amène les alertes de Microsoft Defender XDR dans les Événements de sécurité. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Entrant | Amène les alertes de CrowdStrike Falcon dans les Événements de sécurité. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Les deux | Amène les alertes de Microsoft Defender XDR dans les Événements de sécurité, et bloque dans Defender les domaines, les adresses et les fichiers de votre liste de blocage. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Les deux | Amène les alertes de CrowdStrike Falcon dans les Événements de sécurité, et bloque dans CrowdStrike les fichiers de votre liste de blocage. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Les deux | Amène les notable events de Splunk dans les Événements de sécurité, et lui envoie ce que OneUptime trouve. |
 | [Elastic Security](/docs/integrations/elastic-security) | Les deux | Amène les alertes de détection d'Elastic Security dans les Événements de sécurité, et lui envoie ce que OneUptime trouve. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | Entrant | Amène les constats d'AWS Security Hub dans les Événements de sécurité. |
-| [Okta System Log](/docs/integrations/okta) | Entrant | Amène les connexions, les modifications de comptes et les détections de menaces d'Okta dans les Événements de sécurité. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Entrant | Amène les connexions et les modifications d'annuaire de Microsoft Entra ID, et le journal d'audit Microsoft 365, dans les Événements de sécurité. |
-| [Google Workspace](/docs/integrations/google-workspace) | Entrant | Amène les connexions, les modifications d'administration et les détections de Google Workspace dans les Événements de sécurité. |
-| [Cloudflare](/docs/integrations/cloudflare) | Entrant | Amène ce que le pare-feu de Cloudflare a bloqué, soumis à un challenge et journalisé dans les Événements de sécurité, à côté de ce qui a atteint votre application. |
-| [CrowdSec](/docs/integrations/crowdsec) | Entrant | Amène les alertes de CrowdSec dans les Événements de sécurité, et bannit dans CrowdSec les adresses que vous bloquez. |
-| [NeuVector](/docs/integrations/neuvector) | Entrant | Amène les alertes d'exécution de conteneurs et les rapports d'analyse CVE de NeuVector dans les Événements de sécurité, et met en quarantaine les conteneurs compromis depuis les playbooks. |
+| [Okta System Log](/docs/integrations/okta) | Les deux | Amène les connexions, les modifications de comptes et les détections de menaces d'Okta dans les Événements de sécurité, et suspend des utilisateurs dans Okta depuis les playbooks. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Les deux | Amène les connexions et les modifications d'annuaire de Microsoft Entra ID, et le journal d'audit Microsoft 365, dans les Événements de sécurité, et suspend des utilisateurs dans Microsoft Entra ID depuis les playbooks. |
+| [Google Workspace](/docs/integrations/google-workspace) | Les deux | Amène les connexions, les modifications d'administration et les détections de Google Workspace dans les Événements de sécurité, et suspend des utilisateurs dans Google Workspace depuis les playbooks. |
+| [Cloudflare](/docs/integrations/cloudflare) | Les deux | Amène ce que le pare-feu de Cloudflare a bloqué, soumis à un challenge et journalisé dans les Événements de sécurité, à côté de ce qui a atteint votre application, et bloque dans Cloudflare les adresses de votre liste de blocage. |
+| [CrowdSec](/docs/integrations/crowdsec) | Les deux | Amène les alertes de CrowdSec dans les Événements de sécurité, et bannit dans CrowdSec les adresses que vous bloquez. |
+| [NeuVector](/docs/integrations/neuvector) | Les deux | Amène les alertes d'exécution de conteneurs et les rapports d'analyse CVE de NeuVector dans les Événements de sécurité, et met en quarantaine les conteneurs compromis depuis les playbooks. |
 
 ### Outils de tickets et de gestion des services informatiques
 

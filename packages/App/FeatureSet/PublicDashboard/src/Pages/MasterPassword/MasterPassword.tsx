@@ -1,4 +1,6 @@
 import { PUBLIC_DASHBOARD_API_URL } from "../../Utils/Config";
+import LogoPlate from "../../Components/LogoPlate";
+import AuthPage from "Common/UI/Components/AuthPage/AuthPage";
 import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
 import PublicDashboardUtil from "../../Utils/PublicDashboard";
 import Route from "Common/Types/API/Route";
@@ -10,6 +12,8 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import { JSONObject } from "Common/Types/JSON";
 import API from "../../Utils/API";
 import Navigation from "Common/UI/Utils/Navigation";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, useEffect, useState } from "react";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -21,11 +25,18 @@ import {
 
 export interface ComponentProps {
   dashboardName: string;
+  logoUrl?: string | null | undefined;
+  darkThemeLogoUrl?: string | null | undefined;
 }
 
 const MasterPasswordPage: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): JSX.Element => {
+  const translator: Translator = useTranslator();
+  const translate: (text: string) => string = (text: string): string => {
+    return translator.translateText(text) || text;
+  };
+
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -82,7 +93,7 @@ const MasterPasswordPage: FunctionComponent<ComponentProps> = (
       )?.toString() || "";
 
     if (!submittedPassword.trim()) {
-      setFormError(MASTER_PASSWORD_COPY.passwordRequired);
+      setFormError(translate(MASTER_PASSWORD_COPY.passwordRequired));
       return;
     }
 
@@ -131,64 +142,79 @@ const MasterPasswordPage: FunctionComponent<ComponentProps> = (
     }
   };
 
+  const title: string =
+    props.dashboardName || translate(MASTER_PASSWORD_COPY.fallbackTitle);
+
+  const logo: JSX.Element | undefined =
+    props.logoUrl || props.darkThemeLogoUrl ? (
+      <div className="flex justify-center">
+        <LogoPlate
+          className="inline-flex items-center justify-center"
+          darkLogo={
+            props.darkThemeLogoUrl ? (
+              <img
+                src={props.darkThemeLogoUrl}
+                alt={title}
+                className="h-10 w-auto object-contain"
+              />
+            ) : undefined
+          }
+        >
+          {props.logoUrl ? (
+            <img
+              src={props.logoUrl}
+              alt={title}
+              className="h-10 w-auto object-contain"
+            />
+          ) : undefined}
+        </LogoPlate>
+      </div>
+    ) : undefined;
+
   /*
    * What the visitor is opening - the dashboard's name - then what to do,
-   * once. The prompt used to say it three times over: "Enter <name>
-   * Password", "Please enter the password to view this dashboard." and,
-   * under the field, "Enter the password to unlock this dashboard.", with
-   * "Enter password" in the field as well.
+   * once. Uses the shared AuthPage frame for consistent padding, typography,
+   * card craft, and dark mode parity with the Sign In pages.
    */
   return (
-    <div className="flex min-h-full flex-col justify-center py-12 sm:px-6 lg:px-8">
-      <div className="px-4 sm:mx-auto sm:w-full sm:max-w-md sm:px-0">
-        <h2
-          className="mt-6 break-words text-center text-2xl tracking-tight text-gray-900"
-          data-testid={MASTER_PASSWORD_TITLE_TEST_ID}
-        >
-          {props.dashboardName || MASTER_PASSWORD_COPY.fallbackTitle}
-        </h2>
-        <p
-          className="mt-2 text-center text-sm text-gray-600"
-          data-testid={MASTER_PASSWORD_PROMPT_TEST_ID}
-        >
-          {MASTER_PASSWORD_COPY.prompt}
-        </p>
-      </div>
-
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-white py-8 px-4 shadow sm:rounded-lg sm:px-10">
-          <BasicForm
-            id="master-password-form"
-            name="Password Unlock"
-            initialValues={{
-              password: "",
-            }}
-            fields={[
-              {
-                field: {
-                  password: true,
-                },
-                title: MASTER_PASSWORD_COPY.passwordLabel,
-                required: true,
-                fieldType: FormFieldSchemaType.Password,
-                // What unlocks the dashboard: password managers may fill it.
-                autoComplete: "current-password",
-                isOwnCredential: true,
-                disableSpellCheck: true,
-              },
-            ]}
-            submitButtonText={MASTER_PASSWORD_COPY.submit}
-            maxPrimaryButtonWidth={true}
-            isLoading={isSubmitting}
-            error={formError || undefined}
-            onSubmit={(values: JSONObject, onSubmitSuccessful?: () => void) => {
-              void handleFormSubmit(values, onSubmitSuccessful);
-            }}
-            footer={<></>}
-          />
-        </div>
-      </div>
-    </div>
+    <AuthPage
+      logo={logo}
+      title={title}
+      titleTestId={MASTER_PASSWORD_TITLE_TEST_ID}
+      subtitle={translate(MASTER_PASSWORD_COPY.prompt)}
+      subtitleTestId={MASTER_PASSWORD_PROMPT_TEST_ID}
+    >
+      <BasicForm
+        id="master-password-form"
+        name="Password Unlock"
+        initialValues={{
+          password: "",
+        }}
+        fields={[
+          {
+            field: {
+              password: true,
+            },
+            title: MASTER_PASSWORD_COPY.passwordLabel,
+            required: true,
+            fieldType: FormFieldSchemaType.Password,
+            // What unlocks the dashboard: password managers may fill it.
+            autoComplete: "current-password",
+            isOwnCredential: true,
+            showPasswordToggle: true,
+            disableSpellCheck: true,
+          },
+        ]}
+        submitButtonText={MASTER_PASSWORD_COPY.submit}
+        maxPrimaryButtonWidth={true}
+        isLoading={isSubmitting}
+        error={formError || undefined}
+        onSubmit={(values: JSONObject, onSubmitSuccessful?: () => void) => {
+          void handleFormSubmit(values, onSubmitSuccessful);
+        }}
+        footer={<></>}
+      />
+    </AuthPage>
   );
 };
 

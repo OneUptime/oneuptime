@@ -4,7 +4,7 @@ A Host monitor watches one machine — its CPU, memory, disks, load and processe
 
 :::cards
 - [Create the monitor](#create-a-host-monitor): Six steps in the dashboard.
-- [Templates](#pre-built-alert-templates): Ten ready-made alerts for a silent or restarted host, CPU, memory, swap, disk, inodes, load, processes and failed systemd units.
+- [Templates](#pre-built-alert-templates): Eleven ready-made alerts for a silent or restarted host, CPU, memory, swap, disk, inodes, load, processes, failed systemd units and stopped Windows services.
 - [Metrics](#collected-metrics): The host metrics you can alert on, and their units.
 - [Host or Server / VM?](#host-monitor-or-server-vm-monitor): Which of the two machine monitors to use.
 - [Several disks](#hosts-with-several-disks): One monitor for every disk, one incident per disk.
@@ -96,7 +96,7 @@ Click **Create Monitor**. OneUptime opens the monitor's page and evaluates it ev
 
 ## Pre-built Alert Templates
 
-The **What to alert on** list offers ten templates. Each builds a complete monitor: a query, a criteria that fires and one that recovers. Thresholds are starting points you can edit.
+The **What to alert on** list offers eleven templates. Each builds a complete monitor: a query, a criteria that fires and one that recovers. Thresholds are starting points you can edit.
 
 A criteria fires only when the condition holds for every minute of its window, and recovers 10% past the threshold so a value hovering at the line does not flap.
 
@@ -112,10 +112,11 @@ A criteria fires only when the condition holds for every minute of its window, a
 | High Load Average (1m) | Warning | `system.cpu.load_average.1m`, Avg, past 5 minutes | Above 4 | At or below 3.6 |
 | High Process Count | Warning | `system.processes.count`, Max, past 5 minutes | Above 2000 | At or below 1800 |
 | Systemd Unit Failed | Warning | `systemd.unit.state` with `systemd.unit.active_state = failed`, Max per `resource.systemd.unit.name`, past 5 minutes | Above 0 | At or below 0 |
+| Windows Service Stopped | Warning | `windows.service.status` with `startup_mode = auto_start`, Max per `name`, past 5 minutes | Not 4 (running) | At 4 |
 
 **Severity** is the label the picker shows. The incident and alert a template creates start on your project's most severe incident and alert severity; change them in the criteria.
 
-- **Host Stopped Reporting** fires when nothing arrives from the host for ten minutes: the machine is down or unreachable, or its collector stopped, lost its route to OneUptime or had its token revoked. It resolves when data comes back. When data stops, the other templates have nothing to compare and keep their last status, so this is the one that tells you.
+- **Host Stopped Reporting** fires when nothing arrives from the host for ten minutes: the machine is down or unreachable, or its collector stopped, lost its route to OneUptime or had its token revoked. It resolves when data comes back. When data stops, the other templates have nothing to compare and keep their last status, so this is the one that tells you. For a host that a [probe reads](/docs/telemetry/hosts-agentless) less often than every 5 minutes, it fires once two readings in a row are missing, and a check between two readings changes nothing.
 - **Host Restarted** fires on the first report after a boot: the host has been up for less than ten minutes. It reads `system.uptime` from the collector's `system` scraper, which OneUptime's default configs turn on, and resolves on its own about a quarter of an hour after the boot, once every value of its five-minute window reads eleven minutes or more. A host that is down raises **Host Stopped Reporting** instead.
 - **CPU** is busy time (`user` plus `system`), the same figure the host's **Overview** charts. Iowait and steal are left out.
 - **Memory** excludes buffers and page cache, so a host that is mostly cache does not trip it.
@@ -125,6 +126,7 @@ A criteria fires only when the condition holds for every minute of its window, a
 - **Load average** is a raw run-queue length, not divided by the number of cores: 4 is saturation on a 2-core host and routine on a 32-core one, so raise it on large hosts.
 - **Process count** compares the largest single process state (`running`, `sleeping`, …), not the host's total, so it will not match a process listing. The processes scraper reports on Linux, macOS and BSD, not on Windows.
 - **Systemd Unit Failed** opens one alert per systemd service in the `failed` state, from the collector's `systemd` receiver, which OneUptime's default config reads on Linux hosts with systemd. It resolves when the unit runs again, or once `systemctl reset-failed` clears it.
+- **Windows Service Stopped** opens one alert per service with the startup type **Automatic** that has not run for five minutes, from the collector's `windows_service` receiver, which OneUptime's default config reads on Windows hosts. It resolves when the service runs again, or is set to **Manual** or **Disabled**. Services that stop by themselves, such as updaters, are left out: the monitor's filter on `name` lists them, and takes any other that you do not want to hear of.
 
 ## Android devices
 
@@ -220,7 +222,7 @@ A monitor you do not build from a template starts with two criteria:
 | 2 | Check if _monitor name_ is online | The first query has data | Marks the monitor **Operational**. |
 
 > [!IMPORTANT]
-> A value of `0` is data, so a metric that is often zero, such as restarts or errors, does not make the monitor offline. To alert on a value, start from a template or add a criteria with a threshold. When no data arrives at all and no criteria matches, the monitor keeps its status and open incidents stay open: silence is not recovery. Time OneUptime itself was not receiving is never no data: a check whose window holds it waits instead, as [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving) explains.
+> A value of `0` is data, so a metric that is often zero, such as restarts or errors, does not make the monitor offline. To alert on a value, start from a template or add a criteria with a threshold. When no data arrives at all and no criteria matches, the monitor keeps its status and open incidents stay open: silence is not recovery. The same holds for one resource that goes silent while others report, until it reports again, is archived or has been silent for 24 hours. Time OneUptime itself was not receiving is never no data: a check whose window holds it waits instead, as [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving) explains.
 
 ## Hosts with several disks
 
@@ -268,6 +270,7 @@ The query has no **Group by**. Each check then reads the fullest disk only, and 
 ## Next steps
 
 :::cards
+- [Hosts Without an Agent](/docs/telemetry/hosts-agentless): Monitor Linux, Windows, SNMP, or bare-metal BMC hosts from a probe without an agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Install and configure the collector this monitor reads.
 - [Server / VM Monitor](/docs/monitor/server-monitor): The agent-push monitor for machines.
 - [Metrics Monitor](/docs/monitor/metrics-monitor): Alert on any metric, across hosts and services.

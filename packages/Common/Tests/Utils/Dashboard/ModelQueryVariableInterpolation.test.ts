@@ -88,6 +88,33 @@ describe("DashboardModelQueryInterpolation.applyToQuery - writing predicates", (
     expect(result["hostname"]).toBe("web1");
   });
 
+  /*
+   * The Docker and Podman host lists declare "host.name" alone, and the
+   * variable that offers hosts is usually on "resource.host.name".
+   */
+  test("follows an attribute of the resource by either of its names", () => {
+    const pick: (key: string, map: AttributeToColumnMap) => unknown = (
+      key: string,
+      map: AttributeToColumnMap,
+    ): unknown => {
+      return DashboardModelQueryInterpolation.applyToQuery(
+        {},
+        [attrVariable(key, { selectedValue: "web1" })],
+        map,
+      );
+    };
+
+    expect(pick("resource.host.name", MAP)).toEqual({ hostname: "web1" });
+    expect(pick("resource.k8s.namespace.name", MAP)).toEqual({
+      namespace: "web1",
+    });
+    // The name a widget declares comes before the other.
+    expect(
+      pick("resource.host.name", { ...MAP, "resource.host.name": "fqdn" }),
+    ).toEqual({ fqdn: "web1" });
+    expect(pick("resource.unmapped", MAP)).toEqual({});
+  });
+
   test("writes an Includes predicate for a multi-select variable", () => {
     const result: Record<string, unknown> =
       DashboardModelQueryInterpolation.applyToQuery(

@@ -593,7 +593,7 @@ Was das für die Zahlen bedeutet:
 
 ### Preise
 
-Preise gehören Ihnen und sind optional. Ohne sie zeigt die Seite die Nutzung. Legen Sie unter **Preise** eine Währung und einen Stundenpreis für eine vCPU, ein GB Arbeitsspeicher, ein GB Volume, eine Floating-IP, ein GB Image und ein GB Snapshot fest. Unter **Erweitert** gibt es einen Preis pro Instanzstunde je Flavor, der dann der gesamte Preis dieses Flavors ist, einen Preis je Volume-Typ und einen Schalter, um abgeschaltete Instanzen auszulassen. Ein Monat hat etwa 730 Stunden.
+Preise gehören Ihnen und sind optional. Ohne sie zeigt die Seite die Nutzung. Legen Sie unter **Preise** eine Währung und einen Stundenpreis für eine vCPU, ein GB Arbeitsspeicher, ein GB Volume, eine Floating-IP, ein GB Image und ein GB Snapshot fest. Unter **Weitere Felder** gibt es einen Preis pro Instanzstunde je Flavor, der dann der gesamte Preis dieses Flavors ist, einen Preis je Volume-Typ und einen Schalter, um abgeschaltete Instanzen auszulassen. Ein Monat hat etwa 730 Stunden.
 
 Ein Preis von null heißt kein Preis, nicht eine kostenlose Cloud. Was keinen Preis hat, wird als ohne Preis ausgewiesen, und ein Projekt, das etwas Unbepreistes nutzte, wird auf der Seite gezählt, sodass eine Summe des Bepreisten nie als alles ausgegeben wird. Die heutigen Preise gelten für den gesamten gezeigten Zeitraum, auch den letzten Monat, sodass eine Preisänderung nicht wie eine Bewegung der Nutzung eines Projekts aussieht. Ein jetzt geänderter Preis erscheint innerhalb von 15 Minuten.
 
@@ -611,7 +611,7 @@ Betreibt die Cloud [CloudKitty](https://github.com/openstack/cloudkitty), ersetz
 
 ### Budgets
 
-Ein Budget sagt, was ein Projekt oder eine ganze Cloud in einem Monat kosten darf, in der Währung Ihrer Preise. Wie bei [den Budgets einer verbundenen Cloud](/docs/telemetry/cloud-costs) löst es eine Warnung aus, wenn die Schätzung in einem Monat zum ersten Mal jeden Anteil davon überschreitet (80 % und 100 %, sofern Sie nichts anderes sagen), und einen, wenn das Halten des jetzt Gehaltenen es vor Monatsende überschreiten würde. Ein neuer Monat beginnt bei null, und die Warnungen des letzten Monats werden aufgelöst. Ein Budget alarmiert nur: Es stoppt nichts. Ohne Preise oder CloudKitty gibt es nichts zu vergleichen, es bleibt also still und seine Zeile sagt, dass es nicht geprüft wurde.
+Ein Budget sagt, was ein Projekt oder eine ganze Cloud in einem Monat kosten darf, in der Währung Ihrer Preise. Wie bei [den Budgets einer verbundenen Cloud](/docs/telemetry/cloud-costs) löst es eine Warnung aus, wenn die Schätzung in einem Monat zum ersten Mal jeden Anteil davon überschreitet (80 % und 100 %, sofern Sie nichts anderes sagen), und einen, wenn das Halten des jetzt Gehaltenen es vor Monatsende überschreiten würde. Ein neuer Monat beginnt bei null, und die Warnungen des letzten Monats werden aufgelöst. Wird ein Budget ausgeschaltet oder gelöscht, werden seine Warnungen ebenfalls aufgelöst. Ändern Sie seinen Betrag innerhalb des Monats, richtet sich die nächste Messung nach dem neuen: Eine Warnung, die nicht mehr zutrifft, wird aufgelöst, und das Überschreiten eines Anteils des neuen Betrags löst wieder eine Warnung aus. Ein Budget alarmiert nur: Es stoppt nichts. Ohne Preise oder CloudKitty gibt es nichts zu vergleichen, es bleibt also still und seine Zeile sagt, dass es nicht geprüft wurde.
 
 ### Was sich zurückholen ließe
 
@@ -1536,7 +1536,11 @@ Speichern Sie Ihren [OSProfiler](#anfragen-durch-die-steuerungsebene-nachverfolg
 
 #### Ausschalten
 
-Schalten Sie die Prüfung aus, und es beginnen keine Läufe mehr. Bis nichts, was nach ihr benannt ist, übrig ist, führt die Sonde den Janitor allein weiter aus, weshalb die Credential so lange behalten wird. Dann vergisst OneUptime die Credential und den Schlüssel, und Sie können das Projekt löschen. Das Löschen der Cloud in OneUptime vergisst sie sofort und räumt nichts auf, schalten Sie die Prüfung also zuerst aus und warten Sie, bis die Seite nicht mehr sagt, dass sie aufräumt. Ist die Credential zuerst weg, finden Sie, was übrig ist, am Namen:
+Schalten Sie die Prüfung aus, und es beginnen keine Läufe mehr. Bis nichts, was nach ihr benannt ist, übrig ist, führt die Sonde den Janitor allein weiter aus, weshalb die Credential so lange behalten wird. Dann vergisst OneUptime die Credential und den Schlüssel, und Sie können das Projekt löschen.
+
+Die API-Prüfungen bleiben an, mit der Credential, mit der eine Sonde die Cloud erfasst. Eine Cloud, die der Agent erfasst, hat keine auf einer Sonde, und Prüfungen, die an eine eigene Adresse oder durch eine eigene Sonde gehen, können sie nicht verwenden. Diese behalten daher die Credential der Lebenszyklusprüfung, und die Seite sagt das. Sobald sie nicht mehr sagt, dass sie aufräumt, wählen Sie **Bearbeiten** bei **API-Prüfungen** und geben eine andere Credential für sie ein. Löschen Sie das Projekt erst danach, sonst öffnet sich **Token Issue Failing** für jede Region.
+
+Das Löschen der Cloud in OneUptime vergisst die Credential und den Schlüssel sofort und räumt nichts auf, schalten Sie die Prüfung also zuerst aus und warten Sie, bis die Seite nicht mehr sagt, dass sie aufräumt. Ist die Credential zuerst weg, finden Sie, was übrig ist, am Namen:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
@@ -1547,7 +1551,7 @@ Das Archivieren der Cloud schaltet nichts davon aus. Eine archivierte Cloud ist 
 
 ## KI-Agent
 
-Die `docker-compose.yml` des Agents startet auch den **OpenStack-KI-Agent**, `oneuptime-openstack-ai-agent` (Image `oneuptime/resource-ai-agent:release`). Während OneUptime AI einen Incident oder eine Warnung auf dieser Cloud untersucht, führt es darüber schreibgeschützte `openstack`-Befehle aus — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — und führt an, was es ausgeführt hat. Im Agent gibt es keine `openstack`-Binärdatei und keine Shell: Jeder Befehl wird zu einem `GET` an den Dienst, der ihn beantwortet, mit der eigenen Credential des Agents. Der Agent registriert sich mit demselben `OPENSTACK_CLOUD_NAME`, den der Collector meldet, und bedient so diese Cloud.
+Die `docker-compose.yml` des Agents startet auch den **OpenStack-KI-Agent**, `oneuptime-openstack-ai-agent` (Image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Während OneUptime AI einen Incident oder eine Warnung auf dieser Cloud untersucht, führt es darüber schreibgeschützte `openstack`-Befehle aus — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — und führt an, was es ausgeführt hat. Im Agent gibt es keine `openstack`-Binärdatei und keine Shell: Jeder Befehl wird zu einem `GET` an den Dienst, der ihn beantwortet, mit der eigenen Credential des Agents. Der Agent registriert sich mit demselben `OPENSTACK_CLOUD_NAME`, den der Collector meldet, und bedient so diese Cloud.
 
 - **KI-Untersuchungen sind standardmäßig an.** Sobald sich der Agent verbindet, untersucht OneUptime AI Incidents und Warnungen auf dieser Cloud damit, und die **Übersicht** der Cloud zeigt den Status des Agents. Um das zu beenden, setzen Sie `ONEUPTIME_AI_INVESTIGATION=false` dort, wo der Agent läuft. **KI → KI-Agent** enthält den Status des Agents, **Verbindung testen**, **Agent zurücksetzen** und die Installationsanleitung, **KI → Einblicke** was er getan hat und **KI → Protokolle** die Befehle, die er ausgeführt hat.
 - **Er liest, bis Sie etwas anderes sagen.** Fixes sind aus, bis Sie sich zweimal dafür entscheiden, und verwenden eine eigene Credential: siehe [Fixes](#fixes). Keystones Benutzer, Credentials und Rollenzuweisungen, Konsolen, was ein Gast ausgegeben hat, und Barbicans Secrets sind für ihn tabu, zum Lesen wie zum Ändern.
@@ -1741,17 +1745,17 @@ Die Images sind in `docker-compose.yml` festgelegt, Sie spiegeln also genau das,
 
 | Image | Woher es kommt | Wofür |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Der Collector. Immer, und die Profile [Logs](#dienstprotokolle) und [Traces](#anfragen-durch-die-steuerungsebene-nachverfolgen) führen denselben aus |
+| `otel/opentelemetry-collector-contrib:0.167.0` | Docker Hub | Der Collector. Immer, und die Profile [Logs](#dienstprotokolle) und [Traces](#anfragen-durch-die-steuerungsebene-nachverfolgen) führen denselben aus |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | Der mitgelieferte Exporter und der, der Projekt-Quotas liest. Nicht nötig, wenn Sie [Ihren eigenen Exporter betreiben](#den-agent-installieren-und-starten) |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | Der [KI-Agent](#ki-agent). Nicht nötig, wenn Sie seinen Dienst aus `docker-compose.yml` herausnehmen. Der Tag `release` wandert mit jedem OneUptime-Release, kopieren Sie ihn also beim Upgrade erneut |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | Der [KI-Agent](#ki-agent). Nicht nötig, wenn Sie seinen Dienst aus `docker-compose.yml` herausnehmen. Der Tag entspricht Ihrem OneUptime-Release, kopieren Sie beim Upgrade also den Tag des neuen Releases |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Nur der [Datenbankpfad](/docs/telemetry/openstack-very-large-clouds#der-datenbankpfad) |
 
 Die beiden, die einen Digest nennen, werden per Digest kopiert, ein Mirror, der den Digest behält, enthält also dieselben Bytes. Auf einer Maschine, die das Internet und Ihre Registry erreicht, behält `crane copy` ihn (`skopeo copy --all --preserve-digests` ebenfalls). Oder speichern Sie sie mit `docker save` in einer Datei, tragen Sie sie hinüber und laden Sie sie auf der Maschine des Agents mit `docker load`.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.167.0 registry.example.com/otel/opentelemetry-collector-contrib:0.167.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 Führen Sie dann auf der Maschine des Agents wie gewohnt [das Installationsskript](#den-agent-installieren-und-starten) aus, von Ihrem eigenen OneUptime. Es versucht, die Images zu ziehen, sagt es, wenn es nicht kann, und startet mit denen, die die Maschine hat. Mit einer Registry ändern Sie jedes `image:` in `docker-compose.yml` auf Ihre Kopie und führen `docker compose up -d` aus. `install.sh` ersetzt `docker-compose.yml` bei jedem Lauf und behält Ihre bearbeitete als `docker-compose.yml.bak.<timestamp>`, nehmen Sie die Änderung also nach einem [Upgrade](#den-agent-aktualisieren) erneut vor.

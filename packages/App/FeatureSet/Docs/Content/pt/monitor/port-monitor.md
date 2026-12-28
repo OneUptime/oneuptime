@@ -27,6 +27,8 @@ sequenceDiagram
 
 A sonda abre apenas conexões TCP: um serviço que escuta somente em UDP, como um agente SNMP, não pode ser verificado com um monitor de porta.
 
+Um servidor de diretório travado continua aceitando conexões. Para Active Directory, OpenLDAP e outros diretórios, o monitor também pode [exigir uma resposta LDAP](#servidores-de-diretório).
+
 Quando uma verificação falha, a sonda também rastreia a rota até o host e procura o nome dele, e anexa o que encontrou ao resultado como **Caminho de rede no momento da falha**, para você ver onde a rota se interrompeu. Uma sonda que perdeu a própria conexão de rede não informa nenhum resultado, então não pode marcar o seu serviço como offline.
 
 ## Antes de começar
@@ -68,6 +70,7 @@ Mantenha ou altere as **Sondas** e o **Intervalo de monitoramento** (começa em 
 | --- | --- | --- |
 | **Nome do host ou endereço IP** | Nenhum | O host, como `example.com`, `192.168.1.1` ou `2001:db8::1`. Informe só o host, sem `http://`. |
 | **Porta** | Nenhuma | A porta TCP à qual se conectar, de `1` a `65535`. |
+| **Exigir uma resposta LDAP** | Desativado | Se o [diretório por trás da porta](#servidores-de-diretório) precisa responder. Aparece para as portas `389`, `636`, `3268` e `3269`. |
 | **Tempo Limite da Requisição (segundos)** (em **Mais campos**) | `60` | Quanto uma tentativa pode durar, a resolução DNS e a conexão TCP juntas. O máximo é 60 segundos. |
 | **Tentativas em caso de falha** (em **Mais campos**) | Padrão da sonda, geralmente `3` | Quantas vezes repetir uma tentativa que falhou. O máximo é 3. |
 
@@ -80,14 +83,30 @@ Portas comuns:
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP sobre TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Muitos provedores de hospedagem bloqueiam o SMTP de saída. Em uma sonda que não consegue enviar pings, que é como uma sonda percebe que roda em um provedor assim, uma verificação da porta `25` que excede o tempo limite conta como online. Para verificar a porta `25` de um servidor de e-mail de forma confiável, execute o monitor em uma [sonda personalizada](/docs/probe/custom-probe) com permissão para se conectar a ela.
+> Muitos provedores de hospedagem bloqueiam o SMTP de saída e, atrás de um bloqueio assim, todo servidor de e-mail parece fora do ar. Por isso, quando uma verificação da porta `25` de um endereço público excede o tempo limite em uma sonda que não consegue enviar pings, a sonda tenta os servidores de e-mail do Google, da Microsoft e da Apple. A verificação só conta como online se nenhum deles responder também e a sonda não tiver alcançado nenhum servidor de e-mail público desde que foi iniciada. Para verificar a porta `25` de um servidor de e-mail de forma confiável, execute o monitor em uma [sonda personalizada](/docs/probe/custom-probe) com permissão para se conectar a ela.
+
+## Servidores de diretório
+
+Um servidor de diretório travado continua aceitando conexões, então a porta dele parece online enquanto ninguém consegue entrar. Com **Exigir uma resposta LDAP** ativado, a porta só está online depois que o diretório por trás dela respondeu. A caixa de seleção aparece abaixo da porta para `389` e `636`, e para `3268` e `3269`, as portas do catálogo global de um Active Directory.
+
+Assim que a porta aceita a conexão, a sonda pede a entrada raiz do diretório, o que não exige login. Uma recusa também conta como resposta, por exemplo a de um diretório que não mostra nada antes de um login. A verificação falha quando:
+
+- Nenhuma resposta chega dentro de **Tempo Limite da Requisição (segundos)**, que abrange a resolução DNS, a conexão e a resposta juntas. Nesse caso, **Tempo limite da requisição esgotado** também é verdadeiro.
+- O servidor fecha a conexão sem responder, ou envia algo que não é LDAP.
+- O diretório responde que está ocupado demais ou indisponível.
+
+Nas portas `636` e `3269` a sonda pergunta por TLS 1.2 ou mais recente, e em qualquer outra porta sem TLS. Ela não verifica o certificado: quem faz isso é um [monitor de certificado SSL](/docs/monitor/ssl-certificate-monitor). Os [tempos de conexão](#tempos-de-conexão) não incluem a resposta.
+
+Uma sonda personalizada antiga demais para perguntar faz a verificação falhar e diz isso: [atualize-a](/docs/probe/custom-probe#atualizar-uma-sonda).
 
 ## Tempos de conexão
 
@@ -108,7 +127,7 @@ Os critérios decidem quando a porta conta como online, degradada ou offline, e 
 
 | Filtro | Condições | O que verifica |
 | --- | --- | --- |
-| **Online** | **Verdadeiro**, **Falso** | Se a porta aceitou uma conexão. |
+| **Online** | **Verdadeiro**, **Falso** | Se a porta aceitou uma conexão e o diretório por trás dela respondeu, quando o monitor [exige isso](#servidores-de-diretório). |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | O tempo de conexão inteiro, incluindo a resolução DNS de um nome de host. |
 | **Tempo de resolução DNS da porta (em ms)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | A resolução DNS antes da primeira tentativa TCP. Não tem valor quando o destino é um endereço IP. |
 | **Tempo de conexão TCP da porta (em ms)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | Da primeira tentativa TCP até a conexão ser aceita, incluindo a alternância entre IPv6 e IPv4. |

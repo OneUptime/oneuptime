@@ -12,14 +12,14 @@ Ditt projekts blocklista kan tillämpas i de webb-ACL:er i AWS WAF som står fra
 
 ```mermaid title="Från en blockering till AWS WAF"
 flowchart TB
-    Block["En blockering i<br/>blocklistan"] --> Pass["OneUptimes genomgång,<br/>varje minut"]
+    Block["En blockering i<br/>blocklistan"] --> Pass["OneUptimes genomgång,<br/>när en blockering ändras"]
     Pass --> Sets["OneUptimes IP-set<br/>i webb-ACL:ens region"]
     Sets --> Rule["OneUptimes regel<br/>i webb-ACL:en"]
     Rule --> Requests["Begäranden från adressen<br/>blockeras"]
     Pass -->|"läser tillbaka IP-seten"| Enforced["Tillämpad hos:<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime underhåller egna IP-set i varje region där en vald webb-ACL finns, och en regel i varje webb-ACL som blockerar adresserna i dem. Varje minut skriver den varje set en gång med det som blocklistan innehåller, och läser sedan tillbaka seten. På sidan **Blocklista** anger en blockerings **Tillämpad hos** AWS WAF (prod-alb) först när AWS WAF har blockeringen och webb-ACL:ens regel blockerar det set som blockeringen finns i; tills dess är den inte tillämpad.
+OneUptime underhåller egna IP-set i varje region där en vald webb-ACL finns, och en regel i varje webb-ACL som blockerar adresserna i dem. Inom en minut efter att en blockering har skapats, hävts eller ändrats, skriver den varje set en gång med det som blocklistan innehåller, och läser sedan tillbaka seten. Dessutom läser den tillbaka dem med några minuters mellanrum, så att en blockering som har tagits ut ur ett set i AWS läggs tillbaka. På sidan **Blocklista** anger en blockerings **Tillämpad hos** AWS WAF (prod-alb) först när AWS WAF har blockeringen och webb-ACL:ens regel blockerar det set som blockeringen finns i; tills dess är den inte tillämpad.
 
 ## Innan du börjar
 

@@ -91,6 +91,11 @@ const ALLOWED: Array<Allowed> = [
     reason:
       "A phishing site's own sign-in page, the example of a URL a blocklist blocks (#10346): another site's address, not signing in to OneUptime.",
   },
+  {
+    phrase: /^Login ID$/g,
+    reason:
+      "An SNPP pager gateway's own name for the user OneUptime gives it (RFC 1861's LOGIn command, <loginid>), a field of the SNPP provider's form (#13352): another system's credential, not signing in to OneUptime.",
+  },
 ];
 
 // What is left of a string once its allowed phrases are taken out.
@@ -136,25 +141,17 @@ const englishLocaleFiles: () => Array<string> = (): Array<string> => {
     }
   }
 
-  files.push(path.join(PACKAGES, "Common", "Server", "Locales", "en.json"));
+  files.push(path.join(REPO_ROOT, "rust", "locales", "en.json"));
 
   return files;
 };
 
-// The files that write what the server says to a person about signing in.
+// The files that write what the product says to a person about signing in.
 const SERVER_MESSAGE_FILES: Array<string> = [
-  "Common/Server/Services/StatusPageService.ts",
-  "Common/Server/Middleware/UserAuthorization.ts",
-  "Common/Server/Middleware/ProjectAuthorization.ts",
-  "Common/Server/API/ProjectAPI.ts",
-  "Common/Server/API/UserPushAPI.ts",
-  "Common/Server/Services/ProjectService.ts",
   "Common/Types/BaseDatabase/DatabaseCommonInteractionPropsUtil.ts",
   "Common/Types/StatusPage/StatusPageSignInMessages.ts",
   "Common/Types/StatusPage/StatusPageMagicLink.ts",
   "Common/Types/Accounts/SignInMessages.ts",
-  "App/FeatureSet/Identity/API/Authentication.ts",
-  "App/FeatureSet/Identity/API/StatusPageAuthentication.ts",
   "App/FeatureSet/Dashboard/src/Components/Slack/SlackIntegration.tsx",
   "App/FeatureSet/Dashboard/src/Components/MicrosoftTeams/MicrosoftTeamsIntegration.tsx",
 ];
@@ -307,26 +304,6 @@ describe("the server's messages about signing in say sign in", () => {
     ).filter(saysLogIn);
 
     expect(offending).toEqual([]);
-  });
-
-  test("the status page's messages are the shared sentences, saying sign in", () => {
-    const service: string = fs.readFileSync(
-      path.join(PACKAGES, "Common/Server/Services/StatusPageService.ts"),
-      "utf8",
-    );
-    const identity: string = fs.readFileSync(
-      path.join(
-        PACKAGES,
-        "App/FeatureSet/Identity/API/StatusPageAuthentication.ts",
-      ),
-      "utf8",
-    );
-
-    expect(service).toContain(
-      "new NotAuthenticatedException(STATUS_PAGE_SIGN_IN_TO_VIEW_MESSAGE)",
-    );
-    expect(identity).toContain("message: STATUS_PAGE_SESSION_EXPIRED_MESSAGE,");
-    expect(identity).toContain("message: STATUS_PAGE_SIGNED_OUT_MESSAGE,");
   });
 });
 

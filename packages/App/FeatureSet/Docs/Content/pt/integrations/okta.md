@@ -1,11 +1,11 @@
 # Registro do sistema do Okta
 
-Importe o [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) para os eventos de segurança do OneUptime: logins, desafios de MFA, mudanças de contas e grupos, e as detecções de ameaças do próprio Okta. Lá você os pesquisa ao lado dos seus logs, traces e métricas, correlaciona-os com todas as outras fontes e aciona o plantão para os que importam. O OneUptime os lê com um token de API que você cria, e não altera nada no Okta.
+Importe o [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) para os eventos de segurança do OneUptime: logins, desafios de MFA, mudanças de contas e grupos, e as detecções de ameaças do próprio Okta. Lá você os pesquisa ao lado dos seus logs, traces e métricas, correlaciona-os com todas as outras fontes e aciona o plantão para os que importam. O OneUptime os lê com um token de API que você cria, e não altera nada no Okta, a menos que você deixe seus [playbooks](/docs/telemetry/security-cases#contenção) suspenderem e desconectarem usuários lá.
 
 :::cards
 - [Configurar a conexão](#configurar-a-conexão): Um token de API e o formulário da conexão.
 - [O que é importado](#o-que-é-importado): Quais eventos, e como cada um vira um evento de segurança.
-- [Como a consulta funciona](#como-a-consulta-funciona): A janela que cada consulta lê, e por que ela se sobrepõe 15 minutos à anterior.
+- [Como a consulta funciona](#como-a-consulta-funciona): A janela que cada consulta lê, e por que ela se sobrepõe 5 minutos à anterior.
 - [Solução de problemas](#solução-de-problemas): O que cada erro significa e o que mudar.
 :::
 
@@ -24,7 +24,7 @@ A cada minuto, o OneUptime consulta cada conexão habilitada cujo intervalo de c
 ## Antes de começar
 
 - No OneUptime, a função Proprietário do projeto, Administrador do projeto ou Administrador de segurança. As funções Membro de segurança e Visualizador de segurança veem as conexões e o histórico de execuções delas, mas não podem alterá-las.
-- Um administrador do Okta que possa ver o System Log, para criar o token. Um token pode fazer o que o administrador dele pode, então use um Read-only Administrator: ele lê o System Log e não altera nada. Um administrador somente leitura também vê usuários, grupos, aplicativos e configurações, então guarde o token com o mesmo cuidado que uma senha.
+- Um administrador do Okta que possa ver o System Log, para criar o token. Um token pode fazer o que o administrador dele pode, então use um Read-only Administrator: ele lê o System Log e não altera nada. Um administrador somente leitura também vê usuários, grupos, aplicativos e configurações, então guarde o token com o mesmo cuidado que uma senha. Para que os playbooks possam suspender, reativar e desconectar usuários (veja [Contenção](/docs/telemetry/security-cases#contenção)), use um administrador que gerencie esses usuários.
 - Idealmente, uma conta de serviço para esse administrador. O Okta desativa um token quando o administrador dele é desativado, e quando ele passa 30 dias sem uso. A consulta o usa a cada poucos minutos, então ele continua em uso enquanto a conexão estiver habilitada.
 - Se a sua organização só aceita chamadas de API de uma zona de rede, uma zona que contenha os endereços de onde o OneUptime chama: no OneUptime Cloud, os endereços de saída dele, e em uma instalação auto-hospedada, o endereço público dos seus hosts do aplicativo e dos workers.
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **O horário de publicação é o cursor.** Um evento do System Log é a própria atividade, então `published` é ao mesmo tempo quando ela aconteceu e o que a consulta lê.
 - **A primeira consulta olha 24 horas para trás**, para que uma nova conexão mostre logo os eventos recentes dela.
-- **Cada consulta seguinte começa 15 minutos antes do cursor salvo.** O Okta avisa que uma requisição com um horário de fim pode deixar de fora eventos atrasados, o que ele chama de raro. A sobreposição os lê na consulta seguinte. Um evento atrasado mais de 15 minutos pode ficar para trás do cursor: importe o intervalo de tempo dele para recuperá-lo.
+- **Cada consulta seguinte começa 5 minutos antes do cursor salvo.** O Okta avisa que uma requisição com um horário de fim pode deixar de fora eventos atrasados, o que ele chama de raro. A sobreposição os lê na consulta seguinte. Um evento atrasado mais de 5 minutos pode ficar para trás do cursor: importe o intervalo de tempo dele para recuperá-lo.
 - **Uma consulta lê no máximo 24 horas além do cursor.** Uma conexão cujo cursor ficou para trás se atualiza em uma série de janelas de 24 horas, e a **Integridade** dela mostra **Recuperando o atraso**.
 - **As duplicatas são descartadas por `uuid`** dentro do projeto, para que a sobreposição, uma janela repetida e uma importação nunca salvem um evento duas vezes.
 
@@ -129,9 +129,9 @@ Uma consulta lê no máximo 10.000 eventos, em no máximo 20 requisições. Quan
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Os eventos são lidos do mais antigo para o mais novo, então o OneUptime move o cursor para o horário de publicação do último evento lido, e a consulta seguinte começa ali, sem a sobreposição de 15 minutos, com o mesmo tamanho de janela. Uma organização movimentada se atualiza 10.000 eventos por consulta, em vez de reler os mesmos. A sobreposição volta quando o cursor já avançou 15 minutos além desse ponto.
+Os eventos são lidos do mais antigo para o mais novo, então o OneUptime move o cursor para o horário de publicação do último evento lido, e a consulta seguinte começa ali, sem a sobreposição de 5 minutos, com o mesmo tamanho de janela. Uma organização movimentada se atualiza 10.000 eventos por consulta, em vez de reler os mesmos. A sobreposição volta quando o cursor já avançou 5 minutos além desse ponto.
 
-Quando uma execução não consegue passar do cursor salvo de jeito nenhum, por exemplo porque só os 15 minutos de sobreposição já contêm mais de 10.000 eventos, o OneUptime encurta a janela em vez disso:
+Quando uma execução não consegue passar do cursor salvo de jeito nenhum, por exemplo porque só os 5 minutos de sobreposição já contêm mais de 10.000 eventos, o OneUptime encurta a janela em vez disso:
 
 1. **Reduzir.** A consulta seguinte lê uma janela com a metade do tamanho, a partir do mesmo ponto de partida, e continua dividindo pela metade até que uma janela seja lida por inteiro, até um minuto. O aviso da execução diz isso: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Voltar a crescer.** Depois que uma janela é lida por inteiro, a seguinte volta a ter o dobro do tamanho, até 24 horas.

@@ -169,7 +169,7 @@ const SecurityEventsMonitorStepForm: FunctionComponent<ComponentProps> = (
             ],
             title: "Monitor Security Events for (time)",
             description:
-              "We will fetch all the security events that were generated in the last X time.",
+              "Counts the security events that arrived within this time, even if they happened earlier.",
             hideOptionalLabel: true,
           },
           {

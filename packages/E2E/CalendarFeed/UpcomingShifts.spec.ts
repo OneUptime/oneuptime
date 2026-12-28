@@ -539,15 +539,14 @@ test.describe("a phone", () => {
     await expect(rows(page)).toHaveCount(2);
     await expectNoSidewaysScroll(page);
 
-    const cardBox: Box = await box(card(page));
+    const [cardBox, ...elements] = (await boxesInOneFrame([
+      card(page),
+      page.getByTestId("upcoming-shift-where").first(),
+      page.getByTestId("upcoming-shift-covering").first(),
+      page.getByTestId("upcoming-shift-policy").first(),
+    ])) as [FrameBox, ...Array<FrameBox>];
 
-    for (const testId of [
-      "upcoming-shift-where",
-      "upcoming-shift-covering",
-      "upcoming-shift-policy",
-    ]) {
-      const element: Box = await box(page.getByTestId(testId).first());
-
+    for (const element of elements) {
       expect(element.x + element.width).toBeLessThanOrEqual(
         cardBox.x + cardBox.width,
       );

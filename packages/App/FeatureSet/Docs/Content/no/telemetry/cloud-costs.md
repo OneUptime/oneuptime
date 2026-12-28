@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Kostnadene kommer fra skyens egen fakturering.** AWS Cost Explorer, Azure Cost Management og Google Clouds fakturaeksport til BigQuery, i valutaen kontoen faktureres i, hver lagret fakturert, amortisert og netto: se [Fakturert, amortisert og netto](#fakturert-amortisert-og-netto). Hvert beløp er en dags, i UTC-dager, slik skyen fakturerer dem.
+- **Kostnadene kommer fra skyens egen fakturering.** AWS Cost Explorer, Azure Cost Management og Google Clouds fakturaeksport til BigQuery, i valutaen kontoen faktureres i, hver lagret fakturert, amortisert og netto: se [Fakturert, amortisert og netto](#fakturert-amortisert-og-netto). Der skyen også oppgir hva en kostnad utgjorde i amerikanske dollar, lagres også det: se [Kontoer i flere valutaer](#kontoer-i-flere-valutaer). Hvert beløp er en dags, i UTC-dager, slik skyen fakturerer dem.
 - **En sky rapporterer den siste dagen eller to for sent.** Hver lesing tar den siste uken på nytt, og hele forrige måned i de første dagene av en måned, så kostnaden for en dag faller på plass etter hvert som skyen avslutter den. Den første lesingen til en tilkobling går tilbake til starten av måneden før forrige måned.
 - **Månedens prognose følger tempoet den siste uken.** Den er det måneden har kostet så langt, med hver gjenværende dag til gjennomsnittet av de siste sju hele dagene.
 - **Besparelsene kommer fra skyens egen anbefalingstjeneste.** AWS Cost Optimization Hub, Azure Advisor og Google Clouds Recommender: en mindre størrelse, en ressurs som står ubrukt, en forpliktelse som lønner seg, hver med det den ville spart i måneden. En anbefaling du gjennomfører eller avviser i skyens konsoll, forsvinner ved neste lesing.
@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management svarer for hvert abonnement, med ressursen hver kostnad gjelder, og det koster ingenting å lese. Når den ikke kan svare for et abonnement, sier kontoens **Kostnader** hvorfor.
 
-Cost Management begrenser hvor raskt kostnadene til en leietaker leses, likt for alle som leser dem: hver spørring koster en spørringsbehandlingsenhet (QPU) for hver måned med data den leser, og en leietaker har 12 QPU hvert 10. sekund, 60 i minuttet og 600 i timen. OneUptime leser abonnementene til en leietaker ett om gangen innenfor to tredjedeler av hver kvote, venter så lenge Cost Management ber om når den avviser en spørring, og fortsetter ved neste lesing der den slapp. Et abonnement som ikke er lest ennå, sier **I kø** og når det leses; et som har beløp, beholder dem i mellomtiden. De amortiserte kostnadene leses ved hver lesing og de faktiske kostnadene én gang om dagen, så den første lesingen av et abonnement spør Cost Management to ganger og bruker dobbelt så mange spørringsenheter: de første beløpene til en stor leietaker tar noen få lesinger til.
+Cost Management begrenser hvor raskt kostnadene til en leietaker leses, likt for alle som leser dem: hver spørring koster en spørringsbehandlingsenhet (QPU) for hver måned med data den leser, og en leietaker har 12 QPU hvert 10. sekund, 60 i minuttet og 600 i timen. OneUptime leser abonnementene til en leietaker ett om gangen innenfor to tredjedeler av hver kvote, venter så lenge Cost Management ber om når den avviser en spørring, og fortsetter ved neste lesing der den slapp. Et abonnement som ikke er lest ennå, sier **I kø** og når det leses; et som har beløp, beholder dem i mellomtiden. Et abonnement som er for stort for én lesing, leses noen få dager om gangen, de nyeste først, og hver lesing fortsetter der den forrige slapp, til alle dager er lest. De amortiserte kostnadene leses ved hver lesing og de faktiske kostnadene én gang om dagen, så den første lesingen av et abonnement spør Cost Management to ganger og bruker dobbelt så mange spørringsenheter: de første beløpene til en stor leietaker tar noen få lesinger til.
 
 Reservasjonene og spareplanene til leietakeren leses med **Reservations Reader** og **Savings plan Reader**, som Azure gir på leietakerens eget nivå, der bare en global administrator med utvidet tilgang kan tildele dem. Oppsettkommandoen prøver, og sier fra når den ikke får lov. For å tildele dem senere, som global administrator med utvidet tilgang:
 
@@ -118,6 +118,20 @@ Hver kostnad lagres på tre måter, og **Sky → Forbruk → Kostnader**, en kon
 Bryteren over beløpene endrer grunnlaget på siden, og OneUptime husker valget ditt for dette prosjektet i nettleseren din. Prosjektets eget grunnlag, det sidene åpner med og som budsjetter følger med på, finner du under **Sky → Innstillinger → Kostnadsinnstillinger**. Et budsjett kan følge sitt eget grunnlag: rediger det og angi **Kostnadsgrunnlag**.
 
 Kostnader som ble lest før de tre ble lagret, viser det fakturerte beløpet på hvert grunnlag. Hver tilkobling leser kostnadene sine på nytt én gang, så langt tilbake som en første lesing, så hvert grunnlag fylles ut.
+
+## Kontoer i flere valutaer
+
+OneUptime regner aldri om en kostnad selv. Hver kostnad lagres i valutaen skyen fakturerer den i, og, der skyen oppgir hva den utgjorde i amerikanske dollar, også i dem:
+
+- AWS Cost Explorer oppgir kostnader i amerikanske dollar, uansett hvilken valuta fakturaen betales i. En konto i AWS-regionene i Kina faktureres i kinesiske yuan, uten amerikanske dollar.
+- Azure Cost Management oppgir amerikanske dollar ved siden av faktureringsvalutaen under en Microsoft Customer Agreement. Et abonnement under en Enterprise Agreement eller med betaling etter forbruk kan oppgi bare faktureringsvalutaen sin.
+- Google Clouds fakturaeksport oppgir hver kostnads vekslingskurs, som regner den tilbake til amerikanske dollar.
+
+Beløp over flere kontoer er i valutaen som teller flest av dem. Hver konto teller i valutaen den faktureres i, og også i amerikanske dollar når skyen dens oppgir dem: kontoer som alle faktureres i euro, summeres i euro, slik fakturaene deres gjør, og kontoer i flere valutaer summeres i amerikanske dollar når skyene deres oppgir nok av dem. En merknad sier da at kostnader fakturert i en annen valuta vises i amerikanske dollar, slik skyen deres regnet dem om: til skyens kurser, som kan avvike litt fra fakturaens. En kontos egen side viser kostnadene dens som fakturert.
+
+En konto som ikke kan telles i beløpenes valuta, er listet under, med valutaen sin. Besparelser og forpliktelser summeres i valutaen de fleste kontoene faktureres i, siden ingen sky regner dem om. Et budsjett teller kontoene som faktureres i valutaen sin, og et budsjett i amerikanske dollar også dem der skyen regnet om kostnadene. En rapport svarer i samme valuta som sidene og nevner kontoene den teller i amerikanske dollar.
+
+Kostnader som ble lest før de amerikanske dollarene deres ble lagret, leses på nytt én gang, så langt tilbake som en første lesing, slik at de amerikanske dollarene fylles inn.
 
 ## Måter å bruke mindre på
 
@@ -178,7 +192,7 @@ Forpliktelser lager varsler som tilkaller via vaktpolicyer som ethvert varsel. U
 - **Varsle ved utnyttelse under**: til å begynne med 80 %, av de siste 7 dagene til en forpliktelse, når den har kjørt en uke. Varselet løses når bruken er tilbake.
 - **Varsle ved dekning under**: til å begynne med 60 %, av forbruket en kontos forpliktelser av én type kunne dekket, etter å ha dekket mer. Det løses når dekningen er tilbake. Tomt lager dekning ikke noe varsel.
 
-**Varsle om forpliktelser** slår dem alle av, og **Varselsalvor**, **Vaktpolicyer** og **Eiere** sier hvor alvorlige de er, hvem som tilkalles og hvem som eier dem. Hvert varsel sier hva forpliktelsen dekker og hva den betalte for, og viser til fornyelsesplanen. Et varsel løses av seg selv når forpliktelsen utløper, fornyes eller ikke lenger vises.
+**Varsle om forpliktelser** slår dem alle av, og **Varselsalvor**, **Vaktpolicyer** og **Eiere** sier hvor alvorlige de er, hvem som tilkalles og hvem som eier dem. Hvert varsel sier hva forpliktelsen dekker og hva den betalte for, og viser til fornyelsesplanen. Et varsel løses av seg selv når forpliktelsen utløper, fornyes eller ikke lenger vises. Å slette en skykonto løser også varslene om forpliktelsene og dekningen dens, innen en time. Når de slås på igjen, varsler en forpliktelse som har nådd en av de dagene på nytt, og det gjør også en konto der dekningen fortsatt er under.
 
 ## Gjennomfør besparelser
 
@@ -191,7 +205,7 @@ Under **Sky → Forbruk → Besparelser** velger du **Bruk** ved en besparelse. 
 
 ### En eier godkjenner den
 
-En person som er angitt som eier av ressursen, eller et medlem av et team som eier den, og som også kan redigere den, godkjenner endringen. En ressurs uten eier godkjennes av en Prosjekteier eller Prosjektadministrator. Når du selv kan godkjenne den, gjennomfører **Bruk** den med en gang, som deg. Ellers venter den under **Venter på godkjenning** til en eier velger **Godkjenn**, eller **Skjul** med en årsak.
+En person som er angitt som eier av ressursen, eller et medlem av et team som eier den, og som også kan redigere den, godkjenner endringen. En ressurs uten eier godkjennes av en Prosjekteier, Prosjektadministrator eller Skyadministrator. Når du selv kan godkjenne den, gjennomfører **Bruk** den med en gang, som deg. Ellers venter den under **Venter på godkjenning** til en eier velger **Godkjenn**, eller **Skjul** med en årsak. Mens den venter, teller sidemenyen den ved siden av **Besparelser**, sammen med alle andre endringer som venter på godkjenning.
 
 ### OneUptime gjennomfører den
 
@@ -222,12 +236,14 @@ Velg arbeidsdagene, tidspunktet de starter og tidspunktet de stopper, i 24-timer
 
 Når arbeidstiden slutter, stopper en tidsplan gjennom kontoens tilkobling hver kjørende ressurs som taggen velger, og som er kjent for ikke å være produksjon, og når den begynner, starter den bare det den selv stoppet: En ressurs som noen stoppet manuelt, forblir stoppet. **Se ressurser** viser hva en tidsplan velger nå, og hvorfor den lar noen kjøre. Den stopper EC2-instanser og RDS-databaser på AWS, virtuelle maskiner på Azure og Compute Engine-instanser på Google Cloud. AWS starter selv en database som har vært stoppet i sju dager, igjen.
 
+En start kan mislykkes: Skyen kan mangle plass til instansen akkurat da, eller den svarer kanskje ikke. Mens arbeidstiden løper, prøver tidsplanen igjen hvert femte minutt, og **Sky → Forbruk → Tidsplaner** sier hvor mange som ikke startet. Ressursens eiere får en e-post med den siste årsaken når den fortsatt ikke kjører etter tre forsøk, og med en gang når bare et menneske kan rette det, for eksempel fordi tilkoblingens rolle mangler tillatelsen. De får en til når den kjører igjen. En ressurs som er borte, prøves ikke igjen. Det som først er startet, forblir slik du etterlater det: Stopp det manuelt i arbeidstiden, og det forblir stoppet.
+
 En tidsplan stopper aldri produksjon, og aldri en ressurs der ingenting sier hvilket miljø den er i. En ressurs er kjent for ikke å være produksjon når:
 
 - en av taggene sier det, under en nøkkel som `environment`, `env`, `stage`, `tier` eller `deployment.environment`, med et ord som `dev`, `test`, `qa`, `staging` eller `sandbox`;
 - eller kontoen er merket som **Ikke-produksjon** under **Miljø** i kontoens **Innstillinger**.
 
-En OneUptime-etikett gjør aldri en ressurs til ikke-produksjon for en tidsplan. Får en etikett nytt navn, endres hver ressurs som har den, på én gang, så en etikett som `Staging` eller `env: dev` leses bare der en person godkjenner endringen, slik som ved **Bruk**. Produksjon vinner: En tagg som sier `prod`, `production` eller `live`, en konto merket som **Produksjon**, eller en etikett som `Production` eller `env: prod` holder en ressurs kjørende uansett hva annet sier. Navnet på en ressurs leses aldri for dette. Hvert stopp leser ressursen på nytt rett før det gjøres. Slår du av en tidsplan, stopper den ingenting mer og starter det den stoppet når arbeidstiden begynner; sletter du den, startes det den stoppet, med en gang.
+En OneUptime-etikett gjør aldri en ressurs til ikke-produksjon for en tidsplan. Får en etikett nytt navn, endres hver ressurs som har den, på én gang, så en etikett som `Staging` eller `env: dev` leses bare der en person godkjenner endringen, slik som ved **Bruk**. Produksjon vinner: En tagg som sier `prod`, `production` eller `live`, en konto merket som **Produksjon**, eller en etikett som `Production` eller `env: prod` holder en ressurs kjørende uansett hva annet sier. Navnet på en ressurs leses aldri for dette. Hvert stopp leser ressursen på nytt rett før det gjøres. Slår du av en tidsplan, stopper den ingenting mer og starter det den stoppet når arbeidstiden begynner; sletter du den, startes det den stoppet, med en gang. Slår du den på igjen utenfor arbeidstid, eller gir du den en annen tagg, en annen konto eller en annen type ressurs å stoppe, stopper den innen fem minutter det den velger, slik en ny tidsplan gjør. Ellers kjører en ressurs som noen starter manuelt utenfor arbeidstid, til neste gang arbeidstiden slutter.
 
 ## AI-regler for besparelser
 
@@ -255,7 +271,7 @@ Opprett et budsjett under **Sky → Forbruk → Budsjetter**, og velg hva det **
 Personene og teamene under **Varsle** får beskjed på e-post og chat når forbruket passerer en andel under 100 %, uten varsel, så ingen blir tilkalt for forbruk innenfor budsjettet. **Gi kostnadsgruppens team beskjed** gir også beskjed til teamet kostnadsgruppen hører til. Fra 100 % opprettes et varsel, de eier det, og **Vaktpolicyer** blir tilkalt. Et budsjett uten noen å gi beskjed oppretter et varsel ved hver andel.
 :::
 
-Et budsjett kontrolleres etter hver lesing av kostnadene og hver time. Når periodens forbruk passerer en andel, får personene som skal varsles beskjed, eller fra 100 % opprettes et varsel, ett for den høyeste når en lesing passerer flere samtidig, og en ny periode løser forrige periodes varsler. Et år fordelt per måned kontrolleres én måned om gangen, mot den månedens andel. Et budsjett teller bare kontoene som faktureres i valutaen sin, på sitt grunnlag: et amortisert budsjett utløses ikke av en forpliktelse kjøpt på forhånd, som et fakturert budsjett teller den dagen den ble kjøpt.
+Et budsjett kontrolleres etter hver lesing av kostnadene og hver time. Når periodens forbruk passerer en andel, får personene som skal varsles beskjed, eller fra 100 % opprettes et varsel, ett for den høyeste når en lesing passerer flere samtidig, og en ny periode løser forrige periodes varsler. Å slå av eller slette et budsjett løser også varslene dets, og det samme gjør det å slette kostnadsgruppen det teller. Et budsjett som endres i løpet av perioden, til et annet beløp eller andre kostnader, følger det som gjelder nå: et varsel som ikke lenger stemmer, løses, og det gis beskjed på nytt når forbruket passerer hver andel av det nye beløpet. Et år fordelt per måned kontrolleres én måned om gangen, mot den månedens andel. Et budsjett teller kontoene som faktureres i valutaen sin, og et budsjett i amerikanske dollar også dem der skyen regnet om kostnadene, på sitt grunnlag: et amortisert budsjett utløses ikke av en forpliktelse kjøpt på forhånd, som et fakturert budsjett teller den dagen den ble kjøpt.
 
 En periode ligger an til å bli overskredet når det den har kostet så langt, resten av denne måneden i siste hele ukes tempo og de senere månedene i et kvartal eller et år etter [prognosen](#prognoser) til sammen blir mer enn budsjettet.
 
@@ -321,7 +337,7 @@ Forbruk er bare så godt fordelt som taggene det har. Under **Sky → Forbruk �
 :::steps
 ### Krev en tagg
 
-Velg **Krev en tagg** og skriv inn **Taggnøkkel**. Under **Tillatte verdier** lister du verdiene den kan ha, skilt med komma, eller lar feltet stå tomt for å tillate alle verdier. Velg en **Konto** for å kreve taggen bare i den kontoen. En **Beskrivelse** under **Flere felt** forteller i e-postene hva taggen er til.
+Velg **Krev en tagg** og skriv inn **Taggnøkkel**. Under **Tillatte verdier** lister du opptil 100 verdier den kan ha, skilt med komma, eller lar feltet stå tomt for å tillate alle verdier. Velg en **Konto** for å kreve taggen bare i den kontoen. En **Beskrivelse** under **Flere felt** forteller i e-postene hva taggen er til.
 
 ### Les dekningen
 
@@ -373,17 +389,19 @@ Kommandoen setter taggen i ett trinn, fra skyens eget skall: `aws resourcegroups
 - **Kostnadsgrunnlag**: fakturert, amortisert eller netto. Tomt er det prosjektets, som Kostnader åpner med. Rapporten sier alltid hvilket grunnlag den bruker.
 - **Tidsplan**: hver uke eller hver måned, på en dag og et klokkeslett i en tidssone, etter de samme reglene som sammendragene i Slack og Microsoft Teams. En ny ukentlig rapport sendes neste mandag kl. 09:00 i din tidssone, en månedlig den 1., og senere rapporter beholder den dagen og det klokkeslettet hele året.
 
-E-posten sier hva perioden kostet mot perioden før, budsjettene den teller mot (hver måned til dato, på budsjettets eget grunnlag), tjenestene som steg og falt mest, gruppene i en kostnadsvisning og det ingen gruppe tar, de uvanlige dagene, de største ventende besparelsene og hvor mye av forbruket forpliktelser dekker. Tallene er vedlagt som CSV. **Åpne Kostnader** åpner **Kostnader** på nøyaktig rapportens dager, grunnlag og visning, slik at tallene i rapporten og på siden er de samme. Kontoer som faktureres i en annen valuta, holdes utenfor tallene, og rapporten nevner dem.
+E-posten sier hva perioden kostet mot perioden før, budsjettene for det rapporten dekker (hvert over sin egen periode til dato), tjenestene som steg og falt mest, gruppene i en kostnadsvisning og det ingen gruppe tar, de uvanlige dagene, de største ventende besparelsene og hvor mye av forbruket forpliktelser dekker. Tallene er vedlagt som CSV. **Åpne Kostnader** åpner **Kostnader** på nøyaktig rapportens dager, grunnlag og visning, slik at tallene i rapporten og på siden er de samme. Tallene er i samme valuta som sidene: den nevner kontoene den teller i amerikanske dollar, slik skyen deres regnet dem om, og dem den utelater.
+
+En rapport over alle kontoer nevner budsjettene for alle kontoer, en rapport over én konto eller en kostnadsgruppe nevner sine egne, og en rapport over en kostnadsvisning nevner dem for alle kontoer og dem for gruppene i den. Hvert budsjett står slik dets egen side viser det på rapportens siste dag: måneden, kvartalet eller året til dato eller, for et år fordelt på måneder, den måneden mot sin andel, på budsjettets eget grunnlag. Budsjettet til et filter står ikke i noen rapport.
 
 En Slack- eller Microsoft Teams-kanal får en kort melding: summen og endringen, budsjettet, de første linjene i rapportens lister og **Åpne Kostnader**.
 
 ### Hvem som får en rapport
 
 - Personer og team i prosjektet får den på e-post, gjennom varslingsinnstillingene sine, der hver person kan slå av skykostnadsrapporter. Hver person får tallene de kan lese: den som har tilgang begrenset av etiketter, får bare sine kontoer, og den som ikke lenger kan lese prosjektets skykostnader, utelates.
-- **E-postadresser** utenfor prosjektet, for eksempel regnskapsførerens, og Slack- og Microsoft Teams-kanaler krever tillatelsen Skyadministrator, eller Prosjektadministrator eller Prosjekteier, fordi OneUptime ikke kan vite hvem som leser dem. De får rapporten slik personen som la dem til, kan lese den, og slutter å få den hvis personen mister tillatelsen. En API-nøkkel kan ikke angi dem.
+- **E-postadresser** utenfor prosjektet, for eksempel regnskapsførerens, og Slack- og Microsoft Teams-kanaler krever tillatelsen Skyadministrator, eller Prosjektadministrator eller Prosjekteier, fordi OneUptime ikke kan vite hvem som leser dem. De får rapporten slik personen som la dem til, kan lese den, og slutter å få den hvis personen mister tillatelsen. En API-nøkkel kan ikke angi dem. Uten tillatelsen kan du fortsatt endre resten av rapporten og fjerne adresser og kanaler. Hvis personen som la dem til, mister tillatelsen, kan noen som har den, lagre dem på nytt.
 - Den som kan opprette de andre Sky-postene, fra Skymedlem og opp, kan opprette, endre og slette rapporter. Den som har Sky på nivået Leser, kan lese dem.
 
-En rapport går til høyst 200 personer, 25 adresser og 10 kanaler av hvert slag. **Siste utsendelse** viser når den sist ble sendt, og hvem den utelot og hvorfor.
+En rapport går til høyst 200 personer, 25 adresser og 10 kanaler av hvert slag. **Siste utsendelse** viser når den sist ble sendt, og hvem den utelot og hvorfor. En rapport som ikke kan leses når den skal sendes, eller som ikke har nådd frem til alle, prøves igjen hvert minutt til den neste skal sendes, og ingen får den to ganger. **Siste utsendelse** viser **Ikke sendt** så lenge den ikke har nådd noen, og **Forhåndsvisning** viser hva som gikk galt.
 
 ### En del for hvert team
 
@@ -453,7 +471,7 @@ Skyen har ingen kostnader å gi ennå. På AWS slår du på Cost Explorer; på G
 :::
 
 :::details En konto sier I kø
-Kostnadene venter på tur: Azure Cost Management begrenser hvor raskt kostnadene til en leietaker leses. Kontoen sier når de leses, ved tilkoblingens første lesing fra da av, og ingenting må gjøres. En konto som allerede har beløp, beholder dem i mellomtiden.
+Kostnadene venter på tur: Azure Cost Management begrenser hvor raskt kostnadene til en leietaker leses. Kontoen sier når de leses, ved tilkoblingens første lesing fra da av, og ingenting må gjøres. En konto som allerede har beløp, beholder dem i mellomtiden. Et stort abonnement leses noen få dager om gangen over noen få lesinger, som hver fortsetter der den forrige slapp.
 :::
 
 :::details Kostnader per ressurs sier Ikke satt opp
@@ -473,7 +491,11 @@ En forpliktelse som fornyer seg selv, eller der en fornyelse står i kø for å 
 :::
 
 :::details Beløpene utelater en konto
-Beløpene er i valutaen de fleste kontoene dine faktureres i. En konto som faktureres i en annen, er listet under med valutaen sin, og et budsjett teller bare kontoene som faktureres i budsjettets egen.
+Beløpene er i valutaen som teller flest av kontoene dine: se [Kontoer i flere valutaer](#kontoer-i-flere-valutaer). En konto som ikke kan telles i den, er listet under med valutaen sin: for beløp i amerikanske dollar en konto fakturert i en annen valuta der skyen ikke oppgir amerikanske dollar ved siden av.
+:::
+
+:::details Kostnader i amerikanske dollar avviker fra fakturaen
+De er skyens egen omregning av hver kostnad, til dens kurser, ikke fakturaens vekslingskurs. En kontos egen side viser kostnadene dens som fakturert.
 :::
 
 :::details En besparelse har ingen Bruk

@@ -15,6 +15,14 @@ export interface ProfileFunctionShareReading {
   sharePercent: number;
   // How many samples the window held (0: nothing was profiled in it).
   windowSampleCount: number;
+  /*
+   * The raw types the share was read from, all of one unit: nanoseconds,
+   * bytes and counts cannot be added. Null when the window held no profile,
+   * absent on responses recorded before the field existed.
+   */
+  profileTypes?: Array<string> | null | undefined;
+  // The monitor's raw types with samples of another unit, so left out.
+  leftOutProfileTypes?: Array<string> | null | undefined;
 }
 
 export default interface ProfileMonitorResponse {

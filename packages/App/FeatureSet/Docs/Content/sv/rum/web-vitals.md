@@ -132,7 +132,7 @@ Kortet bedömer varje värde med Googles publicerade gränser för Core Web Vita
 | FCP | under 1800 ms | 1800 till 3000 ms | 3000 ms eller mer |
 | TTFB | under 800 ms | 800 till 1800 ms | 1800 ms eller mer |
 
-Kortet visar **medelvärdet** över det valda intervallet, inte den 75:e percentil som Googles fältverktyg rapporterar. Det är avsiktligt: OneUptime läser ett histograms percentiler från dess buckets, så en percentil är bara så exakt som dess buckets, medan medelvärdet kommer från histogrammets exakta summa och antal. Med OpenTelemetrys standardbuckets (`0, 5, 10, 25, 50, …`) hamnar varje CLS-värde i den första bucketen, och en 75:e percentil skulle visa 2,5 för en sida som knappt rör sig.
+Kortet visar **medelvärdet** över det valda intervallet, inte den 75:e percentil som Googles fältverktyg rapporterar. Det är avsiktligt: OneUptime läser ett histograms percentiler från dess buckets, så en percentil är bara så exakt som dess buckets, medan medelvärdet kommer från histogrammets exakta summa och antal. Med OpenTelemetrys standardbuckets (`0, 5, 10, 25, 50, …`) hamnar varje CLS-värde i den första bucketen, och en 75:e percentil skulle visa 2,5 för en sida som knappt rör sig. Varje värde räknas en gång, när det mättes, hur länge dess flik än är öppen.
 
 > [!TIP]
 > Läs kortet som en trend. För den 75:e percentilen registrerar du med bucketgränserna ovan och visar sedan mätvärdet på sidan **Mätvärden** med aggregeringen **P75**. En mätvärdesmonitor erbjuder samma val.
@@ -292,7 +292,7 @@ Att registrera den konkreta URL:en i stället för routemönstret skapar en tids
 
 ## Larma på en vital
 
-Applikationens sida **Rekommendationer** erbjuder en färdig monitor för varje vital. Var och en läser femminutersmedelvärdet av sitt mätvärde och utlöses när det når Googles gräns för dåligt:
+Applikationens sida **Rekommendationer** erbjuder en färdig monitor för varje vital. Var och en läser medelvärdet av det som mättes de senaste fem minuterna och utlöses när det når Googles gräns för dåligt:
 
 | Rekommendation | Mätvärde | Utlöses vid | Allvarlighetsgrad |
 | --- | --- | --- | --- |

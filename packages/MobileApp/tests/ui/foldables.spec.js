@@ -26,6 +26,14 @@ const WINDOWS = {
 
 const INCIDENT_TITLE = "Checkout API latency above threshold";
 
+/*
+ * The Inbox's own list. Home stays mounted under the Inbox and lists the same
+ * incident under Needs response now, so a bare text match finds two.
+ */
+function inboxList(page) {
+  return page.getByTestId("response-list");
+}
+
 async function capture(page, name, testInfo) {
   await page.evaluate(() => {
     return document.fonts.ready;
@@ -120,9 +128,11 @@ test("the cover screen is a phone: one pane, the bar along the bottom, actions t
   await expectLabelsFit(page);
 
   await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
-  await expect(page.getByText(INCIDENT_TITLE, { exact: true })).toBeVisible();
+  await expect(
+    inboxList(page).getByText(INCIDENT_TITLE, { exact: true }),
+  ).toBeVisible();
   await expect(page.getByTestId("list-pane")).toHaveCount(0);
-  await page.getByText(INCIDENT_TITLE, { exact: true }).click();
+  await inboxList(page).getByText(INCIDENT_TITLE, { exact: true }).click();
   await expect(page.getByText("Impact", { exact: true })).toBeVisible();
 
   /*
@@ -453,7 +463,7 @@ test.describe("in dark mode", () => {
   }, testInfo) => {
     await openApp(page, WINDOWS.cover);
     await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
-    await page.getByText(INCIDENT_TITLE, { exact: true }).click();
+    await inboxList(page).getByText(INCIDENT_TITLE, { exact: true }).click();
     await expect(page.getByText("Impact", { exact: true })).toBeVisible();
     await capture(page, "cover-incident-dark", testInfo);
 
@@ -466,7 +476,7 @@ test.describe("in dark mode", () => {
       return getComputedStyle(element).backgroundColor;
     });
     // The dark canvas, not the light one.
-    expect(canvas).not.toBe("rgb(243, 244, 247)");
+    expect(canvas).not.toBe("rgb(245, 245, 247)");
     await capture(page, "inner-incident-dark", testInfo);
 
     await nowAnIPhone(page);

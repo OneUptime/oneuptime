@@ -403,7 +403,8 @@ describe("the bell asks nothing", () => {
     expect(
       screen.queryByTestId("notification-bell-item-notificationSetup"),
     ).not.toBeInTheDocument();
-    expect(screen.getByText("No notifications")).toBeInTheDocument();
+    expect(screen.getByTestId("notification-bell-empty")).toBeInTheDocument();
+    expect(screen.getByText("You're all caught up")).toBeInTheDocument();
   });
 
   test("of somebody on no on-call policy, however unreachable", async () => {
@@ -429,7 +430,8 @@ describe("the bell asks nothing", () => {
     expect(
       screen.queryByTestId("notification-bell-item-notificationSetup"),
     ).not.toBeInTheDocument();
-    expect(screen.getByText("No notifications")).toBeInTheDocument();
+    expect(screen.getByTestId("notification-bell-empty")).toBeInTheDocument();
+    expect(screen.getByText("You're all caught up")).toBeInTheDocument();
   });
 });
 

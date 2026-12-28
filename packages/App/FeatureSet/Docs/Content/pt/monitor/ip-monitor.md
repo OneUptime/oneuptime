@@ -11,7 +11,7 @@ Um monitor de IP verifica se um endereço IPv4 ou IPv6 responde ao ping (requisi
 
 ## Como funciona
 
-Um monitor de IP executa a mesma verificação que um [monitor de ping](/docs/monitor/ping-monitor). A cada verificação, uma sonda envia cinco requisições de eco ao endereço. Se pelo menos uma resposta voltar, o endereço está online, e a sonda registra o tempo médio de ida e volta como tempo de resposta, junto com a perda de pacotes, o jitter e as respostas mais rápida e mais lenta. Se nenhuma resposta voltar, a sonda tenta de novo, até o número de novas tentativas que você permitir. Depois, o OneUptime passa o resultado pelos critérios do monitor.
+Um monitor de IP executa a mesma verificação que um [monitor de ping](/docs/monitor/ping-monitor). A cada verificação, uma sonda envia cinco requisições de eco ao endereço, com um quinto de segundo entre elas. Se pelo menos uma resposta voltar, o endereço está online, e a sonda registra o tempo médio de ida e volta como tempo de resposta, junto com a perda de pacotes, o jitter e as respostas mais rápida e mais lenta. Se nenhuma resposta voltar, a sonda tenta de novo, até o número de novas tentativas que você permitir. Depois, o OneUptime passa o resultado pelos critérios do monitor.
 
 ```mermaid title="Uma verificação de um endereço IP"
 flowchart TB
@@ -33,7 +33,7 @@ Qual usar:
 | [Ping](/docs/monitor/ping-monitor) | Um nome de host ou um endereço IP | Você conhece o host pelo nome; o nome é resolvido a cada verificação, então o monitor acompanha as mudanças de DNS. |
 
 > [!NOTE]
-> Alguns provedores de hospedagem bloqueiam ICMP nas máquinas em que uma sonda roda. Uma sonda que não consegue enviar pings de forma alguma verifica a porta TCP `80` do endereço, para que o monitor ainda diga se ele está acessível. A perda de pacotes e o jitter não são medidos nesse caso.
+> Alguns provedores de hospedagem bloqueiam ICMP nas máquinas em que uma sonda roda. Uma sonda que não consegue enviar pings de forma alguma se conecta à porta TCP `80` do endereço. Um endereço que aceita ou recusa a conexão está online, e um que deixa de responder ali está offline. A perda de pacotes e o jitter não são medidos nesse caso.
 
 Uma sonda que perdeu a própria conexão de rede não informa nenhum resultado, então não pode marcar o seu endereço como offline.
 
@@ -75,7 +75,7 @@ Mantenha ou altere as **Sondas** e o **Intervalo de monitoramento** (começa em 
 | Campo | Padrão | O que informar |
 | --- | --- | --- |
 | **Endereço IP** | Nenhum | Um endereço IPv4, como `192.168.1.1`, ou um endereço IPv6, como `2001:db8::1`. Os colchetes em volta de um endereço IPv6 são removidos. |
-| **Tempo Limite da Requisição (segundos)** (em **Mais campos**) | `60` | Quanto esperar por uma resposta a cada tentativa. O máximo é 60 segundos. |
+| **Tempo Limite da Requisição (segundos)** (em **Mais campos**) | `5` | Quanto esperar por uma resposta a cada tentativa, depois da sua última requisição de eco. O máximo é 60 segundos. |
 | **Tentativas em caso de falha** (em **Mais campos**) | Padrão da sonda, geralmente `3` | Quantas vezes repetir uma tentativa que falhou. O máximo é 3. |
 
 **Tentativas em caso de falha** conta as novas tentativas _depois_ da primeira, então `0` executa a verificação uma vez e `2` até três vezes. Em branco, usa o padrão da sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` da sonda diga outra coisa. Toda falha é repetida, tempos limite incluídos, com uma pausa de um segundo entre as tentativas. Uma verificação bem-sucedida cujas respostas demoraram mais de 10 segundos também é verificada de novo.
@@ -90,7 +90,7 @@ Os critérios decidem quando o endereço conta como online, degradado ou offline
 | **Tempo de resposta (em ms)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | O tempo médio de ida e volta das respostas. |
 | **Perda de pacotes (em %)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | A parcela das cinco requisições de eco que ficaram sem resposta. |
 | **Jitter (em ms)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | O desvio padrão dos tempos de ida e volta entre os pacotes enviados em uma verificação. |
-| **Tempo limite da requisição esgotado** | **Verdadeiro**, **Falso** | Se o ping excedeu o tempo limite em todas as tentativas. |
+| **Tempo limite da requisição esgotado** | **Verdadeiro**, **Falso** | Se o ping excedeu o tempo limite em todas as tentativas. Isso inclui um host informado como inacessível, mas não um ping que a sonda não conseguiu enviar. |
 
 Com dois ou mais filtros, **Condição de correspondência** decide se **Todos** precisam corresponder ou se basta **Qualquer** um. As **Ações** de um critério decidem o que ele faz: mudar o status do monitor, criar um alerta, declarar um incidente, ou várias dessas coisas.
 
@@ -102,6 +102,8 @@ Um monitor de IP novo começa com dois critérios:
 - **No ar** — o endereço responde. O monitor é marcado como **Operacional**.
 
 Os critérios são verificados de cima para baixo, e o primeiro que corresponde decide o que acontece. Quando nenhum corresponde, o monitor mostra o status padrão: **Operacional**, a menos que você escolha outro em **Mais campos**, abaixo dos critérios.
+
+Um endereço que não responde a nenhuma das requisições de eco tem uma perda de pacotes de 100%, então um critério sobre **Perda de pacotes (em %)** também corresponde. Coloque-o abaixo do critério sobre **Online**, para que o endereço seja marcado como offline e não apenas como degradado. Se ele estiver acima, o OneUptime ainda assim verifica primeiro o critério sobre **Online** quando nenhuma resposta volta.
 
 ### Avaliar durante um período de tempo
 
@@ -144,12 +146,18 @@ Escolha uma janela mais longa que o intervalo de monitoramento, para que ela con
 O endereço, ou um firewall na frente dele, não responde às requisições de eco ICMP da sonda. Libere as requisições de eco ICMP das sondas, ou vigie um serviço nesse endereço com um [monitor de porta](/docs/monitor/port-monitor). **Caminho de rede no momento da falha**, na verificação que falhou, mostra até onde a rota chegou.
 :::
 
+:::details Nenhuma sonda pode verificar este monitor
+Nenhuma das sondas dele consegue enviar pings, e o endereço também não responde na porta TCP `80`, então nada diz se ele está no ar. O status do monitor continua sendo o último registrado, e após 15 minutos os proprietários são avisados. A página da sonda diz, em **Autoverificações**, por que ela não consegue enviar pings. Execute o monitor em uma sonda que consiga, ou devolva a esta os seus pings: veja [o que uma sonda precisa para enviar pings](/docs/probe/custom-probe#o-que-uma-sonda-precisa-para-fazer-ping).
+:::
+
 :::details Um endereço IPv6 sempre falha
 A sonda que executou a verificação não tem conectividade IPv6; a falha diz isso. Execute o monitor em uma sonda com IPv6: veja [Sondas personalizadas](/docs/probe/custom-probe).
 :::
 
 :::details A perda de pacotes e o jitter estão vazios
-A sonda que executou a verificação não consegue enviar pings, então verificou a porta TCP `80`, que não mede nenhum dos dois. Execute o monitor em uma sonda com permissão para enviar ICMP.
+Se só o jitter está vazio, o endereço não respondeu a nenhuma das requisições de eco: a perda de pacotes é de 100%, e sem respostas não há jitter.
+
+Se os dois estão vazios, a sonda não enviou nenhum ping. Uma sonda que não consegue enviar pings verifica a porta TCP `80`, que não mede nenhum dos dois. Execute o monitor em uma sonda com permissão para enviar ICMP.
 :::
 
 ## Próximos passos

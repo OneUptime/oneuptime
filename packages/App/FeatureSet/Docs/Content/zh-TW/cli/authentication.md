@@ -208,7 +208,7 @@ oneuptime whoami --check
 在 OneUptime Cloud 上，專案低於 **Growth** 方案，因此它的 API 金鑰停止運作。升級專案後，同一個金鑰會重新生效：CLI 中無需任何更改。
 :::
 
-:::details 訊息「API error (422): You do not have permissions」
+:::details 訊息「API error (422): You do not have permission to read incidents」
 金鑰的權限涵蓋不到命令所請求的內容。在 **專案設定 → 進階 → API 金鑰** 中該金鑰的頁面上為它指派角色或權限：訊息會指出能讓請求透過的權限。
 :::
 
@@ -222,6 +222,14 @@ oneuptime whoami --check
 
 :::details 傳送到該位址的請求失敗
 `Error: Request failed to https://...` 表示 CLI 無法在該位址存取 OneUptime。用 `oneuptime whoami` 檢查 URL：它就是你開啟 OneUptime 時的位址，包含 `https://`，例如 `https://oneuptime.com`。
+:::
+
+:::details 該位址有回應，但不是 OneUptime 的回應
+`Error: https://... answered with a web page, not as OneUptime does.` 表示回應該命令的是別的東西：另一個網站，或是 OneUptime 前面要求先登入的代理伺服器。OneUptime 從未收到該命令，因此沒有儲存、變更或刪除任何內容，結束代碼為 `1`。用 `oneuptime whoami` 檢查 URL。如果是代理伺服器要求登入，請讓 CLI 的請求不必登入即可通過：請求中的金鑰會說明是誰傳送的。如果位址前面有 `API error (502)`、`(503)` 或 `(504)`，表示 OneUptime 前面的代理伺服器沒有得到它的回應：OneUptime 可能正在啟動或已停止。請一分鐘後重試。
+:::
+
+:::details 伺服器的憑證未被接受
+`Error: Request failed to https://... The server's certificate was not accepted` 表示 CLI 不信任伺服器出示的憑證：通常是你公司自己的憑證授權單位簽發的憑證，或檢查 TLS 的代理伺服器出示的憑證。把該單位的憑證放進一個 PEM 檔案，並把 `NODE_EXTRA_CA_CERTS` 設為它的路徑：CLI 會在系統憑證之外信任它。`NODE_TLS_REJECT_UNAUTHORIZED=0` 會關閉檢查，只應在試驗時這樣做。 The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## 後續步驟

@@ -60,7 +60,7 @@ receivers:
 
 processors:
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     # One Xen Orchestra can manage many pools, and every host's and VM's
     # series arrive in one scrape: 512 MiB leaves ample headroom.
     limit_mib: 512
@@ -119,7 +119,7 @@ processors:
       # newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.165.0"
+        value: "0.167.1"
         action: upsert
       # The prometheus receiver synthesizes service.name (= the scrape job
       # name, "oneuptime-xcp-ng") and service.instance.id on every batch per
@@ -155,18 +155,33 @@ processors:
     metrics:
       metric:
         - 'resource.attributes["xcp_ng.pool.id"] == nil'
-  batch:
-    timeout: 10s
-    # Large enough to hold a whole scrape of a large Xen Orchestra. There is
-    # deliberately NO send_batch_max_size: a scrape is never split across
-    # exports, so each pool's inventory (hosts, VMs, storage) arrives whole.
-    send_batch_size: 8192
 
 exporters:
   otlp_http:
     endpoint: "${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      # Holds up to 64 MiB of whole scrapes while OneUptime cannot be reached.
+      sizer: bytes
+      queue_size: 67108864
+      # Large enough to hold a whole scrape of a large Xen Orchestra. max_size
+      # is deliberately 0 (no cap): a scrape is never split across exports, so
+      # each pool's inventory (hosts, VMs, storage) arrives whole.
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 8192
+        max_size: 0
 
 service:
   pipelines:
@@ -181,6 +196,5 @@ service:
           resource,
           transform/xen-orchestra,
           filter/xcp-ng-pool-only,
-          batch,
         ]
       exporters: [otlp_http]

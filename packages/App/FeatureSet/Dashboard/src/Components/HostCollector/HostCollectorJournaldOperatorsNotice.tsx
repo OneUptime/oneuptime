@@ -41,7 +41,7 @@ import React, {
  *   - no operators: Add OneUptime's operators shows the config as it will
  *     be, the default's operators under the receiver and nothing else
  *     changed (HostCollectorJournaldOperators), saved as a new version only
- *     when the person presses Save - the hosts get it within a minute, and
+ *     when the person presses Save - the hosts get it within two minutes, and
  *     Put back undoes it;
  *   - operators of the project's own that file no line under its unit, or
  *     a receiver the page cannot add to without rewriting it (one written
@@ -79,11 +79,11 @@ export const SHOW_OPERATORS: string = translationKey(
 
 const ADD_TITLE: string = translationKey("Add OneUptime's journald operators");
 const ADD_DESCRIPTION: string = translationKey(
-  "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within a minute.",
+  "They go under each journald receiver that has none, and nothing else changes. Saved, it is a new version its hosts get within two minutes.",
 );
 const SAVE: string = translationKey("Save as New Version");
 const ADDED: string = translationKey(
-  "Operators added. The hosts get the new version within a minute.",
+  "Operators added. The hosts get the new version within two minutes.",
 );
 const NOT_ADDED: string = translationKey("The operators were not added.");
 

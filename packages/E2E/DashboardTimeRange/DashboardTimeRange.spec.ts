@@ -45,6 +45,8 @@ interface FixtureSave {
 
 interface FixtureRecord {
   aggregates: Array<FixtureWindow>;
+  // The metrics one look at the fixture's board reads (Fixture/Boards.js).
+  boardMetrics: Array<string>;
   saves?: Array<FixtureSave> | undefined;
   unexpected: Array<string>;
 }
@@ -77,14 +79,6 @@ const DASHBOARDS: Record<"wall" | "plain" | "weekly" | "empty", string> = {
 };
 
 type DashboardKey = keyof typeof DASHBOARDS;
-
-/*
- * The metrics one look at the fixture's board reads: its values, gauges and
- * charts (the product's Metrics Dashboard template). A metric two widgets
- * read over the same window may be asked for once (Metrics.ts coalesces
- * identical reads), so the board is counted by its metrics, not its reads.
- */
-const BOARD_METRICS: number = 11;
 
 const SCREENSHOTS: string = "../../output/playwright/dashboard-time-range-ui";
 
@@ -134,7 +128,11 @@ const record: (page: Page) => Promise<FixtureRecord> = async (
 ): Promise<FixtureRecord> => {
   return page.evaluate((): FixtureRecord => {
     return (
-      window.__dashboardTimeRangeFixture || { aggregates: [], unexpected: [] }
+      window.__dashboardTimeRangeFixture || {
+        aggregates: [],
+        boardMetrics: ["(the page has not started yet)"],
+        unexpected: [],
+      }
     );
   });
 };
@@ -233,22 +231,24 @@ const windowsSince: (
   page: Page,
   from: number,
 ): Promise<Array<number>> => {
+  // The board's metrics that no widget has asked for yet.
   await expect
     .poll(
-      async (): Promise<number> => {
-        const names: Set<string> = new Set(
-          (await record(page)).aggregates
-            .slice(from)
-            .map((window: FixtureWindow): string => {
-              return window.metricName;
-            }),
+      async (): Promise<Array<string>> => {
+        const { aggregates, boardMetrics }: FixtureRecord = await record(page);
+        const read: Set<string> = new Set(
+          aggregates.slice(from).map((window: FixtureWindow): string => {
+            return window.metricName;
+          }),
         );
 
-        return names.size;
+        return boardMetrics.filter((name: string): boolean => {
+          return !read.has(name);
+        });
       },
       { timeout: 30000 },
     )
-    .toBeGreaterThanOrEqual(BOARD_METRICS);
+    .toEqual([]);
 
   let lastCount: number = -1;
 
@@ -1005,30 +1005,28 @@ test.describe("the dashboard inside OneUptime", () => {
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
 
-    // The time range picker, in view mode: its button reads Persian (#5287).
+    // The time range picker, in view mode: its button and inline dropdown read Persian (#5287).
     await openApp(page, "wall", "۱ روز گذشته", "?lang=fa");
 
+    const rangeTrigger: Locator = rangeButton(page, "۱ روز گذشته");
     const rail: Locator = await openRangePicker(page, "۱ روز گذشته");
-    const preview: Locator = rail.locator("xpath=following-sibling::*[1]");
-    // In one frame: the picker has only just opened.
-    const [railBox, previewBox] = (await boxesInOneFrame([rail, preview])) as [
-      FrameBox,
-      FrameBox,
-    ];
+    const dropdown: Locator = page.getByTestId("dashboard-time-range-dropdown");
 
-    // Right to left: the rail on the right, the preview on its left...
-    expect(railBox.x).toBeGreaterThanOrEqual(previewBox.x + previewBox.width);
-    // ...and the rule between them, on the preview's right edge.
-    expect(
-      await preview.evaluate((element: HTMLElement): string => {
-        return window.getComputedStyle(element).borderRightWidth;
-      }),
-    ).toBe("1px");
-    expect(
-      await preview.evaluate((element: HTMLElement): string => {
-        return window.getComputedStyle(element).borderLeftWidth;
-      }),
-    ).toBe("0px");
+    await expect(rail.getByRole("radio").first()).toHaveText(
+      "پیش‌فرض (۱ روز گذشته)",
+    );
+
+    const [triggerBox, dropdownBox] = (await boxesInOneFrame([
+      rangeTrigger,
+      dropdown,
+    ])) as [FrameBox, FrameBox];
+
+    // Right to left: opens under its trigger, aligned inside the viewport.
+    expect(dropdownBox.y).toBeGreaterThanOrEqual(
+      triggerBox.y + triggerBox.height - 1,
+    );
+    expect(dropdownBox.x).toBeGreaterThanOrEqual(0);
+    expect(dropdownBox.x + dropdownBox.width).toBeLessThanOrEqual(1280);
   });
 });
 

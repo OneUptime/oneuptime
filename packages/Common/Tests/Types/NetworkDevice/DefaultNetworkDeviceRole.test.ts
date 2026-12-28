@@ -6,7 +6,13 @@ import {
 } from "../../../Types/Monitor/SnmpMonitor/NetworkTopology";
 import DEFAULT_NETWORK_DEVICE_ROLES, {
   DefaultNetworkDeviceRole,
+  startingIconForRole,
 } from "../../../Types/NetworkDevice/DefaultNetworkDeviceRole";
+import {
+  NetworkDeviceRoleIcon,
+  isNetworkDeviceRoleIcon,
+  suggestNetworkDeviceRoleIcon,
+} from "../../../Types/NetworkDevice/NetworkDeviceRoleIcon";
 import {
   DEVICE_ROLES_IN_LEGEND_ORDER,
   DEVICE_ROLE_LABELS,
@@ -413,5 +419,172 @@ describe("DEFAULT_NETWORK_DEVICE_ROLES — the rows are storable as they stand",
     );
 
     expect(new Set<string>(descriptions).size).toBe(descriptions.length);
+  });
+});
+
+/*
+ * The icons a fresh project's roles are drawn with (#12555). Each built-in
+ * role gets the icon of what it is, so the endpoint roles that share the
+ * leaf rectangle - printer, camera, phone - are told apart on the map the
+ * day a project is made. Host is left without one: a host is any machine,
+ * and a picture of one kind of machine would claim more than the role says.
+ */
+describe("DEFAULT_NETWORK_DEVICE_ROLES — icons", () => {
+  test("every default's icon is one the map can draw, or none", () => {
+    for (const role of DEFAULT_NETWORK_DEVICE_ROLES) {
+      if (role.topologyIcon !== null) {
+        expect(isNetworkDeviceRoleIcon(role.topologyIcon)).toBe(true);
+      }
+    }
+  });
+
+  test("each role is drawn with the icon of what it is", () => {
+    const iconByKey: Record<string, NetworkDeviceRoleIcon | null> = {};
+    for (const role of DEFAULT_NETWORK_DEVICE_ROLES) {
+      iconByKey[role.key] = role.topologyIcon;
+    }
+
+    expect(iconByKey).toEqual({
+      router: "router",
+      switch: "switch",
+      firewall: "firewall",
+      wirelessAccessPoint: "wireless-access-point",
+      loadBalancer: "load-balancer",
+      server: "server",
+      storage: "storage",
+      printer: "printer",
+      camera: "camera",
+      phone: "ip-phone",
+      host: null,
+    });
+  });
+
+  test("only Host has no icon, and it is null rather than left out", () => {
+    const withoutIcon: Array<string> = DEFAULT_NETWORK_DEVICE_ROLES.filter(
+      (role: DefaultNetworkDeviceRole): boolean => {
+        return !role.topologyIcon;
+      },
+    ).map((role: DefaultNetworkDeviceRole): string => {
+      return role.key;
+    });
+
+    expect(withoutIcon).toEqual(["host"]);
+
+    const host: DefaultNetworkDeviceRole | undefined =
+      DEFAULT_NETWORK_DEVICE_ROLES.find(
+        (role: DefaultNetworkDeviceRole): boolean => {
+          return role.key === "host";
+        },
+      );
+    expect(host).toHaveProperty("topologyIcon", null);
+  });
+
+  test("no two roles share an icon, so each reads as itself", () => {
+    const icons: Array<string> = DEFAULT_NETWORK_DEVICE_ROLES.map(
+      (role: DefaultNetworkDeviceRole): string => {
+        return role.topologyIcon || "";
+      },
+    ).filter((icon: string): boolean => {
+      return icon.length > 0;
+    });
+
+    expect(new Set<string>(icons).size).toBe(icons.length);
+  });
+
+  /*
+   * The three endpoint roles that share the leaf rectangle are what the
+   * icons are for: without them the map draws three identical boxes.
+   */
+  test("the roles that share the leaf rectangle each have an icon of their own", () => {
+    const leafIcons: Array<NetworkDeviceRoleIcon | null> =
+      DEFAULT_NETWORK_DEVICE_ROLES.filter(
+        (role: DefaultNetworkDeviceRole): boolean => {
+          return role.topologyShape === "rect" && role.key !== "host";
+        },
+      ).map((role: DefaultNetworkDeviceRole): NetworkDeviceRoleIcon | null => {
+        return role.topologyIcon;
+      });
+
+    expect(leafIcons).toEqual(["printer", "camera", "ip-phone"]);
+  });
+
+  /*
+   * The built-in names suggest the built-in icons, so a project that
+   * deleted a default and added it back by hand gets the same picture.
+   */
+  test("each default's own name suggests its icon", () => {
+    for (const role of DEFAULT_NETWORK_DEVICE_ROLES) {
+      expect({
+        key: role.key,
+        suggested: suggestNetworkDeviceRoleIcon(role.name) || null,
+      }).toEqual({ key: role.key, suggested: role.topologyIcon });
+    }
+  });
+});
+
+describe("startingIconForRole — the icon a role with none starts with", () => {
+  test("a name that suggests an icon gets it", () => {
+    expect(startingIconForRole({ key: "kiosk", name: "Kiosk" })).toBe("kiosk");
+    expect(startingIconForRole({ key: "ups-1", name: "UPS" })).toBe("ups");
+    expect(startingIconForRole({ key: "till", name: "Till" })).toBe(
+      "pos-terminal",
+    );
+  });
+
+  /*
+   * A project that renamed a built-in role after its maker still has the
+   * role's key, which the seeded icon follows.
+   */
+  test("a built-in role renamed to a name that suggests nothing keeps its built-in icon", () => {
+    expect(startingIconForRole({ key: "router", name: "Edge" })).toBe("router");
+    expect(
+      startingIconForRole({ key: "wirelessAccessPoint", name: "Meraki MR" }),
+    ).toBe("wireless-access-point");
+    expect(startingIconForRole({ key: "phone", name: "Yealink" })).toBe(
+      "ip-phone",
+    );
+  });
+
+  test("the name wins over the built-in key when the two disagree", () => {
+    expect(startingIconForRole({ key: "phone", name: "Mobile Phone" })).toBe(
+      "mobile-phone",
+    );
+    expect(startingIconForRole({ key: "server", name: "VM Host" })).toBe(
+      "virtual-machine",
+    );
+  });
+
+  test("the key is matched whatever its case or padding", () => {
+    expect(startingIconForRole({ key: " LoadBalancer ", name: "F5" })).toBe(
+      "load-balancer",
+    );
+    expect(startingIconForRole({ key: "ROUTER", name: "" })).toBe("router");
+  });
+
+  test("Host, and a custom role whose name suggests nothing, start with none", () => {
+    expect(startingIconForRole({ key: "host", name: "Host" })).toBeUndefined();
+    expect(
+      startingIconForRole({ key: "edge-box", name: "Edge Box" }),
+    ).toBeUndefined();
+  });
+
+  test("a role with neither a key nor a name starts with none", () => {
+    expect(startingIconForRole({})).toBeUndefined();
+    expect(
+      startingIconForRole({ key: undefined, name: undefined }),
+    ).toBeUndefined();
+    expect(startingIconForRole({ key: "", name: "" })).toBeUndefined();
+  });
+
+  test("what it returns is always a key the server takes", () => {
+    for (const role of DEFAULT_NETWORK_DEVICE_ROLES) {
+      const icon: NetworkDeviceRoleIcon | undefined = startingIconForRole({
+        key: role.key,
+        name: role.name,
+      });
+      if (icon !== undefined) {
+        expect(isNetworkDeviceRoleIcon(icon)).toBe(true);
+      }
+    }
   });
 });

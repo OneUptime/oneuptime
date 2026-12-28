@@ -5,7 +5,12 @@ import {
 import ExternalMcpServer from "Common/Models/DatabaseModels/ExternalMcpServer";
 import ExternalMcpServerAuthType from "Common/Types/AI/ExternalMcpServer/ExternalMcpServerAuthType";
 import {
+  MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+  MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+} from "Common/Types/AI/ExternalMcpServer/ExternalMcpServerLimits";
+import {
   getExternalMcpServerHeadersProblem,
+  getExternalMcpServerToolCallTimeoutProblem,
   getExternalMcpServerUrlProblem,
 } from "Common/Types/AI/ExternalMcpServer/ExternalMcpServerSettingsCheck";
 import Dictionary from "Common/Types/Dictionary";
@@ -21,6 +26,7 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import { askAgainAtAnotherAddress } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
 import React, { ReactElement } from "react";
 
@@ -140,6 +146,13 @@ export function getFormUrlProblem(values: unknown): string | null {
   }
 
   return getExternalMcpServerUrlProblem(url, "The URL");
+}
+
+// Why the server's Tool Call Timeout (Seconds) cannot be saved, or null.
+export function getFormToolCallTimeoutProblem(values: unknown): string | null {
+  return getExternalMcpServerToolCallTimeoutProblem(
+    asValues(values)["toolCallTimeoutInSeconds"],
+  );
 }
 
 /*
@@ -275,6 +288,28 @@ export const getExternalMcpServerFormFields: () => Array<
     },
     {
       field: {
+        toolCallTimeoutInSeconds: true,
+      },
+      title: "Tool Call Timeout (Seconds)",
+      description: EXTERNAL_MCP_SERVER_FIELD_COPY.toolCallTimeoutHint,
+      stepId: "server",
+      fieldType: FormFieldSchemaType.Number,
+      required: false,
+      hideColumnDescription: true,
+      validation: {
+        minValue: MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+        maxValue: MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+      },
+      customValidation: (
+        values: FormValues<ExternalMcpServer>,
+      ): string | null => {
+        return getFormToolCallTimeoutProblem(values);
+      },
+      collapsibleSection: serverMore,
+      dataTestId: "external-mcp-server-tool-call-timeout",
+    },
+    {
+      field: {
         authType: true,
       },
       title: "Authentication",
@@ -310,6 +345,8 @@ export const getExternalMcpServerFormFields: () => Array<
       hideColumnDescription: true,
       disableSpellCheck: true,
       dataTestId: "external-mcp-server-token",
+      drawWriteOnlyOnEdit:
+        askAgainAtAnotherAddress<ExternalMcpServer>("ExternalMcpServer"),
     },
     {
       field: {
@@ -339,6 +376,8 @@ export const getExternalMcpServerFormFields: () => Array<
       ): ReactElement => {
         return renderHeadersInput(props);
       },
+      drawWriteOnlyOnEdit:
+        askAgainAtAnotherAddress<ExternalMcpServer>("ExternalMcpServer"),
     },
     {
       field: {
@@ -382,6 +421,8 @@ export const getExternalMcpServerFormFields: () => Array<
       hideColumnDescription: true,
       disableSpellCheck: true,
       dataTestId: "external-mcp-server-client-secret",
+      drawWriteOnlyOnEdit:
+        askAgainAtAnotherAddress<ExternalMcpServer>("ExternalMcpServer"),
     },
     {
       field: {

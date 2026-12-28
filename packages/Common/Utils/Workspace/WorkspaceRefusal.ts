@@ -561,6 +561,72 @@ export const MATTERMOST_REFUSALS: ReadonlyArray<MattermostRefusalFamily> = [
 export const MATTERMOST_UNKNOWN_REFUSAL_REASON: string =
   "Mattermost refused the request. If it keeps happening, report it to support with Mattermost's answer.";
 
+export interface MatrixRefusalFamily extends WorkspaceRefusalFamily {
+  statuses: ReadonlyArray<number>;
+}
+
+export const MATRIX_NOT_CONNECTED_REFUSAL: MatrixRefusalFamily = {
+  reason:
+    "OneUptime's connection to Matrix no longer works. Ask a Project Admin to reconnect Matrix in Project Settings > Workspace > Matrix with a fresh bot access token.",
+  codes: ["M_UNKNOWN_TOKEN", "M_MISSING_TOKEN"],
+  statuses: [401],
+};
+
+export const MATRIX_FORBIDDEN_REFUSAL: MatrixRefusalFamily = {
+  reason:
+    "OneUptime's bot is not allowed to do this in the Matrix room. Invite the bot to the room and grant it permission to post, then try again.",
+  codes: ["M_FORBIDDEN"],
+  statuses: [403],
+};
+
+export const MATRIX_NOT_FOUND_REFUSAL: MatrixRefusalFamily = {
+  reason:
+    "Matrix could not find the room or user. Check that the room exists and OneUptime's bot has been invited to it.",
+  codes: ["M_NOT_FOUND"],
+  statuses: [404],
+};
+
+export const MATRIX_ROOM_IN_USE_REFUSAL: MatrixRefusalFamily = {
+  reason:
+    "A Matrix room with this alias exists already. Rename the room alias prefix on the notification rule or pick another name.",
+  codes: ["M_ROOM_IN_USE"],
+  statuses: [],
+};
+
+export const MATRIX_TOO_LARGE_REFUSAL: MatrixRefusalFamily = {
+  reason:
+    "The message is too large for the Matrix homeserver. Shorten its longest part, such as a note or description, then try again.",
+  codes: ["M_TOO_LARGE"],
+  statuses: [413],
+};
+
+export const MATRIX_RATE_LIMITED_REFUSAL: MatrixRefusalFamily = {
+  reason:
+    "The Matrix homeserver asked OneUptime to slow down. Wait a moment, then try again.",
+  codes: ["M_LIMIT_EXCEEDED"],
+  statuses: [429],
+};
+
+export const MATRIX_UNAVAILABLE_REFUSAL: MatrixRefusalFamily = {
+  reason:
+    "The Matrix homeserver could not answer just now. Check that it is running and reachable, then try again in a few minutes.",
+  codes: [],
+  statuses: [500, 502, 503, 504],
+};
+
+export const MATRIX_REFUSALS: ReadonlyArray<MatrixRefusalFamily> = [
+  MATRIX_NOT_CONNECTED_REFUSAL,
+  MATRIX_FORBIDDEN_REFUSAL,
+  MATRIX_NOT_FOUND_REFUSAL,
+  MATRIX_ROOM_IN_USE_REFUSAL,
+  MATRIX_TOO_LARGE_REFUSAL,
+  MATRIX_RATE_LIMITED_REFUSAL,
+  MATRIX_UNAVAILABLE_REFUSAL,
+];
+
+export const MATRIX_UNKNOWN_REFUSAL_REASON: string =
+  "Matrix refused the request. If it keeps happening, report it to support with Matrix's answer.";
+
 /*
  * What Mattermost's English server says for the refusals OneUptime met
  * most, read back from a row written before its answers were said in
@@ -908,6 +974,81 @@ export default class WorkspaceRefusal {
       reason: family?.reason || MATTERMOST_UNKNOWN_REFUSAL_REASON,
       workspaceType: WorkspaceType.Mattermost,
       detail: message || status,
+    });
+  }
+
+  // The family of a Matrix homeserver answer: by its Matrix errcode, else by its HTTP status.
+  public static getMatrixFamily(data: {
+    statusCode?: number | undefined;
+    errcode?: string | undefined;
+  }): MatrixRefusalFamily | undefined {
+    const errcode: string = (data.errcode || "").trim();
+
+    if (errcode) {
+      const byCode: MatrixRefusalFamily | undefined = MATRIX_REFUSALS.find(
+        (family: MatrixRefusalFamily): boolean => {
+          return family.codes.includes(errcode);
+        },
+      );
+
+      if (byCode) {
+        return byCode;
+      }
+    }
+
+    if (typeof data.statusCode !== "number") {
+      return undefined;
+    }
+
+    const statusCode: number = data.statusCode;
+
+    return MATRIX_REFUSALS.find((family: MatrixRefusalFamily): boolean => {
+      return (
+        family.statuses.includes(statusCode) ||
+        (family === MATRIX_UNAVAILABLE_REFUSAL && statusCode >= 500)
+      );
+    });
+  }
+
+  public static describeMatrixRefusal(data: {
+    statusCode?: number | undefined;
+    errcode?: string | undefined;
+    message?: string | undefined;
+  }): string {
+    const family: MatrixRefusalFamily | undefined =
+      WorkspaceRefusal.getMatrixFamily(data);
+
+    const errcode: string = (data.errcode || "").trim();
+    const message: string = (data.message || "").trim();
+    const status: string =
+      typeof data.statusCode === "number" ? `HTTP ${data.statusCode}` : "";
+
+    const answer: string = [status, errcode]
+      .filter((part: string): boolean => {
+        return Boolean(part);
+      })
+      .join(" ");
+
+    if (!family && message) {
+      return WorkspaceRefusal.withDetail({
+        reason: WorkspaceRefusal.getRefusedWithWords({
+          workspaceType: WorkspaceType.Matrix,
+          words: message,
+        }),
+        workspaceType: WorkspaceType.Matrix,
+        detail: answer,
+      });
+    }
+
+    const detail: string =
+      answer && message && message !== answer
+        ? `${answer}: ${message}`
+        : message || answer;
+
+    return WorkspaceRefusal.withDetail({
+      reason: family?.reason || MATRIX_UNKNOWN_REFUSAL_REASON,
+      workspaceType: WorkspaceType.Matrix,
+      detail: detail,
     });
   }
 

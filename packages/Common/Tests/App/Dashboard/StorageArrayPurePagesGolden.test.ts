@@ -73,7 +73,9 @@ import {
  *
  * StorageArrayPurePagesGolden.golden.json was written by this test from the
  * code before #11000 (UPDATE_PURE_STORAGE_GOLDEN=1) and is only ever
- * compared with since.
+ * compared with since. One answer has changed on purpose since, by hand:
+ * a FlashBlade's File Systems tab draws Layers, no longer the Folder a
+ * FlashArray's Directories tab draws (#13269).
  */
 
 const GOLDEN_PATH: string = path.join(

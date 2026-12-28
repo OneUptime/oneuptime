@@ -63,7 +63,7 @@ Cada linha traz `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneupti
 
 ## Tabelas não utilizadas
 
-Cada mecanismo que conta leituras diz quando cada tabela foi lida pela última vez: as varreduras do PostgreSQL, o performance_schema do MySQL, as buscas, varreduras e pesquisas do SQL Server, e o histórico de consultas do Redshift, do ClickHouse e do Databricks. Uma leitura vista nos spans de banco de dados dos seus serviços também conta.
+Cada mecanismo que conta leituras diz quando cada tabela foi lida pela última vez: as varreduras do PostgreSQL, o performance_schema do MySQL, as buscas, varreduras e pesquisas do SQL Server, e o histórico de consultas do Redshift, do ClickHouse e do Databricks. Uma leitura vista nos spans de banco de dados dos seus serviços também conta. As amostras que a Segurança de dados tira de uma tabela não contam.
 
 **Tabelas não utilizadas** lista as tabelas que ninguém leu em 90 dias, das maiores para as menores, com quando cada uma foi escrita pela última vez: uma tabela que ainda recebe escritas, mas nunca é lida, custa as escritas e o armazenamento dela. Um contador em 0 na primeira coleta de uma tabela significa que ela não foi lida desde que as estatísticas do mecanismo começaram, então uma tabela não utilizada aparece como não utilizada desde o início.
 
@@ -87,7 +87,7 @@ A aba **Proprietários** de uma tabela nomeia as pessoas e equipes a quem ela pe
 
 Você não deveria ter que fazer isso centenas de vezes. As **Regras de proprietário** e as **Regras de Rótulos** valem para cada tabela quando ela aparece pela primeira vez, associadas pelos rótulos dela, ou por uma expressão regular sobre o nome, o esquema ou o banco de dados: tudo em `finance` vai para a equipe de finanças, e tudo chamado `*_pii` recebe um rótulo.
 
-Uma permissão limitada a `Owned` alcança apenas as tabelas de que seu titular ou as equipes dele são proprietários, com as verificações, a atividade e os problemas relatados delas. Ser proprietário de um banco de dados não torna alguém proprietário das tabelas dele: use uma regra de proprietários para entregar um banco de dados inteiro a uma equipe. A **Visão geral**, **Problemas** e o número ao lado de **Visão geral** contam e listam só as tabelas que essa permissão alcança, como fazem **Tabelas** e **Verificações**.
+Uma permissão limitada a `Owned` alcança apenas as tabelas de que seu titular ou as equipes dele são proprietários, com as verificações, a atividade e os problemas relatados delas. Ser proprietário de um banco de dados não torna alguém proprietário das tabelas dele: use uma regra de proprietários para entregar um banco de dados inteiro a uma equipe. Uma permissão limitada a `Owned` ou a rótulos alcança os bancos de dados que têm uma tabela que ela alcança: são eles que ela lista, abre, coleta, deixa de monitorar e altera, e qualquer outro responde como um banco de dados que o projeto não tem. Remover ou excluir um banco de dados leva junto todas as tabelas dele, então é preciso uma permissão que alcance todas elas. A **Visão geral**, **Problemas** e o número ao lado de **Visão geral** contam e listam só as tabelas que essa permissão alcança, como fazem **Tabelas** e **Verificações**.
 
 ## Quando um alerta é aberto
 

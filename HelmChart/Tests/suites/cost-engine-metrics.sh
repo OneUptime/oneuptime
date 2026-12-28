@@ -9,10 +9,11 @@
 #
 #   bash HelmChart/Tests/run.sh cost-engine-metrics
 #
-# It needs Docker (for KinD), node and npm (it builds the cost agent from this
-# checkout), python3 (it reads the engines' answers), and network access to
-# the engines' chart repositories and registries (kubecost.github.io,
-# opencost.github.io, icr.io, ghcr.io, quay.io and Docker Hub).
+# It needs Docker (for KinD and building the unified Rust oneuptime/agent from
+# rust/Dockerfile.oneuptime-agent), python3 (it reads the engines' answers),
+# and network access to the engines' chart repositories and registries
+# (kubecost.github.io, opencost.github.io, icr.io, ghcr.io, quay.io and Docker
+# Hub).
 #
 # The chart scraped <cost.engine.url>/metrics, and a Kubecost named by its
 # frontend - the URL the docs gave - answers that with its web page. Three
@@ -80,7 +81,8 @@ KUBECOST3_COLLECT_SECONDS="${KUBECOST3_COLLECT_SECONDS:-2400}"
 SHIP_SECONDS="${SHIP_SECONDS:-600}"
 
 REPO_DIR="$(cd "${TESTS_DIR}/../.." && pwd)"
-AGENT_DIR="${REPO_DIR}/agents/KubernetesCostAgent"
+AGENT_DOCKERFILE="${REPO_DIR}/rust/Dockerfile.oneuptime-agent"
+AGENT_IMAGE="${AGENT_IMAGE:-oneuptime/agent:cost-engine-metrics-test}"
 WORK_DIR="$(mktemp -d)"
 PROBE_NS="cost-metrics-probe"
 BUNDLED_NS="cost-metrics-bundled"
@@ -394,10 +396,9 @@ measure_allocation_grouping() {
 # --- This checkout's cost agent, behind the chart's Service --------------------
 
 build_agent() {
-    log "Building the cost agent from this checkout..."
-    (cd "$AGENT_DIR" && npm ci --prefer-offline --no-audit --no-fund >/dev/null && npm run compile >/dev/null)
-    mkdir -p "${WORK_DIR}/dist"
-    cp "${AGENT_DIR}"/build/dist/*.js "${WORK_DIR}/dist/"
+    log "Building the unified Rust oneuptime/agent image from this checkout..."
+    docker build --file "$AGENT_DOCKERFILE" --tag "$AGENT_IMAGE" "$REPO_DIR" >/dev/null
+    kind load docker-image "$AGENT_IMAGE" --name "$HELM_TEST_CLUSTER" >/dev/null
 }
 
 render_chart() {
@@ -418,8 +419,6 @@ deploy_agent() {
     local name="$1" url="$2" extra="${3:-}" ns
     ns="$(case_namespace "$name")"
     harness_namespace "$ns"
-    kubectl -n "$ns" create configmap cost-agent-dist --from-file="${WORK_DIR}/dist" \
-        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     kubectl -n "$ns" create serviceaccount cost-agent --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     kubectl create clusterrolebinding "cost-metrics-agent-${name}" --clusterrole=cost-metrics-agent \
         --serviceaccount="${ns}:cost-agent" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -428,8 +427,9 @@ deploy_agent() {
     render_chart "$ns" templates/service-cost-agent.yaml --set "cost.engine.url=${url}" \
         | kubectl apply -f - >/dev/null
 
-    # The agent, labelled as the chart labels it, so that Service finds it.
-    # Replaced on every run, so a kept cluster runs this checkout's code.
+    # The unified Rust agent (`--collector=k8s-cost`), labelled as the chart
+    # labels it, so that Service finds it. Replaced on every run, so a kept
+    # cluster runs this checkout's image.
     kubectl -n "$ns" delete deployment cost-agent --ignore-not-found --wait=true >/dev/null 2>&1 || true
     kubectl apply -f - >/dev/null <<EOF
 apiVersion: apps/v1
@@ -454,8 +454,9 @@ spec:
       serviceAccountName: cost-agent
       containers:
         - name: cost-agent
-          image: ${NODE_IMAGE}
-          command: ["node", "/app/Index.js"]
+          image: ${AGENT_IMAGE}
+          imagePullPolicy: IfNotPresent
+          args: ["--collector=k8s-cost"]
           env:
             - { name: ONEUPTIME_URL, value: "${SINK_URL}" }
             - { name: ONEUPTIME_API_KEY, value: "cost-metrics" }
@@ -465,12 +466,6 @@ spec:
 $(sed 's/^/            /' <<<"$extra")
           ports:
             - { name: health, containerPort: 13134 }
-          volumeMounts:
-            - { name: dist, mountPath: /app }
-      volumes:
-        - name: dist
-          configMap:
-            name: cost-agent-dist
 EOF
 }
 
@@ -584,41 +579,44 @@ check_prometheus() {
     done <<<"$PROMETHEUS_CASES"
 }
 
-# The agent's own peak query, against the Prometheus its /healthz names: the
-# containers with a memory peak over the last ten minutes.
+# The agent's own peak query (`ou-agent::k8s_cost`), against the Prometheus
+# its /healthz names: the containers with a memory peak over the last ten
+# minutes.
 check_peaks() {
-    local ns peaks
+    local ns healthz prom_url query peaks
     ns="$(case_namespace kc2-frontend)"
-    peaks="$(kubectl -n "$ns" exec deploy/cost-agent -- node -e '
-        const http = require("http");
-        http.get("http://127.0.0.1:13134/healthz", (res) => {
-            let body = "";
-            res.on("data", (chunk) => (body += chunk));
-            res.on("end", async () => {
-                const health = JSON.parse(body);
-                const { PrometheusClient } = require("/app/PrometheusClient.js");
-                const prometheus = {
-                    url: health.costPrometheusUrl,
-                    origin: health.costPrometheus.origin,
-                    source: health.costPrometheus.source,
-                    cadvisorJob: health.costPrometheus.cadvisorJob,
-                    cluster: health.costPrometheus.cluster || null,
-                    note: "",
-                };
-                const client = new PrometheusClient({
-                    current: () => prometheus,
-                    reason: () => "",
-                    refreshIfDue: async () => {},
-                });
-                const end = new Date(Math.floor(Date.now() / 60000) * 60000);
-                const peaks = await client.fetchMemoryPeaks({
-                    windowStart: new Date(end.getTime() - 600000),
-                    windowEnd: end,
-                });
-                console.log(peaks.size);
-            });
-        });
-    ' 2>/dev/null | tail -n 1)"
+    healthz="$(healthz_of "$ns")"
+    read -r prom_url query < <(python3 -I -c '
+import json, sys, urllib.parse
+health = json.loads(sys.argv[1])
+url = (health.get("costPrometheusUrl") or "").rstrip("/")
+prom = health.get("costPrometheus") or {}
+job = prom.get("cadvisorJob") or ""
+cluster = prom.get("cluster") or ""
+def esc(v):
+    return v.replace("\\", "\\\\").replace("\"", "\\\"")
+parts = []
+if job:
+    parts.append(f"job=\"{esc(job)}\"")
+parts.extend(["container!=\"\"", "container!=\"POD\""])
+if cluster:
+    parts.append(f"cluster=\"{esc(cluster)}\"")
+selector = ",".join(parts)
+q = f"max by (namespace, pod, container) (max_over_time(container_memory_working_set_bytes{{{selector}}}[600s]))"
+print(url, urllib.parse.quote(q, safe=""))
+' "$healthz" 2>/dev/null || echo "")
+    peaks=0
+    if [ -n "${prom_url:-}" ] && [ -n "${query:-}" ]; then
+        peaks="$(kubectl -n "$PROBE_NS" exec curl -- curl -s -m 30 \
+            "${prom_url}/api/v1/query?query=${query}" 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    res = json.load(sys.stdin)
+    print(len((res.get("data") or {}).get("result") or []))
+except ValueError:
+    print(0)
+')"
+    fi
     if [ "${peaks:-0}" -gt 0 ] 2>/dev/null; then
         pass "kc2-frontend: the agent's peak query reads ${peaks} containers' memory peaks from Kubecost's Prometheus"
     else
@@ -675,8 +673,6 @@ start_bundled() {
     local rendered="${WORK_DIR}/bundled.yaml" agent="${WORK_DIR}/bundled-agent.yaml"
     log "Installing the chart's bundled cost engine beside them..."
     harness_namespace "$BUNDLED_NS"
-    kubectl -n "$BUNDLED_NS" create configmap cost-agent-dist --from-file="${WORK_DIR}/dist" \
-        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     render_chart "$BUNDLED_NS" templates/opencost.yaml \
         --show-only templates/prometheus-cost.yaml \
         --show-only templates/rbac.yaml \
@@ -688,10 +684,8 @@ start_bundled() {
     kubectl -n "$BUNDLED_NS" delete deployment "${RELEASE}-kubernetes-agent-cost" \
         --ignore-not-found --wait=true >/dev/null 2>&1 || true
     kubectl patch --local -f "$agent" --type=json -o yaml -p "[
-        {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/image\", \"value\": \"${NODE_IMAGE}\"},
-        {\"op\": \"add\", \"path\": \"/spec/template/spec/containers/0/command\", \"value\": [\"node\", \"/app/Index.js\"]},
-        {\"op\": \"add\", \"path\": \"/spec/template/spec/containers/0/volumeMounts\", \"value\": [{\"name\": \"dist\", \"mountPath\": \"/app\"}]},
-        {\"op\": \"add\", \"path\": \"/spec/template/spec/volumes\", \"value\": [{\"name\": \"dist\", \"configMap\": {\"name\": \"cost-agent-dist\"}}]}
+        {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/image\", \"value\": \"${AGENT_IMAGE}\"},
+        {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/imagePullPolicy\", \"value\": \"IfNotPresent\"}
     ]" | kubectl apply -f - >/dev/null
     for deploy in opencost cost-prometheus cost; do
         kubectl -n "$BUNDLED_NS" rollout status "deploy/${RELEASE}-kubernetes-agent-${deploy}" --timeout=600s >/dev/null
@@ -906,49 +900,89 @@ REREAD_SECONDS="${REREAD_SECONDS:-300}"
 # or so a Kubecost's aggregator may take to collect it.
 CLOSED_HOUR_WAIT_SECONDS="${CLOSED_HOUR_WAIT_SECONDS:-5400}"
 
-# The agent's own reading of one hour of a case's engine, as JSON: its rows,
-# how many lie within the hour, its distinct containers, readingCoversWindow's
-# verdict (null when whole) and the containers, sorted; or the error the
-# engine answered with. The agent's log lines go to stdout too, so the reading
-# is the line marked READING.
+# One hour reading of a case's engine using the same Allocation API request
+# and window-coverage checks as `ou-agent::k8s_cost`: rows, how many lie within
+# the hour, distinct containers, window verdict (null when whole) and sorted
+# containers; or the error the engine answered with.
 later_reading() {
     # later_reading <case> <window start, epoch ms>
-    local url
+    local url start_iso end_iso body path
     url="$(awk -F'|' -v name="$1" '$1 == name {print $2}' <<<"$CASES")"
-    kubectl -n "$(case_namespace "$1")" exec deploy/cost-agent -- env LOG_LEVEL=error node -e '
-const { CostEngineClient } = require("/app/CostEngineClient.js");
-const { readingCoversWindow } = require("/app/CostEngineResolver.js");
-const [url, startMs] = process.argv.slice(1);
-const windowStart = new Date(Number(startMs));
-const windowEnd = new Date(Number(startMs) + 3600000);
-const bound = (allocation, key) => {
-  return Date.parse((allocation.window && allocation.window[key]) || allocation[key] || "");
-};
-new CostEngineClient({ baseUrl: url })
-  .fetchAllocations({ windowStart, windowEnd })
-  .then((allocations) => {
-    const within = allocations.filter((allocation) => {
-      const start = bound(allocation, "start");
-      const end = bound(allocation, "end");
-      return (!Number.isFinite(start) || start >= windowStart.getTime() - 60000) &&
-        (!Number.isFinite(end) || end <= windowEnd.getTime() + 60000);
-    }).length;
-    const containers = allocations.map((allocation) => {
-      const p = allocation.properties || {};
-      return [p.namespace, p.controllerKind, p.controller, p.pod, p.container].map((part) => part || "").join("/");
-    }).sort();
-    console.log("READING " + JSON.stringify({
-      rows: allocations.length,
-      within,
-      distinct: new Set(containers).size,
-      verdict: readingCoversWindow({ allocations, windowStart, windowEnd, clusterId: "" }),
-      containers,
-    }));
-  })
-  .catch((err) => {
-    console.log("READING " + JSON.stringify({ error: String((err && err.message) || err) }));
-  });
-' "$url" "$2" 2>/dev/null | sed -n 's/^READING //p' | tail -n 1 || true
+    read -r start_iso end_iso < <(python3 -I -c '
+import datetime, sys
+ms = int(sys.argv[1])
+s = datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc)
+e = datetime.datetime.fromtimestamp((ms + 3600000) / 1000, tz=datetime.timezone.utc)
+print(s.strftime("%Y-%m-%dT%H:%M:%SZ"), e.strftime("%Y-%m-%dT%H:%M:%SZ"))
+' "$2")
+    body=""
+    for path in /model/allocation /allocation/compute /allocation; do
+        body="$(kubectl -n "$PROBE_NS" exec curl -- curl -sf -m 60 \
+            "${url}${path}?window=${start_iso},${end_iso}&aggregate=cluster,node,namespace,controllerKind,controller,pod,container&accumulate=true" 2>/dev/null || true)"
+        [ -n "$body" ] && break
+    done
+    python3 -I -c '
+import datetime, json, sys
+start_ms = int(sys.argv[1])
+end_ms = start_ms + 3600000
+raw = sys.stdin.read().strip()
+if not raw:
+    print(json.dumps({"error": "empty response"}))
+    sys.exit(0)
+try:
+    payload = json.loads(raw)
+except ValueError as err:
+    print(json.dumps({"error": str(err)}))
+    sys.exit(0)
+data = payload.get("data") or []
+allocations = []
+for group in data:
+    if isinstance(group, dict):
+        for row in group.values():
+            if isinstance(row, dict):
+                allocations.append(row)
+def parse_ms(val):
+    if not val:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        return None
+def bound(alloc, key):
+    w = alloc.get("window") or {}
+    return parse_ms(w.get(key) or alloc.get(key))
+within = 0
+max_end = None
+for a in allocations:
+    s = bound(a, "start")
+    e = bound(a, "end")
+    if (s is None or s >= start_ms - 60000) and (e is None or e <= end_ms + 60000):
+        within += 1
+    if e is not None and (max_end is None or e > max_end):
+        max_end = e
+containers = sorted([
+    "/".join([
+        str((a.get("properties") or {}).get(k) or "")
+        for k in ("namespace", "controllerKind", "controller", "pod", "container")
+    ])
+    for a in allocations
+])
+verdict = None
+if not allocations:
+    verdict = "nothing for the window"
+elif within != len(allocations):
+    verdict = "rows lie outside the requested window"
+elif max_end is not None and max_end < end_ms - 60000:
+    verdict = f"rows stop at {datetime.datetime.fromtimestamp(max_end / 1000, tz=datetime.timezone.utc).isoformat()}"
+print(json.dumps({
+    "rows": len(allocations),
+    "within": within,
+    "distinct": len(set(containers)),
+    "verdict": verdict,
+    "containers": containers,
+}))
+' "$2" <<<"$body" || true
 }
 
 # One field of a reading, for the checks below.
@@ -1046,7 +1080,7 @@ print(len(first - second))' "$first" "$second" 2>/dev/null || echo "unreadable")
 
 # --- Run --------------------------------------------------------------------
 
-for tool in docker node npm python3; do
+for tool in docker kind python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         fail "${tool} is not installed; this suite needs it (see the header)"
         harness_report

@@ -54,6 +54,7 @@ Em uma instância auto-hospedada, a forma mais rápida de ativar a IA para **tod
 | `GLOBAL_LLM_PROVIDER_API_KEY` | A chave de API: necessária para OpenAI, Azure OpenAI, Anthropic, Groq e Mistral; não é necessária para Ollama ou para um servidor compatível com OpenAI sem chave |
 | `GLOBAL_LLM_PROVIDER_BASE_URL` | O endpoint: necessário para Azure OpenAI, Ollama e servidores compatíveis com OpenAI |
 | `GLOBAL_LLM_PROVIDER_MODEL_NAME` | O modelo a usar. Opcional: sem ele, o OneUptime usa o modelo padrão do provedor e, em um servidor compatível com OpenAI, o primeiro modelo que o servidor lista |
+| `GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME` | Um modelo menor do mesmo provedor para as chamadas curtas do OneUptime AI. Opcional: se não for definido, essas chamadas usam o modelo acima |
 | `GLOBAL_LLM_PROVIDER_NAME` | Um nome amigável opcional, mostrado no painel |
 
 :::tabs
@@ -74,7 +75,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
 ```
 :::
 
-A sincronização é declarativa: mude uma variável e o provedor acompanha no próximo reinício; remova `GLOBAL_LLM_PROVIDER_TYPE` e o provedor é removido. Provedores globais criados à mão no Admin Dashboard nunca são alterados. Um projeto ainda pode adicionar um provedor próprio em **Configurações do projeto → IA → Provedores LLM**, e um provedor que pertence ao projeto sempre tem prioridade.
+A sincronização é declarativa: mude uma variável e o provedor acompanha no próximo reinício; remova `GLOBAL_LLM_PROVIDER_TYPE` e o provedor é removido. O Admin Dashboard marca este provedor, e lá só se altera o que nenhuma variável define, como o tempo limite de resposta. Provedores globais criados à mão no Admin Dashboard nunca são alterados. Um projeto ainda pode adicionar um provedor próprio em **Configurações do projeto → IA → Provedores LLM**, e um provedor que pertence ao projeto sempre tem prioridade.
 
 ## Provedores compatíveis
 
@@ -107,14 +108,22 @@ Em **Conexão**, o formulário pede só o que esse provedor usa, com a ajuda del
 - **URL base**: o endpoint, necessário para Azure OpenAI, Ollama e OpenAI Compatible; para os outros, só para passar por um proxy ou gateway
 - **Nome do Modelo**: o modelo a usar, como `gpt-5.1`, `claude-sonnet-5-5` ou `llama3.1`. Se ficar vazio, o OneUptime usa o modelo padrão do provedor; um servidor compatível com OpenAI não tem um, então o OneUptime pergunta a ele quais modelos oferece e usa o primeiro que ele lista
 - **Nome**: o nome do provedor até você digitar o seu, como "Production OpenAI" ou "Local Ollama"
-- **Mais campos**, recolhido abaixo dos campos acima: uma **Descrição**, **Definir como padrão**, que fica ativado para um provedor novo porque os recursos de IA só usam o provedor padrão do projeto, **Parâmetros adicionais**, um objeto JSON opcional de parâmetros extras enviados ao provedor em cada requisição (por exemplo `{"temperature": 0.2}`), e **Tempo limite de resposta (segundos)**, quanto tempo o OneUptime espera o provedor responder a uma requisição, de 10 a 3.600 segundos. Se ficar em branco, o tempo limite é de 120 segundos (300 no Ollama); aumente-o para um modelo lento ou auto-hospedado
+- **Mais campos**, recolhido abaixo dos campos acima: uma **Descrição**, **Definir como padrão**, que fica ativado para um provedor novo porque os recursos de IA só usam o provedor padrão do projeto, **Parâmetros adicionais**, um objeto JSON opcional de parâmetros extras enviados ao provedor em cada requisição (por exemplo `{"temperature": 0.2}`), e **Tempo limite de resposta (segundos)**, quanto tempo o OneUptime espera o provedor responder a uma requisição, de 10 a 3.600 segundos. Se ficar em branco, o tempo limite é de 120 segundos (300 no Ollama); aumente-o para um modelo lento ou auto-hospedado. Por maior que seja, um rascunho, uma explicação ou uma regra que você pede no painel tem no máximo 4 minutos, e o componente de workflow **Gerar texto com IA**, no máximo um. **Nome do Modelo Rápido** é um modelo menor e mais barato do mesmo provedor para as chamadas curtas do OneUptime AI; se ficar vazio, essas chamadas usam o **Nome do Modelo**
 
 **Quem pode ver um provedor.** Os provedores de LLM de um projeto só são lidos pelos membros que podem ler as configurações do projeto: **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Visualizador**, **Administrador de configurações**, **Membro de configurações**, **Visualizador de configurações** e **Read LLM**. A **Chave de API** e os **Parâmetros adicionais** de um provedor só são lidos pelos Proprietários do projeto e Administradores do projeto, porque os parâmetros são enviados ao provedor em cada requisição e podem levar um token ou um cabeçalho, assim como a chave. Os outros membros veem se há parâmetros salvos, não quais são. Membros que podem editar um provedor ainda podem substituir a chave de API ou os parâmetros sem lê-los: no formulário de edição esses campos começam vazios, e deixar um em branco mantém o que está salvo. Para remover os parâmetros, salve `{}`. Só Proprietários do projeto e Administradores do projeto podem mudar a **URL base** de um provedor, porque a chave de API e os parâmetros adicionais dele são enviados para esse endereço; os outros membros que podem editar um provedor podem mudar todo o resto. Quem pode ler um provedor pode ler a **URL base** dele, então nunca coloque nela uma chave, um token ou uma senha: use a **Chave de API**. A lista **Provedores de LLM globais** na mesma página, os provedores compartilhados aos quais um projeto recorre, mostra nome, descrição e preço a qualquer pessoa conectada, e nada mais sobre eles.
+
+**Quais requisições levam os parâmetros adicionais.** Todas, com três exceções: as revisões de pull requests, o componente de workflow **Gerar texto com IA** e o que a OneUptime AI faz em Segurança de dados sem que ninguém peça. Elas levam só os parâmetros que dizem como o modelo responde: `frequency_penalty`, `length_penalty`, `logit_bias`, `logprobs`, `min_p`, `min_tokens`, `output_config`, `presence_penalty`, `random_seed`, `reasoning_effort`, `repetition_penalty`, `response_format`, `safe_prompt`, `seed`, `stop`, `stop_sequences`, `stream`, `stream_options`, `thinking`, `top_k`, `top_logprobs`, `top_p`, `verbosity` e `options` para o Ollama. Nenhum deles deixa o provedor buscar na web o que essas requisições contêm, nem guardar esse conteúdo. O OneUptime define a `temperature` e o limite da resposta delas. Um gateway que precisa de outro campo em cada requisição recusa essas três.
 
 ### Teste-o
 
 **Testando um provedor.** **Testar**, na página do provedor ou no menu da linha dele, envia ao provedor um prompt curto com a **Chave de API**, o **Nome do Modelo**, a **URL base** e os **Parâmetros adicionais** dele, e diz se ele respondeu e chamou uma ferramenta, algo de que os recursos de IA do OneUptime precisam. Um teste que falha diz primeiro o que verificar e depois o que o provedor respondeu. Quem pode alterar um provedor pode testá-lo: **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Administrador de configurações**, **Membro de configurações** e **Edit LLM**. Todos os outros que podem ver o provedor encontram **Testar** bloqueado. Um provedor de LLM global é testado por um administrador do servidor, no Admin Dashboard em **Configurações → Provedores de LLM globais**. O OneUptime lê no máximo 16 MB da resposta de um provedor, num teste e em cada recurso de IA. Uma resposta maior não é lida: a requisição falha, e o teste diz isso.
 :::
+
+## Um modelo menor para chamadas curtas
+
+Algumas chamadas do OneUptime AI são curtas e delimitadas: a classificação da confiança e a nota depois de cada investigação, a escolha de um modelo de post-mortem, o título de uma conversa do Pergunte à IA e, em Segurança de dados, o nome de um grupo de problemas, os responsáveis propostos de um repositório de dados e os tipos de dados sugeridos para um campo. O **Nome do Modelo Rápido** de um provedor, em **Mais campos**, envia essas chamadas para um modelo menor e mais barato do mesmo provedor, como `gpt-5.1-mini` ou `claude-haiku-5-5`. As investigações, as respostas do Pergunte à IA, os rascunhos e o código continuam com o **Nome do Modelo**, e essas chamadas também, enquanto **Nome do Modelo Rápido** estiver vazio.
+
+O modelo de cada chamada é listado com seus tokens e seu custo em **Configurações do projeto → IA → Atividade de IA**. Uma chamada ao modelo rápido conta para os limites diários do projeto como qualquer outra. Em um provedor global, é cobrada pelo preço por milhão de tokens que o provedor define para o seu modelo rápido, ou pelo preço do próprio provedor quando ele não define nenhum. Quando um **Nome do Modelo Rápido** está definido, **Testar** também envia um prompt curto a esse modelo e, se o provedor recusar o modelo, o teste falha e indica o campo **Nome do Modelo Rápido**. Em um servidor auto-hospedado, `GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME` o define no provedor global registrado a partir das configurações do servidor.
 
 ## Configuração específica de cada provedor
 
@@ -275,14 +284,14 @@ API Key: (leave blank unless vllm.apiKey is set)
 
 Com o faturamento ativado, ou com `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (`outboundConnections.blockPrivateNetwork: true` nos valores do Helm), o provedor próprio de um projeto não consegue alcançar este endereço dentro do cluster, que resolve para um IP privado do cluster. Crie em vez disso o provedor no Admin Dashboard em **Configurações → Provedores de LLM globais**, com os mesmos campos: um provedor de LLM global consegue alcançar esse endereço.
 
-Veja o [guia do vLLM do chart do Helm](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) para agendamento de GPU, modelos restritos e opções de ajuste.
+Veja o [guia do vLLM do chart do Helm](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/ai-vllm.md) para agendamento de GPU, modelos restritos e opções de ajuste.
 
 ## Boas práticas
 
 - **Dê nomes claros aos provedores**, como "Production OpenAI" ou "Development Ollama", para que um colega saiba qual é qual.
 - **Guarde as chaves no campo Chave de API.** As chaves de API são criptografadas em repouso, e só os Proprietários do projeto e Administradores do projeto as leem.
 - **Teste depois de cada mudança**, com **Testar** no provedor.
-- **Acompanhe quanto a IA custa.** Cada chamada é listada com seus tokens e seu custo em **Configurações do projeto → IA → Atividade de IA**. No OneUptime Cloud, os registros de IA são mantidos por 30 dias e depois excluídos; instalações auto-hospedadas os mantêm por tempo indeterminado.
+- **Acompanhe quanto a IA custa.** Cada chamada é listada com seus tokens e seu custo em **Configurações do projeto → IA → Atividade de IA**. No OneUptime Cloud, os registros de IA são mantidos por 30 dias e depois excluídos; uma instalação auto-hospedada os mantém por 90 dias, ou pelo tempo que seu administrador definir para os logs de execução no Admin Dashboard.
 
 ## Solução de problemas
 

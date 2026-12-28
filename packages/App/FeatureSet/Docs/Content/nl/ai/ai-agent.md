@@ -73,7 +73,7 @@ Om verder te gaan, schrijf je in het vak onderaan, dat in beeld blijft terwijl h
 
 Wie een repository kan lezen, leest zijn taken. AI iets vragen, antwoorden en een taak stoppen vereisen het recht om de repository te bewerken, en dat geldt ook voor de diff van een wijziging bekijken: alle anderen zien welke bestanden er veranderd zijn. De taken die OneUptime zelf start (hieronder) staan ook in hun repository, als gesprekken waarin je kunt antwoorden.
 
-Een taak over een privé-incident of -waarschuwing, gestart vanuit het onderzoek ervan of vanuit een van de correcties ervan, wordt met de antwoorden en de pull request alleen gelezen door wie het record mag lezen, en zodra het record is verwijderd, alleen door Projecteigenaren en Projectbeheerders. Voor alle anderen laten de lijsten, filters, zoekopdrachten en tellingen van de repository haar weg. Zie [Privé-incidenten, -waarschuwingen en -episodes](/docs/permissions/index#privé-incidenten-waarschuwingen-en-episodes).
+Een taak over een privé-incident of -waarschuwing, gestart vanuit het onderzoek ervan of vanuit een van de correcties ervan, wordt met de antwoorden en de pull request alleen gelezen door wie het record mag lezen, en zodra het record is verwijderd, alleen door Projecteigenaren en Projectbeheerders. Een taak over een uitzondering, een AI-inzicht of de logboeken, traces of prestaties van een service wordt gelezen door wie de service of andere resource mag lezen waar het om gaat, en zodra de uitzondering of het inzicht is verwijderd, alleen door Projecteigenaren en Projectbeheerders. Hetzelfde geldt voor een taak waarvan het verzoek of de antwoorden een uitzondering, een monitor of de logboeken of een prestatieprofiel van een service bevatten. Wat OneUptime AI later doet aan de pull request van een van deze taken, zoals een review of een herziening, wordt door dezelfde mensen gelezen. Voor alle anderen laten de lijsten, filters, zoekopdrachten en tellingen van de repository haar weg. Zie [Privé-incidenten, -waarschuwingen en -episodes](/docs/permissions/index#privé-incidenten-waarschuwingen-en-episodes).
 
 Dat geldt ook voor een taak die een privé-incident of -waarschuwing bevat: een die ermee als context werd gevraagd, een waaraan een antwoord het toevoegde en de taak van een actiepunt uit een postmortem. Een taak die er meerdere bevat, wordt alleen gelezen door wie ze allemaal mag lezen. Het dialoogvenster dat een incident of een waarschuwing aan een verzoek toevoegt, zegt dat.
 
@@ -100,7 +100,7 @@ flowchart TB
 6. Op een eigen Runner bouwt en test de code-agent zijn wijziging zoals de `AGENTS.md` van de repository zegt, voordat er iets wordt gecommit, en herstelt hij wat faalt (zie [Controle vóór de pull request](#controle-vóór-de-pull-request)).
 7. De Runner commit, pusht de branch, opent de pull request (bij een verzoek alleen als er code is gewijzigd) en verwijdert de werkruimte.
 
-De pagina waarop de taak is gestart, toont live de status. Elke taak staat in zijn repository onder **Producten → Code**: zijn pagina is zijn gesprek, en het **Logboek** van elke beurt heeft een regel voor elk bestand dat de Runner las of schreef en elke opdracht die hij uitvoerde.
+De pagina waarop de taak is gestart, toont live de status. Elke taak staat in zijn repository onder **Producten → Code**: zijn pagina is zijn gesprek, en het **Logboek** van elke beurt heeft een regel voor elke LLM-aanroep, elk bestand dat de Runner las of schreef en elke opdracht die hij uitvoerde.
 
 Een run doet zoveel LLM-aanroepen en query's op productietelemetrie als zijn werk nodig heeft, binnen zijn tijdslimiet: 120 minuten, tenzij het project een eigen limiet instelt. Het project kan elke run tot minder beperken in **Limieten per uitvoering**, onder **Meer instellingen** op **Projectinstellingen → AI → AI-functies**; een run die een limiet bereikt, stopt met een samenvatting van het werk tot dan toe. Een Runner van vóór deze release stopt een run nog steeds bij 40 LLM-aanroepen en 100.000 uitvoertokens: upgrade hem om die grenzen op te heffen. Herstelruns tellen ook mee voor de dagelijkse AI-limieten van het project, als het project die instelt.
 
@@ -240,7 +240,7 @@ Een fix mergen lost niets op totdat hij draait. Zodra een pull request met een f
 | --- | --- | --- | --- |
 | Een uitzondering | Of de uitzondering opnieuw voorkomt | **Opgelost in productie** | **Komt nog steeds voor na de fix** |
 | Een trage trace of een latentie-insight | De p99 van de bewerking die de fix noemt | **Sneller in productie** | **Nog steeds traag na de fix** |
-| De hoofdoorzaak van een incident of een melding | Of de monitor er nog een veroorzaakt | **Opgelost in productie** | **Opnieuw voorgekomen na de fix** |
+| De hoofdoorzaak van een incident of een waarschuwing | Of de monitor er nog een veroorzaakt | **Opgelost in productie** | **Opnieuw voorgekomen na de fix** |
 | Ontbrekende telemetrie, logging of tracing | Wat de fix toevoegt, en de rest van de telemetrie van de service | **Komt binnen in productie** | **Telemetrie gestopt na de fix** |
 
 Totdat een deploy hem uitlevert, staat bij de fix **Gemerged, wacht op een deploy**, daarna **Gedeployed, wordt in productie gevolgd** zolang hij gevolgd wordt. Een fix die binnen 14 dagen in geen enkele vastgelegde deploy zit, of waarover productie niets kan zeggen, staat op **Niet geverifieerd in productie**. [Automatische codefixes](/docs/ai/ai-sre#automatische-codefixes) beschrijft de regels. Een regressietest, betere foutafhandeling, een review en een verzoek in Code worden niet gevolgd: productie kan niet laten zien wat ze veranderen.
@@ -322,7 +322,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=<your-oneuptime-url> \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 ### Kies hem voor de repository
@@ -360,7 +360,7 @@ Al het andere is gelijk aan de knop:
 
 Een fix die vanzelf opent, werkt in de repository's die de passende regels noemen, of in elke verbonden repository als ze er geen noemen. **Herstel-pull-request openen** werkt alleen in een repository die de persoon die erop drukt in Code mag gebruiken, en vraagt eerst welke, als die persoon er meerdere mag gebruiken en geen ervan zo heet als de monitor (zie [Waar hersteltaken starten](#waar-hersteltaken-starten)).
 
-Bij een privé-incident of -waarschuwing vraagt **Herstel-pull-request openen** wat het goedkeuren van de correcties van het record vraagt, via de teams die het bezitten, en is de knop voor alle anderen vergrendeld, met de reden erbij. Iedereen met toegang tot de repository leest de pull request, dus de titel, de commit en de beschrijving zeggen wat de wijziging doet en niets over het record, en de code-agent wordt gevraagd het record buiten zijn samenvatting en buiten de opmerkingen die hij schrijft te houden. Een Runner van vóór deze wijziging krijgt zo'n correctie niet, en de taak mislukt met de melding de Runner bij te werken.
+Bij een privé-incident of -waarschuwing vraagt **Herstel-pull-request openen** wat het goedkeuren van de correcties van het record vraagt, via de teams die het bezitten, en is de knop voor alle anderen vergrendeld, met de reden erbij. Iedereen met toegang tot de repository leest de pull request, dus de titel, de commit en de beschrijving zeggen wat de wijziging doet en niets over het record, en de code-agent wordt gevraagd het record buiten zijn samenvatting en buiten de opmerkingen die hij schrijft te houden. Een Runner van vóór deze wijziging krijgt zo'n correctie niet, en de taak mislukt met het bericht de Runner bij te werken.
 
 ## Als een herstel mislukt
 
@@ -382,7 +382,11 @@ De taak mislukt en zegt welke server de inloggegevens weigerde waarmee OneUptime
 
 ## Privacy
 
-De kloon van je repository staat in een werkruimte in de container van de Runner en wordt verwijderd als de run eindigt, geslaagd of niet. De Runner heeft nooit de API-sleutel van je LLM-provider: de OneUptime-server doet de LLM-aanroepen voor hem, en voert ook de query's op productietelemetrie uit. OneUptime bewaart je repository niet en traint niet op je code. Het log van de taak bewaart de eerste 300 tekens van de uitvoer van elke stap, zodat je kunt nagaan wat de Runner deed, en daar kunnen stukjes code in staan. Draai een zelf gehoste Runner met je eigen LLM-provider (lokale Ollama inbegrepen), en je code verlaat nooit je infrastructuur.
+De kloon van je repository staat in een werkruimte in de container van de Runner en wordt verwijderd als de run eindigt, geslaagd of niet. De Runner heeft nooit de API-sleutel van je LLM-provider: de OneUptime-server doet de LLM-aanroepen voor hem, en voert ook de query's op productietelemetrie uit. OneUptime bewaart je repository niet en traint niet op je code.
+
+Zodat je kunt nagaan wat AI deed, bewaart het **Logboek** van elke beurt stukjes van je code: elk bericht dat naar het model ging, wat het model antwoordde, en wat elke tool kreeg en teruggaf. Het bewaart van elk tot 20.000 tekens, en tot 10.000 van wat een tool kreeg. Alleen Project Owners en Project Admins kunnen die tekst lezen. Alle anderen die de taak kunnen openen, zien elke stap zonder die tekst, en de AI-logboeken bevatten hem nooit. Het logboek wordt met zijn taak verwijderd: 90 dagen na het laatste bericht van de taak, tenzij de beheerder van een zelfgehoste installatie een andere termijn instelt. [Gegevensbewaring](/docs/telemetry/data-retention) vertelt wat langer wordt bewaard.
+
+Host OneUptime, de Runner en het model zelf (bijvoorbeeld met Ollama), en je code verlaat nooit je infrastructuur.
 
 ## Volgende stappen
 

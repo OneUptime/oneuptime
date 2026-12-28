@@ -1,14 +1,34 @@
 import Project from "./Project";
+import CephCluster from "./CephCluster";
+import CloudResource from "./CloudResource";
+import DataAsset from "./DataAsset";
+import DatabaseServer from "./DatabaseServer";
+import DataPipeline from "./DataPipeline";
+import DataStore from "./DataStore";
+import DockerHost from "./DockerHost";
+import DockerSwarmCluster from "./DockerSwarmCluster";
+import Host from "./Host";
+import IoTFleet from "./IoTFleet";
+import KubernetesCluster from "./KubernetesCluster";
+import Monitor from "./Monitor";
+import NetworkDevice from "./NetworkDevice";
+import OpenStackCloud from "./OpenStackCloud";
+import PodmanHost from "./PodmanHost";
+import ProxmoxCluster from "./ProxmoxCluster";
+import RumApplication from "./RumApplication";
+import ServerlessFunction from "./ServerlessFunction";
 import Service from "./Service";
+import ServiceLevelObjective from "./ServiceLevelObjective";
+import StorageArray from "./StorageArray";
 import User from "./User";
+import VMwareVCenter from "./VMwareVCenter";
+import XcpNgPool from "./XcpNgPool";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +38,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import AIInsightType from "../../Types/AI/AIInsightType";
 import AIInsightStatus from "../../Types/AI/AIInsightStatus";
@@ -43,27 +62,51 @@ import AIInsightEvidence from "../../Types/AI/AIInsightEvidence";
   delete: PlanType.Free,
 })
 /*
- * An insight is about the service it names, when it names one: a caller
- * whose grants reach only the services they own reads the insights about
- * those, and the insights about no service - the project's own. Grants and
- * blocks limited to labels follow the service's labels the same way
- * (ReadPermission.addLabelRulesToQuery).
+ * An insight is about a resource, of the kind that resourceType names, or
+ * about the project itself: a caller whose grants reach only the resources
+ * they own reads the insights about those, and the project's own. Grants and
+ * blocks limited to labels follow the resource's labels the same way, and for
+ * a table those of its data store. An insight that does not say what it is
+ * about is for those who read the whole project.
  */
-@OwnedThrough("telemetryServiceId", Service, { includeUnattributed: true })
+@OwnedThrough(
+  "resourceId",
+  [
+    Service,
+    Monitor,
+    NetworkDevice,
+    ServiceLevelObjective,
+    Host,
+    DockerHost,
+    PodmanHost,
+    KubernetesCluster,
+    ProxmoxCluster,
+    OpenStackCloud,
+    CephCluster,
+    StorageArray,
+    DockerSwarmCluster,
+    VMwareVCenter,
+    XcpNgPool,
+    IoTFleet,
+    ServerlessFunction,
+    CloudResource,
+    RumApplication,
+    DatabaseServer,
+    DataStore,
+    DataPipeline,
+    DataAsset,
+  ],
+  { kindColumn: "resourceType" },
+)
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/ai-insight"))
-@Entity({
-  name: "AIInsight",
-})
 // Inbox listing/filtering: the dashboard lists insights by status.
-@Index(["projectId", "status"])
 /*
  * Scanner dedupe: each detector emits a stable fingerprint per finding and
  * the store refreshes the existing non-terminal insight with the same
  * (projectId, fingerprint) instead of creating a duplicate. NOT unique —
  * a Resolved insight may be recreated by a recurring signal.
  */
-@Index(["projectId", "fingerprint"])
 @TableMetadata({
   tableName: "AIInsight",
   singularName: "AI Insight",
@@ -104,19 +147,6 @@ export default class AIInsight extends BaseModel {
     title: "Project",
     description: "Project this insight belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -128,18 +158,12 @@ export default class AIInsight extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this insight belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -161,11 +185,6 @@ export default class AIInsight extends BaseModel {
       "Which deterministic detector produced this insight: NewException, ExceptionSpike, ErrorLogSpike, TraceLatencyRegression or MetricDrift.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public insightType?: AIInsightType = undefined;
 
   @ColumnAccessControl({
@@ -183,13 +202,8 @@ export default class AIInsight extends BaseModel {
     allowedValues: Object.values(AIInsightStatus),
     title: "Status",
     description:
-      "Lifecycle of the insight. Detected is the defensive initial state — the scanner routes to ActionRequired or FixOpened in the same tick; Resolved and Dismissed are human actions.",
+      "Where the insight stands. Detected is only noted, ActionRequired needs attention and FixOpened has a fix on its way. Resolved and Dismissed are closed: a person closed it, or OneUptime resolved it because it is over.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public status?: AIInsightStatus = undefined;
 
@@ -210,11 +224,6 @@ export default class AIInsight extends BaseModel {
     description:
       "How urgent this insight is (High, Medium or Low), assigned deterministically by the detector.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public severity?: AIInsightSeverity = undefined;
 
@@ -241,11 +250,6 @@ export default class AIInsight extends BaseModel {
       "AI triage verdict: code-fault, user-error, expected-denial, infrastructure or unknown. Automatic fix pull requests are only opened for code-fault.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public classification?: string = undefined;
 
   /*
@@ -271,11 +275,6 @@ export default class AIInsight extends BaseModel {
       "The detector's stable dedupe key for this finding. Recurring detections refresh the existing non-terminal insight with the same fingerprint.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public fingerprint?: string = undefined;
 
   @ColumnAccessControl({
@@ -293,11 +292,6 @@ export default class AIInsight extends BaseModel {
     title: "Title",
     description: "One-line human-readable summary of the finding.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public title?: string = undefined;
 
@@ -322,10 +316,6 @@ export default class AIInsight extends BaseModel {
     description:
       "The deterministic evidence rendered as markdown: real counts, baselines and multipliers written by the detector at detect time.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public detailMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -341,13 +331,9 @@ export default class AIInsight extends BaseModel {
     required: false,
     type: TableColumnType.LongText,
     title: "Service Name",
-    description: "Name of the telemetry service this insight is about.",
+    description:
+      "Name of what this insight is about: a service, a host, a cluster, a web application and so on.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public serviceName?: string = undefined;
 
@@ -360,7 +346,6 @@ export default class AIInsight extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -368,12 +353,29 @@ export default class AIInsight extends BaseModel {
     title: "Service ID",
     description: "ID of the service this insight is about.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public telemetryServiceId?: ObjectID = undefined;
+
+  /*
+   * What this insight is about, whatever its kind. No relation: resourceId
+   * points into the table that resourceType names.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "Resource ID",
+    description:
+      "ID of the resource this insight is about: a service, a host, a web application, a table and so on, or the project itself.",
+  })
+  public resourceId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -384,7 +386,42 @@ export default class AIInsight extends BaseModel {
     ],
     update: [],
   })
-  @Index()
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: false,
+    title: "Resource Type",
+    description:
+      "The kind of the resource this insight is about, such as Service, Host, RumApplication or DataAsset, or Project for the project itself. Empty when that could not be told.",
+  })
+  public resourceType?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "Data Store ID",
+    description:
+      "ID of the data store that the table this insight is about is in.",
+  })
+  public dataStoreId?: ObjectID = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -392,11 +429,6 @@ export default class AIInsight extends BaseModel {
     title: "Telemetry Exception ID",
     description:
       "The telemetry exception behind this insight (for NewException and ExceptionSpike insights).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public telemetryExceptionId?: ObjectID = undefined;
 
@@ -417,11 +449,6 @@ export default class AIInsight extends BaseModel {
       "A representative slow trace (for TraceLatencyRegression insights).",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public traceId?: string = undefined;
 
   @ColumnAccessControl({
@@ -439,11 +466,6 @@ export default class AIInsight extends BaseModel {
     title: "Metric Name",
     description: "The drifting metric's name (for MetricDrift insights).",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public metricName?: string = undefined;
 
@@ -470,10 +492,6 @@ export default class AIInsight extends BaseModel {
     description:
       "The deterministic evidence computed at detect time: counts, baselines, multipliers and (for latency insights) span-tree findings.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public evidence?: AIInsightEvidence = undefined;
 
   @ColumnAccessControl({
@@ -491,10 +509,6 @@ export default class AIInsight extends BaseModel {
     title: "First Seen At",
     description: "When this finding was first detected.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public firstSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -507,15 +521,12 @@ export default class AIInsight extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: true,
     type: TableColumnType.Date,
     title: "Last Seen At",
     description:
       "When this finding was most recently re-detected by the scanner.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -537,11 +548,6 @@ export default class AIInsight extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 1,
   })
-  @Column({
-    nullable: false,
-    default: 1,
-    type: ColumnType.Number,
-  })
   public occurrenceCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -553,7 +559,6 @@ export default class AIInsight extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -561,11 +566,6 @@ export default class AIInsight extends BaseModel {
     title: "Triage AI Run ID",
     description:
       "The budgeted, read-only AI triage run enqueued for this insight (an Investigation AIRun).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triageAiRunId?: ObjectID = undefined;
 
@@ -578,7 +578,6 @@ export default class AIInsight extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -586,11 +585,6 @@ export default class AIInsight extends BaseModel {
     title: "Fix AI Run ID",
     description:
       "The AI agent fix task queued for this insight (a CodeFix AIRun that opens a pull request, ready for review).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public fixAiRunId?: ObjectID = undefined;
 
@@ -611,10 +605,6 @@ export default class AIInsight extends BaseModel {
     description:
       "The AI triage analysis for this insight: probable root cause, blast radius and suggested action, with citations.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public triageSummaryMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -631,10 +621,6 @@ export default class AIInsight extends BaseModel {
     type: TableColumnType.Date,
     title: "Triage Completed At",
     description: "When the AI triage analysis completed.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public triageCompletedAt?: Date = undefined;
 
@@ -662,11 +648,6 @@ export default class AIInsight extends BaseModel {
       "The one-click human verdict on this insight (Confirmed or Dismissed). Null until a user weighs in.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public humanVerdict?: AIInsightHumanVerdict = undefined;
 
   @ColumnAccessControl({
@@ -682,11 +663,8 @@ export default class AIInsight extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     title: "Human Verdict At",
-    description: "When the human verdict was recorded (or last changed).",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
+    description:
+      "When the human verdict was recorded or last changed, or when a person reopened the insight.",
   })
   public humanVerdictAt?: Date = undefined;
 
@@ -706,11 +684,6 @@ export default class AIInsight extends BaseModel {
     title: "Human Verdict By User ID",
     description: "The user who recorded (or last changed) the human verdict.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public humanVerdictByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -718,19 +691,11 @@ export default class AIInsight extends BaseModel {
     read: [],
     update: [],
   })
-  @TableColumn({ type: TableColumnType.Entity, modelType: User })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
+  @TableColumn({
+    manyToOneRelationColumn: "createdByUserId",
+    type: TableColumnType.Entity,
+    modelType: User,
+  })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -743,11 +708,6 @@ export default class AIInsight extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

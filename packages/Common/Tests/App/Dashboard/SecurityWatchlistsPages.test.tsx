@@ -45,6 +45,12 @@ import type { SpyInstance } from "jest-mock";
  *
  * The tables and the settings card are ModelTable and CardModelDetail
  * calls, so their props are pinned; the cells are then drawn from them.
+ *
+ * What reads each list is the server's to say (#12433): the pages ask POST
+ * /security-watchlist/readers, and read no rule, monitor or hunt
+ * themselves. The server's stand-in here answers from the suite's rules,
+ * monitors and hunts with the server's own matcher
+ * (collectWatchlistReaders), in the order the server reads them.
  */
 
 configure({ asyncUtilTimeout: 10000 });
@@ -212,7 +218,10 @@ import Reseller from "../../../Models/DatabaseModels/Reseller";
 import SecurityWatchlist from "../../../Models/DatabaseModels/SecurityWatchlist";
 import SecurityHunt from "../../../Models/DatabaseModels/SecurityHunt";
 import SecurityWatchlistItem from "../../../Models/DatabaseModels/SecurityWatchlistItem";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
+import URL from "../../../Types/API/URL";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
@@ -226,6 +235,13 @@ import {
   SecurityWatchlistImportSchedule,
   SecurityWatchlistSource,
 } from "../../../Types/SecurityEvent/SecurityWatchlist";
+import {
+  SECURITY_WATCHLIST_READERS_PATH,
+  toSecurityWatchlistReadersAnswerJSON,
+} from "../../../Types/SecurityEvent/SecurityWatchlistReaders";
+import { JSONObject } from "../../../Types/JSON";
+import { collectWatchlistReaders } from "../../../Utils/SecurityEvent/SecurityWatchlistReaderMatch";
+import API from "../../../UI/Utils/API/API";
 import TableColumnsToCsv from "../../../UI/Utils/TableColumnsToCsv";
 import { ModalTableBulkDefaultActions } from "../../../UI/Components/ModelTable/BaseModelTable";
 import Page from "../../../UI/Components/Page/Page";
@@ -308,7 +324,46 @@ let monitors: Array<Monitor> = [];
 let hunts: Array<SecurityHunt> = [];
 
 let saved: SecurityWatchlist | null = null;
-let ruleReads: number = 0;
+// The page's own reads of the project's rules, monitors and hunts: none since #12433.
+let readerListReads: number = 0;
+// The questions to the server of what reads each list.
+let readerQuestions: Array<{ url: string; data: unknown }> = [];
+// How the server answers them: as it reads the suite's records, unless a test says otherwise.
+let readersAnswer: (() => HTTPResponse<JSONObject> | HTTPErrorResponse) | null =
+  null;
+
+// What the server answers: the suite's rules, monitors and hunts, matched by its own matcher.
+function readersAsTheServerAnswers(): HTTPResponse<JSONObject> {
+  return new HTTPResponse<JSONObject>(
+    200,
+    toSecurityWatchlistReadersAnswerJSON(
+      collectWatchlistReaders({
+        rules: RULES.map((item: DetectionRule) => {
+          return {
+            id: item._id!.toString(),
+            name: item.name || "",
+            sigmaRuleYaml: item.sigmaRuleYaml,
+          };
+        }),
+        monitors: monitors.map((item: Monitor) => {
+          return {
+            id: item._id!.toString(),
+            name: item.name || "",
+            monitorSteps: item.monitorSteps,
+          };
+        }),
+        hunts: hunts.map((item: SecurityHunt) => {
+          return {
+            id: item._id!.toString(),
+            name: item.name || "",
+            searchQuery: item.searchQuery,
+          };
+        }),
+      }),
+    ) as unknown as JSONObject,
+    {},
+  );
+}
 
 function list(data: Partial<SecurityWatchlist>): SecurityWatchlist {
   const item: SecurityWatchlist = new SecurityWatchlist();
@@ -383,7 +438,9 @@ beforeEach(() => {
 
   detail = null;
   saved = list({});
-  ruleReads = 0;
+  readerListReads = 0;
+  readerQuestions = [];
+  readersAnswer = null;
   monitors = [];
   hunts = [];
 
@@ -401,15 +458,17 @@ beforeEach(() => {
     const model: BaseModel = new options.modelType();
 
     if (model instanceof DetectionRule) {
-      ruleReads++;
+      readerListReads++;
       return { data: RULES, count: RULES.length, skip: 0, limit: 200 };
     }
 
     if (model instanceof Monitor) {
+      readerListReads++;
       return { data: monitors, count: monitors.length, skip: 0, limit: 200 };
     }
 
     if (model instanceof SecurityHunt) {
+      readerListReads++;
       return { data: hunts, count: hunts.length, skip: 0, limit: 200 };
     }
 
@@ -419,6 +478,24 @@ beforeEach(() => {
 
   jest.spyOn(ModelAPI, "getItem").mockImplementation((async () => {
     return saved;
+  }) as never);
+
+  // The server, asked what reads each list (#12433); nothing else is asked of it here.
+  jest.spyOn(API, "post").mockImplementation((async (options: {
+    url: URL;
+    data: unknown;
+  }) => {
+    const url: string = options.url.toString();
+
+    if (
+      !url.endsWith(`/security-watchlist${SECURITY_WATCHLIST_READERS_PATH}`)
+    ) {
+      throw new Error(`Nothing answers ${url} in this suite.`);
+    }
+
+    readerQuestions.push({ url, data: options.data });
+
+    return readersAnswer ? readersAnswer() : readersAsTheServerAnswers();
   }) as never);
 });
 
@@ -712,8 +789,57 @@ describe("Security Events > Watchlists", () => {
       flat(draw(LIST_TABLE, "Read By", list({ name: "critical_hosts" }))),
     ).toBe("Nothing reads it yet");
 
-    // One read of the project's rules for every row.
-    expect(ruleReads).toBe(1);
+    // One question to the server for every row, and no rule, monitor or hunt read here.
+    expect(readerQuestions.length).toBe(1);
+    expect(readerListReads).toBe(0);
+  });
+
+  test("what reads the lists is asked of the server once, for the project, and no rule's YAML, monitor's steps or hunt's search is read here (#12433)", async () => {
+    monitors = [
+      securityMonitor(
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+        "VIP failures",
+        "admin_addresses",
+      ),
+    ];
+    hunts = [
+      hunt(
+        "cccccccc-cccc-4ccc-8ccc-ccccccccccc1",
+        "Weekly admin review",
+        "-ip:%ADMIN_ADDRESSES% severity:High",
+      ),
+    ];
+
+    await renderList();
+
+    expect(readerQuestions).toEqual([
+      {
+        url: expect.stringMatching(/\/security-watchlist\/readers$/),
+        data: {},
+      },
+    ]);
+    expect(readerListReads).toBe(0);
+    expect(
+      flat(draw(LIST_TABLE, "Read By", list({ name: "admin_addresses" }))),
+    ).toBe("Admin from outsideVIP failures (Monitor)and 1 more");
+  });
+
+  test("when the server cannot say what reads the lists - the reader may not read the rules - each row says so, and the lists still show", async () => {
+    readersAnswer = (): HTTPErrorResponse => {
+      return new HTTPErrorResponse(
+        403,
+        { error: "You do not have permission to read detection rules." },
+        {},
+      );
+    };
+
+    await renderList();
+
+    expect(readerQuestions.length).toBe(1);
+    expect(flat(draw(LIST_TABLE, "Read By", list({})))).toBe(
+      "Couldn't load what reads it",
+    );
+    expect(columnTitles(LIST_TABLE)).toEqual(["Watchlist", "Holds", "Read By"]);
   });
 
   test("Read By names the Security Events monitors and hunts that read a list too, each saying what it is", async () => {

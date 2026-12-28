@@ -69,8 +69,12 @@ const serverState: { dashboardViewConfig: JSONObject | null } = {
   dashboardViewConfig: null,
 };
 
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const updateByIdMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const updateByIdMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("../../../UI/Utils/Permission", () => {
   return {

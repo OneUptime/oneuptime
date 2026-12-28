@@ -1,0 +1,953 @@
+{
+ "about": "Node's answers: BlogPost.resolveContributor on each name and email; for each scenario, its commits read into a history by BlogPostHistory.ts with BlogPost's author resolver, then getContributorsOfPost, getUpdatedDateOfPost and BlogPost.buildContributors (with the scenario's Authors.json) for each post and declared author.",
+ "resolve": [
+  [
+   "Ann Writer",
+   "ann@example.com",
+   {
+    "key": "em:ann@example.com",
+    "contributor": {
+     "name": "Ann Writer",
+     "profileImageUrl": "https://www.gravatar.com/avatar/257c57037d384ae37ea27a07e8a01665?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "  Ann Writer  ",
+   "  ANN@Example.COM  ",
+   {
+    "key": "em:ann@example.com",
+    "contributor": {
+     "name": "Ann Writer",
+     "profileImageUrl": "https://www.gravatar.com/avatar/257c57037d384ae37ea27a07e8a01665?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "",
+   "ann@example.com",
+   {
+    "key": "em:ann@example.com",
+    "contributor": {
+     "name": "ann@example.com",
+     "profileImageUrl": "https://www.gravatar.com/avatar/257c57037d384ae37ea27a07e8a01665?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "Ann",
+   "",
+   null
+  ],
+  [
+   "",
+   "",
+   null
+  ],
+  [
+   "Ann",
+   "noreply@github.com",
+   null
+  ],
+  [
+   "Ann",
+   "NoReply@GitHub.com",
+   null
+  ],
+  [
+   "Ada Reviewer",
+   "123+AdaRev@users.noreply.github.com",
+   {
+    "key": "gh:adarev",
+    "contributor": {
+     "username": "adarev",
+     "name": "Ada Reviewer",
+     "githubUrl": "https://github.com/adarev",
+     "profileImageUrl": "https://avatars.githubusercontent.com/adarev?s=64"
+    }
+   }
+  ],
+  [
+   "",
+   "adarev@users.noreply.github.com",
+   {
+    "key": "gh:adarev",
+    "contributor": {
+     "username": "adarev",
+     "name": "adarev",
+     "githubUrl": "https://github.com/adarev",
+     "profileImageUrl": "https://avatars.githubusercontent.com/adarev?s=64"
+    }
+   }
+  ],
+  [
+   "Ada",
+   "12+34+ada@users.noreply.github.com",
+   {
+    "key": "em:12+34+ada@users.noreply.github.com",
+    "contributor": {
+     "name": "Ada",
+     "profileImageUrl": "https://www.gravatar.com/avatar/e604730dca819e46acc027db3b00a7b2?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "Ada",
+   "-ada@users.noreply.github.com",
+   {
+    "key": "em:-ada@users.noreply.github.com",
+    "contributor": {
+     "name": "Ada",
+     "profileImageUrl": "https://www.gravatar.com/avatar/0f36a5310a3fe97b8b12416d4e7a3145?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "Ada",
+   "ada-@users.noreply.github.com",
+   {
+    "key": "em:ada-@users.noreply.github.com",
+    "contributor": {
+     "name": "Ada",
+     "profileImageUrl": "https://www.gravatar.com/avatar/4343e2ec17de4fb2c518b732ddc7a6f3?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "Ada",
+   "a@users.noreply.github.com",
+   {
+    "key": "gh:a",
+    "contributor": {
+     "username": "a",
+     "name": "Ada",
+     "githubUrl": "https://github.com/a",
+     "profileImageUrl": "https://avatars.githubusercontent.com/a?s=64"
+    }
+   }
+  ],
+  [
+   "Ada",
+   "a--b@users.noreply.github.com",
+   {
+    "key": "gh:a--b",
+    "contributor": {
+     "username": "a--b",
+     "name": "Ada",
+     "githubUrl": "https://github.com/a--b",
+     "profileImageUrl": "https://avatars.githubusercontent.com/a--b?s=64"
+    }
+   }
+  ],
+  [
+   "Ada",
+   "a_b@users.noreply.github.com",
+   {
+    "key": "em:a_b@users.noreply.github.com",
+    "contributor": {
+     "name": "Ada",
+     "profileImageUrl": "https://www.gravatar.com/avatar/56597a10d47fe604554b61a12ad06e3a?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "Ada",
+   "ada@users.noreply.github.com.evil.com",
+   {
+    "key": "em:ada@users.noreply.github.com.evil.com",
+    "contributor": {
+     "name": "Ada",
+     "profileImageUrl": "https://www.gravatar.com/avatar/e75d1bcf216bdcda190265d4cadd61d2?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "Ada",
+   "+ada@users.noreply.github.com",
+   {
+    "key": "em:+ada@users.noreply.github.com",
+    "contributor": {
+     "name": "Ada",
+     "profileImageUrl": "https://www.gravatar.com/avatar/80759a62ab7ccdab24cba679bf619777?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "github-actions[bot]",
+   "41898282+github-actions[bot]@users.noreply.github.com",
+   null
+  ],
+  [
+   "dependabot[bot]",
+   "49699333+dependabot[bot]@users.noreply.github.com",
+   null
+  ],
+  [
+   "GitHub Actions",
+   "actions@github.com",
+   {
+    "key": "em:actions@github.com",
+    "contributor": {
+     "name": "GitHub Actions",
+     "profileImageUrl": "https://www.gravatar.com/avatar/848088fd6518aab86a09c208d1a5f4c5?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "GitHub-Actions",
+   "x@example.com",
+   null
+  ],
+  [
+   "Dependabot",
+   "x@example.com",
+   null
+  ],
+  [
+   "web-flow",
+   "x@example.com",
+   null
+  ],
+  [
+   "Someone",
+   "web-flow@example.com",
+   null
+  ],
+  [
+   "actions-user",
+   "x@example.com",
+   null
+  ],
+  [
+   "Renovate[Bot]",
+   "x@example.com",
+   null
+  ],
+  [
+   "Ann",
+   "ann[bot]@example.com",
+   null
+  ],
+  [
+   "Zoë Ünicode",
+   "zoë@exämple.com",
+   {
+    "key": "em:zoë@exämple.com",
+    "contributor": {
+     "name": "Zoë Ünicode",
+     "profileImageUrl": "https://www.gravatar.com/avatar/3d408d6a5e3c18679ff585de789f1ff3?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   "Tab\tName",
+   "\ttab@example.com\n",
+   {
+    "key": "em:tab@example.com",
+    "contributor": {
+     "name": "Tab\tName",
+     "profileImageUrl": "https://www.gravatar.com/avatar/b4e11f0133bdb0620220e93ac851ee2f?d=identicon&s=64"
+    }
+   }
+  ],
+  [
+   " NB Name ",
+   " nb@example.com　",
+   {
+    "key": "em:nb@example.com",
+    "contributor": {
+     "name": "NB Name",
+     "profileImageUrl": "https://www.gravatar.com/avatar/0749e9bed49c573f8c0ac4b48e1b1fa8?d=identicon&s=64"
+    }
+   }
+  ]
+ ],
+ "scenarios": [
+  {
+   "name": "the declared author first, then the history's people, the most commits first",
+   "authors": {
+    "alice": {
+     "authorName": "Alice Dev",
+     "authorBio": "Systems engineer"
+    }
+   },
+   "commits": [
+    {
+     "authorName": "Bob",
+     "authorEmail": "bob@example.com",
+     "committedAt": "2026-10-12T09:00:00Z",
+     "files": [
+      "posts/a/README.md"
+     ]
+    },
+    {
+     "authorName": "Carol",
+     "authorEmail": "7+carol@users.noreply.github.com",
+     "committedAt": "2026-10-11T09:00:00Z",
+     "files": [
+      "posts/a/README.md",
+      "posts/a/x.png"
+     ]
+    },
+    {
+     "authorName": "Bob",
+     "authorEmail": "bob@example.com",
+     "committedAt": "2026-10-10T09:00:00Z",
+     "files": [
+      "posts/a/README.md"
+     ]
+    },
+    {
+     "authorName": "Alice Dev",
+     "authorEmail": "alice@example.com",
+     "committedAt": "2026-10-09T09:00:00Z",
+     "files": [
+      "posts/a/README.md"
+     ]
+    },
+    {
+     "authorName": "alice",
+     "authorEmail": "1+alice@users.noreply.github.com",
+     "committedAt": "2026-10-08T09:00:00Z",
+     "files": [
+      "posts/a/README.md"
+     ]
+    },
+    {
+     "authorName": "github-actions[bot]",
+     "authorEmail": "41898282+github-actions[bot]@users.noreply.github.com",
+     "committedAt": "2026-10-13T09:00:00Z",
+     "files": [
+      "posts/a/README.md"
+     ]
+    }
+   ],
+   "posts": [
+    [
+     "a",
+     "alice"
+    ],
+    [
+     "missing",
+     "alice"
+    ],
+    [
+     "a",
+     "nobody"
+    ],
+    [
+     "a",
+     ""
+    ]
+   ],
+   "node": [
+    {
+     "post": "a",
+     "author": "alice",
+     "contributorsOfPost": [
+      {
+       "name": "Bob",
+       "profileImageUrl": "https://www.gravatar.com/avatar/4b9bb80620f03eb3719e0a061c14283d?d=identicon&s=64"
+      },
+      {
+       "username": "carol",
+       "name": "Carol",
+       "githubUrl": "https://github.com/carol",
+       "profileImageUrl": "https://avatars.githubusercontent.com/carol?s=64"
+      },
+      {
+       "name": "Alice Dev",
+       "profileImageUrl": "https://www.gravatar.com/avatar/c160f8cc69a4f0bf2b0362752353d060?d=identicon&s=64"
+      },
+      {
+       "username": "alice",
+       "name": "alice",
+       "githubUrl": "https://github.com/alice",
+       "profileImageUrl": "https://avatars.githubusercontent.com/alice?s=64"
+      }
+     ],
+     "updatedDateOfPost": "2026-10-13",
+     "buildContributors": [
+      {
+       "username": "alice",
+       "name": "Alice Dev",
+       "githubUrl": "https://github.com/alice",
+       "profileImageUrl": "https://avatars.githubusercontent.com/alice?s=64"
+      },
+      {
+       "name": "Bob",
+       "profileImageUrl": "https://www.gravatar.com/avatar/4b9bb80620f03eb3719e0a061c14283d?d=identicon&s=64"
+      },
+      {
+       "username": "carol",
+       "name": "Carol",
+       "githubUrl": "https://github.com/carol",
+       "profileImageUrl": "https://avatars.githubusercontent.com/carol?s=64"
+      }
+     ]
+    },
+    {
+     "post": "missing",
+     "author": "alice",
+     "contributorsOfPost": [],
+     "updatedDateOfPost": null,
+     "buildContributors": [
+      {
+       "username": "alice",
+       "name": "Alice Dev",
+       "githubUrl": "https://github.com/alice",
+       "profileImageUrl": "https://avatars.githubusercontent.com/alice?s=64"
+      }
+     ]
+    },
+    {
+     "post": "a",
+     "author": "nobody",
+     "contributorsOfPost": [
+      {
+       "name": "Bob",
+       "profileImageUrl": "https://www.gravatar.com/avatar/4b9bb80620f03eb3719e0a061c14283d?d=identicon&s=64"
+      },
+      {
+       "username": "carol",
+       "name": "Carol",
+       "githubUrl": "https://github.com/carol",
+       "profileImageUrl": "https://avatars.githubusercontent.com/carol?s=64"
+      },
+      {
+       "name": "Alice Dev",
+       "profileImageUrl": "https://www.gravatar.com/avatar/c160f8cc69a4f0bf2b0362752353d060?d=identicon&s=64"
+      },
+      {
+       "username": "alice",
+       "name": "alice",
+       "githubUrl": "https://github.com/alice",
+       "profileImageUrl": "https://avatars.githubusercontent.com/alice?s=64"
+      }
+     ],
+     "updatedDateOfPost": "2026-10-13",
+     "buildContributors": [
+      {
+       "username": "nobody",
+       "name": "nobody",
+       "githubUrl": "https://github.com/nobody",
+       "profileImageUrl": "https://avatars.githubusercontent.com/nobody?s=64"
+      },
+      {
+       "name": "Bob",
+       "profileImageUrl": "https://www.gravatar.com/avatar/4b9bb80620f03eb3719e0a061c14283d?d=identicon&s=64"
+      },
+      {
+       "username": "carol",
+       "name": "Carol",
+       "githubUrl": "https://github.com/carol",
+       "profileImageUrl": "https://avatars.githubusercontent.com/carol?s=64"
+      },
+      {
+       "name": "Alice Dev",
+       "profileImageUrl": "https://www.gravatar.com/avatar/c160f8cc69a4f0bf2b0362752353d060?d=identicon&s=64"
+      },
+      {
+       "username": "alice",
+       "name": "alice",
+       "githubUrl": "https://github.com/alice",
+       "profileImageUrl": "https://avatars.githubusercontent.com/alice?s=64"
+      }
+     ]
+    },
+    {
+     "post": "a",
+     "author": "",
+     "contributorsOfPost": [
+      {
+       "name": "Bob",
+       "profileImageUrl": "https://www.gravatar.com/avatar/4b9bb80620f03eb3719e0a061c14283d?d=identicon&s=64"
+      },
+      {
+       "username": "carol",
+       "name": "Carol",
+       "githubUrl": "https://github.com/carol",
+       "profileImageUrl": "https://avatars.githubusercontent.com/carol?s=64"
+      },
+      {
+       "name": "Alice Dev",
+       "profileImageUrl": "https://www.gravatar.com/avatar/c160f8cc69a4f0bf2b0362752353d060?d=identicon&s=64"
+      },
+      {
+       "username": "alice",
+       "name": "alice",
+       "githubUrl": "https://github.com/alice",
+       "profileImageUrl": "https://avatars.githubusercontent.com/alice?s=64"
+      }
+     ],
+     "updatedDateOfPost": "2026-10-13",
+     "buildContributors": [
+      {
+       "name": "Bob",
+       "profileImageUrl": "https://www.gravatar.com/avatar/4b9bb80620f03eb3719e0a061c14283d?d=identicon&s=64"
+      },
+      {
+       "username": "carol",
+       "name": "Carol",
+       "githubUrl": "https://github.com/carol",
+       "profileImageUrl": "https://avatars.githubusercontent.com/carol?s=64"
+      },
+      {
+       "name": "Alice Dev",
+       "profileImageUrl": "https://www.gravatar.com/avatar/c160f8cc69a4f0bf2b0362752353d060?d=identicon&s=64"
+      },
+      {
+       "username": "alice",
+       "name": "alice",
+       "githubUrl": "https://github.com/alice",
+       "profileImageUrl": "https://avatars.githubusercontent.com/alice?s=64"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a person under a personal email and then a GitHub one is shown once, upgraded",
+   "authors": {},
+   "commits": [
+    {
+     "authorName": "dave",
+     "authorEmail": "dave@home.example",
+     "committedAt": "2026-10-12T09:00:00Z",
+     "files": [
+      "posts/b/README.md"
+     ]
+    },
+    {
+     "authorName": "Dave Real",
+     "authorEmail": "9+dave@users.noreply.github.com",
+     "committedAt": "2026-10-01T09:00:00Z",
+     "files": [
+      "posts/b/README.md"
+     ]
+    },
+    {
+     "authorName": "Eve",
+     "authorEmail": "eve@one.example",
+     "committedAt": "2026-10-11T09:00:00Z",
+     "files": [
+      "posts/b/README.md"
+     ]
+    },
+    {
+     "authorName": "eve",
+     "authorEmail": "eve@two.example",
+     "committedAt": "2026-10-10T09:00:00Z",
+     "files": [
+      "posts/b/README.md"
+     ]
+    },
+    {
+     "authorName": "Frank",
+     "authorEmail": "11+frank@users.noreply.github.com",
+     "committedAt": "2026-10-09T09:00:00Z",
+     "files": [
+      "posts/b/README.md"
+     ]
+    },
+    {
+     "authorName": "Frank",
+     "authorEmail": "12+frank2@users.noreply.github.com",
+     "committedAt": "2026-10-08T09:00:00Z",
+     "files": [
+      "posts/b/README.md"
+     ]
+    },
+    {
+     "authorName": "",
+     "authorEmail": "",
+     "committedAt": "2026-10-07T09:00:00Z",
+     "files": [
+      "posts/b/README.md"
+     ]
+    },
+    {
+     "authorName": "Gina",
+     "authorEmail": "noreply@github.com",
+     "committedAt": "2026-10-06T09:00:00Z",
+     "files": [
+      "posts/b/README.md"
+     ]
+    }
+   ],
+   "posts": [
+    [
+     "b",
+     "zed"
+    ],
+    [
+     "b",
+     ""
+    ]
+   ],
+   "node": [
+    {
+     "post": "b",
+     "author": "zed",
+     "contributorsOfPost": [
+      {
+       "name": "dave",
+       "profileImageUrl": "https://www.gravatar.com/avatar/643ddae6830376bfa2fa5c4075ebdaf3?d=identicon&s=64"
+      },
+      {
+       "name": "Eve",
+       "profileImageUrl": "https://www.gravatar.com/avatar/0f3f9f5d6e06db09f58630c97e3e4340?d=identicon&s=64"
+      },
+      {
+       "name": "eve",
+       "profileImageUrl": "https://www.gravatar.com/avatar/daddc0b425e6fde3383d965506a6ac92?d=identicon&s=64"
+      },
+      {
+       "username": "frank",
+       "name": "Frank",
+       "githubUrl": "https://github.com/frank",
+       "profileImageUrl": "https://avatars.githubusercontent.com/frank?s=64"
+      },
+      {
+       "username": "frank2",
+       "name": "Frank",
+       "githubUrl": "https://github.com/frank2",
+       "profileImageUrl": "https://avatars.githubusercontent.com/frank2?s=64"
+      },
+      {
+       "username": "dave",
+       "name": "Dave Real",
+       "githubUrl": "https://github.com/dave",
+       "profileImageUrl": "https://avatars.githubusercontent.com/dave?s=64"
+      }
+     ],
+     "updatedDateOfPost": "2026-10-12",
+     "buildContributors": [
+      {
+       "username": "zed",
+       "name": "zed",
+       "githubUrl": "https://github.com/zed",
+       "profileImageUrl": "https://avatars.githubusercontent.com/zed?s=64"
+      },
+      {
+       "username": "dave",
+       "name": "Dave Real",
+       "githubUrl": "https://github.com/dave",
+       "profileImageUrl": "https://avatars.githubusercontent.com/dave?s=64"
+      },
+      {
+       "name": "Eve",
+       "profileImageUrl": "https://www.gravatar.com/avatar/0f3f9f5d6e06db09f58630c97e3e4340?d=identicon&s=64"
+      },
+      {
+       "username": "frank",
+       "name": "Frank",
+       "githubUrl": "https://github.com/frank",
+       "profileImageUrl": "https://avatars.githubusercontent.com/frank?s=64"
+      },
+      {
+       "username": "frank2",
+       "name": "Frank",
+       "githubUrl": "https://github.com/frank2",
+       "profileImageUrl": "https://avatars.githubusercontent.com/frank2?s=64"
+      }
+     ]
+    },
+    {
+     "post": "b",
+     "author": "",
+     "contributorsOfPost": [
+      {
+       "name": "dave",
+       "profileImageUrl": "https://www.gravatar.com/avatar/643ddae6830376bfa2fa5c4075ebdaf3?d=identicon&s=64"
+      },
+      {
+       "name": "Eve",
+       "profileImageUrl": "https://www.gravatar.com/avatar/0f3f9f5d6e06db09f58630c97e3e4340?d=identicon&s=64"
+      },
+      {
+       "name": "eve",
+       "profileImageUrl": "https://www.gravatar.com/avatar/daddc0b425e6fde3383d965506a6ac92?d=identicon&s=64"
+      },
+      {
+       "username": "frank",
+       "name": "Frank",
+       "githubUrl": "https://github.com/frank",
+       "profileImageUrl": "https://avatars.githubusercontent.com/frank?s=64"
+      },
+      {
+       "username": "frank2",
+       "name": "Frank",
+       "githubUrl": "https://github.com/frank2",
+       "profileImageUrl": "https://avatars.githubusercontent.com/frank2?s=64"
+      },
+      {
+       "username": "dave",
+       "name": "Dave Real",
+       "githubUrl": "https://github.com/dave",
+       "profileImageUrl": "https://avatars.githubusercontent.com/dave?s=64"
+      }
+     ],
+     "updatedDateOfPost": "2026-10-12",
+     "buildContributors": [
+      {
+       "username": "dave",
+       "name": "Dave Real",
+       "githubUrl": "https://github.com/dave",
+       "profileImageUrl": "https://avatars.githubusercontent.com/dave?s=64"
+      },
+      {
+       "name": "Eve",
+       "profileImageUrl": "https://www.gravatar.com/avatar/0f3f9f5d6e06db09f58630c97e3e4340?d=identicon&s=64"
+      },
+      {
+       "username": "frank",
+       "name": "Frank",
+       "githubUrl": "https://github.com/frank",
+       "profileImageUrl": "https://avatars.githubusercontent.com/frank?s=64"
+      },
+      {
+       "username": "frank2",
+       "name": "Frank",
+       "githubUrl": "https://github.com/frank2",
+       "profileImageUrl": "https://avatars.githubusercontent.com/frank2?s=64"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a Gravatar named as the declared author is the author; a renamed contributor keeps the newest name",
+   "authors": {
+    "zed": {
+     "authorName": "Zed Writer"
+    },
+    "yan": {
+     "authorBio": "No name"
+    },
+    "xu": {
+     "authorName": ""
+    }
+   },
+   "commits": [
+    {
+     "authorName": "Zed Writer",
+     "authorEmail": "zed@home.example",
+     "committedAt": "2026-10-12T09:00:00Z",
+     "files": [
+      "posts/c/README.md",
+      "posts/d/README.md"
+     ]
+    },
+    {
+     "authorName": "New Name",
+     "authorEmail": "5+hal@users.noreply.github.com",
+     "committedAt": "2026-10-11T09:00:00Z",
+     "files": [
+      "posts/c/README.md"
+     ]
+    },
+    {
+     "authorName": "Old Name",
+     "authorEmail": "5+hal@users.noreply.github.com",
+     "committedAt": "2026-10-10T09:00:00Z",
+     "files": [
+      "posts/c/README.md"
+     ]
+    },
+    {
+     "authorName": "Ivy",
+     "authorEmail": "ivy@example.com",
+     "committedAt": "not-a-date",
+     "files": [
+      "posts/c/README.md"
+     ]
+    },
+    {
+     "authorName": "Ivy",
+     "authorEmail": "ivy@example.com",
+     "committedAt": "2026-10-09T09:00:00Z",
+     "files": [
+      "posts/c/README.md",
+      "posts/c/README.md"
+     ]
+    },
+    {
+     "authorName": "Jo",
+     "authorEmail": "jo@example.com",
+     "committedAt": "2026-10-08T09:00:00Z",
+     "files": [
+      "posts//README.md",
+      "posts",
+      "other/c/README.md",
+      "posts/d"
+     ]
+    }
+   ],
+   "posts": [
+    [
+     "c",
+     "zed"
+    ],
+    [
+     "d",
+     "yan"
+    ],
+    [
+     "d",
+     "xu"
+    ],
+    [
+     "c",
+     "Zed"
+    ]
+   ],
+   "node": [
+    {
+     "post": "c",
+     "author": "zed",
+     "contributorsOfPost": [
+      {
+       "username": "hal",
+       "name": "New Name",
+       "githubUrl": "https://github.com/hal",
+       "profileImageUrl": "https://avatars.githubusercontent.com/hal?s=64"
+      },
+      {
+       "name": "Ivy",
+       "profileImageUrl": "https://www.gravatar.com/avatar/7637461c8c7b7c373d3dab2d079383bb?d=identicon&s=64"
+      },
+      {
+       "name": "Zed Writer",
+       "profileImageUrl": "https://www.gravatar.com/avatar/3561c1e447a121fb5fd33175670c93b5?d=identicon&s=64"
+      }
+     ],
+     "updatedDateOfPost": "2026-10-12",
+     "buildContributors": [
+      {
+       "username": "zed",
+       "name": "Zed Writer",
+       "githubUrl": "https://github.com/zed",
+       "profileImageUrl": "https://avatars.githubusercontent.com/zed?s=64"
+      },
+      {
+       "username": "hal",
+       "name": "New Name",
+       "githubUrl": "https://github.com/hal",
+       "profileImageUrl": "https://avatars.githubusercontent.com/hal?s=64"
+      },
+      {
+       "name": "Ivy",
+       "profileImageUrl": "https://www.gravatar.com/avatar/7637461c8c7b7c373d3dab2d079383bb?d=identicon&s=64"
+      }
+     ]
+    },
+    {
+     "post": "d",
+     "author": "yan",
+     "contributorsOfPost": [
+      {
+       "name": "Zed Writer",
+       "profileImageUrl": "https://www.gravatar.com/avatar/3561c1e447a121fb5fd33175670c93b5?d=identicon&s=64"
+      },
+      {
+       "name": "Jo",
+       "profileImageUrl": "https://www.gravatar.com/avatar/eb9e0867a6ecd7e9c79c332596e631bc?d=identicon&s=64"
+      }
+     ],
+     "updatedDateOfPost": null,
+     "buildContributors": [
+      {
+       "username": "yan",
+       "name": "yan",
+       "githubUrl": "https://github.com/yan",
+       "profileImageUrl": "https://avatars.githubusercontent.com/yan?s=64"
+      },
+      {
+       "name": "Zed Writer",
+       "profileImageUrl": "https://www.gravatar.com/avatar/3561c1e447a121fb5fd33175670c93b5?d=identicon&s=64"
+      },
+      {
+       "name": "Jo",
+       "profileImageUrl": "https://www.gravatar.com/avatar/eb9e0867a6ecd7e9c79c332596e631bc?d=identicon&s=64"
+      }
+     ]
+    },
+    {
+     "post": "d",
+     "author": "xu",
+     "contributorsOfPost": [
+      {
+       "name": "Zed Writer",
+       "profileImageUrl": "https://www.gravatar.com/avatar/3561c1e447a121fb5fd33175670c93b5?d=identicon&s=64"
+      },
+      {
+       "name": "Jo",
+       "profileImageUrl": "https://www.gravatar.com/avatar/eb9e0867a6ecd7e9c79c332596e631bc?d=identicon&s=64"
+      }
+     ],
+     "updatedDateOfPost": null,
+     "buildContributors": [
+      {
+       "username": "xu",
+       "name": "xu",
+       "githubUrl": "https://github.com/xu",
+       "profileImageUrl": "https://avatars.githubusercontent.com/xu?s=64"
+      },
+      {
+       "name": "Zed Writer",
+       "profileImageUrl": "https://www.gravatar.com/avatar/3561c1e447a121fb5fd33175670c93b5?d=identicon&s=64"
+      },
+      {
+       "name": "Jo",
+       "profileImageUrl": "https://www.gravatar.com/avatar/eb9e0867a6ecd7e9c79c332596e631bc?d=identicon&s=64"
+      }
+     ]
+    },
+    {
+     "post": "c",
+     "author": "Zed",
+     "contributorsOfPost": [
+      {
+       "username": "hal",
+       "name": "New Name",
+       "githubUrl": "https://github.com/hal",
+       "profileImageUrl": "https://avatars.githubusercontent.com/hal?s=64"
+      },
+      {
+       "name": "Ivy",
+       "profileImageUrl": "https://www.gravatar.com/avatar/7637461c8c7b7c373d3dab2d079383bb?d=identicon&s=64"
+      },
+      {
+       "name": "Zed Writer",
+       "profileImageUrl": "https://www.gravatar.com/avatar/3561c1e447a121fb5fd33175670c93b5?d=identicon&s=64"
+      }
+     ],
+     "updatedDateOfPost": "2026-10-12",
+     "buildContributors": [
+      {
+       "username": "Zed",
+       "name": "Zed",
+       "githubUrl": "https://github.com/Zed",
+       "profileImageUrl": "https://avatars.githubusercontent.com/Zed?s=64"
+      },
+      {
+       "username": "hal",
+       "name": "New Name",
+       "githubUrl": "https://github.com/hal",
+       "profileImageUrl": "https://avatars.githubusercontent.com/hal?s=64"
+      },
+      {
+       "name": "Ivy",
+       "profileImageUrl": "https://www.gravatar.com/avatar/7637461c8c7b7c373d3dab2d079383bb?d=identicon&s=64"
+      },
+      {
+       "name": "Zed Writer",
+       "profileImageUrl": "https://www.gravatar.com/avatar/3561c1e447a121fb5fd33175670c93b5?d=identicon&s=64"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

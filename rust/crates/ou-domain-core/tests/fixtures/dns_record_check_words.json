@@ -1,0 +1,196 @@
+[
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [
+    "alias.acme.test",
+    "statuspage.oneuptime.test"
+   ],
+   "outcome": "Found",
+   "reachedOneUptime": true
+  },
+  "english": "We looked up the CNAME record of status.acme.test and found alias.acme.test → statuspage.oneuptime.test."
+ },
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [],
+   "outcome": "Found",
+   "reachedOneUptime": true
+  },
+  "english": "Requests to status.acme.test reach OneUptime."
+ },
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [
+    "statuspage.oneuptime.test"
+   ],
+   "outcome": "Found",
+   "reachedOneUptime": false,
+   "httpStatus": 404
+  },
+  "english": "We looked up the CNAME record of status.acme.test and found statuspage.oneuptime.test. But a request to status.acme.test did not reach OneUptime: it answered with HTTP 404. If a proxy or load balancer is in front of OneUptime, it must pass requests for status.acme.test on to OneUptime."
+ },
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [
+    "statuspage.oneuptime.test"
+   ],
+   "outcome": "Found",
+   "reachedOneUptime": false
+  },
+  "english": "We looked up the CNAME record of status.acme.test and found statuspage.oneuptime.test. But a request to status.acme.test got no answer. status.acme.test must reach OneUptime on port 80 for its certificate to be issued."
+ },
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [
+    "alias.acme.test",
+    "elsewhere.test"
+   ],
+   "outcome": "WrongValue",
+   "reachedOneUptime": false,
+   "httpStatus": 502
+  },
+  "english": "We looked up the CNAME record of status.acme.test and got alias.acme.test → elsewhere.test, but expected statuspage.oneuptime.test. Change the record's value to statuspage.oneuptime.test."
+ },
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [],
+   "outcome": "NotFound",
+   "reachedOneUptime": false
+  },
+  "english": "We looked up the CNAME record of status.acme.test and got nothing. Add a CNAME record with the name status.acme.test and the value statuspage.oneuptime.test at your DNS provider. A new record usually shows up within minutes, and at most within 48 hours."
+ },
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [],
+   "outcome": "NotFound",
+   "addresses": [
+    "203.0.113.10",
+    "2001:db8::1"
+   ],
+   "reachedOneUptime": false,
+   "httpStatus": 404
+  },
+  "english": "We looked up the CNAME record of status.acme.test and got nothing, but the name answers with the address 203.0.113.10, 2001:db8::1. Either status.acme.test has an A record, or your DNS provider proxies or flattens it (Cloudflare's orange cloud does), which hides the CNAME record. Replace the A record with a CNAME record whose value is statuspage.oneuptime.test, or set the name to DNS only."
+ },
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [],
+   "outcome": "NameNotFound",
+   "reachedOneUptime": false
+  },
+  "english": "We looked up status.acme.test, and it does not exist in DNS yet. Add a CNAME record with the name status.acme.test and the value statuspage.oneuptime.test at your DNS provider. A new record usually shows up within minutes, and at most within 48 hours."
+ },
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [],
+   "outcome": "LookupFailed",
+   "reachedOneUptime": false,
+   "lookupError": "ESERVFAIL"
+  },
+  "english": "We could not look up the CNAME record of status.acme.test: the DNS server did not answer. Try again in a few minutes."
+ },
+ {
+  "check": {
+   "type": "CNAME",
+   "name": "status.acme.test",
+   "expectedValue": "statuspage.oneuptime.test",
+   "foundValues": [],
+   "outcome": "NotCheckedYet"
+  },
+  "english": "Not checked yet: we check it once the TXT record is found."
+ },
+ {
+  "check": {
+   "type": "TXT",
+   "name": "acme.test",
+   "expectedValue": "oneuptime-verification-1a2b",
+   "foundValues": [
+    "v=spf1 -all",
+    "oneuptime-verification-1a2b"
+   ],
+   "outcome": "Found"
+  },
+  "english": "We looked up the TXT records of acme.test and found oneuptime-verification-1a2b."
+ },
+ {
+  "check": {
+   "type": "TXT",
+   "name": "acme.test",
+   "expectedValue": "oneuptime-verification-1a2b",
+   "foundValues": [
+    "v=spf1 -all",
+    "oneuptime-verification-of-another"
+   ],
+   "outcome": "WrongValue"
+  },
+  "english": "We looked up the TXT records of acme.test and got \"v=spf1 -all\", \"oneuptime-verification-of-another\", but none of them is oneuptime-verification-1a2b. Add a TXT record with the value oneuptime-verification-1a2b. The TXT records already there can stay."
+ },
+ {
+  "check": {
+   "type": "TXT",
+   "name": "acme.test",
+   "expectedValue": "oneuptime-verification-1a2b",
+   "foundValues": [],
+   "outcome": "NotFound"
+  },
+  "english": "We looked up the TXT records of acme.test and got nothing. Add a TXT record with the name acme.test and the value oneuptime-verification-1a2b at your DNS provider. A new record usually shows up within minutes, and at most within 48 hours."
+ },
+ {
+  "check": {
+   "type": "TXT",
+   "name": "acme.test",
+   "expectedValue": "oneuptime-verification-1a2b",
+   "foundValues": [],
+   "outcome": "NameNotFound"
+  },
+  "english": "We looked up acme.test, and it does not exist in DNS yet. Check that acme.test is your domain, and add a TXT record with the value oneuptime-verification-1a2b at its DNS provider."
+ },
+ {
+  "check": {
+   "type": "TXT",
+   "name": "acme.test",
+   "expectedValue": "oneuptime-verification-1a2b",
+   "foundValues": [],
+   "outcome": "LookupFailed",
+   "lookupError": "ETIMEOUT"
+  },
+  "english": "We could not look up the TXT record of acme.test: the DNS server did not answer. Try again in a few minutes."
+ },
+ {
+  "check": {
+   "type": "TXT",
+   "name": "acme.test",
+   "expectedValue": "oneuptime-verification-1a2b",
+   "foundValues": [],
+   "outcome": "NotCheckedYet"
+  },
+  "english": "Not checked yet: we check it once the TXT record is found."
+ }
+]

@@ -1,4 +1,4 @@
-import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
+import { getServerTranslator } from "../../Helpers/ServerTranslationTestHelper";
 import Dictionary from "../../../Types/Dictionary";
 import {
   LocalSignInSettings,

@@ -131,7 +131,7 @@ export function readRequestHealthTelemetryFilters(
 
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
     if (key.trim() && typeof raw === "string" && raw.trim()) {
-      filters[key.trim()] = raw;
+      filters[key.trim()] = raw.trim();
     }
   }
 

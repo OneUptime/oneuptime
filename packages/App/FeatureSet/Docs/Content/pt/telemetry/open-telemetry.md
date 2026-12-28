@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -373,9 +371,9 @@ Para o profiling contínuo, a maioria dos profilers envia para o endpoint compat
 
 O OneUptime atende OTLP/gRPC no mesmo host da aplicação web, na porta 443 com TLS. Defina `OTEL_EXPORTER_OTLP_PROTOCOL` como `grpc` e `OTEL_EXPORTER_OTLP_ENDPOINT` como `https://oneuptime.com:443`, e envie o mesmo cabeçalho `x-oneuptime-token`. Em um collector, use o exportador `otlp` com `endpoint: oneuptime.com:443` e os mesmos `headers`.
 
-Em uma instalação auto-hospedada, o gRPC só chega ao OneUptime por HTTPS: uma conexão HTTP em texto puro (h2c) é recusada. Se a sua instância é servida por HTTP simples, use OTLP/HTTP.
+Uma instalação auto-hospedada recebe OTLP/gRPC com TLS na porta 443 quando ela mesma serve HTTPS, e sem TLS na porta 4317, o padrão do OpenTelemetry: defina `OTEL_EXPORTER_OTLP_ENDPOINT` como `http://your-oneuptime-host:4317`, cujo `http://` desativa o TLS, ou, no exportador `otlp` de um coletor, defina `tls.insecure: true`. Na porta 443, uma conexão HTTP em texto puro (h2c) é recusada. No Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` publica a porta 4317 (veja [Enviar OTLP por gRPC](/docs/installation/docker-compose#enviar-otlp-por-grpc)), e no Kubernetes, o `nginx.ports.otlpGrpc` do chart do Helm.
 
-Duas configurações de uma chave valem só para OTLP/HTTP: o **Limite de solicitações por minuto** e o **Nome do serviço fixado**. Dados enviados por gRPC mantêm o `service.name` com que foram enviados e não contam para o limite.
+Uma configuração de uma chave vale só para OTLP/HTTP: o **Nome do serviço fixado**. Dados enviados por gRPC mantêm o `service.name` com que foram enviados.
 
 ### Respostas
 
@@ -390,7 +388,7 @@ O OneUptime responde a uma exportação assim que os dados entram na fila, e os 
 | `415` | — | `Content-Encoding` não suportado. | Use `gzip`, `deflate` ou `zstd`, ou nenhuma compressão. |
 | `422` | `PERMISSION_DENIED` | A chave está desativada, ou é uma chave de navegador usada fora das origens permitidas. | Reative a chave, ou envie com uma chave de servidor. |
 | `429` | `RESOURCE_EXHAUSTED` | O **Limite de solicitações por minuto** da chave foi atingido. | Nada no início: os exportadores tentam de novo depois do tempo de `Retry-After`. Aumente o limite se continuar acontecendo. |
-| `503` | `UNAVAILABLE` | O OneUptime está iniciando, ou a fila de ingestão está indisponível. | Nada: os exportadores OTLP repetem um `503` sozinhos. |
+| `503` | `UNAVAILABLE` | O OneUptime está iniciando, ou a fila de ingestão está indisponível. | Nada: os exportadores OTLP repetem um `503` sozinhos, depois do tempo de `Retry-After` (5 segundos). |
 
 `401`, `402`, `413`, `415` e `422` são erros permanentes para os exportadores OTLP: o exportador descarta o lote e registra o erro em vez de tentar de novo.
 
@@ -409,7 +407,7 @@ A página de cada chave, em **Configurações do projeto → Telemetria e APM �
 | **Nome do serviço fixado** | Quando definido, substitui `service.name` em tudo o que é enviado com esta chave por OTLP/HTTP. |
 | **Habilitado** | Desligue para parar na hora de aceitar dados enviados com a chave, sem excluí-la. |
 | **Expira em** | Depois dessa data a chave é recusada. Vazio significa que ela nunca expira. |
-| **Limite de solicitações por minuto** | O máximo de requisições OTLP/HTTP por minuto aceitas com a chave, somando todos os clientes que a usam. Vazio significa sem limite numa chave de servidor, e 6.000 numa chave de navegador. |
+| **Limite de solicitações por minuto** | O máximo de requisições OTLP por minuto aceitas com a chave, somando todos os clientes que a usam. Vazio significa sem limite numa chave de servidor, e 6.000 numa chave de navegador. |
 | **Usado pela última vez em** | Quando dados foram aceitos pela última vez com a chave. Use para encontrar chaves que podem ser trocadas ou excluídas com segurança. |
 
 **Redefinir chave secreta** na página da chave substitui o segredo. Toda aplicação e todo collector que envia com o antigo é recusado até você atualizá-lo. Para chaves de navegador, como trocar uma chave com segurança e o que cada recusa significa, veja [Chaves de ingestão](/docs/telemetry/ingestion-keys).
@@ -437,6 +435,23 @@ O exame do corpo serve para logs em texto puro, como stdout bruto, journald ou s
 
 A detecção vem ativada. Numa instalação auto-hospedada, desative-a definindo `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` no serviço `app` — e também no `worker`, se você usa o worker dedicado do chart do Helm.
 
+## Totais acumulados e deltas
+
+Um SDK do OpenTelemetry envia contadores e histogramas como totais acumulados, a menos que você defina outra coisa: cada exportação contém tudo desde que o seu processo começou. Com esta variável, cada exportação contém o que aconteceu desde a anterior, um delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+O OneUptime lê os dois. O que muda é o que um gráfico e um [monitor de métricas](/docs/monitor/metrics-monitor) podem dizer a você:
+
+| Métrica | Como totais acumulados | Como deltas |
+| --- | --- | --- |
+| Um histograma, como a duração de uma requisição | A média, a contagem e os percentis de um intervalo de tempo são os do que foi medido nele. O menor e o maior valor são lidos dos buckets. | O mesmo, com o menor e o maior valor exatos. |
+| Um contador, como os pedidos feitos | Um gráfico mostra o total desde o início. **Converter em taxa por segundo** no [Explorador de métricas](/docs/telemetry/metrics-explorer) mostra a rapidez com que ele cresce. | **Sum** é quantos houve em cada passo do gráfico. |
+
+Uma página web deve enviar deltas, como em [Configuração para navegadores](/docs/rum/browser-setup#adicionar-registros-e-métricas), porque a aba dela pode ficar inativa por horas entre duas exportações. Mantenha os totais acumulados quando o seu collector também envia as métricas ao Prometheus, que os espera.
+
 ## Solução de problemas
 
 :::details Nenhum dado aparece e o exportador registra `401`
@@ -460,7 +475,7 @@ Provavelmente o SDK está exportando por gRPC para um endpoint HTTP, ou para `lo
 :::
 
 :::details O collector registra `Exporting failed` com `413`
-Um lote é maior que o limite de tamanho. Reduza o tamanho dos lotes, por exemplo com `send_batch_max_size: 1000` no processador `batch`. Se você auto-hospeda atrás do seu próprio proxy, verifique também o limite de tamanho de corpo desse proxy.
+Um lote é maior que o limite de tamanho. Reduza o tamanho dos lotes, por exemplo com `max_size: 1000` em `sending_queue.batch` no exportador. Se você auto-hospeda atrás do seu próprio proxy, verifique também o limite de tamanho de corpo desse proxy.
 :::
 
 :::details Os dados chegam no serviço errado, ou em "Serviço desconhecido"

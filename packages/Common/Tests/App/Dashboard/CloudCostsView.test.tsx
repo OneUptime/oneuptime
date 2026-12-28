@@ -21,6 +21,9 @@ import { MemoryRouter } from "react-router-dom";
 import CloudCost from "../../../Models/AnalyticsModels/CloudCost";
 import CloudCostSetting from "../../../Models/DatabaseModels/CloudCostSetting";
 import AggregateBy from "../../../Types/BaseDatabase/AggregateBy";
+import { JSONValue } from "../../../Types/JSON";
+import AggregateModel from "../../../Types/BaseDatabase/AggregatedModel";
+import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
 import AggregationInterval from "../../../Types/BaseDatabase/AggregationInterval";
 import Route from "../../../Types/API/Route";
 import {
@@ -43,7 +46,9 @@ import CloudCostsView, {
   BREAKDOWN_SHOWN,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostsView";
 import { CloudAccountRow } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/UseCloudAccounts";
+import { COSTS_CONVERTED_NOTE } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostWords";
 import {
+  ANOTHER_CURRENCY_CONVERTED_NOTE,
   COST_GAPS_DESCRIPTION,
   COST_GAPS_NONE_READ_DESCRIPTION,
   COST_GAPS_NONE_READ_TITLE,
@@ -171,9 +176,20 @@ const DATA: CloudAccountRow = row({
   costSummary: summary({ monthToDate: 1000 }),
 });
 
-let trendForTest: Array<{ timestamp: string; value: number }> | Error = [];
-let sharesForTest: Array<Record<string, unknown>> | Error = [];
-let aggregateSpy: jest.SpyInstance<any, any>;
+let trendForTest: Array<AggregateModel> | Error = [];
+let sharesForTest: Array<AggregateModel> | Error = [];
+
+/*
+ * A row of a sum, as AnalyticsModelAPI.aggregate answers it. The breakdown
+ * reads a row's columns and its value, never its time: each is stamped NOW.
+ */
+function sumRow(columns: {
+  value: number;
+  [column: string]: JSONValue;
+}): AggregateModel {
+  return { ...columns, timestamp: NOW };
+}
+let aggregateSpy: jest.Spied<typeof AnalyticsModelAPI.aggregate>;
 
 beforeEach(() => {
   goTo(`/dashboard/${PROJECT_ID}/cloud/costs`);
@@ -182,35 +198,36 @@ beforeEach(() => {
   getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
 
   trendForTest = [
-    { timestamp: "2026-11-20T00:00:00.000Z", value: 120 },
-    { timestamp: "2026-11-19T00:00:00.000Z", value: 80 },
+    { timestamp: new Date("2026-11-20T00:00:00.000Z"), value: 120 },
+    { timestamp: new Date("2026-11-19T00:00:00.000Z"), value: 80 },
   ];
   sharesForTest = [
-    { service: "Amazon EC2", value: 1700 },
-    { service: "Amazon RDS", value: 900 },
-    { service: "", value: 400 },
+    sumRow({ service: "Amazon EC2", value: 1700 }),
+    sumRow({ service: "Amazon RDS", value: 900 }),
+    sumRow({ service: "", value: 400 }),
   ];
 
-  aggregateSpy = getJestSpyOn(
-    AnalyticsModelAPI,
-    "aggregate",
-  ).mockImplementation(
-    async (request: {
-      aggregateBy: AggregateBy<CloudCost>;
-    }): Promise<unknown> => {
-      if (request.aggregateBy.aggregationInterval === AggregationInterval.Day) {
-        if (trendForTest instanceof Error) {
-          throw trendForTest;
+  aggregateSpy = jest
+    .spyOn(AnalyticsModelAPI, "aggregate")
+    .mockImplementation(
+      async (request: {
+        aggregateBy: AggregateBy<CloudCost>;
+      }): Promise<AggregatedResult> => {
+        if (
+          request.aggregateBy.aggregationInterval === AggregationInterval.Day
+        ) {
+          if (trendForTest instanceof Error) {
+            throw trendForTest;
+          }
+          return { data: trendForTest };
         }
-        return { data: trendForTest };
-      }
 
-      if (sharesForTest instanceof Error) {
-        throw sharesForTest;
-      }
-      return { data: sharesForTest };
-    },
-  );
+        if (sharesForTest instanceof Error) {
+          throw sharesForTest;
+        }
+        return { data: sharesForTest };
+      },
+    );
 
   /*
    * The project's cost basis, which Costs opens on (#11007): the project
@@ -389,7 +406,11 @@ describe("every account's costs", () => {
         return aggregateBy.aggregationInterval === AggregationInterval.Day;
       })!;
     expect(trend.query).not.toHaveProperty("cloudAccountId");
-    expect(trend.query).toMatchObject({ projectId: PROJECT, currency: "USD" });
+    expect(trend.query).toMatchObject({ projectId: PROJECT });
+    // In US dollars: every cost's dollars, none left out by its currency (#12585).
+    expect(trend.query).not.toHaveProperty("currency");
+    // On the basis Costs opens on, amortized.
+    expect(trend.aggregateColumnName).toBe("amortizedCostInUsd");
   });
 
   test("where the money goes: by service this month, the costliest first, a cost of no service named so", async () => {
@@ -412,9 +433,12 @@ describe("every account's costs", () => {
 
   test("by account: each named and linked to its own Costs; one since removed said so", async () => {
     sharesForTest = [
-      { cloudAccountId: DATA_ROW, value: 1000 },
-      { cloudAccountId: WEB_ROW, value: 2000 },
-      { cloudAccountId: "10000000-0000-4000-8000-0000000000ff", value: 5 },
+      sumRow({ cloudAccountId: DATA_ROW, value: 1000 }),
+      sumRow({ cloudAccountId: WEB_ROW, value: 2000 }),
+      sumRow({
+        cloudAccountId: "10000000-0000-4000-8000-0000000000ff",
+        value: 5,
+      }),
     ];
 
     await openView();
@@ -462,8 +486,8 @@ describe("every account's costs", () => {
 
   test("the first ten, then the rest on asking", async () => {
     sharesForTest = Array.from({ length: BREAKDOWN_SHOWN + 3 }).map(
-      (_: unknown, index: number): Record<string, unknown> => {
-        return { service: `Service ${index + 1}`, value: 100 - index };
+      (_: unknown, index: number): AggregateModel => {
+        return sumRow({ service: `Service ${index + 1}`, value: 100 - index });
       },
     );
 
@@ -487,12 +511,12 @@ describe("every account's costs", () => {
 
   test("by resource: the resource's name, and what each cloud can name", async () => {
     sharesForTest = [
-      {
+      sumRow({
         resourceId:
           "/subscriptions/0000/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-1",
         value: 300,
-      },
-      { resourceId: "", value: 100 },
+      }),
+      sumRow({ resourceId: "", value: 100 }),
     ];
 
     await openView();
@@ -521,7 +545,7 @@ describe("every account's costs", () => {
       expect(breakdown).toHaveTextContent("ClickHouse is busy");
     });
 
-    sharesForTest = [{ service: "Amazon EC2", value: 10 }];
+    sharesForTest = [sumRow({ service: "Amazon EC2", value: 10 })];
 
     await act(async () => {
       fireEvent.click(within(breakdown).getByTestId("refresh-button"));
@@ -540,7 +564,9 @@ describe("one account's Costs tab", () => {
     await screen.findByTestId("daily-spend-chart-stub");
 
     for (const call of aggregateSpy.mock.calls) {
-      expect(call[0].aggregateBy.query["cloudAccountId"]).toEqual(WEB.id);
+      expect(call[0].aggregateBy.query).toMatchObject({
+        cloudAccountId: WEB.id,
+      });
     }
     expect(
       screen.queryByTestId("cloud-cost-breakdown-dimension-cloudAccountId"),
@@ -692,6 +718,79 @@ describe("the accounts left out", () => {
     await openView();
 
     expect(screen.queryByTestId("cloud-costs-gaps")).toBeNull();
+    // Nor a word of converted costs: there are none.
+    expect(screen.queryByTestId("cloud-cost-basis-note-converted")).toBeNull();
+  });
+
+  /*
+   * #12585: an Azure subscription billed in euros whose cloud gave its
+   * costs in US dollars too is counted in the figures in dollars - never
+   * left out - and the page says once, beside the basis, that its costs
+   * are its cloud's conversion. One whose cloud gave no dollars is left
+   * out, the card saying when an account is counted.
+   */
+  test("an account billed in euros its cloud converted: counted in US dollars and said so; one with no dollars left out, and why", async () => {
+    await openView({
+      accounts: [
+        WEB,
+        DATA,
+        row({
+          id: EUROPE_ROW,
+          name: "eu-shop",
+          provider: "azure",
+          costSummary: summary({
+            currency: "EUR",
+            monthToDate: 700,
+            projectedMonth: 1365,
+            lastMonth: 1400,
+            inUsd: {
+              monthToDate: 760,
+              lastMonth: 1520,
+              monthFullDays: 760,
+              lastMonthToDate: 608,
+              projectedMonth: 1482,
+              last30Days: 1444,
+              topServices: [{ service: "Virtual Machines", amount: 760 }],
+            },
+          }),
+        }),
+        row({
+          id: NEW_ROW,
+          name: "analytics-eu",
+          provider: "gcp",
+          costSummary: summary({ currency: "EUR", monthToDate: 300 }),
+        }),
+      ],
+    });
+
+    const values: Array<string> = within(
+      screen.getByTestId("cloud-costs-strip"),
+    )
+      .getAllByTestId("cloud-stat-tile-value")
+      .map((element: HTMLElement): string => {
+        return element.textContent || "";
+      });
+
+    // web-prod, data-lake and eu-shop's dollars; analytics-eu's euros are not added.
+    expect(values).toEqual(["$3,760", "$9,282", "$9,520", QUIET_DASH_TEXT]);
+    expect(
+      screen.getByTestId("cloud-cost-basis-note-converted"),
+    ).toHaveTextContent(COSTS_CONVERTED_NOTE);
+
+    const gaps: Array<HTMLElement> = within(
+      screen.getByTestId("cloud-costs-gaps"),
+    ).getAllByTestId("cloud-cost-gap");
+
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toHaveAttribute("data-reason", "currency");
+    expect(gaps[0]).toHaveTextContent("analytics-eu");
+    expect(gaps[0]).toHaveTextContent("Billed in EUR");
+    expect(screen.getByTestId("cloud-costs-gaps")).not.toHaveTextContent(
+      "eu-shop",
+    );
+    expect(
+      screen.getByTestId("cloud-cost-gaps-currency-note"),
+    ).toHaveTextContent(ANOTHER_CURRENCY_CONVERTED_NOTE);
   });
 
   /*

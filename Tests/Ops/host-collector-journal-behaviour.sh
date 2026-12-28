@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Run the journald operators of OneUptime's default host collector config -
-# exactly as the server sends it to a Linux host (Tests/Ops/HostCollectorDefaults/
-# linux.yaml, which HostCollectorDefaultConfig.test.ts holds to the default) -
+# the very file the server sends to a Linux host (rust/crates/ou-ingest/src/
+# host_collector/defaults/linux-journald-systemd.yaml) -
 # inside the collector release the host installers pin, feed them journal
 # entries as journalctl hands them over, and check what comes out.
 #
@@ -73,7 +73,7 @@ fs.writeFileSync(out, yaml.dump({
   exporters: { file: { path: "/out/logs.json" } },
   service: { pipelines: { logs: { receivers: ["filelog"], exporters: ["file"] } } },
 }));
-' "${REPO_ROOT}/Tests/Ops/HostCollectorDefaults/linux.yaml" "${WORK_DIR}/config.yaml"
+' "${REPO_ROOT}/rust/crates/ou-ingest/src/host_collector/defaults/linux-journald-systemd.yaml" "${WORK_DIR}/config.yaml"
 chmod 0644 "${WORK_DIR}/config.yaml"
 
 # What journalctl -o json hands over: every value text. Each entry names its

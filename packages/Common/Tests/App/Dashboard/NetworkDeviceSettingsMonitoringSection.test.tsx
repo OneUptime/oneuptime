@@ -11,6 +11,8 @@ import {
   test,
 } from "@jest/globals";
 import NetworkDeviceMonitoringMethod from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
+import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
+import NetworkSite from "../../../Models/DatabaseModels/NetworkSite";
 import NetworkSnmpCredentialProfile from "../../../Models/DatabaseModels/NetworkSnmpCredentialProfile";
 import ObjectID from "../../../Types/ObjectID";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
@@ -195,6 +197,15 @@ type CapturedCardProps = {
   formSteps?: Array<CapturedFormStep> | undefined;
   formFields?: Array<CapturedFormField> | undefined;
   onSaveSuccess?: ((item: unknown) => void) | undefined;
+  modelDetailProps?:
+    | {
+        selectMoreFields?: Record<string, unknown> | undefined;
+        fields: Array<{
+          field?: Record<string, unknown> | undefined;
+          getElement?: ((item: NetworkDevice) => ReactElement) | undefined;
+        }>;
+      }
+    | undefined;
 };
 
 const capturedCards: Map<string, CapturedCardProps> = new Map();
@@ -354,6 +365,54 @@ describe("the device Settings page", () => {
       expect(profile.dropdownModal?.type).toBe(NetworkSnmpCredentialProfile);
       expect(profile.description).toContain("own credentials below win");
       expect(profile.description).toContain("site can carry a default");
+    });
+
+    test("the card says the port with the profile of the device, else of its site", async () => {
+      const cards: Map<string, CapturedCardProps> = await renderPage();
+      const detail: CapturedCardProps["modelDetailProps"] =
+        cards.get("Device Settings")!.modelDetailProps;
+      const fieldOf: (
+        key: string,
+      ) => NonNullable<typeof detail>["fields"][0] = (key: string) => {
+        return detail!.fields.find((field: { field?: unknown }): boolean => {
+          return (
+            Object.keys((field.field as Record<string, unknown>) || {})[0] ===
+            key
+          );
+        })!;
+      };
+      const [profile, siteProfile]: [ObjectID, ObjectID] = [
+        new ObjectID("55555555-0000-4000-8000-000000000001"),
+        new ObjectID("55555555-0000-4000-8000-000000000002"),
+      ];
+      const site: NetworkSite = new NetworkSite();
+      site.snmpCredentialProfileId = siteProfile;
+      const shown: (item: Partial<NetworkDevice>) => unknown = (
+        item: Partial<NetworkDevice>,
+      ): unknown => {
+        return fieldOf("snmpPort").getElement!(
+          Object.assign(new NetworkDevice(), item),
+        ).props;
+      };
+
+      // What the row needs is read with the device.
+      expect(detail!.selectMoreFields).toEqual({
+        snmpCredentialProfileId: true,
+      });
+      expect(fieldOf("site").field).toEqual({
+        site: { name: true, snmpCredentialProfileId: true },
+      });
+      expect(
+        shown({ snmpPort: 1161, snmpCredentialProfileId: profile, site: site }),
+      ).toEqual({ port: 1161, credentialProfileId: profile });
+      expect(shown({ snmpPort: 161, site: site })).toEqual({
+        port: 161,
+        credentialProfileId: siteProfile,
+      });
+      expect(shown({ snmpPort: 161 })).toEqual({
+        port: 161,
+        credentialProfileId: undefined,
+      });
     });
 
     test("the Ping only box blanks the device's own credentials when ticked", async () => {

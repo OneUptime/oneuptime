@@ -2,7 +2,8 @@
  * Watchlists on the fixture's synthetic month: the lists Security Events >
  * Detections > Watchlists shows, each list's values, the rule that reads
  * two of them, the Security Events monitor that reads a third, and what
- * POST /security-watchlist/import and /security-watchlist/read-now answer.
+ * POST /security-watchlist/import, /security-watchlist/read-now and
+ * /security-watchlist/readers answer.
  *
  *   vip_users         Users, kept by hand: the CEO, the CFO and the
  *                     finance admins' accounts (a pattern with *)
@@ -29,6 +30,7 @@
  */
 import DetectionRule from "Common/Models/DatabaseModels/DetectionRule";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import SecurityHunt from "Common/Models/DatabaseModels/SecurityHunt";
 import SecurityWatchlist from "Common/Models/DatabaseModels/SecurityWatchlist";
 import SecurityWatchlistItem from "Common/Models/DatabaseModels/SecurityWatchlistItem";
 import ThreatIntelFeed from "Common/Models/DatabaseModels/ThreatIntelFeed";
@@ -46,6 +48,8 @@ import {
   normalizeSecurityWatchlistValue,
   parseSecurityWatchlistImport,
 } from "Common/Types/SecurityEvent/SecurityWatchlist";
+import { toSecurityWatchlistReadersAnswerJSON } from "Common/Types/SecurityEvent/SecurityWatchlistReaders";
+import { collectWatchlistReaders } from "Common/Utils/SecurityEvent/SecurityWatchlistReaderMatch";
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -496,6 +500,54 @@ export function createWatchlistsFixture(options) {
     };
   }
 
+  // By name, then id, as the server reads them.
+  function byNameThenId(left, right) {
+    return (
+      String(left.name || "").localeCompare(String(right.name || "")) ||
+      String(left._id).localeCompare(String(right._id))
+    );
+  }
+
+  /*
+   * POST /security-watchlist/readers: what reads each list, by its name
+   * key, as the server answers it (#12433). The server reads the project's
+   * rules, Security Events monitors and hunts, each by name, and finds the
+   * ones that read a list with the shared reader the pages ran on all of
+   * them before (collectWatchlistReaders): so does this, on the fixture's.
+   */
+  function readers() {
+    return toSecurityWatchlistReadersAnswerJSON(
+      collectWatchlistReaders({
+        rules: [...table(DetectionRule)].sort(byNameThenId).map((rule) => {
+          return {
+            id: String(rule._id),
+            name: rule.name || "",
+            sigmaRuleYaml: rule.sigmaRuleYaml,
+          };
+        }),
+        monitors: table(Monitor)
+          .filter((monitor) => {
+            return monitor.monitorType === MonitorType.SecurityEvents;
+          })
+          .sort(byNameThenId)
+          .map((monitor) => {
+            return {
+              id: String(monitor._id),
+              name: monitor.name || "",
+              monitorSteps: monitor.monitorSteps,
+            };
+          }),
+        hunts: [...table(SecurityHunt)].sort(byNameThenId).map((hunt) => {
+          return {
+            id: String(hunt._id),
+            name: hunt.name || "",
+            searchQuery: hunt.searchQuery,
+          };
+        }),
+      }),
+    );
+  }
+
   return {
     seed,
     isWatchlistTable,
@@ -504,5 +556,6 @@ export function createWatchlistsFixture(options) {
     afterWrite,
     importValues,
     readNow,
+    readers,
   };
 }

@@ -26,7 +26,7 @@ flowchart TB
 ## Voordat je begint
 
 - Een Android-app waarvan de `minSdk` 23 of hoger is, gebouwd met `compileSdk` 34 of hoger. Zet bij een `minSdk` onder 26 [core library desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring) aan, met Android Gradle Plugin 8.3.0 of later en `android.useFullClasspathForDexingTransform=true` in `gradle.properties`.
-- Een **Mobiel**-ingestiesleutel, aangemaakt onder **Projectinstellingen → Telemetrie & APM → Ingestiesleutels** met **Ingestiesleutel aanmaken**, met de `service.name` van je app als **Vastgezette servicenaam**. Een **Browser**-sleutel wordt vanuit een app geweigerd: hij wordt gecontroleerd tegen de header `Origin`, die een app niet verstuurt.
+- Een **Mobiel**-ingestiesleutel, aangemaakt onder **Projectinstellingen → Telemetrie & APM → Ingestiesleutels** met **Ingestiesleutel aanmaken**, met de `service.name` van je app als **Vastgezette servicenaam**. Een **Browser**-sleutel wordt vanuit een app geweigerd: hij wordt gecontroleerd tegen de header `Origin`, die een app niet verstuurt. Maak voor een app op apparaten die je bezit en in **Inventaris** wilt zien in plaats daarvan een **Server**-sleutel aan: zie [Elk apparaat een naam geven](#elk-apparaat-een-naam-geven).
 - Deze OTLP-instellingen. Host je OneUptime zelf, vervang `https://oneuptime.com` dan door je eigen host.
 
 | Instelling | Waarde |
@@ -105,7 +105,7 @@ OpenTelemetry Android legt dit allemaal uit zichzelf vast. De apparaatattributen
 | Sessies | `session.id` op elke span en log, en `session.start`- en `session.end`-gebeurtenissen | **Traces** en **Logboeken**, gezocht met `@session.id:` |
 | Netwerkwijzigingen | Een `network.change`-gebeurtenis, en `network.connection.type` op elke span en log | **Logboeken** |
 
-Crashes en ANR's komen in **Uitzonderingen** binnen als niet-afgehandeld, gegroepeerd op hun stacktraces, met de sessie waarin ze gebeurden. De agent slaat een crash op schijf op terwijl de app sterft en verstuurt hem van daaruit, dus een crash die offline gebeurt, komt toch binnen zodra de app weer draait met een netwerk.
+Crashes en ANR's komen in **Uitzonderingen** binnen als niet-afgehandeld, gegroepeerd op hun stacktraces, met de sessie waarin ze gebeurden. De agent slaat een crash op schijf op terwijl de app sterft en verstuurt hem van daaruit, dus een crash die offline gebeurt, komt toch binnen zodra de app weer draait met een netwerk. Een [uitzonderingen-monitor](/docs/monitor/exceptions-monitor) telt een crash of een ANR wanneer hij binnenkomt, tenzij hij meer dan een dag eerder gebeurde, en de waarschuwing zegt wanneer hij gebeurde.
 
 De pagina **Overzicht** van de applicatie zet dit voor je op een rij: **Sessies**, **Crashvrije sessies**, **Crashes**, **ANR's**, **App-starts**, **Koude start (p95)** en **Bevroren frames**, en elke tegel opent de uitzonderingen, spans of gebeurtenissen die hij telt. Zolang de app geen app-starts of frames verstuurt, vertellen de bijbehorende grafieken hoe je ze aanzet. De pagina **Aanbevelingen** biedt monitors voor crashes, ANR's, trage koude starts, bevroren frames, en een app of een van zijn apparaten die stopt met rapporteren.
 
@@ -211,7 +211,7 @@ Filter in **Traces** op de naam van een stap om te zien hoe lang hij duurt en ho
 
 ### Elk apparaat een naam geven
 
-OneUptime deelt een mobiele app in per applicatie, nooit per apparaat, zodat een app op duizenden telefoons nooit de telefoons van zijn gebruikers opsomt. Geef apparaten die je bezit elk een naam in `host.name`. Elk apparaat verschijnt dan in **Inventaris** als host, naast je andere machines, met het merk, het model en de OS-versie die de agent meldt, wat je hieronder toevoegt en wanneer het voor het laatst is gezien:
+OneUptime deelt een mobiele app in per applicatie, nooit per apparaat, zodat een app op duizenden telefoons nooit de telefoons van zijn gebruikers opsomt. Geef apparaten die je bezit elk een naam in `host.name`. Een **Mobiel**-sleutel is openbaar, dus OneUptime bewaart geen `host.name` die ermee wordt verstuurd. Verstuur met een **Server**-sleutel die de app uit je MDM leest, zoals in [De vloot vanuit je MDM configureren](#de-vloot-vanuit-je-mdm-configureren). Elk apparaat verschijnt dan in **Inventaris** als host, naast je andere machines, met het merk, het model en de OS-versie die de agent meldt, wat je hieronder toevoegt en wanneer het voor het laatst is gezien:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -227,7 +227,7 @@ De telemetrie van de app blijft bij zijn RUM-applicatie, en het apparaat wordt g
 
 ### Horen wanneer een apparaat stil wordt
 
-De pagina **Aanbevelingen** van de applicatie biedt **Device Stopped Reporting**: een waarschuwing voor elk apparaat dat een uur lang geen spans verstuurt nadat het er in de afgelopen week wel verstuurde, onderscheiden aan de `app.installation.id` die de agent instelt. De waarschuwing van elk apparaat noemt het apparaat bij de `host.name` die zijn laatste spans droegen, zoals in [Elk apparaat een naam geven](#elk-apparaat-een-naam-geven), en bij zijn model, met zijn installatie ernaast; een apparaat dat geen `host.name` verstuurt, wordt alleen bij zijn installatie genoemd. Een apparaat hernoemen verandert alleen wat zijn waarschuwing zegt: het blijft één apparaat, met één waarschuwing, die wordt opgelost zodra het apparaat weer rapporteert. Als alle apparaten tegelijk stil worden, bijvoorbeeld wanneer het netwerk van een winkel uitvalt, waarschuwt geen enkel apparaat: **App Stopped Reporting** meldt het één keer voor de hele app.
+De pagina **Aanbevelingen** van de applicatie biedt **Device Stopped Reporting**: een waarschuwing voor elk apparaat dat een uur lang geen spans verstuurt nadat het er in de afgelopen week wel verstuurde, onderscheiden aan de `app.installation.id` die de agent instelt. De waarschuwing van elk apparaat noemt het apparaat bij de `host.name` die zijn laatste spans droegen, zoals in [Elk apparaat een naam geven](#elk-apparaat-een-naam-geven), en bij zijn model, met zijn installatie ernaast; een apparaat dat geen `host.name` verstuurt, wordt bij zijn model genoemd, als het dat verstuurt, en bij zijn installatie. Een apparaat hernoemen verandert alleen wat zijn waarschuwing zegt: het blijft één apparaat, met één waarschuwing, die wordt opgelost zodra het apparaat weer rapporteert. Als alle apparaten tegelijk stil worden, bijvoorbeeld wanneer het netwerk van een winkel uitvalt, waarschuwt geen enkel apparaat: **App Stopped Reporting** meldt het één keer voor de hele app.
 
 Een kiosk die op één scherm blijft staan, verstuurt niets tot iemand hem gebruikt. Verstuur om de paar minuten een span zolang de app draait, zodat een kiosk die niet wordt gebruikt niet wordt aangezien voor een stille:
 
@@ -311,7 +311,7 @@ Een crash wordt opgeslagen terwijl de app sterft, en een ANR zodra de hoofdthrea
 :::
 
 :::details Een apparaat ontbreekt in Inventaris
-Alleen een apparaat waarvan de app `host.name` instelt, wordt vermeld. Controleer de waarde in de resource-attributen van een span: een lege waarde noemt geen apparaat, en twee apparaten met dezelfde naam zijn één rij.
+Alleen een apparaat waarvan de app `host.name` instelt en met een **Server**-sleutel verstuurt, wordt vermeld. Controleer de waarde in de resource-attributen van een span: een lege waarde noemt geen apparaat, en twee apparaten met dezelfde naam zijn één rij.
 :::
 
 ## Volgende stappen

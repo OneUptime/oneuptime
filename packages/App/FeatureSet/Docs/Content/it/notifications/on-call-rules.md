@@ -25,7 +25,7 @@ flowchart TB
     ack["Riconoscete"] -.->|"ferma il resto"| third
 ```
 
-La maggior parte dei messaggi può riconoscere la chiamata: e-mail, SMS e messaggi WhatsApp, Telegram, Slack, Microsoft Teams e Mattermost contengono un link per riconoscerla, e una telefonata vi chiede di premere 1. Se non potete gestire una chiamata, gli stessi messaggi vi permettono di escalarla, e una telefonata vi chiede di premere 2: la policy avvisa subito il livello successivo, e non venite più avvisati al riguardo. Vedi [Escalare un avviso](/docs/on-call/escalation-rules#escalare-un-avviso). Ogni chiamata ricevuta compare in **Impostazioni utente → Log di reperibilità**, dove **Visualizza cronologia** mostra ogni messaggio inviato e che cosa ne è stato, come lo dice il suo log di notifica: **Consegnati** per un SMS che il suo operatore ha consegnato, **Letto** per un messaggio WhatsApp che avete aperto, e **In chiamata** finché una telefonata squilla ancora.
+La maggior parte dei messaggi può riconoscere la chiamata: e-mail, SMS e messaggi WhatsApp, Telegram, Slack, Microsoft Teams e Mattermost contengono un link per riconoscerla, e una telefonata vi chiede di premere 1. Se non potete gestire una chiamata, gli stessi messaggi vi permettono di escalarla, e una telefonata vi chiede di premere 2: la policy avvisa subito il livello successivo, e non venite più avvisati al riguardo. Vedi [Escalare un avviso](/docs/on-call/escalation-rules#escalare-un-avviso). Ogni chiamata ricevuta compare in **Impostazioni utente → Reperibilità e chiamate → Log di reperibilità**, dove **Visualizza cronologia** mostra ogni messaggio inviato e che cosa ne è stato, come lo dice il suo log di notifica: **Consegnati** per un SMS che il suo operatore ha consegnato, **Letto** per un messaggio WhatsApp che avete aperto, e **In chiamata** finché una telefonata squilla ancora.
 
 ### Cosa dice una telefonata
 
@@ -44,9 +44,11 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Se premete un tasto che la telefonata non ha proposto, come 3, # o *, la telefonata dice «That key does nothing.» e vi chiede di nuovo un tasto. Lo fa al massimo due volte, tante volte quante elenca i tasti quando non premete nulla; dopo, un tasto sbagliato chiude la telefonata e la chiamata resta non riconosciuta. I tasti 1 e 2 funzionano come sempre.
+Se premete un tasto che la telefonata non ha proposto, come 3, # o *, la telefonata dice «That key does nothing.» e vi chiede di nuovo un tasto. Lo fa al massimo due volte, tante volte quante elenca i tasti quando non premete nulla; dopo, un tasto sbagliato chiude la telefonata e la chiamata resta non riconosciuta. I tasti 1 e 2 funzionano come sempre. Una telefonata tramite il vostro [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) propone anche il 3, che risolve ciò di cui parla la chiamata.
 
 La telefonata nomina il vostro progetto. Una telefonata che non riguarda un progetto, come un codice di verifica, nomina OneUptime, o il nome con cui è nota la vostra installazione self-hosted. Un titolo più lungo di circa 100 caratteri viene tagliato dopo una parola intera, e OneUptime conserva il titolo completo. Le lettere di un numero come `INC-42` vengono pronunciate una alla volta, così la voce non le legge mai come una parola.
+
+Un Proprietario del progetto o un Amministratore del progetto può scegliere cosa dicono le telefonate al posto del titolo, in **Messaggio delle chiamate**, chiuso in **Altre impostazioni** su **Impostazioni del progetto → Notifiche → Canali di notifica**. Un messaggio può dire `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` e `{{description}}` dell'incidente o dell'avviso: con `{{severity}} on {{resourcesAffected}}. {{title}}.`, la telefonata qui sopra dice «Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe.» dopo i tasti, e di nuovo insieme a loro. Il resto della telefonata, da chi chiama fino ai tasti e al saluto, resta quello di OneUptime, nella lingua della telefonata; il messaggio viene detto così come lo scrivete. Una frase che nomina qualcosa che l'incidente o l'avviso non ha, come una descrizione, viene saltata, e se non resta niente da dire, la telefonata dice il titolo. Una telefonata dice fino a 150 caratteri del messaggio e 100 di ogni singolo valore, tagliati dopo una parola intera, e tralascia gli indirizzi web. La scheda mostra la telefonata per un incidente di esempio mentre scrivete. Nell'API, il messaggio è il campo `callMessageTemplate` del progetto.
 
 Una telefonata è nella lingua in cui usate OneUptime quando l'account Twilio da cui parte parla con una delle voci di OneUptime: tutto ciò che dice, comprese le risposte ai vostri tasti, con una voce della vostra lingua, femminile se la voce dell'account è femminile e maschile se è maschile. I tasti restano gli stessi: 1 per riconoscere, 2 per escalare. Una telefonata tramite un account che mantiene la sua voce predefinita è in inglese, e lo è anche una telefonata a chi usa OneUptime in persiano, lingua che nessuna voce parla: vedete [La voce con cui parlano le chiamate](/docs/self-hosted/twilio-integration#la-voce-con-cui-parlano-le-chiamate).
 
@@ -54,12 +56,12 @@ Anche la telefonata che verifica il vostro numero di telefono è nella vostra li
 
 ## Una sola sequenza per tutto
 
-**Impostazioni utente → Come contattarmi** si apre sulla tua sequenza: passaggi numerati che ogni chiamata prova a turno, per incidenti, avvisi ed episodi di qualsiasi gravità. Ogni passaggio è un momento, ad esempio subito o dopo 5 minuti, con i metodi verificati che partono insieme in quel momento. Un passaggio successivo parte solo se nessuno ha ancora confermato la chiamata.
+**Impostazioni utente → Come contattarmi** si apre sulla tua sequenza: passaggi numerati che ogni chiamata prova a turno, per incidenti, avvisi ed episodi di qualsiasi gravità. Ogni passaggio è un momento, ad esempio subito o dopo 5 minuti, con i metodi che partono insieme in quel momento. Un passaggio successivo parte solo se nessuno ha ancora confermato la chiamata.
 
 :::steps
 ### Aggiungere un modo per raggiungerti
 
-Fai clic su **Aggiungi** in un passaggio per inviare uno dei tuoi metodi verificati al momento di quel passaggio, oppure su **Aggiungi passaggio** per iniziare un nuovo passaggio dopo l'ultimo. Un numero o un indirizzo che aspetta ancora il suo codice compare in **Non ancora verificato**, con **Verifica**. Senza lasciare la pagina, **Aggiungi il tuo telefono** sotto i passaggi invia un codice al tuo numero e, una volta verificato, il numero ti chiama via SMS e con una chiamata telefonica; **Usa questo browser** e **Scarica l'app** aggiungono il push allo stesso modo.
+Fai clic su **Aggiungi** in un passaggio per inviare uno dei tuoi metodi verificati al momento di quel passaggio, oppure su **Aggiungi passaggio** per iniziare un nuovo passaggio dopo l'ultimo. Un numero o un indirizzo che aspetta ancora il suo codice compare in **Non ancora verificato**, con **Verifica**. Un numero per SMS o chiamate telefoniche che un amministratore ha aggiunto per te può andare in un passaggio prima che tu lo verifichi, contrassegnato **Non verificato**, se il tuo server lo consente: vedi [Le regole di un collega](#le-regole-di-un-collega). Senza lasciare la pagina, **Aggiungi il tuo telefono** sotto i passaggi invia un codice al tuo numero e, una volta verificato, il numero ti chiama via SMS e con una chiamata telefonica; **Usa questo browser** e **Scarica l'app** aggiungono il push allo stesso modo.
 
 ### Scegliere quando usarlo
 
@@ -70,7 +72,7 @@ Fai clic sul momento di un passaggio, ad esempio **Subito**, e scegline un altro
 Fai clic su **Salva modifiche**, che compare appena qualcosa cambia. Scrive le stesse regole in ogni scheda di ogni tab: le regole che aggiungeresti a mano a ogni scheda.
 :::
 
-**Testa le tue chiamate**, in fondo alla pagina, ti invia una chiamata di prova attraverso di esse.
+**Testa le tue chiamate**, in fondo alla pagina, ti invia una chiamata di prova attraverso di esse. In **Gravità**, scegli quali testare: quelle per gli incidenti, gli episodi di incidente, gli avvisi o gli episodi di avviso di una gravità.
 
 Quando il vostro server al momento non può inviare e-mail, SMS o chiamate telefoniche, un passaggio di quel tipo è segnato con **Non inviato al momento**, e la pagina dice una sola volta chi può configurarlo.
 
@@ -95,7 +97,7 @@ Una gravità che il tuo progetto ha archiviato compare dopo le altre, contrasseg
 
 ## Le regole con cui partite
 
-Ogni metodo che verificate riceve una regola su ogni riquadro di ogni scheda, inviata appena venite chiamati. La vostra e-mail di accesso le ha dal giorno in cui siete entrati, perché una chiamata vi raggiunga sempre. Verificate un numero di telefono per gli SMS, e ogni chiamata vi manda anche un SMS. Quando il vostro progetto ha una sequenza predefinita, un metodo che verificate la segue invece: vedete [La sequenza predefinita](#la-sequenza-predefinita).
+Ogni metodo che verificate riceve una regola su ogni riquadro di ogni scheda, inviata appena venite chiamati. La vostra e-mail di accesso le ha dal giorno in cui siete entrati, perché una chiamata vi raggiunga sempre. Verificate un numero di telefono per gli SMS, e ogni chiamata vi manda anche un SMS. Una gravità che avete disattivato di proposito resta disattivata. Quando il vostro progetto ha una sequenza predefinita, un metodo che verificate la segue invece: vedete [La sequenza predefinita](#la-sequenza-predefinita).
 
 È un inizio sicuro, e di solito troppo. Riducetelo a ciò che ogni gravità merita:
 
@@ -115,9 +117,9 @@ Con una sequenza predefinita, un metodo che verificate riceve una regola a ogni 
 
 Per darla ai membri che hanno già delle regole, un amministratore usa **Applica sequenza predefinita** nella pagina Prontezza: vedete [Applicare la sequenza predefinita](/docs/on-call/readiness#applicare-la-sequenza-predefinita). Ognuno di loro riceve un'e-mail.
 
-Per seguirla voi stessi, fate clic su **Parti dalla sequenza predefinita**, accanto a **Diverso per alcune gravità**. I vostri passaggi diventano quelli della sequenza, con i vostri metodi verificati: un modo che non avete verificato viene escluso e nominato, e al suo posto tenete i vostri passaggi. Nulla cambia finché non fate clic su **Salva modifiche**.
+Per seguirla voi stessi, fate clic su **Parti dalla sequenza predefinita**, accanto a **Diverso per alcune gravità**. I vostri passaggi diventano quelli della sequenza, con i vostri metodi verificati, o un numero contrassegnato **Non verificato** se il vostro server lo consente: un modo che non può ancora raggiungervi viene escluso e nominato, e al suo posto tenete i vostri passaggi. Nulla cambia finché non fate clic su **Salva modifiche**.
 
-**Telefono per le persone reperibili**, accanto, chiede a tutte le persone reperibili un numero verificato per SMS, chiamate telefoniche o WhatsApp. Finché non ne avete uno, questa pagina lo dice sopra **Aggiungi il tuo telefono**, e Prontezza e Stato della configurazione vi nominano. Nessuno resta escluso.
+**Telefono per le persone reperibili**, accanto, chiede a tutte le persone reperibili un numero verificato per SMS, chiamate telefoniche o WhatsApp, o un numero per SMS o chiamate telefoniche contrassegnato **Non verificato** se il vostro server lo consente. Finché non ne avete uno, questa pagina lo dice sopra **Aggiungi il tuo telefono**, e Prontezza e Stato della configurazione vi nominano. Nessuno resta escluso.
 
 ## Aggiungere una regola
 
@@ -128,7 +130,7 @@ Andate in **Impostazioni utente → Come contattarmi**, aprite la scheda del tip
 
 ### Scegliete il metodo
 
-Fate clic su **Aggiungi regola di notifica**. In **Metodo di notifica**, scegliete uno dei vostri metodi verificati; un metodo che non avete verificato non viene proposto.
+Fate clic su **Aggiungi regola di notifica**. In **Metodo di notifica**, scegliete uno dei vostri metodi verificati; un metodo che non avete verificato non viene proposto, tranne un numero per SMS o chiamate telefoniche aggiunto da un amministratore, se il vostro server lo consente, che riporta **Aggiunto dall'amministratore · Attivo (Non verificato)** sotto il suo nome.
 
 ### Scegliete il suono di un push
 
@@ -165,7 +167,7 @@ Una gravità che il vostro progetto aggiunge in seguito riceve regole entro poch
 Una chiamata che non trova comunque una regola viene inviata lo stesso ai vostri metodi verificati, e ricevete un'e-mail al riguardo; vedete [Quando nessuna regola corrisponde](/docs/notifications/index#quando-nessuna-regola-corrisponde).
 
 :::details Disattivare una gravità di proposito
-L'API può salvare una regola di esclusione, con `isOptOut` impostato e senza metodo: allora non venite chiamati per quel tipo di chiamata e quella gravità, e niente subentra. La riga mostra **Silenziato: notifiche disattivate per questa regola**, ed eliminarla riattiva le chiamate. Anche una gravità aggiunta in seguito resta muta, se ogni regola che avete in quella scheda è un'esclusione.
+L'API può salvare una regola di esclusione, con `isOptOut` impostato e senza metodo: allora non venite chiamati per quel tipo di chiamata e quella gravità, e niente subentra. La riga mostra **Silenziato: notifiche disattivate per questa regola**, ed eliminarla riattiva le chiamate. Finché non la eliminate, un metodo che verificate in seguito non riceve lì alcuna regola. Anche una gravità aggiunta in seguito resta muta, se ogni regola che avete in quella scheda è un'esclusione.
 :::
 
 :::details Disattivare il ripiego per un intero progetto
@@ -175,6 +177,8 @@ Un Proprietario del progetto, o qualcuno con **Manage Billing**, può impostare 
 ## Le regole di un collega
 
 I Proprietari del progetto e gli Amministratori del progetto possono vedere e cambiare la stessa pagina per chiunque nel progetto: in **Utenti** aprono la persona, poi **Come contattarmi** nella sezione **Reperibilità**. **Prontezza**, lì accanto, mostra se ogni gravità la raggiunge. Quando qualcun altro aggiunge, cambia o elimina le vostre regole, ricevete un'e-mail al riguardo, e ogni modifica compare nel log di audit del progetto.
+
+Possono anche aggiungere un numero per SMS o chiamate telefoniche per qualcuno, in **Metodi di notifica**, lì accanto. Solo il suo proprietario può verificarlo, ma l'amministratore di un server self-hosted può lasciare che una chiamata lo raggiunga prima: vedete [Verificare i numeri di telefono dei membri del team](/docs/self-hosted/twilio-integration#5-verificare-i-numeri-di-telefono-dei-membri-del-team). Il numero può allora andare in un passaggio senza attendere, contrassegnato **Non verificato** dove viene scelto e nel suo passaggio, e appena il suo proprietario lo verifica, il contrassegno sparisce e i passaggi che lo nominano restano come sono. Con quell'impostazione disattivata, come lo è sempre su OneUptime Cloud, una chiamata raggiunge un numero solo una volta verificato, e un passaggio che nomina ancora un numero non verificato è anch'esso contrassegnato **Non verificato**, con il motivo per cui non viene inviato.
 
 ## Risoluzione dei problemi
 

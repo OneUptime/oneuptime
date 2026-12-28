@@ -172,17 +172,24 @@ beforeEach(() => {
   StatusPageUtil.setStatusPageId(null);
   openAt("/");
 
+  // The page's domain is asked with POST, its settings read with GET.
   getJestSpyOn(API, "post").mockImplementation(
     async (options: {
       url: { toString: () => string };
     }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
-      const url: string = options.url.toString();
-
-      if (url.endsWith("/domain")) {
+      if (options.url.toString().endsWith("/domain")) {
         return new HTTPResponse<JSONObject>(200, { statusPageId: PAGE_ID }, {});
       }
 
-      if (url.endsWith(`/master-page/${PAGE_ID}`)) {
+      return new HTTPErrorResponse(404, { message: "Not found" }, {});
+    },
+  );
+
+  getJestSpyOn(API, "get").mockImplementation(
+    async (options: {
+      url: { toString: () => string };
+    }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+      if (options.url.toString().endsWith(`/master-page/${PAGE_ID}`)) {
         return new HTTPResponse<JSONObject>(
           200,
           {

@@ -131,7 +131,7 @@ harness_install_helm() {
         return 0
     fi
     echo "Installing Helm..."
-    curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+    curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
 }
 
 # helm-unittest ships one tarball per platform: its binary beside a

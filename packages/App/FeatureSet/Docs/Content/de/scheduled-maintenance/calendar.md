@@ -24,7 +24,7 @@ flowchart TB
 Öffnen Sie **Geplante Wartung → Wartungskalender** im Abschnitt **Übersicht** des Seitenmenüs. **Alle Wartungsereignisse** zeigt dieselben Ereignisse als Liste.
 
 - Der Kalender öffnet mit diesem Monat, der heutige Tag ist markiert. **Monat**, **Woche** und **Tag** ändern, wie viel er zeigt; blättern Sie mit den Pfeilen und kehren Sie mit **Heute** zurück. Die Zeiten stehen in Ihrer eigenen Zeitzone.
-- Jedes Ereignis ist ein Block in der Farbe seines Zustands, und die Farben der Zustände sind unter dem Kalender benannt. Klicken Sie auf ein Ereignis, um es zu öffnen.
+- Jedes Ereignis ist ein Block in der Farbe seines Zustands, und die Farben der Zustände sind unter dem Kalender benannt. Klicken Sie auf ein Ereignis, um eine Übersicht darüber zu sehen und es von dort aus zu öffnen. Wenn Sie seinen Zustand ändern können, können Sie es dort auch als **Laufend** oder **Beendet** markieren.
 - Die Filter über dem Kalender wirken wie in der Liste: Wählen Sie einen Zustand, ein Label oder einen Eigentümer, um nur diese Ereignisse zu sehen.
 - Ein Tag, der noch bevorsteht, zeigt ein **+**, wenn Sie auf seine Woche zeigen. Es öffnet **Wartungsereignis erstellen** mit **Beginnt am** an diesem Tag, zu der Stunde, die das Formular heute wählen würde. Sie sehen es nur, wenn Sie Ereignisse erstellen dürfen.
 - Eine Ansicht zeigt bis zu 500 Ereignisse. Ein vollerer Monat sagt es: Grenzen Sie ihn mit den Filtern ein oder sehen Sie sich eine Woche an.
@@ -38,7 +38,7 @@ Die Kalenderseite kann auch die Ereignisse von Kalendern außerhalb des Projekts
 :::steps
 ### Den Kalender hinzufügen
 
-Wählen Sie **Externen Kalender hinzufügen** im **⋯**-Menü des Kalenders, oder öffnen Sie **Geplante Wartung → Kalendereinstellungen** im Abschnitt **Einstellungen** des Seitenmenüs und klicken Sie auf **Externen Kalender hinzufügen**. Füllen Sie **Name** aus und fügen Sie seinen Link unter **Kalenderlink** ein. Unter **Weitere Felder** liegen seine **Farbe** und **Aktualisieren**, also wie oft er gelesen wird: **Jede Stunde**, sofern Sie nichts anderes wählen.
+Wählen Sie **Externen Kalender hinzufügen** im **⋯**-Menü des Kalenders, oder öffnen Sie **Geplante Wartung → Einstellungen → Kalendereinstellungen** im Abschnitt **Einstellungen** des Seitenmenüs und klicken Sie auf **Externen Kalender hinzufügen**. Füllen Sie **Name** aus und fügen Sie seinen Link unter **Kalenderlink** ein. Unter **Weitere Felder** liegen seine **Farbe** und **Aktualisieren**, also wie oft er gelesen wird: **Jede Stunde**, sofern Sie nichts anderes wählen.
 
 ### Prüfen, ob er gelesen wurde
 

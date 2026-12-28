@@ -53,7 +53,7 @@ Klik op **Testbestand schrijven** of **Testvermelding verzenden**. Opslag krijgt
 Klik op **Volgende**, geef de export een naam en klik op **Beginnen met exporteren**. De eerste vermeldingen komen binnen een paar minuten aan.
 :::
 
-De rij van de export toont hoe het ermee staat: **Exporteert**, **Mislukt**, **Gepauzeerd**, **Wacht op vermeldingen** of **Wordt gestart**. **Stuur een test** stuurt een test met de opgeslagen instellingen, en **Bewerken** wijzigt ze: inloggegevens die u leeg laat, houden de opgeslagen waarde.
+De rij van de export toont hoe het ermee staat: **Exporteert**, **Mislukt**, **Gepauzeerd**, **Wacht op vermeldingen** of **Wordt gestart**. **Stuur een test** stuurt een test met de opgeslagen instellingen, en **Bewerken** wijzigt ze: inloggegevens die u leeg laat, houden de opgeslagen waarde. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ## Bestemmingen
 
@@ -90,6 +90,8 @@ De sleutel heeft alleen `s3:PutObject` op de map nodig:
   ]
 }
 ```
+
+Een bucket met Object Lock en een standaardbewaartermijn werkt ook: met alleen het recht hierboven kan de sleutel van OneUptime een bestand niet wijzigen of verwijderen voordat die termijn voorbij is. OneUptime verwijdert nooit wat het heeft geëxporteerd, dus hoelang de bestanden blijven, bepalen de bewaartermijn en de levenscyclusregels van de bucket zelf.
 
 ### S3-compatibele opslag
 

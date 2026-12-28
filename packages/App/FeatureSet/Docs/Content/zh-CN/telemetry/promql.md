@@ -73,7 +73,7 @@ OneUptime 以 OpenTelemetry 的方式存储指标。PromQL 按照 Prometheus 自
 | 资源属性 `service.name` | 标签 `resource_service_name`，以及 `job` |
 | 资源属性 `service.instance.id` | 标签 `resource_service_instance_id`，以及 `instance` |
 
-- **指标名称和标签名称中的点和连字符会变成下划线。** 要按存储时的原样指定指标或标签，请像 Prometheus 3 那样给名称加上引号：`{"http.server.request.duration", "http.route"="/checkout"}`。
+- **指标名称和标签名称中的点和连字符会变成下划线。** 要按存储时的原样指定指标或标签，请像 Prometheus 3 那样给名称加上引号：`{"http.requests", "http.route"="/checkout"}`。
 - **单位是名称的一部分**，与 Prometheus 3 和 OpenTelemetry Collector 的写法相同：`s` 加上 `_seconds`，`By` 加上 `_bytes`，`By/s` 加上 `_bytes_per_second`，`%` 加上 `_percent`；单位为 `1` 的仪表以 `_ratio` 结尾，计数器以 `_total` 结尾，而像 `{request}` 这样写在花括号里的单位什么也不加。不带单位的名称同样能找到指标，**添加指标名称** 会列出带单位的每个指标。
 - **Delta 计数器会从查询时间范围的起点开始累加**，因此 `rate()` 和 `increase()` 会像读取其他任何计数器一样读取它们。
 - **指数直方图** 有 `_count` 和 `_sum`，但没有桶。
@@ -125,6 +125,8 @@ curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
 
 时间使用 Unix 秒数或 RFC 3339，时长使用秒数或 `15s` 这样的时长，响应采用 Prometheus 的格式。`/api/v1/status/buildinfo` 以 Prometheus 3 服务器的身份响应；规则和警报为空，因为 OneUptime 通过 [监视器](/docs/monitor/metrics-monitor) 发出警报。
 
+响应会保留几秒钟。时间为现在或范围在现在结束的查询，最多每 15 秒求值一次，由所有发送该查询且有权读取相同服务的调用方共享；超过一小时的范围最多每 30 秒求值一次，超过一天的每 45 秒一次，一周或更长的每 60 秒一次。因此，查看同一仪表板的人共享一个响应，其中最新的点可能已是这么多秒之前的数据。更早时间或范围的查询，按其请求的时间精确响应。由保留的响应作答的查询计入每分钟 12,000 个请求的上限，但不计入 1,200 个的上限。
+
 ## 支持的 PromQL 功能
 
 - **选择器**：支持所有匹配器（`=`、`!=`、`=~`、`!~`）、范围、`offset`、`@`（以及 `start()` 和 `end()`）和子查询。
@@ -143,11 +145,14 @@ Prometheus 的原生直方图函数（例如 `histogram_count()`）不可用：O
 | 范围查询中单个序列的数据点 | 11,000 |
 | 单个查询可读取并保留的样本 | 5,000,000 |
 | 单个选择器可读取的指标数据点 | 1,000,000 |
+| 单个列表可包含的指标、标签或值 | 10,000 |
+| 生成标签或值列表所用的指标数据点，从最新的开始 | 10,000,000 或 2 GB |
 | 一次读取的最长时间 | 30 秒 |
 | 求值的最长时间 | 30 秒 |
 | 选择器回溯查找序列最新样本的时长 | 5 分钟 |
 | 子查询未指定步长时的默认步长 | 1 分钟 |
-| 一个项目每分钟可以发送的查询 | 1,200 |
+| 一个项目每分钟可以发送的请求 | 12,000 |
+| 每分钟不由保留的响应作答的请求 | 1,200 |
 
 ## 故障排除
 
@@ -164,7 +169,7 @@ Prometheus 的原生直方图函数（例如 `histogram_count()`）不可用：O
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-该项目的仪表板、Grafana 和脚本在这一分钟内总共向 API 发送了超过 1,200 个查询。面板会在下一分钟重新加载；请降低仪表板的刷新频率，以免超出上限。
+该项目的仪表板、Grafana 和脚本在这一分钟内总共发送了超过 1,200 个未由保留的响应作答的请求，或总共超过 12,000 个请求。面板会在下一分钟重新加载；请降低仪表板的刷新频率，以免超出上限。
 :::
 
 ## 后续步骤

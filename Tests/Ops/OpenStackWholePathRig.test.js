@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * The job that runs real data all the way from a cloud to a running OneUptime. It takes three hours
+ * The job that runs real data all the way from a cloud to a running OneUptime. It takes hours
  * of a runner, so what can go wrong without one is checked here: that it only runs when asked for,
  * and takes no other job with it, that what it holds a cloud to is what estate.sh makes, and that
  * what it lifts from the docs and the product is still there to lift.
@@ -38,7 +38,8 @@ describe("the whole-path job", () => {
     );
     expect(WORKFLOW.on.workflow_dispatch.inputs.whole_path.default).toBe(false);
     expect(JOB["timeout-minutes"]).toBeGreaterThan(0);
-    expect(JOB["timeout-minutes"]).toBeLessThanOrEqual(240);
+    // GitHub ends a job after six hours.
+    expect(JOB["timeout-minutes"]).toBeLessThan(6 * 60);
   });
 
   test("takes none of the jobs that run on any other dispatch with it", () => {

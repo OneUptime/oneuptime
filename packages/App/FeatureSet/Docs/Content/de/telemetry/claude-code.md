@@ -210,7 +210,9 @@ Claude Code exportiert keine Prompts, Antworten, Tool-Argumente oder Tool-Ausgab
 | `OTEL_LOG_TOOL_CONTENT` | aus | Ein- und Ausgabe von Tools, nur auf Trace-Spans |
 | `OTEL_LOG_RAW_API_BODIES` | aus | Vollständige Bodies von API-Anfragen und -Antworten (`file:<dir>` schreibt sie stattdessen auf die Festplatte) |
 
-Wir empfehlen, sie ausgeschaltet zu lassen: Die Metriken und die geschwärzten Ereignisse beantworten bereits, wer was mit welchem Modell und mit welcher Annahmequote ausgegeben hat. Die Erfassung von Inhalten verschiebt Prompts, Quellcode und Tool-Ausgaben in einen Telemetriespeicher mit anderen Zugriffsregeln als Ihre Repositorys. Wenn Sie sie für eine Untersuchung einschalten, begrenzt `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (standardmäßig `61440`), wie viel pro Eintrag übertragen wird, und die **Scrub-Regeln** und **Drop-Filter** der Traces unter **Traces → Einstellungen** maskieren oder verwerfen sie, bevor sie gespeichert werden.
+Wir empfehlen, sie ausgeschaltet zu lassen: Die Metriken und die geschwärzten Ereignisse beantworten bereits, wer was mit welchem Modell und mit welcher Annahmequote ausgegeben hat. Die Erfassung von Inhalten verschiebt Prompts, Quellcode und Tool-Ausgaben in einen Telemetriespeicher mit anderen Zugriffsregeln als Ihre Repositorys. Wenn Sie sie für eine Untersuchung einschalten, begrenzt `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (standardmäßig `61440`), wie viel pro Eintrag übertragen wird.
+
+Um sie vor dem Speichern zu maskieren oder zu verwerfen, verwenden Sie die Regeln der Stelle, an der sie ankommen. Ereignisse sind Logs: Für sie gelten die **Scrub-Regeln** und **Drop-Filter** der Logs unter **Protokolle → Einstellungen**. Spans haben ihre eigenen unter **Traces → Einstellungen**: `OTEL_LOG_TOOL_CONTENT` legt seinen Text nur auf Spans ab, und sobald Sie Traces senden, stehen Prompts und Tool-Details sowohl auf Spans als auch in Ereignissen. Eine Regel für das eine berührt das andere nicht: siehe [Sensible Daten bereinigen](/docs/telemetry/drop-filters-and-scrub-rules#sensible-daten-bereinigen).
 
 ## Metriken kommen als Deltas an
 

@@ -2,6 +2,15 @@ import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import Host from "Common/Models/DatabaseModels/Host";
+import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
+import Route from "Common/Types/API/Route";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import AppLink from "../../../Components/AppLink/AppLink";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import React, {
   Fragment,
   FunctionComponent,
@@ -25,6 +34,7 @@ import { keyForHost } from "Common/Utils/Telemetry/EntityKey";
 const HostProfiles: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
 
   const [host, setHost] = useState<Host | null>(null);
@@ -41,6 +51,7 @@ const HostProfiles: FunctionComponent<
         select: {
           hostIdentifier: true,
           name: true,
+          collectionMethod: true,
         },
       });
 
@@ -109,8 +120,41 @@ const HostProfiles: FunctionComponent<
     return <ErrorMessage message="Host not found." />;
   }
 
+  const isAgentless: boolean =
+    host.collectionMethod === HostCollectionMethod.Probe;
+
   return (
     <Fragment>
+      {isAgentless ? (
+        <div className="mb-4">
+          <Alert
+            type={AlertType.INFO}
+            strongTitle="This host is monitored without an agent."
+            title={
+              <span>
+                <TranslatedSentence
+                  template="Continuous eBPF profiling requires running the collector on the host. {{upgradeLink}} while keeping this host's metric history."
+                  slots={{
+                    upgradeLink: (
+                      <AppLink
+                        to={RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,
+                          { modelId },
+                        )}
+                        className="font-medium underline"
+                      >
+                        {translator.translateTemplate(
+                          "Upgrade to the OpenTelemetry Collector",
+                        )}
+                      </AppLink>
+                    ),
+                  }}
+                />
+              </span>
+            }
+          />
+        </div>
+      ) : null}
       {/*
        * Host-level eBPF profiles (no service.name on the batch) are routed
        * to the Host row at ingest, so their primaryEntityId is this host's

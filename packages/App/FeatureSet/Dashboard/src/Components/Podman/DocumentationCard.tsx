@@ -12,6 +12,7 @@ import {
 } from "../../Pages/Podman/Utils/DocumentationMarkdown";
 import { PODMAN_DOCUMENTATION_TRANSLATIONS } from "../../Pages/Podman/Utils/DocumentationTranslations";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { AppVersion } from "Common/UI/Config";
 
 export interface ComponentProps extends SetupGuideFrameProps {
   title: string;
@@ -44,6 +45,8 @@ const PodmanDocumentationCard: FunctionComponent<ComponentProps> = (
           apiKey: context.apiKey,
           method: resolvePodmanInstallMethod(context.option),
           hostName: props.hostName,
+          // The AI agent runs the release this OneUptime runs (#13276).
+          serverVersion: AppVersion,
         });
       }}
       translations={PODMAN_DOCUMENTATION_TRANSLATIONS}

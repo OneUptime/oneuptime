@@ -4,6 +4,7 @@ import StatusPagePreviewLink from "./StatusPagePreviewLink";
 import StatusPageOverviewHero from "./StatusPageOverviewHero";
 import StatusPageFirstStep from "../../../Components/StatusPage/StatusPageFirstStep";
 import { getStatusPageDetailsFormFields } from "../../../Components/StatusPage/StatusPageCreateForm";
+import { CustomDomainCertificate } from "Common/Types/CustomDomain/CustomDomainCertificates";
 import ObjectID from "Common/Types/ObjectID";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -18,7 +19,12 @@ import {
   SetupHealthCheck,
   SetupHealthRecordKind,
 } from "Common/Types/SetupHealth/SetupHealth";
-import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import React, {
+  Fragment,
+  FunctionComponent,
+  ReactElement,
+  useState,
+} from "react";
 
 /*
  * What the status page's Overview says already, so Setup Health's line
@@ -32,10 +38,16 @@ const StatusPageView: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
+  const [domainCertificates, setDomainCertificates] = useState<
+    ReadonlyMap<string, CustomDomainCertificate> | undefined
+  >(undefined);
 
   return (
     <Fragment>
-      <StatusPageOverviewHero statusPageId={modelId} />
+      <StatusPageOverviewHero
+        statusPageId={modelId}
+        domainCertificates={domainCertificates}
+      />
 
       {/*
        * While the page shows no monitors, the one next step comes first:
@@ -54,7 +66,10 @@ const StatusPageView: FunctionComponent<
         saidByThisPage={STATUS_PAGE_OVERVIEW_SAYS}
       />
 
-      <StatusPagePreviewLink modelId={modelId} />
+      <StatusPagePreviewLink
+        modelId={modelId}
+        onCertificatesRead={setDomainCertificates}
+      />
 
       <CardModelDetail<StatusPage>
         name="Status Page > Status Page Details"

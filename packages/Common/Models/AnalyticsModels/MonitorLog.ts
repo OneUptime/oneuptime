@@ -201,8 +201,19 @@ export default class MonitorLog extends AnalyticsBaseModel {
         retentionDateColumn,
       ],
       projections: [],
-      sortKeys: ["projectId", "time", "monitorId"],
-      primaryKeys: ["projectId", "time", "monitorId"],
+      /*
+       * Monitor first (#12229): every read of a monitor's logs - its Logs
+       * tab, its overview - is one monitor, newest first, so the key finds
+       * that monitor's rows and reads only the page's, where (projectId,
+       * time, monitorId) read the project's rows until the page was full,
+       * and every row in retention for a monitor with less than a page of
+       * them. A monitor's checks, written side by side, also compress
+       * several times better. A read across the project's monitors by time
+       * alone, which nothing in the product makes, no longer skips the
+       * rest of a day.
+       */
+      sortKeys: ["projectId", "monitorId", "time"],
+      primaryKeys: ["projectId", "monitorId", "time"],
       partitionKey: "toYYYYMMDD(time)",
       // Shard by monitorId so a monitor's logs co-locate; spreads across shards.
       shardingKey: "cityHash64(monitorId)",

@@ -77,7 +77,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
 import {
   countResourcePartAlertsOn,
-  getResourcePartAlertRecommendations,
+  loadResourcePartAlertRecommendations,
   getResourcePartAlertsToTurnOn,
   loadResourcePartAlertCoverage,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourcePart/ResourcePartAlertCoverage";
@@ -185,20 +185,22 @@ afterEach(() => {
 });
 
 describe("the recommendations that watch a kind of part", () => {
-  test("are the catalog's, in the order the part's page lists them", () => {
+  test("are the catalog's, in the order the part's page lists them", async () => {
     expect(
-      getResourcePartAlertRecommendations({
-        resourceType: MonitorRecommendationResourceType.Proxmox,
-        templateIds: PROXMOX_NODE_ALERT_TEMPLATE_IDS,
-      }).map((recommendation: MonitorRecommendation): string => {
+      (
+        await loadResourcePartAlertRecommendations({
+          resourceType: MonitorRecommendationResourceType.Proxmox,
+          templateIds: PROXMOX_NODE_ALERT_TEMPLATE_IDS,
+        })
+      ).map((recommendation: MonitorRecommendation): string => {
         return recommendation.templateId;
       }),
     ).toEqual(PROXMOX_NODE_ALERT_TEMPLATE_IDS);
   });
 
-  test("an id the catalog does not offer is left out, not drawn blank", () => {
+  test("an id the catalog does not offer is left out, not drawn blank", async () => {
     expect(
-      getResourcePartAlertRecommendations({
+      await loadResourcePartAlertRecommendations({
         resourceType: MonitorRecommendationResourceType.Proxmox,
         templateIds: ["pve-node-offline", "no-such-template"],
       }),
@@ -210,29 +212,31 @@ describe("the recommendations that watch a kind of part", () => {
    * whose images have a disk of their own (#10056): on any other the template
    * reads the root filesystem High Node Disk Usage watches.
    */
-  test("a Kubernetes node lists the image disk alert only when its images have a disk of their own", () => {
+  test("a Kubernetes node lists the image disk alert only when its images have a disk of their own", async () => {
     const NODE_ALERTS: Array<string> = [
       "k8s-high-disk-usage",
       "k8s-node-image-disk-almost-full",
     ];
-    const listed: (hasImageDisk?: boolean) => Array<string> = (
+    const listed: (hasImageDisk?: boolean) => Promise<Array<string>> = async (
       hasImageDisk?: boolean,
-    ): Array<string> => {
-      return getResourcePartAlertRecommendations({
-        resourceType: MonitorRecommendationResourceType.Kubernetes,
-        templateIds: NODE_ALERTS,
-        context:
-          hasImageDisk === undefined
-            ? undefined
-            : { kubernetesHasSeparateImageDisk: hasImageDisk },
-      }).map((recommendation: MonitorRecommendation): string => {
+    ): Promise<Array<string>> => {
+      return (
+        await loadResourcePartAlertRecommendations({
+          resourceType: MonitorRecommendationResourceType.Kubernetes,
+          templateIds: NODE_ALERTS,
+          context:
+            hasImageDisk === undefined
+              ? undefined
+              : { kubernetesHasSeparateImageDisk: hasImageDisk },
+        })
+      ).map((recommendation: MonitorRecommendation): string => {
         return recommendation.templateId;
       });
     };
 
-    expect(listed(true)).toEqual(NODE_ALERTS);
-    expect(listed(false)).toEqual(["k8s-high-disk-usage"]);
-    expect(listed()).toEqual(["k8s-high-disk-usage"]);
+    expect(await listed(true)).toEqual(NODE_ALERTS);
+    expect(await listed(false)).toEqual(["k8s-high-disk-usage"]);
+    expect(await listed()).toEqual(["k8s-high-disk-usage"]);
   });
 });
 

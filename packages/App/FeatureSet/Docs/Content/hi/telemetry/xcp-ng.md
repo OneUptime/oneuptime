@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` Xen Orchestra का `host` या `host:port` है, बिना `https://` के। प्लगइन के सीक्रेट को सिंगल कोट्स में रखें और उसमें हर `$` को `$$` लिखें: कलेक्टर मान को एक बार और पढ़ता है और `$` को किसी वेरिएबल की शुरुआत समझेगा। जिस सीक्रेट में `'` हो उसे सिंगल कोट्स में नहीं रखा जा सकता: इसे इंस्टॉल स्क्रिप्ट को लिखने दें, या Xen Orchestra में दूसरा सीक्रेट चुनें।
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | नहीं | `true` AI एजेंट को बदलावों वाले टोकन के साथ सुधार लागू करने देता है। कोई भी दूसरा मान उसे केवल-पढ़ने वाला रखता है। |
 | `ONEUPTIME_AI_WRITE_TARGETS` | नहीं | वे `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` या `schedule/<uuid>` जिन्हें कोई सुधार छू सकता है, कॉमा से अलग, किसी भी वर्ण-क्रम के लिए `*`। खाली: सभी। |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | नहीं | वही, उसके लिए जिसे OneUptime AI को कभी नहीं बदलना चाहिए, चाहे कोई भी मंज़ूरी दे: वह VM जिसमें AI एजेंट चलता है, और Xen Orchestra का अपना VM। |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | नहीं | AI एजेंट की इमेज का टैग: उस OneUptime की रिलीज़ जिसे वह रिपोर्ट करता है, जिसे इंस्टॉल स्क्रिप्ट लिखती है, ताकि वह अपने OneUptime से कभी आगे न चले। खाली: `release`, सबसे नई रिलीज़। |
 | `LOG_LEVEL` | नहीं | AI एजेंट का लॉग स्तर: `debug`, `info` (डिफ़ॉल्ट), `warn` या `error`। |
 | `COMPOSE_PROFILES` | नहीं | `xcp-ng-ai-agent` AI एजेंट को शुरू करता है। इंस्टॉल स्क्रिप्ट पढ़ने वाला टोकन सेट होने पर इसे लिखती है, और न होने पर हटा देती है। |
 | `XCP_NG_AGENT_CONTAINER_NAME` | नहीं | एजेंट के कंटेनर का नाम। डिफ़ॉल्ट रूप से `oneuptime-xcp-ng-agent`। उसी मशीन पर दूसरे Xen Orchestra के एजेंट को अपना अलग नाम चाहिए: देखें [कई Xen Orchestra पढ़ना](#कई-xen-orchestra-पढ़ना)। अगर आप इसे सेट नहीं करते, तो इंस्टॉल स्क्रिप्ट नए एजेंट का नाम उसके फ़ोल्डर पर रखती है, और स्क्रिप्ट फिर से चलाने पर उसे बनाए रखती है। |
@@ -313,7 +315,7 @@ processors:
 
 ## AI एजेंट
 
-एजेंट की `docker-compose.yml` में **XCP-ng AI एजेंट** भी है, `oneuptime-xcp-ng-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`), `xcp-ng-ai-agent` प्रोफ़ाइल के अंतर्गत। जब OneUptime AI किसी पूल पर किसी घटना या अलर्ट की जाँच करता है, तो वह इसके ज़रिए केवल-पढ़ने वाले `xo-cli` REST कमांड चलाता है, जैसे `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` या `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`, और सिर्फ़ आपकी अनुमति होने पर किसी VM को शुरू करने या किसी स्टोरेज रिपॉजिटरी के PBD को प्लग करने जैसे सुधार लागू करता है। इसमें कोई `xo-cli` बाइनरी नहीं है: हर कमांड Xen Orchestra के REST API की ठीक एक कॉल बनता है, उसी पते पर और उसी `xo-ca.pem` के साथ जिसे कलेक्टर इस्तेमाल करता है। यह OneUptime में पूल के **AI एजेंट** पेज पर दिखता है।
+एजेंट की `docker-compose.yml` में **XCP-ng AI एजेंट** भी है, `oneuptime-xcp-ng-ai-agent` (इमेज `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`), `xcp-ng-ai-agent` प्रोफ़ाइल के अंतर्गत। जब OneUptime AI किसी पूल पर किसी घटना या अलर्ट की जाँच करता है, तो वह इसके ज़रिए केवल-पढ़ने वाले `xo-cli` REST कमांड चलाता है, जैसे `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` या `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`, और सिर्फ़ आपकी अनुमति होने पर किसी VM को शुरू करने या किसी स्टोरेज रिपॉजिटरी के PBD को प्लग करने जैसे सुधार लागू करता है। इसमें कोई `xo-cli` बाइनरी नहीं है: हर कमांड Xen Orchestra के REST API की ठीक एक कॉल बनता है, उसी पते पर और उसी `xo-ca.pem` के साथ जिसे कलेक्टर इस्तेमाल करता है। यह OneUptime में पूल के **AI एजेंट** पेज पर दिखता है।
 
 - **इसे अपना, केवल-पढ़ने वाला टोकन चाहिए।** OpenMetrics सीक्रेट सिर्फ़ मेट्रिक्स पढ़ता है, इसलिए AI एजेंट Xen Orchestra का REST API (Xen Orchestra 6.9 या बाद का) `ONEUPTIME_AI_XO_READ_TOKEN` से पढ़ता है, जो ऐसे Xen Orchestra उपयोगकर्ता का टोकन है जिसके पास बिल्ट-इन **Read only** भूमिका की एक कॉपी हो और कुछ नहीं। इसे सेट करके `install.sh` चलाएँ, या पहली इंस्टॉलेशन के पूछने पर इसे टाइप करें: स्क्रिप्ट Xen Orchestra से पूछती है कि क्या वह टोकन को पहचानता है, उसे मोड-600 वाली `.env` में रखती है, और AI एजेंट शुरू करती है। एजेंट कुछ भी चलाने से पहले, और हर 5 मिनट में, जाँचता है कि टोकन सिर्फ़ पढ़ सकता है: किसी एडमिनिस्ट्रेटर का टोकन, या ऐसा टोकन जिसकी भूमिकाएँ कोई बदलाव करने देती हैं, कुछ नहीं चलाता।
 - **हर AI एजेंट के लिए एक पूल।** `XCP_NG_POOL_ID` वह पूल है जिसे यह सेवा देता है, उसका XAPI UUID जैसा पूल की **सेटिंग्स** उसे दिखाती हैं। खाली छोड़ने पर यह उस एकमात्र पूल को सेवा देता है जिसे इसका टोकन देख सकता है। कई पूल वाले Xen Orchestra के लिए, एजेंट का README दिखाता है कि हर पूल के लिए एक और कैसे चलाएँ। जिस पूल को कोई प्रोब पढ़ता है, उसे XCP-ng एजेंट की ज़रूरत नहीं होती: README यह भी दिखाता है कि उसी `docker-compose.yml` से उसके लिए केवल AI एजेंट कैसे चलाएँ।
@@ -397,7 +399,7 @@ Xen Orchestra को मेट्रिक्स इकट्ठा करने
 :::
 
 :::details कोई पूल डिस्कनेक्टेड है
-जब किसी पूल के लिए 15 मिनट तक कुछ नहीं पढ़ा गया हो, तो OneUptime उसे डिस्कनेक्टेड चिह्नित करता है; OneUptime हर 5 मिनट में जाँचता है, और जिस समय वह खुद डेटा नहीं पा रहा था वह नहीं गिना जाता।
+जब किसी पूल के लिए 15 मिनट तक कुछ नहीं पढ़ा गया हो, तो OneUptime उसे डिस्कनेक्टेड चिह्नित करता है; OneUptime हर 5 मिनट में जाँचता है, और जिस समय वह खुद डेटा नहीं पा रहा था वह नहीं गिना जाता। जिस पूल को कोई [प्रोब](/docs/telemetry/xcp-ng-agentless) हर 5 मिनट से कम बार पढ़ता है, वह लगातार दो रीडिंग न आने पर ही डिस्कनेक्टेड होता है।
 
 1. अगर इस Xen Orchestra के सभी पूल डिस्कनेक्टेड हैं, तो एजेंट जाँचें: एजेंट के फ़ोल्डर में `docker compose ps` और `docker logs oneuptime-xcp-ng-agent`।
 2. अगर केवल एक है, तो Xen Orchestra अब उसकी रिपोर्ट नहीं करता: Xen Orchestra में *Settings → Servers* के अंतर्गत पूल का सर्वर जुड़ा होना चाहिए। पूल के होस्ट, VM और स्टोरेज वैसे ही रहते हैं जैसे Xen Orchestra ने आख़िरी बार उनकी रिपोर्ट की थी।

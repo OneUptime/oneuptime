@@ -125,11 +125,9 @@ describe("knowing the server's refusal", () => {
   });
 
   test("ModelAPI.updateById sends the revision a save was made to, and a 409 comes back as one", async () => {
-    const fetch: jest.SpyInstance = jest
+    const fetch: jest.Spied<typeof DashboardAPI.fetch> = jest
       .spyOn(DashboardAPI, "fetch")
-      .mockResolvedValue(
-        new HTTPResponse(200, {}, {}) as never,
-      ) as unknown as jest.SpyInstance;
+      .mockResolvedValue(new HTTPResponse(200, {}, {}) as never);
     const id: ObjectID = ObjectID.generate();
 
     await ModelAPI.updateById({

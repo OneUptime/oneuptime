@@ -102,7 +102,7 @@ Skabelonerne til advarsler gør det samme arbejde for advarsler. Der er én mind
 | Resolve the alert when its Dynamics 365 case is resolved | Løser advarslen, når dens forbundne sag er løst. | De fem Dynamics 365-indstillinger og et flow eller en webhook til sagers statusændringer |
 | Add Dynamics 365 case notes to the alert as private notes | Kopierer hver note, en agent tilføjer til en forbundet sag, over på advarslen som en privat note. | De fem Dynamics 365-indstillinger og et flow eller en webhook til nye noter |
 
-Ingen af skabelonerne OneUptime → Dynamics 365 sender en hændelse markeret som **Privat hændelse** eller en advarsel markeret som **Privat advarsel** til Dynamics 365: hverken posten, dens tilstand eller dens noter, medmindre du slår det til. Se [Ændr, hvad en skabelon gør](#ændr-hvad-en-skabelon-gør).
+Ingen af skabelonerne OneUptime → Dynamics 365 sender en hændelse markeret som **Privat hændelse** eller en advarsel markeret som **Privat advarsel** til Dynamics 365: hverken posten, dens tilstand eller dens noter. Se [Begrænsninger](#begrænsninger).
 
 **Monitorer udløser selv advarsler, og det kan blive mange.** **Create a Dynamics 365 case when an alert is created** opretter en sag for hver eneste. Medmindre hver advarsel fortjener en sag, så sæt en **Hvis / Ellers**-blok mellem triggeren og resten af arbejdsgangen, f.eks. på `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}`, og forbind kun dens **Ja**-side videre.
 
@@ -185,7 +185,7 @@ Før du stoler på en af dem:
 Hver kørsels **Trin** siger, hvad skabelonen gjorde, så åbn kørslen i **Kørsler** og se, hvordan den sluttede:
 
 - **Udført**: den gjorde sit arbejde, og dens sidste trin nævner sagen, hændelsen eller advarslen.
-- **Udført**, med trinnet **Tjek med JavaScript** på **Nej**: den sprang begivenheden over med vilje, og trinnet siger hvorfor: sagen er ikke forbundet med en post af denne slags, noten kom fra den anden side, posten er privat, eller den nye tilstand lukker ikke sagen.
+- **Udført**, med trinnet **Tjek med JavaScript** på **Nej**: den sprang begivenheden over med vilje, og trinnet siger hvorfor: sagen er ikke forbundet med en post af denne slags, noten kom fra den anden side, eller den nye tilstand lukker ikke sagen.
 - **Fejl**: et trin mislykkedes, og dets post under **Trin** siger hvorfor. Ved et Dynamics 365-kald indeholder den Dynamics 365's svar.
 - **Fejl** ved `link-case-1`: en skabelon, der opretter en post ud fra en sag, oprettede den, men Dynamics 365 tog ikke imod forbindelsen, så de andre skabeloner kan ikke finde den endnu. Skriv forbindelsen i sagens kolonne i hånden.
 
@@ -226,7 +226,6 @@ Behold markørerne, når du redigerer skabelonerne. De er konstanterne `FROM_ONE
 
 | Konstant | Skabelon og blok | Hvad den styrer |
 | --- | --- | --- |
-| `SYNC_PRIVATE_INCIDENTS`, `SYNC_PRIVATE_ALERTS` | Hver skabelon OneUptime → Dynamics 365 — `prepare-case-1`, `plan-case-1`, `build-note-1` | `false` holder private poster ude af Dynamics 365: der oprettes ingen sag for dem, deres sag ændres ikke, og deres noter tilføjes ikke. Sæt den til `true` i hver skabelon, der skal sende dem. |
 | `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Opret en Dynamics 365-sag — `prepare-case-1` | Projektets alvorligheder fordeles over sagsprioriteterne efter deres rækkefølge: den mest alvorlige opretter en High-sag (`1`), den mindst alvorlige en Low-sag (`3`), og dem imellem Normal-sager (`2`). Angiv en alvorlighed ved navn, med små bogstaver, for selv at vælge dens prioritet, f.eks. `{ 'major incident': 1 }`. `DEFAULT_PRIORITY` (`2`) gælder for en alvorlighed, som projektets liste ikke har, eller et projekt med kun én. |
 | `CASE_ORIGIN`, `CASE_TYPE` | Opret en Dynamics 365-sag — `prepare-case-1` | Den nye sags `caseorigincode` (`3`, Web) og `casetypecode` (`2`, Problem). For at sætte en anden kolonne tilføjer du den til `CASE` i samme script under dens logiske navn. |
 | `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Opret en Dynamics 365-sag — `prepare-case-1` | Tabellen Cases egne grænser, 200 og 2000 tegn. Beskrivelsen beholder linket tilbage til OneUptime, uanset hvor meget der skæres væk. Hæv dem, hvis din tabel Case tillader mere. |
@@ -248,7 +247,7 @@ Tilstands- og statusnavne, der bruges som nøgler, skal staves præcis, som de h
 - **Poster og sager går aldrig baglæns.** At genåbne en sag ændrer intet i OneUptime, og en løst post genåbnes aldrig. En sag, der allerede er løst eller annulleret, genåbnes aldrig for at blive lukket igen.
 - **Noter og beskrivelser er almindelig tekst.** En note skrevet i Dynamics 365's editor til formateret tekst kommer ind i OneUptime som den tekst, den viser, og det samme gør en sagsbeskrivelse, der er skrevet i editoren eller hentet fra en e-mail: afsnit og linjeskift bevares, mens formatering, billeder og e-mailens egne typografier forsvinder. En OneUptime-note kommer frem i Dynamics 365 som sine rå tegn, Markdown og det hele. Tekst fra Dynamics 365 — en sags titel og beskrivelse, en note, navnene på statusser, prioriteter, kunder og personer — læses præcis, som den blev skrevet: et billede, et link, HTML, et diagram eller en chatomtale som `<!channel>`, der er skrevet i den, vises som sine tegn og gør intet, fordi en usynlig word joiner sættes efter det tegn, der ville starte det. En kopi af teksten beholder word joineren. En arbejdsgang beholder de scripts, den blev oprettet med, så en arbejdsgang oprettet ud fra en ældre version af en skabelon skriver tekst, som den version gjorde: opret det igen ud fra skabelonen for at få dette. Vedhæftede filer bliver i Dynamics 365; noten i OneUptime nævner filen.
 - **Redigerede noter kopieres ikke**, kun nye, medmindre du tilføjer `'Update'` til `MESSAGES`.
-- **Private hændelser og advarsler bliver i OneUptime**, men skabelonerne Dynamics 365 → OneUptime kontrollerer det ikke: noter og statusændringer på en forbundet sag når stadig en privat post.
+- **Private hændelser og advarsler bliver i OneUptime.** Ingen arbejdsgang [starter på en](/docs/workflows/configuration#hvad-arbejdsgangstrin-må-gøre), så intet af den går til Dynamics 365, og **Kørsler** viser ingen kørsel for den. Noter og statusændringer på en forbundet sag når heller ikke en privat post.
 - **Hver sag får en post.** Medmindre du filtrerer flowet eller sætter `ONLY_PRIORITIES`, opretter skabelonerne, der opretter en post ud fra en sag, en hændelse eller advarsel for hver ny sag, de får sendt. I et travlt kundeservicemiljø er det mange.
 - **Den samme begivenhed kan komme to gange.** En Dataverse-webhook prøver igen én gang, når OneUptime svarer `502`, `503` eller `504`. En gentaget **Create**, der kommer, efter at den første kørsel har forbundet sagen, lades være. En, der kommer, mens den første kørsel stadig er i gang, kan oprette en ekstra post.
 

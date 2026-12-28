@@ -63,7 +63,8 @@ const WAIT_TIMEOUT: number = 10000;
 const READY: TelemetryAiReadinessJSON = {
   lane: TelemetryAiLane.Profile,
   isAiEnabled: true,
-  isLaneOn: true,
+  isInsightsOn: true,
+  isFixOn: true,
   connectedRepositoryCount: 2,
   blocker: null,
   automaticFixesToday: 1,
@@ -121,25 +122,33 @@ afterEach(() => {
 
 /*
  * As TelemetryAiSettingsPage draws it: the page reads the readiness, and
- * hands the lines to the switches card only while they apply. `isLaneOn`
+ * hands the lines to the switches card only while they apply. `isInsightsOn`
+ * and `isFixOn`
  * is where the lane's switch stands on the screen, when the test says.
  */
-function Harness(props: { isLaneOn?: boolean | undefined }): ReactElement {
+function Harness(props: {
+  isInsightsOn?: boolean | undefined;
+  isFixOn?: boolean | undefined;
+}): ReactElement {
   const state: TelemetryAiReadinessState = useTelemetryAiReadiness(
     TelemetryAiLane.Profile,
   );
 
-  return isTelemetryAiReadinessShown(state, props.isLaneOn) ? (
+  return isTelemetryAiReadinessShown(
+    state,
+    props.isInsightsOn,
+    props.isFixOn,
+  ) ? (
     <TelemetryAiReadiness state={state} />
   ) : (
     <></>
   );
 }
 
-function renderReadiness(isLaneOn?: boolean): void {
+function renderReadiness(isInsightsOn?: boolean, isFixOn?: boolean): void {
   render(
     <MemoryRouter>
-      <Harness isLaneOn={isLaneOn} />
+      <Harness isInsightsOn={isInsightsOn} isFixOn={isFixOn} />
     </MemoryRouter>,
   );
 }
@@ -265,8 +274,8 @@ describe("the Profiler's pull request readiness", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("nothing while the lane's switch is off: nothing is looked for, so nothing is opened", async () => {
-    answers = [{ ...READY, isLaneOn: false }];
+  test("nothing while fixing is off (even with insights on) or insights is off", async () => {
+    answers = [{ ...READY, isInsightsOn: true, isFixOn: false }];
     renderReadiness();
 
     await settle();
@@ -275,10 +284,20 @@ describe("the Profiler's pull request readiness", () => {
     expect(
       screen.queryByTestId(TELEMETRY_AI_TEST_IDS.readiness),
     ).not.toBeInTheDocument();
+
+    cleanup();
+    answers = [{ ...READY, isInsightsOn: false, isFixOn: false }];
+    renderReadiness();
+
+    await settle();
+
+    expect(
+      screen.queryByTestId(TELEMETRY_AI_TEST_IDS.readiness),
+    ).not.toBeInTheDocument();
   });
 
-  test("the switch's place on the screen wins over the last read: off hides it at once, on shows it", async () => {
-    renderReadiness(false);
+  test("the switches' places on the screen win over the last read: off hides it at once, both on shows it", async () => {
+    renderReadiness(true, false);
 
     await settle();
 
@@ -287,8 +306,8 @@ describe("the Profiler's pull request readiness", () => {
     ).not.toBeInTheDocument();
 
     cleanup();
-    answers = [{ ...READY, isLaneOn: false }];
-    renderReadiness(true);
+    answers = [{ ...READY, isInsightsOn: false, isFixOn: false }];
+    renderReadiness(true, true);
 
     expect(
       await screen.findByTestId(
@@ -341,6 +360,15 @@ describe("the Profiler's pull request readiness", () => {
       announceModelSwitchSaved({
         modelType: Project,
         modelId: new ObjectID(PROJECT_ID),
+        column: "enableProfileInsights",
+        value: true,
+      });
+    });
+
+    await act(async () => {
+      announceModelSwitchSaved({
+        modelType: Project,
+        modelId: new ObjectID(PROJECT_ID),
         column: "enableAutomaticProfileRemediation",
         value: true,
       });
@@ -351,12 +379,12 @@ describe("the Profiler's pull request readiness", () => {
       {},
       { timeout: WAIT_TIMEOUT },
     );
-    expect(readinessRequests()).toHaveLength(3);
+    expect(readinessRequests()).toHaveLength(4);
   });
 });
 
 describe("isTelemetryAiReadinessShown: whether there is anything to say", () => {
-  test("only once read, and only while Enable AI and the lane's switch are on", () => {
+  test("only once read, and only while Enable AI, insights and fixing are all on", () => {
     expect(
       isTelemetryAiReadinessShown({ readiness: null, hasFailed: false }),
     ).toBe(false);
@@ -371,44 +399,78 @@ describe("isTelemetryAiReadinessShown: whether there is anything to say", () => 
     ).toBe(false);
     expect(
       isTelemetryAiReadinessShown({
-        readiness: { ...READY, isLaneOn: false },
+        readiness: { ...READY, isInsightsOn: true, isFixOn: false },
+        hasFailed: false,
+      }),
+    ).toBe(false);
+    expect(
+      isTelemetryAiReadinessShown({
+        readiness: { ...READY, isInsightsOn: false, isFixOn: true },
         hasFailed: false,
       }),
     ).toBe(false);
   });
 
-  test("where the switch stands on the screen decides before the next read", () => {
+  test("where the switches stand on the screen decides before the next read", () => {
     expect(
       isTelemetryAiReadinessShown(
         { readiness: READY, hasFailed: false },
+        true,
         false,
       ),
     ).toBe(false);
     expect(
       isTelemetryAiReadinessShown(
-        { readiness: { ...READY, isLaneOn: false }, hasFailed: false },
+        { readiness: READY, hasFailed: false },
+        false,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      isTelemetryAiReadinessShown(
+        {
+          readiness: { ...READY, isInsightsOn: false, isFixOn: false },
+          hasFailed: false,
+        },
+        true,
         true,
       ),
     ).toBe(true);
     // Not yet read: the last answer decides.
     expect(
-      isTelemetryAiReadinessShown({ readiness: READY, hasFailed: false }, null),
+      isTelemetryAiReadinessShown(
+        { readiness: READY, hasFailed: false },
+        null,
+        null,
+      ),
     ).toBe(true);
-    // Enable AI off is never overruled by the lane's switch.
+    // Enable AI off is never overruled by the lane's switches.
     expect(
       isTelemetryAiReadinessShown(
         { readiness: { ...READY, isAiEnabled: false }, hasFailed: false },
+        true,
         true,
       ),
     ).toBe(false);
   });
 
-  test("a failed first read says so, unless the switch is off", () => {
+  test("a failed first read says so, unless either switch is off", () => {
     expect(
       isTelemetryAiReadinessShown({ readiness: null, hasFailed: true }),
     ).toBe(true);
     expect(
-      isTelemetryAiReadinessShown({ readiness: null, hasFailed: true }, false),
+      isTelemetryAiReadinessShown(
+        { readiness: null, hasFailed: true },
+        true,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isTelemetryAiReadinessShown(
+        { readiness: null, hasFailed: true },
+        false,
+        true,
+      ),
     ).toBe(false);
   });
 });

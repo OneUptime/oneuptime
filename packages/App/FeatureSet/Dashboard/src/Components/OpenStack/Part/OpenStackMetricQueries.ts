@@ -40,7 +40,6 @@ export function getOpenStackMetricQuery(data: {
         aggegationType: AggregationType.Max,
         aggregateBy: {},
       },
-      groupBy: { attributes: true },
     },
     yAxisValueFormatter: data.format,
     transformValue: data.transformValue,

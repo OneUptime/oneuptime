@@ -13,6 +13,11 @@
  */
 
 import { toLikePattern } from "Common/Types/BaseDatabase/WildcardPattern";
+import {
+  addToOwnList,
+  readOwnValue,
+  writeOwnValue,
+} from "Common/Utils/LookupTable";
 import escapeRegExp from "Common/Utils/RegExpEscape";
 import {
   SearchQueryValue,
@@ -21,6 +26,7 @@ import {
   SearchValueOperator,
   SearchValuePredicate,
   compileAttributeChipValues,
+  joinAttributeConditions,
   parseSearchQuery,
   parseSearchValue,
   predicateToQueryValue,
@@ -327,36 +333,27 @@ const buildNameFilter: BuildNameFilterFunction = (
 type AssignAttributeFunction = (
   target: MetricsAttributeFilters,
   key: string,
-  value: SearchQueryValue,
+  value: MetricsAttributeFilterValue,
 ) => void;
 
 /*
  * Two filters on one key AND together rather than the second overwriting the
- * first — `@k:a* @k:*b` is "starts with a and ends with b". The analytics
+ * first: `@k:a* @k:*b` is "starts with a and ends with b". The analytics
  * compiler accepts an array of operators on a map sub-key and compiles each
- * one; a bare string cannot join such an array, so the first wins in that
- * case (a plain equality already pins the value to one string, and a second
- * one could only contradict it).
+ * one (joinAttributeConditions). Any name can be typed, so only a filter that
+ * the map holds itself is the first one.
  */
 const assignAttribute: AssignAttributeFunction = (
   target: MetricsAttributeFilters,
   key: string,
-  value: SearchQueryValue,
+  value: MetricsAttributeFilterValue,
 ): void => {
-  const existing: MetricsAttributeFilterValue | undefined = target[key];
+  const joined: MetricsAttributeFilterValue | undefined =
+    joinAttributeConditions(readOwnValue(target, key), value);
 
-  if (existing === undefined) {
-    target[key] = value;
-    return;
+  if (joined !== undefined) {
+    writeOwnValue(target, key, joined);
   }
-
-  if (typeof existing === "string" || typeof value === "string") {
-    return;
-  }
-
-  target[key] = Array.isArray(existing)
-    ? [...existing, value]
-    : [existing, value];
 };
 
 /**
@@ -474,7 +471,8 @@ export interface MergeMetricsAttributeFiltersInput {
 
 /**
  * Merge the three sources of attribute filters into the one map the queries
- * take.
+ * take. A chip applies beside what is typed for its attribute, and both beside
+ * the page's pinned scope: they narrow the page and never leave it.
  *
  * Chip values are compiled with the shared grammar, exactly as the typed
  * search string is, so `@platform.team:a*` means the same thing whether it is
@@ -493,15 +491,11 @@ export function mergeMetricsAttributeFilters(
       continue;
     }
 
-    const key: string = chip.facetKey.substring(ATTRIBUTE_FACET_PREFIX.length);
-    const existing: Array<string> | undefined = chipValuesByKey[key];
-
-    if (existing) {
-      existing.push(chip.value);
-      continue;
-    }
-
-    chipValuesByKey[key] = [chip.value];
+    addToOwnList(
+      chipValuesByKey,
+      chip.facetKey.substring(ATTRIBUTE_FACET_PREFIX.length),
+      chip.value,
+    );
   }
 
   for (const [key, values] of Object.entries(chipValuesByKey)) {
@@ -509,13 +503,13 @@ export function mergeMetricsAttributeFilters(
       compileAttributeChipValues(values);
 
     if (compiled !== undefined) {
-      merged[key] = compiled;
+      assignAttribute(merged, key, compiled);
     }
   }
 
   for (const [key, value] of Object.entries(input.pinned || {})) {
     if (value) {
-      merged[key] = value;
+      assignAttribute(merged, key, value);
     }
   }
 

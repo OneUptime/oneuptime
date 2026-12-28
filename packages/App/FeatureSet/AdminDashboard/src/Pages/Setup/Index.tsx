@@ -60,7 +60,12 @@ const SetupPage: FunctionComponent = (): ReactElement => {
           onAnswer={checklist.setAnswer}
         />
       ) : (
-        <ErrorMessage message={t(SERVER_SETUP_PAGE_LOAD_ERROR)} />
+        <ErrorMessage
+          message={t(SERVER_SETUP_PAGE_LOAD_ERROR)}
+          onRefreshClick={() => {
+            void checklist.reload();
+          }}
+        />
       )}
     </Page>
   );

@@ -351,7 +351,7 @@ describe("Resolve on an alert", () => {
         eventNumber="ALT-7"
         title={TITLE}
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
       />,
     );
 
@@ -497,7 +497,7 @@ describe("Resolve on an incident", () => {
         eventNumber="INC-42"
         title={TITLE}
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
         isPrivate={isPrivate}
         notifyStatusPageSubscribersByDefault={true}
       />,
@@ -570,7 +570,7 @@ describe("Resolve on an incident", () => {
         eventNumber="INC-42"
         title={TITLE}
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
         notifyStatusPageSubscribersByDefault={true}
       />,
     );

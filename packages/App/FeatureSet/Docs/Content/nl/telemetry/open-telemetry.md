@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -373,9 +371,9 @@ Voor continue profilering sturen de meeste profilers naar het Pyroscope-compatib
 
 OneUptime biedt OTLP/gRPC aan op dezelfde host als de webapp, op poort 443 via TLS. Stel `OTEL_EXPORTER_OTLP_PROTOCOL` in op `grpc` en `OTEL_EXPORTER_OTLP_ENDPOINT` op `https://oneuptime.com:443`, en stuur dezelfde header `x-oneuptime-token`. Gebruik in een collector de exporter `otlp` met `endpoint: oneuptime.com:443` en dezelfde `headers`.
 
-Bij een zelf gehoste installatie bereikt gRPC OneUptime alleen via HTTPS: een onversleutelde HTTP-verbinding (h2c) wordt geweigerd. Wordt je instantie via gewoon HTTP aangeboden, gebruik dan OTLP/HTTP.
+Een zelf gehoste installatie neemt OTLP/gRPC aan via TLS op poort 443 wanneer ze zelf HTTPS aanbiedt, en zonder TLS op poort 4317, de standaard van OpenTelemetry: stel `OTEL_EXPORTER_OTLP_ENDPOINT` in op `http://your-oneuptime-host:4317`, waarvan `http://` TLS uitzet, of stel in de `otlp`-exporter van een collector `tls.insecure: true` in. Op poort 443 wordt een onversleutelde HTTP-verbinding (h2c) geweigerd. Op Docker Compose publiceert `ONEUPTIME_OTLP_GRPC_PORT` poort 4317 (zie [OTLP via gRPC versturen](/docs/installation/docker-compose#otlp-via-grpc-versturen)), en op Kubernetes `nginx.ports.otlpGrpc` van de Helm-chart.
 
-Twee instellingen van een sleutel gelden alleen voor OTLP/HTTP: de **Limiet voor verzoeken per minuut** en de **Vastgezette servicenaam**. Via gRPC verstuurde gegevens houden de `service.name` waarmee ze zijn verstuurd, en tellen niet mee voor de limiet.
+Eén instelling van een sleutel geldt alleen voor OTLP/HTTP: de **Vastgezette servicenaam**. Via gRPC verstuurde gegevens houden de `service.name` waarmee ze zijn verstuurd.
 
 ### Antwoorden
 
@@ -390,7 +388,7 @@ OneUptime beantwoordt een export zodra de gegevens in de wachtrij staan, en de g
 | `415` | — | Niet-ondersteunde `Content-Encoding`. | Gebruik `gzip`, `deflate` of `zstd`, of geen compressie. |
 | `422` | `PERMISSION_DENIED` | De sleutel is uitgeschakeld, of het is een browsersleutel die buiten zijn toegestane origins wordt gebruikt. | Schakel de sleutel weer in, of stuur met een serversleutel. |
 | `429` | `RESOURCE_EXHAUSTED` | De **Limiet voor verzoeken per minuut** van de sleutel is bereikt. | In eerste instantie niets: exporters proberen het opnieuw na de `Retry-After`-tijd. Verhoog de limiet als het blijft gebeuren. |
-| `503` | `UNAVAILABLE` | OneUptime is aan het opstarten, of de ingestiewachtrij is niet beschikbaar. | Niets: OTLP-exporters herhalen een `503` uit zichzelf. |
+| `503` | `UNAVAILABLE` | OneUptime is aan het opstarten, of de ingestiewachtrij is niet beschikbaar. | Niets: OTLP-exporters herhalen een `503` uit zichzelf, na de tijd van `Retry-After` (5 seconden). |
 
 `401`, `402`, `413`, `415` en `422` zijn permanente fouten voor OTLP-exporters: de exporter laat de batch vallen en logt de fout in plaats van het opnieuw te proberen.
 
@@ -409,7 +407,7 @@ De pagina van elke sleutel, onder **Projectinstellingen → Telemetrie & APM →
 | **Vastgezette servicenaam** | Indien ingesteld, vervangt `service.name` bij alles wat met deze sleutel via OTLP/HTTP wordt gestuurd. |
 | **Ingeschakeld** | Zet dit uit om met de sleutel gestuurde gegevens meteen niet meer te accepteren, zonder hem te verwijderen. |
 | **Verloopt om** | Na deze datum wordt de sleutel geweigerd. Leeg betekent dat hij nooit verloopt. |
-| **Limiet voor verzoeken per minuut** | Het maximale aantal OTLP/HTTP-verzoeken per minuut dat met de sleutel wordt geaccepteerd, over alle clients die hem gebruiken. Leeg betekent geen limiet bij een serversleutel, en 6.000 bij een browsersleutel. |
+| **Limiet voor verzoeken per minuut** | Het maximale aantal OTLP-verzoeken per minuut dat met de sleutel wordt geaccepteerd, over alle clients die hem gebruiken. Leeg betekent geen limiet bij een serversleutel, en 6.000 bij een browsersleutel. |
 | **Laatst gebruikt op** | Wanneer voor het laatst gegevens met de sleutel zijn geaccepteerd. Gebruik dit om sleutels te vinden die je veilig kunt roteren of verwijderen. |
 
 **Geheime sleutel opnieuw instellen** op de pagina van de sleutel vervangt het geheim. Elke applicatie en collector die met het oude stuurt, wordt geweigerd tot je hem bijwerkt. Voor browsersleutels, het veilig vervangen van een sleutel en wat elke weigering betekent, zie [Ingestiesleutels](/docs/telemetry/ingestion-keys).
@@ -437,6 +435,23 @@ Het doorzoeken van de body past bij platte-tekstlogs zoals ruwe stdout, journald
 
 Detectie staat standaard aan. Bij een zelf gehoste installatie zet je hem uit door `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` in te stellen op de service `app` — en ook op de `worker` als je de aparte worker van de Helm-chart draait.
 
+## Lopende totalen en delta's
+
+Een OpenTelemetry-SDK verstuurt tellers en histogrammen als lopende totalen, tenzij je iets anders instelt: elke export bevat alles sinds je proces is gestart. Met deze variabele bevat elke export wat er sinds de vorige is gebeurd, een delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime leest beide. Het verschil zit in wat een grafiek en een [metrics-monitor](/docs/monitor/metrics-monitor) je kunnen vertellen:
+
+| Metriek | Als lopende totalen | Als delta's |
+| --- | --- | --- |
+| Een histogram, zoals de duur van een verzoek | Het gemiddelde, het aantal en de percentielen van een tijdsbereik zijn die van wat erin is gemeten. De laagste en de hoogste waarde worden uit de buckets gelezen. | Hetzelfde, met de exacte laagste en hoogste waarde. |
+| Een teller, zoals geplaatste bestellingen | Een grafiek toont het totaal sinds de start. **Omzetten naar snelheid per seconde** in de [Metriekverkenner](/docs/telemetry/metrics-explorer) laat zien hoe snel het groeit. | **Sum** is hoeveel het er waren in elke stap van de grafiek. |
+
+Een webpagina kan het best delta's versturen, zoals in [Browserconfiguratie](/docs/rum/browser-setup#logs-en-metrieken-toevoegen), omdat het tabblad tussen twee exports urenlang kan slapen. Houd lopende totalen aan wanneer je collector de metrics ook naar Prometheus stuurt, dat ze zo verwacht.
+
 ## Problemen oplossen
 
 :::details Er verschijnen geen gegevens en de exporter logt `401`
@@ -460,7 +475,7 @@ De SDK exporteert waarschijnlijk via gRPC naar een HTTP-endpoint, of naar `local
 :::
 
 :::details De collector logt `Exporting failed` met `413`
-Een batch is groter dan de groottelimiet. Verklein de batches, bijvoorbeeld met `send_batch_max_size: 1000` op de processor `batch`. Als je zelf host achter je eigen proxy, controleer dan ook de body-limiet van die proxy.
+Een batch is groter dan de groottelimiet. Verklein de batches, bijvoorbeeld met `max_size: 1000` onder `sending_queue.batch` op de exporter. Als je zelf host achter je eigen proxy, controleer dan ook de body-limiet van die proxy.
 :::
 
 :::details Gegevens komen binnen onder de verkeerde service, of onder "Onbekende service"
@@ -472,6 +487,6 @@ De service komt uit het resource-attribuut `service.name`. Stel `OTEL_SERVICE_NA
 :::cards
 - [Zoeksyntaxis](/docs/telemetry/search-syntax): Logs, traces, metrics en uitzonderingen filteren in de explorers.
 - [Logpipelines](/docs/telemetry/log-pipelines): Logs parsen en verrijken zodra ze binnenkomen.
-- [Logmonitor](/docs/monitor/logs-monitor): Een melding krijgen wanneer overeenkomende logs verschijnen.
+- [Logmonitor](/docs/monitor/logs-monitor): Een waarschuwing krijgen wanneer overeenkomende logs verschijnen.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Hostmetrics en logbestanden met een collector verzamelen.
 :::

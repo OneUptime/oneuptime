@@ -22,11 +22,11 @@ import Typeof from "Common/Types/Typeof";
 /*
  * Convert a datetime-local input value (a wall clock in the current timezone)
  * into the instant to STORE, reinterpreting the entered wall-clock in the
- * schedule timezone. When no timezone is given, the entered instant is kept.
+ * zone the schedule pages in (getPagedTimezone).
  */
 export function wallClockInputToStoredInstant(
   value: Date | string,
-  timezone?: string | undefined,
+  timezone: string,
 ): Date {
   let date: Date = OneUptimeDate.getCurrentDate();
 
@@ -38,9 +38,7 @@ export function wallClockInputToStoredInstant(
     date = OneUptimeDate.fromString(value as string);
   }
 
-  return timezone
-    ? OneUptimeDate.getInstantFromLocalWallClockInTimezone(date, timezone)
-    : date;
+  return OneUptimeDate.getInstantFromLocalWallClockInTimezone(date, timezone);
 }
 
 /*
@@ -50,15 +48,14 @@ export function wallClockInputToStoredInstant(
  */
 export function storedInstantToWallClockInput(
   stored: Date | string | undefined | null,
-  timezone?: string | undefined,
+  timezone: string,
 ): Date | undefined {
   if (stored === undefined || stored === null || (stored as any) === "") {
     return undefined;
   }
 
-  const instant: Date = OneUptimeDate.fromString(stored as any);
-
-  return timezone
-    ? OneUptimeDate.getLocalDateFromWallClockInTimezone(instant, timezone)
-    : instant;
+  return OneUptimeDate.getLocalDateFromWallClockInTimezone(
+    OneUptimeDate.fromString(stored as any),
+    timezone,
+  );
 }

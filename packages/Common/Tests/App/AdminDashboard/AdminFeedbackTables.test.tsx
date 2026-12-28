@@ -277,8 +277,8 @@ describe("Admin Dashboard > Feedback > By Question", () => {
     expect(setup[0]).toContain("Guided setup");
     // Answers.
     expect(setup[1]).toBe("1");
-    // How It Went: the setup's average.
-    expect(setup[2]).toBe("Average 5 of 5, 0 found it hard");
+    // How It Went: the setup's score pill and average.
+    expect(setup[2]).toContain("Average 5 of 5, 0 found it hard");
     // With Words.
     expect(setup[3]).toBe("1");
 
@@ -328,7 +328,7 @@ describe("Admin Dashboard > Feedback > By Question", () => {
 });
 
 describe("Admin Dashboard > Feedback > What People Said", () => {
-  test("draws each answer's when, about, answer, words, page and version", async () => {
+  test("draws each answer's about, answer, words, readable page, when and version", async () => {
     await renderPage();
     await waitForRows(LIST_TABLE, 2);
 
@@ -338,21 +338,23 @@ describe("Admin Dashboard > Feedback > What People Said", () => {
       Array<string>,
     ];
 
-    // When: a date, never an empty cell or the page's dash.
-    expect(setup[0]).toMatch(/\d/);
-    expect(setup[1]).toContain("Know when my website or API is down");
-    expect(setup[1]).toContain("Guided setup");
-    expect(setup[2]).toBe("5 of 5");
-    expect(setup[3]).toBe("The test page made it obvious that it worked.");
-    expect(setup[4]).toBe("/dashboard/:projectId/monitors/setup");
-    expect(setup[5]).toBe("14.0.111");
+    expect(setup[0]).toContain("Know when my website or API is down");
+    expect(setup[0]).toContain("Guided setup");
+    expect(setup[1]).toBe("5 of 5");
+    expect(setup[2]).toBe("The test page made it obvious that it worked.");
+    expect(setup[3]).toContain("Monitors");
+    expect(setup[3]).toContain("/monitors/setup");
+    // When + Version paired together.
+    expect(setup[4]).toMatch(/\d/);
+    expect(setup[4]).toContain("14.0.111");
 
-    expect(general[0]).toMatch(/\d/);
-    expect(general[1]).toContain("help_menu");
-    expect(general[1]).toContain("Give feedback");
-    expect(general[3]).toBe("I could not find where to add a second probe.");
-    expect(general[4]).toBe("/dashboard/:projectId/monitors");
-    expect(general[5]).toBe("14.0.111");
+    expect(general[0]).toContain("help_menu");
+    expect(general[0]).toContain("Give feedback");
+    expect(general[2]).toBe("I could not find where to add a second probe.");
+    expect(general[3]).toContain("Monitors");
+    expect(general[3]).toContain("/monitors");
+    expect(general[4]).toMatch(/\d/);
+    expect(general[4]).toContain("14.0.111");
   });
 
   test("the words are drawn in their own element", async () => {
@@ -379,9 +381,10 @@ describe("Admin Dashboard > Feedback > What People Said", () => {
 
     const explanation: Array<string> = rowsOf(LIST_TABLE)[0] as Array<string>;
 
-    expect(explanation[1]).toContain("How OneUptime works");
-    expect(explanation[2]).toBe("Not clear");
-    expect(explanation[4]).toBe("/dashboard/:projectId/home");
+    expect(explanation[0]).toContain("How OneUptime works");
+    expect(explanation[1]).toBe("Not clear");
+    expect(explanation[3]).toContain("Home");
+    expect(explanation[3]).toContain("/home");
 
     const row: HTMLElement = tableBody(LIST_TABLE).querySelector(
       "tr",
@@ -391,7 +394,7 @@ describe("Admin Dashboard > Feedback > What People Said", () => {
       within(row).queryByTestId("admin-feedback-details"),
     ).not.toBeInTheDocument();
     expect(
-      (row.querySelectorAll("td")[3] as HTMLElement).querySelector(
+      (row.querySelectorAll("td")[2] as HTMLElement).querySelector(
         '[data-testid="table-empty-value"]',
       ),
     ).not.toBeNull();
@@ -439,7 +442,7 @@ describe("Admin Dashboard > Feedback > What People Said", () => {
     });
     await waitForRows(LIST_TABLE, 1);
 
-    expect((rowsOf(LIST_TABLE)[0] as Array<string>)[2]).toBe("5 of 5");
+    expect((rowsOf(LIST_TABLE)[0] as Array<string>)[1]).toBe("5 of 5");
   });
 });
 
@@ -481,11 +484,10 @@ describe("Admin Dashboard > Feedback: a cell with nothing to say", () => {
     await waitForRows(LIST_TABLE, 1);
 
     expect(quietDashColumns(LIST_TABLE, 0)).toEqual([
-      "When",
       "Answer",
       "What They Wrote",
       "Page",
-      "Version",
+      "When",
     ]);
     // Every empty cell says so the one way.
     expect(
@@ -496,7 +498,7 @@ describe("Admin Dashboard > Feedback: a cell with nothing to say", () => {
       ),
     ).toHaveLength(0);
     // About still names where Give feedback was opened.
-    expect((rowsOf(LIST_TABLE)[0] as Array<string>)[1]).toContain(
+    expect((rowsOf(LIST_TABLE)[0] as Array<string>)[0]).toContain(
       "Give feedback",
     );
   });
@@ -574,7 +576,7 @@ describe("Admin Dashboard > Feedback on a phone", () => {
     ).toEqual(["Question", "Answers", "How It Went"]);
     expect(setup[0]?.[1]).toContain("Know when my website or API is down");
     expect(setup[1]?.[1]).toBe("1");
-    expect(setup[2]?.[1]).toBe("Average 5 of 5, 0 found it hard");
+    expect(setup[2]?.[1]).toContain("Average 5 of 5, 0 found it hard");
 
     // Give feedback has no result: the card leaves the field out.
     expect(
@@ -595,16 +597,16 @@ describe("Admin Dashboard > Feedback on a phone", () => {
       [string, string]
     >;
 
-    // Page and Version are left off a phone's card (hideOnMobile).
+    // Page is left off a phone's card (hideOnMobile); About comes first.
     expect(
       setup.map(([name]: [string, string]): string => {
         return name;
       }),
-    ).toEqual(["When", "About", "Answer", "What They Wrote"]);
-    expect(setup[0]?.[1]).toMatch(/\d/);
-    expect(setup[1]?.[1]).toContain("Know when my website or API is down");
-    expect(setup[2]?.[1]).toBe("5 of 5");
-    expect(setup[3]?.[1]).toBe("The test page made it obvious that it worked.");
+    ).toEqual(["About", "Answer", "What They Wrote", "When"]);
+    expect(setup[0]?.[1]).toContain("Know when my website or API is down");
+    expect(setup[1]?.[1]).toBe("5 of 5");
+    expect(setup[2]?.[1]).toBe("The test page made it obvious that it worked.");
+    expect(setup[3]?.[1]).toMatch(/\d/);
   });
 });
 

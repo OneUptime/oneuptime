@@ -126,10 +126,12 @@ describe("the job that records them", () => {
     const names = job.steps.map((step) => {
       return step.name;
     });
-    expect(names.indexOf("Make every name one an artifact can hold")).toBeLessThan(
-      names.indexOf("Upload the recordings"),
-    );
-    expect(names.indexOf("Make every name one an artifact can hold")).toBeGreaterThan(0);
+    expect(
+      names.indexOf("Make every name one an artifact can hold"),
+    ).toBeLessThan(names.indexOf("Upload the recordings"));
+    expect(
+      names.indexOf("Make every name one an artifact can hold"),
+    ).toBeGreaterThan(0);
     for (const name of [
       "Stop the agent and keep what it exported",
       "Make every name one an artifact can hold",
@@ -156,19 +158,20 @@ describe("the job that records them", () => {
     );
   });
 
-  test.each(entries)("$name pins every plugin it enables to one branch", (entry) => {
-    const plugins = entry.conf_overrides
-      .split("\n")
-      .filter((line) => {
+  test.each(entries)(
+    "$name pins every plugin it enables to one branch",
+    (entry) => {
+      const plugins = entry.conf_overrides.split("\n").filter((line) => {
         return line.startsWith("enable_plugin ");
       });
-    expect(plugins.length).toBeGreaterThan(0);
-    for (const line of plugins) {
-      expect(line).toMatch(
-        /^enable_plugin [a-z-]+ https:\/\/github\.com\/openstack\/[a-z-]+ stable\/2026\.1$/,
-      );
-    }
-  });
+      expect(plugins.length).toBeGreaterThan(0);
+      for (const line of plugins) {
+        expect(line).toMatch(
+          /^enable_plugin [a-z-]+ https:\/\/github\.com\/openstack\/[a-z-]+ stable\/2026\.1$/,
+        );
+      }
+    },
+  );
 
   test.each(entries)(
     "$name asks the exporter only for names it takes, and has a script",
@@ -200,20 +203,26 @@ describe("the job that records them", () => {
 });
 
 describe("each group's script", () => {
-  test.each(GROUPS)("%s drives scenes and says at the end how they went", (group) => {
-    const script = read(path.join(RIG, `${group}.sh`));
-    expect(script).toContain("services-lib.sh");
-    expect(script).toMatch(/^export RECORD_SERVICES="/m);
-    expect(script.trimEnd().endsWith("finish_scenes")).toBe(true);
-    expect(scenesOf(group).length).toBeGreaterThan(1);
-  });
+  test.each(GROUPS)(
+    "%s drives scenes and says at the end how they went",
+    (group) => {
+      const script = read(path.join(RIG, `${group}.sh`));
+      expect(script).toContain("services-lib.sh");
+      expect(script).toMatch(/^export RECORD_SERVICES="/m);
+      expect(script.trimEnd().endsWith("finish_scenes")).toBe(true);
+      expect(scenesOf(group).length).toBeGreaterThan(1);
+    },
+  );
 
-  test.each(GROUPS)("%s never names a scene what a release's fixtures use", (group) => {
-    // A scene called healthy makes the tests of the releases read this group as a release.
-    for (const scene of scenesOf(group)) {
-      expect(["healthy", "access"]).not.toContain(scene);
-    }
-  });
+  test.each(GROUPS)(
+    "%s never names a scene what a release's fixtures use",
+    (group) => {
+      // A scene called healthy makes the tests of the releases read this group as a release.
+      for (const scene of scenesOf(group)) {
+        expect(["healthy", "access"]).not.toContain(scene);
+      }
+    },
+  );
 
   test.each(GROUPS)(
     "%s's record of what each scene is for sits where the importer will keep it",
@@ -274,7 +283,10 @@ wait_for_either() {
 ${lib}
 `,
     );
-    fs.copyFileSync(path.join(RIG, `${group}.sh`), path.join(dir, `${group}.sh`));
+    fs.copyFileSync(
+      path.join(RIG, `${group}.sh`),
+      path.join(dir, `${group}.sh`),
+    );
     write(
       path.join(dir, "record.sh"),
       `#!/usr/bin/env bash
@@ -333,7 +345,10 @@ exec "$@"
       path.join(bin, "systemctl"),
       `#!/usr/bin/env bash\necho "$2 enabled"\n`,
     );
-    writeExecutable(path.join(bin, "journalctl"), `#!/usr/bin/env bash\nexit 0\n`);
+    writeExecutable(
+      path.join(bin, "journalctl"),
+      `#!/usr/bin/env bash\nexit 0\n`,
+    );
     writeExecutable(path.join(bin, "sleep"), `#!/usr/bin/env bash\nexit 0\n`);
     writeExecutable(
       path.join(bin, "mysql"),
@@ -593,8 +608,12 @@ finish_scenes || true
 describe("record.sh reads each service only where the catalog has it", () => {
   // The IDs each list answers with, so the reads of each row have something to read.
   const ANSWERS = {
-    "/v2/lbaas/loadbalancers": { loadbalancers: [{ id: "lb1", name: "ou-lb" }] },
-    "/v2/lbaas/listeners": { listeners: [{ id: "li1", name: "ou-lb-listener" }] },
+    "/v2/lbaas/loadbalancers": {
+      loadbalancers: [{ id: "lb1", name: "ou-lb" }],
+    },
+    "/v2/lbaas/listeners": {
+      listeners: [{ id: "li1", name: "ou-lb-listener" }],
+    },
     "/v2/lbaas/pools": { pools: [{ id: "po1", name: "ou-lb-pool" }] },
     "/v2/octavia/amphorae": { amphorae: [{ id: "abcdef0123456789" }] },
     "/v1/nodes/detail": { nodes: [{ uuid: "no1", name: "ou-node-half" }] },
@@ -658,29 +677,25 @@ elif "project show" in args:
     writeExecutable(path.join(bin, "gnocchi"), `#!/usr/bin/env bash\nexit 0\n`);
     const output = path.join(dir, "out");
     const log = path.join(dir, "curl.log");
-    const run = spawnSync(
-      "bash",
-      [path.join(RIG, "record.sh"), "a-scene"],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          ...extraEnv,
-          PATH: `${bin}:${process.env.PATH}`,
-          OUTPUT_DIR: output,
-          STUB_LOG: log,
-          STUB_ANSWERS: path.join(dir, "answers.json"),
-          STUB_CATALOG: JSON.stringify(
-            Object.entries(catalog).map(([type, url]) => {
-              return {
-                Type: type,
-                Endpoints: [{ interface: "public", url }],
-              };
-            }),
-          ),
-        },
+    const run = spawnSync("bash", [path.join(RIG, "record.sh"), "a-scene"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ...extraEnv,
+        PATH: `${bin}:${process.env.PATH}`,
+        OUTPUT_DIR: output,
+        STUB_LOG: log,
+        STUB_ANSWERS: path.join(dir, "answers.json"),
+        STUB_CATALOG: JSON.stringify(
+          Object.entries(catalog).map(([type, url]) => {
+            return {
+              Type: type,
+              Endpoints: [{ interface: "public", url }],
+            };
+          }),
+        ),
       },
-    );
+    });
     return {
       run,
       scene: path.join(output, "a-scene"),
@@ -741,41 +756,43 @@ elif "project show" in args:
         `/rating/v1/report/summary\\?${period}&groupby=tenant_id&all_tenants=true\n`,
       ),
     );
-    // The probe's own words for them, so that these can't drift apart.
-    const collector = read(
+    // The shared CloudKitty spec & recorded access-check matrix hold the same routes.
+    const cloudKittyTypes = read(
       path.join(
         ROOT,
         "packages",
-        "Probe",
-        "Utils",
+        "Common",
+        "Types",
         "OpenStack",
-        "Collectors",
-        "RatingCollector.ts",
+        "OpenStackCloudKitty.ts",
+      ),
+    );
+    const accessMatrix = read(
+      path.join(
+        ROOT,
+        "packages",
+        "Common",
+        "Tests",
+        "Fixtures",
+        "OpenStack",
+        "services-cloudkitty",
+        "access-check",
+        "matrix.json",
       ),
     );
     for (const words of [
-      'path: "/"',
-      'path: "/v2/summary"',
-      'groupby: "project_id"',
-      'path: "/v1/report/summary"',
-      'groupby: "tenant_id"',
-      'all_tenants: "true"',
+      "/v2/summary?begin=&end=&groupby=project_id&limit=&offset=",
+      "/v1/report/summary?begin=&end=&groupby=tenant_id&all_tenants=true",
     ]) {
-      expect(collector).toContain(words);
+      expect(cloudKittyTypes).toContain(words);
     }
-    expect(
-      read(
-        path.join(
-          ROOT,
-          "packages",
-          "Probe",
-          "Utils",
-          "OpenStack",
-          "Checks",
-          "OpenStackApiCheck.ts",
-        ),
-      ),
-    ).toContain('[OpenStackServiceType.Rating]: { path: "/v1/info/metrics" }');
+    for (const route of [
+      '"path": "/v1/info/metrics"',
+      '"path": "/v2/summary?groupby=project_id&limit=1000&offset=0"',
+      '"path": "/v1/report/summary?groupby=tenant_id&all_tenants=true"',
+    ]) {
+      expect(accessMatrix).toContain(route);
+    }
   });
 
   test("a cloud of only the core services records what it always did, and no more", () => {
@@ -883,11 +900,13 @@ elif "project show" in args:
     const status = read(path.join(scene, "recon", "status.txt"));
     expect(status).toContain("200 object version");
     expect(status).toContain("200 account replication/account");
-    expect(fs.existsSync(path.join(scene, "recon", "object-version.json"))).toBe(
-      true,
-    );
     expect(
-      fs.existsSync(path.join(scene, "recon", "object-replication-object.json")),
+      fs.existsSync(path.join(scene, "recon", "object-version.json")),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(scene, "recon", "object-replication-object.json"),
+      ),
     ).toBe(true);
   });
 
@@ -931,12 +950,19 @@ describe("import-services-recording.py", () => {
   // A recording as a group's job leaves it, with what must not survive in it.
   function makeRecording() {
     const dir = scratch();
-    const folder = path.join(dir, "recordings", "openstack-recording-services-octavia");
+    const folder = path.join(
+      dir,
+      "recordings",
+      "openstack-recording-services-octavia",
+    );
     write(
       path.join(folder, "runner-names.txt"),
       `${RUNNER}\n${RUNNER_FULL}\n10.1.0.5\n`,
     );
-    write(path.join(folder, "scenes.txt"), "baseline recorded\nnever FAILED: line 3\n");
+    write(
+      path.join(folder, "scenes.txt"),
+      "baseline recorded\nnever FAILED: line 3\n",
+    );
     write(path.join(folder, "octavia-policy.txt"), `On ${RUNNER_FULL}\n`);
 
     const baseline = path.join(folder, "baseline");
@@ -945,8 +971,14 @@ describe("import-services-recording.py", () => {
       path.join(baseline, "exporter", "load-balancer.prom"),
       `openstack_loadbalancer_up 1\nopenstack_loadbalancer_amphora_status{compute_id="c",lb_network_ip="10.1.0.5"} 1 # ${RUNNER}\n`,
     );
-    write(path.join(baseline, "exporter", "compute.prom"), "openstack_nova_up 1\n");
-    write(path.join(baseline, "exporter", "network.prom"), "openstack_neutron_up 1\n");
+    write(
+      path.join(baseline, "exporter", "compute.prom"),
+      "openstack_nova_up 1\n",
+    );
+    write(
+      path.join(baseline, "exporter", "network.prom"),
+      "openstack_neutron_up 1\n",
+    );
     write(
       path.join(baseline, "exporter", "status.txt"),
       "load-balancer 200 0.1s\ndns 200 0.01s\n",
@@ -968,9 +1000,15 @@ describe("import-services-recording.py", () => {
         ],
       }),
     );
-    write(path.join(baseline, "api", "octavia-amphora-stats-abc.json"), "<html>503</html>");
+    write(
+      path.join(baseline, "api", "octavia-amphora-stats-abc.json"),
+      "<html>503</html>",
+    );
     write(path.join(baseline, "api", "nova-servers.json"), `{"servers": []}`);
-    write(path.join(baseline, "api", "keystone-users.json"), `{"users": [{"name": "secret"}]}`);
+    write(
+      path.join(baseline, "api", "keystone-users.json"),
+      `{"users": [{"name": "secret"}]}`,
+    );
     write(
       path.join(baseline, "api-status.txt"),
       "200 octavia-loadbalancers openstack.example/x\n503 octavia-amphora-stats-abc openstack.example/y\n200 keystone-users openstack.example/z\n200 nova-servers openstack.example/w\n",
@@ -988,7 +1026,10 @@ describe("import-services-recording.py", () => {
 
     const later = path.join(folder, "pending-update");
     write(path.join(later, "how.txt"), "On its own.\n");
-    write(path.join(later, "exporter", "compute.prom"), "openstack_nova_up 1\n");
+    write(
+      path.join(later, "exporter", "compute.prom"),
+      "openstack_nova_up 1\n",
+    );
 
     write(
       path.join(folder, "otlp", "metrics.json"),
@@ -1089,17 +1130,44 @@ describe("import-services-recording.py", () => {
         .join("\n"),
     );
 
-    write(path.join(folder, "access", "matrix.json"), `{"reads": [], "at": "${RUNNER}"}`);
+    write(
+      path.join(folder, "access", "matrix.json"),
+      `{"reads": [], "at": "${RUNNER}"}`,
+    );
     write(path.join(folder, "access", "appcred-error.txt"), "secret\n");
-    write(path.join(folder, "access", "exporter", "reader", "status.txt"), "load-balancer 200 3 series\n");
-    write(path.join(folder, "access", "exporter", "reader", "load-balancer.prom"), "x 1\n");
-    write(path.join(folder, "access", "exporter", "reader", "exporter.log"), "not this\n");
+    write(
+      path.join(folder, "access", "exporter", "reader", "status.txt"),
+      "load-balancer 200 3 series\n",
+    );
+    write(
+      path.join(folder, "access", "exporter", "reader", "load-balancer.prom"),
+      "x 1\n",
+    );
+    write(
+      path.join(folder, "access", "exporter", "reader", "exporter.log"),
+      "not this\n",
+    );
 
     const fixtures = path.join(dir, "fixtures");
     // What must survive: another group's folder is not this run's to touch, nor is a release.
-    write(path.join(fixtures, "hibiscus-ovn", "healthy", "exporter", "compute.prom"), "kept\n");
-    write(path.join(fixtures, "services-trove", "baseline", "how.txt"), "kept\n");
-    write(path.join(fixtures, "services-octavia", "old-scene", "how.txt"), "replaced\n");
+    write(
+      path.join(
+        fixtures,
+        "hibiscus-ovn",
+        "healthy",
+        "exporter",
+        "compute.prom",
+      ),
+      "kept\n",
+    );
+    write(
+      path.join(fixtures, "services-trove", "baseline", "how.txt"),
+      "kept\n",
+    );
+    write(
+      path.join(fixtures, "services-octavia", "old-scene", "how.txt"),
+      "replaced\n",
+    );
 
     return { recordings: path.join(dir, "recordings"), fixtures, folder };
   }
@@ -1198,8 +1266,9 @@ describe("import-services-recording.py", () => {
     importInto(recording);
     const target = path.join(recording.fixtures, "services-octavia");
     expect(
-      JSON.parse(read(path.join(target, "baseline/api/octavia-loadbalancers.json")))
-        .loadbalancers[0].links,
+      JSON.parse(
+        read(path.join(target, "baseline/api/octavia-loadbalancers.json")),
+      ).loadbalancers[0].links,
     ).toBe(undefined);
     expect(
       read(path.join(target, "baseline/api/octavia-amphora-stats-abc.json")),
@@ -1234,13 +1303,20 @@ describe("import-services-recording.py", () => {
     const recording = makeRecording();
     importInto(recording);
     expect(
-      read(path.join(recording.fixtures, "hibiscus-ovn/healthy/exporter/compute.prom")),
+      read(
+        path.join(
+          recording.fixtures,
+          "hibiscus-ovn/healthy/exporter/compute.prom",
+        ),
+      ),
     ).toBe("kept\n");
     expect(
       read(path.join(recording.fixtures, "services-trove/baseline/how.txt")),
     ).toBe("kept\n");
     expect(
-      fs.existsSync(path.join(recording.fixtures, "services-octavia/old-scene")),
+      fs.existsSync(
+        path.join(recording.fixtures, "services-octavia/old-scene"),
+      ),
     ).toBe(false);
   });
 
@@ -1248,7 +1324,9 @@ describe("import-services-recording.py", () => {
     const recording = makeRecording();
     importInto(recording);
     expect(
-      fs.existsSync(path.join(recording.fixtures, "services-octavia", "access")),
+      fs.existsSync(
+        path.join(recording.fixtures, "services-octavia", "access"),
+      ),
     ).toBe(false);
   });
 
@@ -1262,19 +1340,30 @@ describe("import-services-recording.py", () => {
       expect(run.stderr).toContain(`a scene cannot be called ${scene}`);
       // Before it changed anything.
       expect(
-        read(path.join(recording.fixtures, "services-octavia/old-scene/how.txt")),
+        read(
+          path.join(recording.fixtures, "services-octavia/old-scene/how.txt"),
+        ),
       ).toBe("replaced\n");
     },
   );
 
   test("says so when there is nothing to import", () => {
     const dir = scratch();
-    fs.mkdirSync(path.join(dir, "recordings", "openstack-recording-hibiscus-ovn"), {
-      recursive: true,
-    });
+    fs.mkdirSync(
+      path.join(dir, "recordings", "openstack-recording-hibiscus-ovn"),
+      {
+        recursive: true,
+      },
+    );
     const run = spawnSync(
       "python3",
-      ["-I", "-B", IMPORTER, path.join(dir, "recordings"), path.join(dir, "fixtures")],
+      [
+        "-I",
+        "-B",
+        IMPORTER,
+        path.join(dir, "recordings"),
+        path.join(dir, "fixtures"),
+      ],
       { encoding: "utf8" },
     );
     expect(run.status).not.toBe(0);

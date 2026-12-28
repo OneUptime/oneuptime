@@ -1,0 +1,220 @@
+<%#
+  The App Platforms overview page in the Dashboard: 4-tile CloudFleetSummary
+  (Apps, Environments, Deploys, Live instances), All Apps snapshot table,
+  Recent deploys, and Platforms status summary.
+-%>
+<%
+  const fleetTiles = [
+    {
+      title: 'Apps',
+      value: '19',
+      sub: '18 running · 1 not reporting',
+      iconTile: 'bg-emerald-50 text-emerald-600 ring-emerald-200',
+      icon: 'M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25a2.25 2.25 0 01-2.25-2.25v-2.25z',
+    },
+    {
+      title: 'Environments',
+      value: '6',
+      sub: '3 AWS · 2 Google Cloud · 1 Azure',
+      iconTile: 'bg-blue-50 text-blue-600 ring-blue-200',
+      icon: 'M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z',
+    },
+    {
+      title: 'Deploys',
+      value: '14',
+      sub: 'in the last 24 hours',
+      iconTile: 'bg-indigo-50 text-indigo-600 ring-indigo-200',
+      icon: 'M15.59 14.37a6 6 0 01-5.84 7.38v-4.8m5.84-2.58a14.98 14.98 0 006.16-12.12A14.98 14.98 0 009.631 8.41m5.96 5.96a14.926 14.926 0 01-5.841 2.58m-.119-8.54a6 6 0 00-7.381 5.84h4.8m2.581-5.84a14.927 14.927 0 00-2.58 5.84m2.699 2.7c-.103.021-.207.041-.311.06a15.09 15.09 0 01-2.448-2.448 14.9 14.9 0 01.06-.312m-2.24 2.39a4.493 4.493 0 00-1.757 4.306 4.493 4.493 0 004.306-1.758M16.5 9a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0z',
+    },
+    {
+      title: 'Live instances',
+      value: '68',
+      sub: 'seen in the last 15 min',
+      iconTile: 'bg-violet-50 text-violet-600 ring-violet-200',
+      icon: 'M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9',
+    },
+  ];
+
+  const appRows = [
+    {
+      name: 'checkout-api',
+      meta: 'AWS ECS · us-east-1 · cluster prod',
+      status: 'Running · 8 instances',
+      statusDot: 'bg-emerald-500',
+      statusTone: 'text-gray-800',
+      rev: 'rev-42',
+      revSub: 'Deployed 12m ago',
+      errPill: '2.4% err',
+      errTone: 'bg-amber-50 text-amber-800 ring-amber-200',
+      traffic: '48.2k req · p95 1.84s',
+    },
+    {
+      name: 'storefront-web',
+      meta: 'Google Cloud Run · us-central1',
+      status: 'Running · 12 instances',
+      statusDot: 'bg-emerald-500',
+      statusTone: 'text-gray-800',
+      rev: 'rev-118',
+      revSub: 'Deployed 2h ago',
+      errPill: '0.08% err',
+      errTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      traffic: '124k req · p95 142ms',
+    },
+    {
+      name: 'billing-webhooks',
+      meta: 'Azure Container Apps · westeurope',
+      status: 'Running · 4 instances',
+      statusDot: 'bg-emerald-500',
+      statusTone: 'text-gray-800',
+      rev: 'rev-29',
+      revSub: 'Deployed 5h ago',
+      errPill: '0.12% err',
+      errTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      traffic: '9.4k req · p95 218ms',
+    },
+    {
+      name: 'pdf-invoice-gen',
+      meta: 'AWS App Runner · us-east-1',
+      status: 'Not reporting',
+      statusDot: 'bg-amber-500',
+      statusTone: 'font-medium text-amber-800',
+      rev: 'rev-11',
+      revSub: 'Last seen 24m ago',
+      errPill: '',
+      errTone: '',
+      traffic: '—',
+    },
+  ];
+
+  const recentDeploys = [
+    { app: 'checkout-api', change: 'rev-41 → rev-42', meta: 'AWS ECS · 12m ago' },
+    { app: 'storefront-web', change: 'rev-117 → rev-118', meta: 'Google Cloud Run · 2h ago' },
+    { app: 'billing-webhooks', change: 'rev-28 → rev-29', meta: 'Azure Container Apps · 5h ago' },
+  ];
+
+  const platforms = [
+    { name: 'AWS ECS / Fargate', detail: '3 environments · All connected', badge: 'AWS', badgeTone: 'bg-orange-50 text-orange-700 ring-orange-200' },
+    { name: 'Google Cloud Run', detail: '2 environments · All connected', badge: 'GCP', badgeTone: 'bg-blue-50 text-blue-700 ring-blue-200' },
+    { name: 'Azure Container Apps', detail: '1 environment · All connected', badge: 'Azure', badgeTone: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  ];
+-%>
+<div role="img" aria-label="OneUptime App Platforms dashboard for Acme Commerce: 19 apps (18 running, 1 not reporting), 6 environments across 3 AWS, 2 Google Cloud and 1 Azure, 14 deploys in the last 24 hours, and 68 live instances seen in the last 15 minutes. All Apps lists checkout-api on AWS ECS with 2.4% errors and 1.84s p95 latency, storefront-web on Google Cloud Run, billing-webhooks on Azure Container Apps, and pdf-invoice-gen on AWS App Runner not reporting. Below are Recent deploys and connected Platforms.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="font-medium text-gray-700">App Platforms</span></div>
+
+      <div class="mt-1.5 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <span class="flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-blue-50 ring-1 ring-inset ring-blue-200">
+            <%- include('../icons/app-platforms', { iconClass: 'h-4 w-4' }) -%>
+          </span>
+          <p class="text-[17px] font-semibold text-gray-950">App Platforms</p>
+        </div>
+        <span class="inline-flex flex-none items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm">+ Add Cloud Environment</span>
+      </div>
+
+      <!-- 4-Tile CloudFleetSummary -->
+      <div class="mt-3 grid grid-cols-4 gap-2.5">
+        <% fleetTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+          <div class="flex items-center justify-between gap-2">
+            <p class="truncate text-[11px] font-medium text-gray-600"><%= tile.title %></p>
+            <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md ring-1 ring-inset <%= tile.iconTile %>">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tile.icon %>" /></svg>
+            </span>
+          </div>
+          <p class="mt-1.5 text-[21px] font-semibold leading-tight tabular-nums text-gray-950"><%= tile.value %></p>
+          <p class="mt-1 truncate text-[10.5px] text-gray-500"><%= tile.sub %></p>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- All Apps table -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+        <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">All Apps</p>
+            <p class="mt-0.5 text-[10.5px] text-gray-500">Live instances, current revision and last hour telemetry per app.</p>
+          </div>
+          <span class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-600 ring-1 ring-inset ring-gray-200">19 apps</span>
+        </div>
+        <div class="grid grid-cols-[1.5fr_1.05fr_1fr_1.45fr] border-b border-gray-100 bg-gray-50/70 px-4 py-1.5 text-[9.5px] font-semibold uppercase tracking-wider text-gray-500">
+          <span>App</span>
+          <span>Status</span>
+          <span>Revision</span>
+          <span class="text-right">Last hour</span>
+        </div>
+        <div class="divide-y divide-gray-100">
+          <% appRows.forEach(function (app) { -%>
+          <div class="grid grid-cols-[1.5fr_1.05fr_1fr_1.45fr] items-center gap-2 px-4 py-2.5">
+            <div class="min-w-0">
+              <p class="truncate font-mono text-[12px] font-semibold text-gray-950"><%= app.name %></p>
+              <p class="truncate text-[10px] text-gray-500"><%= app.meta %></p>
+            </div>
+            <div class="flex min-w-0 items-center gap-1.5 text-[11px] <%= app.statusTone %>">
+              <span class="h-1.5 w-1.5 flex-none rounded-full <%= app.statusDot %>"></span>
+              <span class="truncate"><%= app.status %></span>
+            </div>
+            <div class="min-w-0">
+              <p class="font-mono text-[11px] font-medium text-gray-900"><%= app.rev %></p>
+              <p class="truncate text-[10px] text-gray-500"><%= app.revSub %></p>
+            </div>
+            <div class="flex items-center justify-end gap-1.5 text-[10.5px]">
+              <% if (app.errPill) { -%>
+              <span class="flex-none rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ring-1 ring-inset <%= app.errTone %>"><%= app.errPill %></span>
+              <% } -%>
+              <span class="truncate font-mono text-gray-600"><%= app.traffic %></span>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Bottom 2-col row -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Recent deploys -->
+        <div class="col-span-6 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+          <div class="flex items-baseline justify-between border-b border-gray-100 px-4 py-2.5">
+            <p class="text-[12.5px] font-semibold text-gray-950">Recent deploys</p>
+            <span class="text-[10px] text-gray-400">14 in last 24h</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% recentDeploys.forEach(function (dep) { -%>
+            <div class="flex items-center justify-between gap-2 px-4 py-2">
+              <div class="min-w-0">
+                <p class="truncate font-mono text-[11.5px] font-semibold text-gray-900"><%= dep.app %></p>
+                <p class="truncate text-[10px] text-gray-500"><%= dep.meta %></p>
+              </div>
+              <span class="flex-none rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200"><%= dep.change %></span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Platforms -->
+        <div class="col-span-6 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+          <div class="flex items-baseline justify-between border-b border-gray-100 px-4 py-2.5">
+            <p class="text-[12.5px] font-semibold text-gray-950">Platforms</p>
+            <span class="text-[10px] text-emerald-600 font-medium">6 environments connected</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% platforms.forEach(function (p) { -%>
+            <div class="flex items-center justify-between gap-2 px-4 py-2">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold ring-1 ring-inset <%= p.badgeTone %>"><%= p.badge %></span>
+                <div class="min-w-0">
+                  <p class="truncate text-[11.5px] font-semibold text-gray-900"><%= p.name %></p>
+                  <p class="truncate text-[10px] text-gray-500"><%= p.detail %></p>
+                </div>
+              </div>
+              <span class="inline-flex flex-none items-center gap-1 text-[10px] font-medium text-emerald-700"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Live</span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

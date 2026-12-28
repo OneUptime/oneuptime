@@ -22,7 +22,7 @@ flowchart TB
     result -->|"Non, ou une erreur"| nomatch["Le filtre ne correspond pas"]
 ```
 
-Comme les espaces réservés sont remplacés en texte, `{{responseBody.item}}` devient la valeur brute. Une chaîne doit être entourée de guillemets pour être une chaîne JavaScript ; un nombre ou un booléen non — voir [Règles des guillemets](#règles-des-guillemets). Les expressions s'exécutent sur le serveur OneUptime, dans un bac à sable isolé.
+Un espace réservé représente sa valeur. Entre guillemets, il devient une partie de la chaîne ; sans guillemets, il est la valeur elle-même, comme un nombre ou un booléen — voir [Règles des guillemets](#règles-des-guillemets). Les expressions s'exécutent sur le serveur OneUptime, dans un bac à sable isolé.
 
 ## Ajouter un filtre Expression JavaScript
 
@@ -82,7 +82,7 @@ Les expressions JavaScript sont proposées pour les moniteurs de type Site web, 
 
 ### Moniteurs d'e-mails entrants
 
-Le filtre est proposé, mais aucun champ d'e-mail ne lui est lié : une expression ne peut lire ni l'objet, ni l'expéditeur, ni le corps, ni le destinataire. Utilisez plutôt les types de filtres d'e-mail — voir [Surveillance des e-mails entrants](/docs/monitor/incoming-email-monitor#types-de-filtre-disponibles).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` et `emailHeaders` contiennent l'e-mail. La plupart des vérifications n'ont pas besoin d'expression : utilisez les types de filtres d'e-mail — voir [Surveillance des e-mails entrants](/docs/monitor/incoming-email-monitor#types-de-filtre-disponibles).
 
 ## Exemples
 
@@ -131,7 +131,7 @@ Pour un moniteur de santé de base de données, lisez une métrique en écrivant
 
 ## Règles des guillemets
 
-`{{var}}` est remplacé par la valeur, en texte. Pour comparer une chaîne, entourez-la de guillemets, comme dans `"{{responseBody.item}}" === "hello"` ; pour comparer un nombre, laissez-le nu, comme dans `{{responseStatusCode}} === 200`.
+`{{var}}` est remplacé par la valeur. Pour comparer une chaîne, entourez-la de guillemets, comme dans `"{{responseBody.item}}" === "hello"` ; pour comparer un nombre, laissez-le nu, comme dans `{{responseStatusCode}} === 200`.
 
 | Type de valeur | À écrire | Exemple |
 | --- | --- | --- |
@@ -143,17 +143,19 @@ Pour un moniteur de santé de base de données, lisez une métrique en écrivant
 Trois points de vigilance :
 
 - **Un espace réservé seul entre guillemets est toujours vrai.** `"{{responseBody.healthy}}"` est la chaîne non vide `"false"` quand le champ vaut `false`. Comparez-le : `"{{responseBody.healthy}}" === "true"`, ou laissez-le nu : `{{responseBody.healthy}} === true`.
-- **Les valeurs ne sont pas échappées.** Une valeur qui contient un guillemet double ou un saut de ligne termine la chaîne trop tôt, et l'expression échoue. Pour chercher du texte dans une page HTML, utilisez plutôt le filtre **Corps de la réponse**.
+- **Les valeurs sont échappées.** Un guillemet double ou un saut de ligne dans une valeur ne termine pas la chaîne trop tôt, donc `"{{responseBody}}".includes("Sign in")` trouve du texte dans une page HTML entière. Sans expression, le filtre **Corps de la réponse** fait la même chose.
 - **Un chemin absent reste tel quel.** Si la vérification n'a pas ce champ, `{{responseBody.item}}` reste tel quel dans l'expression, ce qui est en général une erreur de syntaxe — le filtre ne correspond donc pas.
 
 ## Limites
 
-Une expression dispose de 5 secondes pour s'exécuter. Une expression qui prend plus de temps, ou qui lève une erreur, ne correspond pas, et l'erreur est écrite dans le journal du serveur OneUptime.
+Une expression qui lève une erreur ne correspond pas, et l'erreur est écrite dans le journal du serveur OneUptime.
+
+Une expression dispose de 5 secondes pour s'exécuter et de 128 Mo de mémoire, et une fois ses valeurs insérées, elle peut faire 16 Mo de texte. Une expression qui a besoin de plus n'a pas de réponse, et son critère n'est pas jugé lors de cette vérification, sauf si ses autres filtres suffisent à en décider : il n'ouvre rien, ce qu'il a ouvert reste ouvert, et le statut qu'il a défini est conservé. Les **Journaux de surveillance** indiquent pourquoi. Si cela dure une heure, les propriétaires du moniteur sont prévenus une fois.
 
 ## Dépannage
 
 :::details L'expression ne correspond jamais
-Vérifiez d'abord les guillemets : un espace réservé de chaîne sans guillemets devient un mot nu, ce qui est une erreur de syntaxe, et une erreur ne correspond jamais. Vérifiez ensuite que le chemin existe dans le résultat de la vérification — un espace réservé pour un chemin absent n'est pas rempli.
+Vérifiez d'abord le chemin : un espace réservé pour un chemin absent du résultat de la vérification n'est pas rempli, ce qui est généralement une erreur de syntaxe, et une erreur ne correspond jamais. Vérifiez ensuite les guillemets : entre guillemets, un nombre est une chaîne, donc `"{{responseStatusCode}}" === 200` ne correspond jamais.
 :::
 
 :::details L'expression correspond toujours

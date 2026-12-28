@@ -1,12 +1,12 @@
 # Fehlerbudget-Richtlinie
 
-Eine Fehlerbudget-Richtlinie hält fest, was Ihr Team vereinbart hat zu tun, während das Fehlerbudget eines SLO schrumpft, etwa riskante Änderungen zu prüfen, sobald die Hälfte verbraucht ist, oder Releases einzufrieren, sobald alles verbraucht ist. OneUptime ordnet das SLO der Stufe der Richtlinie zu, die sein Budget erreicht hat, zeigt die Vereinbarung des Teams für diese Stufe auf den Seiten des SLO, kann eine Warnung auslösen oder einen Vorfall melden, wenn das SLO in eine Stufe eintritt, postet jeden Stufenwechsel in den Slack-, Microsoft-Teams- oder Mattermost-Kanälen, die Sie auswählen, und sagt Ihren CI/CD-Pipelines, ob sie Releases zurückhalten sollen. Das ist die Praxis der Fehlerbudget-Richtlinie aus dem [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
+Eine Fehlerbudget-Richtlinie hält fest, was Ihr Team vereinbart hat zu tun, während das Fehlerbudget eines SLO schrumpft, etwa riskante Änderungen zu prüfen, sobald die Hälfte verbraucht ist, oder Releases einzufrieren, sobald alles verbraucht ist. OneUptime ordnet das SLO der Stufe der Richtlinie zu, die sein Budget erreicht hat, zeigt die Vereinbarung des Teams für diese Stufe auf den Seiten des SLO, kann eine Warnung auslösen oder einen Vorfall melden, wenn das SLO in eine Stufe eintritt, postet jeden Stufenwechsel in den Slack-, Microsoft-Teams-, Mattermost- oder Matrix-Kanälen, die Sie auswählen, und sagt Ihren CI/CD-Pipelines, ob sie Releases zurückhalten sollen. Das ist die Praxis der Fehlerbudget-Richtlinie aus dem [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
 
 :::cards
 - [Wie Stufen funktionieren](#wie-stufen-funktionieren): Welche Stufe gilt und wann das SLO sie verlässt.
 - [Eine Richtlinie einrichten](#eine-richtlinie-einrichten): Mit der empfohlenen Richtlinie beginnen oder eigene Stufen schreiben.
 - [Warnungen und Vorfälle](#warnungen-und-vorfälle): Ihr Team alarmieren, wenn das SLO in eine Stufe eintritt.
-- [In Slack, Microsoft Teams und Mattermost posten](#in-slack-microsoft-teams-und-mattermost-posten): Einen Kanal informieren, wenn ein SLO in eine Stufe eintritt oder seinen Status ändert, ohne jemanden zu alarmieren.
+- [In Slack, Microsoft Teams, Mattermost und Matrix posten](#in-slack-microsoft-teams-mattermost-und-matrix-posten): Einen Kanal informieren, wenn ein SLO in eine Stufe eintritt oder seinen Status ändert, ohne jemanden zu alarmieren.
 - [Deployment-Gate](#deployment-gate): Releases in CI/CD zurückhalten, solange eine Stufe Deployments einfriert.
 - [Die Stufe über die API lesen](#die-stufe-über-die-api-lesen): Die Stufe aus CI und Skripten prüfen.
 :::
@@ -93,7 +93,7 @@ Um sie auf viele SLOs auf einmal anzuwenden, wählen Sie sie auf der Seite **SLO
 - Die **Übersicht** des SLO zeigt die Stufe, in der es ist, und was das Team dort vereinbart hat, sodass jeder, der das SLO öffnet, die Vereinbarung sieht, die gerade gilt. Solange die Stufe Deployments einfriert, zeigt ein rotes Badge unter ihrem Namen, seit wann.
 - Das Diagramm **Fehlerbudget-Burn-down** zeichnet beim Schwellenwert jeder Stufe eine beschriftete Linie, neben der Linie der Risikoschwelle.
 - Der **Feed** des SLO zeigt jeden Stufenwechsel: die Stufe, die das SLO verlassen hat, und die, in die es eingetreten ist, das verbleibende Budget, was das Team in der neuen Stufe vereinbart hat, und ob der Wechsel Deployments eingefroren oder wieder erlaubt hat.
-- Die Slack-, Microsoft-Teams- und Mattermost-Kanäle, die Ihre Regeln nennen, bekommen dieselbe Nachricht: siehe [In Slack, Microsoft Teams und Mattermost posten](#in-slack-microsoft-teams-und-mattermost-posten).
+- Die Slack-, Microsoft-Teams-, Mattermost- und Matrix-Kanäle, die Ihre Regeln nennen, bekommen dieselbe Nachricht: siehe [In Slack, Microsoft Teams, Mattermost und Matrix posten](#in-slack-microsoft-teams-mattermost-und-matrix-posten).
 - Die **Audit-Protokolle** des SLO halten jeden Stufenwechsel und jedes Einfrieren oder erneute Erlauben von Deployments als Änderung fest, die OneUptime selbst vorgenommen hat, und zeigen sie daher nur mit eingeschaltetem **Systemereignisse speichern**: siehe [Audit-Protokolle einschalten](/docs/slo/feed-and-audit-logs#audit-protokolle-einschalten). Das Hinzufügen, Bearbeiten und Entfernen einer Stufe wird unter der Person festgehalten, die es getan hat.
 - Die Lese-API des SLO liefert die Stufe und ob Deployments erlaubt sind: siehe [Die Stufe über die API lesen](#die-stufe-über-die-api-lesen) und [Deployment-Gate](#deployment-gate).
 
@@ -128,14 +128,14 @@ SLO error budget policy: {{sloName}} — {{policyTier}}
 
 Die eingebaute Beschreibung nennt die Stufe, stellt das verbleibende Budget dem Schwellenwert der Stufe gegenüber und sagt, was das Team in ihr vereinbart hat.
 
-## In Slack, Microsoft Teams und Mattermost posten
+## In Slack, Microsoft Teams, Mattermost und Matrix posten
 
-Eine Regel kann jede Änderung der Fehlerbudget-Richtlinie eines SLO in den Slack-, Microsoft-Teams- oder Mattermost-Kanälen posten, die Ihr Team liest, ohne jemanden zu alarmieren: wenn das SLO in eine Stufe eintritt, sich in eine weniger strenge Stufe erholt oder alle Stufen verlässt, und wenn seine Deployments eingefroren oder wieder erlaubt werden. Jede Regel wählt die SLOs und die Änderungen, die sie postet, und eine Regel kann auch die Statusänderungen des SLO posten: siehe [Statusänderungen](#statusänderungen). Verbinden Sie zuerst den Workspace mit dem Projekt: siehe [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams) oder [Mattermost](/docs/workspace-connections/mattermost).
+Eine Regel kann jede Änderung der Fehlerbudget-Richtlinie eines SLO in den Slack-, Microsoft-Teams-, Mattermost- oder Matrix-Kanälen posten, die Ihr Team liest, ohne jemanden zu alarmieren: wenn das SLO in eine Stufe eintritt, sich in eine weniger strenge Stufe erholt oder alle Stufen verlässt, und wenn seine Deployments eingefroren oder wieder erlaubt werden. Jede Regel wählt die SLOs und die Änderungen, die sie postet, und eine Regel kann auch die Statusänderungen des SLO posten: siehe [Statusänderungen](#statusänderungen). Verbinden Sie zuerst den Workspace mit dem Projekt: siehe [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost) oder [Matrix](/docs/workspace-connections/matrix).
 
 :::steps
 ### Den Abschnitt Arbeitsbereich der SLOs öffnen
 
-Gehen Sie zu **SLOs** → **Arbeitsbereich** → **Slack**, **Microsoft Teams** oder **Mattermost**. Der Abschnitt **Arbeitsbereich** listet nur die Chat-Workspaces, die Ihr Projekt verbunden hat.
+Gehen Sie zu **SLOs** → **Arbeitsbereich** → **Slack**, **Microsoft Teams**, **Mattermost** oder **Matrix**. Der Abschnitt **Arbeitsbereich** listet nur die Chat-Workspaces, die Ihr Projekt verbunden hat.
 
 ### Eine Regel erstellen
 

@@ -2,10 +2,13 @@ import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { formatNameList } from "../../AiAccess/AiAccessModes";
 import { CHANNEL_NAMES } from "../../OnCallTestPage/OnCallTestPageWords";
+import { EPISODE_RULES_TAB_QUERY } from "../../Rules/EpisodeRulesTabQuery";
 import Route from "Common/Types/API/Route";
+import Dictionary from "Common/Types/Dictionary";
 import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
+  WhoIsToldCriteria,
   WhoIsToldDeclaration,
   WhoIsToldDependency,
   WhoIsToldEscalationLevel,
@@ -34,8 +37,11 @@ import {
   WhoIsToldWorkflowTrigger,
   WhoIsToldWorkspaceRule,
   getReachablePeople,
+  getWhoIsToldEpisodePolicies,
   getWhoIsToldHeadline,
+  getWhoIsToldOwnersNotReached,
   getWhoIsToldPagingState,
+  isWhoIsToldLeftToEpisode,
 } from "Common/Types/Monitor/WhoIsTold";
 import WorkspaceType, {
   getWorkspaceTypeDisplayName,
@@ -88,12 +94,17 @@ export const OPENS_SENTENCES: Readonly<
   alert: translationKey("OneUptime opens an alert ({{severity}})."),
 };
 
-// The chain's Opens row: what the criteria opens, its severity in brackets.
-export const OPENS_CHAIN_LINES: Readonly<Record<"incident" | "alert", string>> =
-  {
-    incident: translationKey("An incident ({{severity}})"),
-    alert: translationKey("An alert ({{severity}})"),
-  };
+/*
+ * The chain's Opens row: what the criteria opens, its severity in brackets -
+ * and the episode of it, when the reader is told no more of that.
+ */
+export const OPENS_CHAIN_LINES: Readonly<
+  Record<"incident" | "alert" | "episode", string>
+> = {
+  incident: translationKey("An incident ({{severity}})"),
+  alert: translationKey("An alert ({{severity}})"),
+  episode: translationKey("An episode ({{severity}})"),
+};
 
 /*
  * An event's severity as a value of these sentences, by its kind's list
@@ -145,6 +156,19 @@ const OWNER_SENTENCES: Readonly<
 };
 
 /*
+ * OWNERS THE READER CAN'T SEE (#20117): the Created email also goes to
+ * owners of a network device, host, cluster or service that the reader may
+ * not read. They are said after the owners that are named: "It emails its
+ * owners (Ben Ito and owners you can't see)." With nobody named, the
+ * sentence that names nobody says it, and the chain's Emails row says these
+ * words alone.
+ */
+export const HIDDEN_OWNERS: Readonly<{ alone: string; afterNames: string }> = {
+  alone: translationKey("Owners you can't see"),
+  afterNames: translationKey("owners you can't see"),
+};
+
+/*
  * AN OWNER THE PAGE REACHES FIRST (#8860). The owners' Created email leaves
  * out everyone the record's on-call page reached already (#7987), so an
  * owner a policy's first level pages at once is told once, by the page:
@@ -187,6 +211,73 @@ const PAGING_UNREACHABLE_SENTENCE: string = translationKey(
 
 const NOBODY_PAGED_SENTENCE: string = translationKey("Nobody is paged.");
 
+/*
+ * WHOM THE EPISODE OF WHAT OPENS PAGES (#12124). The episode a grouping
+ * rule opens runs on-call policies of its own - the rule's, and those of
+ * the episode on-call rules that match it - so an incident or an alert
+ * that pages nobody itself may still page through it. Said after its own
+ * paging, the grouping rule by name; one the reader can't see as such.
+ * A rule that waits for more matching records opens the episode only once
+ * that many are ongoing, and the card says so - and what an alert no longer
+ * tells itself, when its rule notifies on the episode instead (#18921). An
+ * episode that is private and not the reader's to see is said to be that, in
+ * place of whom it pages (#20484).
+ */
+export const EPISODE_WORDS: Readonly<{
+  pagesPeople: string;
+  pagesMany: PluralTemplate;
+  pagingHidden: string;
+  pagingUnreachable: string;
+  hidden: string;
+  hiddenRule: string;
+  noPolicyOfItsOwn: string;
+  noPolicyOfItsOwnHidden: string;
+  opensOnceAlerts: PluralTemplate;
+  opensOnceIncidents: PluralTemplate;
+  notifiesInstead: string;
+  notifiesInsteadOnceOpen: string;
+}> = {
+  pagesPeople: translationKey(
+    "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.",
+  ),
+  pagesMany: {
+    one: "It's grouped into an episode by {{rule}}, which pages {{count}} person through {{policies}}.",
+    other:
+      "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.",
+  },
+  pagingHidden: translationKey(
+    "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.",
+  ),
+  pagingUnreachable: translationKey(
+    "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.",
+  ),
+  hidden: translationKey(
+    "It's grouped into an episode by {{rule}}. The episode is private, so you can't see who it tells.",
+  ),
+  hiddenRule: translationKey("a grouping rule you can't see"),
+  // The chain's On-call policy row of a record its episode pages, or may page, for.
+  noPolicyOfItsOwn: translationKey("None of its own: its episode pages"),
+  noPolicyOfItsOwnHidden: translationKey(
+    "None of its own: its episode is private, so you can't see who it pages",
+  ),
+  opensOnceAlerts: {
+    one: "The episode opens only once {{count}} matching alert is ongoing.",
+    other: "The episode opens only once {{count}} matching alerts are ongoing.",
+  },
+  opensOnceIncidents: {
+    one: "The episode opens only once {{count}} matching incident is ongoing.",
+    other:
+      "The episode opens only once {{count}} matching incidents are ongoing.",
+  },
+  notifiesInstead: translationKey(
+    "The alert itself pages nobody, emails no owners and posts nothing in chat: its grouping rule notifies on the episode instead.",
+  ),
+  // Said after opensOnceAlerts.
+  notifiesInsteadOnceOpen: translationKey(
+    "From then on, alerts in it no longer page, email owners or post in chat themselves.",
+  ),
+};
+
 const STATUS_ONLY_SENTENCE: string = translationKey(
   "OneUptime marks it {{status}}. It opens no incident or alert, so nobody is paged.",
 );
@@ -203,6 +294,7 @@ export const BREAK_SENTENCES: Readonly<{
   nobodyPagedAlerts: string;
   nobodyPagedNoPolicy: string;
   onlyIncidentsHaveRules: string;
+  episodePagesNobody: string;
   policyHasNoLevels: string;
   hiddenPolicyHasNoLevels: string;
   policyReachesNobody: string;
@@ -235,6 +327,9 @@ export const BREAK_SENTENCES: Readonly<{
   ),
   onlyIncidentsHaveRules: translationKey(
     "Nobody is paged for this monitor's alerts: only incidents have on-call rules.",
+  ),
+  episodePagesNobody: translationKey(
+    "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
   ),
   policyHasNoLevels: translationKey(
     "On-call policy {{policy}} has no escalation rules, so it pages nobody.",
@@ -271,7 +366,11 @@ export const BREAK_SENTENCES: Readonly<{
       "{{name}} has no verified notification method.",
     ),
     [WhoIsToldPersonProblem.ChannelsOff]: translationKey(
-      "{{name}} is reached only by channels that are off in this project.",
+      "{{name}} is reached only by channels that are switched off.",
+    ),
+    // As On-Call Readiness counts such a number or address: reaching nobody (#13085, #13086).
+    [WhoIsToldPersonProblem.PagesNotDelivered]: translationKey(
+      "{{name}} is paged only where their last pages were not delivered.",
     ),
   },
   channelOff: translationKey(
@@ -290,16 +389,20 @@ export const BREAK_SENTENCES: Readonly<{
     [WhoIsToldServerChannel.Call]: translationKey(
       "This server can't make phone calls yet, so call pages are not sent.",
     ),
+    [WhoIsToldServerChannel.Push]: translationKey(
+      "Push notifications are turned off on this server, so push pages are not sent.",
+    ),
   },
 };
 
 /*
- * Said after the channels of somebody no rule of theirs covers the severity
- * for: those channels are what the project's fallback picks of their
- * methods, not every one they verified (#7528).
+ * Said after the channels of somebody no rule of theirs can page for the
+ * severity: those channels are what the project's fallback picks of their
+ * methods, not every one they verified (#7528). They have no rule for it, or
+ * each goes through a channel that is switched off (#18293).
  */
 export const FALLBACK_CHANNELS_NOTE: string = translationKey(
-  "Picked by the fallback: no on-call rule of theirs covers this severity",
+  "Picked by the fallback: no on-call rule of theirs can page them for this severity",
 );
 
 /*
@@ -443,6 +546,10 @@ export const OWNER_NOT_EMAILED_WORDS: Readonly<{
     networkDevice: string;
     ownerRule: string;
     hiddenOwnerRule: string;
+    groupingRule: string;
+    hiddenGroupingRule: string;
+    episodeOwnerRule: string;
+    hiddenEpisodeOwnerRule: string;
   }>;
   listLabel: string;
 }> = {
@@ -464,6 +571,17 @@ export const OWNER_NOT_EMAILED_WORDS: Readonly<{
     ),
     ownerRule: translationKey("Added by owner rule {{rule}}."),
     hiddenOwnerRule: translationKey("Added by an owner rule you can't see."),
+    // An episode's owners (#20122).
+    groupingRule: translationKey(
+      "Named as an episode owner in grouping rule {{rule}}.",
+    ),
+    hiddenGroupingRule: translationKey(
+      "Named as an episode owner in a grouping rule you can't see.",
+    ),
+    episodeOwnerRule: translationKey("Added by episode owner rule {{rule}}."),
+    hiddenEpisodeOwnerRule: translationKey(
+      "Added by an episode owner rule you can't see.",
+    ),
   },
   listLabel: translationKey("Owners who aren't emailed"),
 };
@@ -506,6 +624,8 @@ export function getBreakSentence(
       return translator.translateTemplate(
         BREAK_SENTENCES.onlyIncidentsHaveRules,
       );
+    case WhoIsToldBreakKind.EpisodePagesNobody:
+      return translator.translateTemplate(BREAK_SENTENCES.episodePagesNobody);
     case WhoIsToldBreakKind.PolicyHasNoLevels:
       return brk.policyName
         ? translator.translateTemplate(BREAK_SENTENCES.policyHasNoLevels, {
@@ -583,6 +703,7 @@ const FIX_WORDS: Readonly<Record<WhoIsToldFix, string>> = {
   [WhoIsToldFix.MonitorCriteria]: translationKey("Open Criteria"),
   [WhoIsToldFix.IncidentOnCallRules]: translationKey("Set Up Paging"),
   [WhoIsToldFix.AlertOnCallRules]: translationKey("Set Up Paging"),
+  [WhoIsToldFix.AlertGroupingRules]: translationKey("Open Grouping Rules"),
   [WhoIsToldFix.OnCallGuidedSetup]: translationKey("Set Up Paging"),
   [WhoIsToldFix.OnCallPolicy]: translationKey("Open On-Call Policy"),
   [WhoIsToldFix.OnCallReadiness]: translationKey("Open Readiness"),
@@ -597,6 +718,7 @@ const FIX_PAGES: Readonly<Partial<Record<WhoIsToldFix, PageMap>>> = {
   [WhoIsToldFix.MonitorCriteria]: PageMap.MONITOR_VIEW_CRITERIA,
   [WhoIsToldFix.IncidentOnCallRules]: PageMap.INCIDENTS_SETTINGS_ON_CALL_RULES,
   [WhoIsToldFix.AlertOnCallRules]: PageMap.ALERTS_SETTINGS_ON_CALL_RULES,
+  [WhoIsToldFix.AlertGroupingRules]: PageMap.ALERTS_SETTINGS_GROUPING_RULES,
   /*
    * No policy yet: the on-call guided setup makes the project's first, with
    * the rules that page it for every new incident and alert (#7369).
@@ -691,18 +813,25 @@ function getOwnersSentence(
 
   return translator.translateTemplate(sentences.named, {
     names: composedValue((sentence: Translator): string => {
-      return more > 0
-        ? nameList(
-            [
-              ...names,
-              sentence.translatePlural(
-                { one: "{{count}} more", other: "{{count}} more" },
-                more,
-              ),
-            ],
-            sentence,
-          )
-        : nameList(names, sentence);
+      const listed: Array<string> = [...names];
+
+      if (more > 0) {
+        listed.push(
+          sentence.translatePlural(
+            { one: "{{count}} more", other: "{{count}} more" },
+            more,
+          ),
+        );
+      }
+
+      if (owners.hasHiddenOwners) {
+        listed.push(
+          sentence.translateText(HIDDEN_OWNERS.afterNames) ||
+            HIDDEN_OWNERS.afterNames,
+        );
+      }
+
+      return nameList(listed, sentence);
     }),
   });
 }
@@ -765,7 +894,8 @@ export function getOwnersSentences(
 ): Array<string> {
   const paged: string | null = getPagedOwnersSentence(owners, translator);
   const isAnybodyStillEmailed: boolean =
-    owners.userNames.length + owners.teamNames.length > 0;
+    owners.userNames.length + owners.teamNames.length > 0 ||
+    Boolean(owners.hasHiddenOwners);
 
   if (!paged) {
     return [getOwnersSentence(owners, translator)];
@@ -833,6 +963,170 @@ function getPagingSentence(
 }
 
 /*
+ * How many matching records the grouping rule waits for before it opens
+ * the episode (#12124): null when the first one opens it.
+ */
+export function getEpisodeOpensSentence(
+  rule: WhoIsToldGroupingRule,
+  translator: Translator,
+): string | null {
+  const count: number = rule.episode?.recordsToOpen || 0;
+
+  if (count <= 1) {
+    return null;
+  }
+
+  return translator.translatePlural(
+    rule.kind === OnCallTestPageRecordKind.Alert
+      ? EPISODE_WORDS.opensOnceAlerts
+      : EPISODE_WORDS.opensOnceIncidents,
+    count,
+  );
+}
+
+/*
+ * What a grouping rule that notifies on its episode instead of each alert
+ * (#18921) leaves the alerts to tell themselves: nothing - or, when it waits
+ * for more matching alerts, nothing once the episode is open. Null for a
+ * rule that leaves each alert its own notifications.
+ */
+export function getNotifiesInsteadSentence(
+  rule: WhoIsToldGroupingRule,
+  translator: Translator,
+): string | null {
+  if (!rule.notifiesOnEpisodeOnly) {
+    return null;
+  }
+
+  return translator.translateTemplate(
+    isWhoIsToldLeftToEpisode({ groupingRule: rule })
+      ? EPISODE_WORDS.notifiesInstead
+      : EPISODE_WORDS.notifiesInsteadOnceOpen,
+  );
+}
+
+/*
+ * WHOM THE EPISODE OF WHAT OPENS PAGES (#12124), as getPagingSentence says
+ * whom it pages itself: the grouping rule by name, and the people its
+ * policies reach, or that the reader can't see the episode - then how many
+ * matching records it waits for, and that from then on it notifies instead of
+ * the alerts. Empty when no grouping rule groups it, or its episode pages no
+ * policy.
+ */
+function getEpisodeSentences(
+  event: WhoIsToldEvent,
+  translator: Translator,
+): Array<string> {
+  const rule: WhoIsToldGroupingRule | undefined = event.groupingRule;
+  const policies: Array<WhoIsToldPolicy> = getWhoIsToldEpisodePolicies(event);
+  const isHidden: boolean = Boolean(rule?.episode?.isHidden);
+
+  if (!rule || (policies.length === 0 && !isHidden)) {
+    return [];
+  }
+
+  const ruleValue: TemplateValue = rule.name
+    ? rule.name
+    : composedValue((sentence: Translator): string => {
+        return (
+          sentence.translateText(EPISODE_WORDS.hiddenRule) ||
+          EPISODE_WORDS.hiddenRule
+        );
+      });
+
+  const state: WhoIsToldPagingState = getWhoIsToldPagingState({
+    policies: policies,
+  });
+
+  let paging: string;
+
+  if (isHidden) {
+    paging = translator.translateTemplate(
+      EPISODE_WORDS.hidden,
+      { rule: ruleValue },
+      { setsValuesApart: true },
+    );
+  } else if (state === WhoIsToldPagingState.Hidden) {
+    paging = translator.translateTemplate(
+      EPISODE_WORDS.pagingHidden,
+      { rule: ruleValue },
+      { setsValuesApart: true },
+    );
+  } else if (state === WhoIsToldPagingState.Unreachable) {
+    paging = translator.translateTemplate(
+      EPISODE_WORDS.pagingUnreachable,
+      { rule: ruleValue },
+      { setsValuesApart: true },
+    );
+  } else {
+    const people: Array<WhoIsToldPerson> = getReachablePeople(policies);
+    const names: Array<string> = policyNames(policies);
+    const policiesValue: TemplateValue = composedValue(
+      (sentence: Translator): string => {
+        return nameList(names, sentence);
+      },
+    );
+
+    paging =
+      people.length > WHO_IS_TOLD_MAX_NAMED_PEOPLE
+        ? translator.translatePlural(
+            EPISODE_WORDS.pagesMany,
+            people.length,
+            { rule: ruleValue, policies: policiesValue },
+            { setsValuesApart: true },
+          )
+        : translator.translateTemplate(
+            EPISODE_WORDS.pagesPeople,
+            {
+              rule: ruleValue,
+              people: composedValue((sentence: Translator): string => {
+                return nameList(
+                  people.map((person: WhoIsToldPerson): string => {
+                    return nameOr(person.name, sentence);
+                  }),
+                  sentence,
+                );
+              }),
+              policies: policiesValue,
+            },
+            { setsValuesApart: true },
+          );
+  }
+
+  const opens: string | null = getEpisodeOpensSentence(rule, translator);
+
+  if (!opens) {
+    return [paging];
+  }
+
+  const notifiesInstead: string | null = getNotifiesInsteadSentence(
+    rule,
+    translator,
+  );
+
+  return notifiesInstead ? [paging, opens, notifiesInstead] : [paging, opens];
+}
+
+/*
+ * Who what opens pages: itself, then through its episode (#12124). Its own
+ * "Nobody is paged." is left out when its episode pages, or may for all the
+ * reader can see, and when `saysNobody` is off.
+ */
+function getPagingSentences(
+  event: WhoIsToldEvent,
+  translator: Translator,
+  saysNobody: boolean,
+): Array<string> {
+  const episode: Array<string> = getEpisodeSentences(event, translator);
+  const pagesItself: boolean =
+    getWhoIsToldPagingState(event) !== WhoIsToldPagingState.Nobody;
+
+  return pagesItself || (saysNobody && episode.length === 0)
+    ? [getPagingSentence(event, translator), ...episode]
+    : episode;
+}
+
+/*
  * The sentence of the incident an alert incident rule declares from an
  * alert (#7216): the rule, how long the alert must stay open first, and
  * the incident's severity.
@@ -872,9 +1166,11 @@ export function getDeclaresSentence(
 
 /*
  * Who what opens tells, after what opens is said: its owners and who it
- * pages - or, for a private record the reader can't see, only that it is
- * private (#7213). An alert an incident rule turns into an incident says
- * that next, and who the incident pages (#7216); its own "Nobody is
+ * pages, itself and through the episode a grouping rule opens for it
+ * (#12124) - or, for a private record the reader can't see, only that it
+ * is private (#7213). An alert left to its episode (#18921) says that in
+ * place of its owners. An alert an incident rule turns into an incident
+ * says that next, and who the incident pages (#7216); its own "Nobody is
  * paged." is left out then, as nothing stops the incident's page.
  */
 function getToldSentences(
@@ -885,24 +1181,25 @@ function getToldSentences(
     return [translator.translateTemplate(PRIVATE_WORDS.hiddenSentence)];
   }
 
-  const sentences: Array<string> = getOwnersSentences(event.owners, translator);
+  const sentences: Array<string> = isWhoIsToldLeftToEpisode(event)
+    ? [translator.translateTemplate(EPISODE_WORDS.notifiesInstead)]
+    : getOwnersSentences(event.owners, translator);
 
   if (!event.declares) {
-    return [...sentences, getPagingSentence(event, translator)];
+    return [...sentences, ...getPagingSentences(event, translator, true)];
   }
 
-  if (getWhoIsToldPagingState(event) !== WhoIsToldPagingState.Nobody) {
-    sentences.push(getPagingSentence(event, translator));
-  }
+  sentences.push(...getPagingSentences(event, translator, false));
 
   const incident: WhoIsToldEvent = event.declares.incident;
 
   sentences.push(getDeclaresSentence(event.declares, translator));
-  sentences.push(
-    incident.isHidden
-      ? translator.translateTemplate(PRIVATE_WORDS.hiddenSentence)
-      : getPagingSentence(incident, translator),
-  );
+
+  if (incident.isHidden) {
+    sentences.push(translator.translateTemplate(PRIVATE_WORDS.hiddenSentence));
+  } else {
+    sentences.push(...getPagingSentences(incident, translator, true));
+  }
 
   return sentences;
 }
@@ -927,13 +1224,47 @@ export function getWhoIsToldToldSentences(
 }
 
 /*
+ * What the card says when nothing breaks the chain: of all of it, or of what
+ * the reader can see, when something that opens is private and not theirs to
+ * see - whether that tells anybody is not said to them (#20484).
+ */
+export const NOTHING_STOPS_WORDS: Readonly<{ all: string; seen: string }> = {
+  all: translationKey("Nothing stops the chain."),
+  seen: translationKey("Nothing you can see stops the chain."),
+};
+
+// Whether an incident or alert is hidden from the reader, or what opens with it.
+function hidesARecord(event: WhoIsToldEvent): boolean {
+  return Boolean(
+    event.isHidden ||
+      event.groupingRule?.episode?.isHidden ||
+      (event.declares && hidesARecord(event.declares.incident)),
+  );
+}
+
+export function getNothingStopsSentence(
+  result: Pick<WhoIsToldResult, "criteria">,
+  translator: Translator,
+): string {
+  const hidesSomething: boolean = result.criteria.some(
+    (item: WhoIsToldCriteria): boolean => {
+      return item.events.some(hidesARecord);
+    },
+  );
+
+  return translator.translateTemplate(
+    hidesSomething ? NOTHING_STOPS_WORDS.seen : NOTHING_STOPS_WORDS.all,
+  );
+}
+
+/*
  * Why a private record is private, and who can see it, for the chain's
  * Private row (#7213): the privacy rules by name - one the reader can't
- * see as such - or the criteria. A record the reader can't see says only
- * that they can't see who it tells.
+ * see as such - or the criteria. A record the reader can't see, or an
+ * episode (#20484), says only that they can't see who it tells.
  */
 export function getPrivateSentences(
-  event: WhoIsToldEvent,
+  event: Pick<WhoIsToldEvent, "privacyRules" | "isHidden">,
   translator: Translator,
 ): Array<string> {
   const rules: Array<WhoIsToldRule> = event.privacyRules || [];
@@ -1012,13 +1343,14 @@ export function getStatusPageText(
 // An owner no Created email reaches, with what the chain says it of (#7572).
 export interface WhoIsToldOwnerNotEmailed {
   owner: WhoIsToldOwnerNotReached;
-  // Of the incident or the alert that names them: whose owner rules to open.
+  // Of the incident or the alert that names them: whose rules to open.
   recordKind: OnCallTestPageRecordKind;
 }
 
 /*
  * Every owner no Created email reaches, of everything the chain opens that
- * the reader may see - each once, though two criteria name them.
+ * the reader may see, episodes with it - each once, though two criteria name
+ * them.
  */
 export function getOwnersNotEmailed(
   result: Pick<WhoIsToldResult, "criteria">,
@@ -1033,14 +1365,13 @@ export function getOwnersNotEmailed(
       return;
     }
 
-    for (const owner of event.owners.notReached || []) {
+    for (const owner of getWhoIsToldOwnersNotReached(event)) {
       const key: string = [
         owner.kind,
         owner.id,
         owner.problem,
         owner.addedBy,
-        owner.rule?.id || "",
-        owner.addedBy === WhoIsToldOwnerAddedBy.OwnerRule ? event.kind : "",
+        owner.rule ? `${event.kind} ${owner.rule.id}` : "",
       ].join("|");
 
       if (seen.has(key)) {
@@ -1082,29 +1413,40 @@ export function getOwnerNotEmailedSentences(
           OWNER_NOT_EMAILED_WORDS.problems[owner.problem],
         );
 
+  const words: typeof OWNER_NOT_EMAILED_WORDS.addedBy =
+    OWNER_NOT_EMAILED_WORDS.addedBy;
+
+  // The rule that names them, or that it is one the reader can't see.
+  const byRule: (named: string, hidden: string) => string = (
+    named: string,
+    hidden: string,
+  ): string => {
+    return owner.rule?.name
+      ? translator.translateTemplate(
+          named,
+          { rule: owner.rule.name },
+          { setsValuesApart: true },
+        )
+      : translator.translateTemplate(hidden);
+  };
+
   let where: string;
 
   switch (owner.addedBy) {
     case WhoIsToldOwnerAddedBy.Criteria:
-      where = translator.translateTemplate(
-        OWNER_NOT_EMAILED_WORDS.addedBy.criteria,
-      );
+      where = translator.translateTemplate(words.criteria);
       break;
     case WhoIsToldOwnerAddedBy.NetworkDevice:
-      where = translator.translateTemplate(
-        OWNER_NOT_EMAILED_WORDS.addedBy.networkDevice,
-      );
+      where = translator.translateTemplate(words.networkDevice);
+      break;
+    case WhoIsToldOwnerAddedBy.GroupingRule:
+      where = byRule(words.groupingRule, words.hiddenGroupingRule);
+      break;
+    case WhoIsToldOwnerAddedBy.EpisodeOwnerRule:
+      where = byRule(words.episodeOwnerRule, words.hiddenEpisodeOwnerRule);
       break;
     default:
-      where = owner.rule?.name
-        ? translator.translateTemplate(
-            OWNER_NOT_EMAILED_WORDS.addedBy.ownerRule,
-            { rule: owner.rule.name },
-            { setsValuesApart: true },
-          )
-        : translator.translateTemplate(
-            OWNER_NOT_EMAILED_WORDS.addedBy.hiddenOwnerRule,
-          );
+      where = byRule(words.ownerRule, words.hiddenOwnerRule);
   }
 
   return [why, where];
@@ -1115,11 +1457,13 @@ export const OWNER_FIX_WORDS: Readonly<{
   criteria: string;
   networkDevice: string;
   ownerRules: string;
+  groupingRules: string;
   team: string;
 }> = {
   criteria: FIX_WORDS[WhoIsToldFix.MonitorCriteria],
   networkDevice: translationKey("Open Network Device"),
   ownerRules: translationKey("Open Owner Rules"),
+  groupingRules: FIX_WORDS[WhoIsToldFix.AlertGroupingRules],
   team: translationKey("Open Team"),
 };
 
@@ -1128,6 +1472,8 @@ export enum WhoIsToldOwnerFix {
   MonitorCriteria = "MonitorCriteria",
   NetworkDevice = "NetworkDevice",
   OwnerRules = "OwnerRules",
+  GroupingRules = "GroupingRules",
+  EpisodeOwnerRules = "EpisodeOwnerRules",
   Team = "Team",
 }
 
@@ -1140,7 +1486,8 @@ export interface WhoIsToldOwnerFixLink extends WhoIsToldFixLink {
  * project with nobody in it, its members; else where they are named - the
  * monitor's criteria (none for a monitor not created yet: the criteria are
  * on the page), the network device's owners, or the owner rules of the
- * incident or alert. Null when there is no such page to open.
+ * incident or alert; an episode's owners, the grouping rules, or the owner
+ * rules for episodes. Null when there is no such page to open.
  */
 export function getOwnerNotEmailedFixLink(data: {
   item: WhoIsToldOwnerNotEmailed;
@@ -1148,24 +1495,28 @@ export function getOwnerNotEmailedFixLink(data: {
   translator: Translator;
 }): WhoIsToldOwnerFixLink | null {
   const owner: WhoIsToldOwnerNotReached = data.item.owner;
+  const isAlert: boolean =
+    data.item.recordKind === OnCallTestPageRecordKind.Alert;
   const link: (
     fix: WhoIsToldOwnerFix,
     pageMap: PageMap,
     text: string,
-    modelId?: ObjectID | undefined,
+    page?: {
+      modelId?: ObjectID | undefined;
+      query?: Dictionary<string> | undefined;
+    },
   ) => WhoIsToldOwnerFixLink = (
     fix: WhoIsToldOwnerFix,
     pageMap: PageMap,
     text: string,
-    modelId?: ObjectID | undefined,
+    page?: {
+      modelId?: ObjectID | undefined;
+      query?: Dictionary<string> | undefined;
+    },
   ): WhoIsToldOwnerFixLink => {
-    const route: Route = RouteMap[pageMap] as Route;
-
     return {
       fix: fix,
-      route: modelId
-        ? RouteUtil.populateRouteParams(route, { modelId: modelId })
-        : RouteUtil.populateRouteParams(route),
+      route: RouteUtil.getPageRoute(pageMap, page),
       text: data.translator.translateText(text) || text,
     };
   };
@@ -1178,7 +1529,7 @@ export function getOwnerNotEmailedFixLink(data: {
       WhoIsToldOwnerFix.Team,
       PageMap.TEAM_VIEW_MEMBERS,
       OWNER_FIX_WORDS.team,
-      new ObjectID(owner.id),
+      { modelId: new ObjectID(owner.id) },
     );
   }
 
@@ -1189,7 +1540,7 @@ export function getOwnerNotEmailedFixLink(data: {
             WhoIsToldOwnerFix.MonitorCriteria,
             PageMap.MONITOR_VIEW_CRITERIA,
             OWNER_FIX_WORDS.criteria,
-            data.monitorId,
+            { modelId: data.monitorId },
           )
         : null;
     case WhoIsToldOwnerAddedBy.NetworkDevice:
@@ -1199,16 +1550,33 @@ export function getOwnerNotEmailedFixLink(data: {
             WhoIsToldOwnerFix.NetworkDevice,
             PageMap.NETWORK_DEVICE_VIEW_OWNERS,
             OWNER_FIX_WORDS.networkDevice,
-            new ObjectID(owner.networkDeviceId),
+            { modelId: new ObjectID(owner.networkDeviceId) },
           )
         : null;
     case WhoIsToldOwnerAddedBy.OwnerRule:
       return link(
         WhoIsToldOwnerFix.OwnerRules,
-        data.item.recordKind === OnCallTestPageRecordKind.Alert
+        isAlert
           ? PageMap.ALERTS_SETTINGS_OWNER_RULES
           : PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
         OWNER_FIX_WORDS.ownerRules,
+      );
+    case WhoIsToldOwnerAddedBy.GroupingRule:
+      return link(
+        WhoIsToldOwnerFix.GroupingRules,
+        isAlert
+          ? PageMap.ALERTS_SETTINGS_GROUPING_RULES
+          : PageMap.INCIDENTS_SETTINGS_GROUPING_RULES,
+        OWNER_FIX_WORDS.groupingRules,
+      );
+    case WhoIsToldOwnerAddedBy.EpisodeOwnerRule:
+      return link(
+        WhoIsToldOwnerFix.EpisodeOwnerRules,
+        isAlert
+          ? PageMap.ALERTS_SETTINGS_OWNER_RULES
+          : PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
+        OWNER_FIX_WORDS.ownerRules,
+        { query: EPISODE_RULES_TAB_QUERY },
       );
   }
 
@@ -1541,6 +1909,18 @@ export function getWorkflowText(
     case WhoIsToldWorkflowTrigger.AlertCreated:
       return translator.translateTemplate(
         "{{workflow}} (on alert created)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
+    case WhoIsToldWorkflowTrigger.IncidentEpisodeCreated:
+      return translator.translateTemplate(
+        "{{workflow}} (on incident episode created)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
+    case WhoIsToldWorkflowTrigger.AlertEpisodeCreated:
+      return translator.translateTemplate(
+        "{{workflow}} (on alert episode created)",
         { workflow: name },
         { setsValuesApart: true },
       );

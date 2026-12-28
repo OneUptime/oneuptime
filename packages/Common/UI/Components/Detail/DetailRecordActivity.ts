@@ -94,10 +94,12 @@ const isPersonRelation: (model: BaseModel, column: string) => boolean = (
   const metadata: TableColumnMetadata | undefined =
     model.getTableColumnMetadata(column);
 
-  return (
-    metadata?.type === TableColumnType.Entity &&
-    metadata.modelType?.name === "User"
-  );
+  if (metadata?.type !== TableColumnType.Entity || !metadata.modelType) {
+    return false;
+  }
+
+  // By its table's name: a class's own name is what the bundler left of it (#12419).
+  return new metadata.modelType().tableName === "User";
 };
 
 /*

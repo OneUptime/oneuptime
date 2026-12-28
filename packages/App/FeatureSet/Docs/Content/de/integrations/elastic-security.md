@@ -145,7 +145,7 @@ Jede Anfrage in einem Test hat eine Frist von 20 Sekunden. Ein Test importiert n
 
 ## Sicherheitsereignisse an Elastic Security senden
 
-OneUptime kann das, was es findet, auch an Elasticsearch senden, als Dokumente im Elastic Common Schema (ECS) in einem Datenstrom, sodass die Warnungen, Zeitachsen und Erkennungsregeln von Elastic Security die Erkennungen von OneUptime neben Ihren eigenen sehen. Eine Erkennung ist ein Dokument mit `event.kind` `alert`, und jedes andere Ereignis hat `event.kind` `event`.
+OneUptime kann das, was es findet, auch an Elasticsearch senden, als Dokumente im Elastic Common Schema (ECS) in einem Datenstrom, sodass die Warnungen, Zeitachsen und Erkennungsregeln von Elastic Security die Erkennungen von OneUptime neben Ihren eigenen sehen. Eine Erkennung ist ein Dokument mit `event.kind` `alert`, und jedes andere Ereignis hat `event.kind` `event`. Ein Ereignis mit einer `event.category` hat auch einen `event.type`, zum Beispiel `start` für eine Anmeldung, `end` für eine Abmeldung, `connection` für eine Netzwerkverbindung und `denied` für eine, die blockiert wurde.
 
 :::steps
 ### Einen API-Schlüssel erstellen, der schreiben darf
@@ -154,7 +154,7 @@ OneUptime kann das, was es findet, auch an Elasticsearch senden, als Dokumente i
 
 ### Das Ziel hinzufügen
 
-Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Elastic Security unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **Elasticsearch-URL** ein, den Elasticsearch-Endpunkt des Deployments und nicht den von Kibana, und fügen Sie den Schlüssel in **API-Schlüssel** ein. **Datenstrom** ist optional: Bleibt er leer, gehen die Dokumente nach `logs-oneuptime.security-default`, den Elasticsearch beim ersten Schreiben anlegt.
+Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Elastic Security unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **Elasticsearch-URL** ein, den Elasticsearch-Endpunkt des Deployments und nicht den von Kibana, und fügen Sie den Schlüssel in **API-Schlüssel** ein. **Datenstrom** ist optional: Bleibt er leer, gehen die Dokumente nach `logs-oneuptime.security-default`, den Elasticsearch beim ersten Schreiben anlegt. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Ein Testereignis senden und das Senden starten
 
@@ -182,7 +182,11 @@ Die Berechtigungen des Schlüssels, für den Standard-Datenstrom:
 ```
 
 - Dokumente gehen in Stapeln von bis zu 500, jedes mit der eigenen ID seines Ereignisses, sodass ein zweimal gesendetes Ereignis einmal gespeichert wird.
-- Ein Dokument, das Elasticsearch nicht zuordnen kann, wird ausgelassen und in **Fehler anzeigen** genannt, und eines, das es gerade nicht annehmen kann (`429`), wird erneut gesendet.
+- Ein Dokument, das Elasticsearch gerade nicht annehmen kann (`429`), wird erneut versucht.
+- Ein Dokument, das Elasticsearch nicht zuordnen kann, wird in **Fehler anzeigen** genannt, und der **Status** lautet **Einige Ereignisse nicht gesendet**. OneUptime sendet es nach fünf Minuten erneut, dann seltener, bis zu 7 Tage lang; bis zu 200 Ereignisse warten gleichzeitig.
+- Antwortet Elasticsearch nicht oder lehnt es die Einstellungen oder jedes Ereignis ab, behält das Ziel seine Stelle und versucht es beim nächsten Lauf erneut. Sein **Status** lautet dann **Fehlerhaft**, und **Fehler anzeigen** zeigt, was Elasticsearch geantwortet hat. Nach einer Stunde erhalten Ihre Sicherheits-Administratoren, oder Ihre Projektinhaber, wo es keinen gibt, eine E-Mail.
+- Was vor mehr als einem Tag eingetroffen ist und noch nicht gesendet werden konnte, wird nicht mehr gesendet. **Fehler anzeigen** nennt, wie viele Ereignisse das waren und wann sie eingetroffen sind.
+- Ein Ereignis, das mehr als einen Tag nach seinem Geschehen eintrifft, etwa von einem Laptop, der offline war, wird nicht gesendet. **Fehler anzeigen** nennt, wie viele das waren und wann sie eingetroffen sind.
 - Warnungen, die OneUptime aus Elastic Security importiert hat, werden nie an Elastic Security zurückgesendet.
 
 ## Fehlerbehebung

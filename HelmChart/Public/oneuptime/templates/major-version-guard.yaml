@@ -1,0 +1,42 @@
+{{- /*
+  Refuses an upgrade that skips a major version (#12864), such as 16.x
+  straight to 18.x. The upgrade guide's first rule is to upgrade one major
+  version at a time: each major's data migrations and setting renames are
+  written against the state the one before it leaves. `npm run update`
+  refuses such a jump under Docker Compose (Scripts/Install/Update.js), with
+  the same words.
+
+  Compares the version the release runs, from the image of its app
+  Deployment, with the version this upgrade renders for it. A tag that names
+  no version ("release", a digest) is not compared, and neither is a new
+  install. Only against a real cluster: under `helm template`, and so under
+  Argo CD, lookup returns nothing. There, and for an image this cannot read,
+  the migrate Job refuses the same upgrade before it migrates anything, from
+  the version the database is migrated to
+  (packages/Common/Server/Utils/Database/MigratedVersion.ts).
+  migrate.allowMajorSkip: true lets one upgrade through on purpose.
+*/}}
+{{- if not .Values.migrate.allowMajorSkip }}
+{{- $deploymentName := printf "%s-app" .Release.Name }}
+{{- $deployment := lookup "apps/v1" "Deployment" .Release.Namespace $deploymentName }}
+{{- if $deployment }}
+{{- $liveImage := "" }}
+{{- range (dig "spec" "template" "spec" "containers" (list) $deployment) }}
+{{- if eq (toString (get . "name")) $deploymentName }}
+{{- $liveImage = toString (get . "image") }}
+{{- end }}
+{{- end }}
+{{- $live := include "oneuptime.imageVersion" $liveImage | fromJson }}
+{{- $target := include "oneuptime.imageVersion" (include "oneuptime.image" (dict "Values" .Values "ServiceName" "app")) | fromJson }}
+{{- $liveMajor := int $live.major }}
+{{- $targetMajor := int $target.major }}
+{{- if and (gt $liveMajor 0) (gt $targetMajor (add1 $liveMajor)) }}
+{{- $steps := list }}
+{{- range $major := untilStep (int (add1 $liveMajor)) (int (add1 $targetMajor)) 1 }}
+{{- $steps = append $steps (printf "v%d" $major) }}
+{{- end }}
+{{- $chain := join " -> " (prepend $steps (printf "v%d" $liveMajor)) }}
+{{- fail (printf "Refusing to skip multiple major versions in one upgrade: this release runs OneUptime %s (the image of Deployment %s), and this upgrade brings %s. Upgrade one major version at a time (%s) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (%s) with helm upgrade --version, and let its migrate Job finish between steps. Nothing was changed. See https://oneuptime.com/docs/installation/upgrading. To override this safety check anyway, set migrate.allowMajorSkip: true for this one upgrade, with a verified database backup." $live.tag $deploymentName $target.tag $chain (join ", " $steps)) }}
+{{- end }}
+{{- end }}
+{{- end }}

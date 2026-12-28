@@ -671,7 +671,7 @@ export const MEASUREMENT_PAGE_COPY: Record<
     descriptionPlaceholder:
       "From when an incident is declared until someone acknowledges it.",
     enabledDescription:
-      "Turn this off to stop measuring incidents. Numbers already recorded are kept.",
+      "Turn this off to stop measuring incidents. Its numbers leave the charts and the incident pages until you turn it on again.",
     startDescription:
       "The clock starts at this moment and stops at the one below. Every incident is measured this way, past ones included.",
     endDescription:
@@ -708,7 +708,7 @@ export const MEASUREMENT_PAGE_COPY: Record<
     descriptionPlaceholder:
       "From when an alert is created until someone acknowledges it.",
     enabledDescription:
-      "Turn this off to stop measuring alerts. Numbers already recorded are kept.",
+      "Turn this off to stop measuring alerts. Its numbers leave the charts and the alert pages until you turn it on again.",
     startDescription:
       "The clock starts at this moment and stops at the one below. Every alert is measured this way, past ones included.",
     endDescription:
@@ -744,7 +744,7 @@ export const MEASUREMENT_PAGE_COPY: Record<
     descriptionPlaceholder:
       "How late maintenance starts: from its scheduled start until it starts.",
     enabledDescription:
-      "Turn this off to stop measuring maintenance events. Numbers already recorded are kept.",
+      "Turn this off to stop measuring maintenance events. Its numbers leave the charts and the maintenance event pages until you turn it on again.",
     startDescription:
       "The clock starts at this moment and stops at the one below. Every maintenance event is measured this way, past ones included.",
     endDescription:

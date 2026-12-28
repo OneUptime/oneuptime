@@ -61,10 +61,10 @@ Die Seite des Feeds öffnet sich mit seinem Geheimnis, das nur einmal angezeigt 
 Die URL eines Feeds lautet `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, und die Seite des Feeds zeigt sie für Ihre Firewall ausgefüllt. Mit `?comments=1` sieht die Liste so aus:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Ein Feed liefert die aktiven Sperren, deren Aktion **Sperren** ist. Eine Challenge liefert er nie, denn die kann eine Firewall nicht ausführen, und ein Feed, der nur IPv4 oder nur IPv6 liefert, lässt die anderen Adressen weg. Die nftables-Datei lässt eine Adresse weg, die ein Bereich der Liste bereits enthält, da nftables überlappende Einträge in einem Set ablehnt.
@@ -96,6 +96,8 @@ Eine Sperre gilt als bei einem Feed durchgesetzt, sobald eine Firewall nach dem 
 Nach zehn Minuten ohne Abruf sagt der Chip, dass die Firewall den Feed seitdem nicht abgerufen hat: Die Firewall sperrt die Adresse vielleicht weiterhin, aber OneUptime kann es nicht feststellen. Lassen Sie Ihre Firewall den Feed daher alle fünf Minuten oder häufiger abrufen. Eine Firewall, die seltener abruft, etwa OPNsense, sperrt zwischen ihren Abrufen weiter, und OneUptime nennt die Sperre dort nur für die zehn Minuten nach jedem Abruf durchgesetzt.
 
 Eine Sperre, die abläuft oder aufgehoben wird, fehlt im nächsten Abruf, und ihr Chip wartet darauf, dass eine Firewall die Liste ohne sie abruft. Wenn OneUptime nicht lesen kann, welche Adressen geschützt sind, antwortet der Feed mit `503 Service Unavailable` und `Retry-After: 60` statt mit einer Liste, die eine davon enthalten könnte, und die Firewall behält die Liste, die sie hat.
+
+Ein Feed liefert höchstens 20.000 Adressen und Bereiche. Sind mehr gesperrt, liefert er zuerst die von einer Person gesperrten, dann die neuesten, und sein Chip unter **Durchgesetzt bei** sagt bei jeder Sperre, für die kein Platz ist, dass er voll ist.
 
 ## Wenn eine Firewall nicht mehr liest
 

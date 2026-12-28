@@ -38,7 +38,7 @@ import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import { DOCS_URL, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
+import { AppVersion, DOCS_URL, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -422,6 +422,7 @@ const AddProbeModal: FunctionComponent<ComponentProps> = (
                 probeId: probe.id,
                 probeKey: probeKey,
                 oneUptimeUrl: oneUptimeUrl,
+                serverVersion: AppVersion,
               })}
             />
           </div>

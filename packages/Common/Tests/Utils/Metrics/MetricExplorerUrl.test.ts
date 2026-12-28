@@ -15,6 +15,11 @@ import MetricQueryConfigData, {
 import MetricViewData from "../../../Types/Metrics/MetricViewData";
 import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
 import TimeRange from "../../../Types/Time/TimeRange";
+import Includes from "../../../Types/BaseDatabase/Includes";
+import IsNull from "../../../Types/BaseDatabase/IsNull";
+import NotEqual from "../../../Types/BaseDatabase/NotEqual";
+import Search from "../../../Types/BaseDatabase/Search";
+import Wildcard from "../../../Types/BaseDatabase/Wildcard";
 
 type BuildFullQueryConfigFunction = () => MetricQueryConfigData;
 
@@ -618,5 +623,153 @@ describe("MetricExplorerUrl", () => {
         },
       ]);
     });
+  });
+});
+
+/*
+ * SEVERAL FILTERS ON ONE KEY, EVERY ONE OF WHICH APPLIES (#12631).
+ *
+ * The metrics search bar ANDs `@k8s.pod.name:web-* @k8s.pod.name:*-eu`
+ * into an array of operators on the key, and a metrics list matches its
+ * names on it. The chart a row opens, and its Copy Link, used to lose it:
+ * the link kept a scalar, a membership or a single operator per key, and
+ * dropped an array whole, so the chart read the metric across every pod.
+ */
+describe("MetricExplorerUrl: several filters on one key (#12631)", () => {
+  const POD_GLOBS: () => Array<Wildcard<string>> = (): Array<
+    Wildcard<string>
+  > => {
+    return [new Wildcard<string>(["web-*"]), new Wildcard<string>(["*-eu"])];
+  };
+
+  function linkedAttributes(
+    attributes: Dictionary<unknown>,
+  ): SerializedMetricQuery["attributes"] {
+    const params: Dictionary<string> =
+      MetricExplorerUrl.buildQueryParamsFromMetricViewData(
+        buildViewData({
+          queryConfigs: [
+            {
+              metricQueryData: {
+                filterData: {
+                  metricName: "k8s.pod.cpu.usage",
+                  attributes: attributes as never,
+                  aggegationType: MetricsAggregationType.Avg,
+                },
+              },
+            },
+          ],
+        }),
+      );
+
+    const parsed: Array<SerializedMetricQuery> =
+      MetricExplorerUrl.parseMetricQueriesParam(
+        params[MetricExplorerUrlParam.MetricQueries] as string,
+      );
+
+    expect(parsed).toHaveLength(1);
+
+    return parsed[0]!.attributes;
+  }
+
+  test("Copy Link keeps both filters, and is empty, as the filters they were", () => {
+    expect(
+      linkedAttributes({
+        "k8s.pod.name": POD_GLOBS(),
+        "deployment.environment": new IsNull(),
+        "service.version": "1.4.2",
+      }),
+    ).toStrictEqual({
+      "k8s.pod.name": POD_GLOBS(),
+      "deployment.environment": new IsNull(),
+      "service.version": "1.4.2",
+    });
+  });
+
+  test("a link read again is the same link: a second round trip changes nothing", () => {
+    const once: SerializedMetricQuery["attributes"] = linkedAttributes({
+      "k8s.pod.name": [new Search<string>("web"), new NotEqual("web-9-eu")],
+    });
+
+    expect(linkedAttributes(once as Dictionary<unknown>)).toStrictEqual(once);
+    expect(once).toStrictEqual({
+      "k8s.pod.name": [new Search<string>("web"), new NotEqual("web-9-eu")],
+    });
+  });
+
+  test("the JSON a parsed or stored link holds is rebuilt, filter by filter", () => {
+    const stored: Dictionary<unknown> = {
+      "k8s.pod.name": [
+        { _type: "Wildcard", value: ["web-*"] },
+        { _type: "NotEqual", value: "web-9-eu" },
+      ],
+    };
+    const expected: Dictionary<unknown> = {
+      "k8s.pod.name": [
+        new Wildcard<string>(["web-*"]),
+        new NotEqual("web-9-eu"),
+      ],
+    };
+
+    expect(MetricExplorerUrl.sanitizeAttributes(stored)).toStrictEqual(
+      expected,
+    );
+    expect(
+      MetricExplorerUrl.sanitizeAttributes(JSON.stringify(stored)),
+    ).toStrictEqual(expected);
+  });
+
+  test("a membership among them is cleaned as a lone one is", () => {
+    expect(
+      MetricExplorerUrl.sanitizeAttributes({
+        "http.method": [
+          { _type: "Includes", value: ["GET", "", 5, { nested: true }] },
+          new Wildcard<string>(["P*"]),
+        ],
+      }),
+    ).toStrictEqual({
+      "http.method": [new Includes(["GET", "5"]), new Wildcard<string>(["P*"])],
+    });
+  });
+
+  test("a membership with no members adds no condition: it drops out, and one filter left is that filter", () => {
+    expect(
+      MetricExplorerUrl.sanitizeAttributes({
+        "k8s.pod.name": [new Includes([]), new Wildcard<string>(["web-*"])],
+      }),
+    ).toStrictEqual({ "k8s.pod.name": new Wildcard<string>(["web-*"]) });
+
+    expect(
+      MetricExplorerUrl.sanitizeAttributes({
+        "k8s.pod.name": [
+          { _type: "Includes", value: ["", "  "] },
+          { _type: "Includes", value: [] },
+        ],
+        "service.version": "1.4.2",
+      }),
+    ).toStrictEqual({ "service.version": "1.4.2" });
+  });
+
+  test.each<[string, unknown]>([
+    ["a plain value", "web-1-eu"],
+    ["an unknown operator", { _type: "NoSuchOperator", value: "x" }],
+    ["a list inside the list", [new Wildcard<string>(["*-eu"])]],
+    ["nothing", null],
+  ])(
+    "a list holding %s is dropped whole, never cut down to a broader filter",
+    (_name: string, stray: unknown) => {
+      expect(
+        MetricExplorerUrl.sanitizeAttributes({
+          "k8s.pod.name": [new Wildcard<string>(["web-*"]), stray],
+          "service.version": "1.4.2",
+        }),
+      ).toStrictEqual({ "service.version": "1.4.2" });
+    },
+  );
+
+  test("an empty list adds nothing", () => {
+    expect(
+      MetricExplorerUrl.sanitizeAttributes({ "k8s.pod.name": [] }),
+    ).toStrictEqual({});
   });
 });

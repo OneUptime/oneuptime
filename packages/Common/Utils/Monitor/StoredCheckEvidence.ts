@@ -26,6 +26,13 @@ export const STORED_CHECK_MAX_SIZE_IN_BYTES: number = 256 * 1024;
 export const EVIDENCE_TRUNCATED_FIELD: string = "isEvidenceTruncated";
 
 /*
+ * Set on a stored check trimmed to its summary once it was kept in full
+ * long enough (#12203, AgedStoredChecks), beside EVIDENCE_TRUNCATED_FIELD:
+ * { note, keptInFullForDays, removedFields }.
+ */
+export const EVIDENCE_TRIMMED_FOR_AGE_FIELD: string = "evidenceTrimmedForAge";
+
+/*
  * Set on a stored check kept for one series:
  * { seriesFingerprint, seriesInEvaluation }.
  */
@@ -55,25 +62,46 @@ export interface LoggedSeries {
   seriesKept: number;
 }
 
+// A stored check read back as JSON or as text, as an object; null when it is none.
+function asStoredCheck(log: unknown): Record<string, unknown> | null {
+  if (log === null || log === undefined) {
+    return null;
+  }
+
+  if (typeof log === "string") {
+    try {
+      return asStoredCheck(JSON.parse(log));
+    } catch {
+      return null;
+    }
+  }
+
+  if (typeof log !== "object" || Array.isArray(log)) {
+    return null;
+  }
+
+  return log as Record<string, unknown>;
+}
+
 export default class StoredCheckEvidence {
   // Was this stored check cut to fit? A log read back as JSON or as text.
   public static isTrimmed(log: unknown): boolean {
-    if (log === null || log === undefined) {
-      return false;
-    }
+    return asStoredCheck(log)?.[EVIDENCE_TRUNCATED_FIELD] === true;
+  }
 
-    if (typeof log === "string") {
-      try {
-        return StoredCheckEvidence.isTrimmed(JSON.parse(log));
-      } catch {
-        return false;
-      }
-    }
+  /*
+   * Was this stored check trimmed to its summary for its age (#12203),
+   * rather than cut to fit? A log read back as JSON or as text.
+   */
+  public static isTrimmedForAge(log: unknown): boolean {
+    const check: Record<string, unknown> | null = asStoredCheck(log);
+    const marker: unknown = check?.[EVIDENCE_TRIMMED_FOR_AGE_FIELD];
 
-    if (typeof log !== "object" || Array.isArray(log)) {
-      return false;
-    }
-
-    return (log as Record<string, unknown>)[EVIDENCE_TRUNCATED_FIELD] === true;
+    return (
+      StoredCheckEvidence.isTrimmed(check) &&
+      typeof marker === "object" &&
+      marker !== null &&
+      !Array.isArray(marker)
+    );
   }
 }

@@ -51,22 +51,24 @@ Den som driver sonden slår på inspelningar där sonden körs: instrumentpanele
 | Värdnätverk | Låter sonden se värdens egna gränssnitt, och en speglad port. Utan det ser sonden bara sin containers nätverk. |
 | Capabilityn `NET_RAW` | Låter tcpdump spela in. Docker ger den som standard. Kubernetes Pod Security-standard ”restricted” tar bort den, så lägg till den. |
 
+Den officiella sondavbildningen körs som en annan användare än root (`65532`) och lämnar `NET_RAW` vidare till `tcpdump`, så containern behöver inte root. Med en Docker-utgåva före 26 utelämnar du `no-new-privileges`: den håller capabilityn borta från alla användare utom root.
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ Fyll i **Värd eller nätverk**, **Port** och **Protokoll** för att avgränsa i
 
 ### Kontrollera gränserna
 
-**Fler fält** innehåller **Varaktighet**, **Paketgräns** och **Gräns för filstorlek (MB)**. Sammanfattningen säger när inspelningen stoppar: `Stoppar efter 1 minut, 100 000 paket eller 10 MB, beroende på vad som kommer först.`
+**Fler fält** innehåller **Varaktighet**, **Paketgräns** och **Gräns för filstorlek (MB)**. Sammanfattningen säger när inspelningen stoppar: ”Stoppar efter 1 minut, 100 000 paket eller 10 MB, beroende på vad som kommer först.”
 
 ### Klicka på Starta inspelning
 
@@ -188,10 +190,10 @@ Ett filter som du skriver själv är en rad på högst 500 tecken, gjord av boks
 
 | Behörighet | Låter någon | Vem har den som standard |
 | --- | --- | --- |
-| **Start Packet Capture** | Starta inspelningar, och stoppa dem | Projektägare, Projektadministratör |
-| **Download Packet Capture** | Ladda ner inspelningsfiler | Projektägare, Projektadministratör |
-| **Delete Packet Capture** | Ta bort inspelningar och deras filer | Projektägare, Projektadministratör |
-| **Read Packet Capture** | Se inspelningar: när de kördes, på vilken sond och med vilket filter | Projektägare, Projektadministratör, Projektmedlem, Tittare |
+| **Start Packet Capture** | Starta inspelningar, och stoppa dem | Projektägare, Projektadministratör, Nätverksadministratör |
+| **Download Packet Capture** | Ladda ner inspelningsfiler | Projektägare, Projektadministratör, Nätverksadministratör |
+| **Delete Packet Capture** | Ta bort inspelningar och deras filer | Projektägare, Projektadministratör, Nätverksadministratör |
+| **Read Packet Capture** | Se inspelningar: när de kördes, på vilken sond och med vilket filter | Projektägare, Projektadministratör, Projektmedlem, Tittare, Nätverksadministratör, Nätverksmedlem, Nätverkstittare |
 
 För att ge ett team **Start Packet Capture** eller **Download Packet Capture** öppnar du det under **Inställningar → Team** och lägger till behörigheten på sidan **Behörigheter**. Se [Behörigheter](/docs/permissions/index).
 
@@ -209,6 +211,8 @@ Sonden körs utan `PROBE_PACKET_CAPTURE_ENABLED=true`. Starta om den med instäl
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump kunde inte öppna gränssnittet. Ge sondens container capabilityn `NET_RAW`: `--cap-add NET_RAW` med Docker, `cap_add` med Docker Compose, `securityContext.capabilities.add` med Kubernetes.
+
+Om containern har capabilityn och inspelningen ändå misslyckas når capabilityn inte fram till sonden: dess avbildning är äldre än utgåva 18.8, eller så håller `no-new-privileges` den ute med en Docker-utgåva före 26. Uppdatera avbildningen och utelämna `no-new-privileges`, eller kör även containern som root (`--user root` med Docker, `user: root` med Docker Compose, `securityContext.runAsUser: 0` med Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

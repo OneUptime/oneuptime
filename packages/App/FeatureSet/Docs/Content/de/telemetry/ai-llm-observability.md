@@ -280,7 +280,7 @@ Jedes Modell wird zu seinem eigenen Preis berechnet, in welcher Form seine ID au
 
 Tokens, die ein Span als aus dem Prompt-Cache des Anbieters gelesen oder in ihn geschrieben meldet, werden zu den Cache-Preisen des Anbieters berechnet, Schreibvorgänge zum 5-Minuten-Preis, und ein Modell, das für einen langen Prompt mehr verlangt, etwa Claude Haiku 5.5 über 100.000 Tokens, wird nach der Länge seines Prompts bepreist. Schätzungen sind Listenpreise: Batch-Rabatte, schnelle Modi und regionale Aufschläge werden nicht angewendet.
 
-Um ein Modell selbst zu bepreisen (ein ausgehandelter Tarif, ein Fine-Tune oder ein selbst betriebenes Modell), fügen Sie es im Tab **Preise** unter **Benutzerdefinierte LLM-Preise** hinzu: ein **Modellpräfix**, ein **Eingabepreis (USD pro 1 Mio. Tokens)** und ein **Ausgabepreis (USD pro 1 Mio. Tokens)**. Das längste passende Präfix gewinnt über Ihre Preise und die integrierte Liste hinweg; bei Gleichstand gewinnt Ihr Preis. Ihr Preis gilt für jeden Eingabe-Token, ob aus dem Cache oder nicht. Ein Preis gilt für Aufrufe, die etwa eine Minute nach dem Speichern ankommen; bereits gespeicherte Aufrufe behalten ihre Kosten.
+Um ein Modell selbst zu bepreisen (ein ausgehandelter Tarif, ein Fine-Tune oder ein selbst betriebenes Modell), fügen Sie es im Tab **Preise** unter **Benutzerdefinierte LLM-Preise** hinzu: ein **Modellpräfix**, ein **Eingabepreis (USD pro 1 Mio. Tokens)** und ein **Ausgabepreis (USD pro 1 Mio. Tokens)**. Das längste passende Präfix gewinnt über Ihre Preise und die integrierte Liste hinweg; bei Gleichstand gewinnt Ihr Preis. Ihr Preis gilt für jeden Eingabe-Token, ob aus dem Cache oder nicht. Ein Preis gilt für Aufrufe, die wenige Sekunden nach dem Speichern ankommen; bereits gespeicherte Aufrufe behalten ihre Kosten.
 
 ## Tägliche Kostenbudgets
 
@@ -347,7 +347,7 @@ OneUptime liest die OpenTelemetry-GenAI-Konventionen und die Schreibweisen von O
 | Abschlussgrund | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Fehler | `error.type` |
 
-Ein Span zählt als KI-Aufruf, wenn er einen dieser Werte trägt oder irgendein Attribut, das mit `gen_ai.`, `llm.` oder `traceloop.` beginnt. Gesamt-Tokens sind Eingabe plus Ausgabe, wenn keine Summe gemeldet wird. Die Schlüssel `gen_ai.usage.total_tokens` und `gen_ai.usage.cost` gehören nicht zu den Konventionen, die keinen von beiden definieren; OneUptime liest sie, weil gängige Instrumentierungen sie senden.
+Ein Span zählt als KI-Aufruf, wenn er mit einem dieser Schlüssel einen Anbieter, ein Modell, eine Operation, einen Agenten oder ein Tool nennt oder irgendein Attribut trägt, das mit `gen_ai.`, `llm.`, `openinference.` oder `traceloop.` beginnt. Eine `session.id` oder ein `error.type` allein macht ihn nicht dazu, denn gewöhnliche Spans tragen sie auch. Gesamt-Tokens sind Eingabe plus Ausgabe, wenn keine Summe gemeldet wird. Die Schlüssel `gen_ai.usage.total_tokens` und `gen_ai.usage.cost` gehören nicht zu den Konventionen, die keinen von beiden definieren; OneUptime liest sie, weil gängige Instrumentierungen sie senden.
 
 Der Anbieter wird unter dem Namen der Konventionen gespeichert, in welcher Schreibweise er auch ankommt: `az.ai.openai` und `azure_openai` als `azure.ai.openai`, `az.ai.inference` als `azure.ai.inference`, `OpenAI` als `openai`. Ein Aufruf, den ein OpenAI-SDK `openai` nennt, aber an einen Endpunkt von Azure OpenAI oder Microsoft Foundry sendet, erkannt an seiner `server.address` oder an `gen_ai.openai.api_base` von OpenLLMetry, wird als `azure.ai.openai` gespeichert. **Aufrufe** zeigt den Anbieter mit Namen, und der Aufruf eines Azure-Deployments zeigt das angefragte Deployment und darunter das Modell, das ihn bedient hat und bepreist.
 
@@ -366,6 +366,8 @@ Die Unterhaltungsansicht liest die Nachrichten eines Aufrufs aus, in dieser Reih
 - den Nachrichten-Arrays in `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` und `output.value`.
 
 Hält der Span eines Aufrufs keinen Prompt oder keine Antwort, wird das aus den Log-Einträgen gelesen, die die Trace- und Span-ID des Aufrufs tragen: dieselben Ereignisse, über das Log-Signal gesendet, benannt im Attribut `event.name` des Eintrags oder in seinem Feld für den Ereignisnamen. Ein Eintrag mit der ID des Traces, aber ohne Span-ID gehört zum einzigen Modellaufruf des Traces oder zu dem Aufruf, während dessen er gesendet wurde, und bleibt außen vor, wenn das nicht genau ein Aufruf ist. Was der Span aufzeichnet, hat Vorrang, sodass ein auf beide Arten aufgezeichneter Aufruf jede Nachricht einmal zeigt.
+
+Nachrichten des Modells in `gen_ai.output.messages`, die nicht sagen, warum sie endeten, sind Teile einer Antwort und erscheinen als eine. Hat ein Client einen Prompt oder eine Antwort abgeschnitten, wie Gemini CLI nach 10.000 Zeichen, zeigt die Unterhaltung die Nachrichten vor dem Schnitt und sagt, dass der Rest fehlt.
 
 ## Fehlerbehebung
 

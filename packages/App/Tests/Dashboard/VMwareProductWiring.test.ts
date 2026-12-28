@@ -320,8 +320,9 @@ describe("every route is actually mounted", () => {
         element: "<VMwareRoutes {...commonPageProps} />",
       },
     ]);
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(readSource("App.tsx"))).toContain(
-      'lazy(()=>{returnimport("./Routes/VMwareRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/VMwareRoutes",()=>{returnimport("./Routes/VMwareRoutes");});})',
     );
   });
 });
@@ -506,22 +507,27 @@ describe("the navbar entry is translated everywhere", () => {
   });
 
   test.each(localeFiles)(
-    "%s keeps the VMware keys next to the Proxmox keys",
+    "%s keeps the VMware keys together, in their sorted place",
     (file: string) => {
       /*
        * Line-parallel locale files are what makes a diff across 17
        * languages reviewable; an entry appended at the end of one file
-       * would still validate but drift the files apart.
+       * would still validate but drift the files apart. They keep their
+       * keys sorted (#13335): every language in en.json's order, which
+       * sorts each object's keys. The two VMware keys sit side by side, in
+       * their sorted place among the products'.
        */
-      const lines: Array<string> = fs
-        .readFileSync(path.join(LOCALES_DIR, file), "utf8")
-        .split("\n");
-      const proxmoxIndex: number = lines.findIndex((line: string): boolean => {
-        return line.includes('"proxmoxDescription":');
-      });
-      expect(proxmoxIndex).toBeGreaterThan(-1);
-      expect(lines[proxmoxIndex + 1]).toContain('"vmwareTitle": "VMware"');
-      expect(lines[proxmoxIndex + 2]).toContain('"vmwareDescription":');
+      const contents: Record<string, any> = JSON.parse(
+        fs.readFileSync(path.join(LOCALES_DIR, file), "utf8"),
+      );
+      const keys: Array<string> = Object.keys(
+        contents["navbar"]?.["items"] || {},
+      );
+      const vmwareIndex: number = keys.indexOf("vmwareDescription");
+
+      expect(vmwareIndex).toBeGreaterThan(-1);
+      expect(keys[vmwareIndex + 1]).toBe("vmwareTitle");
+      expect(keys).toEqual([...keys].sort());
     },
   );
 
@@ -615,8 +621,9 @@ describe("the install guide embeds the real agent configuration", () => {
       "insecure_skip_verify: ${env:VCENTER_INSECURE_SKIP_VERIFY}",
       "vcenter.host.memory.capacity:",
       'value: "${env:VMWARE_VCENTER_NAME}"',
-      "send_batch_size: 8192",
-      "processors: [memory_limiter, resource, batch]",
+      "min_size: 8192",
+      "max_size: 0",
+      "processors: [memory_limiter, resource]",
       'endpoint: "${env:ONEUPTIME_URL}/otlp"',
       'x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"',
     ]) {
@@ -638,11 +645,12 @@ describe("the install guide embeds the real agent configuration", () => {
 
   test("the config forbids splitting a scrape across exports", () => {
     /*
-     * send_batch_max_size would break inventory counts and power-state
-     * inference. The comment explaining WHY it is absent mentions the key,
-     * so only an actual YAML setting line counts.
+     * A positive max_size would break inventory counts and power-state
+     * inference. Every exporter batch must keep max_size: 0 and never use the
+     * deprecated send_batch_max_size setting.
      */
     expect(markdownSource).not.toMatch(/^\s*send_batch_max_size:/m);
+    expect(markdownSource).toMatch(/^\s*max_size:\s*0$/m);
   });
 
   test("it gives the real Docker Compose .env quoting rule", () => {

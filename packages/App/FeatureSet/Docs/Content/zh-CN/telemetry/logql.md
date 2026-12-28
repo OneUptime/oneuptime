@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## 支持的 LogQL 功能
 
-- **日志查询**：使用 `=`、`!=`、`=~` 和 `!~` 的流选择器；可带 `or` 的行过滤器 `|=`、`!=`、`|~` 和 `!~`；`json` 和 `logfmt` 解析器；针对文本、数字、时长和大小的标签过滤器，可带 `and`、`or` 和 `__error__`；使用 `{{.label}}` 的 `line_format`；`drop`、`keep` 和 `decolorize`。
+- **日志查询**：使用 `=`、`!=`、`=~` 和 `!~` 的流选择器；可带 `or` 的行过滤器 `|=`、`!=`、`|~` 和 `!~`；`json` 和 `logfmt` 解析器；针对文本、数字、时长和大小的标签过滤器，可带 `and`、`or` 和 `__error__`；使用 `{{.label}}` 和 `{{__line__}}` 的 `line_format`；`drop`、`keep` 和 `decolorize`。
 - **指标查询**：`count_over_time`、`rate`、`bytes_over_time`、`bytes_rate` 和 `absent_over_time`；针对用 `unwrap`（可带 `duration()` 或 `bytes()`）取出的标签的 `rate`、`sum_over_time`、`avg_over_time`、`min_over_time`、`max_over_time`、`first_over_time`、`last_over_time`、`stddev_over_time`、`stdvar_over_time` 和 `quantile_over_time`；以及 `offset`。
 - **在它们之外**：带 `by` 或 `without` 的 `sum`、`avg`、`min`、`max`、`count`、`stddev`、`stdvar`、`topk` 和 `bottomk`；算术运算、比较（可带 `bool`）、`and`、`or` 和 `unless`，以及 `on`、`ignoring`、`group_left` 和 `group_right`；`sort`、`sort_desc`、`label_replace` 和 `vector()`。
 
-`pattern`、`regexp` 和 `unpack` 解析器、`label_format`、带命名字段的 `json`、`ip()` 过滤器，以及超出 `{{.label}}` 的 `line_format` 模板暂不支持。使用它们的查询会被拒绝，并在消息中指出名称。
+`pattern`、`regexp` 和 `unpack` 解析器、`label_format`、带命名字段或标志的 `json` 和 `logfmt`、带值的 `drop` 和 `keep`、`ip()` 过滤器，以及超出 `{{.label}}` 和 `{{__line__}}` 的 `line_format` 模板暂不支持。使用它们的查询会被拒绝，并在消息中指出名称。
 
 ## API
 
@@ -110,6 +110,8 @@ API 在 `/api/loki` 下以 `GET` 或 `POST` 响应 Loki HTTP API 的路由：
 
 时间可以是自 1970 年以来的纳秒数、Unix 秒数或 RFC 3339，未另行指定时，范围是 `end` 之前的一小时。日志查询返回 `limit` 行，默认 100 行，除非指定 `direction=forward`，否则最新的排在前面。响应采用 Loki 的格式，错误与 Loki 一样是纯文本。`/loki/api/v1/status/buildinfo` 以 Loki 3 服务器的身份响应。
 
+指标查询的响应会保留几秒钟。时间为现在或范围在现在结束的指标查询，最多每 15 秒求值一次，由所有发送该查询且有权读取相同服务的调用方共享；超过一小时的范围最多每 30 秒求值一次，超过一天的每 45 秒一次，一周或更长的每 60 秒一次。因此，查看同一仪表板的人共享一个响应，其中最新的点可能已是这么多秒之前的数据。更早时间或范围的指标查询按其请求的时间精确响应，而日志查询每次都会读取其日志行。由保留的响应作答的指标查询计入每分钟 12,000 个请求的上限，但不计入 1,200 个的上限。
+
 ## 限制
 
 每个查询都有上限，因此包含大量面板的仪表板也无法让 OneUptime 过载：
@@ -120,10 +122,13 @@ API 在 `/api/loki` 下以 `GET` 或 `POST` 响应 Loki HTTP API 的路由：
 | 解析器之后的过滤器丢弃部分日志时，日志查询读取的日志 | 20,000 |
 | ClickHouse 无法计数时，指标查询自行读取的日志 | 100,000 |
 | 指标查询返回的序列 | 500 |
+| 单个列表可包含的标签或值 | 10,000 |
+| 生成标签、值或序列列表所用的日志，从最新的开始 | 10,000,000 或 2 GB |
 | 范围查询中单个序列的数据点 | 11,000 |
 | 一次读取返回的日志 | 64 MB |
 | 一次读取可用的时间 | 30 秒 |
-| 一个项目每分钟可以发送的查询 | 1,200 |
+| 一个项目每分钟可以发送的请求 | 12,000 |
+| 每分钟不由保留的响应作答的请求 | 1,200 |
 
 管道只有行过滤器的指标查询，例如 `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`，会在日志所在的地方计数，因此完全不读取日志行。
 
@@ -138,7 +143,7 @@ API 在 `/api/loki` 下以 `GET` 或 `POST` 响应 Loki HTTP API 的路由：
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-该项目的仪表板和客户端在这一分钟内向 API 发送了超过 1,200 个查询。面板会在下一分钟重新加载；请降低仪表板的刷新频率，以免超出上限。
+该项目的仪表板和客户端在这一分钟内发送了超过 1,200 个未由保留的响应作答的请求，或总共超过 12,000 个请求。面板会在下一分钟重新加载；请降低仪表板的刷新频率，以免超出上限。
 :::
 
 ## 后续步骤

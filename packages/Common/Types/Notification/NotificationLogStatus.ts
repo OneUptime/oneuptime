@@ -175,6 +175,9 @@ const WARNING: string = translationKey("Warning");
 const DELETED: string = translationKey("Deleted");
 const NOT_VERIFIED: string = translationKey("Not Verified");
 const UNKNOWN: string = translationKey("Unknown");
+// An email the mail service said bounced for good, and one marked as spam (#12950).
+const BOUNCED: string = translationKey("Bounced");
+const MARKED_AS_SPAM: string = translationKey("Marked as Spam");
 
 // THE SENTENCES SEVERAL STATUSES SAY.
 const VIEW_STATUS_MESSAGE_SAYS_WHY: string = translationKey(
@@ -319,8 +322,8 @@ function getCallStatusWords(
       return words(
         CALLING,
         M.OnItsWay,
-        translationKey("Twilio placed the call."),
-        translationKey("It changes once Twilio says how the call ended."),
+        translationKey("The provider placed the call."),
+        translationKey("It changes once the provider says how the call ended."),
       );
     case CallStatus.Success:
       // Twilio said it was answered: the message says so, and how long it lasted.
@@ -345,13 +348,14 @@ function getCallStatusWords(
       }
 
       /*
-       * Placed, and never told how it ended: on a server Twilio cannot call
-       * back, or before Calling was written.
+       * Placed, and never told how it ended: on a server its provider cannot
+       * call back, by a provider that reports nothing, or before Calling was
+       * written.
        */
       return words(
         SUCCESS,
         M.Done,
-        translationKey("Twilio placed the call."),
+        translationKey("The provider placed the call."),
         translationKey(
           "OneUptime was not told how it ended, so this is its last status.",
         ),
@@ -543,12 +547,41 @@ function getTelegramStatusWords(
 function getEmailStatusWords(status: MailStatus): NotificationLogStatusWords {
   switch (status) {
     case MailStatus.Success:
+      /*
+       * The last status, unless the server reads its mail service's events
+       * (#12950): then the mail service says later how it ended.
+       */
       return words(
         SUCCESS,
         M.Done,
         translationKey("The mail server accepted the email."),
         translationKey(
-          "OneUptime does not track it further, so this is its last status.",
+          "Where the server reads its mail service's events, it moves to Delivered, Bounced, Marked as Spam or Error; otherwise this is its last status.",
+        ),
+      );
+    case MailStatus.Delivered:
+      return words(
+        DELIVERED,
+        M.Reached,
+        translationKey(
+          "The mail service reported that the recipient's mail server accepted the email.",
+        ),
+      );
+    case MailStatus.Complained:
+      return words(
+        MARKED_AS_SPAM,
+        M.NeedsALook,
+        translationKey(
+          "The email arrived, and the recipient marked it as spam.",
+        ),
+      );
+    case MailStatus.Bounced:
+      return wordsWithLogSentence(
+        BOUNCED,
+        M.NotSent,
+        VIEW_STATUS_MESSAGE_SAYS_WHY,
+        translationKey(
+          "The mail service reported that the recipient's mail server refused the email for good.",
         ),
       );
     case MailStatus.Error:
@@ -556,7 +589,7 @@ function getEmailStatusWords(status: MailStatus): NotificationLogStatusWords {
         ERROR,
         M.NotSent,
         VIEW_STATUS_MESSAGE_SAYS_WHY,
-        translationKey("The email was not sent."),
+        translationKey("The email was not delivered."),
       );
   }
 }
@@ -770,7 +803,11 @@ function getReportedDeliveryStatus(
  *   - an email, a push notification, a Telegram message, a Slack, Microsoft
  *     Teams or Mattermost message and a webhook: their providers say
  *     nothing after they take a message, so a sent notification's log
- *     holds its last status - the email's Success, Telegram's Sent;
+ *     holds its last status - the email's Success, Telegram's Sent. (A
+ *     mail service whose events the server reads says later whether an
+ *     email arrived, #12950: a delivery or a complaint is on the email's
+ *     own log row only, and a bounce is written onto the notification as
+ *     an Error too, #13086, which says more than its log.);
  *   - an SMS or a call the server's own gateway took, and a call Twilio
  *     said was answered: the notification keeps the line its log keeps
  *     (the call's status callback writes it on both);
@@ -778,7 +815,7 @@ function getReportedDeliveryStatus(
  *     read (#11525): the delivery report writes its line on the
  *     notification as it does a failure's (API/SMS.ts, API/WhatsApp.ts);
  *   - a call still ringing, placed with its status callback (#11525): its
- *     notification says Twilio will tell how it ended
+ *     notification says its provider will tell how it ended
  *     (getCallAwaitingOutcomeMessage), as its log says Calling.
  *
  * Null for anything else: an SMS or a WhatsApp message on its way, whose
@@ -896,6 +933,9 @@ export const NOTIFICATION_LOG_STATUS_FILTER_OPTIONS: Readonly<
 > = {
   [NotificationLogKind.Email]: [
     { value: MailStatus.Success, label: SUCCESS },
+    { value: MailStatus.Delivered, label: DELIVERED },
+    { value: MailStatus.Complained, label: MARKED_AS_SPAM },
+    { value: MailStatus.Bounced, label: BOUNCED },
     { value: MailStatus.Error, label: ERROR },
   ],
   [NotificationLogKind.SMS]: [

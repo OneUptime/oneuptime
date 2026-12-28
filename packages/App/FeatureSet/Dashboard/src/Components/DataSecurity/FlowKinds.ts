@@ -1,4 +1,8 @@
 import DataSecurityFlow from "Common/Models/DatabaseModels/DataSecurityFlow";
+import {
+  CountByGroupRow,
+  CountByGroupValue,
+} from "Common/Types/Database/CountByGroup";
 import DataSensitivity, {
   DATA_SENSITIVITY_RANK,
 } from "Common/Types/DataSecurity/DataSensitivity";
@@ -31,6 +35,39 @@ export const FLOW_KINDS: ReadonlyArray<string> = [
   FLOW_KIND_COPY,
   FLOW_KIND_USES,
 ];
+
+/*
+ * HOW MANY FLOWS OF EACH KIND, IN ONE READ (#12442).
+ *
+ * The Data Flows page says how many flows of each kind the project has. It
+ * asked one count a kind; it asks one grouped count of the flows by kind
+ * now, and reads each kind's number out of it (countFlowsByKind).
+ */
+export const FLOW_KINDS_GROUP_BY: Array<"kind"> = ["kind"];
+
+/*
+ * Each kind's number, as its own count counted the flows of that kind word
+ * for word. A kind with none is 0; a value no kind names is in none.
+ */
+export function countFlowsByKind(
+  groups: ReadonlyArray<CountByGroupRow>,
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+
+  for (const kind of FLOW_KINDS) {
+    counts[kind] = 0;
+  }
+
+  for (const group of groups) {
+    const kind: CountByGroupValue | undefined = group.values["kind"];
+
+    if (typeof kind === "string" && FLOW_KINDS.includes(kind)) {
+      counts[kind] = (counts[kind] || 0) + group.count;
+    }
+  }
+
+  return counts;
+}
 
 // How much a kind adds to a flow's risk: leaving your systems is worst.
 const KIND_WEIGHT: Record<string, number> = {

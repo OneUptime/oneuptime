@@ -62,25 +62,28 @@ processors:
     attributes:
       - key: service.instance.id
         action: delete
-  batch: {}
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resource]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resource]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -215,7 +218,7 @@ az container create \
     "OTEL_EXPORTER_OTLP_HEADERS=x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN"
 ```
 
-`host` 検出器の `host.name` (コンテナーグループのホスト名) がインスタンスの名前になります。コンテナーグループは ECS タスクと同じように複数のコンテナを実行するので、ここでもサイドカー Collector が使えます。[Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) の `detectors: [env]` と `OTEL_RESOURCE_ATTRIBUTES` の組み合わせを使ってください。グループの識別子を持つ `container.cpu.utilization` と `container.memory.usage` を送れば、**CPU** と **メモリ** のタイルもこのサイドカーで埋まります。
+`host` 検出器の `host.name` (コンテナーグループのホスト名) がインスタンスの名前になります。コンテナーグループは ECS タスクと同じように複数のコンテナを実行するので、ここでもサイドカーのコレクターが使えます。[Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) の `detectors: [env]` と `OTEL_RESOURCE_ATTRIBUTES` の組み合わせを使ってください。グループの識別子を持つ `container.cpu.utilization` と `container.memory.usage` を送れば、**CPU** と **メモリ** のタイルもこのサイドカーで埋まります。
 
 :::steps
 1. **Azure portal → Container Instances → + Create**。**Basics** タブで、リソースグループ、名前、リージョン、イメージを入力します。

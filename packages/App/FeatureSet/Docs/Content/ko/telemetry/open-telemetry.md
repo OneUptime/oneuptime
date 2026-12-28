@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -373,9 +371,9 @@ HTTP에서는 신호마다 엔드포인트 아래에 자체 경로가 있습니�
 
 OneUptime은 웹 앱과 같은 호스트의 포트 443에서 TLS로 OTLP/gRPC를 제공합니다. `OTEL_EXPORTER_OTLP_PROTOCOL`을 `grpc`로, `OTEL_EXPORTER_OTLP_ENDPOINT`를 `https://oneuptime.com:443`으로 설정하고 같은 `x-oneuptime-token` 헤더를 보내세요. Collector에서는 `endpoint: oneuptime.com:443`과 같은 `headers`를 지정한 `otlp` 익스포터를 사용합니다.
 
-자체 호스팅 환경에서는 gRPC가 HTTPS로만 OneUptime에 도달합니다. 암호화되지 않은 HTTP(h2c) 연결은 거부됩니다. 인스턴스를 일반 HTTP로 제공한다면 OTLP/HTTP를 사용하세요.
+자체 호스팅 설치는 직접 HTTPS를 제공할 때 포트 443에서 TLS로, 그리고 OpenTelemetry 기본값인 포트 4317에서 TLS 없이 OTLP/gRPC를 받습니다. `OTEL_EXPORTER_OTLP_ENDPOINT`를 `http://your-oneuptime-host:4317`로 설정하거나(`http://`가 TLS를 끕니다), 컬렉터의 `otlp` 익스포터에서 `tls.insecure: true`를 설정하세요. 포트 443에서는 암호화되지 않은 HTTP(h2c) 연결이 거부됩니다. Docker Compose에서는 `ONEUPTIME_OTLP_GRPC_PORT`가 포트 4317을 게시하며([gRPC로 OTLP 보내기](/docs/installation/docker-compose#grpc로-otlp-보내기) 참고), Kubernetes에서는 Helm 차트의 `nginx.ports.otlpGrpc`가 게시합니다.
 
-키 설정 중 두 가지는 OTLP/HTTP에만 적용됩니다. **분당 요청 한도**와 **고정된 서비스 이름**입니다. gRPC로 보낸 데이터는 보낼 때의 `service.name`을 그대로 유지하며, 한도에도 집계되지 않습니다.
+키 설정 중 하나는 OTLP/HTTP에만 적용됩니다. **고정된 서비스 이름**입니다. gRPC로 보낸 데이터는 보낼 때의 `service.name`을 그대로 유지합니다.
 
 ### 응답
 
@@ -390,7 +388,7 @@ OneUptime은 데이터가 대기열에 들어가는 즉시 내보내기에 응�
 | `415` | — | 지원하지 않는 `Content-Encoding`입니다. | `gzip`, `deflate`, `zstd` 중 하나를 쓰거나 압축하지 마세요. |
 | `422` | `PERMISSION_DENIED` | 키가 비활성화되었거나, 허용된 출처 밖에서 사용된 브라우저 키입니다. | 키를 다시 활성화하거나 서버 키로 보내세요. |
 | `429` | `RESOURCE_EXHAUSTED` | 키의 **분당 요청 한도**에 도달했습니다. | 처음에는 아무것도 하지 않아도 됩니다. 익스포터가 `Retry-After` 시간 뒤에 다시 시도합니다. 계속 발생하면 한도를 높이세요. |
-| `503` | `UNAVAILABLE` | OneUptime이 시작 중이거나 수집 대기열을 사용할 수 없습니다. | 없음. OTLP 익스포터가 `503`을 스스로 다시 시도합니다. |
+| `503` | `UNAVAILABLE` | OneUptime이 시작 중이거나 수집 대기열을 사용할 수 없습니다. | 없음. OTLP 익스포터가 `Retry-After` 시간(5초)이 지난 뒤 `503`을 스스로 다시 시도합니다. |
 
 `401`, `402`, `413`, `415`, `422`는 OTLP 익스포터에게 영구적인 오류입니다. 익스포터는 다시 시도하지 않고 배치를 버린 뒤 오류를 로그에 남깁니다.
 
@@ -409,7 +407,7 @@ OneUptime이 재시작하거나 업그레이드되는 동안에는 준비될 때
 | **고정된 서비스 이름** | 설정하면, 이 키로 OTLP/HTTP를 통해 보낸 모든 데이터의 `service.name`을 대체합니다. |
 | **활성화됨** | 끄면 키를 삭제하지 않고도 그 키로 보낸 데이터를 즉시 받지 않습니다. |
 | **만료 시각** | 이 날짜 이후에는 키가 거부됩니다. 비워 두면 만료되지 않습니다. |
-| **분당 요청 한도** | 이 키를 쓰는 모든 클라이언트를 합쳐 분당 받아들이는 OTLP/HTTP 요청의 최대 수입니다. 비워 두면 서버 키는 제한이 없고, 브라우저 키는 6,000입니다. |
+| **분당 요청 한도** | 이 키를 쓰는 모든 클라이언트를 합쳐 분당 받아들이는 OTLP 요청의 최대 수입니다. 비워 두면 서버 키는 제한이 없고, 브라우저 키는 6,000입니다. |
 | **마지막 사용 시각** | 이 키로 마지막으로 데이터를 받아들인 시각입니다. 안전하게 교체하거나 삭제할 수 있는 키를 찾을 때 사용합니다. |
 
 키 페이지의 **비밀 키 재설정**은 시크릿을 교체합니다. 이전 시크릿으로 보내는 모든 애플리케이션과 Collector는 업데이트할 때까지 거부됩니다. 브라우저 키, 키를 안전하게 교체하는 방법, 각 거부의 의미는 [수집 키](/docs/telemetry/ingestion-keys)를 참고하세요.
@@ -437,6 +435,23 @@ OneUptime은 **로그** 안에서 예외를 찾아, 트레이스 오류가 들�
 
 감지는 기본으로 켜져 있습니다. 자체 호스팅 환경에서는 `app` 서비스에 `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false`를 설정하면 꺼지며, Helm 차트의 전용 워커를 실행한다면 `worker`에도 설정하세요.
 
+## 누적 합계와 델타
+
+OpenTelemetry SDK는 따로 지정하지 않으면 카운터와 히스토그램을 누적 합계로 보냅니다. 각 내보내기에는 프로세스가 시작된 이후의 모든 것이 담깁니다. 다음 변수를 설정하면 각 내보내기에 이전 내보내기 이후에 일어난 일, 즉 델타가 담깁니다.
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime은 둘 다 읽습니다. 차이는 차트와 [메트릭 모니터](/docs/monitor/metrics-monitor)가 알려 줄 수 있는 내용입니다.
+
+| 메트릭 | 누적 합계로 보낼 때 | 델타로 보낼 때 |
+| --- | --- | --- |
+| 요청 소요 시간 같은 히스토그램 | 시간 범위의 평균, 개수, 백분위수는 그 안에서 측정된 것에서 구합니다. 가장 낮은 값과 가장 높은 값은 버킷에서 읽습니다. | 같으며, 가장 낮은 값과 가장 높은 값도 정확합니다. |
+| 접수된 주문 같은 카운터 | 차트는 시작 이후의 합계를 그립니다. [메트릭 탐색기](/docs/telemetry/metrics-explorer)의 **초당 비율로 변환**은 얼마나 빨리 늘어나는지 보여 줍니다. | **Sum**은 차트의 각 단계에 몇 건이 있었는지입니다. |
+
+웹 페이지는 [브라우저 설정](/docs/rum/browser-setup#로그와-메트릭-추가하기)에서처럼 델타를 보내는 것이 좋습니다. 탭이 두 내보내기 사이에 몇 시간씩 잠들 수 있기 때문입니다. Collector가 누적 합계를 기대하는 Prometheus에도 메트릭을 보낸다면 누적 합계를 유지하세요.
+
 ## 문제 해결
 
 :::details 데이터가 나타나지 않고 익스포터가 `401`을 기록합니다
@@ -460,7 +475,7 @@ SDK가 HTTP 엔드포인트나 `localhost`로 gRPC 내보내기를 하고 있을
 :::
 
 :::details Collector가 `413`과 함께 `Exporting failed`를 기록합니다
-배치가 크기 한도를 넘었습니다. `batch` 프로세서에 `send_batch_max_size: 1000`을 설정하는 등으로 배치 크기를 줄이세요. 자체 프록시 뒤에서 자체 호스팅한다면 그 프록시의 본문 크기 한도도 확인하세요.
+배치가 크기 한도를 넘었습니다. 익스포터의 `sending_queue.batch`에 `max_size: 1000`을 설정하는 등으로 배치 크기를 줄이세요. 자체 프록시 뒤에서 자체 호스팅한다면 그 프록시의 본문 크기 한도도 확인하세요.
 :::
 
 :::details 데이터가 엉뚱한 서비스나 "알 수 없는 서비스"에 들어갑니다

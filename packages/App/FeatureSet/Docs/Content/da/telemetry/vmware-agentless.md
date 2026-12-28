@@ -18,7 +18,7 @@ flowchart TB
     OU --> V["VMware-sider,<br/>monitorer, alarmer og AI"]
 ```
 
-Med få minutters mellemrum logger sonden på vCenter med den konto, du har gemt, læser inventaret, ydelsestællerne og vSAN-statistikkerne og sender dem til OneUptime. De ankommer præcis som VMware-agentens, så hver VMware-side, hver [VMware-monitor](/docs/monitor/vmware-monitor), hver alarmskabelon og OneUptime AI læser dem på samme måde. Sonden beholder sin vCenter-session mellem indsamlingerne, så vCenters hændelseslog ikke fyldes med logins.
+Med få minutters mellemrum logger sonden på vCenter med den konto, du har gemt, læser inventaret, ydelsestællerne og vSAN-statistikkerne og sender dem til OneUptime. De ankommer præcis som VMware-agentens, så hver VMware-side, hver [VMware-monitor](/docs/monitor/vmware-monitor), hver advarselsskabelon og OneUptime AI læser dem på samme måde. Sonden beholder sin vCenter-session mellem indsamlingerne, så vCenters hændelseslog ikke fyldes med logins.
 
 ## Sonde eller agent?
 
@@ -92,7 +92,7 @@ En gemt adgangskode sendes kun nogensinde til den adresse, gennem den sonde og t
 
 | Indstilling | Standard | Bemærkninger |
 |---|---|---|
-| Indsamlingsinterval | 2 minutter | Fra 1 til 60 minutter. Indsaml en stor vCenter sjældnere for at skåne den. |
+| Indsamlingsinterval | 2 minutter | Fra 1 til 60 minutter. Indsaml en stor vCenter sjældnere for at skåne den. En vCenter, der indsamles sjældnere end hvert 5. minut, får først status **Afbrudt**, når to indsamlinger i træk mangler, og ikke efter 15 minutter, og dens monitor [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) venter lige så længe. |
 | Samtidige indsamlinger | 4 pr. sonde | En indsamling, der er langsommere end sit interval, springes over og stables aldrig. |
 | Største indsamling | Omkring 48 MiB | Større vCentre kræver VMware-agenten. |
 | Forbindelsestest | 90 sekunder til start | En test, som ingen sonde tager i tide, eller som kører længere end 2 minutter, besvares som mislykket. |
@@ -126,7 +126,7 @@ Dens metrikker er større, end én upload fra en sonde må være. Brug [VMware-a
 ## Næste trin
 
 :::cards
-- [VMware-monitor](/docs/monitor/vmware-monitor): Alarmer om værter, virtuelle maskiner, datastores og klynger.
+- [VMware-monitor](/docs/monitor/vmware-monitor): Advarsler om værter, virtuelle maskiner, datastores og klynger.
 - [Brugerdefineret sonde](/docs/probe/custom-probe): Kør en sonde i vCenters netværk.
 - [VMware-agent](/docs/telemetry/vmware): Indsaml en vCenter med agenten i stedet.
 :::

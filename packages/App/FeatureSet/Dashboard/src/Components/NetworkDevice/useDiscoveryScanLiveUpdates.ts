@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 
 export const DISCOVERY_REFRESH_INTERVAL_MS: number = 10000;
 export const DISCOVERY_REFRESH_TIMEOUT_MS: number = 15000;
@@ -36,6 +37,11 @@ function getScheduledScanTime(scan: NetworkDeviceDiscoveryScan): number | null {
   }
   const scheduledAt: number = new Date(scan.nextScanAt).getTime();
   return Number.isFinite(scheduledAt) ? scheduledAt : null;
+}
+
+// Whether the tab is hidden, as the refresh's timer tells it.
+function isTabHidden(): boolean {
+  return document.visibilityState === "hidden";
 }
 
 export interface DiscoveryScanLiveUpdates {
@@ -64,7 +70,7 @@ export default function useDiscoveryScanLiveUpdates(): DiscoveryScanLiveUpdates 
   const mountedRef: MutableRefObject<boolean> = useRef(true);
   const inFlightRef: MutableRefObject<boolean> = useRef(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
-  const [isPaused, setIsPaused] = useState<boolean>(document.hidden);
+  const [isPaused, setIsPaused] = useState<boolean>(isTabHidden());
   const [error, setError] = useState<string>("");
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
 
@@ -73,7 +79,7 @@ export default function useDiscoveryScanLiveUpdates(): DiscoveryScanLiveUpdates 
       generationRef.current++;
       rowsRef.current = newRows;
       setRows(newRows);
-      setIsPaused(document.hidden);
+      setIsPaused(isTabHidden());
       setError("");
       setLastRefreshedAt(new Date());
     },
@@ -89,12 +95,7 @@ export default function useDiscoveryScanLiveUpdates(): DiscoveryScanLiveUpdates 
           return isActive(scan) || (scheduledAt !== null && scheduledAt <= now);
         });
       const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-      if (
-        inFlightRef.current ||
-        document.hidden ||
-        !projectId ||
-        refreshableRows.length === 0
-      ) {
+      if (inFlightRef.current || !projectId || refreshableRows.length === 0) {
         return;
       }
       const generation: number = generationRef.current;
@@ -229,31 +230,31 @@ export default function useDiscoveryScanLiveUpdates(): DiscoveryScanLiveUpdates 
     };
   }, []);
 
+  /*
+   * Keeps "Updates paused while this tab is hidden" in step with the tab.
+   * The refresh below pauses by itself, and reads on coming back.
+   */
   useEffect(() => {
-    setIsPaused(document.hidden);
+    setIsPaused(isTabHidden());
     const onVisibilityChange: () => void = (): void => {
-      setIsPaused(document.hidden);
-      if (!document.hidden) {
-        void refresh();
-      }
+      setIsPaused(isTabHidden());
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [refresh]);
+  }, []);
 
-  useEffect(() => {
-    if (!hasScansToWatch) {
-      return;
-    }
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void refresh();
-    }, DISCOVERY_REFRESH_INTERVAL_MS);
-    return () => {
-      clearInterval(timer);
-    };
-  }, [hasScansToWatch, refresh]);
+  /*
+   * Every ten seconds while the page has a scan running or waiting for its
+   * next run, the scans that are running or due are read again: paused
+   * while the tab is hidden, once on coming back if ten seconds have gone
+   * by, and never on top of a read still running (#12692).
+   */
+  useVisibilityAwareInterval(
+    refresh,
+    hasScansToWatch ? DISCOVERY_REFRESH_INTERVAL_MS : null,
+  );
 
   return {
     onRowsLoaded,

@@ -96,7 +96,7 @@ Varje händelse har också:
 Varje sond lyssnar efter syslog på port 5140, över UDP och över TCP. Över TCP är ett meddelande en rad, eller föregås av sin längd, så som RFC 6587 beskriver. Sonden vidarebefordrar det den hör till OneUptime med några sekunders mellanrum, och OneUptime kopplar varje meddelande till en enhet utifrån adressen det kom från:
 
 1. en enhet som sonden pollar vars värdnamn är den adressen (eller slås upp till den), eller som har den under **Övriga adresser** på sin **Inställningar**-sida;
-2. på din egen (anpassade) sond, vilken enhet som helst i projektet med den adressen, eller med värdnamnet som meddelandet bär när exakt en enhet har det namnet;
+2. på din egen (anpassade) sond, vilken enhet som helst i projektet med den adressen (om platser numrerar sina nätverk likadant, bara en enhet på en plats där sonden pollar enheter eller är standardsond), eller med värdnamnet som meddelandet bär när exakt en enhet har det namnet;
 3. annars sparas meddelandet på din egen sond för nätverkets Händelser-sida, under **Skickar syslog eller SNMP-traps, ännu inte en enhet**, tills du anger vilken enhet det hör till. En global sond kastar det.
 
 En rad från en okänd adress som saknar syslog-prioritet och inte är en händelse räknas som brus och kastas.
@@ -121,6 +121,8 @@ Syslog-mottagaren är aktiverad som standard. Dess inställningar är miljövari
 | `PROBE_SYSLOG_RECEIVER_ENABLED` | Sätt till `false` för att stänga av syslog-mottagaren | `true` |
 | `PROBE_SYSLOG_RECEIVER_PORT` | Porten, för UDP och TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | Vidarebefordrade meddelanden per minut, över alla enheter | `600` |
+
+På `probe-1`, sonden som en självhostad OneUptime kör med Docker Compose, sätter du de två första i `config.env` som `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` och `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` och kör sedan `npm start`. Den använder serverns eget nätverk och får också lyssna på en port under 1024, till exempel 514.
 
 Över gränsen vidarebefordrar sonden fortfarande de meddelanden den läser som nätverkshändelser, upp till lika många till, så att en flod av rutinrader inte kan tränga undan den som säger att en länk gick ner. En sond som är äldre än den här funktionen lyssnar bara när den startas med `PROBE_SYSLOG_RECEIVER_ENABLED=true`, och bara över UDP: uppdatera den.
 
@@ -246,7 +248,7 @@ En pipeline tillhör sitt projekt. För att använda en i ett annat projekt skap
 
 - **Syslog över TLS** (RFC 5425). Sonden tar emot vanlig UDP och TCP; håll vägen mellan enheterna och sonden på ett nätverk du litar på.
 - **Dela parsrar mellan projekt.** En pipeline kan ännu inte exporteras och importeras.
-- **Händelser från andra SNMP-traps än de fyra standardtrapsen.** En leverantörs egna traps sparas som loggar, och larm på dem skapas med kriteriet **SNMP-trap mottagen (trap-OID)** i [nätverksenhetsmonitorn](/docs/monitor/network-device-monitor).
+- **Händelser från andra SNMP-traps än de fyra standardtrapsen.** En leverantörs egna traps sparas som loggar, och larm på dem skapas med kriteriet **SNMP-trap mottagen (trap-OID)** i [nätverksenhetsmonitorn](/docs/monitor/network-device-monitor). För att få en sådan trap på händelsesidorna namnger du dess händelse i en [loggpipeline](/docs/telemetry/log-pipelines) vars filter matchar `attributes.snmpTrap.oid`.
 - **Cambium cnMatrix-switchar, Aruba mobility controllers och FortiGate i CEF-läge.** Deras meddelanden sparas och är sökbara; inga händelser läses ur dem ännu.
 - **En livevy.** Händelser-sidan visar det som hade kommit när den öppnades; använd dess uppdateringsknapp, eller livevyn i **Loggar**.
 
@@ -256,6 +258,6 @@ Om en Händelser-sida fortfarande visar sina konfigurationssteg:
 
 - **Tar sonden emot något alls?** Nätverkets Händelser-sida listar under **Skickar syslog eller SNMP-traps, ännu inte en enhet** varje adress som har skickat syslog eller SNMP-traps i tidsintervallet. Om enheten står där skickar den från en adress som inte är dess värdnamn: lägg till den adressen bland dess **Övriga adresser**.
 - **Brandväggar och Docker.** Tillåt port 5140 från enheten till sonden, och publicera porten om sonden körs i Docker. Många enheter skickar till port 514 om de inte får veta något annat.
-- **Sondens logg.** Vid start loggar sonden porten den lyssnar på, eller att den inte kunde öppna den. När den kastar meddelanden över `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` loggar den hur många, en gång i minuten.
+- **Sondens logg.** Vid start loggar sonden porten den lyssnar på, eller att den inte kunde öppna den. När den kastar meddelanden över `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` loggar den hur många, och vilken adress som skickade flest, en gång i minuten.
 - **En global sond.** En enhet som pollas av en global sond kan inte skicka syslog till den från ett privat nätverk. Kör en anpassad sond i enhetens nätverk och välj den i enhetens inställningar.
 - **Meddelanden kommer, men inga händelser.** Sidan säger det, och varje meddelande finns på enhetens **Loggar**-flik. Kontrollera att enheten skickar informationsmeddelanden, inte bara fel, och att produkten är en av dem under [Vad OneUptime läser](#vad-oneuptime-läser); annars namnger du dess händelser i en loggpipeline.

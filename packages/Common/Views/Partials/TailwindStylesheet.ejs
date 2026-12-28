@@ -1,0 +1,128 @@
+<%#
+    A frontend's Tailwind stylesheet (#12407): the file its build compiled
+    for every class its code writes (Common/UI/esbuild-tailwind.js), linked
+    in place of Tailwind's Play CDN runtime - a 684 KB script that blocked
+    the page's HTML, compiled CSS in the browser, then watched the whole
+    document and compiled again for every class it had not seen.
+
+    Put it last in <head>, where the runtime put the <style> it wrote, so
+    its rules come after the page's own <style> blocks and before the
+    styles the app's bundle adds (Theme.css), as the runtime's did. A page
+    includes it first, into a variable, and loads the runtime itself where
+    it drew nothing - so the page has one or the other, never neither.
+    Locals:
+
+      href              the stylesheet's address (App/FeatureSet/Frontend/
+                        FrontendTailwindStylesheet.ts); nothing is drawn
+                        without one, or with one that is not a path
+      runtimeDirectory  where the frontend serves the runtime and the
+                        reading-direction config, as /dashboard/assets/js/
+
+    The runtime is still loaded where a page needs it after all, by
+    window.oneUptimeLoadTailwindRuntime:
+
+      - when the stylesheet does not load: a rolling deploy whose other half
+        has not built it answers 404. The listener is a capturing one on the
+        document, ahead of the link: a status page's Content-Security-Policy
+        refuses an onerror attribute, and an inline script after a
+        stylesheet waits for it.
+      - for markup no build can know, which the app asks for
+        (Common/UI/Utils/TailwindRuntime.ts): a status page's own header and
+        footer HTML, in the Dashboard's live preview of the page.
+
+    It is configured as the page's own script (id oneuptime-tailwind-config)
+    says, and the <style> it writes is put right after the link, where the
+    runtime's was when the page loaded it from the start: its rules - every
+    class in the page - follow the stylesheet's, and the app's styles follow
+    them.
+-%>
+<%
+  // Paths on the page's own host: never another host's (//host/...), never a quote.
+  var tailwindHref = typeof href === 'string' && /^\/(?!\/)[A-Za-z0-9\/._-]+\.css$/.test(href) ? href : '';
+  var tailwindRuntimeDirectory = typeof runtimeDirectory === 'string' && /^\/(?!\/)[A-Za-z0-9\/._-]+\/$/.test(runtimeDirectory) ? runtimeDirectory : '';
+-%>
+<% if (tailwindHref && tailwindRuntimeDirectory) { %>
+<script>
+  (function () {
+    var runtimeDirectory = '<%= tailwindRuntimeDirectory %>';
+    var requested = false;
+
+    var isRuntimeStyle = function (node) {
+      return (
+        node.nodeName === 'STYLE' &&
+        node.attributes.length === 0 &&
+        /^\s*\/\*\s*! tailwindcss v/.test(node.textContent || '')
+      );
+    };
+
+    var loadTailwindRuntime = function () {
+      if (requested || window.tailwind) {
+        return;
+      }
+
+      requested = true;
+
+      var link = document.querySelector('link[data-oneuptime-tailwind]');
+
+      var placeRuntimeStyle = new MutationObserver(function (mutations) {
+        for (var i = 0; i < mutations.length; i++) {
+          var added = mutations[i].addedNodes;
+
+          for (var j = 0; j < added.length; j++) {
+            if (isRuntimeStyle(added[j])) {
+              placeRuntimeStyle.disconnect();
+
+              if (link && link.parentNode) {
+                link.parentNode.insertBefore(added[j], link.nextSibling);
+              }
+
+              return;
+            }
+          }
+        }
+      });
+
+      placeRuntimeStyle.observe(document.head, { childList: true });
+
+      var load = function (name, onLoad) {
+        var script = document.createElement('script');
+        script.src = runtimeDirectory + name;
+        script.async = false;
+
+        if (onLoad) {
+          script.addEventListener('load', onLoad);
+        }
+
+        document.head.appendChild(script);
+      };
+
+      load('tailwind-3.4.5.js');
+      load('tailwind-reading-direction.js', function () {
+        var config = document.getElementById('oneuptime-tailwind-config');
+
+        if (config) {
+          var configure = document.createElement('script');
+          configure.text = config.text;
+          document.head.appendChild(configure);
+        }
+      });
+    };
+
+    window.oneUptimeLoadTailwindRuntime = loadTailwindRuntime;
+
+    var stylesheetFailed = function (event) {
+      var link = event.target;
+
+      if (!link || !link.hasAttribute || !link.hasAttribute('data-oneuptime-tailwind')) {
+        return;
+      }
+
+      document.removeEventListener('error', stylesheetFailed, true);
+      loadTailwindRuntime();
+    };
+
+    document.addEventListener('error', stylesheetFailed, true);
+  })();
+</script>
+<link rel="stylesheet" href="<%= tailwindHref %>" data-oneuptime-tailwind>
+<% } %>

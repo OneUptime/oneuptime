@@ -15,6 +15,23 @@ export const getOneUptimeHealthUrl: () => URL = (): URL => {
 };
 
 /*
+ * OneUptime Health > Diagnostic Logs (#12827), and the parameter it reads
+ * an error's reference from: it opens searching for the lines every
+ * OneUptime process logged for that request.
+ */
+export const ONEUPTIME_HEALTH_LOGS_ROUTE: string = `${ONEUPTIME_HEALTH_ROUTE}/logs`;
+
+export const DIAGNOSTIC_LOGS_REFERENCE_PARAM: string = "reference";
+
+export const getDiagnosticLogsUrlForReference: (reference: string) => URL = (
+  reference: string,
+): URL => {
+  return URL.fromString(ADMIN_DASHBOARD_URL.toString())
+    .addRoute(ONEUPTIME_HEALTH_LOGS_ROUTE)
+    .addQueryParam(DIAGNOSTIC_LOGS_REFERENCE_PARAM, reference, true);
+};
+
+/*
  * Whether the page is OneUptime Health already, or one of its pages: a
  * failure there is not sent to the page it is on - "Open OneUptime Health"
  * on OneUptime Health would only reload it.

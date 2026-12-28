@@ -5,6 +5,7 @@ import {
 } from "../ArchivableValue/ArchivedValueFacetOptions";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import AffectedResourcesCell from "../AffectedResources/AffectedResourcesCell";
+import { getPreferredAffectedResourceKeys } from "../AffectedResources/AffectedResourceNames";
 import ScheduledMaintenanceStatusPagesCell from "./ScheduledMaintenanceStatusPagesCell";
 import AppLink from "../AppLink/AppLink";
 import Route from "Common/Types/API/Route";
@@ -89,6 +90,7 @@ import ScheduledMaintenanceExternalCalendar from "Common/Models/DatabaseModels/S
 import CardMoreMenu from "Common/UI/Components/Card/CardMoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { SCHEDULED_MAINTENANCE_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
 export interface ComponentProps {
   query?: Query<ScheduledMaintenance> | undefined;
@@ -270,7 +272,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
    * per-table id for the pages that embed this table without saved views.
    */
   const tableUrlStateKey: string =
-    props.saveFilterProps?.tableId || "scheduled-maintenance-table";
+    props.saveFilterProps?.tableId || SCHEDULED_MAINTENANCE_LIST_URL_STATE_KEY;
 
   /*
    * One chip per custom field this project has defined, appended after the
@@ -299,6 +301,9 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
     extraFacets: [...scheduledMaintenanceExtraFacets, ...customFieldFacets],
     areFacetsLoading: areCustomFieldFacetsLoading,
   });
+
+  const preferredAffectedResourceKeys: Array<string> =
+    getPreferredAffectedResourceKeys(facetSaveState);
 
   /*
    * Assign to Me and Add Owner in each row's ⋯ menu, and Assign to Me in
@@ -1020,6 +1025,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
                     cloudResources={item.cloudResources || []}
                     networkSites={item.networkSites || []}
                     services={item.services || []}
+                    preferredResourceKeys={preferredAffectedResourceKeys}
                   />
                 );
               },

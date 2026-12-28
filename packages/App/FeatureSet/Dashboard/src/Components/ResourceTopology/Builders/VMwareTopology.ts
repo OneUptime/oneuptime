@@ -50,6 +50,7 @@ import {
   getVMwareHostState,
   getVMwareHostStatus,
   getVMwareVirtualMachineStatus,
+  hasFreshVMwareReadings,
   isVMwareVirtualMachineDisconnected,
   isVMwareHostRunning,
   mergeVMwareSeverities,
@@ -58,6 +59,10 @@ import {
   VMwareHealthRules,
   isPastVMwareHealthThreshold,
 } from "Common/Types/VMware/VMwareHealthRules";
+import {
+  ReportingSource,
+  getReadingsCountedTo,
+} from "Common/Types/Probe/ProbeReadings";
 
 /*
  * A vCenter's topology: vCenter > datacenter > cluster > ESXi host > virtual
@@ -94,10 +99,9 @@ export const VMWARE_HOST_SATURATION_PERCENT: number =
 
 export const VMWARE_ROOT_ID: string = "vcenter";
 
-export interface VMwareTopologyVCenter {
+export interface VMwareTopologyVCenter extends ReportingSource {
   id: string;
   name: string;
-  lastSeenAt?: Date | null | undefined;
   collectionStatus?: VMwareCollectionStatus | null | undefined;
 }
 
@@ -238,7 +242,7 @@ function assessCluster(
     });
   }
 
-  if (!isRecent(row.metricsUpdatedAt, context.now, VMWARE_TOPOLOGY_STALE_MS)) {
+  if (!hasFreshVMwareReadings(row, context.now)) {
     return { health: "unknown", reasons: [], facts: facts };
   }
 
@@ -373,10 +377,7 @@ function assessVirtualMachine(
     return { health: "unknown", status: status, reasons: [], facts: [] };
   }
 
-  if (
-    row.isPoweredOn !== true ||
-    !isRecent(row.metricsUpdatedAt, context.now, VMWARE_TOPOLOGY_STALE_MS)
-  ) {
+  if (row.isPoweredOn !== true || !hasFreshVMwareReadings(row, context.now)) {
     return { health: "unknown", status: status, reasons: [], facts: [] };
   }
 
@@ -462,7 +463,11 @@ function assessVCenter(
   }
 
   const reporting: boolean =
-    isRecent(vcenter.lastSeenAt, now, VMWARE_TOPOLOGY_STALE_MS) ||
+    isRecent(
+      vcenter.lastSeenAt,
+      getReadingsCountedTo(vcenter, now),
+      VMWARE_TOPOLOGY_STALE_MS,
+    ) ||
     rows.some((row: VMwareResource): boolean => {
       return isRecent(row.metricsUpdatedAt, now, VMWARE_TOPOLOGY_STALE_MS);
     });

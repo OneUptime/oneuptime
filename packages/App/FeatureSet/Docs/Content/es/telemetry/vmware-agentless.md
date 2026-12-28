@@ -92,7 +92,7 @@ Abra la página **Ajustes** del vCenter. Su tarjeta **Recopilación de datos** o
 
 | Ajuste | Predeterminado | Notas |
 |---|---|---|
-| Recopilar cada | 2 minutos | De 1 a 60 minutos. Recopile un vCenter grande con menos frecuencia para no sobrecargarlo. |
+| Recopilar cada | 2 minutos | De 1 a 60 minutos. Recopile un vCenter grande con menos frecuencia para no sobrecargarlo. Un vCenter que se recopila con menos frecuencia que cada 5 minutos no pasa a **Desconectado** a los 15 minutos, sino cuando faltan dos recopilaciones seguidas, y su monitor [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) espera lo mismo. |
 | Recopilaciones a la vez | 4 por sonda | Una recopilación más lenta que su intervalo se omite, nunca se acumula. |
 | Recopilación más grande | Unos 48 MiB | Los vCenter más grandes necesitan el agente de VMware. |
 | Prueba de conexión | 90 segundos para empezar | Una prueba que ninguna sonda recoge a tiempo, o que dura más de 2 minutos, se da por fallida. |

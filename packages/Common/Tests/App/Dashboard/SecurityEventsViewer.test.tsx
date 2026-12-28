@@ -1585,11 +1585,16 @@ describe("live updates", () => {
       });
 
       const toggle: HTMLElement = screen.getByTitle("Enable live updates");
-      expect(toggle).toHaveTextContent("Paused");
+      expect(toggle).toHaveTextContent("Live");
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
+      expect(toggle).toHaveAttribute("data-live-state", "idle");
 
       fireEvent.click(toggle);
 
-      expect(screen.getByTitle("Pause live updates")).toHaveTextContent("Live");
+      const liveToggle: HTMLElement = screen.getByTitle("Pause live updates");
+      expect(liveToggle).toHaveTextContent("Live · 15s");
+      expect(liveToggle).toHaveAttribute("aria-pressed", "true");
+      expect(liveToggle).toHaveAttribute("data-live-state", "live");
 
       const before: number = listCalls().length;
 

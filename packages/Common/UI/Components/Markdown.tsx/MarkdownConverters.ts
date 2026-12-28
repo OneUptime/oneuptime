@@ -34,6 +34,18 @@ import {
   parseMarkdownImageWidth,
   withMarkdownImageSize,
 } from "../../../Utils/Markdown/MarkdownImageSize";
+import {
+  MARKDOWN_VIDEO_ALT_ATTR,
+  MARKDOWN_VIDEO_ATTR,
+  MARKDOWN_VIDEO_SRC_ATTR,
+  MARKDOWN_VIDEO_TITLE_ATTR,
+  MARKDOWN_VIDEO_UPLOADING_ATTR,
+  ParsedMarkdownVideoUrl,
+  isMarkdownVideoUrl,
+  isUploadingVideoPlaceholderUrl,
+  parseMarkdownVideoUrl,
+  withMarkdownVideoFragment,
+} from "../../../Utils/Markdown/MarkdownVideo";
 import { withoutTrailingRun } from "../../../Utils/TrailingRuns";
 
 const escapeAttr: (s: string) => string = (s: string): string => {
@@ -234,8 +246,37 @@ const renderInline: (raw: string, tokens?: Array<InlineToken>) => string = (
     return stash(`<code>${escapeText(code)}</code>`);
   });
 
-  // Images.
+  // Images and videos.
   s = replaceLinkSpans(s, findImageSpans(s), (image: LinkSpan): string => {
+    const parsedVideo: ParsedMarkdownVideoUrl = parseMarkdownVideoUrl(
+      image.address,
+    );
+
+    if (parsedVideo.isVideo) {
+      const titleAttr: string = image.title
+        ? ` ${MARKDOWN_VIDEO_TITLE_ATTR}="${escapeAttr(image.title)}" title="${escapeAttr(image.title)}"`
+        : "";
+      const sizeAttrs: string =
+        parsedVideo.width !== null
+          ? ` ${MARKDOWN_IMAGE_WIDTH_ATTR}="${parsedVideo.width}" style="width: ${parsedVideo.width}px;"`
+          : "";
+
+      if (isUploadingVideoPlaceholderUrl(parsedVideo.canonicalUrl)) {
+        return stash(
+          `<span class="oneuptime-wysiwyg-video oneuptime-wysiwyg-video-uploading" contenteditable="false" ${MARKDOWN_VIDEO_ATTR}="true" ${MARKDOWN_VIDEO_UPLOADING_ATTR}="true" ${MARKDOWN_VIDEO_SRC_ATTR}="${escapeAttr(parsedVideo.canonicalUrl)}" ${MARKDOWN_VIDEO_ALT_ATTR}="${escapeAttr(image.words)}"><span class="oneuptime-wysiwyg-video-placeholder"><span class="oneuptime-wysiwyg-video-spinner" aria-hidden="true"></span><span class="oneuptime-wysiwyg-video-placeholder-text">${escapeText(image.words)}</span></span></span>`,
+        );
+      }
+
+      const displayLabel: string = image.words || image.title || "";
+      const labelHtml: string = displayLabel
+        ? `<span class="oneuptime-wysiwyg-video-label">${escapeText(displayLabel)}</span>`
+        : "";
+
+      return stash(
+        `<span class="oneuptime-wysiwyg-video" contenteditable="false" ${MARKDOWN_VIDEO_ATTR}="true" ${MARKDOWN_VIDEO_SRC_ATTR}="${escapeAttr(parsedVideo.canonicalUrl)}" ${MARKDOWN_VIDEO_ALT_ATTR}="${escapeAttr(image.words)}"${titleAttr}${sizeAttrs}><video src="${escapeAttr(parsedVideo.src)}" controls playsinline preload="metadata"></video><span class="oneuptime-wysiwyg-video-bar"><span class="oneuptime-wysiwyg-video-icon" aria-hidden="true">&#9654;</span>${labelHtml}</span></span>`,
+      );
+    }
+
     const parsedSize: ParsedMarkdownImageSize = parseMarkdownImageSize(
       image.address,
     );
@@ -1388,6 +1429,19 @@ const serializeNode: (node: Node) => string = (node: Node): string => {
   const el: HTMLElement = node as HTMLElement;
   const tag: string = el.tagName.toLowerCase();
 
+  if (el.getAttribute(MARKDOWN_VIDEO_ATTR) === "true") {
+    const alt: string = el.getAttribute(MARKDOWN_VIDEO_ALT_ATTR) || "";
+    const rawSrc: string = el.getAttribute(MARKDOWN_VIDEO_SRC_ATTR) || "";
+    const title: string | null =
+      el.getAttribute(MARKDOWN_VIDEO_TITLE_ATTR) || el.getAttribute("title");
+    const width: number | null = parseMarkdownImageWidth(
+      el.getAttribute(MARKDOWN_IMAGE_WIDTH_ATTR),
+    );
+    const src: string =
+      width !== null ? withMarkdownImageSize(rawSrc, width) : rawSrc;
+    return `![${alt}](${src}${title ? ` "${title}"` : ""})`;
+  }
+
   switch (tag) {
     case "h1":
     case "h2":
@@ -1479,6 +1533,30 @@ const serializeNode: (node: Node) => string = (node: Node): string => {
       );
       const src: string =
         width !== null ? withMarkdownImageSize(rawSrc, width) : rawSrc;
+      return `![${alt}](${src}${title ? ` "${title}"` : ""})`;
+    }
+    case "video": {
+      const videoEl: HTMLVideoElement = el as HTMLVideoElement;
+      const rawSrc: string =
+        videoEl.getAttribute("src") ||
+        videoEl.querySelector("source[src]")?.getAttribute("src") ||
+        "";
+      if (!rawSrc) {
+        return "";
+      }
+      const alt: string =
+        videoEl.getAttribute("aria-label") ||
+        videoEl.getAttribute("title") ||
+        "";
+      const title: string | null = videoEl.getAttribute("title");
+      const width: number | null = parseMarkdownImageWidth(
+        videoEl.getAttribute(MARKDOWN_IMAGE_WIDTH_ATTR),
+      );
+      const canonical: string = isMarkdownVideoUrl(rawSrc)
+        ? rawSrc
+        : withMarkdownVideoFragment(rawSrc);
+      const src: string =
+        width !== null ? withMarkdownImageSize(canonical, width) : canonical;
       return `![${alt}](${src}${title ? ` "${title}"` : ""})`;
     }
     case "table":

@@ -45,12 +45,17 @@ import {
   SearchValuePredicate,
   buildSearchTokenValue,
   compileAttributeChipValues,
+  joinAttributeConditions,
   parseSearchQuery,
   parseSearchValue,
   predicateToQueryValue,
-  predicateToSerializedValue,
   stripQuotes,
 } from "Common/Types/Telemetry/TelemetrySearchQuery";
+import {
+  addToOwnList,
+  readOwnValue,
+  writeOwnValue,
+} from "Common/Utils/LookupTable";
 
 /** Chip facet-key prefix that routes a value into the attributes map. */
 export const ATTRIBUTE_CHIP_PREFIX: string = "attributes.";
@@ -200,11 +205,7 @@ export const parseTraceSearch: ParseTraceSearchFunction = (
       continue;
     }
 
-    if (!fieldFilters[token.key]) {
-      fieldFilters[token.key] = [];
-    }
-
-    fieldFilters[token.key]!.push(...values);
+    addToOwnList(fieldFilters, token.key, ...values);
   }
 
   return {
@@ -257,13 +258,18 @@ export const resolveTraceSearchChip: ResolveTraceSearchChipFunction = (
     return null;
   }
 
-  if (TRACE_KNOWN_FIELD_KEYS.has(lowerFieldKey)) {
+  const column: string | undefined = readOwnValue(
+    TRACE_FIELD_ALIAS_MAP,
+    lowerFieldKey,
+  );
+
+  if (column !== undefined) {
     if (MAPPED_FIELD_KEYS.has(lowerFieldKey)) {
       return null;
     }
 
     return {
-      facetKey: TRACE_FIELD_ALIAS_MAP[lowerFieldKey]!,
+      facetKey: column,
       value: predicate.value,
     };
   }
@@ -294,6 +300,11 @@ export interface TraceAttributeSources {
   legacyContainsChips: Record<string, string>;
   /** The host page's read-only resource scope. Plain literals. */
   scope: Record<string, string>;
+  /**
+   * What else the page is scoped by, in a form that only the span list reads
+   * (SpanQueryScope's `attributesPassthrough`).
+   */
+  listOnlyScope?: JSONObject | undefined;
 }
 
 export interface TraceAttributeFilters {
@@ -329,90 +340,115 @@ type CompileTraceAttributeFiltersFunction = (
  * Compile every attribute filter the view carries into both transports at
  * once.
  *
- * One function, one precedence order, two renderings of the same predicate —
- * which is what stops the chart and the list disagreeing about a filter the
- * user can see applied. Precedence, weakest first: chips (the values left
- * out after the kept ones), then the submitted search string, then the
- * legacy contains chips, then the host page's read-only scope.
+ * One function, two renderings of the same conditions: the chart and the
+ * list cannot disagree about a filter the user can see applied.
+ * Every filter on an attribute applies: the host page's read-only scope, the
+ * chips, the values left out, what is typed and the legacy contains chips are
+ * joined, so a range is a range also when one half of it is a chip, and a
+ * filter on the page's own attribute narrows the page and never leaves it.
  */
 export const compileTraceAttributeFilters: CompileTraceAttributeFiltersFunction =
   (sources: TraceAttributeSources): TraceAttributeFilters => {
+    const conditions: Map<string, SearchQueryValue | Array<SearchQueryValue>> =
+      new Map<string, SearchQueryValue | Array<SearchQueryValue>>();
+
+    const add: (
+      key: string,
+      condition: SearchQueryValue | Array<SearchQueryValue> | undefined,
+    ) => void = (
+      key: string,
+      condition: SearchQueryValue | Array<SearchQueryValue> | undefined,
+    ): void => {
+      const joined: SearchQueryValue | Array<SearchQueryValue> | undefined =
+        joinAttributeConditions(conditions.get(key), condition);
+
+      if (joined !== undefined) {
+        conditions.set(key, joined);
+      }
+    };
+
+    for (const [key, value] of Object.entries(sources.scope)) {
+      add(key, value);
+    }
+
+    for (const [key, values] of Object.entries(sources.chipValues)) {
+      add(key, compileAttributeChipValues(values));
+    }
+
+    for (const [key, values] of Object.entries(
+      sources.excludedChipValues || {},
+    )) {
+      add(key, compileExcludedAttributeChipValues(values));
+    }
+
+    for (const filter of sources.parsed) {
+      add(filter.key, predicateToQueryValue(filter.predicate));
+    }
+
     const queryAttributes: Record<string, unknown> = {};
     const payloadAttributes: JSONObject = {};
     const payloadAttributeSearches: Record<string, string> = {};
 
-    for (const [key, values] of Object.entries(sources.chipValues)) {
-      const compiled: SearchQueryValue | Array<SearchQueryValue> | undefined =
-        compileAttributeChipValues(values);
-
-      if (compiled === undefined) {
-        continue;
-      }
-
-      queryAttributes[key] = compiled;
-      payloadAttributes[key] = serializeQueryValue(compiled);
-    }
-
-    /*
-     * The values left out. An attribute the chips keep values of is
-     * already exact - a span holds one value per attribute - so its
-     * left-out values change nothing and are dropped, in both transports.
-     */
-    for (const [key, values] of Object.entries(
-      sources.excludedChipValues || {},
-    )) {
-      if (queryAttributes[key] !== undefined) {
-        continue;
-      }
-
-      const compiled: SearchQueryValue | Array<SearchQueryValue> | undefined =
-        compileExcludedAttributeChipValues(values);
-
-      if (compiled === undefined) {
-        continue;
-      }
-
-      queryAttributes[key] = compiled;
-
-      /*
-       * Several patterns left out AND together, which the list evaluates
-       * one by one and the aggregate endpoints cannot hold: the chart then
-       * counts more than the list, never fewer.
-       */
-      if (!Array.isArray(compiled)) {
-        payloadAttributes[key] = serializeQueryValue(compiled);
-      }
-    }
-
-    for (const filter of sources.parsed) {
-      queryAttributes[filter.key] = predicateToQueryValue(filter.predicate);
-      payloadAttributes[filter.key] = predicateToSerializedValue(
-        filter.predicate,
-      );
+    for (const [key, condition] of conditions) {
+      writeOwnValue(queryAttributes, key, condition);
+      writeOwnValue(payloadAttributes, key, serializeQueryValue(condition));
     }
 
     for (const [key, value] of Object.entries(sources.legacyContainsChips)) {
-      /*
-       * The read-only scope owns its keys outright: ANDing a user's contains
-       * filter onto a pinned resource scope would narrow the page below what
-       * the page is for.
-       */
-      if (value.length === 0 || sources.scope[key] !== undefined) {
+      if (value.length === 0) {
         continue;
       }
 
-      queryAttributes[key] = new Search(value);
-      delete payloadAttributes[key];
-      payloadAttributeSearches[key] = value;
+      // The endpoints join their `attributeSearches` with `attributes`.
+      writeOwnValue(
+        queryAttributes,
+        key,
+        joinAttributeConditions(conditions.get(key), new Search(value)),
+      );
+      writeOwnValue(payloadAttributeSearches, key, value);
     }
 
-    for (const [key, value] of Object.entries(sources.scope)) {
-      queryAttributes[key] = value;
-      payloadAttributes[key] = value;
+    for (const [key, value] of Object.entries(sources.listOnlyScope || {})) {
+      const typed: unknown = readOwnValue(queryAttributes, key);
+
+      writeOwnValue(
+        queryAttributes,
+        key,
+        typed === undefined
+          ? value
+          : joinAttributeConditions(
+              asOneCondition(value),
+              typed as SearchQueryValue | Array<SearchQueryValue>,
+            ),
+      );
     }
 
     return { queryAttributes, payloadAttributes, payloadAttributeSearches };
   };
+
+/*
+ * A stored scope's value as a condition that others can be joined with: a
+ * list that holds a plain value is "any of these" and not one condition each.
+ */
+const asOneCondition: (
+  value: unknown,
+) => SearchQueryValue | Array<SearchQueryValue> | undefined = (
+  value: unknown,
+): SearchQueryValue | Array<SearchQueryValue> | undefined => {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+
+  const isAnyOf: boolean =
+    Array.isArray(value) &&
+    value.some((entry: unknown): boolean => {
+      return typeof entry !== "object";
+    });
+
+  return isAnyOf
+    ? new Includes(value as Array<string>)
+    : (value as SearchQueryValue | Array<SearchQueryValue>);
+};
 
 /*
  * An attribute chip's values left out, read as the grammar reads them: the
@@ -506,7 +542,7 @@ type ToSpanKindFunction = (value: string) => string;
 
 /** A kind value — typed (`server`) or already an enum string — as the enum. */
 export const toSpanKind: ToSpanKindFunction = (value: string): string => {
-  return SPAN_KIND_VALUE_MAP[value.trim().toLowerCase()] || value;
+  return readOwnValue(SPAN_KIND_VALUE_MAP, value.trim().toLowerCase()) || value;
 };
 
 type ToNumericQueryValueFunction = (
@@ -816,13 +852,9 @@ export const readTraceExclusions: (data: {
     key: string,
     value: string,
   ): void => {
-    const values: Array<string> = groups[key] || [];
-
-    if (!values.includes(value)) {
-      values.push(value);
+    if (!readOwnValue(groups, key)?.includes(value)) {
+      addToOwnList(groups, key, value);
     }
-
-    groups[key] = values;
   };
 
   for (const chip of data.chips) {
@@ -964,12 +996,12 @@ export const applyTraceExclusionsToQuery: (
       isServiceFacetKey(column) ||
       Object.prototype.hasOwnProperty.call(resourceFilters, column) ||
       values.length === 0 ||
-      query[column] !== undefined
+      readOwnValue(query, column) !== undefined
     ) {
       continue;
     }
 
-    query[column] = toExcludedValue(values);
+    writeOwnValue(query, column, toExcludedValue(values));
   }
 };
 
@@ -1028,6 +1060,28 @@ export const applyTraceExclusionsToPayload: (
   if (spanNames.length > 0 && !hasListValue(payload["spanNames"])) {
     payload["excludedSpanNames"] = spanNames;
   }
+};
+
+/**
+ * Whether the list leaves out values that applyTraceExclusionsToPayload has
+ * no field for (a trace, a status message: a hand-written link's): the chart
+ * and the counts still hold them, so the page says so.
+ */
+export const hasTraceExclusionsOfTheListAlone: (
+  query: Record<string, unknown>,
+  exclusions: TraceExclusions,
+) => boolean = (
+  query: Record<string, unknown>,
+  exclusions: TraceExclusions,
+): boolean => {
+  return Object.keys(exclusions.columns).some((column: string): boolean => {
+    return (
+      !MAPPED_EXCLUSION_COLUMNS.has(column) &&
+      !isServiceFacetKey(column) &&
+      (query[column] instanceof NotEqual ||
+        query[column] instanceof IncludesNone)
+    );
+  });
 };
 
 const hasListValue: (value: unknown) => boolean = (value: unknown): boolean => {

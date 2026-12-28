@@ -4,7 +4,7 @@ Installeer **OneUptime On-Call** uit de App Store op een iPhone of iPad, verbind
 
 :::cards
 - [De app installeren](#de-app-installeren): Uit de App Store.
-- [Aanmelden](#aanmelden): Het adres van uw OneUptime, dan uw account.
+- [Aanmelden](#aanmelden): OneUptime Cloud of uw eigen OneUptime, dan uw account.
 - [Controleren dat oproepen het apparaat bereiken](#controleren-dat-oproepen-het-apparaat-bereiken): Het in het dashboard vinden en testen.
 - [Door de stille modus heen klinken](#door-de-stille-modus-heen-klinken): Kritieke meldingen, het alarmgeluid en het volume ervan.
 - [Probleemoplossing](#probleemoplossing): Problemen met aanmelden, meldingen en kritieke meldingen.
@@ -28,24 +28,25 @@ De App Store houdt de app up-to-date zolang **App-updates** aanstaat, onder **In
 
 ```mermaid title="Wat de app doet wanneer u zich aanmeldt"
 flowchart TB
-    Address["U voert het adres<br/>van uw OneUptime in"]
-    Check["De app controleert of<br/>uw OneUptime antwoordt"]
-    SignIn["U meldt zich aan:<br/>wachtwoord, passkey<br/>of SSO"]
+    Cloud["De app opent het<br/>aanmeldscherm van<br/>OneUptime Cloud"]
+    Server["Zelf gehost: u wisselt<br/>van server, en de app<br/>controleert of uw<br/>OneUptime antwoordt"]
+    SignIn["U meldt zich aan:<br/>wachtwoord, Google,<br/>Microsoft, passkey<br/>of SSO"]
     Allow["U staat meldingen toe"]
     Register["De app registreert<br/>het apparaat in elk<br/>van uw projecten"]
     Rules["Elk project toont<br/>het apparaat,<br/>met de standaard<br/>bereikbaarheidsregels"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Het adres van uw OneUptime invoeren
-Open de app. Houd op **Connect your workspace** `https://oneuptime.com` voor OneUptime Cloud, of voer het adres van uw eigen OneUptime in, en tik op **Connect**. De app gaat verder zodra `https://<your-oneuptime>/api/status` antwoordt.
+### Verbinden met uw OneUptime
+Open de app. Die opent op **Welcome back**, het aanmeldscherm van OneUptime Cloud, `https://oneuptime.com`: op OneUptime Cloud hoeft u niets te wijzigen. Tik bij een zelf gehost OneUptime onderaan op **Using self-hosted? Change server**, voer op **Connect your workspace** het adres van uw OneUptime in, en tik op **Connect**. De app gaat verder zodra `https://<your-oneuptime>/api/status` antwoordt. Het aanmeldscherm toont uw OneUptime daarna onder **Connected server**.
 
 ### Aanmelden bij uw account
 Gebruik de manier waarop uw account zich aanmeldt:
 
 - Uw e-mailadres en wachtwoord, dan **Sign In**. **Forgot password?** mailt u een link om een nieuw wachtwoord in te stellen.
 - **Sign in with SSO**, als uw organisatie single sign-on gebruikt. Kies uw provider, of voer uw zakelijke e-mailadres in en tik op **Continue**. Een beveiligde browser opent, en u bent terug in de app zodra u bent aangemeld.
+- **Continue with Google** of **Sign in with Microsoft**, als uw OneUptime ze aanbiedt, zoals OneUptime Cloud doet. Een beveiligde browser opent, en u bent terug in de app zodra u bent aangemeld.
 - **Sign in with a passkey**, zodra u er een in het dashboard hebt toegevoegd: zie [Een passkey toevoegen](/docs/introduction/your-account#een-passkey-toevoegen). Een browservenster opent om hem te bevestigen en brengt u daarna terug.
 
 Met tweefactorauthenticatie aan voert u de zescijferige code uit uw authenticator-app in, of een van uw back-upcodes. Een beveiligingssleutel kan in de app niet worden gebruikt. Vereist uw beheerder tweefactorauthenticatie en hebt u die nog niet ingesteld, dan stelt de app eerst samen met u een authenticator-app in.
@@ -98,10 +99,10 @@ Open in de app **Settings** en schakel onder **Notifications** de schakelaar **C
 Wanneer iOS vraagt of OneUptime On-Call kritieke meldingen mag sturen, tikt u op **Sta toe**. iOS voegt dan onder **Instellingen → Berichtgeving → OneUptime On-Call** een schakelaar **Kritieke meldingen** voor de app toe, waarmee u later van gedachten kunt veranderen. De regel onder de schakelaar van de app zegt of oproepen zullen klinken.
 
 ### Een alarmgeluid en het volume ervan kiezen
-Tik onder de schakelaar op **Alarm sound**. Naast het eigen geluid van het apparaat voor kritieke meldingen biedt de app Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Tik naast een geluid op afspelen om het te horen. Kies daarna het volume waarop een oproep speelt: 25%, 50%, 75% of 100%, de standaard.
+Tik onder de schakelaar op **Alarm Sound**. Naast het eigen geluid van het apparaat voor kritieke meldingen biedt de app Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Tik naast een geluid op afspelen om het te horen. Kies daarna het volume waarop een oproep speelt: 25%, 50%, 75% of 100%, de standaard.
 :::
 
-Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van het apparaat, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl het apparaat op stil staat om te horen wat een oproep zal doen. Het voorbeeld op het scherm **Alarm sound** speelt op het belvolume, en helemaal niet op stil; een echte oproep klinkt door de stille modus heen op het volume dat u koos.
+Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van het apparaat, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl het apparaat op stil staat om te horen wat een oproep zal doen. Het voorbeeld op het scherm **Alarm Sound** speelt op het belvolume, en helemaal niet op stil; een echte oproep klinkt door de stille modus heen op het volume dat u koos.
 
 > [!NOTE]
 > Kritieke meldingen vereisen OneUptime On-Call 1.5.0 of nieuwer uit de App Store. Eerdere versies zijn gebouwd zonder Apples toestemming voor kritieke meldingen, dus iOS heeft ze de schakelaar nooit aangeboden.
@@ -143,7 +144,7 @@ Schakel eerst in de app **Critical On-Call Alerts** in: iOS voegt zijn schakelaa
 :::
 
 :::details Kritieke meldingen blijven stil
-Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er ontbreekt. Controleer of **Kritieke meldingen** aanstaat onder **Instellingen → Berichtgeving → OneUptime On-Call**, en of het volume op het scherm **Alarm sound** van de app niet laag staat.
+Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er ontbreekt. Controleer of **Kritieke meldingen** aanstaat onder **Instellingen → Berichtgeving → OneUptime On-Call**, en of het volume op het scherm **Alarm Sound** van de app niet laag staat.
 :::
 
 :::details Geen schakelaar Biometric Unlock

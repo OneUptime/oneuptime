@@ -178,7 +178,7 @@ OneUptime 讀取 Pod 中繼資料、標籤、映像檔、宣告的連接埠，�
 
 每 5 分鐘，每個已連線的 Docker 或 Podman 主機上的容器會以同樣的方式依映像檔分類，然後依其名稱以及 Compose、Swarm 和 Testcontainers 標籤分組和篩選，從不依它們執行的命令（請參閱下文）。同一個 Compose 服務（依 Compose 的專案和服務標籤）或同一個 Swarm 服務的容器是一個有多個成員的資料庫，其工作負載就是該服務（`Compose service/<project>-<service>`、`Swarm service/<service>`）。其他任何容器都以其確切名稱（`Container/<name>`）成為單獨的資料庫，因此 `redis-6379` 和 `redis-6380` 仍是兩個。Testcontainers、`docker compose run` 一次性執行、kubelet 在 Docker 節點上執行的容器（Kubernetes 偵測會把它們當作 Pod 找到）以及執行不到 10 分鐘的容器，永遠不會成為資料庫。容器的存在時間就是它的執行時間，因此已經執行了這麼久的容器會在安裝代理程式後的第一次執行中成為資料庫。**執行個體** 計算正在執行的容器，每個容器的頁面都會連結回它的資料庫（**Open database**）。以同一名稱註冊了兩次的主機只讀取一次，使用最近看到的那次註冊。
 
-一旦代理程式的 `otel-collector-config.yaml` 複製了這些標籤（`container_labels_to_metric_labels`），代理程式就會隨每個容器的指標一起傳送它們。舊版 Docker 或 Podman 代理程式不會這樣做：請更新它，否則每個容器都會成為單獨的資料庫，包括 Testcontainers 執行和一次性執行。
+一旦代理程式的 `otel-collector-config.yaml` 複製了這些標籤（`container_labels_to_resource_attributes`），代理程式就會隨每個容器的指標一起傳送它們。舊版 Docker 或 Podman 代理程式不會這樣做：請更新它，否則每個容器都會成為單獨的資料庫，包括 Testcontainers 執行和一次性執行。
 
 與 Kubernetes 不同，容器的命令列從不讀取（代理程式不會傳送它，因為其中可能含有祕密），因此以資料庫映像檔長時間執行的用戶端或偵錯容器（`sleep infinity`、`psql` 或 `redis-cli` 迴圈）在執行 10 分鐘後就會成為資料庫。封存它即可將其移除：由人員封存的資料庫會保持封存狀態。如果不管它，它會在容器停止 7 天後被 [自動封存](#生命週期封存和保留)。
 
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI 代理程式
 
-Database Agent 的 `docker-compose.yml` 也會執行 **資料庫 AI 代理程式**，也就是 `oneuptime-database-ai-agent` 服務（映像檔 `oneuptime/resource-ai-agent:release`）。當 OneUptime AI 調查此資料庫上的事件或警示時，它會向代理程式要求診斷資訊（`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`），並且只在你允許時套用修正：取消一個正在執行的查詢或結束一個工作階段。`db` 不是 SQL：每個命令都是固定目錄中的一個作業，由代理程式透過引擎自己的驅動程式在唯讀工作階段中執行，每個陳述式都有時間限制。OneUptime AI 從不撰寫 SQL、Redis 命令或 MongoDB shell 程式碼，傳回的查詢文字中每個常值都會被取代為 `?`。
+Database Agent 的 `docker-compose.yml` 也會執行 **資料庫 AI 代理程式**，也就是 `oneuptime-database-ai-agent` 服務（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。當 OneUptime AI 調查此資料庫上的事件或警示時，它會向代理程式要求診斷資訊（`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`），並且只在你允許時套用修正：取消一個正在執行的查詢或結束一個工作階段。`db` 不是 SQL：每個命令都是固定目錄中的一個作業，由代理程式透過引擎自己的驅動程式在唯讀工作階段中執行，每個陳述式都有時間限制。OneUptime AI 從不撰寫 SQL、Redis 命令或 MongoDB shell 程式碼，傳回的查詢文字中每個常值都會被取代為 `?`。
 
 - **AI 調查預設為開啟。** 代理程式連線後，OneUptime AI 會用它來調查此資料庫上的事件和警示，資料庫的 **概覽** 會顯示代理程式的狀態。若要停止，請在代理程式執行的位置設定 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理程式頁面上 **AI 可以執行的操作** 下的 **變更** 會顯示方法），或不安裝代理程式。
 - 它支援 PostgreSQL、MySQL（以及 MariaDB 和 Percona Server）、Redis（以及 Valkey、KeyDB 和 Dragonfly）和 MongoDB。對於 SQL Server、Oracle、Elasticsearch / OpenSearch 和 Memcached，它不執行任何東西，並在資料庫的 **人工智慧 → AI 代理程式** 頁面上說明這一點。
@@ -451,7 +451,7 @@ Database Agent 的 `docker-compose.yml` 也會執行 **資料庫 AI 代理程式
 | `ONEUPTIME_AI_DATABASE_USERNAME` | 監控登入帳戶 | AI 代理程式專用的登入帳戶，只要這兩項中任何一項已設定，就會取代 `DATABASE_USERNAME` / `DATABASE_PASSWORD` 使用。照原樣寫入：與 Collector 的登入帳戶不同，其中的 `$` 不需要寫成兩個 |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | 該登入帳戶的密碼；請以單引號括住 |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL：代理程式連線的資料庫。MongoDB：該登入帳戶的驗證資料庫 |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 掛接到容器中的 PEM CA 憑證組合（請參閱 `oneuptime-database-ai-agent` 中被註解掉的 `volumes`），在 `DATABASE_TLS_INSECURE=false` 時用來驗證伺服器憑證 |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 掛接到容器中的 PEM CA 憑證組合（請參閱 `oneuptime-database-ai-agent` 中被註解掉的 `volumes`），在 `DATABASE_TLS_INSECURE=false` 時用來驗證伺服器憑證。 It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector 的身分識別 | 將 AI 代理程式註冊為與 Collector 不同的資料庫：它在 OneUptime 中的 id，或 `<engine>\|<address>:<port>`。請留空 |
 | `LOG_LEVEL` | `info` | AI 代理程式的日誌層級：`debug`、`info`、`warn` 或 `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` 允許代理程式為資料可觀測性讀取此伺服器的資料庫；其他任何值都讓它保持關閉 |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-把它新增到 `logs` 管線中，放在 `batch` 之前。
+把它新增到 `logs` 管線中。
 
 ## 端點和唯一擁有者規則
 
@@ -651,7 +651,7 @@ processors:
 
 ## 資料庫的警示
 
-資料庫的 **警示** 和 **事件** 分頁顯示指明它的監測器所開啟的內容。當資料庫處於進行中的排定維護時段內時，這些監測器不會開啟新的事件或警示，除非它們還指明了時段之外的資源。它們的狀態仍會更新，它們在時段之前開啟的內容也仍會解決。與其他資源一樣，資料庫也可以手動關聯到事件、警示和排定維護：從資料庫自己的 **事件**、**警示** 或 **排定維護** 分頁建立時，會預先選好該資料庫。
+資料庫的 **警示** 和 **事件** 分頁顯示指明它的監測器所開啟的內容。當資料庫處於進行中的排定維護時段內時，這些監測器不會開啟新的事件或警示，除非它們還監測時段之外的對象。它們的狀態仍會更新，它們在時段之前開啟的內容也仍會解決。與其他資源一樣，資料庫也可以手動關聯到事件、警示和排定維護：從資料庫自己的 **事件**、**警示** 或 **排定維護** 分頁建立時，會預先選好該資料庫。
 
 ### 建議的監測器
 
@@ -672,7 +672,7 @@ processors:
 
 ### 針對什麼設定警示
 
-帶臨界值的量測（連線數與其上限的對照、記憶體、複寫延遲、快取命中率、被封鎖的工作階段），或同一次抓取中兩個量測的比值。累積計數器（慢查詢、死結、被拒絕的連線、收回）只會增加，而監測器沒有速率函式，因此對其原始值設定的臨界值只會觸發一次且永不恢復；**指標** 分頁仍會把它繪製為速率。若要對這類計數器設定警示，請在 Collector 中以 `cumulativetodelta` 處理器把它轉換為差值：這樣每個點都是相對上一個點的增量，再對監測器視窗內的 Sum 設定臨界值。在代理程式的 `otel-collector-config.yaml` 中新增該處理器，並把它放在 `metrics` 管線中 `batch` 之前：
+帶臨界值的量測（連線數與其上限的對照、記憶體、複寫延遲、快取命中率、被封鎖的工作階段），或同一次抓取中兩個量測的比值。累積計數器（慢查詢、死結、被拒絕的連線、收回）只會增加，而監測器沒有速率函式，因此對其原始值設定的臨界值只會觸發一次且永不恢復；**指標** 分頁仍會把它繪製為速率。若要對這類計數器設定警示，請在 Collector 中以 `cumulativetodelta` 處理器把它轉換為差值：這樣每個點都是相對上一個點的增量，再對監測器視窗內的 Sum 設定臨界值。在代理程式的 `otel-collector-config.yaml` 中新增該處理器，並把它放在 `metrics` 管線中：
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 只列出你要設定警示的計數器：從那以後，資料庫的圖表會依間隔顯示這些指標。升級會取代設定，並把你編輯過的副本保留在它旁邊（請參閱 [升級和解除安裝](#升級和解除安裝)），因此升級後請重新套用修改。
@@ -711,7 +711,6 @@ SQL Server 的 `sqlserver.*.rate` 指標（批次要求、編譯、鎖定等候�
 
 | 變數 | 預設值 | 控制的內容 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 在每次 10 分鐘執行所查看的 15 分鐘視窗內，一個端點需要收到多少個查詢，追蹤才會為它建立資料庫（`pg.connect` 之類的連線 span 不計入） |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | 在追蹤、Kubernetes、Docker、Podman 和 Collector 停止建立新資料庫之前，一個專案可以擁有的作用中且未封存的已偵測資料庫數量。只有手動建立的資料庫不受此限制；`0` 關閉自動建立 |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 未經改動的已偵測資料庫在多少天未被看到後被封存（最少 1） |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector 沉默多少分鐘後 Engine metrics 顯示已中斷（最少 10）：距離最後的資料至少這麼久，而且最多再多約 12 分鐘（請參閱 [生命週期](#生命週期封存和保留)） |

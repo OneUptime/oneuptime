@@ -26,7 +26,7 @@ AWS 账户、Azure 订阅或 Google Cloud 项目无需代理即可接受调查�
 ```mermaid title="命令如何到达您的资源"
 flowchart TB
     A["OneUptime AI<br/>需要一条命令"] --> Q["OneUptime 检查命令<br/>并放入队列"]
-    Q --> G["代理每 3 秒<br/>请求一次工作"]
+    Q --> G["等待工作的代理<br/>随即领取"]
     G --> C{"代理自己的策略<br/>是否允许？"}
     C -->|"是"| R["用自己的凭据<br/>运行程序"]
     C -->|"否"| X["在运行任何内容<br/>之前被拒绝"]
@@ -93,7 +93,7 @@ AI 代理页面上代理状态旁边 **⋯** 菜单中的 **测试连接** 会�
 
 ## 安装 AI 代理
 
-所有资源 AI 代理都是同一个镜像 `oneuptime/resource-ai-agent:release`。在采集器旁边或主机上运行时，它不需要在仪表板中做任何设置：一旦运行，它就会向 OneUptime 注册，并在一分钟内出现在资源的 AI 代理页面上。云账户的代理运行在该账户中，由账户页面为它写出的一条命令启动（参见 [在云账户中](#在云账户中)）。
+所有资源 AI 代理都是同一个镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`。在采集器旁边或主机上运行时，它不需要在仪表板中做任何设置：一旦运行，它就会向 OneUptime 注册，并在一分钟内出现在资源的 AI 代理页面上。云账户的代理运行在该账户中，由账户页面为它写出的一条命令启动（参见 [在云账户中](#在云账户中)）。
 
 ### 在采集器旁边
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` 必须是 Docker 代理上报的名称。Docker 和 Podman 安装程序接受 `--no-ai-agent`（或 `ONEUPTIME_INSTALL_AI_AGENT=false`）来省略 AI 代理，Docker Swarm 安装程序也一样。以后要在不运行它的情况下运行采集器，请从 `docker-compose.yml` 中删除其 AI 代理服务，或用 `docker rm -f` 删除其容器。
@@ -180,7 +180,7 @@ AWS 账户、Azure 订阅或 Google Cloud 项目旁边没有可供代理依附�
 
 如果采集器仍在使用默认名称（`docker-host`、`podman-host`、`docker-swarm`、`proxmox-cluster`、`vmware-vcenter`、`ceph`、`openstack`），那么使用该默认值安装的每个资源都会上报到 OneUptime 中的同一个资源，发给它的命令可能会到达其中任何一个。代理会在日志中对此发出警告；请在采集器和代理上为每个资源设置唯一的名称。
 
-它使用 `ONEUPTIME_AI_AGENT_KEY`、`ONEUPTIME_INGESTION_KEY`、`ONEUPTIME_API_KEY`、`ONEUPTIME_TELEMETRY_INGESTION_KEY` 和 `ONEUPTIME_SERVICE_TOKEN` 中第一个已设置的值进行身份验证——对云 AI 代理来说是其设置命令设置的专属密钥，否则是采集器已经设置的项目遥测摄取密钥——并获得自己的密钥。它的所有调用都是发往 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 的 HTTPS `POST`：它在启动时注册一次，每 30 秒发送一次心跳（在最后一次心跳后的 5 分钟内都算在线），每 3 秒请求一次工作，并在停止时注销。当第一个代理在线时，具有相同标识的第二个代理会被拒绝：正常停止的容器会注销，因此替代它的代理会立即被接纳，而在崩溃或被 kill 之后，从第一次被拒绝起，旧代理只要 40 秒内没有发送任何请求，替代者就会接替它。如果 10 分钟后仍被拒绝，说明另一个正在运行的代理在使用相同的标识：代理会记录一条说明此情况的错误，并改为每 5 分钟才请求一次，直到您为每个资源设置各自的名称或停止另一个代理。一个项目最多容纳 250 个资源 AI 代理，每小时最多注册 30 个新代理。达到 250 个后，7 天内没有消息的代理会被删除，为新代理腾出位置（资源会保留其 AI 设置，这样的代理回来后只需重新注册）。
+它使用 `ONEUPTIME_AI_AGENT_KEY`、`ONEUPTIME_INGESTION_KEY`、`ONEUPTIME_API_KEY`、`ONEUPTIME_TELEMETRY_INGESTION_KEY` 和 `ONEUPTIME_SERVICE_TOKEN` 中第一个已设置的值进行身份验证——对云 AI 代理来说是其设置命令设置的专属密钥，否则是采集器已经设置的项目遥测摄取密钥——并获得自己的密钥。它的所有调用都是发往 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 的 HTTPS `POST`：它在启动时注册一次，每 30 秒发送一次心跳（在最后一次心跳后的 5 分钟内都算在线），请求工作并等待（OneUptime 会将每个请求保留最多 25 秒，一旦有命令为该代理排入队列就立即响应，因此空闲的代理大约每分钟请求两次；在会更早关闭请求的代理服务器后面，代理会缩短等待时间，或每 3 秒请求一次），并在停止时注销。当第一个代理在线时，具有相同标识的第二个代理会被拒绝：正常停止的容器会注销，因此替代它的代理会立即被接纳，而在崩溃或被 kill 之后，从第一次被拒绝起，旧代理只要 40 秒内没有发送任何请求，替代者就会接替它。如果 10 分钟后仍被拒绝，说明另一个正在运行的代理在使用相同的标识：代理会记录一条说明此情况的错误，并改为每 5 分钟才请求一次，直到您为每个资源设置各自的名称或停止另一个代理。一个项目最多容纳 250 个资源 AI 代理，每小时最多注册 30 个新代理。达到 250 个后，7 天内没有消息的代理会被删除，为新代理腾出位置（资源会保留其 AI 设置，这样的代理回来后只需重新注册）。
 
 **调查** 对每个资源从一开始就是开启的，因此代理一连接，OneUptime AI 就会借助它进行调查。除此之外，AI 可以在资源上做什么由代理自己的设置决定（参见 [AI 可以做什么，由代理设置](#ai-可以做什么由代理设置)）。两个设置都没有指定的代理会使用其默认值：它为自己的资源开启 **调查**，如果允许写入（`ONEUPTIME_AI_ALLOW_WRITES=true`），则将 **修复** 设为 **请求批准**，否则设为 **关闭**。这些默认值只适用于没有人在 AI 代理页面上选择过 AI 设置的资源：有人在那里保存的设置会保持不变，直到代理的配置指定它们，所以有人关闭了 **调查** 开关的资源会保持关闭。早于这些设置的代理不会上报其中任何一个，而是像以前一样由 AI 代理页面设置。
 
@@ -466,6 +466,8 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 
 ### 云账户上的修复
 
+账户 **设置** 中的 **环境** 不决定修复如何运行：它只限制 [非工作时间计划](/docs/telemetry/cloud-costs#非工作时间计划) 和 [节省 AI 规则](/docs/telemetry/cloud-costs#节省-ai-规则)。标为 **生产** 的账户按其 **AI 代理** 页面的设置进行修复。如果要让人员批准每一项修复，请在那里选择 **请求批准**。
+
 一项更改与读取一样，按 ID 指定一个资源，并且只在账户清单列出的资源上运行，因此 OneUptime AI 从不会更改 OneUptime 不知道其存在的东西。在进行更改之前，代理会读取该更改将替换的值，例如扩缩前的数量或回滚前的版本，OneUptime 据此写出该更改的撤销操作，因此没有起作用的修复会被精确地恢复原状。如果资源的标签表明它由代码声明（CloudFormation 堆栈、Terraform、Pulumi 等），那么在任何模式下，它的修复都只会被提出以供批准，因为下次应用配置时会恢复旧值；计划会写明拥有它的代码。更改的级别取决于它所更改的资源类型：
 
 | 更改 | AWS | Azure | Google Cloud |
@@ -643,7 +645,7 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | 修复因 `outside the targets` 或因代理保护了某个目标（`protects`）而被拒绝 | 调整 `ONEUPTIME_AI_WRITE_TARGETS` 或 `ONEUPTIME_AI_PROTECTED_TARGETS`，或把该更改留给人处理。 |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | 代理和 OneUptime 运行的版本不同：请运行与您的服务器匹配的代理镜像版本。 |
 | `pipes and redirects are not supported; run one command` | 这是预期行为：命令从不通过 shell 运行。该拒绝会告诉 OneUptime AI 一次运行一条命令。 |
-| `Killed (timeout …)` | 资源没有及时应答；如果完全没有输出，说明代理无法访问它——请检查两者之间的网络。 |
+| `Killed (timeout …)` | 资源没有及时应答；如果完全没有输出，说明代理无法访问它——请检查两者之间的网络。更改仍可能被执行：消息中说明了如何检查。 |
 | Proxmox、vCenter、Ceph 或数据库报出缺少某项权限、角色或 cap 的错误 | 凭据是不可逾越的上限：授予消息中指出的内容（参见 [凭据与最小权限](#凭据与最小权限)），或把该更改留给人处理。 |
 | XCP-ng 资源池的代理什么都不运行，因为其读取令牌属于 Xen Orchestra 管理员（`belongs to a Xen Orchestra administrator`），或属于其角色允许更改的用户 | 只给该令牌的用户一个内置 **Read only** 角色的副本。修复使用 `ONEUPTIME_AI_XO_WRITE_TOKEN`，即另一个用户的令牌。 |
 | XCP-ng 资源池的代理无法连接 Xen Orchestra，因为证书没有写明地址（`the certificate names no address`） | Xen Orchestra 使用它为自己生成的证书，无论是否固定，任何 TLS 客户端都无法校验：请为它配置写明其地址的证书（[Xen Orchestra 的证书](/docs/telemetry/xcp-ng#xen-orchestra-的证书)），然后再次运行 XCP-ng 代理的 `install.sh`。 |

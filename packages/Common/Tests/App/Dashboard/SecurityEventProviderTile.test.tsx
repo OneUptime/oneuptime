@@ -88,6 +88,10 @@ beforeAll(async (): Promise<void> => {
           "(opens in a new tab)": "(öffnet in einem neuen Tab)",
           "Cloud security": "Cloud-Sicherheit",
           Identity: "Identität",
+          "Scheduled polling": "Geplanter Abruf",
+          "Sends alerts": "Sendet Warnungen",
+          "Import Security Hub findings (GuardDuty, Inspector, Macie, IAM Access Analyzer and partner products) as Detection and Compliance Finding events.":
+            "Security Hub-Befunde als Erkennungs- und Compliance-Ereignisse importieren.",
           // Bait: a product name must never be looked up.
           "AWS Security Hub": "AWS-Sicherheitszentrale",
           "Okta System Log": "Okta-Systemprotokoll",
@@ -168,13 +172,17 @@ function renderTile(options: RenderTileOptions = {}): RenderedTile {
   };
 }
 
-// The tile's direct children: badge, text, and (when connectable) plus.
+// The tile's direct children: top row (logo + optional plus), header, description, footer.
 function parts(tile: HTMLElement): Array<HTMLElement> {
   return Array.from(tile.children) as Array<HTMLElement>;
 }
 
 function badge(tile: HTMLElement): HTMLElement {
-  return parts(tile)[0]!;
+  return tile.querySelector("[data-provider-logo]") as HTMLElement;
+}
+
+function plusElement(tile: HTMLElement): HTMLElement | null {
+  return tile.querySelector("[data-provider-plus]") as HTMLElement | null;
 }
 
 function textColumn(tile: HTMLElement): HTMLElement {
@@ -308,7 +316,7 @@ describe("SecurityEventProviderTile", () => {
 
       fireEvent.click(tile);
       fireEvent.click(badge(tile));
-      fireEvent.click(parts(tile)[2]!);
+      fireEvent.click(plusElement(tile)!);
       fireEvent.click(
         document.getElementById(
           `${ID_PREFIX}-provider-${SecurityEventConnectorProvider.MicrosoftSentinel}-category`,
@@ -330,11 +338,11 @@ describe("SecurityEventProviderTile", () => {
       expect(button).toHaveFocus();
     });
 
-    test("shows the plus at the end, decorative and drawn with the Add icon", () => {
+    test("shows the plus at the top right, decorative and drawn with the Add icon", () => {
       const { tile } = renderTile();
 
-      expect(parts(tile)).toHaveLength(3);
-      // Product icon, external-link marker, plus: the plus is drawn once.
+      expect(parts(tile)).toHaveLength(4);
+      // Product icon, plus, delivery mode icon, external-link marker: the plus is drawn once.
       expect(
         Array.from(tile.querySelectorAll("svg")).filter(
           (svg: SVGElement): boolean => {
@@ -342,7 +350,7 @@ describe("SecurityEventProviderTile", () => {
           },
         ),
       ).toHaveLength(1);
-      const plus: HTMLElement = parts(tile)[2]!;
+      const plus: HTMLElement = plusElement(tile)!;
       expect(plus).toHaveAttribute("aria-hidden", "true");
       expect(svgMarkup(plus)).toBe(iconMarkup(IconProp.Add));
       expect(plus.querySelector("svg")).toHaveClass(
@@ -381,7 +389,7 @@ describe("SecurityEventProviderTile", () => {
       expect(button).toHaveClass(
         "after:absolute",
         "after:inset-0",
-        "after:rounded-lg",
+        "after:rounded-xl",
         "after:content-['']",
         "focus:outline-none",
         "focus-visible:after:ring-2",
@@ -414,60 +422,52 @@ describe("SecurityEventProviderTile", () => {
       );
     });
 
-    test("is a three-column row below lg and an upright card at lg", () => {
+    test("is a vertical flex card with logo+plus header, title+category, description and bottom-aligned footer", () => {
       const { tile } = renderTile();
 
       expect(tile).toHaveClass(
-        "grid",
+        "flex",
         "min-w-0",
-        "grid-cols-[auto_minmax(0,1fr)_auto]",
-        "items-center",
-        "lg:grid-cols-[auto_minmax(0,1fr)]",
-        "lg:items-start",
-        "lg:gap-y-3",
-        "lg:p-3.5",
+        "flex-col",
+        "rounded-xl",
+        "border",
+        "border-gray-200",
+        "bg-white",
+        "p-4",
       );
-      // At lg the name drops under the badge and spans the full width...
-      expect(textColumn(tile)).toHaveClass(
-        "min-w-0",
-        "lg:col-span-2",
-        "lg:row-start-2",
-      );
-      // ...and the plus moves up beside the badge, on the right.
-      expect(parts(tile)[2]).toHaveClass(
-        "lg:col-start-2",
-        "lg:row-start-1",
-        "lg:self-center",
-        "lg:justify-self-end",
-      );
+      const [topRow, headerBlock, descriptionBlock, footerRow] = parts(tile);
+      expect(topRow).toContainElement(badge(tile));
+      expect(topRow).toContainElement(plusElement(tile));
+      expect(headerBlock).toContainElement(within(tile).getByRole("button"));
+      expect(descriptionBlock).toHaveTextContent(SENTINEL.description);
+      expect(footerRow).toHaveClass("mt-auto", "border-t", "border-gray-100");
+      expect(footerRow).toContainElement(guideLink(tile));
+      expect(footerRow).toHaveTextContent("Scheduled polling");
     });
 
-    /*
-     * A row of upright tiles is as tall as its tallest (Splunk Enterprise
-     * Security's name takes two lines at 1280). Left to stretch, a tile with
-     * a one-line name shared its spare height between its two rows: its name
-     * sat lower than its neighbours' and its plus dropped below its mark.
-     * Upright, the rows keep their own heights at the tile's top.
-     */
-    test("upright, its rows keep their own heights at the top, so a row of tiles lines up", () => {
-      for (const canConnect of [true, false]) {
-        const { tile } = renderTile({ canConnect });
+    test("shows Sends alerts for pushed providers and Scheduled polling for polled providers", () => {
+      const { tile: polledTile } = renderTile({ definition: SENTINEL });
+      expect(polledTile).toHaveTextContent("Scheduled polling");
+      expect(
+        Array.from(polledTile.querySelectorAll("svg")).some(
+          (svg: SVGElement): boolean => {
+            return svg.innerHTML === iconMarkup(IconProp.Clock);
+          },
+        ),
+      ).toBe(true);
 
-        expect(tile).toHaveClass("lg:content-start");
-        expect(tile).not.toHaveClass("content-start");
-        cleanup();
-      }
-    });
-
-    test("children are badge, text and plus, in that DOM order", () => {
-      const { tile } = renderTile();
-
-      const [first, second, third] = parts(tile);
-      expect(first).toBe(badge(tile));
-      expect(second).toContainElement(within(tile).getByRole("button"));
-      expect(second).toContainElement(guideLink(tile));
-      expect(third!.querySelector("svg")).not.toBeNull();
-      expect(third!.textContent).toBe("");
+      cleanup();
+      const { tile: pushedTile } = renderTile({
+        definition: definitionFor(SecurityEventConnectorProvider.CrowdSec),
+      });
+      expect(pushedTile).toHaveTextContent("Sends alerts");
+      expect(
+        Array.from(pushedTile.querySelectorAll("svg")).some(
+          (svg: SVGElement): boolean => {
+            return svg.innerHTML === iconMarkup(IconProp.PaperAirplane);
+          },
+        ),
+      ).toBe(true);
     });
   });
 
@@ -477,7 +477,8 @@ describe("SecurityEventProviderTile", () => {
 
       expect(within(tile).queryByRole("button")).not.toBeInTheDocument();
       expect(tile.querySelector("[data-provider-tile]")).toBeNull();
-      expect(parts(tile)).toHaveLength(2);
+      expect(plusElement(tile)).toBeNull();
+      expect(parts(tile)).toHaveLength(4);
 
       const title: HTMLElement = within(tile).getByText("Microsoft Sentinel", {
         selector: "p",
@@ -495,7 +496,7 @@ describe("SecurityEventProviderTile", () => {
      * A plus promises an action. Without the button there is nothing to
      * add, so the icon must go with it rather than sit there looking live.
      */
-    test("draws no plus anywhere: only the product's mark and the external-link marker", () => {
+    test("draws no plus anywhere: only the product's mark, delivery icon and external-link marker", () => {
       const { tile } = renderTile({ canConnect: false });
 
       const add: string = iconMarkup(IconProp.Add);
@@ -506,6 +507,7 @@ describe("SecurityEventProviderTile", () => {
       );
       expect(drawn).toEqual([
         getDrawnMark(badge(tile))?.innerHTML || "",
+        iconMarkup(IconProp.Clock),
         iconMarkup(IconProp.ExternalLink),
       ]);
       expect(drawn).not.toContain(add);
@@ -557,19 +559,20 @@ describe("SecurityEventProviderTile", () => {
       }
     });
 
-    test("is a two-column row below lg, since there is no plus column", () => {
+    test("keeps the same vertical card structure without hover or plus", () => {
       const { tile } = renderTile({ canConnect: false });
 
       expect(tile).toHaveClass(
-        "grid",
-        "grid-cols-[auto_minmax(0,1fr)]",
-        "items-center",
-        "lg:items-start",
-        "lg:gap-y-3",
-        "lg:p-3.5",
+        "flex",
+        "min-w-0",
+        "flex-col",
+        "rounded-xl",
+        "p-4",
       );
-      expect(tile).not.toHaveClass("grid-cols-[auto_minmax(0,1fr)_auto]");
-      expect(textColumn(tile)).toHaveClass("lg:col-span-2", "lg:row-start-2");
+      expect(plusElement(tile)).toBeNull();
+      expect(textColumn(tile)).toContainElement(
+        within(tile).getByText("Microsoft Sentinel", { selector: "p" }),
+      );
     });
 
     test("the badge is the same decorative logo as a connectable tile", () => {
@@ -651,17 +654,15 @@ describe("SecurityEventProviderTile", () => {
       ).toHaveLength(0);
     });
 
-    test("separates the category from the link with a decorative dot", () => {
+    test("places the category under the title and the guide link in the card footer with no dot separator", () => {
       const { tile } = renderTile();
 
       const category: HTMLElement = document.getElementById(
         `${ID_PREFIX}-provider-${SecurityEventConnectorProvider.MicrosoftSentinel}-category`,
       ) as HTMLElement;
-      const dot: Element | null = category.nextElementSibling;
-      expect(dot).not.toBeNull();
-      expect(dot).toHaveAttribute("aria-hidden", "true");
-      expect(dot!.textContent).toBe("·");
-      expect(dot!.nextElementSibling).toBe(guideLink(tile));
+      expect(textColumn(tile)).toContainElement(category);
+      expect(parts(tile)[3]).toContainElement(guideLink(tile));
+      expect(tile.textContent).not.toContain("·");
     });
   });
 
@@ -803,6 +804,10 @@ describe("SecurityEventProviderTile", () => {
       expect(button).toHaveAccessibleDescription("Cloud-Sicherheit");
       expect(guideLink(tile)).toHaveAccessibleName(
         "Einrichtungsanleitung für AWS Security Hub (öffnet in einem neuen Tab)",
+      );
+      expect(tile).toHaveTextContent("Geplanter Abruf");
+      expect(tile).toHaveTextContent(
+        "Security Hub-Befunde als Erkennungs- und Compliance-Ereignisse importieren.",
       );
       expect(tile).not.toHaveTextContent("AWS-Sicherheitszentrale");
     });

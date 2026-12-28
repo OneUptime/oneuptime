@@ -39,6 +39,7 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   ReadinessCoverageCellWire,
+  ReadinessMethodWire,
   ReadinessSummaryWire,
   ResponderSourceValue,
   UserReadinessWire,
@@ -594,6 +595,102 @@ export const parseOnCallExposure: (json: JSONObject) => OnCallExposure = (
   };
 };
 
+/*
+ * What becomes of the reader's pages once the method is gone, as the server
+ * works it out from their On-Call Readiness. Their rules do not say it: one
+ * can go to a channel that is switched off, and a page that finds no rule is
+ * sent to every verified method (#18749).
+ */
+export interface MethodDeletionOutlook {
+  /* The server's word for whether a page still reaches them. */
+  reachability: string;
+  /* How many methods a page can go to then. Null when the server did not say. */
+  verifiedMethodCount: number | null;
+  /* Whether pages that find no rule are sent to the method now. */
+  isPagedWithoutRule: boolean;
+}
+
+export const UNKNOWN_DELETION_OUTLOOK: MethodDeletionOutlook = {
+  reachability: "",
+  verifiedMethodCount: null,
+  isPagedWithoutRule: false,
+};
+
+const loadDeletionOutlook: (params: {
+  readiness: JSONObject;
+  methodId: string;
+}) => Promise<MethodDeletionOutlook> = async (params: {
+  readiness: JSONObject;
+  methodId: string;
+}): Promise<MethodDeletionOutlook> => {
+  const readiness: UserReadinessWire | undefined = parseReadinessSummary({
+    users: [params.readiness],
+  } as JSONObject).users[0];
+
+  const method: ReadinessMethodWire | undefined = readiness?.methods.find(
+    (candidate: ReadinessMethodWire): boolean => {
+      return candidate.methodId === params.methodId;
+    },
+  );
+
+  if (!readiness || !method) {
+    return UNKNOWN_DELETION_OUTLOOK;
+  }
+
+  const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+    await API.get<JSONObject>({
+      url: URL.fromString(APP_API_URL.toString()).addRoute(
+        `/user-notification-method-admin/user/${readiness.userId}/${encodeURIComponent(method.methodType)}/${params.methodId}/deletion-impact`,
+      ),
+      headers: ModelAPI.getCommonHeaders(),
+    });
+
+  if (response instanceof HTTPErrorResponse) {
+    throw response;
+  }
+
+  const left: unknown = response.data["verifiedMethodCountAfterDeletion"];
+
+  return {
+    reachability: String(response.data["reachability"] || ""),
+    verifiedMethodCount: typeof left === "number" ? left : null,
+    isPagedWithoutRule:
+      Boolean(response.data["isFallbackEnabled"]) &&
+      (method.isVerified || Boolean(method.isUsableUnverified)) &&
+      readiness.coverage.some((cell: ReadinessCoverageCellWire): boolean => {
+        return !cell.hasRule && !cell.isOptOut;
+      }),
+  };
+};
+
+/*
+ * That no page will reach the reader once the method is gone, and why. Empty
+ * while one does, and when the server did not say.
+ */
+export const describeDeletionOutlook: (
+  outlook: MethodDeletionOutlook,
+) => string = (outlook: MethodDeletionOutlook): string => {
+  if (outlook.verifiedMethodCount === 0) {
+    return translateTemplate(
+      "You will have no verified notification method left, so nothing will be able to page you until you add one.",
+    );
+  }
+
+  if (outlook.reachability === "NotReachable") {
+    return translateTemplate(
+      "The only methods you will have left are ones whose last pages were not delivered, so pages may not reach you until you add another method.",
+    );
+  }
+
+  if (outlook.reachability === "ChannelsSwitchedOff") {
+    return translateTemplate(
+      "The only methods left that could reach you will be on channels that are switched off, so pages will not reach you until a channel is switched on or you add another method.",
+    );
+  }
+
+  return "";
+};
+
 const joinWithAnd: (items: Array<string>) => string = (
   items: Array<string>,
 ): string => {
@@ -683,10 +780,12 @@ export const describeMethodDeletion: (params: {
   methodLabel: TemplateValue;
   impact: DeletionImpact;
   exposure: OnCallExposure;
+  outlook?: MethodDeletionOutlook | undefined;
 }) => string = (params: {
   methodLabel: TemplateValue;
   impact: DeletionImpact;
   exposure: OnCallExposure;
+  outlook?: MethodDeletionOutlook | undefined;
 }): string => {
   const sentences: Array<string> = [];
   const exposureSentence: string = describeOnCallExposure(params.exposure);
@@ -697,10 +796,15 @@ export const describeMethodDeletion: (params: {
 
   if (params.impact.ruleCount === 0) {
     sentences.push(
-      translateTemplate(
-        "No rule in How to Reach Me uses {{methodLabel}}, so deleting it does not change how you are paged.",
-        { methodLabel: params.methodLabel },
-      ),
+      params.outlook?.isPagedWithoutRule
+        ? translateTemplate(
+            "No rule in How to Reach Me uses {{methodLabel}}. Pages that find no rule will no longer be sent to it.",
+            { methodLabel: params.methodLabel },
+          )
+        : translateTemplate(
+            "No rule in How to Reach Me uses {{methodLabel}}, so deleting it does not change how you are paged.",
+            { methodLabel: params.methodLabel },
+          ),
     );
 
     return sentences.join(" ");
@@ -868,11 +972,13 @@ export interface NotificationRuleLoadState {
   error: string;
   rules: Array<NotificationRuleFacts>;
   exposure: OnCallExposure;
+  outlook: MethodDeletionOutlook;
 }
 
 /*
  * Loads everything the warnings need for one user: their notification rules
- * (for the counts) and their on-call exposure (for the stakes).
+ * (for the counts), their on-call exposure (for the stakes) and, before a
+ * method of theirs is deleted, what is left to page them with.
  *
  * The two are loaded independently and a failure of the second does not fail
  * the first. They answer different questions, and losing the policy count is a
@@ -881,9 +987,11 @@ export interface NotificationRuleLoadState {
 export const useNotificationRuleImpactData: (params: {
   userId: ObjectID | null;
   projectId: ObjectID | null;
+  methodId?: string | undefined;
 }) => NotificationRuleLoadState = (params: {
   userId: ObjectID | null;
   projectId: ObjectID | null;
+  methodId?: string | undefined;
 }): NotificationRuleLoadState => {
   const userIdString: string = params.userId?.toString() || "";
   const projectIdString: string = params.projectId?.toString() || "";
@@ -895,6 +1003,9 @@ export const useNotificationRuleImpactData: (params: {
   const [rules, setRules] = useState<Array<NotificationRuleFacts>>([]);
   const [exposure, setExposure] = useState<OnCallExposure>(
     UNKNOWN_ON_CALL_EXPOSURE,
+  );
+  const [outlook, setOutlook] = useState<MethodDeletionOutlook>(
+    UNKNOWN_DELETION_OUTLOOK,
   );
 
   const load: () => Promise<void> = useCallback(async (): Promise<void> => {
@@ -953,6 +1064,18 @@ export const useNotificationRuleImpactData: (params: {
       }
 
       setExposure(parseOnCallExposure(response.data));
+
+      if (params.methodId) {
+        // Unknown when it fails: the counts below stand without it too.
+        setOutlook(
+          await loadDeletionOutlook({
+            readiness: response.data,
+            methodId: params.methodId,
+          }).catch((): MethodDeletionOutlook => {
+            return UNKNOWN_DELETION_OUTLOOK;
+          }),
+        );
+      }
     } catch {
       /*
        * Deliberately swallowed into "unknown". The policy sentence is the
@@ -963,7 +1086,7 @@ export const useNotificationRuleImpactData: (params: {
     }
 
     setIsLoading(false);
-  }, [userIdString, projectIdString]);
+  }, [userIdString, projectIdString, params.methodId]);
 
   useEffect(() => {
     load().catch(() => {
@@ -976,6 +1099,7 @@ export const useNotificationRuleImpactData: (params: {
     error: error,
     rules: rules,
     exposure: exposure,
+    outlook: outlook,
   };
 };
 
@@ -1022,6 +1146,8 @@ export const DeletionImpactModal: FunctionComponent<
   const state: NotificationRuleLoadState = useNotificationRuleImpactData({
     userId: props.userId,
     projectId: props.projectId,
+    methodId:
+      props.target.type === "method" ? props.target.methodId : undefined,
   });
 
   const impact: DeletionImpact =
@@ -1057,6 +1183,7 @@ export const DeletionImpactModal: FunctionComponent<
         methodLabel: props.target.methodLabel,
         impact: impact,
         exposure: state.exposure,
+        outlook: state.outlook,
       });
     }
 
@@ -1065,6 +1192,10 @@ export const DeletionImpactModal: FunctionComponent<
       exposure: state.exposure,
     });
   };
+
+  const outlookWarning: string = state.isLoading
+    ? ""
+    : describeDeletionOutlook(state.outlook);
 
   const getDetail: () => ReactElement = (): ReactElement => {
     if (state.isLoading || state.error || impact.orphanedCells.length === 0) {
@@ -1119,7 +1250,19 @@ export const DeletionImpactModal: FunctionComponent<
       onSubmit={props.onConfirm}
       onClose={props.onClose}
     >
-      {getDetail()}
+      <>
+        {outlookWarning ? (
+          <p
+            data-testid="deletion-outlook"
+            className="mt-2 text-sm font-medium text-red-700"
+          >
+            {outlookWarning}
+          </p>
+        ) : (
+          <></>
+        )}
+        {getDetail()}
+      </>
     </ConfirmModal>
   );
 };

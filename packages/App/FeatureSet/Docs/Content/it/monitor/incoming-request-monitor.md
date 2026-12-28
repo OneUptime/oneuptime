@@ -89,7 +89,7 @@ Inviate richieste **GET** o **POST** a questo URL. HEAD viene accettato e tratta
 
 ### Inviare un corpo della richiesta
 
-Se volete raggiungere campi all'interno del corpo (`{{requestBody.status}}` in un titolo di incidente, un percorso JSON nel raggruppamento degli incidenti o un criterio con espressione JavaScript), inviate `Content-Type: application/json`. È il formato che questa documentazione presuppone ovunque. Il corpo deve essere un oggetto o un array JSON: un JSON malformato, o un valore isolato come `"error"`, viene rifiutato con un `500`.
+Se volete raggiungere campi all'interno del corpo (`{{requestBody.status}}` in un titolo di incidente, un percorso JSON nel raggruppamento degli incidenti o un criterio con espressione JavaScript), inviate `Content-Type: application/json`. È il formato che questa documentazione presuppone ovunque. Il corpo deve essere un oggetto o un array JSON: un JSON malformato, o un valore isolato come `"error"`, viene rifiutato con un `400`.
 
 | Tipo di contenuto | Cosa vedono criteri e modelli |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Valore che indica il ripristino | `resolved` | Il valore esatto che segnala il ripristino |
 | Numero massimo di incidenti per richiesta | `100` (predefinito) | Limite di sicurezza, perché un campo con molti valori non possa aprire incidenti senza limiti |
 
+**Numero massimo di incidenti per richiesta** limita quanti valori di una richiesta vengono letti. Quando più di 50 di loro hanno bisogno di un nuovo incidente insieme, i primi 50 ricevono il proprio, e per gli altri si apre un incidente in più: il titolo dice per quanti valori vale, la descrizione li elenca, e si risolve quando l'ultimo di loro è rientrato. Per gli avvisi vale lo stesso.
+
 Il raggruppamento appartiene al criterio in cui è attivato. Gli altri criteri del monitor non raggruppano: quando uno di essi corrisponde a una richiesta, apre il suo incidente e il suo avviso come farebbe su un monitor in cui nessun criterio raggruppa.
 
 ### Sintassi dei percorsi
 
 I percorsi devono iniziare con il prefisso letterale `requestBody.`. Un percorso senza di esso, come `alerts[*].labels.alertname`, non trova alcun valore in nessuna richiesta. L'involucro `{{ }}` è facoltativo: `requestBody.status` e `{{requestBody.status}}` si comportano allo stesso modo.
 
-- `[*]` si espande su un array: un incidente per ogni valore **distinto**. Due elementi che danno lo stesso valore confluiscono in un solo incidente, il cui stato (attivo/risolto) viene preso dal **primo** elemento corrispondente. **Solo il primo `[*]` di un percorso è un carattere jolly**; `requestBody.groups[*].alerts[*].name` non corrisponde a nulla.
+- `[*]` si espande su un array: un incidente per ogni valore **distinto**. Gli elementi con lo stesso valore condividono un incidente: si apre e resta aperto finché **uno** di essi è ancora attivo, e si risolve quando **tutti** quelli del payload sono ripristinati. **Solo il primo `[*]` di un percorso è un carattere jolly**; `requestBody.groups[*].alerts[*].name` non corrisponde a nulla.
 - `[0]` e `[last]` selezionano un singolo elemento, e possono seguire un `[*]`.
 - I valori oggetto e array, le stringhe vuote e i valori nulli vengono saltati. `0` e `false` sono chiavi valide.
 - Il corpo deve essere un oggetto JSON; un payload il cui livello superiore è un array non viene raggruppato.
@@ -391,7 +393,7 @@ Anche un avviso che aggiungete voi a un criterio parte con **Risoluzione automat
 
 Un rientro risolve solo gli incidenti e gli avvisi del criterio che lo legge: quello i cui **Campo che segnala il ripristino** e **Valore che indica il ripristino** corrispondono al payload. Gli incidenti e gli avvisi di un altro criterio per lo stesso valore restano aperti, e quelli di un criterio che lascia vuoti quei campi si risolvono a mano.
 
-**Numero massimo di incidenti per richiesta** limita l'estrazione, non solo la creazione. Anche per il ripristino le chiavi oltre il limite sono invisibili, quindi in un payload con più chiavi distinte del limite, un avviso che riporta `resolved` oltre quel limite non chiuderà il suo incidente.
+**Numero massimo di incidenti per richiesta** limita quanti valori di un payload possono aprire un incidente: i primi che sono attivi, nell'ordine del payload. Un valore conta una volta, per quanti elementi lo abbiano. I valori ripristinati non contano, e i loro incidenti si risolvono ovunque si trovino nel payload. Se sono attivi più valori, per gli altri non si apre nulla di nuovo, e la scheda **Riepilogo del monitor** dice quanti sono.
 
 > [!NOTE]
 > Un monitor con un criterio che raggruppa per un campo del payload valuta ogni richiesta che riceve, una alla volta e nell'ordine in cui sono arrivate, quindi una raffica di avvisi e rientri apre e risolve l'incidente e l'avviso di ogni valore. Fino a 1.000 richieste, o 16 MB, attendono di essere valutate; oltre, le più vecchie in attesa vengono saltate, e la scheda **Riepilogo del monitor** dice quante. Indica anche il limite raggiunto, e un'installazione self-hosted può modificarli entrambi: vedete [Note per l'installazione self-hosted](#note-per-linstallazione-self-hosted). Un monitor senza raggruppamento valuta solo la più recente delle richieste che lo attendono.
@@ -431,7 +433,7 @@ Per un monitor a cui altri sistemi inviano i loro avvisi, un incidente su un avv
 
 ## Pubblicare su Slack senza chiamare nessuno
 
-Un ambiente di staging, o un prodotto i cui problemi possono aspettare, può voler pubblicare una richiesta in un canale di chat senza chiamare nessuno. Lo fa un avviso che non nomina alcuna policy di reperibilità: viene pubblicato su Slack, Microsoft Teams o Mattermost tramite le regole dell'area di lavoro del progetto, e non avvia alcuna escalation.
+Un ambiente di staging, o un prodotto i cui problemi possono aspettare, può voler pubblicare una richiesta in un canale di chat senza chiamare nessuno. Lo fa un avviso che non nomina alcuna policy di reperibilità: viene pubblicato su Slack, Microsoft Teams, Mattermost o Matrix tramite le regole dell'area di lavoro del progetto, e non avvia alcuna escalation.
 
 :::steps
 1. Aprite il criterio e, in **Azioni**, attivate **Quando i filtri corrispondono, crea un avviso.** Lasciate vuote le sue **Policy di reperibilità**.
@@ -556,13 +558,13 @@ Nomi e valori delle intestazioni vengono confrontati per intero. Indicate il val
 Fate clic su **Conferma sottoscrizione** nella scheda **Riepilogo del monitor** della **Panoramica** del monitor. Se nel frattempo sono arrivate richieste più recenti, aprite **Log di monitoraggio** e fate clic su **Visualizza riepilogo** nella riga della conferma. Con **Conserva il contenuto della richiesta** disattivato, il monitor non conserva alcun corpo, quindi nemmeno il link: attivatelo nelle **Impostazioni** del monitor, e l'ultima richiesta viene mostrata di nuovo con il suo link.
 :::
 
-:::details Il mittente riceve un 500
+:::details Il mittente riceve un 400
 La richiesta dichiara `Content-Type: application/json` ma il suo corpo non è un oggetto né un array JSON. Inviate JSON valido, oppure un tipo di contenuto diverso.
 :::
 
 ## Note per l'installazione self-hosted
 
-Un monitor che raggruppa per un campo del payload tiene ogni richiesta in Valkey finché non arriva il suo turno. In un'installazione self-hosted, tre impostazioni lo limitano. Con Docker Compose impostatele in `config.env`; con Helm, sotto `incomingRequests` nei valori del chart, che dà le stesse ai pod dell'app e dei worker:
+Un monitor che raggruppa per un campo del payload tiene ogni richiesta in PostgreSQL finché non arriva il suo turno. In un'installazione self-hosted, tre impostazioni lo limitano. Con Docker Compose impostatele in `config.env`; con Helm, sotto `incomingRequests` nei valori del chart, che dà le stesse ai pod dell'app e dei worker:
 
 | Impostazione | Valore Helm | Predefinito | Intervallo | Cosa limita |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ Un monitor che raggruppa per un campo del payload tiene ogni richiesta in Valkey
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | da `1` a `512` | I megabyte di richieste che un monitor tiene in attesa. Oltre, le più vecchie in attesa vengono saltate. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | da `1` a `1000` | Le richieste che un job valuta prima che il job del monitor torni in coda, dietro ogni job già in attesa. |
 
-Alzate le prime due per mittenti che inviano raffiche più forti, come uno switch di core che cade e fa scattare migliaia di avvisi in una volta, e abbassate la seconda per un Valkey piccolo. Quando delle richieste vengono saltate, la scheda **Riepilogo del monitor** dice quale limite è stato raggiunto. Un valore che non è un numero intero nel suo intervallo non viene usato: si usa quello predefinito, e l'app registra un avvertimento che nomina l'impostazione.
+Alzate le prime due per mittenti che inviano raffiche più forti, come uno switch di core che cade e fa scattare migliaia di avvisi in una volta, e abbassate la seconda per un database piccolo. Quando delle richieste vengono saltate, la scheda **Riepilogo del monitor** dice quale limite è stato raggiunto. Un valore che non è un numero intero nel suo intervallo non viene usato: si usa quello predefinito, e l'app registra un avvertimento che nomina l'impostazione.
 
 ## Passi successivi
 

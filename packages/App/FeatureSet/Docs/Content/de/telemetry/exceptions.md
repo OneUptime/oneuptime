@@ -169,12 +169,12 @@ Die KI braucht vorher drei Dinge: einen LLM-Anbieter, ein verbundenes Repository
 
 ## Neue und zunehmende Ausnahmen mit KI finden und beheben
 
-Alle 15 Minuten durchsucht OneUptime Ihre Ausnahmen nach neuen, nach solchen, die plötzlich weit häufiger auftreten, und nach Diensten, deren Ausnahmen keinen Stack-Trace haben, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet für jeden, den es beheben kann, einen Pull Request. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
+Alle 15 Minuten durchsucht OneUptime Ihre Ausnahmen nach neuen, nach solchen, die plötzlich weit häufiger auftreten, und nach Diensten, deren Ausnahmen keinen Stack-Trace haben, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund, der anhält, und öffnet für jeden, den es beheben kann, einen Pull Request, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
 | Befund | Wann OneUptime ihn anlegt | Der Pull Request |
 | --- | --- | --- |
-| **Neue Ausnahme** | Eine Ausnahme, die in den letzten 24 Stunden zum ersten Mal gesehen wurde und bereits 3 Mal oder öfter aufgetreten ist. | Behebt die Ausnahme oder behandelt sie besser. |
-| **Ausnahme-Anstieg** | Eine Ausnahme, die in der letzten Stunde 10 Mal oder öfter aufgetreten ist, mit dem 5-Fachen oder mehr ihrer stündlichen Rate in den 24 Stunden davor. | Behebt die Ausnahme oder behandelt sie besser. |
+| **Neue Ausnahme** | Eine Ausnahme, die in den letzten 48 Stunden zum ersten Mal gesehen wurde, 3 Mal oder öfter aufgetreten ist und weiter auftritt. In den ersten 24 Stunden eines Dienstes, wenn noch niemand sagen kann, welche seiner Fehler neu sind, erst ab 50 Mal. Eine Ausnahme, die zurückkehrt, nachdem OneUptime ihren Befund geschlossen hat, bekommt einen neuen. | Behebt die Ausnahme oder behandelt sie besser. |
+| **Ausnahme-Anstieg** | Eine Ausnahme, die vor mehr als 48 Stunden zum ersten Mal gesehen wurde und in der letzten Stunde 10 Mal oder öfter aufgetreten ist, mit dem 5-Fachen oder mehr ihrer stündlichen Rate in den 24 Stunden davor. | Behebt die Ausnahme oder behandelt sie besser. |
 | **Fehlender Stack-Trace** | Die Ausnahmen, die ein Dienst am letzten Tag aufgezeichnet hat, haben keinen Stack-Trace und sind zusammen 20 Mal oder öfter aufgetreten. | Sorgt dafür, dass der Dienst mit jeder Ausnahme einen Stack-Trace aufzeichnet. |
 
 Der Pull Request einer neuen oder zunehmenden Ausnahme ist die eigene KI-Aufgabe der Ausnahme, die ihre Seite **Mit KI beheben** startet, und er wartet, bis OneUptime AI den Befund untersucht hat. Findet es den schuldigen Code (`code-fault`), behebt der Pull Request ihn, wie es **Code korrigieren** tut. Findet es einen erwarteten Fehler (`user-error` oder `expected-denial`), behandelt der Pull Request den Fehler besser, wie es **Fehler besser behandeln** tut. Jedes andere Urteil öffnet von sich aus keinen Pull Request. Ist **Erwartete Ausnahmen archivieren** eingeschaltet, wird eine erwartete Ablehnung stattdessen archiviert und bekommt keinen Pull Request.
@@ -183,13 +183,13 @@ OneUptime AI öffnet ihn nur dann selbstständig, wenn die Ausnahme in Ihrem eig
 
 ### Einschalten
 
-**Ausnahmen → KI → Einstellungen** enthält den Schalter **Neue und zunehmende Ausnahmen finden und beheben**, der für neue Projekte eingeschaltet ist. Solange er aus ist, gehören neue und zunehmende Ausnahmen wie bisher den KI-Einblicken: siehe [AI SRE](/docs/ai/ai-sre#einblicke-proaktive-erkennung). Ist **KI aktivieren** aus, werden sie weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
+**Ausnahmen → KI → Einstellungen** enthält zwei Schalter: **Neue und zunehmende Ausnahmen finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Neue und zunehmende Ausnahmen mit Pull Requests beheben**, ausgeschaltet, bis Sie ihn einschalten. Solange **Neue und zunehmende Ausnahmen finden** aus ist, gehören neue und zunehmende Ausnahmen wie bisher den KI-Einblicken: siehe [AI SRE](/docs/ai/ai-sre#einblicke-proaktive-erkennung). Ist **KI aktivieren** aus, werden sie weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
-OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
+OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für alle Telemetrie, die es behebt, zusammen, einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
 ### KI-Regeln
 
-Ohne Regel untersucht OneUptime AI jede Ausnahme, die es findet, sofort und öffnet für jede, die es beheben kann, einen Pull Request. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
+Ohne Regel untersucht OneUptime AI jede gefundene Ausnahme und öffnet für jede, die es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
 
 | Schritt | Was er entscheidet |
 | --- | --- |
@@ -197,7 +197,7 @@ Ohne Regel untersucht OneUptime AI jede Ausnahme, die es findet, sofort und öff
 | **Untersuchen** | **Sofort** oder **Nur falls nach einer Wartezeit noch gefunden**: Eine Ausnahme, die während der Wartezeit verschwindet, wird nicht untersucht. |
 | **Behebung** | **Nicht beheben**, **Vor dem Beheben fragen** oder **Ohne Nachfrage beheben**. Wer zuerst fragt, überlässt den Pull Request einer Person: Der Befund bietet **Mit KI beheben** an. |
 
-Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts.
+Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts. Ihr **KI-Kontext** enthält [Notizen zu dem, was sie erfasst](/docs/ai/ai-context#die-eigenen-notizen-einer-ki-regel), die OneUptime AI nach denen des Projekts liest.
 
 ### Sehen, was es getan hat
 
@@ -226,7 +226,7 @@ Wenn OneUptime nicht lesen kann, zu welcher Ausnahme ein Vorkommen gehört, vers
 :::
 
 :::details Der Fingerabdruck einer Ausnahme hat sich geändert
-Verbirgt eine Scrub-Regel einen Teil dessen, woraus der Fingerabdruck einer Ausnahme gebildet wurde, etwa eine Kartennummer in ihrer Nachricht, könnte jeder, der die Ausnahme liest, Vermutungen über den verborgenen Wert hashen und mit dem Fingerabdruck vergleichen. Deshalb verschiebt OneUptime die Ausnahme bei ihrem nächsten Vorkommen, das die Regel ändert, auf einen Fingerabdruck mit einem Schlüssel Ihres Projekts. Sie bleibt dieselbe Ausnahme, mit ihrem Status, ihrer Zuweisung, ihrem Verlauf und ihren Zählern. Die zuvor erfassten Vorkommen behalten den alten Fingerabdruck, bis ihre Aufbewahrung endet, und die Seite der Ausnahme zeigt sie weiterhin; danach wird der alte Fingerabdruck gelöscht. Ein Wert, den OneUptime herausnimmt, bevor er den Fingerabdruck bildet, etwa eine E-Mail-Adresse, ändert nichts.
+Verbirgt eine Scrub-Regel einen Teil dessen, woraus der Fingerabdruck einer Ausnahme gebildet wurde, etwa eine Kartennummer in ihrer Nachricht, könnte jeder, der die Ausnahme liest, Vermutungen über den verborgenen Wert hashen und mit dem Fingerabdruck vergleichen. Deshalb verschiebt OneUptime die Ausnahme bei ihrem nächsten Vorkommen, das die Regel ändert, auf einen Fingerabdruck mit einem Schlüssel Ihres Projekts. Sie bleibt dieselbe Ausnahme, mit ihrem Status, ihrer Zuweisung, ihrem Verlauf und ihren Zählern. Die zuvor erfassten Vorkommen behalten den alten Fingerabdruck, bis ihre Aufbewahrung endet, und die Seite der Ausnahme zeigt sie weiterhin; danach wird der alte Fingerabdruck gelöscht. Ein Wert, den OneUptime herausnimmt, bevor er den Fingerabdruck bildet, etwa eine E-Mail-Adresse, ändert nichts. Eine Ausnahme eines Java-Programms, die eine frühere Version von OneUptime nach einer Klasse gruppiert hat, die die JVM im laufenden Betrieb erzeugt, etwa `$Proxy45`, wird bei ihrem nächsten Vorkommen genauso verschoben: Solche Namen sind nach jedem Neustart andere und zählen deshalb nicht mehr.
 :::
 
 :::details Eine behobene Ausnahme kommt immer wieder

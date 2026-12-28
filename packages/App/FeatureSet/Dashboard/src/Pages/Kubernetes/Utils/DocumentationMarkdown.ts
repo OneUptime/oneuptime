@@ -7,6 +7,7 @@ import {
   codeBlock,
   resolveSetupGuideOption,
 } from "../../../Components/SetupGuide/SetupGuide";
+import { getKubernetesAgentChartVersionFlagSuffix } from "Common/Types/Kubernetes/KubernetesAgentChartVersion";
 
 /*
  * The helm release and namespace every Kubernetes agent command the
@@ -144,11 +145,13 @@ function isRestrictedPlatform(platform: KubernetesPlatform): boolean {
 }
 
 /*
- * Where the chart's cost.enabled: auto leaves cost monitoring off: the
- * presets whose pods are each billed by what they request
- * (kubernetes-agent.costEnabled in the chart's _helpers.tpl).
+ * Where cost monitoring is best left off, so the chart's cost.enabled: auto
+ * and profile=full leave it off: the presets whose pods are each billed by
+ * what they request (kubernetes-agent.costEnabled in the chart's
+ * _helpers.tpl). Everywhere, cost monitoring is off by default
+ * (cost.enabled: false, #11688) until an upgrade turns it on.
  */
-export function isCostOffByDefaultPlatform(
+export function isCostBilledPerPodPlatform(
   platform: KubernetesPlatform,
 ): boolean {
   return platform === "gke-autopilot" || platform === "eks-fargate";
@@ -163,15 +166,16 @@ export interface KubernetesSetupGuideOptions {
    * Omitted on the product pages, where the guide suggests a name instead.
    */
   clusterName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION): pins --version on the chart (#13276).
+  serverVersion?: unknown;
 }
 
 /*
- * AI investigations, as the install command spells them out: the chart runs
- * the Kubernetes AI agent by default (aiAgent.enabled), and a cluster's
- * "Investigate with kubectl" starts on, so with the agent connected OneUptime
- * AI investigates with read-only kubectl from the first incident. The flag
- * only restates the default, so the reader sees that AI investigations are on
- * and which value turns them off.
+ * AI investigations, as the install command turns them on: the chart leaves
+ * the Kubernetes AI agent off unless aiAgent.enabled is set (#11688, #12576),
+ * and a cluster's "Investigate with kubectl" starts on, so with the agent
+ * connected OneUptime AI investigates with read-only kubectl from the first
+ * incident. The opt-out flag is the value that installs without it.
  */
 export const KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG: string =
   "--set aiAgent.enabled=true";
@@ -200,9 +204,14 @@ function helmInstallCommand(data: {
   apiKey: string;
   clusterName: string;
   flags: Array<string>;
+  serverVersion?: unknown;
 }): string {
+  const versionFlag: string = getKubernetesAgentChartVersionFlagSuffix(
+    data.serverVersion,
+  );
+
   return [
-    `helm install ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent`,
+    `helm install ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent${versionFlag}`,
     `  --namespace ${KUBERNETES_AGENT_HELM_NAMESPACE}`,
     "  --create-namespace",
     `  --set oneuptime.url="${data.oneuptimeUrl}"`,
@@ -231,11 +240,19 @@ export const KUBERNETES_AGENT_KEEP_VALUES_FLAG: string =
 
 /*
  * A configuration change to an installed agent: the release's own values,
- * this chart's defaults for the rest, and what is passed on top.
+ * this chart's defaults for the rest, and what is passed on top. Pins
+ * --version to the release this OneUptime runs (#13276) so the chart and
+ * its Kubernetes AI agent never run ahead of the server.
  */
-export function getKubernetesAgentUpgradeCommand(flags: Array<string>): string {
+export function getKubernetesAgentUpgradeCommand(
+  flags: Array<string>,
+  serverVersion?: unknown,
+): string {
+  const versionFlag: string =
+    getKubernetesAgentChartVersionFlagSuffix(serverVersion);
+
   return [
-    `helm upgrade ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent`,
+    `helm upgrade ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent${versionFlag}`,
     `  --namespace ${KUBERNETES_AGENT_HELM_NAMESPACE}`,
     `  ${KUBERNETES_AGENT_KEEP_VALUES_FLAG}`,
     ...flags.map((flag: string): string => {
@@ -245,14 +262,17 @@ export function getKubernetesAgentUpgradeCommand(flags: Array<string>): string {
 }
 
 /*
- * Moving an installed agent to the newest chart while keeping its settings.
- * The guide's "Upgrade or uninstall the agent" topic and the upgrade dialog
- * beside an outdated agent version (Components/AgentVersion) both show this
- * command, so the two never drift. `helm repo update` comes first: a cached
- * chart index would resolve the chart the agent already runs.
+ * Moving an installed agent to the chart of the release this OneUptime runs
+ * while keeping its settings. The guide's "Upgrade or uninstall the agent"
+ * topic and the upgrade dialog beside an outdated agent version
+ * (Components/AgentVersion) both show this command, so the two never drift.
+ * `helm repo update` comes first: a cached chart index would resolve the
+ * chart the agent already runs.
  */
-export function getKubernetesAgentChartUpgradeCommand(): string {
-  return `helm repo update\n${getKubernetesAgentUpgradeCommand([])}`;
+export function getKubernetesAgentChartUpgradeCommand(
+  serverVersion?: unknown,
+): string {
+  return `helm repo update\n${getKubernetesAgentUpgradeCommand([], serverVersion)}`;
 }
 
 /*
@@ -263,11 +283,16 @@ export function getKubernetesAgentChartUpgradeCommand(): string {
  * failed `helm get values` (a wrong name or namespace) from upgrading with
  * an empty file, which would drop every setting.
  */
-export function getKubernetesAgentChartUpgradeFallbackCommand(): string {
+export function getKubernetesAgentChartUpgradeFallbackCommand(
+  serverVersion?: unknown,
+): string {
+  const versionFlag: string =
+    getKubernetesAgentChartVersionFlagSuffix(serverVersion);
+
   return [
     "helm repo update",
     `helm get values ${KUBERNETES_AGENT_HELM_RELEASE} --namespace ${KUBERNETES_AGENT_HELM_NAMESPACE} -o yaml > values.yaml && \\`,
-    `  helm upgrade ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent \\`,
+    `  helm upgrade ${KUBERNETES_AGENT_HELM_RELEASE} oneuptime/kubernetes-agent${versionFlag} \\`,
     `  --namespace ${KUBERNETES_AGENT_HELM_NAMESPACE} -f values.yaml`,
   ].join("\n");
 }
@@ -303,11 +328,14 @@ function getPrerequisites(platform: KubernetesPlatform): Array<string> {
  * The security context constraints the chart's openshift preset creates
  * for the release the guide installs (templates/openshift-scc.yaml names
  * them after the release's full name, which for this release is the
- * release itself).
+ * release itself): the node collector's always, and the eBPF pods' once
+ * eBPF or profiling is on, which neither is by default (#11688).
  */
+export const KUBERNETES_AGENT_OPENSHIFT_NODE_COLLECTOR_SCC: string = `${KUBERNETES_AGENT_HELM_RELEASE}-node-collector`;
+export const KUBERNETES_AGENT_OPENSHIFT_EBPF_SCC: string = `${KUBERNETES_AGENT_HELM_RELEASE}-ebpf`;
 export const KUBERNETES_AGENT_OPENSHIFT_SCCS: Array<string> = [
-  `${KUBERNETES_AGENT_HELM_RELEASE}-node-collector`,
-  `${KUBERNETES_AGENT_HELM_RELEASE}-ebpf`,
+  KUBERNETES_AGENT_OPENSHIFT_NODE_COLLECTOR_SCC,
+  KUBERNETES_AGENT_OPENSHIFT_EBPF_SCC,
 ];
 
 function getConnectStep(platform: KubernetesPlatform): SetupGuideStep {
@@ -399,6 +427,7 @@ function getInstallStep(data: {
   platform: KubernetesPlatform;
   clusterName: string;
   isClusterNameKnown: boolean;
+  serverVersion?: unknown;
 }): SetupGuideStep {
   const command: string = `helm repo add oneuptime ${KUBERNETES_AGENT_HELM_REPO_URL}
 helm repo update
@@ -408,6 +437,7 @@ ${helmInstallCommand({
   apiKey: data.apiKey,
   clusterName: data.clusterName,
   flags: getKubernetesPlatformInstallFlags(data.platform),
+  serverVersion: data.serverVersion,
 })}`;
 
   const notes: Array<string> = [];
@@ -423,7 +453,7 @@ ${helmInstallCommand({
   }
 
   notes.push(
-    `\`${KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG}\` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.`,
+    `\`${KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG}\` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.`,
   );
 
   if (isRestrictedPlatform(data.platform)) {
@@ -434,7 +464,7 @@ ${helmInstallCommand({
     );
   } else if (data.platform === "openshift") {
     notes.push(
-      "`preset=openshift` creates two security context constraints (SCCs), one for the node collector and one for the eBPF pods, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.",
+      "`preset=openshift` creates a security context constraint (SCC) for the node collector, and one for the eBPF pods once eBPF is on, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.",
     );
   }
 
@@ -493,18 +523,21 @@ function getExpectedPods(preset: KubernetesAgentPreset): {
     };
   }
 
+  /*
+   * No -ebpf pods: eBPF is off until it is turned on (ebpf.enabled: false,
+   * #11688), so a healthy install runs none.
+   */
   const listing: string = [
     header,
     row(`${release}-xxxxxxxxxx-xxxxx`),
     row(`${release}-ai-agent-xxxxxxxxxx-xxxxx`),
-    row(`${release}-ebpf-xxxxx`),
     row(`${release}-logs-xxxxx`),
   ].join("\n");
 
   return {
     listing: listing,
     explanation:
-      "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node.",
+      "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node.",
   };
 }
 
@@ -514,13 +547,14 @@ function getVerifyStep(platform: KubernetesPlatform): SetupGuideStep {
     getExpectedPods(preset);
 
   /*
-   * On OpenShift the node pods run under the SCCs the chart creates for them.
-   * Said in the step's markdown, not in its explanation: a sentence with the
-   * SCCs' names in it is not one phrase a locale can translate.
+   * On OpenShift the node collector's pods run under the SCC the chart
+   * creates for them (the eBPF pods' comes only with eBPF). Said in the
+   * step's markdown, not in its explanation: a sentence with the SCC's name
+   * in it is not one phrase a locale can translate.
    */
   const sccCheck: string =
     preset === "openshift"
-      ? ` The \`-logs\` and \`-ebpf\` pods run under the SCCs the chart created for them: \`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_SCCS.join(" ")}\` lists both.`
+      ? ` The \`-logs\` pods run under the SCC the chart created for them: \`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_NODE_COLLECTOR_SCC}\` lists it.`
       : "";
 
   return {
@@ -534,13 +568,19 @@ ${codeBlock("output", expected.listing)}
 
 ${expected.explanation}${sccCheck} Once they are \`Running\`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.
 
-**Kubernetes AI agent (on by default, read-only).** The \`${KUBERNETES_AGENT_HELM_RELEASE}-ai-agent\` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — \`get\`, \`describe\`, \`logs\`, \`events\`, \`top\` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with \`${KUBERNETES_AI_INVESTIGATION_OPT_OUT_FLAG}\` instead of \`${KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG}\`.`,
+**Kubernetes AI agent (read-only).** The \`${KUBERNETES_AGENT_HELM_RELEASE}-ai-agent\` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — \`get\`, \`describe\`, \`logs\`, \`events\`, \`top\` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with \`${KUBERNETES_AI_INVESTIGATION_OPT_OUT_FLAG}\` instead of \`${KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG}\`.`,
   };
 }
 
 function getAdvancedTopics(
   platform: KubernetesPlatform,
+  serverVersion?: unknown,
 ): Array<SetupGuideTopic> {
+  const upgrade: (flags: Array<string>) => string = (
+    flags: Array<string>,
+  ): string => {
+    return getKubernetesAgentUpgradeCommand(flags, serverVersion);
+  };
   const topics: Array<SetupGuideTopic> = [
     {
       title: "Monitor only some namespaces",
@@ -550,7 +590,7 @@ function getAdvancedTopics(
 
 ${codeBlock(
   "bash",
-  getKubernetesAgentUpgradeCommand([
+  upgrade([
     `--set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production","staging"],"scopes":["podLogs","ebpfDiscovery"]}]'`,
   ]),
 )}
@@ -559,7 +599,7 @@ To keep everything but stop the logs of noisy namespaces, exclude them from \`po
 
 ${codeBlock(
   "bash",
-  getKubernetesAgentUpgradeCommand([
+  upgrade([
     `--set-json 'namespaceFilters.rules=[{"action":"exclude","namespaces":["kube-system"],"scopes":["podLogs","ebpfDiscovery"]},{"action":"exclude","namespaces":["noisy-*"],"scopes":["podLogs"]}]'`,
   ]),
 )}
@@ -576,13 +616,13 @@ ${codeBlock(
         "Keep only important log lines, turn pod logs off, or change how they are read.",
       markdown: `**Only send important lines.** Drop pod log lines below a severity before they leave the cluster:
 
-${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set filters.logs.minSeverity=WARN"]))}
+${codeBlock("bash", upgrade(["--set filters.logs.minSeverity=WARN"]))}
 
 Accepts \`TRACE\`, \`DEBUG\`, \`INFO\`, \`WARN\`, \`ERROR\` and \`FATAL\`: \`WARN\` keeps warnings, errors and fatal lines. The severity is read from the log line itself (\`[ERROR]\`, \`level=warn\`, \`"level":"info"\`). Kubernetes events are never dropped by this.
 
-**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:
+**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:
 
-${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set logs.enabled=false"]))}
+${codeBlock("bash", upgrade(["--set logs.enabled=false"]))}
 
 **Change how logs are read.** The preset picks this for you; an explicit \`logs.mode\` always wins over it:
 
@@ -590,7 +630,7 @@ ${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set logs.enabled=false"
 - \`logs.mode=api\` — a Deployment tails pod logs through the Kubernetes API (works on any cluster).
 - \`logs.mode=disabled\` — no pod logs.
 
-${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set logs.mode=api"]))}`,
+${codeBlock("bash", upgrade(["--set logs.mode=api"]))}`,
     },
   ];
 
@@ -599,13 +639,13 @@ ${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set logs.mode=api"]))}`
       title: "Collect control plane metrics",
       summary:
         "API server, scheduler, controller manager and etcd metrics on self-managed clusters.",
-      markdown: `${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set controlPlane.enabled=true"]))}
+      markdown: `${codeBlock("bash", upgrade(["--set controlPlane.enabled=true"]))}
 
 That reads the API server, where it answers inside the cluster. etcd, the scheduler and the controller manager answer on the control-plane nodes, which the agent's pod cannot guess, so it reads them once you list each node's address:
 
 ${codeBlock(
   "bash",
-  getKubernetesAgentUpgradeCommand([
+  upgrade([
     "--set controlPlane.enabled=true",
     `--set "controlPlane.scheduler.endpoints={${KUBERNETES_EXAMPLE_SCHEDULER_ENDPOINT}}"`,
     `--set "controlPlane.controllerManager.endpoints={${KUBERNETES_EXAMPLE_CONTROLLER_MANAGER_ENDPOINT}}"`,
@@ -621,14 +661,14 @@ Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose t
   }
 
   /*
-   * Cost monitoring is on by default (cost.enabled: auto), except on the two
-   * presets whose pods are each billed by what they request: there the
-   * topic says why it is off and how to turn it on anyway.
+   * Cost monitoring is off by default (cost.enabled: false, #11688), and one
+   * upgrade turns it on. On the two presets whose pods are each billed by
+   * what they request, the topic also says why it is best left off there.
    */
-  const isCostOffByDefault: boolean = isCostOffByDefaultPlatform(platform);
+  const isBilledPerPod: boolean = isCostBilledPerPodPlatform(platform);
   const costEnableCommand: string = codeBlock(
     "bash",
-    getKubernetesAgentUpgradeCommand(["--set cost.enabled=true"]),
+    upgrade(["--set cost.enabled=true"]),
   );
   const costElsewhere: string = `- **Already running Kubecost or OpenCost?** The agent finds it and reads it instead of the bundled engine, and the cluster's overview says so: add \`--set cost.engine.url=auto\` to stop bundling a second one.
 - **On-prem or bare metal?** Set a rate card with \`--set cost.opencost.customPricing.enabled=true\` (USD per resource-hour — see the chart's \`values.yaml\`).
@@ -637,24 +677,19 @@ Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).`;
 
   topics.push({
     title: "Track what workloads cost",
-    summary: isCostOffByDefault
+    summary: isBilledPerPod
       ? "Spend per namespace, workload and pod — with idle capacity and efficiency — on the cluster's Costs page."
-      : "Spend per namespace, workload and pod — with idle capacity and efficiency — on the cluster's overview and Costs page. On by default.",
-    markdown: isCostOffByDefault
-      ? `Cost monitoring is off by default on this platform: it bills every pod by what it requests, so the three cost pods would add to your bill, and OpenCost prices nodes rather than pods. To turn it on anyway:
+      : "Spend per namespace, workload and pod — with idle capacity and efficiency — on the cluster's overview and Costs page. Off by default.",
+    markdown: `${
+      isBilledPerPod
+        ? "Cost monitoring is off by default on this platform: it bills every pod by what it requests, so the three cost pods would add to your bill, and OpenCost prices nodes rather than pods. To turn it on anyway:"
+        : "Cost monitoring is off by default. Turn it on with one upgrade:"
+    }
 
 ${costEnableCommand}
 
 That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.
 
-${costElsewhere}`
-      : `Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.
-
-On an agent installed before it was on by default, upgrade it:
-
-${costEnableCommand}
-
-- **Turn it off:** add \`--set cost.enabled=false\` to the same upgrade.
 ${costElsewhere}`,
   });
 
@@ -662,7 +697,7 @@ ${costElsewhere}`,
     topics.push({
       title: "Application traces (eBPF)",
       summary: "Why eBPF auto-instrumentation is off on this platform.",
-      markdown: `On other clusters the agent runs [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.
+      markdown: `On other clusters the agent can run [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.
 
 To get traces here, instrument your services with an [OpenTelemetry SDK](/docs/telemetry/open-telemetry) and send them to OneUptime directly.`,
     });
@@ -670,14 +705,14 @@ To get traces here, instrument your services with an [OpenTelemetry SDK](/docs/t
     topics.push({
       title: "Application traces (eBPF)",
       summary:
-        "Traces, request metrics and the service map from every pod, with no code changes. On by default.",
-      markdown: `The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.
+        "Traces, request metrics and the service map from every pod, with no code changes. Off by default.",
+      markdown: `With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.
 
 **Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.
 
-**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:
+**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:
 
-${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set ebpf.enabled=false"]))}
+${codeBlock("bash", upgrade(["--set ebpf.enabled=true"]))}
 
 **Choose the signals.** Each family is switched with \`--set ebpf.features.<name>=false\` (or \`=true\`):
 
@@ -701,7 +736,7 @@ ${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set ebpf.enabled=false"
         "Attach labels such as team or environment to the cluster and everything it reports.",
       markdown: `${codeBlock(
         "bash",
-        getKubernetesAgentUpgradeCommand([
+        upgrade([
           "--set oneuptime.labels.team=payments",
           "--set oneuptime.labels.env=production",
         ]),
@@ -715,11 +750,11 @@ Each \`oneuptime.labels.<key>=<value>\` becomes the label \`<key>:<value>\` on t
         "Move to the latest chart and keep your settings, or remove the agent.",
       markdown: `**Upgrade** to the latest chart. \`--reset-then-reuse-values\` (Helm 3.14+) keeps the values you set (preset, cluster name, filters) and takes everything else from the new chart; add any new \`--set\` flags on top of it:
 
-${codeBlock("bash", getKubernetesAgentChartUpgradeCommand())}
+${codeBlock("bash", getKubernetesAgentChartUpgradeCommand(serverVersion))}
 
 On Helm 3.13 and earlier, upgrade with the values you set instead:
 
-${codeBlock("bash", getKubernetesAgentChartUpgradeFallbackCommand())}
+${codeBlock("bash", getKubernetesAgentChartUpgradeFallbackCommand(serverVersion))}
 
 Don't use \`--reuse-values\`: it also keeps the defaults of the chart you upgrade from, so a newer chart's defaults (its eBPF image among them) never apply.
 
@@ -771,16 +806,16 @@ function getCollectedDataMarkdown(platform: KubernetesPlatform): string {
 
   if (!isRestrictedPlatform(platform)) {
     rows.push(
-      "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |",
-      "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |",
-      "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |",
+      "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |",
+      "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |",
+      "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |",
     );
   }
 
   rows.push(
-    isCostOffByDefaultPlatform(platform)
+    isCostBilledPerPodPlatform(platform)
       ? "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency |"
-      : "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |",
+      : "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |",
   );
 
   const notes: Array<string> = [];
@@ -790,7 +825,7 @@ function getCollectedDataMarkdown(platform: KubernetesPlatform): string {
     );
   } else if (platform === "gke-autopilot") {
     notes.push(
-      "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet and cAdvisor metrics are.",
+      "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet metrics are.",
     );
   }
 
@@ -800,6 +835,7 @@ function getCollectedDataMarkdown(platform: KubernetesPlatform): string {
 function getTroubleshootingTopics(
   platform: KubernetesPlatform,
   clusterName: string,
+  serverVersion?: unknown,
 ): Array<SetupGuideTopic> {
   const namespace: string = KUBERNETES_AGENT_HELM_NAMESPACE;
   const release: string = KUBERNETES_AGENT_HELM_RELEASE;
@@ -835,13 +871,13 @@ ${codeBlock("bash", `kubectl get events -n ${namespace} --field-selector reason=
 
 - **\`unable to validate against any security context constraint\`:** the release was installed without the openshift preset, so the chart created no SCCs. \`helm get values ${release} --namespace ${namespace}\` shows the values it was given. Add the preset:
 
-${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set preset=openshift"]))}
+${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set preset=openshift"], serverVersion))}
 
-- **The SCCs are missing:** check with \`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_SCCS.join(" ")}\`. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.
+- **The SCCs are missing:** check with \`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_NODE_COLLECTOR_SCC}\`, and \`kubectl get scc ${KUBERNETES_AGENT_OPENSHIFT_EBPF_SCC}\` once eBPF is on. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.
 - **\`violates PodSecurity\`:** the namespace's Pod Security level is stricter than the eBPF pods, which run privileged, need. Label it \`pod-security.kubernetes.io/enforce=privileged\`, or turn eBPF off with \`--set ebpf.enabled=false\`.
 - **Your cluster admin will not add SCCs:** use the \`openshift-restricted\` preset. The chart then creates no SCC and every pod runs under \`restricted-v2\`, so pod logs come through the Kubernetes API, and there are no host metrics, eBPF traces or profiles:
 
-${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set preset=openshift-restricted"]))}`,
+${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set preset=openshift-restricted"], serverVersion))}`,
     });
   } else if (!isRestrictedPlatform(platform)) {
     topics.push({
@@ -935,11 +971,16 @@ export function getKubernetesSetupGuide(
         platform: platform,
         clusterName: clusterName,
         isClusterNameKnown: Boolean(knownClusterName),
+        serverVersion: options.serverVersion,
       }),
       getVerifyStep(platform),
     ],
-    advanced: getAdvancedTopics(platform),
-    troubleshooting: getTroubleshootingTopics(platform, clusterName),
+    advanced: getAdvancedTopics(platform, options.serverVersion),
+    troubleshooting: getTroubleshootingTopics(
+      platform,
+      clusterName,
+      options.serverVersion,
+    ),
     links: [
       {
         title: "Kubernetes agent documentation",

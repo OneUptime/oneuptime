@@ -8,7 +8,7 @@ import { TableColumnMetadata } from "./TableColumn";
 import TableColumnType from "./TableColumnType";
 
 /*
- * WHAT AN EMPTIED NUMBER, DATE OR PORT BOX IS SAVED AS.
+ * WHAT AN EMPTIED BOX IS SAVED AS, for the columns that "" does not empty.
  *
  * A form's number box is an <input type="number">, and a DOM input's value
  * is a string: emptied, it hands the form "", and so does an emptied date
@@ -28,6 +28,12 @@ import TableColumnType from "./TableColumnType";
  *     form would have saved;
  *   - a column that may not be empty and has no default: nothing is sent,
  *     so an Edit keeps what is stored and a Create is told what is missing.
+ *
+ * A secret - a key, a password, a token - is the other kind: the server
+ * keeps the one it has when it is sent "", since a form that may not show
+ * it leaves its box blank. So a box that showed the stored one and was
+ * emptied is sent like an emptied number, and one that showed nothing is
+ * left alone.
  *
  * Only a blank: every other value, and every other column, is left exactly
  * as it is. Run by ModelForm on what it is about to send, for every form in
@@ -59,12 +65,27 @@ export function isBlankFormValue(value: unknown): boolean {
 }
 
 /*
- * The blanks of a form's values, for the columns that cannot hold one,
- * replaced with what they mean (see above). In place; returns the values.
+ * Whether the server keeps what such a column holds when "" is sent for it
+ * (keeps_its_value_when_sent_empty, rust/crates/ou-db-pg/src/metadata.rs).
+ */
+function isSecret(metadata: TableColumnMetadata): boolean {
+  return Boolean(
+    metadata.encrypted ||
+      metadata.hashed ||
+      metadata.secret ||
+      metadata.shownOnce,
+  );
+}
+
+/*
+ * The blanks of a form's values, for the columns that "" does not empty,
+ * replaced with what they mean (see above). `storedValues` is the record as
+ * the form read it, null where it read none. In place; returns the values.
  */
 export function clearBlankColumnValues(
   json: JSONObject,
   model: ColumnMetadataSource,
+  storedValues: Record<string, unknown> | null,
 ): JSONObject {
   for (const key of Object.keys(json)) {
     if (!isBlankFormValue(json[key])) {
@@ -74,7 +95,15 @@ export function clearBlankColumnValues(
     const metadata: TableColumnMetadata | undefined =
       model.getTableColumnMetadata(key);
 
-    if (!metadata || !cannotHoldBlank(metadata.type)) {
+    if (!metadata) {
+      continue;
+    }
+
+    const stored: unknown = storedValues?.[key];
+    const isStoredSecret: boolean =
+      isSecret(metadata) && Boolean(stored) && !isBlankFormValue(stored);
+
+    if (!cannotHoldBlank(metadata.type) && !isStoredSecret) {
       continue;
     }
 

@@ -400,7 +400,7 @@ describe("the browser's clients", () => {
     const source: string = fs
       .readFileSync(path.join(REPOSITORY_ROOT, API_CLIENT_FILE), "utf8")
       .replace(
-        "const response: HTTPResponse<T> = await this.readAnswer<T>(result);",
+        /const response: HTTPResponse<T> = await this\.readAnswer<T>\([^)]*\);/,
         "const response: HTTPResponse<T> = new HTTPResponse<T>(result.status, result.data, {});",
       );
 

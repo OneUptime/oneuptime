@@ -15,10 +15,8 @@ import {
 } from "../../../Utils/Project/NotificationChannels";
 import Project from "../../../Models/DatabaseModels/Project";
 import TableColumnType from "../../../Types/Database/TableColumnType";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

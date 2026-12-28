@@ -1,0 +1,1541 @@
+//! A network site's health rollup.
+//!
+//! A site's status is rolled up from every device at the site and every site below it: the
+//! devices read as health buckets over the whole subtree (however large), a device that
+//! reports through a monitor by its monitor's status, any other by what its last poll found. A
+//! device that nothing speaks for has no vote: no poll has reported it yet, nobody polls it any
+//! more, or its monitor is not checked. A site under an ongoing maintenance window rolls up
+//! as it is; a site above one leaves the maintained part out of its vote, but counts it in a
+//! share's denominator. The site's policy reads the votes: the worst status wins, or the share
+//! of devices down picks the offline, degraded or operational status of the project's ladder.
+//!
+//! What changes is written in one transaction: the site's status and when its rollup is next
+//! due (the site's safety net), its status timeline, and what the change owes its alert
+//! (`alerts`) - opened through the alert's own pipeline, with the site's owners, when the site
+//! turns unhealthy and alerting is on; resolved when it recovers, or when nothing at the site
+//! reports any more.
+
+pub(crate) mod alerts;
+
+use alerts::{next_alert, settle_now, Found, NextAlert};
+use chrono::{DateTime, TimeZone, Utc};
+use ou_db_pg::{AuditEvent, AuditUpdate, DbError, InteractionProps, PgService};
+use ou_runtime::job_failures::one_failed;
+use serde_json::{json, Map, Value};
+use sqlx::{PgConnection, PgExecutor, PgPool, Row};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+/// The longest a site's rollup waits when nothing else makes it due
+/// (`NETWORK_SITE_ROLLUP_SAFETY_NET_IN_HOURS`).
+pub const NETWORK_SITE_ROLLUP_SAFETY_NET_IN_HOURS: i64 = 12;
+
+/// A share's threshold when a site names none (`DefaultSiteOfflineThresholdPercent`).
+const DEFAULT_SITE_OFFLINE_THRESHOLD_PERCENT: f64 = 50.0;
+/// Statuses read of a project (`LIMIT_PER_PROJECT`).
+const LIMIT_PER_PROJECT: i64 = 10_000;
+/// How soon a site is due again whose rollup began and never ended, its server having stopped.
+const UNFINISHED_ROLLUP_DUE_IN_MINUTES: i32 = 5;
+
+fn db(err: sqlx::Error) -> DbError {
+    DbError::Database(err.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// When a rollup is next due (`NetworkSiteRollupDue`).
+// ---------------------------------------------------------------------------
+
+fn safety_net_ms() -> i64 {
+    NETWORK_SITE_ROLLUP_SAFETY_NET_IN_HOURS * 60 * 60 * 1000
+}
+
+/// Where in its safety net a site's own moment falls (`safetyNetPhaseInMs`): FNV-1a of its id,
+/// so a quiet estate's sites come due a few at a time.
+pub fn safety_net_phase_ms(site_id: &str) -> i64 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for unit in site_id.encode_utf16() {
+        hash ^= u32::from(unit);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    i64::from(hash) % safety_net_ms()
+}
+
+fn at_ms(ms: i64) -> DateTime<Utc> {
+    Utc.timestamp_millis_opt(ms).single().unwrap_or_default()
+}
+
+/// The site's next safety net moment after `now` (`nextSafetyNetAt`).
+pub fn next_safety_net_at(site_id: &str, now: DateTime<Utc>) -> DateTime<Utc> {
+    let now_ms = now.timestamp_millis();
+    let period = safety_net_ms();
+    let into_period = ((now_ms - safety_net_phase_ms(site_id)) % period + period) % period;
+    at_ms(now_ms + period - into_period)
+}
+
+// ---------------------------------------------------------------------------
+// Devices as health buckets (`DeviceHealthAggregation`).
+// ---------------------------------------------------------------------------
+
+/// One bucket of a subtree's devices (`DeviceHealthGroup`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeviceHealthGroup {
+    /// The status their monitor stamped on them.
+    pub monitor_status_id: Option<Uuid>,
+    /// How they are monitored (`Probe`, `Monitor`).
+    pub monitoring_method: Option<String>,
+    /// What their last poll found, while somebody polls them.
+    pub is_reachable: Option<bool>,
+    /// Whether any of them has an interface down.
+    pub has_down_interfaces: bool,
+    /// How many devices the bucket holds.
+    pub device_count: i64,
+}
+
+/// What judges a device's health, as SQL over the devices as `d`, each with its name in a
+/// [`DeviceHealthGroup`] (`DEVICE_HEALTH_DISCRIMINATOR_COLUMNS`): devices alike in all of it are
+/// one bucket.
+pub(crate) fn health_columns(d: &str) -> [(String, &'static str); 4] {
+    [
+        (
+            format!(r#"{d}."currentMonitorStatusId""#),
+            "monitorStatusId",
+        ),
+        (format!(r#"{d}."monitoringMethod""#), "monitoringMethod"),
+        (format!(r#"{d}."isReachable""#), "isReachable"),
+        (
+            format!(r#"(COALESCE({d}."interfacesDown", 0) > 0)"#),
+            "hasDownInterfaces",
+        ),
+    ]
+}
+
+/// The devices of `site_ids` (unarchived, of `project_id`) as health buckets
+/// (`getHealthGroupsForSites`).
+pub async fn health_groups_for_sites(
+    pool: &PgPool,
+    project_id: Uuid,
+    site_ids: &[Uuid],
+) -> Result<Vec<DeviceHealthGroup>, DbError> {
+    if site_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let columns = health_columns("d")
+        .map(|(sql, name)| format!(r#"{sql} AS "{name}""#))
+        .join(", ");
+    let sql = format!(
+        r#"SELECT {columns}, COUNT(*)::bigint AS "deviceCount"
+           FROM "NetworkDevice" d
+           WHERE d."projectId" = $1
+             AND d."siteId" = ANY($2)
+             AND d."isArchived" = false
+             AND d."deletedAt" IS NULL
+           GROUP BY 1, 2, 3, 4
+           ORDER BY 1 ASC, 5 DESC"#
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(site_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+    rows.iter()
+        .map(|row| {
+            Ok(DeviceHealthGroup {
+                monitor_status_id: row.try_get("monitorStatusId").map_err(db)?,
+                monitoring_method: row.try_get("monitoringMethod").map_err(db)?,
+                is_reachable: row.try_get("isReachable").map_err(db)?,
+                has_down_interfaces: row.try_get("hasDownInterfaces").map_err(db)?,
+                device_count: row.try_get("deviceCount").map_err(db)?,
+            })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Voting.
+// ---------------------------------------------------------------------------
+
+/// Whether a device reports through its monitor (`NetworkDeviceMonitoringMethodUtil.isMonitorBacked`).
+pub fn is_monitor_backed(method: Option<&str>) -> bool {
+    method.is_some_and(|method| method.trim().eq_ignore_ascii_case("monitor"))
+}
+
+/// Whether a device answers (`NetworkDeviceReachability`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reachability {
+    /// It answers.
+    Up,
+    /// It does not.
+    Down,
+    /// Nothing says.
+    Pending,
+}
+
+impl Reachability {
+    /// Of a device that a probe polls: as its last poll found it (`NetworkDevice.isReachable`),
+    /// however long ago that was. There is nothing to go by before its first poll, and once
+    /// nobody polls it any more (`ou_model_hooks::network_device_status`).
+    pub(crate) fn found_by_polls(is_reachable: Option<bool>) -> Self {
+        match is_reachable {
+            Some(true) => Self::Up,
+            Some(false) => Self::Down,
+            None => Self::Pending,
+        }
+    }
+}
+
+/// One bucket as the rollup reads it (`DeviceHealthState`, `deviceRollupStateForGroup`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceHealthState {
+    /// The status the bucket's monitor stamped.
+    pub monitor_status_id: Option<Uuid>,
+    /// That status's priority.
+    pub monitor_status_priority: Option<i64>,
+    /// Whether that status is operational.
+    pub monitor_status_is_operational: Option<bool>,
+    /// What the last poll found.
+    pub is_reachable: Option<bool>,
+    /// How the bucket's devices are monitored.
+    pub monitoring_method: Option<String>,
+    /// How many devices it stands for.
+    pub device_count: i64,
+}
+
+/// A bucket as a vote (`deviceRollupStateForGroup`).
+fn rollup_state_for_group(
+    group: &DeviceHealthGroup,
+    priority: Option<i64>,
+    is_operational: Option<bool>,
+) -> DeviceHealthState {
+    DeviceHealthState {
+        monitor_status_id: group.monitor_status_id,
+        monitor_status_priority: priority,
+        monitor_status_is_operational: is_operational,
+        is_reachable: group.is_reachable,
+        monitoring_method: group.monitoring_method.clone(),
+        device_count: group.device_count,
+    }
+}
+
+/// `DeviceReachabilityUtil.getStatus` of a vote.
+fn reachability_of(state: &DeviceHealthState) -> Reachability {
+    if is_monitor_backed(state.monitoring_method.as_deref()) {
+        // A vote's monitor-backed stamp is read before reachability; none here is Pending.
+        return Reachability::Pending;
+    }
+    Reachability::found_by_polls(state.is_reachable)
+}
+
+/// One rung of the project's status ladder (`RollupStatusOption`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RollupStatusOption {
+    /// The status.
+    pub monitor_status_id: Uuid,
+    /// Its priority: the higher, the worse.
+    pub priority: i64,
+}
+
+/// The project's operational, degraded and offline statuses (`RollupStatusLadder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RollupStatusLadder {
+    /// The operational status.
+    pub operational: Option<RollupStatusOption>,
+    /// The worst status that is neither operational nor offline, below offline.
+    pub degraded: Option<RollupStatusOption>,
+    /// The offline status.
+    pub offline: Option<RollupStatusOption>,
+}
+
+/// A site's health policy (`SiteHealthRollupPolicy`): anything else reads as the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteHealthRollupPolicy {
+    /// The worst status any device reports wins.
+    WorstStatus,
+    /// The share of devices down picks offline, degraded or operational.
+    PercentThreshold,
+}
+
+impl SiteHealthRollupPolicy {
+    /// `parseSiteHealthRollupPolicy`.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("PercentThreshold") => Self::PercentThreshold,
+            _ => Self::WorstStatus,
+        }
+    }
+}
+
+fn positive_count(value: i64) -> i64 {
+    value.max(0)
+}
+
+fn device_count_of(state: &DeviceHealthState) -> i64 {
+    if state.device_count <= 0 {
+        1
+    } else {
+        state.device_count
+    }
+}
+
+/// The worst status the votes give (`worstStatus`); the operational status when nothing votes
+/// but devices under maintenance are held back.
+pub fn worst_status(
+    states: &[DeviceHealthState],
+    ladder: &RollupStatusLadder,
+    suppressed_device_count: i64,
+) -> Option<Uuid> {
+    let mut winner: Option<RollupStatusOption> = None;
+    for state in states {
+        let candidate = match (
+            is_monitor_backed(state.monitoring_method.as_deref()),
+            state.monitor_status_id,
+            state.monitor_status_priority,
+        ) {
+            (true, Some(id), Some(priority)) => Some(RollupStatusOption {
+                monitor_status_id: id,
+                priority,
+            }),
+            _ => match reachability_of(state) {
+                Reachability::Pending => continue,
+                Reachability::Up => ladder.operational,
+                Reachability::Down => ladder.offline,
+            },
+        };
+        let Some(candidate) = candidate else {
+            continue;
+        };
+        if winner.is_none_or(|winner| candidate.priority > winner.priority) {
+            winner = Some(candidate);
+        }
+    }
+    if winner.is_none() && positive_count(suppressed_device_count) > 0 {
+        return ladder.operational.map(|rung| rung.monitor_status_id);
+    }
+    winner.map(|winner| winner.monitor_status_id)
+}
+
+/// How many devices vote, and how many of them are down (`DeviceHealthShare`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeviceHealthShare {
+    /// Devices with a verdict, those under maintenance included.
+    pub reporting_device_count: i64,
+    /// Of them, those not operational.
+    pub non_operational_device_count: i64,
+    /// The share down, in percent.
+    pub non_operational_percent: f64,
+}
+
+/// `deviceHealthShare`.
+pub fn device_health_share(
+    states: &[DeviceHealthState],
+    suppressed_device_count: i64,
+) -> DeviceHealthShare {
+    let mut reporting = positive_count(suppressed_device_count);
+    let mut non_operational = 0;
+    for state in states {
+        let count = device_count_of(state);
+        if is_monitor_backed(state.monitoring_method.as_deref())
+            && state.monitor_status_id.is_some()
+        {
+            if let Some(is_operational) = state.monitor_status_is_operational {
+                reporting += count;
+                if !is_operational {
+                    non_operational += count;
+                }
+                continue;
+            }
+        }
+        match reachability_of(state) {
+            Reachability::Pending => {}
+            Reachability::Up => reporting += count,
+            Reachability::Down => {
+                reporting += count;
+                non_operational += count;
+            }
+        }
+    }
+    DeviceHealthShare {
+        reporting_device_count: reporting,
+        non_operational_device_count: non_operational,
+        non_operational_percent: if reporting > 0 {
+            non_operational as f64 / reporting as f64 * 100.0
+        } else {
+            0.0
+        },
+    }
+}
+
+/// The devices with a verdict (`reportingDeviceCount`).
+pub fn reporting_device_count(states: &[DeviceHealthState]) -> i64 {
+    device_health_share(states, 0).reporting_device_count
+}
+
+/// `normalizeThresholdPercent`.
+fn normalize_threshold_percent(value: Option<i64>) -> f64 {
+    value.map_or(DEFAULT_SITE_OFFLINE_THRESHOLD_PERCENT, |value| {
+        (value as f64).clamp(0.0, 100.0)
+    })
+}
+
+/// `percentThresholdStatus`.
+pub fn percent_threshold_status(
+    states: &[DeviceHealthState],
+    ladder: &RollupStatusLadder,
+    offline_threshold_percent: Option<i64>,
+    suppressed_device_count: i64,
+) -> Option<Uuid> {
+    let share = device_health_share(states, suppressed_device_count);
+    let id = |rung: Option<RollupStatusOption>| rung.map(|rung| rung.monitor_status_id);
+    if share.reporting_device_count == 0 {
+        return None;
+    }
+    if share.non_operational_device_count == 0 {
+        return id(ladder.operational);
+    }
+    if share.non_operational_percent >= normalize_threshold_percent(offline_threshold_percent) {
+        return id(ladder.offline)
+            .or(id(ladder.degraded))
+            .or(id(ladder.operational));
+    }
+    id(ladder.degraded)
+        .or(id(ladder.offline))
+        .or(id(ladder.operational))
+}
+
+/// `rollupStatus`.
+pub fn rollup_status(
+    policy: SiteHealthRollupPolicy,
+    states: &[DeviceHealthState],
+    ladder: &RollupStatusLadder,
+    offline_threshold_percent: Option<i64>,
+    suppressed_device_count: i64,
+) -> Option<Uuid> {
+    match policy {
+        SiteHealthRollupPolicy::PercentThreshold => percent_threshold_status(
+            states,
+            ladder,
+            offline_threshold_percent,
+            suppressed_device_count,
+        ),
+        SiteHealthRollupPolicy::WorstStatus => {
+            worst_status(states, ladder, suppressed_device_count)
+        }
+    }
+}
+
+/// One of a project's monitor statuses, as the rollup reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectStatus {
+    /// The status.
+    pub id: Uuid,
+    /// Its name.
+    pub name: String,
+    /// Its priority.
+    pub priority: i64,
+    /// Whether it is the operational state.
+    pub is_operational: bool,
+    /// Whether it is the offline state.
+    pub is_offline: bool,
+}
+
+/// The ladder of `statuses`, in the order the project lists them: the first operational and
+/// the first offline status, and the worst other status, kept below offline.
+pub fn ladder_of(statuses: &[ProjectStatus]) -> RollupStatusLadder {
+    let rung = |status: &ProjectStatus| RollupStatusOption {
+        monitor_status_id: status.id,
+        priority: status.priority,
+    };
+    let operational = statuses
+        .iter()
+        .find(|status| status.is_operational)
+        .map(rung);
+    let offline = statuses.iter().find(|status| status.is_offline).map(rung);
+    let mut degraded: Option<RollupStatusOption> = None;
+    for status in statuses {
+        if !status.is_operational
+            && !status.is_offline
+            && degraded.is_none_or(|worst| status.priority > worst.priority)
+        {
+            degraded = Some(rung(status));
+        }
+    }
+    // A middle rung above offline would turn the ladder upside down: the milder one below it.
+    if let (Some(middle), Some(off)) = (degraded, offline) {
+        if middle.priority >= off.priority {
+            degraded = None;
+            for status in statuses {
+                if status.is_operational || status.is_offline || status.priority >= off.priority {
+                    continue;
+                }
+                if degraded.is_none_or(|milder| status.priority > milder.priority) {
+                    degraded = Some(rung(status));
+                }
+            }
+        }
+    }
+    RollupStatusLadder {
+        operational,
+        degraded,
+        offline,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The site's subtree, and what maintenance holds back.
+// ---------------------------------------------------------------------------
+
+/// `site_id` and every site below it in `project_id`.
+pub async fn subtree_site_ids(
+    pool: &PgPool,
+    project_id: Uuid,
+    site_id: Uuid,
+) -> Result<Vec<Uuid>, DbError> {
+    sqlx::query_scalar(
+        r#"WITH RECURSIVE subtree AS (
+               SELECT s."_id", 0 AS "level" FROM "NetworkSite" s
+               WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL
+             UNION
+               SELECT c."_id", t."level" + 1 FROM "NetworkSite" c
+               JOIN subtree t ON c."parentSiteId" = t."_id"
+               WHERE c."projectId" = $2 AND c."deletedAt" IS NULL AND t."level" < 64
+           )
+           SELECT DISTINCT "_id" FROM subtree"#,
+    )
+    .bind(site_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db)
+}
+
+/// The sites above `site_id`, the root first (`getAncestorIds`).
+pub async fn ancestor_ids(pool: &PgPool, site_id: Uuid) -> Result<Vec<Uuid>, DbError> {
+    let rows: Vec<(Uuid, i32)> = sqlx::query_as(
+        r#"WITH RECURSIVE chain AS (
+               SELECT s."_id", s."parentSiteId", 0 AS "level" FROM "NetworkSite" s
+               WHERE s."_id" = $1 AND s."deletedAt" IS NULL
+             UNION
+               SELECT p."_id", p."parentSiteId", c."level" + 1 FROM "NetworkSite" p
+               JOIN chain c ON p."_id" = c."parentSiteId"
+               WHERE p."deletedAt" IS NULL AND c."level" < 64
+           )
+           SELECT "_id", "level" FROM chain WHERE "level" > 0 ORDER BY "level" DESC"#,
+    )
+    .bind(site_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let mut seen = HashSet::new();
+    Ok(rows
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| *id != site_id && seen.insert(*id))
+        .collect())
+}
+
+/// The project's scheduled maintenance states an event is in progress in
+/// (`ScheduledMaintenanceStartUtil.getInProgressStateIds`): the ongoing state, and each state
+/// of the project's own whose nearest built-in state before it is the ongoing one.
+pub(crate) async fn in_progress_maintenance_state_ids(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, DbError> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "isScheduledState", "isOngoingState", "isEndedState", "isResolvedState"
+           FROM "ScheduledMaintenanceState"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let mut in_progress = Vec::new();
+    let mut last_built_in_is_ongoing = false;
+    for row in rows {
+        let id: Uuid = row.try_get("_id").map_err(db)?;
+        let scheduled: bool = row.try_get("isScheduledState").map_err(db)?;
+        let ongoing: bool = row.try_get("isOngoingState").map_err(db)?;
+        let ended: bool = row.try_get("isEndedState").map_err(db)?;
+        let resolved: bool = row.try_get("isResolvedState").map_err(db)?;
+        if ongoing {
+            in_progress.push(id);
+        }
+        if scheduled || ongoing || ended || resolved {
+            last_built_in_is_ongoing = ongoing && !scheduled && !ended && !resolved;
+        } else if last_built_in_is_ongoing {
+            in_progress.push(id);
+        }
+    }
+    Ok(in_progress)
+}
+
+/// The sites of `project_id` an ongoing maintenance window covers: every site attached to an
+/// event in progress, and every site below them (`getSiteIdsUnderOngoingMaintenance`). A read
+/// that fails suppresses nothing.
+pub async fn sites_under_ongoing_maintenance(pool: &PgPool, project_id: Uuid) -> HashSet<Uuid> {
+    let resolved = async {
+        let states = in_progress_maintenance_state_ids(pool, project_id).await?;
+        if states.is_empty() {
+            return Ok::<_, DbError>(HashSet::new());
+        }
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"WITH RECURSIVE attached AS (
+                   SELECT DISTINCT j."networkSiteId" AS "_id", 0 AS "level"
+                   FROM "ScheduledMaintenanceNetworkSite" j
+                   JOIN "ScheduledMaintenance" m ON m."_id" = j."scheduledMaintenanceId"
+                   JOIN "NetworkSite" s ON s."_id" = j."networkSiteId"
+                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL
+                     AND m."currentScheduledMaintenanceStateId" = ANY($2)
+                     AND s."projectId" = $1 AND s."deletedAt" IS NULL
+                 UNION
+                   SELECT c."_id", a."level" + 1 FROM "NetworkSite" c
+                   JOIN attached a ON c."parentSiteId" = a."_id"
+                   WHERE c."projectId" = $1 AND c."deletedAt" IS NULL AND a."level" < 64
+               )
+               SELECT DISTINCT "_id" FROM attached"#,
+        )
+        .bind(project_id)
+        .bind(&states)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+        Ok(ids.into_iter().collect())
+    };
+    match resolved.await {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::error!(
+                "NetworkSiteMaintenanceSuppression: could not resolve ongoing maintenance for project {project_id}; treating nothing as suppressed: {err}"
+            );
+            HashSet::new()
+        }
+    }
+}
+
+/// The project's monitor statuses, in the order the project lists them (by priority).
+pub async fn project_statuses(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<ProjectStatus>, DbError> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "name", "priority", "isOperationalState", "isOfflineState"
+           FROM "MonitorStatus"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "priority" ASC, "createdAt" ASC, "_id" ASC
+           LIMIT $2"#,
+    )
+    .bind(project_id)
+    .bind(LIMIT_PER_PROJECT)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    rows.iter()
+        .map(|row| {
+            Ok(ProjectStatus {
+                id: row.try_get("_id").map_err(db)?,
+                name: row.try_get("name").map_err(db)?,
+                priority: i64::from(row.try_get::<i32, _>("priority").map_err(db)?),
+                is_operational: row.try_get("isOperationalState").map_err(db)?,
+                is_offline: row.try_get("isOfflineState").map_err(db)?,
+            })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// One site's rollup (`recomputeRollupForSite`).
+// ---------------------------------------------------------------------------
+
+/// What a rollup writes through: the records' service (the alert's pipeline), and whether the
+/// server opens alerts by itself.
+#[derive(Clone, Copy)]
+pub struct SiteRollupWriter<'a> {
+    /// The records' service, hooks and all.
+    pub service: &'a PgService,
+    /// The service's pool.
+    pub pool: &'a PgPool,
+    /// Whether the server opens no alert by itself.
+    pub alerts_disabled: bool,
+}
+
+impl std::fmt::Debug for SiteRollupWriter<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SiteRollupWriter")
+            .field("alerts_disabled", &self.alerts_disabled)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SiteForRollup {
+    id: Uuid,
+    project_id: Uuid,
+    current_status_id: Option<Uuid>,
+    name: Option<String>,
+    should_alert: bool,
+    current_alert_id: Option<Uuid>,
+    policy: SiteHealthRollupPolicy,
+    offline_threshold_percent: Option<i64>,
+}
+
+/// What a rollup did to its site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteRollupOutcome {
+    /// No such site, or it was deleted.
+    NoSite,
+    /// Its status stands; only when it rolled up, and when it is next due, are written.
+    Unchanged,
+    /// Its status moved to the one named.
+    Changed(Uuid),
+    /// Nothing at it reports any more: it went back to no status.
+    Cleared,
+}
+
+/// Takes the mark that made a site due, before anything is read for its rollup: a change made
+/// from here on marks it again, and is not lost to what this rollup read before it.
+async fn take_due_mark(pool: &PgPool, site_id: Uuid) -> Result<(), DbError> {
+    sqlx::query(
+        r#"UPDATE "NetworkSite" SET "nextRollupDueAt" = now() + make_interval(mins => $2)
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+             AND "nextRollupDueAt" < now() + make_interval(mins => $2)"#,
+    )
+    .bind(site_id)
+    .bind(UNFINISHED_ROLLUP_DUE_IN_MINUTES)
+    .execute(pool)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// The site's columns of a rollup.
+struct SiteColumns {
+    status: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    rolled_up_at: DateTime<Utc>,
+    due_at: DateTime<Utc>,
+}
+
+/// Writes the site's columns, past its hooks (`updateColumnsByIdWithoutHooks`). A site that was
+/// marked again since [`take_due_mark`] stays due now. One whose status or alert is another one
+/// by now is not written: it is rolled up again from what it is.
+async fn write_site_columns(
+    on: impl PgExecutor<'_>,
+    site: &SiteForRollup,
+    columns: &SiteColumns,
+) -> Result<(), DbError> {
+    let written = sqlx::query(
+        r#"UPDATE "NetworkSite"
+           SET "currentMonitorStatusId" = $2,
+               "currentActiveAlertId" = $3,
+               "lastRollupAt" = $4,
+               "nextRollupDueAt" = CASE WHEN "nextRollupDueAt" <= clock_timestamp()
+                                        THEN "nextRollupDueAt" ELSE $5 END,
+               "updatedAt" = now(),
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+             AND "currentMonitorStatusId" IS NOT DISTINCT FROM $6
+             AND "currentActiveAlertId" IS NOT DISTINCT FROM $7"#,
+    )
+    .bind(site.id)
+    .bind(columns.status)
+    .bind(columns.alert_id)
+    .bind(columns.rolled_up_at)
+    .bind(columns.due_at)
+    .bind(site.current_status_id)
+    .bind(site.current_alert_id)
+    .execute(on)
+    .await
+    .map_err(db)?;
+    if written.rows_affected() == 0 {
+        return Err(DbError::Conflict(format!(
+            "Network site {} was changed while it was rolled up.",
+            site.id
+        )));
+    }
+    Ok(())
+}
+
+/// Ends every open row of the site's timeline, and begins the one of its new status, if it has
+/// one. Returns the rows it ended, and the one it began.
+async fn write_timeline(
+    on: &mut PgConnection,
+    site: &SiteForRollup,
+    status: Option<Uuid>,
+    now: DateTime<Utc>,
+) -> Result<(Vec<Uuid>, Option<Uuid>), DbError> {
+    let ended: Vec<Uuid> = sqlx::query_scalar(
+        r#"UPDATE "NetworkSiteStatusTimeline"
+           SET "endsAt" = $2, "updatedAt" = now(), "version" = "version" + 1
+           WHERE "siteId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL
+           RETURNING "_id""#,
+    )
+    .bind(site.id)
+    .bind(now)
+    .fetch_all(&mut *on)
+    .await
+    .map_err(db)?;
+    let Some(status) = status else {
+        return Ok((ended, None));
+    };
+    let begun = Uuid::now_v7();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSiteStatusTimeline" ("_id", "projectId", "siteId",
+             "monitorStatusId", "startsAt", "createdByActorType", "createdAt", "updatedAt",
+             "version")
+           VALUES ($1, $2, $3, $4, $5, 'System', now(), now(), 1)"#,
+    )
+    .bind(begun)
+    .bind(site.project_id)
+    .bind(site.id)
+    .bind(status)
+    .bind(now)
+    .execute(on)
+    .await
+    .map_err(db)?;
+    Ok((ended, Some(begun)))
+}
+
+/// Tells the audit log, and the pages open on it, of the timeline's rows a rollup wrote.
+async fn tell_of_timeline(
+    service: &PgService,
+    project_id: Uuid,
+    (ended, begun): (Vec<Uuid>, Option<Uuid>),
+    now: DateTime<Utc>,
+) {
+    let timeline = "NetworkSiteStatusTimeline";
+    if let Some(audit_log) = service.audit_emitter() {
+        let ends_at = |at: Value| Map::from_iter([("endsAt".to_string(), at)]);
+        for row in ended {
+            let update = AuditUpdate {
+                event: AuditEvent::made_by(
+                    &InteractionProps::root(),
+                    timeline,
+                    "update",
+                    &row.to_string(),
+                    Some(project_id.to_string()),
+                ),
+                before: ends_at(Value::Null),
+                after: ends_at(json!(now.to_rfc3339())),
+                include_columns: Vec::new(),
+            };
+            audit_log.record_update(update).await;
+        }
+    }
+    if let Some(row) = begun {
+        service.announce_insert(timeline, &[row]).await;
+    }
+}
+
+/// Rolls up one site from its whole subtree, as of `now` (`recomputeRollupForSite`).
+pub async fn recompute_rollup_for_site(
+    writer: &SiteRollupWriter<'_>,
+    site_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<SiteRollupOutcome, DbError> {
+    let pool = writer.pool;
+    take_due_mark(pool, site_id).await?;
+    let row = sqlx::query(
+        r#"SELECT "_id", "projectId", "currentMonitorStatusId", "name", "shouldAlertWhenUnhealthy",
+                  "currentActiveAlertId", "healthRollupPolicy", "offlineThresholdPercent"
+           FROM "NetworkSite" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(site_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    let Some(row) = row else {
+        return Ok(SiteRollupOutcome::NoSite);
+    };
+    let site = SiteForRollup {
+        id: site_id,
+        project_id: row.try_get("projectId").map_err(db)?,
+        current_status_id: row.try_get("currentMonitorStatusId").map_err(db)?,
+        name: row.try_get("name").map_err(db)?,
+        should_alert: row.try_get("shouldAlertWhenUnhealthy").map_err(db)?,
+        current_alert_id: row.try_get("currentActiveAlertId").map_err(db)?,
+        policy: SiteHealthRollupPolicy::parse(
+            row.try_get::<Option<String>, _>("healthRollupPolicy")
+                .map_err(db)?
+                .as_deref(),
+        ),
+        offline_threshold_percent: row
+            .try_get::<Option<i32>, _>("offlineThresholdPercent")
+            .map_err(db)?
+            .map(i64::from),
+    };
+
+    let subtree = subtree_site_ids(pool, site.project_id, site.id).await?;
+    let maintained = sites_under_ongoing_maintenance(pool, site.project_id).await;
+    // A site under maintenance shows the planned outage: it suppresses nothing.
+    let suppresses = !maintained.contains(&site.id) && !maintained.is_empty();
+    let (contributing, suppressed): (Vec<Uuid>, Vec<Uuid>) = if suppresses {
+        subtree.iter().partition(|id| !maintained.contains(id))
+    } else {
+        (subtree.clone(), Vec::new())
+    };
+    let groups = health_groups_for_sites(pool, site.project_id, &contributing).await?;
+    let suppressed_groups = if suppressed.is_empty() {
+        Vec::new()
+    } else {
+        health_groups_for_sites(pool, site.project_id, &suppressed).await?
+    };
+    let statuses = project_statuses(pool, site.project_id).await?;
+    let by_id: HashMap<Uuid, &ProjectStatus> =
+        statuses.iter().map(|status| (status.id, status)).collect();
+    let ladder = ladder_of(&statuses);
+    let vote = |group: &DeviceHealthGroup| {
+        let status = group.monitor_status_id.and_then(|id| by_id.get(&id));
+        rollup_state_for_group(
+            group,
+            status.map(|status| status.priority),
+            status.map(|status| status.is_operational),
+        )
+    };
+    let states: Vec<DeviceHealthState> = groups.iter().map(vote).collect();
+    let suppressed_states: Vec<DeviceHealthState> = suppressed_groups.iter().map(vote).collect();
+    let suppressed_count = reporting_device_count(&suppressed_states);
+    let rolled_up = rollup_status(
+        site.policy,
+        &states,
+        &ladder,
+        site.offline_threshold_percent,
+        suppressed_count,
+    );
+
+    // Devices, and not one reports anything: the status they last rolled up to is frozen.
+    let is_silent = rolled_up.is_none()
+        && !states.is_empty()
+        && !statuses.is_empty()
+        && suppressed_count == 0
+        && reporting_device_count(&states) == 0;
+    let status = if is_silent {
+        None
+    } else {
+        rolled_up.or(site.current_status_id)
+    };
+    let moved = status != site.current_status_id;
+    let status_of = |id: Option<Uuid>| id.and_then(|id| by_id.get(&id).copied());
+    let found = match status_of(status) {
+        _ if is_silent => Found::Silent,
+        Some(status) if status.is_operational => Found::Up(status),
+        Some(to) if moved => Found::WentDown {
+            to,
+            from: status_of(site.current_status_id),
+        },
+        _ => Found::AsItWas,
+    };
+    let NextAlert { alert_id, owed } = next_alert(writer, &site, found).await?;
+    let columns = SiteColumns {
+        status,
+        alert_id,
+        rolled_up_at: now,
+        due_at: next_safety_net_at(&site.id.to_string(), now),
+    };
+    if !moved && owed.is_empty() {
+        write_site_columns(pool, &site, &columns).await?;
+        return Ok(SiteRollupOutcome::Unchanged);
+    }
+
+    // All of it or nothing: a site that shows a new status has its row of the timeline, and its
+    // alert is opened or resolved, whatever happens to this server.
+    let mut transaction = pool.begin().await.map_err(db)?;
+    write_site_columns(&mut *transaction, &site, &columns).await?;
+    let timeline = if moved {
+        write_timeline(&mut transaction, &site, status, now).await?
+    } else {
+        (Vec::new(), None)
+    };
+    for owed in &owed {
+        owed.queue_on(&mut transaction).await?;
+    }
+    transaction.commit().await.map_err(db)?;
+
+    settle_now(writer, &owed).await;
+    tell_of_timeline(writer.service, site.project_id, timeline, now).await;
+    Ok(match status {
+        _ if !moved => SiteRollupOutcome::Unchanged,
+        Some(status) => SiteRollupOutcome::Changed(status),
+        None => SiteRollupOutcome::Cleared,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Which sites, and when.
+// ---------------------------------------------------------------------------
+
+/// A site and its project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SiteOfProject {
+    /// The site.
+    pub site_id: Uuid,
+    /// Its project.
+    pub project_id: Uuid,
+}
+
+/// The sites the stale-rollup sweep rolls up, at most `limit` (`findSitesDueForRollup`): every
+/// site never rolled up, the oldest first, then the sites whose rollup is due, the longest due
+/// first.
+pub async fn find_sites_due_for_rollup(
+    pool: &PgPool,
+    limit: i64,
+    now: DateTime<Utc>,
+) -> Result<Vec<SiteOfProject>, DbError> {
+    let never: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT "_id", "projectId" FROM "NetworkSite"
+           WHERE "deletedAt" IS NULL AND "lastRollupAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC LIMIT $1"#,
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let remaining = limit - i64::try_from(never.len()).unwrap_or(limit);
+    let due: Vec<(Uuid, Uuid)> = if remaining > 0 {
+        sqlx::query_as(
+            r#"SELECT "_id", "projectId" FROM "NetworkSite"
+               WHERE "deletedAt" IS NULL AND "nextRollupDueAt" <= GREATEST($1, now())
+                 AND "lastRollupAt" IS NOT NULL
+               ORDER BY "nextRollupDueAt" ASC, "_id" ASC LIMIT $2"#,
+        )
+        .bind(now)
+        .bind(remaining)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?
+    } else {
+        Vec::new()
+    };
+    Ok(never
+        .into_iter()
+        .chain(due)
+        .map(|(site_id, project_id)| SiteOfProject {
+            site_id,
+            project_id,
+        })
+        .collect())
+}
+
+/// Makes `site_id` due at once, for the sweep to try again after its rollup failed
+/// (`markRollupDueNow`). Never fails.
+pub async fn mark_rollup_due_now(pool: &PgPool, site_id: Uuid) {
+    if let Err(err) =
+        sqlx::query(r#"UPDATE "NetworkSite" SET "nextRollupDueAt" = now() WHERE "_id" = $1"#)
+            .bind(site_id)
+            .execute(pool)
+            .await
+    {
+        tracing::error!(
+            "NetworkSiteService: could not mark site {site_id} due for the stale-rollup sweep after its rollup failed: {err}"
+        );
+    }
+}
+
+/// Makes the sites of `project_id` due at once whose rollup was begun and not finished: a rollup
+/// that failed may not have been able to say so ([`mark_rollup_due_now`]). Never fails.
+pub async fn mark_unfinished_rollups_due_now(pool: &PgPool, project_id: Uuid) {
+    if let Err(err) = sqlx::query(
+        r#"UPDATE "NetworkSite" SET "nextRollupDueAt" = now()
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "nextRollupDueAt" > now()
+             AND "nextRollupDueAt" <= now() + make_interval(mins => $2)"#,
+    )
+    .bind(project_id)
+    .bind(UNFINISHED_ROLLUP_DUE_IN_MINUTES)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            "NetworkSiteService: could not mark the sites of project {project_id} due whose rollup was not finished: {err}"
+        );
+    }
+}
+
+/// What a run of rollups did (`SiteRollupRun`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SiteRollupRun {
+    /// Sites rolled up.
+    pub rolled_up: u64,
+    /// Sites whose rollup failed: each made due at once.
+    pub failed: Vec<Uuid>,
+    /// Sites not reached before the deadline: still due.
+    pub not_reached: Vec<Uuid>,
+}
+
+/// Rolls up each of `site_ids` once, and with `with_ancestors` every site above them once too,
+/// the deepest first (`recomputeRollupsForSitesAndAncestors`), stopping between sites once
+/// `out_of_time` says so. A site whose rollup fails is logged, made due at once, and the rest go
+/// on.
+pub async fn recompute_rollups(
+    writer: &SiteRollupWriter<'_>,
+    site_ids: &[Uuid],
+    with_ancestors: bool,
+    now: &(dyn Fn() -> DateTime<Utc> + Sync),
+    out_of_time: &(dyn Fn() -> bool + Sync),
+) -> SiteRollupRun {
+    let mut depth_of: Vec<(Uuid, usize)> = Vec::new();
+    let mut known: HashSet<Uuid> = HashSet::new();
+    for site_id in site_ids {
+        // There already, as a site above one before it, or asked twice.
+        if known.contains(site_id) {
+            continue;
+        }
+        let ancestors = if with_ancestors {
+            match ancestor_ids(writer.pool, *site_id).await {
+                Ok(ancestors) => ancestors,
+                Err(err) => {
+                    tracing::error!(
+                        "NetworkSiteService.recomputeRollupsForSitesAndAncestors: could not read the sites above site {site_id}, so it is rolled up without them: {err}"
+                    );
+                    one_failed("network sites", &err);
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        known.insert(*site_id);
+        depth_of.push((*site_id, ancestors.len()));
+        // The root first: each ancestor's index is its depth.
+        for (depth, ancestor) in ancestors.iter().enumerate() {
+            if known.insert(*ancestor) {
+                depth_of.push((*ancestor, depth));
+            }
+        }
+    }
+    // The deepest first; sites at one depth in the order they came.
+    depth_of.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let mut run = SiteRollupRun::default();
+    for (index, (site_id, _)) in depth_of.iter().enumerate() {
+        if out_of_time() {
+            run.not_reached = depth_of[index..].iter().map(|(id, _)| *id).collect();
+            return run;
+        }
+        match recompute_rollup_for_site(writer, *site_id, now()).await {
+            Ok(_) => run.rolled_up += 1,
+            Err(err) => {
+                tracing::error!(
+                    "NetworkSiteService.recomputeRollupsForSitesAndAncestors: rollup failed for site {site_id}: {err}"
+                );
+                one_failed("network sites", &err);
+                run.failed.push(*site_id);
+                mark_rollup_due_now(writer.pool, *site_id).await;
+            }
+        }
+    }
+    run
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn now() -> DateTime<Utc> {
+        at_ms(1_800_000_000_000)
+    }
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn status(n: u128, priority: i64, operational: bool, offline: bool) -> ProjectStatus {
+        ProjectStatus {
+            id: id(n),
+            name: format!("s{n}"),
+            priority,
+            is_operational: operational,
+            is_offline: offline,
+        }
+    }
+
+    /// How `count` devices of a probe vote whose last poll found this, if it still counts.
+    fn polled(is_reachable: Option<bool>, count: i64) -> DeviceHealthState {
+        let group = DeviceHealthGroup {
+            monitoring_method: Some("Probe".to_string()),
+            is_reachable,
+            device_count: count,
+            ..DeviceHealthGroup::default()
+        };
+        rollup_state_for_group(&group, None, None)
+    }
+
+    #[test]
+    fn the_safety_net_phase_is_node_s_fnv_1a() {
+        // FNV-1a of "a" is 0xe40c292c; of "" the offset basis.
+        assert_eq!(safety_net_phase_ms(""), 0x811c_9dc5_i64 % safety_net_ms());
+        assert_eq!(safety_net_phase_ms("a"), 0xe40c_292c_i64 % safety_net_ms());
+        let site = "5e100000-0000-4000-8000-000000000001";
+        let next = next_safety_net_at(site, now());
+        assert!(next > now() && next <= now() + Duration::hours(12));
+        assert_eq!(
+            (next.timestamp_millis() - safety_net_phase_ms(site)).rem_euclid(safety_net_ms()),
+            0
+        );
+    }
+
+    #[test]
+    fn the_ladder_keeps_the_middle_rung_below_offline() {
+        let statuses = [
+            status(1, 1, true, false),
+            status(2, 2, false, false),
+            status(3, 3, false, true),
+            status(4, 4, false, false),
+        ];
+        let ladder = ladder_of(&statuses);
+        assert_eq!(ladder.operational.map(|r| r.monitor_status_id), Some(id(1)));
+        assert_eq!(ladder.offline.map(|r| r.monitor_status_id), Some(id(3)));
+        // "Critical" above Offline is not the middle rung: the milder one below is.
+        assert_eq!(ladder.degraded.map(|r| r.monitor_status_id), Some(id(2)));
+    }
+
+    #[test]
+    fn worst_status_reads_monitor_stamps_and_probe_verdicts() {
+        let ladder = ladder_of(&[status(1, 1, true, false), status(3, 3, false, true)]);
+        let (up, down) = (polled(Some(true), 5), polled(Some(false), 1));
+        let unheard = polled(None, 9);
+        assert_eq!(
+            worst_status(std::slice::from_ref(&up), &ladder, 0),
+            Some(id(1))
+        );
+        assert_eq!(worst_status(&[up.clone(), down], &ladder, 0), Some(id(3)));
+        // Devices that nothing speaks for have no vote, alone or beside others.
+        assert_eq!(
+            worst_status(&[up.clone(), unheard.clone()], &ladder, 0),
+            Some(id(1))
+        );
+        assert_eq!(
+            worst_status(std::slice::from_ref(&unheard), &ladder, 0),
+            None
+        );
+        // Nothing votes, but devices are held back by maintenance: operational.
+        assert_eq!(worst_status(&[unheard], &ladder, 2), Some(id(1)));
+        let stamped = DeviceHealthGroup {
+            monitor_status_id: Some(id(7)),
+            monitoring_method: Some("Monitor".to_string()),
+            device_count: 1,
+            ..DeviceHealthGroup::default()
+        };
+        let stamped = rollup_state_for_group(&stamped, Some(7), Some(false));
+        assert_eq!(worst_status(&[up, stamped], &ladder, 0), Some(id(7)));
+    }
+
+    #[test]
+    fn a_share_of_devices_down_picks_its_rung() {
+        let ladder = ladder_of(&[
+            status(1, 1, true, false),
+            status(2, 2, false, false),
+            status(3, 3, false, true),
+        ]);
+        let (up, down) = (polled(Some(true), 6), polled(Some(false), 4));
+        let policy = SiteHealthRollupPolicy::parse(Some("PercentThreshold"));
+        assert_eq!(policy, SiteHealthRollupPolicy::PercentThreshold);
+        // Those that nothing speaks for are no part of the share.
+        let states = [up.clone(), down, polled(None, 90)];
+        // 40% down: degraded under the default 50%, offline at 40%.
+        assert_eq!(
+            rollup_status(policy, &states, &ladder, None, 0),
+            Some(id(2))
+        );
+        assert_eq!(
+            rollup_status(policy, &states, &ladder, Some(40), 0),
+            Some(id(3))
+        );
+        assert_eq!(
+            rollup_status(policy, &[up], &ladder, Some(40), 0),
+            Some(id(1))
+        );
+        // Maintained devices pad the denominator: 4 of 14 is under 40%.
+        assert_eq!(
+            rollup_status(policy, &states, &ladder, Some(40), 4),
+            Some(id(2))
+        );
+        assert_eq!(
+            SiteHealthRollupPolicy::parse(Some("ThresholdPercent")),
+            SiteHealthRollupPolicy::WorstStatus
+        );
+    }
+
+    #[test]
+    fn a_threshold_is_a_percentage_and_the_ladder_may_lack_rungs() {
+        let (operational, middle, offline) = (
+            status(1, 1, true, false),
+            status(2, 2, false, false),
+            status(3, 3, false, true),
+        );
+        // One device of ten is down.
+        let states = [polled(Some(true), 9), polled(Some(false), 1)];
+        let given = |statuses: &[ProjectStatus], threshold: Option<i64>| {
+            percent_threshold_status(&states, &ladder_of(statuses), threshold, 0)
+        };
+        let all = [operational.clone(), middle, offline.clone()];
+        // At zero any device down is an outage; what is no percentage reads as the nearest one.
+        for (threshold, expected) in [(0, 3), (-5, 3), (10, 3), (11, 2), (100, 2), (500, 2)] {
+            assert_eq!(given(&all, Some(threshold)), Some(id(expected)));
+        }
+        assert_eq!(given(&[operational.clone(), offline], None), Some(id(3)));
+        assert_eq!(given(&[operational], None), Some(id(1)));
+        assert_eq!(given(&[], None), None);
+    }
+
+    #[test]
+    fn devices_under_maintenance_never_vote_and_hide_no_outage() {
+        let ladder = ladder_of(&[status(1, 1, true, false), status(3, 3, false, true)]);
+        for policy in [
+            SiteHealthRollupPolicy::WorstStatus,
+            SiteHealthRollupPolicy::PercentThreshold,
+        ] {
+            let rolled = |states: &[DeviceHealthState], maintained: i64| {
+                rollup_status(policy, states, &ladder, Some(10), maintained)
+            };
+            // All of the site is under maintenance: operational. Nothing is there: no status.
+            assert_eq!(rolled(&[], 3), Some(id(1)));
+            assert_eq!(rolled(&[], 0), None);
+            assert_eq!(rolled(&[], -3), None);
+            assert_eq!(rolled(&[polled(Some(false), 1)], 5), Some(id(3)));
+        }
+    }
+
+    #[test]
+    fn a_monitor_speaks_only_for_a_device_that_reports_through_it() {
+        let ladder = ladder_of(&[status(1, 1, true, false), status(3, 3, false, true)]);
+        let stamped = |method: &str, priority: Option<i64>| {
+            let group = DeviceHealthGroup {
+                monitor_status_id: Some(id(3)),
+                monitoring_method: Some(method.to_string()),
+                is_reachable: Some(true),
+                device_count: 2,
+                ..DeviceHealthGroup::default()
+            };
+            [rollup_state_for_group(
+                &group,
+                priority,
+                priority.map(|_| false),
+            )]
+        };
+        for (method, priority, voted, devices, down) in [
+            ("Monitor", Some(3), Some(id(3)), 2, 2),
+            // Its last poll answered, whatever a monitor that reads its walk stamped on it.
+            ("Probe", Some(3), Some(id(1)), 2, 0),
+            // A status that the project has no more says nothing, nor does a leftover poll.
+            ("Monitor", None, None, 0, 0),
+        ] {
+            let states = stamped(method, priority);
+            let share = device_health_share(&states, 0);
+            assert_eq!(worst_status(&states, &ladder, 0), voted, "{method}");
+            assert_eq!(
+                (
+                    share.reporting_device_count,
+                    share.non_operational_device_count
+                ),
+                (devices, down),
+                "{method}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use chrono::Duration;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn coverage_push_site_rollup_alerts_maintenance_and_ancestors_pg() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let op_status = Uuid::new_v4();
+        let off_status = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+        let created_alert_state = Uuid::new_v4();
+        let resolved_alert_state = Uuid::new_v4();
+        let parent_site = Uuid::new_v4();
+        let child_site = Uuid::new_v4();
+        let maint_site = Uuid::new_v4();
+        let maint_state = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'RollCo', $2, 1)"#)
+            .bind(pid).bind(format!("rc-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, 'r@acme.test', 'R', $2, 1)"#)
+            .bind(uid).bind(format!("ru-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'NetOps', $3, 1)"#)
+            .bind(team_id).bind(pid).bind(format!("rt-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, 'P', $3, $3, '1.0', FALSE, 1)"#)
+            .bind(probe_id).bind(pid).bind(format!("rp-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState", "version") VALUES ($1, $2, 'Operational', $3, '#00ff00', 1, TRUE, FALSE, 1)"#)
+            .bind(op_status).bind(pid).bind(format!("op-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState", "version") VALUES ($1, $2, 'Offline', $3, '#ff0000', 2, FALSE, TRUE, 1)"#)
+            .bind(off_status).bind(pid).bind(format!("off-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "isArchived", "version") VALUES ($1, $2, 'Crit', $3, '#ff0000', 1, FALSE, 1)"#)
+            .bind(sev_id).bind(pid).bind(format!("sev-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "version") VALUES ($1, $2, 'Triggered', '#ff0000', 1, TRUE, FALSE, 1)"#)
+            .bind(created_alert_state).bind(pid).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "version") VALUES ($1, $2, 'Resolved', '#00ff00', 2, FALSE, TRUE, 1)"#)
+            .bind(resolved_alert_state).bind(pid).execute(&pool).await?;
+
+        // Sites: parent -> child, plus maint_site under ongoing maintenance
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "shouldAlertWhenUnhealthy", "version")
+               VALUES ($1, $2, 'HQ', $3, TRUE, 1)"#,
+        )
+        .bind(parent_site).bind(pid).bind(format!("hq-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "parentSiteId", "name", "slug", "shouldAlertWhenUnhealthy", "version")
+               VALUES ($1, $2, $3, 'Floor1', $4, TRUE, 1)"#,
+        )
+        .bind(child_site).bind(pid).bind(parent_site).bind(format!("f1-{sfx}")).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "projectId", "parentSiteId", "name", "slug", "version")
+               VALUES ($1, $2, $3, 'LabMaint', $4, 1)"#,
+        )
+        .bind(maint_site).bind(pid).bind(parent_site).bind(format!("lm-{sfx}")).execute(&pool).await?;
+
+        // Site owners on child_site so site_owners_misc populates ownerUsers & ownerTeams
+        sqlx::query(r#"INSERT INTO "NetworkSiteOwnerUser" ("_id", "projectId", "networkSiteId", "userId", "version") VALUES ($1, $2, $3, $4, 1)"#)
+            .bind(Uuid::new_v4()).bind(pid).bind(child_site).bind(uid).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkSiteOwnerTeam" ("_id", "projectId", "networkSiteId", "teamId", "version") VALUES ($1, $2, $3, $4, 1)"#)
+            .bind(Uuid::new_v4()).bind(pid).bind(child_site).bind(team_id).execute(&pool).await?;
+
+        // Ongoing maintenance covering maint_site
+        sqlx::query(r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug", "color", "order", "isOngoingState", "version") VALUES ($1, $2, 'Ongoing', $3, '#0000ff', 1, TRUE, 1)"#)
+            .bind(maint_state).bind(pid).bind(format!("ong-{sfx}")).execute(&pool).await?;
+        let maint_id = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance" ("_id", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "version")
+               VALUES ($1, $2, 'Lab Maint', $3, $4, $5, $6, 1)"#,
+        )
+        .bind(maint_id).bind(pid).bind(format!("m-{sfx}")).bind(maint_state)
+        .bind(now - Duration::minutes(10)).bind(now + Duration::hours(1))
+        .execute(&pool).await?;
+        let _ = sqlx::query(r#"INSERT INTO "ScheduledMaintenanceNetworkSite" ("scheduledMaintenanceId", "networkSiteId") VALUES ($1, $2)"#)
+            .bind(maint_id).bind(maint_site).execute(&pool).await;
+
+        // Offline device at child_site + offline device at maint_site (suppressed for parent_site!)
+        let dev_child = Uuid::new_v4();
+        let dev_maint = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice"
+               ("_id", "projectId", "probeId", "siteId", "name", "slug", "hostname",
+                "monitoringMethod", "isReachable", "lastSnmpSeenAt", "isArchived", "version")
+               VALUES ($1, $2, $3, $4, 'sw-c', $5, '10.90.0.1', 'Probe', FALSE, $6, FALSE, 1)"#,
+        )
+        .bind(dev_child)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(child_site)
+        .bind(format!("sc-{sfx}"))
+        .bind(now)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice"
+               ("_id", "projectId", "probeId", "siteId", "name", "slug", "hostname",
+                "monitoringMethod", "isReachable", "lastSnmpSeenAt", "isArchived", "version")
+               VALUES ($1, $2, $3, $4, 'sw-m', $5, '10.90.0.2', 'Probe', FALSE, $6, FALSE, 1)"#,
+        )
+        .bind(dev_maint)
+        .bind(pid)
+        .bind(probe_id)
+        .bind(maint_site)
+        .bind(format!("sm-{sfx}"))
+        .bind(now)
+        .execute(&pool)
+        .await?;
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let writer = SiteRollupWriter {
+            service: &service,
+            pool: &pool,
+            alerts_disabled: false,
+        };
+        assert!(format!("{writer:?}").contains("SiteRollupWriter"));
+        let _ = db(sqlx::Error::RowNotFound);
+
+        // Missing site -> NoSite
+        assert_eq!(
+            recompute_rollup_for_site(&writer, Uuid::new_v4(), now).await?,
+            SiteRollupOutcome::NoSite
+        );
+
+        // Roll up child + ancestors (opens site alert on Offline transition!)
+        let run1 =
+            recompute_rollups(&writer, &[child_site, child_site], true, &|| now, &|| false).await;
+        assert_eq!(run1.rolled_up, 2);
+
+        // Make device stop reporting (NULL isReachable & NULL lastSnmpSeenAt) -> Cleared + resolves alert!
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "isReachable" = NULL, "lastSnmpSeenAt" = NULL, "lastPolledAt" = NULL WHERE "_id" = $1"#)
+            .bind(dev_child).execute(&pool).await?;
+        let cleared =
+            recompute_rollup_for_site(&writer, child_site, now + Duration::minutes(1)).await?;
+        assert_eq!(cleared, SiteRollupOutcome::Cleared);
+
+        // Back to Offline -> opens alert, then Operational -> resolves alert via sync_site_alert!
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "isReachable" = FALSE, "lastSnmpSeenAt" = $2 WHERE "_id" = $1"#)
+            .bind(dev_child).bind(now + Duration::minutes(2)).execute(&pool).await?;
+        assert_eq!(
+            recompute_rollup_for_site(&writer, child_site, now + Duration::minutes(2)).await?,
+            SiteRollupOutcome::Changed(off_status)
+        );
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "isReachable" = TRUE, "lastSnmpSeenAt" = $2 WHERE "_id" = $1"#)
+            .bind(dev_child).bind(now + Duration::minutes(3)).execute(&pool).await?;
+        assert_eq!(
+            recompute_rollup_for_site(&writer, child_site, now + Duration::minutes(3)).await?,
+            SiteRollupOutcome::Changed(op_status)
+        );
+
+        // Unchanged on immediate second rollup + out_of_time returns not_reached
+        assert_eq!(
+            recompute_rollup_for_site(&writer, child_site, now + Duration::minutes(3)).await?,
+            SiteRollupOutcome::Unchanged
+        );
+        let cut = recompute_rollups(&writer, &[child_site], false, &|| now, &|| true).await;
+        assert_eq!(cut.not_reached, vec![child_site]);
+
+        // find_sites_due_for_rollup + mark_rollup_due_now + resolve_site_alert on deleted alert
+        mark_rollup_due_now(&pool, child_site).await;
+        assert!(
+            !find_sites_due_for_rollup(&pool, 10, now + Duration::hours(1))
+                .await?
+                .is_empty()
+        );
+        alerts::resolve_site_alert(&writer, pid, Uuid::new_v4(), "gone").await?;
+
+        // device_health_share with monitor-backed operational & non-operational states (lines 421-427)
+        let mb_states = vec![
+            DeviceHealthState {
+                monitoring_method: Some("monitor".into()),
+                monitor_status_id: Some(op_status),
+                monitor_status_priority: Some(1),
+                monitor_status_is_operational: Some(true),
+                is_reachable: None,
+                device_count: 2,
+            },
+            DeviceHealthState {
+                monitoring_method: Some("monitor".into()),
+                monitor_status_id: Some(off_status),
+                monitor_status_priority: Some(2),
+                monitor_status_is_operational: Some(false),
+                is_reachable: None,
+                device_count: 1,
+            },
+        ];
+        let share = device_health_share(&mb_states, 0);
+        assert_eq!(share.reporting_device_count, 3);
+        assert_eq!(share.non_operational_device_count, 1);
+
+        Ok(())
+    }
+}

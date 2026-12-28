@@ -24,9 +24,9 @@ import { getTableColumns } from "../../../Types/Database/TableColumn";
 import Dictionary from "../../../Types/Dictionary";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

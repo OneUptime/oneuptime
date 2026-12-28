@@ -4,7 +4,7 @@
 
 :::cards
 - [安装应用](#安装应用): 从 App Store 安装。
-- [登录](#登录): 先输入你的 OneUptime 地址，再登录账号。
+- [登录](#登录): 先选 OneUptime Cloud 或你自己的 OneUptime，再登录账号。
 - [确认呼叫能送达设备](#确认呼叫能送达设备): 在仪表板中找到它并测试。
 - [穿透静音模式](#穿透静音模式): 关键提醒、警报声及其音量。
 - [故障排除](#故障排除): 登录、通知和关键提醒问题。
@@ -28,24 +28,25 @@
 
 ```mermaid title="你登录时应用会做什么"
 flowchart TB
-    Address["你输入你的<br/>OneUptime 地址"]
-    Check["应用检查你的<br/>OneUptime 是否响应"]
-    SignIn["你登录：密码、<br/>通行密钥或 SSO"]
+    Cloud["应用打开<br/>OneUptime Cloud<br/>的登录屏幕"]
+    Server["自托管时：你更换<br/>服务器，应用检查你的<br/>OneUptime 是否响应"]
+    SignIn["你登录：密码、<br/>Google、Microsoft、<br/>通行密钥或 SSO"]
     Allow["你允许通知"]
     Register["应用在你的每个<br/>项目中注册这台设备"]
     Rules["每个项目都列出这台设备，<br/>并带有默认值班规则"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### 输入你的 OneUptime 地址
-打开应用。在 **Connect your workspace** 上，使用 OneUptime Cloud 时保留 `https://oneuptime.com`，否则输入你自己的 OneUptime 地址，然后轻点 **Connect**。`https://<your-oneuptime>/api/status` 响应后，应用就会继续。
+### 连接到你的 OneUptime
+打开应用。应用会打开 **Welcome back**，即 OneUptime Cloud（`https://oneuptime.com`）的登录屏幕：使用 OneUptime Cloud 时无需更改。使用自托管的 OneUptime 时，轻点底部的 **Using self-hosted? Change server**，在 **Connect your workspace** 上输入你的 OneUptime 地址，然后轻点 **Connect**。`https://<your-oneuptime>/api/status` 响应后，应用就会继续。之后，登录屏幕会在 **Connected server** 下显示你的 OneUptime。
 
 ### 登录你的账号
 使用你的账号支持的登录方式：
 
 - 你的电子邮件和密码，然后轻点 **Sign In**。**Forgot password?** 会通过电子邮件给你发送一个设置新密码的链接。
 - **Sign in with SSO**，如果你的组织使用单点登录。选择你的身份提供商，或输入你的工作电子邮件并轻点 **Continue**。会打开一个安全浏览器，登录后你会回到应用。
+- **Continue with Google** 或 **Sign in with Microsoft**，如果你的 OneUptime 提供它们（OneUptime Cloud 就提供）。会打开一个安全浏览器，登录后你会回到应用。
 - **Sign in with a passkey**，前提是你已在仪表板中添加了通行密钥：参见 [添加通行密钥](/docs/introduction/your-account#添加通行密钥)。会打开一个浏览器面板以确认它，然后把你带回应用。
 
 开启双因素身份验证后，输入身份验证器应用中的六位数验证码，或你的一个备用代码。应用中无法使用安全密钥。如果管理员要求双因素身份验证而你还没有设置，应用会先和你一起设置身份验证器应用。
@@ -98,10 +99,10 @@ flowchart TB
 当 iOS 询问是否允许 OneUptime On-Call 发送关键提醒时，轻点 **允许**。随后 iOS 会在 **设置 → 通知 → OneUptime On-Call** 下为应用添加一个 **关键提醒** 开关，你以后可以在那里改变主意。应用开关下方的那一行会说明呼叫是否会穿透。
 
 ### 选择警报声及其音量
-轻点开关下方的 **Alarm sound**。除了设备自己的关键提醒声音，它还提供 Klaxon、Siren、Digital alarm、Smoke alarm 和由轻到响的 Rising alarm。轻点声音旁边的播放按钮即可试听。然后选择呼叫播放的音量：25%、50%、75% 或 100%（默认）。
+轻点开关下方的 **Alarm Sound**。除了设备自己的关键提醒声音，它还提供 Klaxon、Siren、Digital alarm、Smoke alarm 和由轻到响的 Rising alarm。轻点声音旁边的播放按钮即可试听。然后选择呼叫播放的音量：25%、50%、75% 或 100%（默认）。
 :::
 
-只有值班呼叫会穿透，而且只有来自设为 **重要警报**（默认值）的值班规则的呼叫才会穿透。设为 **普通** 的规则无论开关如何都会遵循设备的设置，这样你可以在严重事件时被叫醒，而轻微事件只会静默呼叫你。把设备设为静音后发送一条 **测试通知**，即可听到呼叫会怎样响起。**Alarm sound** 屏幕上的试听以铃声音量播放，在静音模式下则完全不播放；真正的呼叫会以你选择的音量穿透静音模式。
+只有值班呼叫会穿透，而且只有来自设为 **重要警报**（默认值）的值班规则的呼叫才会穿透。设为 **普通** 的规则无论开关如何都会遵循设备的设置，这样你可以在严重事件时被叫醒，而轻微事件只会静默呼叫你。把设备设为静音后发送一条 **测试通知**，即可听到呼叫会怎样响起。**Alarm Sound** 屏幕上的试听以铃声音量播放，在静音模式下则完全不播放；真正的呼叫会以你选择的音量穿透静音模式。
 
 > [!NOTE]
 > 关键提醒需要 App Store 上的 OneUptime On-Call 1.5.0 或更高版本。更早的版本在构建时没有获得 Apple 的关键提醒许可，所以 iOS 从未为它们提供这个开关。
@@ -143,7 +144,7 @@ flowchart TB
 :::
 
 :::details 关键提醒不响
-打开应用的 **Settings**：**Critical On-Call Alerts** 下方的那一行会说明缺少什么。检查 **设置 → 通知 → OneUptime On-Call** 下的 **关键提醒** 是否开启，以及应用 **Alarm sound** 屏幕上的音量是否设得太低。
+打开应用的 **Settings**：**Critical On-Call Alerts** 下方的那一行会说明缺少什么。检查 **设置 → 通知 → OneUptime On-Call** 下的 **关键提醒** 是否开启，以及应用 **Alarm Sound** 屏幕上的音量是否设得太低。
 :::
 
 :::details 没有 Biometric Unlock 开关

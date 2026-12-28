@@ -180,6 +180,9 @@ jest.mock("reactflow", () => {
     Controls: () => {
       return null;
     },
+    MiniMap: () => {
+      return null;
+    },
     Handle: () => {
       return null;
     },
@@ -641,7 +644,7 @@ describe.each(LANGUAGES)("the service map in %s", (language: string) => {
     );
     // Two services report, one dependency, two connections, two need attention.
     expect(
-      Array.from(summary.querySelectorAll("p.text-3xl")).map(
+      Array.from(summary.querySelectorAll(".text-3xl")).map(
         (figure: Element): string => {
           return figure.textContent || "";
         },

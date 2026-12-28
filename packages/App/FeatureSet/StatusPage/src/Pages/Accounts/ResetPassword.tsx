@@ -250,6 +250,7 @@ const ResetPassword: FunctionComponent<ComponentProps> = (
           requirementsId: passwordRequirementsId,
           passwordTitle: t("accounts.shared.newPassword"),
           confirmPasswordTitle: t("accounts.shared.confirmPassword"),
+          showPasswordToggle: true,
         })}
         createOrUpdateApiUrl={apiUrl}
         formType={FormType.Create}

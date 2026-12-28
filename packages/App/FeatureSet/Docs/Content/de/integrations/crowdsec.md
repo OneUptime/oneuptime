@@ -147,7 +147,7 @@ Wie ein Bann entsteht und wie er endet:
 
 - Jede Sperre ist eine Bann-Entscheidung, erstellt so, wie `cscli decisions add` eine erstellt, unter dem Szenario `oneuptime/blocklist`. CrowdSec führt sie als manuelle Entscheidung, daher wird sie nie mit der Central API von CrowdSec geteilt, es sei denn, Sie teilen manuelle Entscheidungen. OneUptime liest und entfernt nur seine eigenen Banns, nie einen, den eine Person oder CrowdSec erstellt hat.
 - Eine Sperre mit Ende ist ein Bann bis genau zu diesem Ende, und CrowdSec hebt ihn dann von selbst auf, ob OneUptime es erreichen kann oder nicht. Eine Sperre, die gilt, bis sie aufgehoben wird, ist ein Bann von 7 Tagen, der erneuert wird, sobald 3 Tage oder weniger übrig sind, sodass ein Bann, den OneUptime nicht mehr aufrechterhält, innerhalb einer Woche endet.
-- **Aufheben** entfernt den Bann beim nächsten Durchlauf, innerhalb einer Minute. Ein in CrowdSec entfernter Bann, durch `cscli decisions delete` oder einen Flush, wird beim nächsten Durchlauf neu erstellt, solange die Sperre besteht.
+- **Aufheben** entfernt den Bann innerhalb einer Minute. Ein in CrowdSec entfernter Bann, durch `cscli decisions delete` oder einen Flush, wird innerhalb weniger Minuten neu erstellt, solange die Sperre besteht.
 - Eine Adresse oder ein Bereich auf einer der Allowlists von CrowdSec wird nie gebannt: Die Sperre zeigt sie dort als nicht durchgesetzt, mit dem Namen der Allowlist, und ein schon erstellter Bann wird entfernt, sobald eine Allowlist die Adresse enthält.
 - Die eigenen Adressen Ihres Projekts, etwa Ihre Proxys unter **Vertrauenswürdige Proxys**, Load Balancer und Edge-Netzwerke, werden nirgends gesperrt, auch nicht in CrowdSec. Bannt CrowdSec selbst eine davon, sagt OneUptime das (siehe [Wenn CrowdSec eine Ihrer eigenen Adressen bannt](#wenn-crowdsec-eine-ihrer-eigenen-adressen-bannt)).
 - Eine Domäne, eine URL oder eine Datei wird nicht an CrowdSec gesendet.
@@ -276,7 +276,7 @@ Die Listen gehören CrowdSec: Sie dürfen sie in Ihren eigenen Tools nutzen, abe
 | **Sign in to the Local API** | `POST /v1/watchers/login` nimmt die Maschine und ihr Passwort oder ihr Client-Zertifikat an und nennt die Maschine, als die sie angemeldet wurde. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` antwortet, und wie viele Adressen und Bereiche sie enthalten. Eine Local API älter als 1.6.8, die keine hat, besteht. |
 | **Block with CrowdSec** | Nur mit eingeschaltetem **Adressen mit CrowdSec sperren**: Die Maschine kann die Entscheidungen von OneUptime zurücklesen, und wie viele in Kraft sind. Die Prüfung ändert nichts. |
-| **Background workers**, **Security event storage** | Die Seite von OneUptime selbst: Ein Prozess nimmt die Aufträge der Worker-Warteschlange an, die speichern, was CrowdSec sendet, und der Speicher der Sicherheitsereignisse antwortet. |
+| **Background workers**, **Security event storage** | Die Seite von OneUptime selbst: Ein Prozess nimmt die Aufträge der Worker-Warteschlange an, die Ihre Sperren in CrowdSec eintragen, und der Speicher der Sicherheitsereignisse, in den die Warnungen von CrowdSec gehen, antwortet. |
 | **Alerts received** | Für eine gespeicherte Verbindung: wann die letzte Warnung eingetroffen ist. Ist noch keine eingetroffen, ergibt das eine Warnung, mit dem Hinweis, wie Sie eine Testwarnung senden. |
 
 Ein Test bannt oder entfernt nie etwas. **Bericht kopieren** kopiert die Prüfliste als JSON, ohne das Passwort oder Tokens.
@@ -317,7 +317,7 @@ Fahren Sie mit der Maus über ihr **Durchgesetzt bei**: Es nennt eine Allowlist,
 :::
 
 :::details CrowdSec sendet seine Warnungen, aber keine wird gespeichert
-Was CrowdSec sendet, speichern die Hintergrund-Worker: Bei einer selbst gehosteten Installation mit `DISABLE_QUEUE_WORKERS=true` an der App und ohne eigene Worker-Bereitstellung werden Warnungen angenommen und nie gespeichert. **Verbindung testen** zeigt das als fehlgeschlagene Prüfung **Background workers**. Setzen Sie es auf `false` oder betreiben Sie die Worker-Bereitstellung (Helm: `worker.enabled: true`).
+OneUptime speichert, was CrowdSec sendet, noch innerhalb der Anfrage, die es bringt, gleich ob Hintergrund-Worker laufen: Später wird nichts gespeichert. Kann eine Warnung nicht gespeichert werden, antwortet OneUptime mit `503` und `Retry-After`, und **Verbindung testen** zeigt eine fehlgeschlagene Prüfung **Security event storage**. Prüfen Sie bei einer selbst gehosteten Installation, ob ClickHouse läuft und die App es erreicht.
 :::
 
 ## Nächste Schritte

@@ -1385,6 +1385,48 @@ describe("removing a method", () => {
     expect(rowButtonLabels(webhookRow)).toEqual(["Remove"]);
     expect(moreButtonFor(webhookRow)).toBeNull();
   });
+
+  // The space in its name is written as an address writes one (#18759).
+  test("a Microsoft Teams method is removed, and the dialog says what that costs", async () => {
+    const teamsMethodId: string = "60000000-0000-4000-8000-000000000004";
+
+    respondWithMethods([
+      methodJson({
+        methodId: teamsMethodId,
+        methodType: "Microsoft Teams",
+        maskedIdentifier: "ja•••",
+        isVerified: true,
+        isAdminAddable: false,
+        leakedRawValue: RAW_EMAIL,
+      }),
+    ]);
+    await renderPage();
+
+    respondWithDeletionImpact({
+      rulesDeletedCount: 2,
+      coverageLostCount: 0,
+      verifiedMethodCountAfterDeletion: 1,
+      reachability: "Reachable",
+      isFallbackEnabled: true,
+      isTruncated: false,
+    });
+    fireEvent.click(within(rowFor("ja•••")).getByText("Remove"));
+
+    const preview: HTMLElement = await screen.findByTestId("deletion-preview");
+    expect(preview.textContent).toContain(
+      "2 notification rules will be deleted",
+    );
+
+    fireEvent.click(within(modal()).getByText("Remove"));
+
+    await waitFor((): void => {
+      expect(apiDeleteMock).toHaveBeenCalled();
+    });
+
+    expect(String(apiDeleteMock.mock.calls[0]![0].url)).toContain(
+      `/user/${TARGET_USER_ID_STRING}/Microsoft%20Teams/${teamsMethodId}`,
+    );
+  });
 });
 
 describe("resending a verification code", () => {
@@ -1958,6 +2000,65 @@ describe("the deletion preview's arithmetic", () => {
     expect(document.body.textContent).not.toContain(
       "will have no verified notification method left",
     );
+    expect(document.body.textContent).not.toContain(
+      "ones whose last pages were not delivered",
+    );
+    expect(document.body.textContent).not.toContain(
+      "on channels that are switched off",
+    );
+  });
+
+  /*
+   * #13085: the server counts a number whose last pages were not delivered
+   * as reaching nobody, as On-Call Readiness does (#12946). Keeping only
+   * such numbers leaves verified methods behind, and nothing known to reach
+   * the person: the dialog says that, not that a method is left.
+   */
+  test("somebody left with only numbers whose last pages were not delivered is told so", async () => {
+    await renderPage();
+
+    respondWithDeletionImpact({
+      rulesDeletedCount: 1,
+      coverageLostCount: 0,
+      verifiedMethodCountAfterDeletion: 1,
+      reachability: "NotReachable",
+      isFallbackEnabled: true,
+      isTruncated: false,
+    });
+
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
+
+    const preview: HTMLElement = await screen.findByTestId("deletion-preview");
+
+    expect(preview.textContent).toContain(
+      `The only methods ${TARGET_USER_FIRST_NAME} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.`,
+    );
+    expect(preview.textContent).not.toContain(
+      "will have no verified notification method left",
+    );
+  });
+
+  // #18734: On-Call Readiness lists them as Unreachable right afterwards.
+  test("somebody left with only methods on channels that are switched off is told so", async () => {
+    await renderPage();
+
+    respondWithDeletionImpact({
+      rulesDeletedCount: 1,
+      coverageLostCount: 0,
+      verifiedMethodCountAfterDeletion: 1,
+      reachability: "ChannelsSwitchedOff",
+      isFallbackEnabled: true,
+      isTruncated: false,
+    });
+
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
+
+    const preview: HTMLElement = await screen.findByTestId("deletion-preview");
+
+    expect(preview.textContent).toContain(
+      `The only methods left that could reach ${TARGET_USER_FIRST_NAME} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.`,
+    );
+    expect(preview.textContent).not.toContain("were not delivered");
   });
 
   test("a truncated count admits it is a lower bound", async () => {

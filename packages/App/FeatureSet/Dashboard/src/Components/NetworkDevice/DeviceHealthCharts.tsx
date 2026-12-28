@@ -1,5 +1,6 @@
 import MetricView from "../Metrics/MetricView";
 import { chartWordsInReadersLanguage } from "../Metrics/Utils/ChartWordsInReadersLanguage";
+import { readablePortName } from "./PortName";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -117,16 +118,16 @@ const DeviceHealthCharts: FunctionComponent<ComponentProps> = (
               },
               aggegationType: AggregationType.Max,
             },
-            groupBy: {
-              attributes: true,
-            },
+            // The interface each line is named by (#12507).
+            groupByAttributeKeys: ["interfaceName"],
           },
           getSeries: (data: AggregateModel): ChartSeries => {
-            return resolveSeriesTitleFromAttributes(
+            const series: ChartSeries = resolveSeriesTitleFromAttributes(
               data,
               ["interfaceName"],
               "Interface Utilization",
             );
+            return { ...series, title: readablePortName(series.title) };
           },
         },
         {
@@ -153,9 +154,8 @@ const DeviceHealthCharts: FunctionComponent<ComponentProps> = (
                */
               aggegationType: AggregationType.Avg,
             },
-            groupBy: {
-              attributes: true,
-            },
+            // The OID each line is named by (#12507).
+            groupByAttributeKeys: ["oidName", "oid"],
           },
           getSeries: (data: AggregateModel): ChartSeries => {
             return resolveSeriesTitleFromAttributes(

@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["What it carries"]
         direction LR
-        label["Label rules"] --> oncall["On-call rules"]
+        label["Label rules"] --> oncall["On-call rules"] --> grouping["Grouping rules"]
     end
     subgraph page["What it starts"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Afterwards"]
         direction LR
-        grouping["Grouping rules"] --> reminder["Reminder rules"]
+        reminder["Reminder rules"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ The rules differ in how several matches resolve:
 
 **On-Call Rules**, **Owner Rules**, **Label Rules** and **Privacy Rules** have two tabs: **Alert Rules**, for alerts, and **Episode Rules**, which act the same way on each new alert episode. A new rule starts enabled; switch **Enabled** off on its edit form to pause it, and the list shows a green **Enabled** or grey **Disabled** for each rule.
 
-Most rules act on alerts and episodes created after you save them. To apply an owner, label or privacy rule to the ones you already have, use **Run Now**: see [Run Rules on Existing Resources](/docs/configuration/run-rules-now). Reminder rules are the exception: saving one matches every open alert again.
+Most rules act on alerts and episodes created after you save them. To apply an owner, label or privacy rule to the ones you already have, use **Run Now**: see [Run Rules on Existing Resources](/docs/configuration/run-rules-now). Reminder rules are the exception: saving one matches every open alert again. Changing only its name or description leaves the next reminders as they are.
 
 ### Conditions
 
@@ -92,6 +92,8 @@ A severity pages nobody on its own: an on-call rule that matches **Alert Severit
 An on-call rule can also match who owns the alert. **Alert Owner** with **Is any of** holds when one of the people and teams you pick is among the alert's owners, and with **Is none of** when none of them is. Only the people and teams added as owners count: being a member of an owning team does not. Owners are often added after an alert is created, by hand, by a workflow or from Slack. When an owner is added to or removed from an alert that is not resolved, the rules with an **Alert Owner** condition are checked again: a rule the alert now matches pages its policies, once, and the alert's feed says why. **When this goes down** matches these rules on the owners an alert a monitor opens will have: the people and teams its criteria names, the owners of the network device it watches, and whom owner rules add.
 
 A rule pages as soon as an alert matches it. To make it wait for working hours instead, answer **When should this rule page?** under **More fields** with **Only during working hours**. The **Working Hours** start as Monday to Friday, 09:00 to 17:00, in your own time zone: pick other days, another **Start Time** or **End Time**, or another **Timezone**, and a sentence under the choice says what will happen. In the list, the rule shows its hours under its name. An alert that matches outside those hours gets a run that waits and pages nobody; when the hours begin, the policy pages its first escalation rule and escalates as usual. If the alert is acknowledged or resolved first, nobody is paged. If the alert changes while it waits and now matches a rule that pages right away, for example when its severity is raised, the run starts paging at once, and the alert's feed says why. Two rules that page the same policy page it as soon as either one lets it, so a rule for your top severities that pages right away, beside a rule for the rest that waits for working hours, keeps the nights quiet.
+
+Working hours can leave a team's holidays out too: pick a holiday calendar under **Holidays**, below the hours (see [On-Call Schedules](/docs/on-call/schedules)), and an alert that matches on one of its holidays waits for the next working day. With working hours of Monday to Friday, 08:00 to 16:00, in Europe/Copenhagen and a calendar with 25 December in it, an alert at 17:00 on Thursday 24 December pages at 08:00 on Monday 28 December. In the list, the rule says under its name that it does not page on holidays. Through the API, the calendar is the rule's `workingHoursHolidayCalendarId`.
 
 Working hours written through the API, Terraform or the MCP server are on the days they name: each weekly window's `startTime` and `endTime` must fall on its `startDay` and `endDay` in the rule's `workingHoursTimezone`, or the write is refused with a `400` that names the window and gives a time on the named day to send. A day left out is filled in from its time, and a new `workingHoursTimezone` written without the hours keeps them on its clock, as the form does. Upgrading OneUptime moved each stored window whose times fell on another day than it named, and on that day in no time zone, onto the day it names at the same time of day, and said so on the feed of each on-call policy the rule pages. A window a time zone could explain was left as it pages: the rule shows **Working hours to check** under its name, and its form says what the window was saved as. Pick the days you mean, then save the rule.
 
@@ -151,21 +153,21 @@ Owners get each reminder as **Alert reminder**, which is on by email by default.
 
 ### Note templates
 
-**Alerts → Settings → Note Templates** holds ready-made text for private notes. The **Private Note Templates for Alerts** card lists them; **Create Alert Note Template** asks for a **Template Name**, a **Template Description** and the **Note**. A template is offered when someone writes a private note on an alert or an episode, and when they acknowledge or resolve one, and its text can be edited before it is posted. Alert note templates are plain text: unlike incident note templates, they fill in no variables.
+**Alerts → Settings → Templates & Fields → Note Templates** holds ready-made text for private notes. The **Private Note Templates for Alerts** card lists them; **Create Alert Note Template** asks for a **Template Name**, a **Template Description** and the **Note**. A template is offered when someone writes a private note on an alert or an episode, and when they acknowledge or resolve one, and its text can be edited before it is posted. Alert note templates are plain text: unlike incident note templates, they fill in no variables.
 
 ### Custom fields
 
-**Alerts → Settings → Custom Fields** adds your own fields to every alert, such as a customer tier or a ticket reference. Fill them in on an alert's **Custom Fields** page, or through the API as `customFields`. A field can copy its value from a monitor custom field instead of being typed in: see [Fields copied from a monitor](/docs/incidents/settings#fields-copied-from-a-monitor), which works the same way for alerts.
+**Alerts → Settings → Templates & Fields → Custom Fields** adds your own fields to every alert, such as a customer tier or a ticket reference. Fill them in on an alert's **Custom Fields** page, or through the API as `customFields`. A field can copy its value from a monitor custom field instead of being typed in: see [Fields copied from a monitor](/docs/incidents/settings#fields-copied-from-a-monitor), which works the same way for alerts.
 
 ### Measurements
 
-**Alerts → Settings → Measurements** times how long things take on every alert. Pick **Time to acknowledge** or **Time to resolve**, or two moments of your own, such as when **The alert is created** and when it enters a state you pick. Each measurement is shown on the alert's page and charted as `oneuptime.alert.measurement.<key>`. See [Measurements](/docs/incidents/settings#measurements), which works the same way for alerts.
+**Alerts → Settings → Templates & Fields → Measurements** times how long things take on every alert. Pick **Time to acknowledge** or **Time to resolve**, or two moments of your own, such as when **The alert is created** and when it enters a state you pick. Each measurement is shown on the alert's page and charted as `oneuptime.alert.measurement.<key>`. See [Measurements](/docs/incidents/settings#measurements), which works the same way for alerts.
 
 **Time to acknowledge after paging** counts from when **Someone is first paged**, the first time an on-call policy or a direct page notified someone about the alert, rather than from when it was created: an alert raised at night and paged in the morning is not charged for the night. An alert nobody was paged about has no value. See [Time to acknowledge after paging](/docs/incidents/settings#time-to-acknowledge-after-paging).
 
 ### Episode membership
 
-**Alerts → Settings → Episode Membership** decides whether an alert can be in more than one episode. Turn on **An alert can be in only one episode**, and an alert that is in an episode is not added to another one, from the dashboard, the API, a workflow or a grouping rule, until it is removed from that episode. It is off until you turn it on, and only Project Owners and Project Admins can change it. Turning it on takes no alert out of an episode. See [One episode per incident](/docs/incidents/episodes#one-episode-per-incident), which works the same way for alerts.
+**Alerts → Settings → Templates & Fields → Episode Membership** decides whether an alert can be in more than one episode. Turn on **An alert can be in only one episode**, and an alert that is in an episode is not added to another one, from the dashboard, the API, a workflow or a grouping rule, until it is removed from that episode. It is off until you turn it on, and only Project Owners and Project Admins can change it. Turning it on takes no alert out of an episode. See [One episode per incident](/docs/incidents/episodes#one-episode-per-incident), which works the same way for alerts.
 
 ### Numbering
 

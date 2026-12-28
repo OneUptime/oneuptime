@@ -9,9 +9,8 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -24,20 +23,14 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @EnableMCP()
 @TenantColumn("projectId")
 @CanAccessIfCanReadOn("statusPages")
+@OwnedThrough("statusPages", StatusPage, {
+  includeUnattributed: true,
+})
 @TableBillingAccessControl({
   create: PlanType.Growth,
   read: PlanType.Free,
@@ -94,10 +87,12 @@ import {
   icon: IconProp.Announcement,
   tableDescription: "Manage announcements on your status page",
 })
-@Entity({
-  name: "StatusPageAnnouncement",
-})
-@Index(["projectId", "createdAt"])
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
 export default class StatusPageAnnouncement extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -127,18 +122,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -162,7 +145,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -170,11 +152,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -212,23 +189,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     modelType: StatusPage,
     title: "Status Pages",
     description: "Status Pages to show show this announcement on.",
-  })
-  @ManyToMany(
-    () => {
-      return StatusPage;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AnnouncementStatusPage",
-    inverseJoinColumn: {
-      name: "statusPageId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "announcementId",
-      referencedColumnName: "_id",
-    },
   })
   public statusPages?: Array<StatusPage> = undefined;
 
@@ -268,23 +228,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description:
       "List of monitors affected by this announcement. If none are selected, all subscribers will be notified.",
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AnnouncementMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "announcementId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitors?: Array<Monitor> = undefined;
 
   @ColumnAccessControl({
@@ -322,11 +265,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description: "Title of this resource",
     example: "Scheduled Maintenance - Database Upgrade",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public title?: string = undefined;
 
   @TableColumn({
@@ -363,10 +301,6 @@ export default class StatusPageAnnouncement extends BaseModel {
       Permission.EditStatusPageAnnouncement,
     ],
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public showAnnouncementAt?: Date = undefined;
 
   @TableColumn({
@@ -402,10 +336,6 @@ export default class StatusPageAnnouncement extends BaseModel {
       Permission.StatusPageMember,
       Permission.EditStatusPageAnnouncement,
     ],
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public endAnnouncementAt?: Date = undefined;
 
@@ -445,10 +375,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     example:
       "We will be performing scheduled maintenance on our database servers. Expected downtime is 2 hours.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Markdown,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -486,25 +412,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description: "Files attached to this announcement",
     required: false,
   })
-  @ManyToMany(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-    },
-  )
-  @JoinTable({
-    name: "StatusPageAnnouncementFile",
-    joinColumn: {
-      name: "statusPageAnnouncementId",
-      referencedColumnName: "_id",
-    },
-    inverseJoinColumn: {
-      name: "fileId",
-      referencedColumnName: "_id",
-    },
-  })
   public attachments?: Array<File> = undefined;
 
   @ColumnAccessControl({
@@ -536,18 +443,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -577,11 +472,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-234567890abc",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -625,11 +515,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description:
       "Whether the status page's subscribers were told about the announcement: Pending until they are, then Success or Failed. Set by OneUptime.",
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    default: StatusPageSubscriberNotificationStatus.Pending,
-  })
   public subscriberNotificationStatus?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -661,10 +546,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description:
       "Status message for subscriber notifications - includes success messages, failure reasons, or skip reasons",
     required: false,
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public subscriberNotificationStatusMessage?: string = undefined;
 
@@ -699,11 +580,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description:
       "Status of the notification sent to subscribers when this announcement was last updated. Empty until an update notification is requested.",
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-  })
   public subscriberNotificationStatusOnAnnouncementUpdated?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -737,10 +613,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description:
       "Status message for the notification sent to subscribers when this announcement was last updated - includes success messages, failure reasons, or skip reasons",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public subscriberNotificationStatusMessageOnAnnouncementUpdated?: string =
     undefined;
 
@@ -772,10 +644,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     description: "Should subscribers be notified about this announcement?",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public shouldStatusPageSubscribersBeNotified?: boolean = undefined;
 
   /*
@@ -799,7 +667,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -809,11 +676,6 @@ export default class StatusPageAnnouncement extends BaseModel {
     title: "Are Owners Notified",
     description: "Are owners notified of this announcement?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 }

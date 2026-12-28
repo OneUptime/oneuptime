@@ -51,22 +51,24 @@ Die Person, die die Sonde betreibt, schaltet Mitschnitte dort ein, wo die Sonde 
 | Host-Netzwerk | Lässt die Sonde die eigenen Schnittstellen des Hosts und einen gespiegelten Port sehen. Ohne Host-Netzwerk sieht die Sonde nur das Netzwerk ihres Containers. |
 | Die Capability `NET_RAW` | Erlaubt tcpdump den Mitschnitt. Docker gewährt sie standardmäßig. Der Pod-Security-Standard „restricted“ von Kubernetes entfernt sie, also fügen Sie sie hinzu. |
 
+Das offizielle Image der Sonde läuft als ein anderer Benutzer als root (`65532`) und reicht `NET_RAW` an `tcpdump` weiter, der Container braucht also kein root. Lassen Sie mit einem Docker-Release vor 26 `no-new-privileges` weg: Es hält die Capability von jedem Benutzer außer root fern.
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ Füllen Sie **Host oder Netzwerk**, **Port** und **Protokoll** aus, um den Mitsc
 
 ### Die Limits prüfen
 
-**Weitere Felder** enthält **Dauer**, **Paketlimit** und **Dateigrößenlimit (MB)**. Seine Zusammenfassung sagt, wann der Mitschnitt endet: `Endet nach 1 Minute, 100.000 Paketen oder 10 MB, je nachdem, was zuerst eintritt.`
+**Weitere Felder** enthält **Dauer**, **Paketlimit** und **Dateigrößenlimit (MB)**. Seine Zusammenfassung sagt, wann der Mitschnitt endet: „Endet nach 1 Minute, 100.000 Paketen oder 10 MB, je nachdem, was zuerst eintritt.“
 
 ### Auf „Mitschnitt starten“ klicken
 
@@ -188,10 +190,10 @@ Ein selbst geschriebener Filter ist eine Zeile mit höchstens 500 Zeichen aus Bu
 
 | Berechtigung | Erlaubt | Wer sie standardmäßig hat |
 | --- | --- | --- |
-| **Start Packet Capture** | Mitschnitte starten und stoppen | Projektinhaber, Projektadministrator |
-| **Download Packet Capture** | Mitschnittdateien herunterladen | Projektinhaber, Projektadministrator |
-| **Delete Packet Capture** | Mitschnitte und ihre Dateien löschen | Projektinhaber, Projektadministrator |
-| **Read Packet Capture** | Mitschnitte sehen: wann sie liefen, auf welcher Sonde und mit welchem Filter | Projektinhaber, Projektadministrator, Projektmitglied, Betrachter |
+| **Start Packet Capture** | Mitschnitte starten und stoppen | Projektinhaber, Projektadministrator, Netzwerk-Administrator |
+| **Download Packet Capture** | Mitschnittdateien herunterladen | Projektinhaber, Projektadministrator, Netzwerk-Administrator |
+| **Delete Packet Capture** | Mitschnitte und ihre Dateien löschen | Projektinhaber, Projektadministrator, Netzwerk-Administrator |
+| **Read Packet Capture** | Mitschnitte sehen: wann sie liefen, auf welcher Sonde und mit welchem Filter | Projektinhaber, Projektadministrator, Projektmitglied, Betrachter, Netzwerk-Administrator, Netzwerk-Mitglied, Netzwerk-Betrachter |
 
 Um einem Team **Start Packet Capture** oder **Download Packet Capture** zu geben, öffnen Sie es unter **Einstellungen → Teams** und fügen Sie die Berechtigung auf seiner Seite **Berechtigungen** hinzu. Siehe [Berechtigungen](/docs/permissions/index).
 
@@ -209,6 +211,8 @@ Die Sonde läuft ohne `PROBE_PACKET_CAPTURE_ENABLED=true`. Starten Sie sie mit d
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump konnte die Schnittstelle nicht öffnen. Geben Sie dem Container der Sonde die Capability `NET_RAW`: `--cap-add NET_RAW` mit Docker, `cap_add` mit Docker Compose, `securityContext.capabilities.add` mit Kubernetes.
+
+Hat der Container die Capability und schlägt der Mitschnitt trotzdem fehl, erreicht sie die Sonde nicht: Ihr Image ist älter als Release 18.8, oder `no-new-privileges` hält sie mit einem Docker-Release vor 26 fern. Aktualisieren Sie das Image und lassen Sie `no-new-privileges` weg, oder führen Sie auch den Container als root aus (`--user root` mit Docker, `user: root` mit Docker Compose, `securityContext.runAsUser: 0` mit Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

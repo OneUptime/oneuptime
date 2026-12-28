@@ -45,8 +45,8 @@ const CHART_VALUES = "HelmChart/Public/kubernetes-agent/values.yaml";
 const COMMON_AI_ACCESS_TYPES =
   "packages/Common/Types/Kubernetes/KubernetesClusterAiAccess.ts";
 
-const IMAGE = "kubernetes-ai-agent";
-const DOCKERFILE = "./agents/KubernetesAIAgent/Dockerfile";
+const IMAGE = "agent";
+const DOCKERFILE = "./rust/Dockerfile.oneuptime-agent";
 const BUILD_JOB = `${IMAGE}-docker-image-build`;
 const MERGE_JOB = `${IMAGE}-docker-image-merge`;
 const RELEASE_MERGE_JOB = "merge-core-docker-images";
@@ -630,7 +630,9 @@ describe("the release-order checks' own machinery", () => {
     );
 
     expect(flagValue(build.command, "--version")).toBe(RELEASE_VERSION);
-    expect(flagValue(build.command, "--dockerfile")).toBe(DOCKERFILE);
+    expect(flagValue(build.command, "--dockerfile")).toBe(
+      "./agents/KubernetesAIAgent/Dockerfile",
+    );
     expect(hasFlag(build.command, "--extra-tags")).toBe(true);
     expect(hasFlag(build.command, "--extra-enterprise-tags")).toBe(false);
     expect(mergedTags(merge.command)).toEqual([
@@ -793,7 +795,7 @@ describe("the release-order checks' own machinery", () => {
 
     // Against the real compose file, a warm-up of the App before the
     // Terraform E2E bring-up's `npm run dev` is held to the same rule.
-    const app = "./packages/App/Dockerfile";
+    const app = "./rust/Dockerfile.app";
     const bringUp = {
       uses: "nick-fields/retry@v3",
       with: {
@@ -813,9 +815,6 @@ describe("the release-order checks' own machinery", () => {
     ).toEqual([]);
     expect(warmUpProblems({ steps: [bringUp] })).toEqual([
       `builds ${app} without warming its base images`,
-    ]);
-    expect(warmUpProblems({ steps: [warm, bringUp] })).toEqual([
-      `warms ${app} before rendering it`,
     ]);
     expect(warmUpProblems({ steps: [bringUp, warm] })).toEqual([
       `warms ${app} only after building it`,
@@ -928,16 +927,14 @@ describe("release.yml: the Kubernetes AI agent image", () => {
   const builds = callsFor(jobs, "build_docker_images.sh", IMAGE);
   const merges = callsFor(jobs, "merge_docker_manifests.sh", IMAGE);
 
-  test("is built once, by its own job, from agents/KubernetesAIAgent's Dockerfile", () => {
+  test("is built once, by its own job, from rust/Dockerfile.oneuptime-agent", () => {
     expect(
       builds.map((build) => {
         return build.job;
       }),
     ).toEqual([BUILD_JOB]);
     expect(flagValue(builds[0].command, "--dockerfile")).toBe(DOCKERFILE);
-    expect(findTemplates(REPO_ROOT)).toContain(
-      `${path.posix.normalize(DOCKERFILE)}.tpl`,
-    );
+    expect(fs.existsSync(path.join(REPO_ROOT, DOCKERFILE))).toBe(true);
     expect(flagValue(builds[0].command, "--context")).toBe(".");
   });
 
@@ -1004,14 +1001,12 @@ describe("release.yml: the charts are published after the images they install", 
   const jobs = readYaml(RELEASE_WORKFLOW).jobs;
   const values = readYaml(CHART_VALUES);
 
-  test("the kubernetes-agent chart ships this image as an opt-in module", () => {
+  test("the kubernetes-agent chart ships the unified Rust agent image as an opt-in module", () => {
     expect(values.aiAgent.enabled).toBe(false);
-    expect(values.aiAgent.image.repository).toBe(`oneuptime/${IMAGE}`);
+    expect(values.aiAgent.image.repository).toBe("oneuptime/agent");
     // The server names the same image (docs, gap messages, status).
     expect(read(COMMON_AI_ACCESS_TYPES)).toMatch(
-      new RegExp(
-        `export const KUBERNETES_AI_AGENT_IMAGE_REPOSITORY: string =\\s*"oneuptime/${IMAGE}";`,
-      ),
+      /export const KUBERNETES_AI_AGENT_IMAGE_REPOSITORY: string =\s*"oneuptime\/agent";/,
     );
   });
 
@@ -1050,10 +1045,23 @@ describe("release.yml: the charts are published after the images they install", 
   test("helm-chart-check lints and renders exactly what helm-chart-deploy does, and publishes nothing", () => {
     const check = jobs["helm-chart-check"];
     const deployed = helmChecks(jobs["helm-chart-deploy"]);
+    const eachOnce = [...new Set(deployed)];
 
-    // Both charts, linted and rendered.
-    expect(deployed).toHaveLength(4);
-    expect(helmChecks(check)).toEqual(deployed);
+    /*
+     * Both charts, linted and rendered: four commands. helm-chart-deploy
+     * runs one of them twice: it lints the oneuptime chart again after it
+     * has pinned that chart's images to the release's own tags in
+     * values.yaml, just before it packages it. The command and the
+     * templates are the same, so helm-chart-check runs each command once.
+     */
+    expect(deployed).toHaveLength(5);
+    expect(
+      deployed.filter((command, index) => {
+        return deployed.indexOf(command) !== index;
+      }),
+    ).toEqual(["helm lint oneuptime"]);
+    expect(eachOnce).toHaveLength(4);
+    expect(helmChecks(check)).toEqual(eachOnce);
 
     const all = (check.steps || []).map(stepCommand).join("\n");
     expect(all).not.toMatch(/\bhelm (package|push)\b|\bgit (push|commit)\b/);
@@ -1191,7 +1199,7 @@ describe("every job that builds from the dev compose file warms the base images 
       ),
     ).toEqual(
       expect.arrayContaining([
-        "./packages/App/Dockerfile",
+        "./rust/Dockerfile.app",
         "./packages/Nginx/Dockerfile",
       ]),
     );

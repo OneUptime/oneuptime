@@ -13,10 +13,8 @@ import {
 } from "../../../Utils/Project/TwilioAccount";
 import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
 import ProjectCallSMSConfig from "../../../Models/DatabaseModels/ProjectCallSMSConfig";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

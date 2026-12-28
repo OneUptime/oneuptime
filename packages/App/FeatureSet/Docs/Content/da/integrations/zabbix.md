@@ -171,7 +171,7 @@ https://oneuptime.com/heartbeat/<secret key>
 En selvhostet installation har sin egen vært i stedet for `oneuptime.com`.
 :::
 
-Monitoren læser anmodningens JSON, som den er skrevet: `"status":"1"`, uden mellemrum. Se [Modtag alarmer fra et andet system](/docs/monitor/incoming-request-monitor#modtagelse-af-advarsler-fra-et-andet-system) for, hvad hver indstilling gør. En opdatering foretaget i Zabbix sendes også med `"status":"1"`, som monitoren læser som problemet igen, uden at oprette en ny hændelse.
+Monitoren læser anmodningens JSON, som den er skrevet: `"status":"1"`, uden mellemrum. Se [Modtag advarsler fra et andet system](/docs/monitor/incoming-request-monitor#modtagelse-af-advarsler-fra-et-andet-system) for, hvad hver indstilling gør. En opdatering foretaget i Zabbix sendes også med `"status":"1"`, som monitoren læser som problemet igen, uden at oprette en ny hændelse.
 
 ## Konfigurer Zabbix
 

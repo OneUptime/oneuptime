@@ -11,7 +11,7 @@ OneUptime finder ud af, hvad der er i dit miljø. Brugerdefinerede felter regist
 
 ## Sådan fungerer brugerdefinerede felter
 
-Et felt defineres én gang for projektet, og hvert element kan have en værdi for det: dem, OneUptime har fundet, dem, det spejler, og dem, du har tilføjet manuelt. Et felt bliver til et filter over listen, en valgfri kolonne og en kolonne i CSV-eksporten. API'et læser og skriver de samme værdier, under hvert elements `customFields`.
+Et felt defineres én gang for projektet, og hvert element kan have en værdi for det: dem, OneUptime har fundet, dem, det spejler, og dem, du har tilføjet manuelt. Et felt bliver til et filter over listen, en valgfri kolonne og en kolonne i CSV-eksporten. API'et læser og skriver de samme værdier, under hvert elements `customFields`. En forespørgsel, der skriver dem, erstatter dem alle, så et felt, den udelader, mister sin værdi: se [Skriv tilbage](/docs/inventory/cmdb-sync#skriv-tilbage).
 
 ```mermaid title="Fra én definition til hvert element"
 flowchart TB
@@ -91,7 +91,7 @@ Kolonner for brugerdefinerede felter starter skjult: slå dem til fra kolonnevæ
 
 ## Bemærkninger og begrænsninger
 
-- Værdier gemmes på hvert element under feltets navn. At omdøbe et felt flytter ikke de værdier, der allerede er gemt under det gamle navn. Brugerdefinerede felter på hændelser er undtagelsen: omdøber du et, flytter dets værdier med (se [Omdøb et felt](/docs/incidents/settings#omdøb-et-felt)).
+- Værdier gemmes på hvert element under feltets navn. Omdøber du et felt, flytter dets værdier med til det nye navn på hvert element (se [Omdøb et felt](/docs/incidents/settings#omdøb-et-felt)).
 - En rullemenus valgmuligheder kan tilføjes, omdøbes, trækkes i en ny rækkefølge og fjernes, efter at elementer har værdier. En omdøbt valgmulighed ændres på hvert element, der har den; en fjernet valgmulighed bliver på de elementer, der har den, vist som ikke længere en valgmulighed, medmindre du vælger en anden til dem (se [Ændr en rullemenus valgmuligheder](/docs/incidents/settings#skift-en-rullemenus-muligheder)).
 - Intet gør en værdi unik. To elementer kan have samme serienummer, og intet stopper dig.
 - Datoer gemmes som ISO-8601-tidsstempler i UTC og vises i din egen tidszone.

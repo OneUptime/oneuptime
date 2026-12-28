@@ -79,6 +79,8 @@ Stel onder **Permissions & events** deze **Repository permissions** in:
 | Pull requests | Read and write | Pull requests openen en bijwerken, en reviews plaatsen |
 | Issues | Read and write | De reacties van de app plaatsen — **ook op pull requests**, waarvan GitHub het gesprek via de issues-API laat lopen |
 | Checks | Read and write | Optioneel. Het CI-resultaat van fix-pull-requests lezen, en bij elke productiebeoordeling een check toevoegen. Met Read-only wordt het CI-resultaat gelezen maar geen check toegevoegd; zonder dit recht blijft de CI-status van fix-pull-requests ongeverifieerd |
+| Actions | Read-only | Optioneel. De logs van de mislukte GitHub Actions-jobs van een fix-pull-request lezen, om de CI ervan te repareren. Zonder dit recht leest een reparatie alleen wat de mislukte checks melden |
+| Deployments | Read-only | Optioneel. De eindstatus van elke GitHub-deployment ontvangen, om die als deploy vast te leggen |
 | Metadata | Read-only | Basismetadata van de repository (door GitHub vereist) |
 
 **Pas met Issues: Read and write wordt de app interactief.** Zonder dit recht worden vermeldingen ontvangen en mislukken ze daarna stil zodra de app probeert te antwoorden — GitHub levert reacties in pull-requestgesprekken via de issues-API, dus dit ene recht bepaalt elk antwoord van de app. Zie [Werken met OneUptime vanuit GitHub](/docs/ai/github-app).
@@ -91,19 +93,24 @@ OneUptime gebruikt twee groepen events, en die doen verschillend werk.
 
 **Synchronisatie van repositories** — `installation` en `installation_repositories`. GitHub Apps ontvangen deze automatisch; ze houden de verbonden repositories gelijk met waar de app is geïnstalleerd.
 
-**De interactieve app** — hierop moet u zich uitdrukkelijk abonneren, en elk event maakt een bepaalde manier mogelijk om de app werk te geven:
+**De interactieve app** — hierop moet u zich uitdrukkelijk abonneren, en elk event maakt iets bepaalds mogelijk:
 
 | Event | Wat het mogelijk maakt |
 | --- | --- |
+| **Check run** | een fix-pull-request repareren waarvan de CI mislukt: OneUptime leest wat de mislukte check meldt en pusht een fix naar de branch van de pull request, hoogstens twee keer. GitHub biedt dit event alleen aan een app met het recht **Checks** |
+| **Check suite** | het CI-resultaat van een fix-pull-request lezen zodra de CI ervan klaar is. GitHub biedt dit event alleen aan een app met het recht **Checks** |
+| **Deployment status** | elke GitHub-deployment die eindigt (`success`, `failure`, `error` of `inactive`) vastleggen in [Deploys en wijzigingen](/docs/telemetry/change-events). GitHub biedt dit event alleen aan een app met het recht **Deployments** |
 | **Issue comment** | `@mention`-opdrachten in issues **en** in pull requests |
 | **Issues** | een issue aan de app toewijzen, en het triggerlabel van de repository |
 | **Pull request** | een review van de app vragen, en productiebeoordelingen van pull requests wanneer ze openen en veranderen |
 | **Pull request review** | een vermelding in de tekst van een ingediende review |
 | **Pull request review comment** | een vermelding in een inline reactie in de diff |
+| **Release** | elke gepubliceerde release vastleggen in [Deploys en wijzigingen](/docs/telemetry/change-events), met de tag, de commit en de pull requests die erin genoemd worden |
+| **Workflow run** | een fix-pull-request repareren waarvan de GitHub Actions-workflow mislukt, aan de hand van de logs van de mislukte jobs. GitHub biedt dit event alleen aan een app met het recht **Actions** |
 
 Is geen van deze geabonneerd, dan verbindt de GitHub App nog steeds repositories en opent hij nog steeds fix-pull-requests vanuit OneUptime — hij reageert alleen nooit op iets wat in GitHub wordt geschreven. Dat is de meest voorkomende oorzaak van "de bot negeert me". Zie [Werken met OneUptime vanuit GitHub](/docs/ai/github-app) voor welke opdrachten er zijn en wie ze mag geven.
 
-Andere events (**Push**, **Workflow run**) worden bevestigd en genegeerd; erop abonneren schakelt geen meldingen of CI/CD-automatisering in.
+Andere events, zoals **Push**, worden bevestigd en genegeerd; erop abonneren schakelt niets in.
 
 ### Kies waar de app kan worden geïnstalleerd
 
@@ -189,7 +196,7 @@ Start de verbinding vanuit OneUptime, niet vanaf de pagina van de app op GitHub:
 
 **Als de app al op het account is geïnstalleerd**, voor een ander project of rechtstreeks vanuit GitHub, verbindt opnieuw installeren hem niet: GitHub opent de instellingen van de installatie en stuurt u nooit terug. Klik in plaats daarvan op **Een bestaande installatie koppelen**, onder **GitHub verbinden**. U logt in bij GitHub, en OneUptime verbindt de installatie die uw GitHub-account beheert. Beheert het er meer dan één, dan toont **Code** ze: kies het account waarvan het project de repositories moet gebruiken.
 
-**Wie kan verbinden.** Verbinden importeert de repositories van de installatie in het project en vereist dus het recht om coderepositories toe te voegen: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Instellingenbeheerder**, **Instellingenlid**, of een team met **Create Code Repository**. Een team dat het recht blokkeert, neemt het af. Op OneUptime Cloud vereisen coderepositories het Growth-abonnement of hoger. Voor ieder ander is de kaart vergrendeld en staat erop wat er nodig is. Op GitHub moet het account dat de app installeert of verbindt de installatie beheren: de eigenaar van een persoonlijk account, of iemand met admin-rechten op elke repository waartoe de installatie toegang heeft, zoals een eigenaar van de organisatie die heeft. Leestoegang tot een van haar repositories is niet genoeg.
+**Wie kan verbinden.** Verbinden importeert de repositories van de installatie in het project en vereist dus het recht om coderepositories toe te voegen: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Instellingenbeheerder**, **Instellingenlid**, **Codebeheerder**, **Codelid**, of een team met **Create Code Repository**. Een team dat het recht blokkeert, neemt het af. Op OneUptime Cloud vereisen coderepositories het Growth-abonnement of hoger. Voor ieder ander is de kaart vergrendeld en staat erop wat er nodig is. Op GitHub moet het account dat de app installeert of verbindt de installatie beheren: de eigenaar van een persoonlijk account, of iemand met admin-rechten op elke repository waartoe de installatie toegang heeft, zoals een eigenaar van de organisatie die heeft. Leestoegang tot een van haar repositories is niet genoeg.
 
 **Rond het af binnen 15 minuten, in dezelfde browser.** De link werkt één keer, 15 minuten lang, in de browser die hem startte. Wanneer GitHub u terugstuurt, controleert OneUptime het recht opnieuw voordat het iets importeert.
 

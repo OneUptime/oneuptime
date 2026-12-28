@@ -13,6 +13,7 @@ import { MonitorStepProfileMonitorUtil } from "../../../Types/Monitor/MonitorSte
 import { MonitorStepSecurityEventsMonitorUtil } from "../../../Types/Monitor/MonitorStepSecurityEventsMonitor";
 import { MonitorStepHostMonitorUtil } from "../../../Types/Monitor/MonitorStepHostMonitor";
 import { MonitorStepMetricMonitorUtil } from "../../../Types/Monitor/MonitorStepMetricMonitor";
+import { SECURITY_EVENT_ARRIVAL_QUERY_KEY } from "../../../Types/SecurityEvent/SecurityEventArrival";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -229,17 +230,19 @@ describe("Every lookback query can end earlier than now", () => {
       ),
     ).toEqual([END.getTime() - MINUTE, END.getTime()]);
 
+    // Security events count from when they arrived, whenever they happened.
     expect(
-      range(
-        MonitorStepSecurityEventsMonitorUtil.toQuery(
-          {
-            ...MonitorStepSecurityEventsMonitorUtil.getDefault(),
-            lastXSecondsOfEvents: 60,
-          },
-          END,
-        ).time,
+      MonitorStepSecurityEventsMonitorUtil.toQuery(
+        {
+          ...MonitorStepSecurityEventsMonitorUtil.getDefault(),
+          lastXSecondsOfEvents: 60,
+        },
+        END,
       ),
-    ).toEqual([END.getTime() - MINUTE, END.getTime()]);
+    ).toHaveProperty(SECURITY_EVENT_ARRIVAL_QUERY_KEY, {
+      arrivedAfter: new Date(END.getTime() - MINUTE).toISOString(),
+      arrivedUntil: END.toISOString(),
+    });
   });
 
   test("without an end every lookback still ends now", () => {

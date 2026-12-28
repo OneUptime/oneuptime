@@ -45,6 +45,19 @@ export interface FetchNetworkThroughputParams {
  * the Proxmox / Ceph pages); only the (node, interface, direction)
  * series identity is Kubernetes-specific.
  */
+/*
+ * What a network counter's rate is taken on (computeNetworkRate): a node's
+ * interface, for one direction. The reads group by these keys alone
+ * (#12428, #12507), so each row carries them and not its series' whole
+ * attribute map, and a node whose map changed is still one series.
+ */
+export const NETWORK_SERIES_KEYS: Array<string> = [
+  "resource.k8s.node.name",
+  "interface",
+  "network.interface",
+  "direction",
+];
+
 export const computeNetworkRate: (
   result: AggregatedResult,
   direction: NetworkDirection,
@@ -109,7 +122,7 @@ export const fetchNetworkThroughput: (
       time: SortOrder.Descending,
     },
   };
-  aggregateBy.groupBy = { attributes: true };
+  aggregateBy.groupByAttributeKeys = NETWORK_SERIES_KEYS;
 
   const result: AggregatedResult = await AnalyticsModelAPI.aggregate<Metric>({
     modelType: Metric,

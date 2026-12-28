@@ -36,7 +36,7 @@ import {
  */
 
 const SITE_ID: string =
-  "/subscriptions/d6252cc9-f01c-428b-924d-9896199f9a13/resourceGroups/rg-monitoring/providers/Microsoft.Web/sites/azure-monitor-collector-northcentralus";
+  "/subscriptions/8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57/resourceGroups/rg-monitoring/providers/Microsoft.Web/sites/azure-monitor-collector-northcentralus";
 
 // Two instances as WEBSITE_INSTANCE_ID names them: 64 hexadecimal characters.
 const INSTANCE_A: string =

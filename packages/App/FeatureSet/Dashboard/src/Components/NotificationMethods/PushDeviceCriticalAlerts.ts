@@ -43,7 +43,10 @@ export function getPushDevicePlatform(deviceType: unknown): PushDevicePlatform {
     return PushDevicePlatform.IOS;
   }
 
-  if (deviceType === PushDeviceType.Android) {
+  if (
+    deviceType === PushDeviceType.Android ||
+    deviceType === PushDeviceType.UnifiedPush
+  ) {
     return PushDevicePlatform.Android;
   }
 
@@ -163,7 +166,7 @@ export const MOBILE_APP_LABELS: {
   settingsTab: "Settings",
   notificationsSection: "Notifications",
   criticalAlertsSwitch: "Critical On-Call Alerts",
-  alarmSoundRow: "Alarm sound",
+  alarmSoundRow: "Alarm Sound",
 };
 
 /*

@@ -1,6 +1,6 @@
 # Host
 
-Aggiungi una macchina Linux, Windows o macOS a OneUptime con un solo comando. Il comando installa l'OpenTelemetry Collector sull'host, e OneUptime invia al collector la sua configurazione e la tiene aggiornata: nessun `config.yaml` da scrivere, copiare su ogni host o tenere allineato. Per cambiare ciò che raccolgono i tuoi host, modifica una configurazione del collector una volta sola, e ogni host a cui si applica riceve la modifica entro un minuto.
+Aggiungi una macchina Linux, Windows o macOS a OneUptime con un solo comando. Il comando installa l'OpenTelemetry Collector sull'host, e OneUptime invia al collector la sua configurazione e la tiene aggiornata: nessun `config.yaml` da scrivere, copiare su ogni host o tenere allineato. Per cambiare ciò che raccolgono i tuoi host, modifica una configurazione del collector una volta sola, e ogni host a cui si applica riceve la modifica entro due minuti.
 
 :::cards
 - [Aggiungere un host](#aggiungere-un-host): Un comando su Linux, Windows o macOS.
@@ -17,13 +17,13 @@ Il comando installa due programmi dalle release dell'OpenTelemetry Collector, ci
 ```mermaid title="Un comando, poi OneUptime tiene configurato l'host"
 flowchart TB
     command["Il comando di installazione<br/>sull'host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"chiede la sua configurazione<br/>ogni 30 secondi"| oneuptime["OneUptime"]
+    supervisor -->|"chiede la sua configurazione<br/>ogni 2 minuti"| oneuptime["OneUptime"]
     oneuptime -->|"la configurazione<br/>che esegue l'host"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP su HTTPS"| oneuptime
 ```
 
-Il supervisore chiede a OneUptime la configurazione dell'host circa ogni 30 secondi, con la tua chiave di acquisizione, e segnala quale configurazione esegue l'host e se si è avviata. L'host viene registrato in **Host** alla prima connessione del supervisore, con il nome della macchina, e le sue pagine si riempiono man mano che arrivano metriche e log.
+Il supervisore chiede a OneUptime la configurazione dell'host circa ogni 2 minuti, con la tua chiave di acquisizione, e segnala quale configurazione esegue l'host e se si è avviata. L'host viene registrato in **Host** alla prima connessione del supervisore, con il nome della macchina, e le sue pagine si riempiono man mano che arrivano metriche e log.
 
 Ogni host esegue una configurazione, scelta in questo ordine:
 
@@ -33,7 +33,7 @@ Ogni host esegue una configurazione, scelta in questo ordine:
 | La prima delle **Configurazioni del collector** che si applica a lui | Una configurazione si applica quando è per il sistema dell'host e, se nomina etichette, l'host ne ha una. |
 | La predefinita di OneUptime per il suo sistema | Nessuna configurazione si applica. |
 
-La predefinita di OneUptime legge CPU, memoria, dischi, file system, rete e processi su ogni sistema; il journal e le unità systemd su Linux, dove l'host li ha; i log eventi System, Application e Security, i log di Sysmon, Microsoft Defender e PowerShell dove l'host li ha, e i servizi Windows su Windows; e i log di installazione e Wi-Fi in `/var/log` su macOS. Esclude i file system pieni per progettazione, come i pacchetti snap e il `/dev` di macOS, così non tengono mai attivo il modello High Filesystem Usage. Segue le release di OneUptime, quindi un host con la predefinita riceve i miglioramenti che OneUptime vi apporta.
+La predefinita di OneUptime legge CPU, memoria, dischi, file system, rete e processi su ogni sistema; il journal e le unità systemd su Linux, dove l'host li ha; i log eventi System, Application e Security, i log di Sysmon, Microsoft Defender e PowerShell dove l'host li ha, e i servizi Windows su Windows; e i log di installazione e Wi-Fi in `/var/log` su macOS. Su un controller di dominio legge anche i log eventi e i numeri della directory. Esclude i file system pieni per progettazione, come i pacchetti snap e il `/dev` di macOS, così non tengono mai attivo il modello High Filesystem Usage. Segue le release di OneUptime, quindi un host con la predefinita riceve i miglioramenti che OneUptime vi apporta.
 
 ## Prima di iniziare
 
@@ -47,7 +47,7 @@ La predefinita di OneUptime legge CPU, memoria, dischi, file system, rete e proc
 :::steps
 ### Apri Aggiungi host
 
-Apri **Prodotti → Infrastruttura → Host** e seleziona **Aggiungi host**. Scegli cosa esegue l'host: Linux, Windows o macOS. I nodi di un cluster Kubernetes sono invece monitorati dal [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Apri **Prodotti → Infrastruttura → Host** e seleziona **Aggiungi host**. Scegli cosa esegue l'host: Linux, Windows o macOS. I nodi di un cluster Kubernetes sono invece monitorati dal [Kubernetes Agent](/docs/telemetry/kubernetes-agent). I chioschi Android, i terminali POS e i palmari usano l'[Agent Android](/docs/telemetry/android-agent).
 
 ### Scegli una chiave di acquisizione
 
@@ -76,7 +76,7 @@ Ogni istanza di OneUptime serve i propri programmi di installazione, quindi un'i
 
 ### Attendi l'host
 
-L'ultimo passaggio della finestra di dialogo indica quando l'host si connette, con un link all'host. Nell'elenco appare come **In avvio** finché non arrivano le sue prime metriche, di solito entro un minuto, poi con la sua integrità, **Integro** quando nulla va controllato, e il collector **In esecuzione**. La pagina **Topologia** dell'host disegna su un'unica mappa ciò che gira su di esso, ciò che lo chiama e ciò che chiama: vedi [Topologia](/docs/telemetry/topology#aprire-la-mappa-di-una-risorsa).
+L'ultimo passaggio della finestra di dialogo segue l'host: indica quando l'host si connette e quando arrivano i suoi primi dati, di solito entro un minuto, con un link all'host. Se il collector dell'host segnala un problema, come una configurazione che non si è avviata, il passaggio dice qual è, con un link alla pagina **Collector** dell'host. Se dopo qualche minuto l'host non si è connesso o non ha inviato dati, il passaggio indica cosa controllare, con il comando che legge il log del collector sull'host. Nell'elenco appare come **In avvio** finché non arrivano le sue prime metriche, poi con la sua integrità, **Integro** quando nulla va controllato, e il collector **In esecuzione**. La pagina **Topologia** dell'host disegna su un'unica mappa ciò che gira su di esso, ciò che lo chiama e ciò che chiama: vedi [Topologia](/docs/telemetry/topology#aprire-la-mappa-di-una-risorsa).
 :::
 
 ## Cosa conta come host
@@ -100,7 +100,7 @@ Sotto, lo **Stato** di ogni host dice in una parola come sta, con il motivo sott
 | **Integro** | Segnala, e nulla va controllato. |
 | **Degradato** | Qualcosa va controllato: un filesystem o i suoi inode pieni oltre l'85%, la memoria usata oltre il 90%, lo swap usato oltre l'80%, un carico medio a 15 minuti oltre il doppio dei suoi core, un'unità systemd non riuscita o una configurazione del collector che non si è avviata. |
 | **Non integro** | Qualcosa è critico: un filesystem o i suoi inode pieni oltre il 95%, o la memoria usata oltre il 95%. |
-| **Non segnala** | Non arriva nulla da 15 minuti. Le sue ultime letture non sono più valide, quindi la sua riga non mostra numeri e dice quando ha segnalato l'ultima volta. |
+| **Non segnala** | Non arriva nulla da 15 minuti, oppure mancano due letture di seguito se una sonda lo legge meno spesso di ogni 5 minuti. Le sue ultime letture non sono più valide, quindi la sua riga non mostra numeri e dice quando ha segnalato l'ultima volta. |
 | **In avvio** | Il suo collector si è registrato negli ultimi dieci minuti e le prime metriche stanno arrivando. Un host che dopo non ha inviato nulla mostra **Ancora nessun dato**. |
 | **Segnala** | Segnala, ma non invia nessuna delle letture che queste regole valutano, come un host il cui collector è stato configurato senza `hostmetrics`. |
 
@@ -144,10 +144,14 @@ Nella pagina della configurazione, seleziona **Modifica configurazione**, cambia
 
 ### Guardala raggiungere gli host
 
-Ogni modifica salvata è una nuova versione, e gli host a cui si applica la ricevono entro un minuto. La scheda **Host** della configurazione mostra ogni host, lo stato del suo collector e la versione che esegue.
+Ogni modifica salvata è una nuova versione, e gli host a cui si applica la ricevono entro due minuti. La scheda **Host** della configurazione mostra ogni host, lo stato del suo collector e la versione che esegue.
 :::
 
 Un host esegue la prima configurazione dell'elenco che si applica a lui: trascina le righe in **Configurazioni del collector** per cambiare l'ordine. Metti prima le configurazioni più mirate, come una per i server web con `env:production`, e dopo quelle generali, come una per ogni host Linux. Ogni riga dice quanti host eseguono la configurazione e su quanti non è riuscita. La scheda **Configurazioni predefinite di OneUptime** sotto l'elenco mostra cosa esegue un host quando nessuna configurazione si applica, e quanti host la eseguono. Per cambiarlo per un sistema, seleziona **Visualizza configurazione** sulla sua predefinita, poi **Crea una configurazione da questa**.
+
+La predefinita di OneUptime per Windows legge dal log eventi Security solo gli eventi che legge [Eventi di sicurezza](/docs/telemetry/security-events): accessi e disconnessioni, processi avviati, modifiche ad account, gruppi, servizi, attività pianificate e criteri di controllo, e la cancellazione del log. Da un controller di dominio legge anche le modifiche ai criteri di gruppo, alle relazioni di trust e ai criteri delle password, le copie degli hash delle password del dominio e i ticket Kerberos in RC4, che si possono decifrare. Gli accessi di rete e di servizio e tutti gli altri ticket Kerberos, la maggior parte del log di un controller di dominio o di un file server, restano sull'host. Per inviare l'intero log, crea una configurazione dalla predefinita di Windows e, nel suo ricevitore `windows_event_log/security`, metti `channel: Security` al posto della `query` e degli `operators`: il ricevitore accetta un canale o una query, non entrambi.
+
+Da un controller di dominio la predefinita di OneUptime per Windows invia anche gli errori e gli avvisi dei log eventi Directory Service, DFS Replication e DNS Server, ciascuno con il suo log e il suo ID evento negli attributi `winlog.channel` e `winlog.event_id`, e cinque numeri della directory: le sessioni LDAP, i bind e le ricerche al secondo, la durata dell'ultimo bind riuscito e le operazioni di replica in attesa. Gli altri host Windows inviano quelli dei tre log che hanno, come quello di un server DNS. Un host che non ne ha nessuno non invia nulla di più, e il log del suo collector nomina all'avvio quelli che mancano. La tua configurazione del collector resta com'è: per aggiungerli, copia i quattro ricevitori da **Visualizza configurazione** della predefinita di Windows e nominali nelle pipeline della configurazione. La guida [Active Directory](/docs/telemetry/active-directory) ne fa una dashboard, avvisi e regole di sicurezza.
 
 ### Versioni e ripristino
 
@@ -213,11 +217,13 @@ Esegui di nuovo il comando per cambiare una di queste opzioni, o per passare a u
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Dove si trova OneUptime. |
 | `--key KEY` | `-Key KEY` | Una chiave di acquisizione della telemetria del tuo progetto. |
+| `--host-name NAME` | `-HostName NAME` | Quale host di OneUptime è la macchina, indicato con il **Nome host (host.name)** di quell'host, comunque si chiami la macchina. Il comando nella pagina **Collector** di un host la contiene già. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Etichetta l'host. Ripetila per altre etichette; su Windows, elencale separate da virgole. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Dà al collector una variabile d'ambiente, per le configurazioni che leggono `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | La release del collector da installare, 0.165.0 per impostazione predefinita. |
+| `--version VERSION` | `-Version VERSION` | La release del collector da installare, 0.167.0 per impostazione predefinita. |
 | `--download-url URL` | `-DownloadUrl URL` | Scarica le release da un mirror con la stessa struttura di cartelle di GitHub. |
 | `--proxy URL` | `-Proxy URL` | Fa passare i download e tutto il traffico del collector per un proxy HTTP. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | La memoria massima che il collector può usare, in MiB: 1024 per impostazione predefinita, almeno 512, oppure 0 per nessun limite. Su Linux il collector viene riavviato se ne usa di più. |
 | `--replace-existing` | `-ReplaceExisting` | Arresta e disattiva un collector installato a mano. |
 | `--uninstall` | `-Uninstall` | Rimuove il collector e tutto ciò che il comando ha installato. |
 
@@ -254,6 +260,10 @@ HTTP `404`: l'indirizzo a cui il collector chiede la sua configurazione, il tuo 
 Controlla che l'host raggiunga il tuo URL di OneUptime tramite HTTPS, poi leggi il log del collector con il comando per il suo sistema in [Controllare il collector di un host](#controllare-il-collector-di-un-host).
 :::
 
+:::details L'host si connette, ma non arrivano dati
+Il collector si connette al tuo URL di OneUptime seguito da `/telemetry/opamp/v1`, ma invia i suoi dati al tuo URL di OneUptime seguito da `/otlp`. Se tra l'host e OneUptime c'è un proxy, un firewall o un load balancer, deve lasciar passare anche `/otlp`. Il log del collector dice cosa non è riuscito a inviare: vedi [Controllare il collector di un host](#controllare-il-collector-di-un-host).
+:::
+
 :::details L'host dice che la sua configurazione non è riuscita
 La sua pagina **Collector** mostra perché la configurazione non si è avviata. L'host continua a eseguire l'ultima configurazione funzionante e riceve di nuovo quella non riuscita quando la configurazione cambia o quando selezioni **Riprova**.
 :::
@@ -263,14 +273,16 @@ OneUptime non ha notizie dal supervisore dell'host da più di 15 minuti. Control
 :::
 
 :::details CPU, memoria o disco di un host mostrano un trattino
-OneUptime preferisce non mostrare alcun numero piuttosto che uno vecchio: l'host non segnala da 15 minuti, oppure il suo collector non invia `hostmetrics`. Un collector configurato da voi ha bisogno del receiver `hostmetrics` con i suoi scraper `cpu`, `memory` e `filesystem`, come in [Collector OpenTelemetry per host](/docs/telemetry/host-otel-collector).
+OneUptime preferisce non mostrare alcun numero piuttosto che uno vecchio: l'host è nello stato **Non segnala**, oppure il suo collector non invia `hostmetrics`. Un collector configurato da voi ha bisogno del receiver `hostmetrics` con i suoi scraper `cpu`, `memory` e `filesystem`, come in [Collector OpenTelemetry per host](/docs/telemetry/host-otel-collector).
 :::
 
 ## Passi successivi
 
 :::cards
+- [Host senza agent](/docs/telemetry/hosts-agentless): Monitora host Linux, Windows, SNMP o BMC bare-metal da una sonda senza installare alcun agent.
 - [OpenTelemetry Collector per host](/docs/telemetry/host-otel-collector): Installa il collector e scrivi tu la sua configurazione.
 - [Monitor degli host](/docs/monitor/host-monitor): Ricevi avvisi su ciò che segnalano i tuoi host.
 - [Chiavi di acquisizione](/docs/telemetry/ingestion-keys): Crea, limita e ruota le chiavi con cui inviano gli host.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Monitora i nodi e i workload di un cluster.
+- [Agent Android](/docs/telemetry/android-agent): Monitora chioschi Android, terminali POS e palmari tramite il tuo gestore di dispositivi.
 :::

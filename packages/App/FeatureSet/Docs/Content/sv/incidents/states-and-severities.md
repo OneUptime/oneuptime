@@ -69,10 +69,11 @@ Tre tillstånd skapas med projektet, i den här ordningen. Skapandet är idempot
 | `isAcknowledgedState` | Markerar projektets bekräftade tillstånd: det som **Bekräfta** flyttar en incident till och som nyckeltalsrutan för bekräftelse är uppkallad efter. En incident i det, i ett senare tillstånd, eller löst, är bekräftad — **Bekräfta** erbjuds inte längre för den, jouren slutar larma för den, och dess SLA markeras som besvarad. |
 | `isResolvedState`     | Markerar projektets lösta tillstånd: det som **Lös** flyttar en incident till och som nyckeltalsrutan för lösning visar. En incident i det, eller i ett senare tillstånd, är löst — den försvinner från **Aktiva incidenter** och från den aktiva delen av en statussida, och dess SLA markeras som löst. |
 
-Bara ett tillstånd per projekt förväntas ha varje flagga — uppslagen hämtar det första i ordningen. De tre tillstånden med flaggor har märket **Inbyggd** på inställningssidan; håll muspekaren över det (eller tabba till det) för att läsa vad OneUptime gör med tillståndet. De kan byta namn och färg och dras, men:
+Ett projekt har ett tillstånd med varje flagga. De tre tillstånden med flaggor har märket **Inbyggd** på inställningssidan; håll muspekaren över det (eller tabba till det) för att läsa vad OneUptime gör med tillståndet. De kan byta namn och färg och dras, men:
 
 - **De behåller sin ordning.** Skapandetillståndet kommer före det bekräftade, och det bekräftade före det lösta. En dragning som skulle bryta det — **Löst** ovanför **Bekräftad** till exempel — avvisas, raderna går tillbaka, och sidan säger varför.
 - **De kan inte tas bort.** Deras **Ta bort** finns kvar i radens meny, låst, med orsaken. En massborttagning hoppar över dem och nämner dem som inte borttagna. API:t vägrar också att ta bort ett projekts sista skapande-, bekräftade eller lösta tillstånd.
+- **De behåller sin flagga, och inget annat tillstånd får den.** En ändring som skickas genom API:t, Terraform eller ett arbetsflöde och som skulle ta bort flaggan, eller även ge den till ett annat tillstånd, avvisas med orsaken: byt i stället namn på tillståndet med flaggan. I ett projekt som sedan tidigare har två tillstånd med samma flagga gäller det första i ordningen. Båda kan fortfarande byta namn och färg och flyttas, och flaggan kan tas bort från ett av dem.
 
 Eftersom gränssnittet läser tillståndsnamn dynamiskt ändrar ett namnbyte det du ser överallt — nyckeltalsrutorna (**Bekräftad efter** och **Löst efter** med de förskapade namnen), bekräftelsen **Markera incident som …** för ett eget tillstånd och märket i listan över incidenter följer alla namnet som du gav raden.
 
@@ -81,7 +82,7 @@ Eftersom gränssnittet läser tillståndsnamn dynamiskt ändrar ett namnbyte det
 Varje ny incident börjar i ditt skapandetillstånd och väntar där på att bekräftas. När du deklarerar en själv är det oftast du som tar hand om den: du blir dess Incidentansvarig när du deklarerar den, och att bekräfta den är bara ett klick till. Ett projekt kan i stället låta de incidenterna börja som bekräftade.
 
 :::steps
-1. Öppna **Incidenter → Inställningar → Incidentstatus** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Öppna **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentstatus** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Slå på **Starta manuellt rapporterade incidenter som bekräftade** under listan över tillstånd. Det sparas så snart du slår om reglaget.
 :::
 
@@ -105,7 +106,7 @@ Ett tillstånd som du lägger till är ett steg i din insats som de tre förskap
 :::steps
 ### Öppna listan över tillstånd
 
-Gå till **Incidenter → Inställningar → Incidentstatus**. Kortet **Incidentstatusar** visar dina tillstånd i deras ordning, en rad var: ett grepp att dra det i, dess färg och namn, vad en incident i det **Räknas som**, och dess beskrivning. Meningen under titeln säger det rakt ut: incidenter rör sig bara nedåt i den här listan.
+Gå till **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentstatus**. Kortet **Incidentstatusar** visar dina tillstånd i deras ordning, en rad var: ett grepp att dra det i, dess färg och namn, vad en incident i det **Räknas som**, och dess beskrivning. Meningen under titeln säger det rakt ut: incidenter rör sig bara nedåt i den här listan.
 
 ### Skapa tillståndet
 
@@ -135,22 +136,25 @@ Du kan inte sätta de tre flaggorna från det här formuläret — de hör till 
 > [!TIP]
 > En vanlig form är ett lindringssteg mellan det bekräftade och det lösta tillståndet — skapa "Mitigated", så hamnar det precis ovanför **Löst**, efter **Bekräftad**, och räknas som bekräftat. För ett triagesteg innan någon har bekräftat incidenten drar du det ovanför **Bekräftad**.
 
+> [!NOTE]
+> På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra incidentstatusar och allvarlighetsgrader. Alla planer kan läsa dem, använda dem och ta bort dem som du har lagt till.
+
 ## Ordningen är en verklig begränsning, inte en visningspreferens
 
 Ordningen upprätthålls när en tillståndsändring skrivs, inte bara när listan ritas. En och samma regel gäller för varje tillståndsändring av en incident, ett larm, en incident- eller larmepisod och en underhållshändelse, vem som än gör den — instrumentpanelen, Slack, Microsoft Teams, API:t, Terraform, ett arbetsflöde eller OneUptime själv — och oavsett om den skickas som en rad på postens tillståndstidslinje eller som en uppdatering av dess aktuella tillstånd:
 
 - **Övergångar bakåt avvisas.** Att flytta en incident till ett tillstånd som står tidigare i ordningen än dess nuvarande misslyckas med ett fel som nämner båda tillstånden: "Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states." En episod är bunden av samma regel som incidenterna den grupperar, med ett eget felmeddelande ("Episode cannot transition to …"), så en löst episod flyttas inte tillbaka till ett tidigare tillstånd — och inte heller, genom den, dess incidenter. En uppdatering som skulle flytta en post bakåt avvisas innan något sparas.
 - **Att välja det aktuella tillståndet igen avvisas.** Att sätta en incident i det tillstånd den redan är i misslyckas med "Incident state cannot be same as previous state."
-- **En bakåtdaterad rad kan inte upprepa sin granne.** Att infoga en tidslinjerad vars tillstånd är samma som raden efter den avvisas också.
+- **En bakåtdaterad rad måste passa mellan sina grannar.** Att infoga en tidslinjerad avvisas också när raden efter den har samma tillstånd, eller ett som ligger tidigare i ordningen. Ett tillstånd som redan var över när du lägger till det hör bara till historiken: ägare och statussideprenumeranter meddelas inte om det, och flödet och kanalerna säger att det lades till i historiken, och från när till när det gällde.
 - **Rubrikens knappar följer de flaggade tillståndens plats i ordningen.** **Bekräfta** och **Lös** erbjuds utifrån var det aktuella tillståndet står i den sorterade listan. Ett eget tillstånd som är placerat *efter* det lösta tillståndet visar aldrig en knapp **Lös**, eftersom en incident i det redan räknas som löst. Rubrikens tillståndsmeny och formuläret för tillståndsändring i Slack och Microsoft Teams erbjuder bara tillstånden efter det aktuella; för en post i listans sista tillstånd säger Slack och Teams "There is no later state to move this incident to." i stället för att öppna ett tomt formulär.
 
 Så när du lägger till ett tillstånd, placera det där en incident verkligen skulle passera det. Att ordna det fel ser inte bara konstigt ut — det gör övergångar omöjliga. Att flytta ett tillstånd längre ner ändrar vad incidenterna som redan är i det räknas som, i samma ögonblick som du släpper det.
 
-En episod flyttar bara sina incidenter dit de kan gå. När en episod byter tillstånd flyttas var och en av dess incidenter med bara om incidentens egen ordning tillåter flytten: En incident som redan är i det tillståndet, eller förbi det — löst på egen hand, eller i ett eget tillstånd efter det lösta tillståndet — stannar där den är.
+En episod flyttar bara sina incidenter dit de kan gå. När en episod byter tillstånd flyttas var och en av dess incidenter med bara om incidentens egen ordning tillåter flytten: En incident som redan är i det tillståndet, eller förbi det — löst på egen hand, eller i ett eget tillstånd efter det lösta tillståndet — stannar där den är. Varje incidents flytt står i incidentens egen tidslinje och flöde. I Slack och Microsoft Teams säger episodens egen tillståndsändring hur många av dess incidenter som flyttades med: ett meddelande, inte ett per incident. En incident med en egen kanal får också veta om flytten där, som när den flyttas ensam. En kanal som dina incidentregler publicerar i och som inte hör om episoden får veta om incidenterna den flyttade en gång, i ett meddelande som nämner dem.
 
 En flytt går uppåt i listan igen: en grupperingsregels återöppning. En regel som är inställd på att öppna nyligen lösta episoder igen öppnar en löst episod igen när en matchande incident kommer inom dess tidsfönster, och flyttar episoden tillbaka till ditt skapandetillstånd. Det är OneUptimes egen flytt — inget du skickar kan be om den — och den öppnar inte episodens incidenter igen.
 
-För att rätta ett tillstånd som satts av misstag tar du bort dess rad på sidan med postens tillståndstidslinje (se [Tillståndstidslinjen](#tillståndstidslinjen)). Posten går tillbaka till tillståndet i dess senaste återstående rad; en episod där du tar bort raden som löste den är öppen igen, och dess lösningstid rensas.
+För att rätta ett tillstånd som satts av misstag tar du bort dess rad på sidan med postens tillståndstidslinje (se [Tillståndstidslinjen](#tillståndstidslinjen)). Posten går tillbaka till tillståndet i dess senaste återstående rad; en episod där du tar bort raden som löste den är öppen igen, och dess lösningstid rensas. Är posten då inte längre bekräftad fortsätter larmningen där den stannade: varje jourpolicy larmar sin nästa nivå, och personer vars regler fortfarande har något att skicka får det.
 
 Via API:t och Terraform är ordningen kolumnen `order`: lägre tal kommer först. Ett tillstånd som skapas utan hamnar precis ovanför det lösta tillståndet. Ett tal du skriver behålls som det skrevs och flyttar inget annat tillstånd, så ett tillstånd som hanteras av Terraform läser tillbaka talet det fick; av två tillstånd med samma tal visas det äldsta först. De inbyggda tillstånden behåller ändå sin ordning: en skrivning som skulle ge två av dem samma tal eller rubba deras ordning nekas.
 
@@ -168,18 +172,18 @@ Allvarlighetsgraden är obligatorisk när du deklarerar en incident, och den är
 
 ## Redigera allvarlighetsgrader
 
-Gå till **Incidenter → Inställningar → Incidentallvar**. Samma form som tillståndssidan — en rad per allvarlighetsgrad, den allvarligaste först, dra en rad för att ändra dess rang, **Skapa Incidentallvar** lägger till en sist (den minst allvarliga), med **Namn**, **Beskrivning** och **Färg** på formuläret, färgen redan vald som på tillståndsformuläret.
+Gå till **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentallvar**. Samma form som tillståndssidan — en rad per allvarlighetsgrad, den allvarligaste först, dra en rad för att ändra dess rang, **Skapa Incidentallvar** lägger till en sist (den minst allvarliga), med **Namn**, **Beskrivning** och **Färg** på formuläret, färgen redan vald som på tillståndsformuläret.
 
 Rangen spelar roll överallt där OneUptime jämför allvarlighetsgrader: en episod tar allvarlighetsgraden från sin allvarligaste incident, och Critical och Warning i en rekommendation för en monitor motsvarar din första och andra allvarlighetsgrad.
 
 Två skillnader mot tillstånd:
 
-- **Det finns inget skydd mot borttagning.** Vilken allvarlighetsgrad som helst kan tas bort, även de tre förskapade.
+- **Ingen är inbyggd.** Vilken allvarlighetsgrad som helst kan tas bort, även de tre förskapade, när ingen incident och ingen episod har den längre: se [Arkivera en status eller allvarlighetsgrad](#arkivera-en-status-eller-allvarlighetsgrad).
 - **Det finns inga flaggor att ärva och inget "Räknas som".** En ny allvarlighetsgrad beter sig exakt som de förskapade — den är en etikett med en färg och en rang.
 
 Där allvarlighetsgraden gör mer än att beskriva: under **Incidenter → Regler → Jourregler** är en regels fält **Allvarlighetsgrader för incidenter** ett matchningskriterium. Att ange **Kritisk incident** där är hur "larma databasteamet vid allt kritiskt" uttrycks — jourpolicyn sitter på regeln, inte på allvarlighetsgraden.
 
-**Att ändra en incidents allvarlighetsgrad** — under **Redigera** på incidentens kort **Incidentdetaljer**, via API:t eller Terraform (`incidentSeverityId`), med ett arbetsflöde eller med AI-verktygen — gör samma fyra saker oavsett hur det skickas: incidentens flöde får en post **Incident updated** som nämner den nya allvarlighetsgraden, incidentens SLA-tidsgränser räknas om, dess påminnelseregel matchas igen, och incidentmätvärdena räknar en ändring av allvarlighetsgrad. Att spara den allvarlighetsgrad som incidenten redan har gör ingen av dem, så redigerar du bara titeln på en incident förblir dess SLA-tidsgränser, påminnelser och antal ändringar av allvarlighetsgrad som de var. Ett larms allvarlighetsgrad fungerar på samma sätt för dess flödespost och dess påminnelser.
+**Att ändra en incidents allvarlighetsgrad** — under **Redigera** på incidentens kort **Incidentdetaljer**, via API:t eller Terraform (`incidentSeverityId`), med ett arbetsflöde eller med AI-verktygen — gör samma fyra saker oavsett hur det skickas: incidentens flöde får en post **Incident updated** som nämner den nya allvarlighetsgraden, incidentens SLA-tidsgränser och SLA-status räknas om, dess påminnelseregel matchas igen, och incidentmätvärdena räknar en ändring av allvarlighetsgrad. Att spara den allvarlighetsgrad som incidenten redan har gör ingen av dem, så redigerar du bara titeln på en incident förblir dess SLA-tidsgränser, påminnelser och antal ändringar av allvarlighetsgrad som de var. Ett larms allvarlighetsgrad fungerar på samma sätt för dess flödespost och dess påminnelser.
 
 ## Arkivera en status eller allvarlighetsgrad
 
@@ -214,7 +218,7 @@ Var och en av dem skriver en tidslinjerad. En tillståndsändring gör också n�
 
 En incident är bekräftad från det ögonblick den går in i ditt bekräftade tillstånd, i ett senare tillstånd — ett tillstånd **Mitigated** eller **Investigating** som du har placerat under **Bekräftad** — eller i ett löst tillstånd, vilket av de fem sätten ovan som än flyttar den. Kolumnen **Räknas som** på inställningssidan för tillstånd visar vilka tillstånd det är. När den är bekräftad:
 
-- **Bekräfta erbjuds inte längre.** Inte i incidentens rubrik, inte i mobilappen (dess knapp och dess svepning), inte i Slack eller Microsoft Teams och inte via `acknowledge_incident` på OneUptime MCP-servern. Att bekräfta den ändå — från en larmsida, Slack eller Teams — avvisas med "Incident is already acknowledged." (eller "Incident is already resolved."), i stället för att flytta den uppåt i listan igen.
+- **Bekräfta erbjuds inte längre.** Inte i incidentens rubrik, inte i mobilappen (dess knapp och dess svepning), inte i Slack eller Microsoft Teams och inte via `acknowledge_incident` på OneUptime MCP-servern. Att bekräfta den ändå — från en larmsida, Slack eller Teams — flyttar den inte uppåt i listan igen: svaret säger vem som kom först och när, till exempel "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **Jouren slutar larma för den.** En jourhavande som bekräftar sitt larm efter att en kollega har bekräftat incidenten, eller flyttat den vidare, får sitt larm bekräftat, och incidenten stannar där den är.
 - **SLA:n markeras som besvarad** vid den första sådana flytten; att gå vidare genom senare tillstånd behåller den tidpunkten.
 - **Tiden till bekräftelse löper till den första flytten** — nyckeltalsrutan på incidentens **Översikt**, mätvärdet **Time to Acknowledge**, en mätning som slutar när **Incidenten bekräftas**, och MTTA i sammanfattningarna i Slack och Microsoft Teams. En incident som gick direkt från **Identifierad** till **Investigating** bekräftades då; en som löstes direkt bekräftades när den löstes.
@@ -243,16 +247,16 @@ Incidentens sida **Tillståndstidslinje** i incidentens sidomeny är gransknings
 
 - **Bandet** visar varje tillstånd som ett stycke i sin färg, lika långt som incidenten var i det, så att förloppet går att läsa av med en blick. Så länge incidenten är öppen går bandet fram till **Nu**; när den är löst slutar bandet strax efter den senaste ändringen. Peka på ett stycke för att se när det började och hur länge det varade, och klicka på det för att hitta ändringen i listan. Ändringar som ligger för tätt för att skiljas åt ritas som ett randigt stycke: klicka på det, eller dra över bandet, för att zooma in, och **Återställ zoom** går tillbaka.
 - **Ovanför bandet** står varje tillstånd med den tid incidenten var i det.
-- **Under bandet** står varje ändring, senaste först, grupperad per dag och i din tidszon: när den började och slutade, hur länge den varade, vem som gjorde den och under den **Statussidans prenumeranter:** om statussidans avisering för ändringen skickades, hoppades över eller fortfarande väntar, med en länk **mer information** och — när utskicket misslyckades — en åtgärd **Försök igen**. **Försök igen** skickar tillståndsändringen igen till varje statussida som incidenten når nu, även till de prenumeranter som redan har fått den.
+- **Under bandet** står varje ändring, senaste först, grupperad per dag och i din tidszon: när den började och slutade, hur länge den varade, vem som gjorde den och under den **Statussidans prenumeranter:** om statussidans avisering för ändringen skickades, hoppades över eller fortfarande väntar, med en länk **mer information** och — när utskicket misslyckades — en åtgärd **Försök igen**. **Försök igen** skickar bara tillståndsändringen till de prenumeranter som inte har fått den än, om du inte ber om att alla prenumeranter ska få den igen.
 
 Varje ändring har två åtgärder:
 
 - **Visa orsak** — öppnar en dialog **Rotorsak** som visar den Markdown som registrerades med tillståndsändringen.
-- **Visa loggar** — öppnar en dialog som förklarar varför statusen ändrades, med en vy **Incidenttillståndslogg**.
+- **Visa loggar** — öppnar en dialog som förklarar varför statusen ändrades, med en vy **Incidenttillståndslogg**. När ändringen är mer än 90 dagar gammal visar vyn bara sammanfattningen av kontrollen bakom den, om inte en server i egen drift behåller kontroller i sin helhet längre: se [Datalagring](/docs/telemetry/data-retention).
 
 **Tidslinje** och **Tabell** i kortets rubrik växlar mellan tidslinjen och tabellen som sidan var tidigare: en rad per ändring med **Börjar den**, **Slutar den** och **Varaktighet**, filter, sparade vyer och massåtgärder. Ditt val sparas i webbläsaren, för alla statustidslinjer. Larm, episoder och underhållshändelser ritar sina tillståndstidslinjer på samma sätt. En monitors och en nätverksplats **Statustidslinje** öppnas i stället på den senaste månaden, vald som vilket annat tidsintervall som helst, med perioden före och efter ett klick bort.
 
-I instrumentpanelen kan tidslinjerader läggas till och tas bort, men inte redigeras; en incident behåller alltid minst en rad. Via API:t kan en rads `startsAt` rättas, och varje mätning som räknas fram från tidslinjen följer med.
+I instrumentpanelen kan tidslinjerader läggas till och tas bort, men inte redigeras; en incident behåller alltid minst en rad. Via API:t kan en rads `startsAt` rättas, och varje mätning som räknas fram från tidslinjen följer med. Raden före slutar då vid den nya tiden, som måste ligga mellan början på raden före och början på raden efter. En rads tillstånd kan också rättas, till ett som passar mellan tillstånden på raden före och raden efter. Den senaste raden behåller sitt tillstånd, eftersom incidenten är i det: ta bort den raden i stället.
 
 > [!WARNING]
 > Att ta bort fel rad skriver om incidentens historik, så använd det som ett verktyg för rättelser och inte som en vana för städning.
@@ -264,6 +268,8 @@ I instrumentpanelen kan tidslinjerader läggas till och tas bort, men inte redig
 Posten i sidomenyn har ett rött märke med en räknare som använder samma fråga, så märket och listan är alltid överens. Finns det inget att se, säger sidan det.
 
 Den praktiska följden: ett eget tillstånd som du lägger till ovanför det lösta tillståndet håller incidenter kvar i den här listan — "Mitigated" är inte "klart" — och ett som du placerar efter det tar ut dem, som det lösta tillståndet gör. Larm och episoder följer samma regel med sina egna tillstånd, och räknarna i sidomenyn, påminnelserna, statussidorna och mobilappen läser alla den.
+
+**Alla projekt**, överst i den här listan när du tillhör mer än ett projekt, öppnar den för alla projekt du tillhör på en gång, med varje incidents projekt bredvid. Aviseringsklockan och **Aktiva incidenter** i kommandopaletten öppnar den också. Varje projekts incidenter följer projektets egna tillstånd, varje incident öppnas i sitt eget projekt, och du ser det du kunde se i det projektet: ingenting från ett projekt där din roll inte får läsa incidenter, eller som kräver enkel inloggning tills du loggar in med den, och en privat incident bara om den ägs av dig eller ett av dina team. **Inte bekräftad** begränsar listan till de incidenter som fortfarande är i sitt projekts skapandetillstånd. Det är dem klockan räknar, och den öppnar listan på dem.
 
 ## Meddela statussidans prenumeranter om en tillståndsändring
 
@@ -286,6 +292,7 @@ Avisering begärs per tidslinjerad med **Meddela statussideprenumeranter** (`sho
 **Raden i kön hoppas sedan över när något av detta gäller:**
 
 - **Det nya tillståndet är skapandetillståndet.** Prenumeranterna meddelades redan när incidenten deklarerades, så den första tidslinjeraden skickar medvetet inte ett andra meddelande.
+- **Tillståndet var redan över när det lades till.** En bakåtdaterad rad med en senare efter sig rättar bara historiken: incidenten är i ett annat tillstånd.
 - **Incidenten har inga monitorer kopplade.** Utan resurser finns ingen statussida att koppla incidenten till.
 - **Incidenten är inte synlig på statussidan** (`isVisibleOnStatusPage` är avstängd).
 - **Statussidan har stängt av incidenter** (`showIncidentsOnStatusPage` är avstängd). Det här gäller per statussida — andra sidor som visar samma monitor meddelas fortfarande.

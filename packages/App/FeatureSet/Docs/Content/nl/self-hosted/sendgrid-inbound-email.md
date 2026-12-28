@@ -101,14 +101,12 @@ Stel de variabelen voor inkomende e-mail in, met hetzelfde secret als in de Dest
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
-INBOUND_EMAIL_PROVIDER=SendGrid
 INBOUND_EMAIL_DOMAIN=inbound.yourdomain.com
 INBOUND_EMAIL_WEBHOOK_SECRET=replace-with-a-strong-random-secret
 ```
 @tab Kubernetes
 ```yaml title="values.yaml"
 inboundEmail:
-  provider: "SendGrid"
   domain: "inbound.yourdomain.com"
   webhookSecret: "replace-with-a-strong-random-secret"
 ```
@@ -133,7 +131,6 @@ Stuur een e-mail naar het adres van de monitor, met een onderwerp dat overeenkom
 
 | Variabele | Helm-waarde | Beschrijving | Vereist | Standaard |
 | --- | --- | --- | --- | --- |
-| `INBOUND_EMAIL_PROVIDER` | `inboundEmail.provider` | De provider voor inkomende e-mail. SendGrid is de enige. | Nee | `SendGrid` |
 | `INBOUND_EMAIL_DOMAIN` | `inboundEmail.domain` | Het subdomein dat is ingesteld voor inkomende e-mail. Inkomende e-mail staat uit tot het is ingesteld. | Ja | Leeg |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | `inboundEmail.webhookSecret` | Secret waarmee het laatste segment van de webhook-URL moet overeenkomen: `/incoming-email/sendgrid/YOUR_SECRET`. Elke e-mail wordt geweigerd zolang het leeg is of een placeholder. | Ja | Leeg |
 

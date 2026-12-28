@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | 网站、API、Ping、IP、端口、SSL 证书、NTP | 要检查的 URL、主机名或 IP 地址。需要 `monitor_destination_type`。 |
 | `monitor_destination_type` | string | 同上 | `URL`、`Hostname` 或 `IP`，取决于监视器类型接受什么：网站、API 和 SSL 证书监视器用 URL；Ping、IP、端口和 NTP 监视器用主机名或 IP 地址。 |
 | `port` | number | 端口、NTP | 要检查的 TCP 端口，例如 `443`。对于 NTP，是时间服务器响应的 UDP 端口：未设置时为 `123`。 |
+| `require_ldap_answer` | bool | 端口 | 端口接受连接后，还要求 [LDAP 应答](/docs/monitor/port-monitor#目录服务器)。 |
 | `request_type` | string | 网站、API | HTTP 方法：`GET`、`POST`、`PUT`、`DELETE`、`HEAD` 或 `PATCH`。未设置时服务器使用 `GET`。 |
 | `request_headers` | map(string) | 网站、API | 要发送的请求头：`{ "Accept" = "application/json" }`。 |
 | `request_body` | string | API | 文本形式的请求体。 |
@@ -380,7 +381,7 @@ criteria = [
 | 网站 / API | `Is Online`、`Response Time (in ms)`、`Response Status Code`、`Response Body`、`Response Header`、`Response Header Value`、`JavaScript Expression`、`Is Request Timeout` |
 | Ping / IP | `Is Online`、`Response Time (in ms)`、`Packet Loss (in %)`、`Jitter (in ms)`、`Is Request Timeout` |
 | 端口 | `Is Online`、`Response Time (in ms)`（仪表板中的总连接时间）、`Port DNS Lookup Time (in ms)`、`Port TCP Connect Time (in ms)`、`Is Request Timeout` |
-| SSL 证书 | `Is Valid Certificate`、`Is Not A Valid Certificate`、`Is Self Signed Certificate`、`Is Expired Certificate`、`Is Revoked Certificate`、`Expires In Days`、`Expires In Hours` |
+| SSL 证书 | `Is Valid Certificate`、`Is Not A Valid Certificate`、`Is Self Signed Certificate`、`Is Expired Certificate`、`Is Revoked Certificate`、`Supports Post-Quantum Key Exchange`、`Expires In Days`、`Expires In Hours` |
 | 入站请求 | `Incoming Request`、`Request Body`、`Request Header`、`Request Header Value`、`JavaScript Expression` |
 | 入站邮件 | `Email Received`、`Email Subject`、`Email From Address`、`Email To Address`、`Email Body` |
 | 服务器 | `Is Online`、`CPU Usage (in %)`、`Memory Usage (in %)`、`Disk Usage (in %)`（配合 `disk_path`）、`Server Process Name` |

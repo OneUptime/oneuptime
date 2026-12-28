@@ -3,7 +3,7 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
@@ -279,12 +279,17 @@ test.describe("Runbooks → Runners on a server that runs global Runners", () =>
       "Custom Runners",
       SWITCH_CARD,
     ]);
-    const tops: Array<number> = [];
-    for (const title of ["Global Runners", "Custom Runners", SWITCH_CARD]) {
-      const box: { y: number } | null = await card(page, title).boundingBox();
-      expect(box).not.toBeNull();
-      tops.push(box!.y);
-    }
+    const tops: Array<number> = (
+      await boxesInOneFrame(
+        ["Global Runners", "Custom Runners", SWITCH_CARD].map(
+          (title: string): Locator => {
+            return card(page, title);
+          },
+        ),
+      )
+    ).map((box: FrameBox): number => {
+      return box.y;
+    });
     expect(
       [...tops].sort((a: number, b: number) => {
         return a - b;

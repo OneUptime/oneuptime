@@ -776,7 +776,7 @@ export default function SSOLoginScreen(): React.JSX.Element {
     <AuthLayout
       title="Sign in with your team"
       compact
-      eyebrow="SINGLE SIGN-ON"
+      eyebrow="Single sign-on"
       icon="business-outline"
       description={description}
     >

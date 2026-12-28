@@ -45,7 +45,7 @@ Miljønøglen er `gcp_cloud_run|my-project|us-central1`.
 
 ## Vælg, hvordan telemetrien forlader tjenesten
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar-collector |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------- |
 | Ekstra container | Ingen | `otel-collector` i tjenesten |
 | Bedst til | Én tjeneste og Cloud Run-jobs | Flere tjenester i ét projekt, eller et SDK, der ikke kan køre en detektor |
@@ -75,7 +75,7 @@ gcloud secrets add-iam-policy-binding oneuptime-otlp-headers \
 ```
 
 Cloud Run lægger en hemmeligheds værdi uændret i variablen, og `OTEL_EXPORTER_OTLP_HEADERS` skal bruge hele parret `name=value`, så denne hemmelighed indeholder hele headeren.
-@tab Sidecar collector
+@tab Sidecar-collector
 ```bash
 printf '%s' "YOUR_TELEMETRY_INGESTION_TOKEN" | gcloud secrets create oneuptime-ingestion-token \
   --data-file=- \
@@ -127,7 +127,7 @@ gcloud run services update checkout-api --region us-central1 \
 ```
 
 Præfikset `^@^` får `gcloud` til at dele flagets liste ved `@` i stedet for `,`. Uden det deler `gcloud` `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,gcp` ved hvert komma og fejler med `Bad syntax for dict arg [host]`.
-@tab Sidecar collector
+@tab Sidecar-collector
 1. **Google Cloud console → Cloud Run → click the service → Edit & deploy new revision**.
 2. På fanen **Containers** skal du åbne din container og gå til **Variables & Secrets**. Tilføj applikationsvariablerne nedenfor.
 3. Klik på **+ Add container**. Sæt containerimagets URL til `otel/opentelemetry-collector-contrib:latest`, og tilføj under **Container command and arguments** argumentet `--config=env:OTEL_COLLECTOR_CONFIG`.
@@ -217,12 +217,15 @@ spec:
                   resourcedetection:
                     detectors: [env, gcp]
                     timeout: 5s
-                  batch: {}
                 exporters:
                   otlphttp/oneuptime:
                     endpoint: https://oneuptime.com/otlp
                     headers:
                       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+                    sending_queue:
+                      sizer: items
+                      queue_size: 100000
+                      batch: {}
                 extensions:
                   health_check:
                     endpoint: 0.0.0.0:13133
@@ -231,15 +234,15 @@ spec:
                   pipelines:
                     traces:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
                     metrics:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
                     logs:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
           startupProbe:
             httpGet:

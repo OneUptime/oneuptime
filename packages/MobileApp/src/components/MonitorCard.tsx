@@ -26,7 +26,7 @@ interface MonitorCardProps {
  * ("SSL Certificate", not the enum's key SSLCertificate, which the server
  * never sends).
  */
-function getMonitorTypeLabel(monitorType?: string): string {
+export function getMonitorTypeLabel(monitorType?: string): string {
   const labels: Record<string, string> = {
     "SSL Certificate": "SSL",
     "Incoming Request": "Incoming",

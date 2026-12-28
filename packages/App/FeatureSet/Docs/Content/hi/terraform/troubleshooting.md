@@ -27,7 +27,7 @@ Terraform ने जो संदेश दिखाया, या आपने 
 | `with the same name already exists` | उसे ऐसा नाम दें जो उसी तरह के किसी दूसरे रिकॉर्ड के पास न हो, या जिस रिकॉर्ड के पास वह नाम है उसे आयात करें: देखें [वे नाम जो किसी दूसरे रिकॉर्ड के पास पहले से हैं](#वे-नाम-जो-किसी-दूसरे-रिकॉर्ड-के-पास-पहले-से-हैं) |
 | किसी डोमेन या होस्ट नाम के लिए `already exists` | उसे ऐसा मान दें जो किसी दूसरे रिकॉर्ड के पास न हो, या जिस रिकॉर्ड के पास वह मान है उसे आयात करें: देखें [डोमेन और पहचानकर्ता जो किसी दूसरे रिकॉर्ड के पास पहले से हैं](#डोमेन-और-पहचानकर्ता-जो-किसी-दूसरे-रिकॉर्ड-के-पास-पहले-से-हैं) |
 | `Cannot import non-existent remote object` | ID और कुंजी की अनुमतियाँ जाँचें: देखें [संसाधन आयात करना](/docs/terraform/importing-resources#समस्या-निवारण) |
-| `Provider produced inconsistent result after apply` | प्रदाता अपग्रेड करें: देखें [apply के बाद असंगत परिणाम](#apply-के-बाद-असंगत-परिणाम) |
+| `Provider produced inconsistent result after apply` | प्रदाता अपग्रेड करें, या मान वैसे लिखें जैसे OneUptime उसे रखता है: देखें [apply के बाद असंगत परिणाम](#apply-के-बाद-असंगत-परिणाम) |
 | प्लान ऐसा संसाधन बनाता है जो आपने नहीं जोड़ा | कुंजी अब उसे नहीं पढ़ सकती, और OneUptime ने `404` जवाब दिया: कुंजी को पढ़ने की पहुँच लौटाएँ, फिर `terraform import` से संसाधन आयात करें: देखें [कोई संसाधन state छोड़ देता है, और अगला apply उसे फिर से बनाता है](#कोई-संसाधन-state-छोड़-देता-है-और-अगला-apply-उसे-फिर-से-बनाता-है) |
 | apply के बाद कोई `priority` या `order` बदल जाता है | हर एक को ऐसा नंबर दें जो किसी और के पास न हो: देखें [खिसकने वाली प्राथमिकता या क्रम](#खिसकने-वाली-प्राथमिकता-या-क्रम) |
 | `Invalid Configuration for Read-Only Attribute` | एट्रिब्यूट को कॉन्फ़िगरेशन से हटाएँ: देखें [केवल-पढ़ने वाले एट्रिब्यूट](#केवल-पढ़ने-वाले-एट्रिब्यूट) |
@@ -134,10 +134,27 @@ Terraform एक apply के बदलाव साथ-साथ करता �
 
 `Provider produced inconsistent result after apply` का मतलब है कि प्रदाता ने जो मान प्लान किए थे, उससे अलग मान लौटाए। पुराने प्रदाता ऐसा उन मानों के साथ करते थे जिन्हें सर्वर तय करता है: `monitor_steps` के अंदर सर्वर द्वारा जोड़े गए डिफ़ॉल्ट, ऐसे टाइमस्टैम्प जिन्हें सर्वर दूसरे तरीके से लिखता था, `probe_version` जैसे लिपटे हुए मान, और ऐसे एट्रिब्यूट जिन्हें सर्वर अपडेट रखता है, जैसे किसी आने वाले अनुरोध मॉनिटर को पिछली बार हार्टबीट कब मिली। जब API दशमलव संख्या को टेक्स्ट के रूप में भेजता था, तो वे उसे null पढ़ते थे, इसलिए स्थिति पृष्ठ बार रंग नियम का हर apply `uptime_percent_greater_than_or_equal_to` पर विफल होता था। मौजूदा प्रदाता इन सबको संभालते हैं: टाइमस्टैम्प की तुलना समय-बिंदुओं के रूप में होती है, लेबल सूचियाँ सेट हैं, संख्याएँ वैसे ही वापस पढ़ी जाती हैं जैसे आपने लिखीं, और जो एट्रिब्यूट आपने सेट नहीं किया वह अपना प्लान किया गया मान तब तक रखता है जब तक अगला रिफ़्रेश सर्वर का मान न पढ़ ले।
 
+OneUptime कुछ मानों को अपनी ही वर्तनी में भी रखता है, जैसे होस्ट के बाद `/` वाला लिंक। पुराने प्रदाता इसे भी दूसरा मान समझते थे। मौजूदा प्रदाता ऐसे मान को state में वैसे ही रखता है जैसे आपका कॉन्फ़िगरेशन उसे लिखता है, और बदलाव तभी प्लान करता है जब OneUptime के पास कोई दूसरा मान हो।
+
 :::steps
 1. प्रदाता अपग्रेड करें: प्रदाता की आवश्यकता में `version = "{{TERRAFORM_PROVIDER_VERSION}}"` रखें, और `terraform init -upgrade` चलाएँ।
 2. फिर से लागू करें। विफल apply ने जिस संसाधन को tainted चिह्नित छोड़ा, वह एक बार बदला जाता है, और उसके बाद प्लान खाली रहते हैं। इसके बजाय संसाधन को जैसा है वैसा रखने के लिए, पहले उसके पते से चिह्न हटाएँ: `terraform untaint oneuptime_status_page_history_chart_bar_color.operational`।
 :::
+
+अगर आप अभी अपग्रेड नहीं कर सकते, तो मान वैसे लिखें जैसे OneUptime उसे रखता है। त्रुटि उसे `but now` के बाद दिखाती है:
+
+| संसाधन | एट्रिब्यूट | इसके बजाय | लिखें |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+हर दूसरा लिंक और ईमेल पता भी इसी तरह रखा जाता है।
 
 अगर मौजूदा प्रदाता अब भी इसी तरह विफल होता है, तो इसकी रिपोर्ट [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues) पर करें, साथ में प्रदाता का संस्करण, संसाधन प्रकार, विफल होने वाला सबसे छोटा `resource` ब्लॉक, और पूरी त्रुटि। त्रुटि उस एट्रिब्यूट का नाम बताती है जिसका मान बदला, और भेजने के लिए यही सबसे उपयोगी चीज़ है।
 

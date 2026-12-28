@@ -1,10 +1,14 @@
 import ModelAPI, { RequestOptions } from "../../Utils/ModelAPI/ModelAPI";
-import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
 import FormValues from "../Forms/Types/FormValues";
 import {
-  buildDuplicateInitialValues,
-  getDuplicateSelect,
+  fetchDuplicateValues,
+  getDuplicateFormFields,
 } from "./DuplicateRowValues";
+import { DuplicatePlan } from "../DuplicateModel/DuplicatePlan";
+import useDuplicateDialog, {
+  DuplicateDialog,
+  getCopyRouteInList,
+} from "../DuplicateModel/useDuplicateDialog";
 import ModelImportExportUtil, {
   ImportResult,
 } from "../../Utils/ModelImportExport";
@@ -50,11 +54,16 @@ import {
   ModelFormOnBeforeUpdate,
 } from "../Forms/ModelForm";
 import ModelFormModal from "../ModelFormModal/ModelFormModal";
+import PartialEditForm, {
+  getPartialEditFormFields,
+  getStepsWithFields,
+} from "./PartialEditForm";
 import { getTwinRenameField } from "./TwinMarks";
 import BaseModelTable, {
   BaseTableProps,
   BulkActionProps,
   ModalType,
+  ModelTableRead,
   translateCreateAction,
 } from "./BaseModelTable";
 import {
@@ -65,7 +74,6 @@ import {
   BULK_ACTION_CONCURRENCY,
   runBulkAction,
 } from "../BulkUpdate/BulkActionRunner";
-import ImportModelsModal from "../ImportExport/ImportModelsModal";
 import ActionButtonSchema from "../ActionButton/ActionButtonSchema";
 import { ActionMenuGroup } from "../ActionButton/ActionMenuGroup";
 import {
@@ -89,7 +97,25 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
-import React, { ReactElement, useEffect, useState } from "react";
+import React, {
+  lazy,
+  ReactElement,
+  Suspense,
+  useEffect,
+  useState,
+} from "react";
+
+/*
+ * Import JSON's dialog downloads when it is opened (#12634). Imported with
+ * the table, its code editor and the YAML reader the editor checks with
+ * (js-yaml) came with every page that draws a table: some 82 KB before
+ * compression of a project's monitors list, for a dialog few open.
+ */
+const ImportModelsModal: React.LazyExoticComponent<
+  typeof import("../ImportExport/ImportModelsModal").default
+> = lazy(() => {
+  return import("../ImportExport/ImportModelsModal");
+});
 
 /*
  * The create dialog's title. A table's own verb ("Add", "Invite") gets its
@@ -197,6 +223,12 @@ export interface ComponentProps<TBaseModel extends BaseModel>
   rowSwitch?:
     | Omit<BulkSwitchActionsConfig<TBaseModel>, "modelType" | "modelAPI">
     | undefined;
+  /*
+   * Duplicate in each row's menu, for records that are more than one form: a
+   * dialog asks the copy's name, says what stays with the original, and
+   * opens the copy, made by the plan the record's Settings page copies by.
+   */
+  duplicatePlan?: DuplicatePlan<TBaseModel> | undefined;
 }
 
 const ModelTable: <TBaseModel extends BaseModel>(
@@ -208,6 +240,12 @@ const ModelTable: <TBaseModel extends BaseModel>(
   const model: TBaseModel = new props.modelType();
 
   /*
+   * What the table's forms are named and found by: its table's name. A
+   * class's own name is what the bundler left of it (#12419).
+   */
+  const formKey: string = model.tableName || "";
+
+  /*
    * On a private incident, alert or episode's page, what the reader holds
    * on it: its changes are offered only when a team of theirs that owns it
    * may make them (PrivateRecordScope).
@@ -215,6 +253,13 @@ const ModelTable: <TBaseModel extends BaseModel>(
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(model);
   const translator: Translator = useTranslator();
+
+  const duplicateDialog: DuplicateDialog = useDuplicateDialog<TBaseModel>({
+    plan: props.duplicatePlan,
+    // As the table opens any of its records.
+    getCopyRoute:
+      props.onViewPage || getCopyRouteInList<TBaseModel>(props.viewPageRoute),
+  });
 
   /*
    * WHAT EACH ROW'S LABELS LOCK (#11259). A reader whose permission to
@@ -548,6 +593,15 @@ const ModelTable: <TBaseModel extends BaseModel>(
    */
   const isRule: boolean = model instanceof RuleBaseModel;
 
+  /*
+   * What the Edit form, and a copy's, reads beside its fields: what the page
+   * asks for, and why OneUptime switched the rule off, if it did.
+   */
+  const editFormAlsoReads: Array<string> = [
+    ...(props.editFormAlsoReads || []),
+    ...(isRule ? [RULE_EMPTIED_LIMITS_COLUMN] : []),
+  ];
+
   const columns: typeof ruleCriteriaTable.columns = isRule
     ? withRuleEmptiedLimitsMarker(model, ruleCriteriaTable.columns)
     : ruleCriteriaTable.columns;
@@ -609,14 +663,16 @@ const ModelTable: <TBaseModel extends BaseModel>(
 
   /*
    * What the rows' locks are worked out from that lands after the rows: the
-   * names of the labels a reason names, who owns each row, and the labels
-   * of the other records a part's rows name. The list draws its rows'
+   * names of the labels a reason names, who owns each row, the labels of
+   * the other records a part's rows name, and what the page's own reasons
+   * are worked out from (its rowLocksKey). The list draws its rows'
    * actions again when it changes (BaseModelTable's rowLocksKey), so a
    * row's menu says what its lock says now.
    */
   const rowLocksKey: string =
-    rowLabelLock || partRowRelations
+    rowLabelLock || partRowRelations || props.rowLocksKey
       ? JSON.stringify([
+          props.rowLocksKey,
           Array.from(rowLabelNames.entries()),
           rowOwnership.isRead,
           rowOwnership.result,
@@ -637,7 +693,12 @@ const ModelTable: <TBaseModel extends BaseModel>(
   const onFetchSuccess: (
     data: Array<TBaseModel>,
     totalCount: number,
-  ) => void = (data: Array<TBaseModel>, totalCount: number): void => {
+    read?: ModelTableRead | undefined,
+  ) => void = (
+    data: Array<TBaseModel>,
+    totalCount: number,
+    read?: ModelTableRead | undefined,
+  ): void => {
     if (isRowOwnershipWanted) {
       setRowIds(
         data
@@ -653,7 +714,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
       setPartRows(data);
     }
 
-    props.onFetchSuccess?.(data, totalCount);
+    props.onFetchSuccess?.(data, totalCount, read);
   };
 
   if (props.enableJsonImportExport) {
@@ -698,23 +759,39 @@ const ModelTable: <TBaseModel extends BaseModel>(
   return (
     <>
       {showImportModal && (
-        <ImportModelsModal<TBaseModel>
-          modelType={props.modelType as { new (): TBaseModel }}
-          modelAPI={modelAPI}
-          onClose={() => {
-            setShowImportModal(false);
-          }}
-          onImportComplete={(result: ImportResult) => {
-            if (result.successCount > 0) {
-              setImportRefreshCounter((counter: number) => {
-                return counter + 1;
-              });
-            }
-          }}
-        />
+        /*
+         * Nothing shows while the dialog's code downloads, as nothing does
+         * before it opens; a download that fails reaches the page's error
+         * boundary, which moves a tab a deploy left behind onto the new
+         * version (ChunkLoadRecovery).
+         */
+        <Suspense fallback={<></>}>
+          <ImportModelsModal
+            modelType={props.modelType as { new (): TBaseModel }}
+            modelAPI={modelAPI}
+            onClose={() => {
+              setShowImportModal(false);
+            }}
+            onImportComplete={(result: ImportResult) => {
+              if (result.successCount > 0) {
+                setImportRefreshCounter((counter: number) => {
+                  return counter + 1;
+                });
+              }
+            }}
+          />
+        </Suspense>
       )}
+      {duplicateDialog.element}
       <BaseModelTable
         {...props}
+        {...(props.duplicatePlan
+          ? {
+              onDuplicate: async (item: TBaseModel): Promise<void> => {
+                await duplicateDialog.open(item.id as ObjectID);
+              },
+            }
+          : {})}
         columns={columns}
         filters={ruleCriteriaTable.filters}
         {...(rowSelectMoreFields
@@ -800,40 +877,16 @@ const ModelTable: <TBaseModel extends BaseModel>(
             return select;
           },
 
-          getDuplicateInitialValues: async (
+          getDuplicateValues: async (
             item: TBaseModel,
           ): Promise<FormValues<TBaseModel>> => {
-            const duplicateSelect: Select<TBaseModel> = getDuplicateSelect({
-              model: model,
-              formFields: props.formFields,
-              explicitSelect: props.duplicateFieldsToSelect,
-            });
-
-            let sourceItem: TBaseModel = item;
-
-            if (item.id && Object.keys(duplicateSelect).length > 0) {
-              const fetched: TBaseModel | null =
-                await modelAPI.getItem<TBaseModel>({
-                  modelType: props.modelType,
-                  id: item.id,
-                  select: ArchivedValuePicker.getCopySelect(
-                    props.modelType,
-                    duplicateSelect,
-                  ),
-                });
-
-              if (fetched) {
-                sourceItem = ArchivedValuePicker.withoutArchivedValues(
-                  fetched,
-                  duplicateSelect,
-                );
-              }
-            }
-
-            return buildDuplicateInitialValues({
-              model: model,
-              item: sourceItem,
-              formFields: props.formFields,
+            return await fetchDuplicateValues<TBaseModel>({
+              modelType: props.modelType,
+              modelAPI: modelAPI,
+              recordId: item.id as ObjectID,
+              formFields: getDuplicateFormFields(props.formFields || []),
+              alsoReadColumns: editFormAlsoReads,
+              onItemFetched: props.onEditFormItemFetched,
             });
           },
 
@@ -846,8 +899,8 @@ const ModelTable: <TBaseModel extends BaseModel>(
             onClose?: (() => void) | undefined;
             existingItems?: Array<TBaseModel> | undefined;
             editFormTitle?: string | undefined;
-            initialValuesOverride?: FormValues<TBaseModel> | undefined;
-            createFormTitleOverride?: string | undefined;
+            duplicateValues?: FormValues<TBaseModel> | undefined;
+            partialEditForm?: PartialEditForm | undefined;
           }): ReactElement => {
             const {
               modalType,
@@ -858,41 +911,73 @@ const ModelTable: <TBaseModel extends BaseModel>(
               onClose,
               existingItems,
               editFormTitle,
-              initialValuesOverride,
-              createFormTitleOverride,
+              duplicateValues,
+              partialEditForm,
             } = data;
+
+            // The copy's form says what it does: "Duplicate Incident Owner Rule".
+            const duplicateTitle: string | undefined = duplicateValues
+              ? translateNamedAction(translator, {
+                  template: "Duplicate {{itemName}}",
+                  itemName: props.singularName || model.singularName || "",
+                })
+              : undefined;
+
+            const formFields: Array<ModelField<TBaseModel>> = partialEditForm
+              ? getPartialEditFormFields(
+                  props.formFields || [],
+                  partialEditForm.columnsLeftOut,
+                )
+              : props.formFields || [];
+
+            const shownFormFields: Array<ModelField<TBaseModel>> =
+              duplicateValues
+                ? getDuplicateFormFields(formFields)
+                : formFields.filter((field: ModelField<TBaseModel>) => {
+                    /*
+                     * On the modal's own type, which is what these two flags
+                     * are about, rather than on modelIdToEdit - every other
+                     * branch in this function already reads modalType, and
+                     * an id that outlived the edit it belonged to used to be
+                     * enough to make a create form hide its create-only
+                     * fields.
+                     */
+                    return modalType === ModalType.Create
+                      ? !field.doNotShowWhenCreating
+                      : !field.doNotShowWhenEditing;
+                  });
 
             return (
               <ModelFormModal<TBaseModel>
                 modelAPI={props.modelAPI}
                 title={
-                  modalType === ModalType.Create && createFormTitleOverride
-                    ? createFormTitleOverride
-                    : modalType === ModalType.Create && props.createFormTitle
-                      ? translator.translateText(props.createFormTitle) ||
-                        props.createFormTitle
-                      : modalType === ModalType.Edit && editFormTitle
-                        ? translator.translateText(editFormTitle) ||
-                          editFormTitle
-                        : translateNamedAction(translator, {
-                            template:
-                              modalType === ModalType.Create
-                                ? CREATE_NEW_TEMPLATES[
-                                    props.createVerb || "Create"
-                                  ] || CREATE_NEW_TEMPLATE
-                                : "Edit {{itemName}}",
-                            itemName:
-                              props.singularName || model.singularName || "",
-                            values: {
-                              action: translatableTerm(props.createVerb || ""),
-                            },
-                          })
+                  duplicateTitle ||
+                  (modalType === ModalType.Create && props.createFormTitle
+                    ? translator.translateText(props.createFormTitle) ||
+                      props.createFormTitle
+                    : modalType === ModalType.Edit && editFormTitle
+                      ? translator.translateText(editFormTitle) || editFormTitle
+                      : translateNamedAction(translator, {
+                          template:
+                            modalType === ModalType.Create
+                              ? CREATE_NEW_TEMPLATES[
+                                  props.createVerb || "Create"
+                                ] || CREATE_NEW_TEMPLATE
+                              : "Edit {{itemName}}",
+                          itemName:
+                            props.singularName || model.singularName || "",
+                          values: {
+                            action: translatableTerm(props.createVerb || ""),
+                          },
+                        }))
                 }
                 isTitleTranslated={true}
                 description={
-                  modalType === ModalType.Create
-                    ? props.createFormDescription
-                    : undefined
+                  duplicateValues
+                    ? props.duplicateFormDescription
+                    : modalType === ModalType.Create
+                      ? props.createFormDescription
+                      : partialEditForm?.description
                 }
                 submitButtonStyleType={
                   modalType === ModalType.Create
@@ -911,20 +996,23 @@ const ModelTable: <TBaseModel extends BaseModel>(
                       }`
                 }
                 initialValues={
-                  modalType === ModalType.Create
-                    ? initialValuesOverride || props.createInitialValues
-                    : undefined
+                  duplicateValues
+                    ? { ...props.createInitialValues, ...duplicateValues }
+                    : modalType === ModalType.Create
+                      ? props.createInitialValues
+                      : undefined
                 }
                 onClose={onClose}
                 submitButtonText={
-                  modalType === ModalType.Create
+                  duplicateTitle ||
+                  (modalType === ModalType.Create
                     ? props.createFormSubmitButtonText ||
                       translateCreateAction(translator, {
                         verb: props.createVerb,
                         itemName:
                           props.singularName || model.singularName || "",
                       })
-                    : `Save Changes`
+                    : `Save Changes`)
                 }
                 onSuccess={onSuccess}
                 onBeforeCreate={onBeforeCreate}
@@ -932,32 +1020,13 @@ const ModelTable: <TBaseModel extends BaseModel>(
                 modelType={props.modelType}
                 formProps={{
                   summary: props.formSummary,
-                  name: `create-${props.modelType.name}-from`,
+                  name: `create-${formKey}-from`,
                   modelType: props.modelType,
-                  id: `create-${props.modelType.name}-from`,
-                  fields:
-                    props.formFields?.filter(
-                      (field: ModelField<TBaseModel>) => {
-                        /*
-                         * On the modal's own type, which is what these two flags
-                         * are about, rather than on modelIdToEdit - every other
-                         * branch in this function already reads modalType, and
-                         * an id that outlived the edit it belonged to used to be
-                         * enough to make a create form hide its create-only
-                         * fields.
-                         */
-                        if (modalType === ModalType.Create) {
-                          // If the field has doNotShowWhenCreating set to true, then don't show it when creating
-
-                          return !field.doNotShowWhenCreating;
-                        }
-
-                        // If the field has doNotShowWhenEditing set to true, then don't show it when editing
-
-                        return !field.doNotShowWhenEditing;
-                      },
-                    ) || [],
-                  steps: props.formSteps || [],
+                  id: `create-${formKey}-from`,
+                  fields: shownFormFields,
+                  steps: partialEditForm
+                    ? getStepsWithFields(props.formSteps || [], shownFormFields)
+                    : props.formSteps || [],
                   formType:
                     modalType === ModalType.Create
                       ? FormType.Create
@@ -981,9 +1050,8 @@ const ModelTable: <TBaseModel extends BaseModel>(
                   alsoReadColumns:
                     modalType === ModalType.Edit
                       ? [
-                          ...getColumnsLeftOffEditForm(props.formFields),
-                          // Why OneUptime switched the rule off, if it did.
-                          ...(isRule ? [RULE_EMPTIED_LIMITS_COLUMN] : []),
+                          ...getColumnsLeftOffEditForm(formFields),
+                          ...editFormAlsoReads,
                         ]
                       : undefined,
                 }}
@@ -1021,9 +1089,9 @@ const ModelTable: <TBaseModel extends BaseModel>(
                 onSuccess={data.onSuccess}
                 modelType={props.modelType}
                 formProps={{
-                  name: `rename-${props.modelType.name}-form`,
+                  name: `rename-${formKey}-form`,
                   modelType: props.modelType,
-                  id: `rename-${props.modelType.name}-form`,
+                  id: `rename-${formKey}-form`,
                   fields: nameField ? [nameField] : [],
                   steps: [],
                   formType: FormType.Update,

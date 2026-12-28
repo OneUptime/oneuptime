@@ -147,7 +147,7 @@ describe("the list of sounds", () => {
   test("explains what the screen is for", async () => {
     await renderScreen();
 
-    expect(screen.getByText("Alarm sound")).toBeTruthy();
+    expect(screen.getByText("Alarm Sound")).toBeTruthy();
     expect(screen.getByText(/will not sleep through/)).toBeTruthy();
   });
 

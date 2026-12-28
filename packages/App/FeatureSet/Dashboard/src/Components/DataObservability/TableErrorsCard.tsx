@@ -28,7 +28,8 @@ export interface ComponentProps {
 /*
  * The open exceptions and last day's error logs of the services that write this
  * table, that mention it by name. When a table stops changing, this is the
- * writer saying why. With none, it shows nothing.
+ * writer saying why. A service whose telemetry the reader may not read is left
+ * out, and the card says so. With none of either, it shows nothing.
  */
 const TableErrorsCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -56,7 +57,14 @@ const TableErrorsCard: FunctionComponent<ComponentProps> = (
     };
   }, [props.dataAssetId.toString()]);
 
-  if (!errors || (errors.exceptions.length === 0 && errors.logs.length === 0)) {
+  const isServiceLeftOut: boolean = Boolean(errors?.servicesLeftOut);
+
+  if (
+    !errors ||
+    (errors.exceptions.length === 0 &&
+      errors.logs.length === 0 &&
+      !isServiceLeftOut)
+  ) {
     return <></>;
   }
 
@@ -134,6 +142,18 @@ const TableErrorsCard: FunctionComponent<ComponentProps> = (
               },
             )}
           </ul>
+        ) : (
+          <></>
+        )}
+        {isServiceLeftOut ? (
+          <p
+            className="text-sm text-gray-600"
+            data-testid="table-errors-services-left-out"
+          >
+            {translator.translateText(
+              "Some services that write this table are left out: you need permission to read their logs and exceptions.",
+            )}
+          </p>
         ) : (
           <></>
         )}

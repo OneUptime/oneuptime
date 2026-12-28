@@ -1,19 +1,20 @@
 /*
- * WHICH MINUTES A LOG RECORDING RULE COMPUTES ON A RUN.
+ * WHICH MINUTES A RECORDING RULE COMPUTES ON A RUN - a log, metric or trace
+ * recording rule alike (#12159).
  *
- * The metric and trace recording rule workers compute one 1-minute bucket a
- * run: the minute that ended EVALUATION_LAG ago (30 seconds, so late logs
- * still land in their minute), every minute. A run that does not happen -
- * the worker restarting, a deploy, a queue backlog - is a minute nobody
- * ever computes, and two runs of the same minute write it twice.
+ * Each worker computes 1-minute buckets, every minute, each bucket once
+ * EVALUATION_LAG (30 seconds) has passed since it ended, so late data still
+ * lands in its minute. Computing only "the minute that just ended" would
+ * leave a minute nobody ever computes for every run that does not happen -
+ * the worker restarting, a deploy, a run still going or stopped at its
+ * deadline - and two runs of the same minute would write it twice.
  *
- * A log recording rule keeps the same buckets, lag and cadence, and adds a
- * watermark: LogRecordingRule.computedUntil, the end of the last minute the
+ * So a rule keeps a watermark: computedUntil (LogRecordingRule,
+ * MetricRecordingRule, TraceRecordingRule), the end of the last minute the
  * rule has written. Each run computes the minutes from there up to the
  * newest one that has fully elapsed:
  *
- *   - a rule that never ran computes just that newest minute, as the other
- *     workers do;
+ *   - a rule that never ran computes just that newest minute;
  *   - after downtime the missed minutes are computed on the next runs, as
  *     long as they are at most MAX_CATCH_UP_IN_MINUTES old - older ones are
  *     given up, so a worker that was down for a day does not start with a
@@ -26,14 +27,16 @@
  *
  * The worker claims the window by moving the watermark with a
  * compare-and-set before it queries anything, and moves it back if the
- * query or the write fails (Workers/Jobs/Logs/ComputeLogRecordingRules).
+ * query or the write fails (Workers/Jobs/Logs/ComputeLogRecordingRules,
+ * Metrics/ComputeRecordingRules, Traces/ComputeTraceRecordingRules).
  *
- * Pure: the worker, its tests and the docs read the same numbers.
+ * Pure: the workers, their tests, the rule pages and the docs read the same
+ * numbers.
  */
 
 export const LOG_RECORDING_RULE_BUCKET_SIZE_IN_MINUTES: number = 1;
 
-// Matches the metric and trace recording rule workers.
+// The lag of every recording rule worker: log, metric and trace.
 export const LOG_RECORDING_RULE_EVALUATION_LAG_IN_SECONDS: number = 30;
 
 export const LOG_RECORDING_RULE_MAX_CATCH_UP_IN_MINUTES: number = 60;

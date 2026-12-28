@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## 支援的 LogQL 功能
 
-- **日誌查詢**：使用 `=`、`!=`、`=~` 和 `!~` 的串流選擇器；可帶 `or` 的行篩選器 `|=`、`!=`、`|~` 和 `!~`；`json` 和 `logfmt` 剖析器；針對文字、數字、時長和大小的標籤篩選器，可帶 `and`、`or` 和 `__error__`；使用 `{{.label}}` 的 `line_format`；`drop`、`keep` 和 `decolorize`。
+- **日誌查詢**：使用 `=`、`!=`、`=~` 和 `!~` 的串流選擇器；可帶 `or` 的行篩選器 `|=`、`!=`、`|~` 和 `!~`；`json` 和 `logfmt` 剖析器；針對文字、數字、時長和大小的標籤篩選器，可帶 `and`、`or` 和 `__error__`；使用 `{{.label}}` 和 `{{__line__}}` 的 `line_format`；`drop`、`keep` 和 `decolorize`。
 - **指標查詢**：`count_over_time`、`rate`、`bytes_over_time`、`bytes_rate` 和 `absent_over_time`；針對用 `unwrap`（可帶 `duration()` 或 `bytes()`）取出的標籤的 `rate`、`sum_over_time`、`avg_over_time`、`min_over_time`、`max_over_time`、`first_over_time`、`last_over_time`、`stddev_over_time`、`stdvar_over_time` 和 `quantile_over_time`；以及 `offset`。
 - **在它們之外**：帶 `by` 或 `without` 的 `sum`、`avg`、`min`、`max`、`count`、`stddev`、`stdvar`、`topk` 和 `bottomk`；算術運算、比較（可帶 `bool`）、`and`、`or` 和 `unless`，以及 `on`、`ignoring`、`group_left` 和 `group_right`；`sort`、`sort_desc`、`label_replace` 和 `vector()`。
 
-`pattern`、`regexp` 和 `unpack` 剖析器、`label_format`、帶具名欄位的 `json`、`ip()` 篩選器，以及超出 `{{.label}}` 的 `line_format` 範本暫不支援。使用它們的查詢會被拒絕，並在訊息中指出名稱。
+`pattern`、`regexp` 和 `unpack` 剖析器、`label_format`、帶具名欄位或旗標的 `json` 和 `logfmt`、帶值的 `drop` 和 `keep`、`ip()` 篩選器，以及超出 `{{.label}}` 和 `{{__line__}}` 的 `line_format` 範本暫不支援。使用它們的查詢會被拒絕，並在訊息中指出名稱。
 
 ## API
 
@@ -110,6 +110,8 @@ API 在 `/api/loki` 底下以 `GET` 或 `POST` 回應 Loki HTTP API 的路由：
 
 時間可以是自 1970 年以來的奈秒數、Unix 秒數或 RFC 3339，未另行指定時，範圍是 `end` 之前的一小時。日誌查詢傳回 `limit` 行，預設 100 行，除非指定 `direction=forward`，否則最新的排在前面。回應採用 Loki 的格式，錯誤與 Loki 一樣是純文字。`/loki/api/v1/status/buildinfo` 以 Loki 3 伺服器的身分回應。
 
+指標查詢的回應會保留幾秒鐘。時間為現在或範圍在現在結束的指標查詢，最多每 15 秒求值一次，由所有傳送該查詢且有權讀取相同服務的呼叫端共用；超過一小時的範圍最多每 30 秒求值一次，超過一天的每 45 秒一次，一週或更長的每 60 秒一次。因此，檢視同一儀表板的人共用一個回應，其中最新的點可能已是這麼多秒之前的資料。更早時間或範圍的指標查詢會依其請求的時間精確回應，而日誌查詢每次都會讀取其日誌行。由保留的回應作答的指標查詢計入每分鐘 12,000 個請求的上限，但不計入 1,200 個的上限。
+
 ## 限制
 
 每個查詢都有上限，因此包含大量面板的儀表板也無法讓 OneUptime 超載：
@@ -120,10 +122,13 @@ API 在 `/api/loki` 底下以 `GET` 或 `POST` 回應 Loki HTTP API 的路由：
 | 剖析器之後的篩選器捨棄部分日誌時，日誌查詢讀取的日誌 | 20,000 |
 | ClickHouse 無法計數時，指標查詢自行讀取的日誌 | 100,000 |
 | 指標查詢傳回的序列 | 500 |
+| 單一清單可包含的標籤或值 | 10,000 |
+| 產生標籤、值或序列清單所用的日誌，從最新的開始 | 10,000,000 或 2 GB |
 | 範圍查詢中單一序列的資料點 | 11,000 |
 | 一次讀取傳回的日誌 | 64 MB |
 | 一次讀取可用的時間 | 30 秒 |
-| 一個專案每分鐘可以傳送的查詢 | 1,200 |
+| 一個專案每分鐘可以傳送的請求 | 12,000 |
+| 每分鐘不由保留的回應作答的請求 | 1,200 |
 
 管線只有行篩選器的指標查詢，例如 `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`，會在日誌所在的地方計數，因此完全不讀取日誌行。
 
@@ -138,7 +143,7 @@ API 在 `/api/loki` 底下以 `GET` 或 `POST` 回應 Loki HTTP API 的路由：
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-這個專案的儀表板和用戶端在這一分鐘內向 API 傳送了超過 1,200 個查詢。面板會在下一分鐘重新載入；請降低儀表板的重新整理頻率，以免超出上限。
+這個專案的儀表板和用戶端在這一分鐘內傳送了超過 1,200 個未由保留的回應作答的請求，或總共超過 12,000 個請求。面板會在下一分鐘重新載入；請降低儀表板的重新整理頻率，以免超出上限。
 :::
 
 ## 後續步驟

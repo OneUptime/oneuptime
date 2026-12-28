@@ -24,7 +24,6 @@ import LayerDateTimeFieldElement, {
 import RestrictionTimesFieldElement from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/RestrictionTimesFieldElement";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
-import OneUptimeDate from "../../../Types/Date";
 import Recurring from "../../../Types/Events/Recurring";
 import { JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
@@ -129,7 +128,7 @@ function dailyHours(): RestrictionTimes {
 }
 
 async function renderLayerForm(options: {
-  timezone: string;
+  timezone: string | undefined;
   restrictionTimes: RestrictionTimes;
   startsAt?: Date | undefined;
   handOffTime?: Date | undefined;
@@ -214,6 +213,17 @@ describe("a layer's rotation start and first hand-off, in the real form", () => 
 
     expect(effectiveFromField()).toHaveAccessibleDescription(
       `${START_HELP} This time is in the schedule's timezone: America/Los_Angeles.`,
+    );
+  });
+
+  test("with no schedule zone, UTC describes it, which the schedule pages in", async () => {
+    await renderLayerForm({
+      timezone: undefined,
+      restrictionTimes: RestrictionTimes.getDefault(),
+    });
+
+    expect(effectiveFromField()).toHaveAccessibleDescription(
+      `${START_HELP} This time is in the schedule's timezone: UTC.`,
     );
   });
 
@@ -347,18 +357,6 @@ describe("the layer's date and time field on its own", () => {
     );
     expect(document.getElementById(second)).toHaveTextContent(
       "This time is in the schedule's timezone: Asia/Singapore.",
-    );
-  });
-
-  test("with no schedule zone, the viewer's own zone describes it", () => {
-    const result: RenderResult = render(<LayerDateTimeFieldElement />);
-
-    const input: HTMLElement = result.container.querySelector(
-      'input[type="datetime-local"]',
-    ) as HTMLElement;
-
-    expect(input).toHaveAccessibleDescription(
-      `This time is in your local timezone: ${OneUptimeDate.getCurrentTimezoneString()}.`,
     );
   });
 });

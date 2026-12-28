@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-Importera inloggningarna, katalogändringarna och riskidentifieringarna i [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) till säkerhetshändelserna i OneUptime och, om du vill, inloggningarna som appar gör i bakgrunden och aktiviteten i Exchange, SharePoint, OneDrive och Teams från [Microsoft 365-granskningsloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Där söker du i dem bredvid dina loggar, spårningar och mätvärden, korrelerar dem med alla andra källor och larmar jouren för de som spelar roll. OneUptime läser dem med en appregistrering som du skapar, och ändrar ingenting i din klientorganisation.
+Importera inloggningarna, katalogändringarna och riskidentifieringarna i [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) till säkerhetshändelserna i OneUptime och, om du vill, inloggningarna som appar gör i bakgrunden och aktiviteten i Exchange, SharePoint, OneDrive och Teams från [Microsoft 365-granskningsloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Där söker du i dem bredvid dina loggar, spårningar och mätvärden, korrelerar dem med alla andra källor och larmar jouren för de som spelar roll. OneUptime läser dem med en appregistrering som du skapar, och ändrar ingenting i din klientorganisation, om du inte låter dina [playbooks](/docs/telemetry/security-cases#begränsning) stänga av och logga ut användare där.
 
 :::cards
 - [Konfigurera anslutningen](#konfigurera-anslutningen): En appregistrering, dess behörigheter och anslutningens formulär.
 - [Vad som importeras](#vad-som-importeras): Vilka poster, och hur var och en blir en säkerhetshändelse.
-- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar det föregående med 30 minuter.
+- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar det föregående med 10 minuter.
 - [Felsökning](#felsökning): Vad varje fel betyder och vad du ska ändra.
 :::
 
@@ -92,7 +92,7 @@ Med **Microsoft 365-granskningslogg** påslaget importeras de poster som ett sä
 | En Exchange-cmdlet, till exempel `New-InboxRule` eller `Set-Mailbox`, en inkorgsregel som skapats i Outlook, eller e-post som skickats som någon annan | API Activity (`6003`) | Medium när den vidarebefordrar e-post, med `microsoft365.forwardsMail` satt till `true` |
 | En tilldelad postlådebehörighet, till exempel `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | En fil som delats i SharePoint eller OneDrive | File Hosting Activity (`6006`) | Low med en gäst eller en länk som vem som helst kan öppna, med `microsoft365.sharedOutside` satt till `true` |
-| En administratör för en webbplatssamling som lagts till eller tagits bort | User Access Management (`3005`) | Low |
+| En administratör för en webbplatssamling som lagts till eller tagits bort | User Access Management (`3005`) | Low när en läggs till, Informational när en tas bort |
 | E-post med skadlig kod eller nätfiske som Microsoft Defender for Office 365 hittat | Detection Finding (`2004`) | High för skadlig kod, Medium för nätfiske |
 | Ett larm som Microsoft 365 utlöste | Detection Finding (`2004`) | Larmets egen |
 | En app, en bot eller en connector som lagts till i ett team | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ Samma inloggningar, katalogändringar och riskidentifieringar kan också nå One
 
 - **Poster läses efter när Entra ID registrerade dem**, `activityDateTime` för en ändring, `createdDateTime` för en inloggning och `detectedDateTime` för en riskidentifiering.
 - **Den första avsökningen ser 24 timmar bakåt**, så att en ny anslutning direkt visar sina senaste poster.
-- **Varje senare avsökning börjar 30 minuter före den sparade markören.** Microsoft dokumenterar att båda loggarna kommer minuter för sent, så överlappningen läser en försenad post vid nästa avsökning, och dubbletter tas bort efter post-ID inom projektet.
+- **Varje senare avsökning börjar 10 minuter före den sparade markören.** Microsoft dokumenterar att båda loggarna kommer minuter för sent, så överlappningen läser en försenad post vid nästa avsökning, och dubbletter tas bort efter post-ID inom projektet. En gång i timmen läser en avsökning även de 3 timmarna före markören igen, och dess kontroll **Read late records** visar vad den hittade, så en post som Microsoft gör läsbar upp till 2 timmar för sent läses inom ungefär en timme.
 - **En avsökning läser högst 24 timmar förbi markören.** En anslutning vars markör har hamnat efter kommer ikapp i en serie fönster på 24 timmar.
 - **En klientorganisation utan Microsoft Entra ID P1 eller P2** importerar sina katalogändringar, och varje körnings kontroll **Read sign-ins** varnar för att inloggningarna inte lästes.
 - **En misslyckad körning ändrar ingenting.** Efter ett nätverksfel, eller en felstatus från Graph, förblir markören och fönsterlängden som de var, och nästa avsökning läser samma fönster igen. Det enda undantaget är en begäran som fick tidsgräns: markören stannar, men nästa fönster är hälften så långt, eftersom ett fönster som är för tungt för att besvaras i tid skulle få tidsgräns vid varje försök.

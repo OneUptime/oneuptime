@@ -21,7 +21,7 @@ flowchart TB
 - **A chave é usada uma vez.** Ela fica criptografada enquanto o OneUptime lê sua conta e é excluída assim que a leitura termina, tenha funcionado ou não. Nunca é mostrada de novo nem gravada em um log.
 - **O OneUptime só lê.** Ele chama apenas a API do Atlassian Statuspage: `api.statuspage.io`. Ele faz uma requisição por segundo, o máximo que o Statuspage permite a uma chave. Quando o Atlassian Statuspage pede para ir mais devagar, ele espera e tenta de novo.
 - **Nada é criado até você iniciar a importação.** A pré-visualização mostra, para cada item, se ele é novo, se já está no OneUptime (e é usado como está), se foi trazido por uma importação anterior ou por que não pode ser trazido.
-- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do Atlassian Statuspage. Execute de novo depois de adicionar páginas ou componentes no Atlassian Statuspage, e só os novos são criados.
+- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do Atlassian Statuspage. Execute de novo depois de adicionar páginas ou componentes no Atlassian Statuspage, e só os novos são criados. O que você adicionou a uma página de status depois que ela foi trazida também é adicionado a essa página no OneUptime.
 
 ## Antes de começar
 

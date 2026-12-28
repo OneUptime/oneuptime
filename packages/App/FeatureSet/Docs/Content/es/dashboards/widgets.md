@@ -60,7 +60,7 @@ Un gráfico superpuesto toma su título, su tipo de gráfico y su eje de valores
 
 ### Valor
 
-Un número grande con un minigráfico: el valor de la consulta en todo el intervalo de tiempo, sumado para una suma o un recuento, el más alto para un máximo, el más bajo para un mínimo, y la media en los demás casos. Una flecha compara la segunda mitad del intervalo con la primera, cada mitad calculada del mismo modo, coloreada según **Dirección de la tendencia**: si un valor más alto es mejor o peor, o deducido del nombre de la métrica. Señala la flecha para ver el valor de cada mitad, y el minigráfico para leer el valor y la hora de cualquier punto. **Umbral de advertencia** pone el fondo amarillo y **Umbral crítico** rojo en cuanto el valor los alcanza.
+Un número grande con un minigráfico: el valor de la consulta en todo el intervalo de tiempo, sumado para una suma o un recuento, el más alto para un máximo, el más bajo para un mínimo, y la media en los demás casos. Una flecha compara la segunda mitad del intervalo con la primera, cada mitad calculada del mismo modo, coloreada según **Dirección de la tendencia**: si un valor más alto es mejor o peor, o deducido del nombre de la métrica. Señala la flecha para ver el valor de cada mitad, y el minigráfico para leer el valor y la hora de cualquier punto. **Umbral de advertencia** pone el fondo amarillo y **Umbral crítico** rojo en cuanto el valor los alcanza. En los **Ajustes de visualización** de la consulta, **Convertir a tasa por segundo** lo convierte en una tasa, como peticiones por segundo para un recuento de peticiones, y **Unidad** fija la unidad en la que se escribe.
 
 Úsalo cuando un número responde a la pregunta: la tasa de errores, la latencia P95 o las peticiones atendidas hoy.
 
@@ -228,7 +228,7 @@ Lo que cuestan tus nubes, junto a los servicios que lo gastan, para el intervalo
 - **Desglosar por**: servicios, regiones, cuentas o recursos. El desglose de una vista de costos lista sus grupos, y lo que ningún grupo asume.
 - **Base de costo**: facturado, amortizado o neto. Vacío, es la del proyecto, con la que se abre Costos.
 
-Las cifras están en la moneda en la que se facturan la mayoría de tus cuentas. Verlo requiere lo mismo que ver Costos: cada lector ve lo que puede leer. Un panel público solo muestra su título. Consulta [Costos y ahorros de la nube](/docs/telemetry/cloud-costs#informes-y-exportaciones) para los informes y exportaciones de las mismas cifras.
+Las cifras están en la moneda en que las muestra Costos: la moneda en la que se facturan la mayoría de tus cuentas, o dólares estadounidenses cuando sus nubes convierten suficientes. Verlo requiere lo mismo que ver Costos: cada lector ve lo que puede leer. Un panel público solo muestra su título. Consulta [Costos y ahorros de la nube](/docs/telemetry/cloud-costs#informes-y-exportaciones) para los informes y exportaciones de las mismas cifras.
 
 ## Fuentes de datos externas
 

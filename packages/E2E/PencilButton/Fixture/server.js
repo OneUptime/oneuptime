@@ -7,7 +7,7 @@ const esbuild = require("../../../Common/node_modules/esbuild");
 
 const repository = path.resolve(__dirname, "../../../..");
 const output = path.join(repository, "output/playwright/pencil-button/fixture");
-const port = 4208;
+const port = Number(process.env.PENCIL_BUTTON_FIXTURE_PORT || 4208);
 const config = createConfig({
   serviceName: "pencil-button-fixture",
   publicPath: "/dist/",
@@ -30,7 +30,7 @@ config.logLevel = "warning";
 
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pencil button regression fixture</title><script>window.process={env:{HOST:"localhost",HTTP_PROTOCOL:"http",BILLING_ENABLED:"false",VERSION:"1.0.0",NODE_ENV:"development"}};window.global=window;</script><script src="/tailwind.js"></script></head><body class="bg-gray-50"><div id="root"></div><script type="module" src="/dist/Fixture.js"></script></body></html>`;
 

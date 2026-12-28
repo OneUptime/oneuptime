@@ -15,6 +15,8 @@ import {
 const mockSelectedProjectId: { current: string | null } = { current: "proj-1" };
 const mockFetchIncidents: jest.Mock = jest.fn();
 const mockFetchAlerts: jest.Mock = jest.fn();
+const mockFetchIncidentStates: jest.Mock = jest.fn();
+const mockFetchAlertStates: jest.Mock = jest.fn();
 
 jest.mock("./useProject", () => {
   return {
@@ -29,6 +31,9 @@ jest.mock("../api/incidents", () => {
     fetchIncidents: (...args: unknown[]) => {
       return mockFetchIncidents(...args);
     },
+    fetchIncidentStates: (...args: unknown[]) => {
+      return mockFetchIncidentStates(...args);
+    },
   };
 });
 
@@ -36,6 +41,9 @@ jest.mock("../api/alerts", () => {
   return {
     fetchAlerts: (...args: unknown[]) => {
       return mockFetchAlerts(...args);
+    },
+    fetchAlertStates: (...args: unknown[]) => {
+      return mockFetchAlertStates(...args);
     },
   };
 });
@@ -51,6 +59,8 @@ describe("useInboxBadgeCount", () => {
     mockSelectedProjectId.current = "proj-1";
     mockFetchIncidents.mockResolvedValue({ data: [], count: 3 });
     mockFetchAlerts.mockResolvedValue({ data: [], count: 4 });
+    mockFetchIncidentStates.mockResolvedValue([]);
+    mockFetchAlertStates.mockResolvedValue([]);
   });
 
   test("formatInboxBadge formats counts and caps above 99", () => {

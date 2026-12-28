@@ -1,0 +1,1052 @@
+{
+ "now": 1765627200,
+ "monitor": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+ "project": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+ "values": {
+  "a": "first-project-value-a1",
+  "b": "second-project-value-b2"
+ },
+ "body": "{\"status\":\"up\"}",
+ "messages": {
+  "missing": "This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the X-OneUptime-Secret header or as a Bearer token in the Authorization header, or sign the request with one (X-OneUptime-Signature). Whoever manages them finds them under Monitors > Settings > Inbound Webhook Secrets.",
+  "notRecognized": "The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the X-OneUptime-Secret header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.",
+  "expired": "This request's signature was made more than 5 minutes away from OneUptime's clock, so it is refused: a request someone captured cannot be sent again later. Sign each request when you send it, with the current time, and check the sender's clock.",
+  "replayed": "A request with this signature was already received, so this one is refused: a signed request is accepted once. Sign each request again when you send it."
+ },
+ "wrongSecretLimit": {
+  "windowSeconds": 900,
+  "perAddress": 10,
+  "message": "This address has sent too many different wrong incoming request secrets or signatures to this monitor, so its requests to this monitor are refused for now. Wait for the time in the Retry-After header, then send one of the project's incoming request secrets that this monitor accepts."
+ },
+ "wrongSecretDigests": [
+  {
+   "value": "hashSecret(first-project-value-a1)",
+   "digest": "1667209d76a9c601101354b6fce87404c84b4ee7952c858af3f9b7d7771c9e79"
+  },
+  {
+   "value": "upper(hashSecret(first-project-value-a1))",
+   "digest": "1667209d76a9c601101354b6fce87404c84b4ee7952c858af3f9b7d7771c9e79"
+  },
+  {
+   "value": "abababababababababababababababababababababababababababababababab",
+   "digest": "81fd0d208c928031a81ef1ed4267c6ca78c20589720f0e6523d5766026b9e701"
+  }
+ ],
+ "gate": [
+  {
+   "name": "notRequiredNoSecrets",
+   "policy": {
+    "isRequired": false,
+    "secrets": []
+   },
+   "presented": [],
+   "decision": {
+    "mayRecordArrival": true
+   },
+   "calls": {
+    "checkedBeforeComparing": false,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "requiredNothingSent",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the X-OneUptime-Secret header or as a Bearer token in the Authorization header, or sign the request with one (X-OneUptime-Signature). Whoever manages them finds them under Monitors > Settings > Inbound Webhook Secrets.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": false,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "No Secret"
+    }
+   }
+  },
+  {
+   "name": "requiredHeaderSecret",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "second-project-value-b2"
+   ],
+   "decision": {
+    "mayRecordArrival": true
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "requiredWrongSecret",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "not-one-of-them-1"
+   ],
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the X-OneUptime-Secret header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": [
+     "hashSecret(not-one-of-them-1)"
+    ],
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "Wrong Secret"
+    }
+   }
+  },
+  {
+   "name": "requiredSecretForOtherMonitor",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "Specific Monitors",
+      "monitorIds": [
+       "8d0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      ],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "first-project-value-a1"
+   ],
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the X-OneUptime-Secret header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": [
+     "hashSecret(first-project-value-a1)"
+    ],
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "Secret Not For Monitor"
+    }
+   }
+  },
+  {
+   "name": "requiredSecretForThisMonitor",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "Specific Monitors",
+      "monitorIds": [
+       "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C5"
+      ],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "first-project-value-a1"
+   ],
+   "decision": {
+    "mayRecordArrival": true
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "requiredSigned",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3"
+   },
+   "decision": {
+    "mayRecordArrival": true,
+    "signedWithSecretHash": "hashSecret(first-project-value-a1)"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": null,
+    "remembered": {
+     "scheme": "OneUptime",
+     "digest": "a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3",
+     "hasTimestamp": true
+    },
+    "recorded": null
+   }
+  },
+  {
+   "name": "requiredSignedReplayed",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3"
+   },
+   "replayed": true,
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "A request with this signature was already received, so this one is refused: a signed request is accepted once. Sign each request again when you send it.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": null,
+    "remembered": {
+     "scheme": "OneUptime",
+     "digest": "a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3",
+     "hasTimestamp": true
+    },
+    "recorded": null
+   }
+  },
+  {
+   "name": "requiredSignedAndHeader",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "second-project-value-b2"
+   ],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3"
+   },
+   "replayed": true,
+   "decision": {
+    "mayRecordArrival": true,
+    "signedWithSecretHash": "hashSecret(first-project-value-a1)"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "requiredSignedWrongHeader",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "not-one-of-them-2"
+   ],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3"
+   },
+   "decision": {
+    "mayRecordArrival": true,
+    "signedWithSecretHash": "hashSecret(first-project-value-a1)"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": null,
+    "remembered": {
+     "scheme": "OneUptime",
+     "digest": "a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3",
+     "hasTimestamp": true
+    },
+    "recorded": null
+   }
+  },
+  {
+   "name": "requiredExpiredSignature",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "headers": {
+    "x-oneuptime-signature": "t=1765626300,v1=0ec1a53e60529a7c4d3e14dc6c7c20ddb556a2da21d950d1852b0bb4f16b0695"
+   },
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "This request's signature was made more than 5 minutes away from OneUptime's clock, so it is refused: a request someone captured cannot be sent again later. Sign each request when you send it, with the current time, and check the sender's clock.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "Expired Signature"
+    }
+   }
+  },
+  {
+   "name": "requiredWrongSignature",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=abababababababababababababababababababababababababababababababab"
+   },
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the X-OneUptime-Secret header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": [
+     "abababababababababababababababababababababababababababababababab"
+    ],
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "Wrong Secret"
+    }
+   }
+  },
+  {
+   "name": "requiredWrongSignatureAndSecret",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "not-one-of-them-3"
+   ],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=abababababababababababababababababababababababababababababababab"
+   },
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the X-OneUptime-Secret header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": [
+     "hashSecret(not-one-of-them-3)",
+     "abababababababababababababababababababababababababababababababab"
+    ],
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "Wrong Secret"
+    }
+   }
+  },
+  {
+   "name": "requiredSignatureNoSecrets",
+   "policy": {
+    "isRequired": true,
+    "secrets": []
+   },
+   "presented": [],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3"
+   },
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the X-OneUptime-Secret header or as a Bearer token in the Authorization header, or sign the request with one (X-OneUptime-Signature). Whoever manages them finds them under Monitors > Settings > Inbound Webhook Secrets.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "requiredSignatureValueChanged",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3"
+   },
+   "signingSecrets": [
+    {
+     "secretId": "b",
+     "value": "second-project-value-b2"
+    }
+   ],
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the X-OneUptime-Secret header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": [
+     "a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3"
+    ],
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "Wrong Secret"
+    }
+   }
+  },
+  {
+   "name": "optionalWrongSignature",
+   "policy": {
+    "isRequired": false,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=abababababababababababababababababababababababababababababababab"
+   },
+   "decision": {
+    "mayRecordArrival": true,
+    "signatureProblem": "Wrong Secret"
+   },
+   "calls": {
+    "checkedBeforeComparing": false,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "optionalExpiredSignature",
+   "policy": {
+    "isRequired": false,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "headers": {
+    "x-oneuptime-signature": "t=1765626300,v1=0ec1a53e60529a7c4d3e14dc6c7c20ddb556a2da21d950d1852b0bb4f16b0695"
+   },
+   "decision": {
+    "mayRecordArrival": true,
+    "signatureProblem": "Expired Signature"
+   },
+   "calls": {
+    "checkedBeforeComparing": false,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "optionalSigned",
+   "policy": {
+    "isRequired": false,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "headers": {
+    "x-oneuptime-signature": "t=1765627200,v1=a20e9c259ab547840b155a7060a2961ed1207762ea81958508ea73ac98aabce3"
+   },
+   "replayed": true,
+   "decision": {
+    "mayRecordArrival": true,
+    "signedWithSecretHash": "hashSecret(first-project-value-a1)"
+   },
+   "calls": {
+    "checkedBeforeComparing": false,
+    "labelsRead": false,
+    "signingSecretsRead": true,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "optionalWrongSecret",
+   "policy": {
+    "isRequired": false,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "not-one-of-them-4"
+   ],
+   "decision": {
+    "mayRecordArrival": true
+   },
+   "calls": {
+    "checkedBeforeComparing": false,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "refusedBeforeComparing",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "first-project-value-a1"
+   ],
+   "refuseBefore": true,
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "This address has sent too many different wrong incoming request secrets or signatures to this monitor, so its requests to this monitor are refused for now. Wait for the time in the Retry-After header, then send one of the project's incoming request secrets that this monitor accepts.",
+    "refusalKind": "TooManyWrongSecrets",
+    "retryAfterSeconds": 42
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "notCountedWithoutCredential",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "refuseBefore": true,
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the X-OneUptime-Secret header or as a Bearer token in the Authorization header, or sign the request with one (X-OneUptime-Signature). Whoever manages them finds them under Monitors > Settings > Inbound Webhook Secrets.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": false,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "No Secret"
+    }
+   }
+  },
+  {
+   "name": "refusedOnCount",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "not-one-of-them-5"
+   ],
+   "refuseCount": true,
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "This address has sent too many different wrong incoming request secrets or signatures to this monitor, so its requests to this monitor are refused for now. Wait for the time in the Retry-After header, then send one of the project's incoming request secrets that this monitor accepts.",
+    "refusalKind": "TooManyWrongSecrets",
+    "retryAfterSeconds": 7
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": [
+     "hashSecret(not-one-of-them-5)"
+    ],
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "Wrong Secret"
+    }
+   }
+  },
+  {
+   "name": "labelled",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "Monitors With Labels",
+      "monitorIds": [],
+      "labelIds": [
+       "7C0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4"
+      ]
+     }
+    ]
+   },
+   "presented": [
+    "first-project-value-a1"
+   ],
+   "labelIds": [
+    "7c0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+   ],
+   "decision": {
+    "mayRecordArrival": true
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": true,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "notLabelled",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "Monitors With Labels",
+      "monitorIds": [],
+      "labelIds": [
+       "7c0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      ]
+     }
+    ]
+   },
+   "presented": [
+    "first-project-value-a1"
+   ],
+   "labelIds": [
+    "8d0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+   ],
+   "decision": {
+    "mayRecordArrival": false,
+    "refusalMessage": "The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the X-OneUptime-Secret header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.",
+    "refusalKind": "NotAuthenticated"
+   },
+   "calls": {
+    "checkedBeforeComparing": true,
+    "labelsRead": true,
+    "signingSecretsRead": false,
+    "wrongValues": [
+     "hashSecret(first-project-value-a1)"
+    ],
+    "remembered": null,
+    "recorded": {
+     "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+     "sentValidSecret": false,
+     "problem": "Secret Not For Monitor"
+    }
+   }
+  },
+  {
+   "name": "monitorNotFound",
+   "notFound": true,
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "decision": {
+    "mayRecordArrival": false
+   },
+   "calls": {
+    "checkedBeforeComparing": false,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  },
+  {
+   "name": "policyUnreadable",
+   "policyThrows": true,
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "a",
+      "secretHash": "hashSecret(first-project-value-a1)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "b",
+      "secretHash": "hashSecret(second-project-value-b2)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "decision": {
+    "mayRecordArrival": false
+   },
+   "calls": {
+    "checkedBeforeComparing": false,
+    "labelsRead": false,
+    "signingSecretsRead": false,
+    "wrongValues": null,
+    "remembered": null,
+    "recorded": null
+   }
+  }
+ ]
+}

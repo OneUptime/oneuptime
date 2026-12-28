@@ -94,6 +94,8 @@ Begivenheder, advarsler og værdier for entiteter kommer udefra, og en angriber 
 
 Nye projekter starter med den slået til; et projekt, der blev oprettet før, har den slået fra, indtil nogen slår den til. En sag, der er åbnet i hånden, og sagen fra testangrebet i **Send et testangreb** bliver vurderet, når nogen klikker på **Vurder med AI**.
 
+En vurdering, der ikke kan starte, når sagen åbnes, fordi databasen ikke svarer, eller serveren genstarter, starter inden for omkring 40 minutter. Kan den stadig ikke det, siger sagens **Tidslinje** det, og **Vurder med AI** starter den.
+
 ## Arbejd med en sag fra start til slut
 
 Slå **Arbejd med sager fra start til slut** til på samme side: så overtager OneUptime AI hver sag, som dens vurdering læser som Sandsynligvis ondsindet, og arbejder med den inden for det, du tillader under **Hvad OneUptime AI må gøre på en sag**. Nye projekter starter med den slået til; et projekt, der blev oprettet før, har den slået fra, indtil nogen slår den til. Projektejer og Projektadministrator kan ændre den.
@@ -157,7 +159,7 @@ Under **Hvad OneUptime AI må gøre på en sag** på **Produkter → Sikkerhedsh
 
 Indstillingerne gælder, mens **Arbejd med sager fra start til slut** er slået til, og kortet siger det, mens den er slået fra. Projektejer og Projektadministrator kan ændre dem.
 
-At sætte **Blokér adresser**, **Inddæm konti** eller **Inddæm værter** til **Selvstændigt** kræver en Sikkerhedsadministrators myndighed, som Projektejere og Projektadministratorer også har, og OneUptime gemmer, hvem der gjorde det og hvornår, ligesom for et playbook-trin, hvis godkendelse er slået fra. **Blokér adresser** spørger først: **Bekræft og slå til** er en Sikkerhedsadministrators bekræftelse, og rækken siger derefter, hvornår den blev givet. Indtil en Sikkerhedsadministrator bekræfter det, spørger OneUptime AI, før den blokerer.
+OneUptime gemmer, hvem der satte **Blokér adresser**, **Inddæm konti** eller **Inddæm værter** til **Selvstændigt**, og hvornår, ligesom for et playbook-trin, hvis godkendelse er slået fra. **Blokér adresser** spørger først: Projektejeren eller Projektadministratoren, der sætter den, vælger **Bekræft og slå til**, og rækken siger derefter, hvornår det blev bekræftet. Indtil en af dem bekræfter det, spørger OneUptime AI, før den blokerer.
 
 Uanset hvad rækkerne siger, gør OneUptime AI følgende:
 
@@ -182,7 +184,9 @@ OneUptime AI trækker sig aldrig stille tilbage. Den overdrager sagen til person
 - et trin, den udførte, ikke holder, et trin, den startede, ikke blev færdigt, eller en person afviste eller fortrød et trin, den udførte;
 - den ikke kan afgøre, hvad den skal gøre nu, eller alt, hvad der er tilbage på sagen, skal gøres af en person.
 
-Personerne på sagen hører om det med det samme, eller, når ingen er på sagen, de personer, der får besked om sager med dens prioritet: **OneUptime AI overdrog en sikkerhedssag til personer** under **Brugerindstillinger → Notifikationsindstillinger**. En notifikationsregel for arbejdsområdet for sikkerhedssager slår det op i sin Slack- eller Microsoft Teams-kanal under **Overdraget til personer af OneUptime AI**. **Overtag** overdrager sagen uden at give nogen besked, da den person, der trykkede på den, har sagen.
+Personerne på sagen hører om det med det samme, eller, når ingen er på sagen, eller ingen på den kan se den, de personer, der får besked om sager med dens prioritet: **OneUptime AI overdrog en sikkerhedssag til personer** under **Brugerindstillinger → Notifikationsindstillinger**. En notifikationsregel for arbejdsområdet for sikkerhedssager slår det op i sin Slack- eller Microsoft Teams-kanal under **Overdraget til personer af OneUptime AI**. **Overtag** overdrager sagen uden at give nogen besked, da den person, der trykkede på den, har sagen.
+
+Kan OneUptime AI ikke gå i gang med en sag efter vurderingen, fordi databasen ikke svarer i lang tid, siger sagens **Tidslinje** også det: se selv på sagen, eller start den med **Reagér med AI**.
 
 **Reagér med AI** beder OneUptime AI om at arbejde med sagen igen fra der, hvor sagen står.
 
@@ -220,7 +224,7 @@ En sag holdes aldrig tilbage, og folk får besked som sædvanlig, når:
 
 Sagens tidslinje siger, hvorfor den ikke blev holdt tilbage, undtagen for en sag med den prioritet, du valgte, eller en højere, en sag, som en person har åbnet, og testangrebets sag. Et responsmåls notifikationer holdes aldrig tilbage.
 
-Indtil du sætter blokering af adresser og inddæmning af konti og værter til **Selvstændigt** under **Hvad OneUptime AI må gøre på en sag**, spørger OneUptime AI først, og en sag når frem til folk, så snart den spørger. Med **Blokér adresser** på **Selvstændigt**, bekræftet af en Sikkerhedsadministrator, kan den inddæmme en scanner, uden at nogen får besked.
+Indtil du sætter blokering af adresser og inddæmning af konti og værter til **Selvstændigt** under **Hvad OneUptime AI må gøre på en sag**, spørger OneUptime AI først, og en sag når frem til folk, så snart den spørger. Med **Blokér adresser** på **Selvstændigt**, bekræftet af en Projektejer eller Projektadministrator, kan den inddæmme en scanner, uden at nogen får besked.
 
 ### Den ugentlige e-mail
 
@@ -275,7 +279,7 @@ Tjek, at **Arbejd med sager fra start til slut** er slået til under **Produkter
 :::
 
 :::details Den spørger, før den blokerer, selvom Blokér adresser er Selvstændigt
-**Selvstændigt** for **Blokér adresser** gælder, når en Sikkerhedsadministrator har bekræftet det: rækken siger hvornår, eller at ingen har gjort det endnu. En adresse, der er beskyttet, eller en af dine egne, bliver aldrig blokeret: OneUptime AI overdrager sagen til personer. Så længe intet håndhæver din blokeringsliste, overlader den trinnet til en person.
+**Selvstændigt** for **Blokér adresser** gælder, når en Projektejer eller Projektadministrator har bekræftet det: rækken siger hvornår, eller at ingen har gjort det endnu. En adresse, der er beskyttet, eller en af dine egne, bliver aldrig blokeret: OneUptime AI overdrager sagen til personer. Så længe intet håndhæver din blokeringsliste, overlader den trinnet til en person.
 :::
 
 :::details Kortet siger, at projektet er løbet tør for AI-kreditter eller har nået sin daglige AI-grænse

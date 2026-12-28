@@ -132,6 +132,39 @@ A rule saved with one before matches nothing until you change its pattern. This 
 
 A project's rules of one kind also share an allowance of work for each resource they check. It is far more than real rules need: ten thousand plain patterns fit in it, and each text the rules read, such as a long description, adds to it in line with its length. A rule whose patterns need more than is left does not match that resource, even when its condition is that a text does not match. A privacy rule that cannot be checked in full counts as matching instead: the incident, alert or episode is made private, and its feed names the rules that could not be checked.
 
+## Rules written through the API or Terraform
+
+The dashboard saves what a rule applies to as conditions, in the rule's field `criteria`. The API, Terraform, the CLI and workflows can write them too, or write one setting for each thing the rule matches by, such as `hostNamePattern` or `hostLabels` on a host rule. These two say the same:
+
+```json
+{ "hostNamePattern": "^db-" }
+```
+
+```json
+{
+  "criteria": {
+    "schemaVersion": 1,
+    "filterCondition": "All",
+    "filters": [
+      {
+        "field": "hostNamePattern",
+        "operator": "MatchesPattern",
+        "value": "^db-"
+      }
+    ]
+  }
+}
+```
+
+A rule that has `criteria` goes by them alone, and what was written last counts. This holds for every kind of rule, not only label and owner rules:
+
+- **A setting written to a rule with conditions** replaces what they said of it. `criteria` becomes `null`, and the rule's other settings hold what the conditions said.
+- **Settings cannot say everything**: neither **Match any** nor **Does not contain**, for example. A change that would lose such a condition is refused, with a message that says what to send instead.
+- **`criteria` and settings sent together** have to say the same, or the request is refused.
+- **To go by settings again**, send them together with `criteria` as `null`.
+
+Saving a rule in the dashboard changes what it applies to only if you change its conditions. If somebody does, and Terraform manages the rule, the next plan shows the difference and the next `terraform apply` sets the rule back to what the file says. If that is refused, because the new conditions say what settings cannot, put `criteria` in the file, or replace the rule with a new one: `terraform apply -replace`.
+
 ## Next steps
 
 :::cards

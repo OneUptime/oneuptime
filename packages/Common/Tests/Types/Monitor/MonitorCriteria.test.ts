@@ -211,6 +211,15 @@ describe("MonitorCriteria", () => {
   });
 
   describe("getValidationError", () => {
+    test("errors instead of throwing when value is null or undefined", () => {
+      expect(MonitorCriteria.getValidationError(null, MonitorType.Ping)).toBe(
+        "Criteria are required",
+      );
+      expect(
+        MonitorCriteria.getValidationError(undefined, MonitorType.Ping),
+      ).toBe("Criteria are required");
+    });
+
     test("errors when data is missing", () => {
       const criteria: MonitorCriteria = new MonitorCriteria();
       criteria.data = undefined;
@@ -219,12 +228,32 @@ describe("MonitorCriteria", () => {
       ).toBe("Criteria are required");
     });
 
-    test("errors when the instance array is empty", () => {
+    test("errors when the instance array is missing or empty", () => {
       const criteria: MonitorCriteria = new MonitorCriteria();
       criteria.data = { monitorCriteriaInstanceArray: [] };
       expect(
         MonitorCriteria.getValidationError(criteria, MonitorType.Ping),
       ).toBe("Criteria are required");
+
+      criteria.data = {
+        monitorCriteriaInstanceArray:
+          undefined as unknown as Array<MonitorCriteriaInstance>,
+      };
+      expect(
+        MonitorCriteria.getValidationError(criteria, MonitorType.Ping),
+      ).toBe("Criteria are required");
+    });
+
+    test("errors when a contained instance is null", () => {
+      const criteria: MonitorCriteria = new MonitorCriteria();
+      criteria.data = {
+        monitorCriteriaInstanceArray: [
+          null as unknown as MonitorCriteriaInstance,
+        ],
+      };
+      expect(
+        MonitorCriteria.getValidationError(criteria, MonitorType.Ping),
+      ).toBe("Monitor Step is required.");
     });
 
     test("propagates a validation error from a contained instance", () => {

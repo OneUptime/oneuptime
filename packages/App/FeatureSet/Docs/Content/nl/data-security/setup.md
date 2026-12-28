@@ -171,7 +171,7 @@ Daarom gaan de meeste teams in deze volgorde: overal het configuratieniveau, en 
 
 Een scan leest een klein deel van een opslag, binnen de limieten van het project, en stopt na 8 minuten, wat er ook overblijft. De volgende gaat daar verder: hij slaat een object over dat niet is gewijzigd sinds het werd gelezen, tenzij dat 7 of meer dagen geleden was.
 
-- **Buckets en containers** worden bemonsterd op soort, niet op aantal. Eerst worden de objectnamen opgesomd, hoogstens tien keer zoveel als de scan mag lezen en nooit meer dan 200.000. Elke naam wordt zijn patroon, waarin datums, UUID's, lange hexreeksen en getallen `*` worden, zodat `exports/2026-10-27/users-0001.csv` het patroon `exports/*/users-*.csv` wordt. De nieuwste objecten van elk patroon worden gelezen, van elk patroon één voordat er van welk patroon ook een tweede wordt gelezen, en hoogstens 5 van één patroon. Elk object wordt vanaf het begin gelezen: hoogstens **Bytes per object** ervan, en **Bytes per scan** in totaal. Een scan bemonstert hoogstens 10 containers van een Azure-opslagaccount.
+- **Buckets en containers** worden bemonsterd op soort, niet op aantal. Eerst worden de objectnamen opgesomd, hoogstens tien keer zoveel als de scan mag lezen en nooit meer dan 200.000. Elke naam wordt zijn patroon, waarin datums, UUID's, lange hexreeksen en getallen `*` worden, zodat `exports/2026-10-27/users-0001.csv` het patroon `exports/*/users-*.csv` wordt. De nieuwste objecten van elk patroon worden gelezen, van elk patroon één voordat er van welk patroon ook een tweede wordt gelezen, en hoogstens 5 van één patroon. De volgende scan begint met de patronen waar deze niet aan toekwam. Een bucket of container met meer objecten dan één scan opsomt, vraagt meerdere scans, die elk verdergaan na de laatste naam van de vorige: met de standaardlimieten vragen 1.000.000 objecten hoogstens 70 scans, en alleen meer waar een scan niet van elk patroon een object kan lezen. Zo'n scan kijkt met een kwart van zijn lijstverzoeken ook in de mappen, zodat een map zelden wacht tot alle namen ervoor zijn opgesomd. Van mappen die alleen verschillen door een datum, een getal of een ID, kijkt hij in de laatste op naam. Elk object wordt vanaf het begin gelezen: hoogstens **Bytes per object** ervan, en **Bytes per scan** in totaal. Een scan bemonstert hoogstens 10 containers van een Azure-opslagaccount, alle samen binnen dezelfde limieten, en de volgende begint met de containers die hij overliet. Wil je een container overslaan, voeg dan de naam met een schuine streep, zoals `backups/`, toe aan de **Scanuitsluitingen** van de opslag.
 - **Bestanden worden gelezen als wat ze zijn.** CSV en TSV per kolom, JSON en JSON Lines per pad, `.env`, `.ini`, `.properties`, TOML en YAML per sleutel, XML en HTML als hun tekst, Word-, Excel- en PowerPoint-bestanden op hun tekst en cellen, en al het andere als vrije tekst. Een gzip-bestand wordt eerst uitgepakt. Afbeeldingen, Parquet, Avro, PDF en andere binaire formaten worden niet gelezen, en de scan zegt dat.
 - **Datasets en databases** worden tabel voor tabel gelezen: hoogstens **Tabellen per scan** tabellen, en **Rijen per tabel** rijen van elke tabel.
 - **Zoekclusters** worden index voor index gelezen, zoals een database tabel voor tabel: hoogstens **Tabellen per scan** indexen, en **Rijen per tabel** documenten van elke index, de nieuwste eerst als de index een `@timestamp` heeft. Een datastroom wordt als één index gelezen, en indexen waarvan de namen alleen in datums of getallen verschillen, zoals `logs-2026.11.26` en `logs-2026.11.27`, als één, bij de nieuwste die documenten bevat. De eigen indexen van de cluster, waarvan de naam met een punt begint, worden niet gelezen. Elk verzoek is een GET, dus de scan kan niet naar de cluster schrijven, wat zijn gebruiker ook mag.
@@ -186,6 +186,8 @@ Gegevensbeveiliging bemonstert PostgreSQL-, MySQL- en SQL Server-databases, en E
 
 - **Vanaf de workers van OneUptime.** Zet in de **Instellingen** van de opslag de **Verbindingsreeks** op een reeks die alleen kan lezen, zoals `postgresql://reader:password@db.internal:5432/app`, of `https://reader:password@search.internal:9200` voor een zoekcluster. Die wordt versleuteld opgeslagen en nooit door de API teruggegeven. Geef hem een gebruiker die kan lezen en verder niets. Op OneUptime Cloud bereiken de workers alleen adressen op internet.
 - **Vanaf een sonde in je netwerk.** Kies de sonde onder **Scannen vanaf sonde**, en vul in **Verbindingsvariabele van sonde** de naam in van de omgevingsvariabele op die sonde die de verbindingsreeks bevat. De sonde leest de opslag vanuit je netwerk en stuurt alleen terug wat ze vond: de verbindingsreeks bereikt OneUptime nooit. Zie [Aangepaste sondes](/docs/probe/custom-probe) om een sonde te draaien. Een sonde van een eerdere release krijgt alleen databases: werk hem bij om een zoekcluster te laten scannen.
+
+Een PostgreSQL- of MySQL-verbindingsreeks vraagt om TLS en zegt wat er wordt gecontroleerd, net als voor Data-observability: zie [TLS naar PostgreSQL, Redshift en MySQL](/docs/data-observability/connect#tls-naar-postgresql-redshift-en-mysql).
 
 ### De verbindingsreeks van een zoekcluster
 
@@ -266,11 +268,11 @@ Ze bewaart nooit een ruwe waarde. Elke soort waarde wordt zo gemaskeerd dat een 
 | Een documentmarkering | De markering zoals ze is geschreven, zoals "Confidential": die zegt wat het document is |
 | Al het andere | De laatste twee tot vier tekens, met behoud van scheidingstekens, zoals `***-**-6789` |
 
-Zet **Gemaskeerde voorbeelden bewaren** uit in de instellingen van het project om alleen tellingen te bewaren: vanaf de volgende scan van elke opslag bewaren de bevindingen die hij schrijft geen voorbeelden.
+Zet **Gemaskeerde voorbeelden bewaren** uit in de instellingen van het project om alleen tellingen te bewaren. Dan worden de voorbeelden van alle bevindingen van het project verwijderd, ook in opslagen die niet meer worden gescand, en een scan die bezig is bewaart er geen. Zet je het weer aan, dan krijgt een bevinding voorbeelden vanaf de volgende scan van haar opslag.
 
 Kopieën van gegevens tussen opslagen worden gevonden via vingerafdrukken, niet via waarden: 128 getallen van 16 bits voor elk gegevenstype, gehasht met een eigen sleutel van het project (zie [Hoe vingerafdrukken privé blijven](/docs/data-security/flows-access-residency#hoe-vingerafdrukken-privé-blijven)).
 
-Een bevinding telt nog 30 dagen nadat een scan haar het laatst zag mee voor haar opslag, omdat een steekproef kan missen wat er nog steeds staat. Een bevinding die 90 dagen niet is gezien, wordt verwijderd. Een opslag bewaart hoogstens 2.000 bevindingen.
+Een bevinding telt nog 30 dagen nadat een scan haar het laatst zag mee voor haar opslag, omdat een steekproef kan missen wat er nog steeds staat. Wordt een opslag minder vaak dan elke 15 dagen gescand, dan telt ook mee wat de laatste twee scans zagen. Een opslag die meerdere scans nodig heeft om helemaal gelezen te worden, houdt zijn bevindingen tot hij nog twee keer helemaal is gelezen zonder ze te zien. Een bevinding die 90 dagen niet is gezien, wordt verwijderd zodra ze niet meer meetelt. Een opslag bewaart hoogstens 2.000 bevindingen.
 
 ## Instellingen
 
@@ -284,10 +286,10 @@ De instellingen van Gegevensbeveiliging zijn één set per project, in de sectie
 | **Namen en straatadressen vinden** | Aan | Doorzoekt vrije tekst op namen en straatadressen van personen, met een klein model in de scanner. Het model is niet OneUptime AI, en de tekst verlaat de scanner nooit. Zie [Namen en straatadressen in vrije tekst](/docs/data-security/data-types#namen-en-straatadressen-in-vrije-tekst). |
 | **Namen en straatadressen in telemetrie vinden** | Uit | De telemetriescan van elk uur leest logbody's, uitzonderingsberichten en AI-gesprekken ook met het model, tot een minuut per uur. Alleen zolang de instelling hierboven aan staat. |
 | **Gemaskeerde voorbeelden bewaren** | Aan | Bewaart tot drie gemaskeerde voorbeelden bij elke bevinding. Uit bewaart alleen tellingen. |
-| **Beveiligingszaken openen** | Aan | Opent een beveiligingszaak, gegroepeerd per opslag, wanneer een kritiek probleem opent. |
-| **Waarschuwingen aanmaken** | Uit | Maakt een waarschuwing aan, die de dienstdoende oproept, wanneer een kritiek probleem opent. |
+| **Beveiligingszaken openen** | Aan | Opent een beveiligingszaak, gegroepeerd per opslag, wanneer een probleem als kritiek opent of kritiek wordt. |
+| **Waarschuwingen aanmaken** | Uit | Maakt een waarschuwing aan, die de dienstdoende oproept, wanneer een probleem als kritiek opent of kritiek wordt. |
 | **Ernst van waarschuwing** | Leeg | De ernst van die waarschuwingen. Leeg is de zwaarste ernst van het project. |
-| **Incidenten melden** | Uit | Meldt een incident, dat je incidentproces afhandelt, wanneer een kritiek probleem opent. |
+| **Incidenten melden** | Uit | Meldt een incident, dat je incidentproces afhandelt, wanneer een probleem als kritiek opent of kritiek wordt. |
 | **Ernst van incident** | Leeg | De ernst van die incidenten. Leeg is de zwaarste ernst van het project. |
 | **Eigenaren op de hoogte stellen** | Aan | Mailt de eigenaren van een opslag wanneer er een probleem op opent. |
 | **Objecten per scan** | 2.000 | Het maximale aantal objecten dat één scan van een bucket leest, van 10 tot 50.000. |
@@ -307,7 +309,7 @@ De scan zegt waarom: "Het scannen van inhoud vereist de inhoudsmachtiging van de
 :::
 
 :::details Een controle zegt dat ze het niet kan bepalen
-Een feit dat de lezer niet kon lezen - een machtiging die de rol niet heeft, een API die niet is aangezet - is onbekend, en wordt nooit geraden. De controle meldt dat ze het niet kan bepalen, en een probleem dat ze opende, blijft open: niemand mag concluderen dat een probleem is opgelost omdat OneUptime niet kon kijken. De waarschuwingen van het uitlezen van de configuratie zeggen wat niet kon worden gelezen. Voer de opdracht van de koppeling opnieuw uit om te geven wat ontbreekt.
+Een feit dat de lezer niet kon lezen - een machtiging die de rol niet heeft, een API die niet is aangezet - is onbekend, en wordt nooit geraden. De controle meldt dat ze het niet kan bepalen, en een probleem dat ze opende, blijft open: niemand mag concluderen dat een probleem is opgelost omdat OneUptime niet kon kijken. De waarschuwingen van het uitlezen van de configuratie zeggen wat niet kon worden gelezen, en de **Tijdlijn** van het probleem ook. Voer de opdracht van de koppeling opnieuw uit om te geven wat ontbreekt.
 :::
 
 :::details De blootstelling van een opslag staat op Niet te controleren

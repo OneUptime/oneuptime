@@ -66,13 +66,13 @@ const ChannelsNotSetUp: FunctionComponent<ComponentProps> = (
 
   return (
     <div
-      className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2"
+      className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs"
       data-testid={CHANNELS_NOT_SET_UP_TEST_ID}
     >
-      <span className="text-sm text-gray-500">
+      <span className="font-medium text-gray-500">
         {translator.translateText(NotificationSettingsWords.notSetUpChannels)}
       </span>
-      <ul className="flex flex-wrap items-center gap-2">
+      <ul className="flex flex-wrap items-center gap-1.5">
         {toSetUp.map((channel: OfferedChannel) => {
           const route: Route = getChannelSetUpRoute(channel.definition.key)!;
 
@@ -90,9 +90,12 @@ const ChannelsNotSetUp: FunctionComponent<ComponentProps> = (
                   },
                 )}
                 isTitleTranslated={true}
-                className="inline-flex items-center gap-1 rounded-full border border-dashed border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-600 transition-colors hover:border-indigo-400 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                className="group inline-flex items-center gap-1 rounded-full border border-dashed border-gray-300 bg-white px-2.5 py-0.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
-                <Icon icon={IconProp.Add} className="h-3.5 w-3.5" />
+                <Icon
+                  icon={IconProp.Add}
+                  className="h-3.5 w-3.5 text-gray-500 transition-colors group-hover:text-indigo-600"
+                />
                 <span>
                   {translator.translateText(getChannelWord(channel.definition))}
                 </span>

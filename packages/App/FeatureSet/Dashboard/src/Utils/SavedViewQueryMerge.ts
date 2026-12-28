@@ -1,8 +1,18 @@
 import { JSONObject } from "Common/Types/JSON";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import NotContains from "Common/Types/BaseDatabase/NotContains";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import { toExcludeFacetKey } from "Common/Types/Telemetry/FacetExcludeKey";
+import {
+  SearchQueryValue,
+  joinAttributeConditions,
+} from "Common/Types/Telemetry/TelemetrySearchQuery";
+import {
+  assignOwnValues,
+  readOwnValue,
+  writeOwnValue,
+} from "Common/Utils/LookupTable";
 import { BODY_FACET_KEY } from "./LogsCrossSignalPivot";
 import { EXCLUDED_RESOURCE_FILTERS_FIELD } from "Common/Types/Telemetry/ResourceEntityFacet";
 import { ATTRIBUTE_FACET_PREFIX } from "../Components/Logs/LogsHistogramRequest";
@@ -114,8 +124,10 @@ export function buildSavedViewQueryForOverrides(
   const keptAttributes: Record<string, unknown> = {};
 
   for (const attributeKey of Object.keys(mergedAttributes)) {
-    if (baseAttributes[attributeKey] !== undefined) {
-      keptAttributes[attributeKey] = baseAttributes[attributeKey];
+    const pinned: unknown = readOwnValue(baseAttributes, attributeKey);
+
+    if (pinned !== undefined) {
+      keptAttributes[attributeKey] = pinned;
     }
   }
 
@@ -135,6 +147,63 @@ const isAttributeMap: (value: unknown) => value is Record<string, unknown> = (
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 };
 
+/*
+ * A condition that is one plain value, as text. A query holds it bare, and as
+ * an EqualTo when it stands beside another one (joinAttributeConditions).
+ */
+const getPlainValue: (condition: unknown) => string | undefined = (
+  condition: unknown,
+): string | undefined => {
+  if (condition instanceof EqualTo) {
+    return String(condition.value ?? "");
+  }
+
+  return typeof condition === "string" ||
+    typeof condition === "number" ||
+    typeof condition === "boolean"
+    ? String(condition)
+    : undefined;
+};
+
+/**
+ * What a view asks of an attribute the page pins BESIDES the page's own value:
+ * on a cluster's Logs tab, `resource.k8s.cluster.name` holding "prod" and
+ * "starts with p" asks for the second one.
+ *
+ * The viewer stores the page's value first and every further filter after it.
+ * When the page's value is not among them, it has changed since the view was
+ * saved - the cluster was renamed - and the first one is what it was then,
+ * which is the page's to say and no filter of the reader's.
+ */
+export function getConditionsBesideThePage(
+  stored: unknown,
+  pinned: unknown,
+): Array<unknown> {
+  const contentOf: (condition: unknown) => string | undefined = (
+    condition: unknown,
+  ): string | undefined => {
+    return JSON.stringify(getPlainValue(condition) ?? condition);
+  };
+  const ofThePage: Array<string | undefined> = [pinned].flat().map(contentOf);
+
+  const conditions: Array<unknown> = [stored]
+    .flat()
+    .filter((condition: unknown): boolean => {
+      return condition !== undefined && condition !== null;
+    });
+  const further: Array<unknown> = conditions.filter(
+    (condition: unknown): boolean => {
+      return !ofThePage.includes(contentOf(condition));
+    },
+  );
+
+  const isOfAnEarlierPage: boolean =
+    further.length === conditions.length &&
+    getPlainValue(conditions[0]) !== undefined;
+
+  return isOfAnEarlierPage ? further.slice(1) : further;
+}
+
 /**
  * A saved view's query under the page it is applied on, when no chip set
  * comes with it: everything the view stored, with the page's own scope over
@@ -148,7 +217,9 @@ const isAttributeMap: (value: unknown) => value is Record<string, unknown> = (
  * came back without it: the chip gone from the row and its filter gone from
  * the list. Now that a view is listed only on the page it was saved on
  * (issue #5549), those are exactly the pages views are saved on, so the two
- * objects are merged instead, the page's own entries winning.
+ * objects are merged instead. On an attribute both name, the page's value
+ * holds, and what the view asks beside it (getConditionsBesideThePage)
+ * narrows the page further, as it did when the view was saved.
  *
  * Never mutates either input: `savedQuery` is the object held in the loaded
  * saved views, and `baseQuery`'s attributes are the page's own.
@@ -165,10 +236,34 @@ export function buildSavedViewQueryOverBase(
   const baseAttributes: unknown = baseQuery[ATTRIBUTES_KEY];
 
   if (isAttributeMap(savedAttributes) && isAttributeMap(baseAttributes)) {
-    merged[ATTRIBUTES_KEY] = {
-      ...savedAttributes,
-      ...baseAttributes,
-    } as unknown as JSONObject[string];
+    const attributes: Record<string, unknown> = assignOwnValues(
+      {},
+      savedAttributes,
+    );
+
+    for (const [attributeKey, pinned] of Object.entries(baseAttributes)) {
+      if (pinned === undefined) {
+        continue;
+      }
+
+      const further: Array<unknown> = getConditionsBesideThePage(
+        readOwnValue(savedAttributes, attributeKey),
+        pinned,
+      );
+
+      writeOwnValue(
+        attributes,
+        attributeKey,
+        further.length === 0
+          ? pinned
+          : joinAttributeConditions(
+              pinned as SearchQueryValue | Array<SearchQueryValue>,
+              further as Array<SearchQueryValue>,
+            ),
+      );
+    }
+
+    merged[ATTRIBUTES_KEY] = attributes as unknown as JSONObject[string];
   }
 
   return merged;

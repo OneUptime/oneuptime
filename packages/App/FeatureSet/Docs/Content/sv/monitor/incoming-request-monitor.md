@@ -89,7 +89,7 @@ Skicka **GET**- eller **POST**-förfrågningar till den här URL:en. HEAD godtas
 
 ### Skicka en förfrågningskropp
 
-Om du vill använda fält i kroppen — `{{requestBody.status}}` i en incidenttitel, en JSON-sökväg i gruppering av incidenter eller ett kriterium med ett JavaScript-uttryck — skickar du `Content-Type: application/json`. Det är formatet som den här dokumentationen utgår från genomgående. Kroppen måste vara ett JSON-objekt eller en JSON-matris: ogiltig JSON, eller ett ensamt värde som `"error"`, avvisas med en `500`.
+Om du vill använda fält i kroppen — `{{requestBody.status}}` i en incidenttitel, en JSON-sökväg i gruppering av incidenter eller ett kriterium med ett JavaScript-uttryck — skickar du `Content-Type: application/json`. Det är formatet som den här dokumentationen utgår från genomgående. Kroppen måste vara ett JSON-objekt eller en JSON-matris: ogiltig JSON, eller ett ensamt värde som `"error"`, avvisas med en `400`.
 
 | Innehållstyp | Vad kriterier och mallar ser |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Värde som betyder återhämtad | `resolved` | Det exakta värde som markerar att problemet är över |
 | Max antal incidenter per förfrågan | `100` (standard) | Säkerhetstak så att ett fält med många värden inte kan öppna ett obegränsat antal incidenter |
 
+**Max antal incidenter per förfrågan** begränsar hur många värden i en förfrågan som läses. När fler än 50 av dem behöver en ny incident samtidigt får de första 50 sin egen, och en incident till öppnas för resten: titeln säger hur många värden den står för, beskrivningen namnger dem, och den löses när det sista av dem har återhämtat sig. Larm fungerar på samma sätt.
+
 Grupperingen hör till det kriterium där den är påslagen. Monitorns andra kriterier grupperar inte: när ett av dem matchar en förfrågan öppnar det sin incident och sitt larm som det skulle göra på en monitor där inget kriterium grupperar.
 
 ### Syntax för sökvägar
 
 Sökvägar måste börja med det bokstavliga prefixet `requestBody.`. En sökväg utan det — `alerts[*].labels.alertname` — hittar inget värde i någon förfrågan. Omslaget `{{ }}` är valfritt: `requestBody.status` och `{{requestBody.status}}` beter sig likadant.
 
-- `[*]` breder ut sig över en matris — en incident per **distinkt** värde. Två element som ger samma värde slås ihop till en incident, och den incidentens tillstånd (aktivt/löst) tas från det **första** matchande elementet. **Bara den första `[*]` i en sökväg är ett jokertecken**; `requestBody.groups[*].alerts[*].name` matchar ingenting.
+- `[*]` breder ut sig över en matris — en incident per **distinkt** värde. Element med samma värde delar en incident: den öppnas och förblir öppen så länge **något** av dem fortfarande är aktivt, och löses först när **alla** i nyttolasten har återhämtat sig. **Bara den första `[*]` i en sökväg är ett jokertecken**; `requestBody.groups[*].alerts[*].name` matchar ingenting.
 - `[0]` och `[last]` väljer ett enda element och får komma efter en `[*]`.
 - Objekt- och matrisvärden, tomma strängar och null-värden hoppas över. `0` och `false` är giltiga nycklar.
 - Kroppen måste vara ett JSON-objekt; en nyttolast vars översta nivå är en matris grupperas inte.
@@ -391,7 +393,7 @@ Ett larm som du själv lägger till i ett kriterium börjar också med **Lös la
 
 En återhämtning löser bara incidenterna och larmen för det kriterium som läser den: det vars **Fält som signalerar återhämtning** och **Värde som betyder återhämtad** matchar nyttolasten. Ett annat kriteriums incidenter och larm för samma värde förblir öppna, och de för ett kriterium som lämnar fälten tomma löses manuellt.
 
-**Max antal incidenter per förfrågan** begränsar uthämtningen, inte bara skapandet. Nycklar bortom taket är också osynliga för lösningen, så i en nyttolast med fler distinkta nycklar än taket stänger ett larm som rapporterar `resolved` bortom taket inte sin incident.
+**Max antal incidenter per förfrågan** begränsar hur många värden i en nyttolast som kan öppna en incident: de första som är aktiva, i nyttolastens ordning. Ett värde räknas en gång, oavsett hur många element som har det. Värden som har återhämtat sig räknas inte, och deras incidenter löses var de än står i nyttolasten. Är fler värden aktiva öppnas inget nytt för resten, och kortet **Monitor-sammanfattning** säger hur många de är.
 
 > [!NOTE]
 > En monitor med ett kriterium som grupperar efter ett fält i innehållet utvärderar varje förfrågan den tar emot, en i taget och i den ordning de kom, så en skur av larm och återhämtningar öppnar och löser varje värdes incident och larm. Upp till 1 000 förfrågningar, eller 16 MB av dem, väntar på att utvärderas; därutöver hoppas de äldsta väntande över, och kortet **Monitor-sammanfattning** säger hur många. Det anger också vilken gräns som nåddes, och en installation med egen drift kan ändra båda: se [Anteckningar om egen drift](#anteckningar-om-egen-drift). En monitor utan gruppering utvärderar bara den nyaste av förfrågningarna som väntar på den.
@@ -431,7 +433,7 @@ För en monitor som andra system skickar sina larm till bör en incident om ett 
 
 ## Publicera i Slack utan att kalla in någon
 
-En stagingmiljö, eller en produkt vars problem kan vänta, kan vilja få en förfrågan publicerad i en chattkanal utan att kalla in någon. Ett larm som inte nämner någon jourpolicy gör just det: det publiceras i Slack, Microsoft Teams eller Mattermost via projektets arbetsyteregler och startar ingen eskalering.
+En stagingmiljö, eller en produkt vars problem kan vänta, kan vilja få en förfrågan publicerad i en chattkanal utan att kalla in någon. Ett larm som inte nämner någon jourpolicy gör just det: det publiceras i Slack, Microsoft Teams, Mattermost eller Matrix via projektets arbetsyteregler och startar ingen eskalering.
 
 :::steps
 1. Öppna kriteriet och slå på **När filter matchar, skapa ett larm.** under **Åtgärder**. Lämna dess **Jourpolicyer** tomma.
@@ -556,13 +558,13 @@ Headernamn och headervärden jämförs i sin helhet. Ange hela värdet, som `app
 Klicka på **Bekräfta prenumeration** på kortet **Monitor-sammanfattning** på monitorns **Översikt**. Om nyare förfrågningar har kommit öppnar du **Övervakningsloggar** och klickar på **Visa sammanfattning** på bekräftelsens rad. När **Behåll förfrågans innehåll** är avstängt behåller monitorn ingen kropp och därmed ingen länk heller: slå på det i monitorns **Inställningar**, så visas den senaste förfrågan igen med sin länk.
 :::
 
-:::details Avsändaren får en 500
+:::details Avsändaren får en 400
 Förfrågan säger `Content-Type: application/json`, men kroppen är inte ett JSON-objekt eller en JSON-matris. Skicka giltig JSON, eller en annan innehållstyp.
 :::
 
 ## Anteckningar om egen drift
 
-En monitor som grupperar efter ett fält i innehållet håller varje förfrågan i Valkey tills det är dess tur. På en installation med egen drift begränsar tre inställningar det. Med Docker Compose anger du dem i `config.env`; med Helm under `incomingRequests` i chartets värden, som ger app- och worker-poddarna samma:
+En monitor som grupperar efter ett fält i innehållet håller varje förfrågan i PostgreSQL tills det är dess tur. På en installation med egen drift begränsar tre inställningar det. Med Docker Compose anger du dem i `config.env`; med Helm under `incomingRequests` i chartets värden, som ger app- och worker-poddarna samma:
 
 | Inställning | Helm-värde | Standard | Intervall | Vad den begränsar |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ En monitor som grupperar efter ett fält i innehållet håller varje förfrågan
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` till `512` | Megabyten förfrågningar en monitor låter vänta. Därutöver hoppas de äldsta väntande över. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` till `1000` | Förfrågningarna ett jobb utvärderar innan monitorns jobb köas igen, bakom varje jobb som redan väntar. |
 
-Höj de två första för avsändare som skickar i kraftigare skurar, som en kärnswitch som går ner och utlöser tusentals larm på en gång, och sänk den andra för en liten Valkey. När förfrågningar hoppas över anger kortet **Monitor-sammanfattning** vilken gräns som nåddes. Ett värde som inte är ett heltal inom sitt intervall används inte: standardvärdet används, och appen loggar ett meddelande som namnger inställningen.
+Höj de två första för avsändare som skickar i kraftigare skurar, som en kärnswitch som går ner och utlöser tusentals larm på en gång, och sänk den andra för en liten databas. När förfrågningar hoppas över anger kortet **Monitor-sammanfattning** vilken gräns som nåddes. Ett värde som inte är ett heltal inom sitt intervall används inte: standardvärdet används, och appen loggar ett meddelande som namnger inställningen.
 
 ## Nästa steg
 

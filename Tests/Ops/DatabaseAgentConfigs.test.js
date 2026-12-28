@@ -99,13 +99,13 @@ function composeEnvironment() {
 }
 
 /*
- * The variables the OneUptime AI agent service reads from the same .env
- * (`NAME=${NAME...}`), leaving out the ones the compose file fixes itself
- * (its resource type).
+ * The variables the collector reads from the .env (`NAME=${NAME...}`),
+ * leaving out the one the compose file fixes itself: GOMEMLIMIT, the
+ * memory limiter's limit (#12456).
  */
-function aiAgentEnvironmentFromDotenv() {
+function collectorEnvironmentFromDotenv() {
   const compose = yaml.load(read(`${AGENT_DIR}/docker-compose.yml`));
-  return compose.services["oneuptime-database-ai-agent"].environment
+  return compose.services["oneuptime-database-agent"].environment
     .filter((entry) => {
       const [name, value] = entry.split(/=(.*)/s);
       return value.startsWith(`\${${name}`);
@@ -113,6 +113,30 @@ function aiAgentEnvironmentFromDotenv() {
     .map((entry) => {
       return entry.split("=")[0];
     });
+}
+
+/*
+ * The variables the OneUptime AI agent service reads from the same .env
+ * (`NAME=${NAME...}`), leaving out the ones the compose file fixes itself
+ * (its resource type).
+ */
+function aiAgentEnvironmentFromDotenv() {
+  const compose = yaml.load(read(`${AGENT_DIR}/docker-compose.yml`));
+  const service = compose.services["oneuptime-database-ai-agent"];
+  const envVars = service.environment
+    .filter((entry) => {
+      const [name, value] = entry.split(/=(.*)/s);
+      return value.startsWith(`\${${name}`);
+    })
+    .map((entry) => {
+      return entry.split("=")[0];
+    });
+  const imageVars = [
+    ...String(service.image || "").matchAll(/\$\{([A-Z0-9_]+)/g),
+  ].map((match) => {
+    return match[1];
+  });
+  return [...envVars, ...imageVars];
 }
 
 /* The body of a shell function `name() { ... }` in a script. */
@@ -274,7 +298,7 @@ describe.each(ENGINES)("the %s config", (engine) => {
     }
   });
 
-  test("limits memory first, stamps before the optional id, and batches last", () => {
+  test("limits memory first and stamps before the optional id", () => {
     for (const [name, pipeline] of Object.entries(
       config(engine).service.pipelines,
     )) {
@@ -287,14 +311,8 @@ describe.each(ENGINES)("the %s config", (engine) => {
                 "resource",
                 "transform/optional_identity",
                 QUERY_EVENT_BODY_PROCESSOR,
-                "batch",
               ]
-            : [
-                "memory_limiter",
-                "resource",
-                "transform/optional_identity",
-                "batch",
-              ],
+            : ["memory_limiter", "resource", "transform/optional_identity"],
       });
     }
   });
@@ -347,12 +365,19 @@ describe.each(ENGINES)("the %s config", (engine) => {
         sending_queue: {
           enabled: true,
           num_consumers: 4,
-          queue_size: 256,
+          sizer: "bytes",
+          queue_size: 33554432,
+          batch: {
+            sizer: "items",
+            flush_timeout: "10s",
+            min_size: 1024,
+            max_size: 4096,
+          },
         },
       },
     });
     expect(parsed.processors.memory_limiter.check_interval).toBe("1s");
-    expect(parsed.processors.batch.send_batch_max_size).toBe(4096);
+    expect(parsed.processors.batch).toBeUndefined();
 
     for (const pipeline of Object.values(parsed.service.pipelines)) {
       expect(pipeline.exporters).toEqual(["otlphttp"]);
@@ -480,7 +505,9 @@ describe("the Database Agent install", () => {
       }),
     );
 
-    expect(service.image).toBe("oneuptime/resource-ai-agent:release");
+    expect(service.image).toBe(
+      "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+    );
     // One agent per database, like the collector: no fixed container name.
     expect(service.container_name).toBeUndefined();
     expect(service.user).toBe("1000:1000");
@@ -551,7 +578,10 @@ describe("the Database Agent install", () => {
       })
       .sort();
     const passed = [
-      ...new Set([...composeEnvironment(), ...aiAgentEnvironmentFromDotenv()]),
+      ...new Set([
+        ...collectorEnvironmentFromDotenv(),
+        ...aiAgentEnvironmentFromDotenv(),
+      ]),
     ].sort();
 
     expect(reused).toEqual(passed);
@@ -823,7 +853,10 @@ describe("the mysql config's readings of Galera", () => {
   test("run in the metrics pipeline only, behind the same identity stamp", () => {
     const pipelines = config("mysql").service.pipelines;
 
-    expect(pipelines.metrics.receivers).toEqual(["mysql", "sqlquery/oneuptime"]);
+    expect(pipelines.metrics.receivers).toEqual([
+      "mysql",
+      "sqlquery/oneuptime",
+    ]);
     expect(pipelines.logs.receivers).not.toContain("sqlquery/oneuptime");
   });
 });

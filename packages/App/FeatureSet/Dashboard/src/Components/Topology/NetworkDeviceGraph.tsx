@@ -82,6 +82,9 @@ import {
   geometryForShape,
   polygonPointsAt,
 } from "../NetworkDevice/TopologyNodeShape";
+import { NetworkDeviceRoleIcon } from "Common/Types/NetworkDevice/NetworkDeviceRoleIcon";
+import { RoleIconArt, RoleNodeArt } from "../NetworkDevice/RoleIcon";
+import { ROLE_ICON_GRID } from "../NetworkDevice/RoleIconPaths";
 import {
   PositionOverrides,
   TopologyLayoutMode,
@@ -385,11 +388,52 @@ const LEGEND_SWATCH_WIDTH: number = 16;
 const LEGEND_SWATCH_HEIGHT: number = 10;
 const LEGEND_SHAPE_BASE_RADIUS: number = 4.2;
 
+/*
+ * A role with an icon gets a bigger swatch (#12555): an icon drawn inside a
+ * 10px shape is a smudge, and the icon is the part that tells a printer from
+ * a kiosk. 9 is the largest base radius whose widest shape (the triangle)
+ * and tallest (the diamond) fit the box with their outline.
+ */
+const LEGEND_ICON_SWATCH_WIDTH: number = 24;
+const LEGEND_ICON_SWATCH_HEIGHT: number = 22;
+const LEGEND_ICON_SHAPE_BASE_RADIUS: number = 9;
+
+function legendSwatchSize(entry: TopologyLegendEntry): {
+  width: number;
+  height: number;
+} {
+  if (entry.swatch === "shape" && entry.shape && entry.icon) {
+    return {
+      width: LEGEND_ICON_SWATCH_WIDTH,
+      height: LEGEND_ICON_SWATCH_HEIGHT,
+    };
+  }
+  return { width: LEGEND_SWATCH_WIDTH, height: LEGEND_SWATCH_HEIGHT };
+}
+
 const renderLegendSwatch: (entry: TopologyLegendEntry) => ReactElement = (
   entry: TopologyLegendEntry,
 ): ReactElement => {
   const cx: number = LEGEND_SWATCH_WIDTH / 2;
   const cy: number = LEGEND_SWATCH_HEIGHT / 2;
+
+  if (entry.swatch === "shape" && entry.shape && entry.icon) {
+    return (
+      <RoleNodeArt
+        shape={entry.shape}
+        icon={entry.icon}
+        cx={LEGEND_ICON_SWATCH_WIDTH / 2}
+        cy={LEGEND_ICON_SWATCH_HEIGHT / 2}
+        baseRadius={LEGEND_ICON_SHAPE_BASE_RADIUS}
+        paint={{
+          fill: "none",
+          stroke: entry.color,
+          strokeWidth: 1.25,
+          iconColor: entry.color,
+        }}
+      />
+    );
+  }
 
   if (entry.swatch === "line" || entry.swatch === "dashed-line") {
     return (
@@ -513,6 +557,8 @@ const NetworkDeviceGraph: FunctionComponent<ComponentProps> = (
     instanceIdRef.current = graphInstanceCounter;
   }
   const dotPatternId: string = `network-topology-dots-${instanceIdRef.current}`;
+  // Two maps on one page must not point at each other's icons.
+  const roleIconSymbolPrefix: string = `network-topology-role-icon-${instanceIdRef.current}`;
 
   const containerRef: React.MutableRefObject<HTMLDivElement | null> =
     useRef<HTMLDivElement | null>(null);
@@ -802,6 +848,21 @@ const NetworkDeviceGraph: FunctionComponent<ComponentProps> = (
   const legend: Array<TopologyLegendEntry> = useMemo(() => {
     return buildTopologyLegend(nodes);
   }, [nodes]);
+
+  /*
+   * The role icons on the map (#12555), each drawn once as a symbol that
+   * every node of the role points at: a map of thousands of devices holds a
+   * handful of drawings, not thousands of copies of one.
+   */
+  const roleIconsOnMap: Array<NetworkDeviceRoleIcon> = useMemo(() => {
+    const icons: Set<NetworkDeviceRoleIcon> = new Set<NetworkDeviceRoleIcon>();
+    for (const nodeView of viewModel.nodes) {
+      if (nodeView.icon) {
+        icons.add(nodeView.icon);
+      }
+    }
+    return Array.from(icons).sort();
+  }, [viewModel]);
 
   /*
    * The soft hulls behind the graph: one per island, one per endpoint
@@ -2406,6 +2467,18 @@ const NetworkDeviceGraph: FunctionComponent<ComponentProps> = (
                 fill="var(--ou-chart-grid, #e2e8f0)"
               />
             </pattern>
+            {roleIconsOnMap.map((icon: NetworkDeviceRoleIcon): ReactElement => {
+              return (
+                <symbol
+                  key={icon}
+                  id={`${roleIconSymbolPrefix}-${icon}`}
+                  viewBox={`0 0 ${ROLE_ICON_GRID} ${ROLE_ICON_GRID}`}
+                  overflow="visible"
+                >
+                  <RoleIconArt icon={icon} />
+                </symbol>
+              );
+            })}
           </defs>
           <rect
             width={VIEW_WIDTH}
@@ -2749,6 +2822,30 @@ const NetworkDeviceGraph: FunctionComponent<ComponentProps> = (
 
                       {renderNodeSilhouette(nodeView)}
 
+                      {/*
+                       * The role's icon (#12555), once the node is big
+                       * enough to read it - the same zoom that draws the
+                       * names. It takes the place of the interface counts.
+                       */}
+                      {nodeView.icon && showLabels ? (
+                        <use
+                          href={`#${roleIconSymbolPrefix}-${nodeView.icon}`}
+                          data-topology-node-icon={nodeView.icon}
+                          x={nodeView.x - footprint.shape.iconSize / 2}
+                          y={
+                            nodeView.y +
+                            footprint.shape.iconOffsetY -
+                            footprint.shape.iconSize / 2
+                          }
+                          width={footprint.shape.iconSize}
+                          height={footprint.shape.iconSize}
+                          color={nodeView.iconColor}
+                          pointerEvents="none"
+                        />
+                      ) : (
+                        <></>
+                      )}
+
                       {nodeView.badge && showLabels ? (
                         <text
                           x={nodeView.x}
@@ -2859,15 +2956,18 @@ const NetworkDeviceGraph: FunctionComponent<ComponentProps> = (
         className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-gray-100 px-3 py-2.5 text-xs text-gray-600"
       >
         {legend.map((entry: TopologyLegendEntry): ReactElement => {
+          const swatchSize: { width: number; height: number } =
+            legendSwatchSize(entry);
           return (
             <li
               key={`${entry.group}-${entry.label}`}
               className="flex items-center gap-1.5"
             >
               <svg
-                width={LEGEND_SWATCH_WIDTH}
-                height={LEGEND_SWATCH_HEIGHT}
+                width={swatchSize.width}
+                height={swatchSize.height}
                 aria-hidden={true}
+                className="shrink-0"
               >
                 {renderLegendSwatch(entry)}
               </svg>

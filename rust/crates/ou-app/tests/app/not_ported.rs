@@ -1,0 +1,355 @@
+//! Parity guards for the Rust port (#14403): no route in the composed server
+//! answers that it is not served yet, and every table whose Node service had
+//! model hooks has hooks of its own here (or is documented as handled outside
+//! the per-table hook registry).
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use ou_app::database::{register_model_hooks, workflow_hook_deps};
+use ou_config::EnvSource;
+use ou_db_pg::PgHookRegistry;
+use ou_model_hooks::ModelHookDeps;
+
+use crate::support::{unreachable_pool, TestResult};
+
+/// How a route says that what it was asked is not served.
+const REFUSAL: &str = "not served by this OneUptime server yet.";
+
+/// The refusals in the source that no route answers, and why: each is the
+/// answer of a provider the production composition replaces with a live one,
+/// of a store without its PostgreSQL pool, which production always gives, or
+/// a constant nothing reads.
+const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
+    (
+        "Adding a Meraki organization's devices is not served by this OneUptime server yet.",
+        "a constant nothing reads: the route adds the devices",
+    ),
+    (
+        "Checking a domain's TXT record is not served by this OneUptime server yet.",
+        "production checks with LiveDomainVerifier",
+    ),
+    (
+        "Connecting GitHub is not served by this OneUptime server yet.",
+        "a constant nothing reads: GitHub connects through its live routes",
+    ),
+    (
+        "Connecting to a data source is not served by this OneUptime server yet.",
+        "production connects with LiveDataSourceExecutor",
+    ),
+    (
+        "Connecting {title} by signing in is not served by this OneUptime server yet.",
+        "production signs in with LiveVideoCallOAuthProvider",
+    ),
+    (
+        "Converting a query with AI is not served by this OneUptime server yet.",
+        "production converts with LiveImportQueryConverter",
+    ),
+    (
+        "Data Observability is not served by this OneUptime server yet.",
+        "only ou-runbook's ai_agents fallback without a PostgreSQL pool answers it",
+    ),
+    (
+        "Issuing an AI agent key is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
+        "Listing GitHub installations is not served by this OneUptime server yet.",
+        "nothing calls the refusing provider's method",
+    ),
+    (
+        "Production reviews of pull requests are not served by this OneUptime server yet.",
+        "production composes Code's routes with ou_app::production_reviews",
+    ),
+    (
+        "Querying a data source is not served by this OneUptime server yet.",
+        "production queries with LiveDataSourceExecutor",
+    ),
+    (
+        "Querying a project's metrics is not served by this OneUptime server yet.",
+        "production queries with LiveDataSourceExecutor",
+    ),
+    (
+        "Reading a cloud connection now is not served by this OneUptime server yet.",
+        "production reads with LiveCloudConnectionClient",
+    ),
+    (
+        "Reading a network controller connection now is not served by this OneUptime server yet.",
+        "production reads with LiveControllerProber",
+    ),
+    (
+        "Refreshing a monitor's current status is not served by this OneUptime server yet.",
+        "production refreshes with StoreMonitorRefresher",
+    ),
+    (
+        "Starting a discovery import is not served by this OneUptime server yet.",
+        "a constant nothing reads: the routes start imports",
+    ),
+    (
+        "Testing a cloud connection is not served by this OneUptime server yet.",
+        "production tests with LiveCloudConnectionClient",
+    ),
+    (
+        "Testing a network controller connection is not served by this OneUptime server yet.",
+        "production tests with LiveControllerProber",
+    ),
+    (
+        "Testing a resource's AI access is not served by this OneUptime server yet.",
+        "production tests with LiveCloudConnectionClient",
+    ),
+    (
+        "Zoom's events are not served by this OneUptime server yet.",
+        "production takes them with LiveVideoCallOAuthProvider",
+    ),
+];
+
+/// The tables whose Node hooks the enterprise module ports
+/// (`ee/Rust/ou-ee`), which this test, of the Community Edition, does not
+/// build.
+const PORTED_IN_THE_ENTERPRISE_MODULE: &[&str] = &[
+    "BillingInvoice",
+    "BillingPaymentMethod",
+    "EnterpriseLicense",
+    "ProjectSCIM",
+    "StatusPageSCIM",
+];
+
+/// The tables whose Node hooks' work this server does outside a hook of the
+/// table's own, and where.
+const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
+    (
+        "AlertEpisodeFeed",
+        "ou-db-pg record_privacy: feed entries of private alert episodes are hidden",
+    ),
+    (
+        "AlertFeed",
+        "ou-db-pg record_privacy: feed entries of private alerts are hidden",
+    ),
+    (
+        "AlertMeasurementValue",
+        "ou-db-pg record_privacy: measurements of private alerts are hidden",
+    ),
+    (
+        "AuditLog",
+        "ou-analytics-api base_api: the resource-type filter finds both names of on-call schedules",
+    ),
+    (
+        "AutoRemediationDecision",
+        "ou-db-pg record_privacy: decisions about private incidents and alerts are hidden",
+    ),
+    (
+        "AutoRemediationSuggestion",
+        "ou-db-pg record_privacy: suggestions about private incidents and alerts are hidden",
+    ),
+    (
+        "DatabaseServerFeed",
+        "ou-db-pg service: create permission and the database's project are checked for every table",
+    ),
+    (
+        "ExceptionInstance",
+        "ou-analytics-api base_api: lists and counts show original occurrences only",
+    ),
+    (
+        "IncidentEpisodeFeed",
+        "ou-db-pg record_privacy: feed entries of private episodes are hidden",
+    ),
+    (
+        "IncidentFeed",
+        "ou-db-pg record_privacy: feed entries of private incidents are hidden",
+    ),
+    (
+        "IncidentMeasurementValue",
+        "ou-db-pg record_privacy: measurements of private incidents are hidden",
+    ),
+    (
+        "KubernetesCostAllocation",
+        "ou-analytics-api created_rows: a created cost row's efficiency weight and weighted efficiency are worked out from its costs",
+    ),
+    (
+        "KubernetesAiAgent",
+        "ou-runbook server_api: an agent's key is checked against PostgreSQL on every request, and an agent deleted there is forgotten, so an edit or a delete applies at once on every process",
+    ),
+    (
+        "Log",
+        "ou-analytics-api base_api: picked resources become the entity keys logs carry",
+    ),
+    (
+        "Metric",
+        "ou-analytics-api base_api: a list of metrics that looks for exemplars is kept to the host's or cluster's own rows",
+    ),
+    (
+        "ProfileSample",
+        "ou-analytics-api base_api and pprof: stored frames are filled in on read",
+    ),
+    (
+        "ResourceAiAgent",
+        "ou-runbook server_api: an agent's credentials are checked against PostgreSQL on every request, and an agent deleted there is forgotten, so an edit or a delete applies at once on every process",
+    ),
+    (
+        "SecurityEvent",
+        "ou-analytics-api created_rows: an event created through the API names an Azure resource by its ID in lower case, once",
+    ),
+    (
+        "ShortLink",
+        "ou-domain-incidents live_notifications: the only writer makes the random code",
+    ),
+    (
+        "Span",
+        "ou-analytics-api base_api and query_rewrites: resource filters become entity conditions",
+    ),
+    (
+        "CallLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "EmailLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "LlmLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "PushNotificationLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "SmsLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "TelegramLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "UserTwoFactorBackupCode",
+        "ou-domain-core users: the only writer sets the user and hash and never marks codes used",
+    ),
+    (
+        "WebhookLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "WhatsAppLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "WorkspaceNotificationLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+];
+
+/// The tables whose Node service overrides a model hook
+/// (`node_hooked_tables.txt`).
+fn node_hooked_tables() -> Vec<&'static str> {
+    include_str!("node_hooked_tables.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+}
+
+/// The server's model hooks, as the Community Edition registers them.
+fn server_hooks() -> TestResult<PgHookRegistry> {
+    let pool = unreachable_pool()?;
+    let mut registry = PgHookRegistry::new();
+    register_model_hooks(
+        &mut registry,
+        &ModelHookDeps::new(),
+        &workflow_hook_deps(&EnvSource::default(), &pool),
+    )?;
+    Ok(registry)
+}
+
+/// The `.rs` files under `dir`, into `files`.
+pub fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> TestResult {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            rust_files(&path, files)?;
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// The string literals in the sources of the crates beside this one that
+/// say what a route was asked is not served.
+fn refusals_in_the_source() -> TestResult<BTreeSet<String>> {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(here.join(".."))? {
+        let source = entry?.path().join("src");
+        if source.is_dir() {
+            rust_files(&source, &mut files)?;
+        }
+    }
+    let mut refusals = BTreeSet::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file)?;
+        for (at, _) in text.match_indices(REFUSAL) {
+            let start = text[..at].rfind('"').map_or(0, |quote| quote + 1);
+            refusals.insert(text[start..at + REFUSAL.len()].to_string());
+        }
+    }
+    Ok(refusals)
+}
+
+#[test]
+fn every_refusal_in_the_source_is_answered_by_no_route() -> TestResult {
+    let found = refusals_in_the_source()?;
+    let unanswered: BTreeSet<&str> = ANSWERED_BY_NO_ROUTE
+        .iter()
+        .map(|(answer, _)| *answer)
+        .collect();
+    let unlisted: Vec<&String> = found
+        .iter()
+        .filter(|answer| !unanswered.contains(answer.as_str()))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "unexpected route refusals in the source (every Node route is ported): {unlisted:#?}"
+    );
+    let stale: Vec<&&str> = unanswered
+        .iter()
+        .filter(|answer| !found.contains(**answer))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "ANSWERED_BY_NO_ROUTE names refusals no longer in the source: remove them: {stale:#?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_table_with_node_hooks_has_its_own_here_or_says_why_not() -> TestResult {
+    let registry = server_hooks()?;
+    let own: BTreeSet<&str> = registry.tables_with_own_hooks().into_iter().collect();
+    let elsewhere: BTreeSet<&str> = PORTED_OUTSIDE_THE_HOOKS
+        .iter()
+        .map(|(table, _)| *table)
+        .chain(PORTED_IN_THE_ENTERPRISE_MODULE.iter().copied())
+        .collect();
+    let node = node_hooked_tables();
+    assert!(node.len() > 400, "{} tables", node.len());
+    let unaccounted: Vec<&str> = node
+        .iter()
+        .copied()
+        .filter(|table| !own.contains(table) && !elsewhere.contains(table))
+        .collect();
+    assert!(
+        unaccounted.is_empty(),
+        "tables whose Node service had hooks, with none here and not accounted for in PORTED_OUTSIDE_THE_HOOKS / PORTED_IN_THE_ENTERPRISE_MODULE: {unaccounted:#?}"
+    );
+    let redundant: Vec<&str> = elsewhere
+        .iter()
+        .copied()
+        .filter(|table| own.contains(table))
+        .collect();
+    assert!(
+        redundant.is_empty(),
+        "tables listed as ported elsewhere that have hooks here: {redundant:#?}"
+    );
+    Ok(())
+}

@@ -82,7 +82,7 @@ Pon el ID del servicio en `telemetryServiceIds`, o deja la lista vacía para lee
 | `telemetryServiceIds` | Perfiles de cualquiera de estos servicios de telemetría. | Vacío: todos los servicios |
 | `entityKeys` | Perfiles de cualquiera de estos hosts, pods, contenedores y otras entidades de infraestructura. | Vacío: todas las entidades |
 | `attributes` | Perfiles cuyos atributos tienen estos valores. | Vacío: sin condición |
-| `lastXSecondsOfProfiles` | Perfiles que empezaron dentro de este número de segundos antes de la evaluación. | Ninguno: defínelo siempre, o se cuentan todos los perfiles almacenados y el recuento nunca baja a 0 |
+| `lastXSecondsOfProfiles` | Perfiles que empezaron dentro de este número de segundos antes de la evaluación. | `300`: los últimos cinco minutos |
 
 Todos los filtros que definas deben coincidir para que se lea un perfil. En el formulario, **Función** define `functionName`, **Qué analizar** define `profileTypes` (**Todos los tipos de perfil** lo deja vacío), **Supervisar perfiles durante (tiempo)** define `lastXSecondsOfProfiles`, y **Filtrar por servicio** y **Filtrar por entidad de infraestructura** definen `telemetryServiceIds` y `entityKeys`.
 
@@ -90,7 +90,7 @@ Todos los filtros que definas deben coincidir para que se lea un perfil. En el f
 
 - **Cada minuto.** Un monitor de perfiles no lo comprueban sondas, así que no tiene intervalo que configurar ni página **Sondas e intervalo**.
 - **Dos números por evaluación.** El monitor cuenta los perfiles que coinciden con todos los filtros y empezaron dentro de `lastXSecondsOfProfiles`, y mide la proporción de la función en esos mismos perfiles. Un perfilador sube datos a intervalos regulares, así que deja espacio en la ventana para varias subidas.
-- **Una unidad cada vez.** Una proporción suma muestras de una sola unidad: cuando los tipos que lee mezclan unidades, como tiempo de CPU en nanosegundos de un SDK y recuentos de muestras de eBPF, lee la unidad con más muestras en la ventana.
+- **Una unidad cada vez.** Una proporción suma muestras de una sola unidad: cuando los tipos que lee mezclan unidades, como tiempo de CPU en nanosegundos de un SDK y recuentos de muestras de eBPF, lee la unidad con más muestras en la ventana. What an evaluation says, and so the root cause of an incident or alert, names the kind that was read. With **Every kind of profile** it can be another one in the next window: pick one kind for a threshold that always means the same.
 - **Sin perfiles, el recuento es 0 y no hay proporción.** Un servicio cuyo perfilador deja de subir datos produce un recuento de 0, y un criterio **Proporción de la función (en %)** no coincide con una ventana vacía: avisa sobre el **Número de perfiles** para saber que el perfilado se detuvo.
 - **La caída del propio OneUptime no es silencio.** Mientras la ventana de tiempo contenga un periodo en el que OneUptime no recibía datos (se estaba reiniciando, actualizando o poniéndose al día), la comprobación espera: el estado no cambia y no se abre ni se resuelve ningún incidente ni alerta. Consulta [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criterios de arriba abajo.** Decide el primer criterio que coincide, así que pon primero el más grave.

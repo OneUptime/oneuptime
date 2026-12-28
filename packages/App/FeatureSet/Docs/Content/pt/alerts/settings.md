@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["O que ele recebe"]
         direction LR
-        label["Regras de<br/>rótulos"] --> oncall["Regras de<br/>plantão"]
+        label["Regras de<br/>rótulos"] --> oncall["Regras de<br/>plantão"] --> grouping["Regras de<br/>agrupamento"]
     end
     subgraph page["O que ele inicia"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Depois"]
         direction LR
-        grouping["Regras de<br/>agrupamento"] --> reminder["Regras de<br/>lembrete"]
+        reminder["Regras de<br/>lembrete"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ As regras diferem na forma como várias correspondências são resolvidas:
 
 **Regras de plantão**, **Regras de proprietário**, **Regras de Rótulos** e **Regras de privacidade** têm duas abas: **Regras de alertas**, para alertas, e **Regras de episódios**, que atuam da mesma forma sobre cada novo episódio de alerta. Uma regra nova começa habilitada; desative **Habilitado** no formulário de edição para pausá-la, e a lista mostra um **Habilitado** verde ou um **Desabilitado** cinza para cada regra.
 
-A maioria das regras atua sobre alertas e episódios criados depois que você as salva. Para aplicar uma regra de proprietário, de rótulos ou de privacidade aos que você já tem, use **Executar agora**: veja [Executar regras em recursos existentes](/docs/configuration/run-rules-now). As regras de lembrete são a exceção: salvar uma faz todos os alertas abertos corresponderem novamente.
+A maioria das regras atua sobre alertas e episódios criados depois que você as salva. Para aplicar uma regra de proprietário, de rótulos ou de privacidade aos que você já tem, use **Executar agora**: veja [Executar regras em recursos existentes](/docs/configuration/run-rules-now). As regras de lembrete são a exceção: salvar uma faz todos os alertas abertos corresponderem novamente. Alterar apenas o nome ou a descrição deixa os próximos lembretes como estão.
 
 ### Condições
 
@@ -92,6 +92,8 @@ Uma gravidade sozinha não aciona ninguém: uma regra de plantão que correspond
 Uma regra de plantão também pode verificar quem é o proprietário do alerta. **Proprietário do alerta** com **É um de** vale quando uma das pessoas e equipes que você escolher está entre os proprietários do alerta, e com **Não é nenhum de** quando nenhuma está. Contam apenas as pessoas e equipes adicionadas como proprietárias: ser membro de uma equipe proprietária não conta. Muitas vezes os proprietários são adicionados depois que o alerta é criado, manualmente, por um workflow ou pelo Slack. Quando um proprietário é adicionado a um alerta não resolvido ou removido dele, as regras com uma condição **Proprietário do alerta** são verificadas de novo: uma regra à qual o alerta agora corresponde aciona suas políticas, uma vez, e o feed do alerta diz por quê. **Quando cair** compara essas regras com os proprietários que terá um alerta aberto por um monitor: as pessoas e equipes que seus critérios indicam, os proprietários do dispositivo de rede que ele observa e os que as regras de proprietário adicionam.
 
 Uma regra aciona assim que um alerta corresponde a ela. Para que ela aguarde o horário comercial, responda **Quando esta regra deve acionar?** em **Mais campos** com **Somente em horário comercial**. O **Horário comercial** começa de segunda a sexta, das 09:00 às 17:00, no seu próprio fuso horário: escolha outros dias, outra **Hora de início** ou **Horário de término**, ou outro **Fuso horário**, e uma frase abaixo da opção diz o que vai acontecer. Na lista, a regra mostra o horário abaixo do nome. Um alerta que corresponde fora desse horário recebe uma execução que aguarda e não aciona ninguém; quando o horário começa, a política aciona sua primeira regra de escalonamento e escala como de costume. Se o alerta for confirmado ou resolvido antes, ninguém é acionado. Se o alerta mudar enquanto aguarda e passar a corresponder a uma regra que aciona imediatamente, por exemplo porque sua gravidade foi elevada, a execução começa a acionar na hora, e o feed do alerta diz por quê. Duas regras que acionam a mesma política a acionam assim que qualquer uma delas permitir: uma regra para as gravidades mais altas que aciona imediatamente, ao lado de uma regra para o resto que aguarda o horário comercial, mantém as noites tranquilas.
+
+O horário comercial também pode deixar de fora os feriados de uma equipe: escolha um calendário de feriados em **Feriados**, abaixo do horário (veja [Agendamentos de plantão](/docs/on-call/schedules)), e um alerta que corresponde em um dos feriados dele aguarda o próximo dia útil. Com um horário comercial de segunda a sexta, das 08:00 às 16:00, em Europe/Copenhagen e um calendário com 25 de dezembro, um alerta às 17:00 de quinta-feira, 24 de dezembro, aciona às 08:00 de segunda-feira, 28 de dezembro. Na lista, a regra diz abaixo do nome que não aciona nos feriados. Pela API, o calendário é o `workingHoursHolidayCalendarId` da regra.
 
 O horário comercial escrito com a API, o Terraform ou o servidor MCP fica nos dias que nomeia: os `startTime` e `endTime` de cada janela semanal devem cair em seus `startDay` e `endDay` no `workingHoursTimezone` da regra, ou a escrita é recusada com um `400` que nomeia a janela e dá um horário no dia nomeado para enviar. Um dia omitido é preenchido a partir do seu horário, e um novo `workingHoursTimezone` escrito sem o horário o mantém no seu relógio, como faz o formulário. A atualização do OneUptime moveu cada janela guardada cujos horários caíam em um dia diferente do que nomeava, e em nenhum fuso horário nesse dia, para o dia que nomeia, no mesmo horário do dia, e anotou isso no feed de cada política de plantão que a regra aciona. Uma janela que um fuso horário podia explicar foi deixada como estava, acionando como antes: a regra mostra **Horário comercial a verificar** abaixo do nome, e o formulário da regra diz como a janela foi salva. Escolha os dias que pretende e depois salve a regra.
 
@@ -151,21 +153,21 @@ Os proprietários recebem cada lembrete como **Lembrete de alerta**, que fica at
 
 ### Modelos de notas
 
-**Alertas → Configurações → Modelos de notas** contém textos prontos para notas privadas. O cartão **Modelos de nota privada para alertas** os lista; **Criar: Modelo de nota de alerta** pede um **Nome do modelo**, uma **Descrição do modelo** e a **Nota**. Um modelo é oferecido quando alguém escreve uma nota privada em um alerta ou episódio, e quando confirma ou resolve um, e seu texto pode ser editado antes de ser publicado. Os modelos de notas de alerta são texto simples: ao contrário dos modelos de notas de incidente, eles não preenchem variáveis.
+**Alertas → Configurações → Modelos e campos → Modelos de notas** contém textos prontos para notas privadas. O cartão **Modelos de nota privada para alertas** os lista; **Criar: Modelo de nota de alerta** pede um **Nome do modelo**, uma **Descrição do modelo** e a **Nota**. Um modelo é oferecido quando alguém escreve uma nota privada em um alerta ou episódio, e quando confirma ou resolve um, e seu texto pode ser editado antes de ser publicado. Os modelos de notas de alerta são texto simples: ao contrário dos modelos de notas de incidente, eles não preenchem variáveis.
 
 ### Campos personalizados
 
-**Alertas → Configurações → Campos personalizados** adiciona seus próprios campos a cada alerta, como um nível de cliente ou uma referência de ticket. Preencha-os na página **Campos personalizados** de um alerta, ou pela API como `customFields`. Um campo pode copiar seu valor de um campo personalizado do monitor em vez de ser digitado: veja [Campos copiados de um monitor](/docs/incidents/settings#campos-copiados-de-um-monitor), que funciona da mesma forma para alertas.
+**Alertas → Configurações → Modelos e campos → Campos personalizados** adiciona seus próprios campos a cada alerta, como um nível de cliente ou uma referência de ticket. Preencha-os na página **Campos personalizados** de um alerta, ou pela API como `customFields`. Um campo pode copiar seu valor de um campo personalizado do monitor em vez de ser digitado: veja [Campos copiados de um monitor](/docs/incidents/settings#campos-copiados-de-um-monitor), que funciona da mesma forma para alertas.
 
 ### Medições
 
-**Alertas → Configurações → Medições** mede quanto tempo as coisas levam em cada alerta. Escolha **Tempo até a confirmação** ou **Tempo até a resolução**, ou dois momentos seus, como quando **O alerta é criado** e quando ele entra em um estado que você escolher. Cada medição aparece na página do alerta e nos gráficos como `oneuptime.alert.measurement.<key>`. Veja [Medições](/docs/incidents/settings#medições), que funciona da mesma forma para alertas.
+**Alertas → Configurações → Modelos e campos → Medições** mede quanto tempo as coisas levam em cada alerta. Escolha **Tempo até a confirmação** ou **Tempo até a resolução**, ou dois momentos seus, como quando **O alerta é criado** e quando ele entra em um estado que você escolher. Cada medição aparece na página do alerta e nos gráficos como `oneuptime.alert.measurement.<key>`. Veja [Medições](/docs/incidents/settings#medições), que funciona da mesma forma para alertas.
 
 O **Tempo até a confirmação após o acionamento** conta a partir de **Alguém é acionado pela primeira vez**, quando uma política de plantão ou um acionamento direto notificou alguém sobre o alerta pela primeira vez, e não de quando ele foi criado: um alerta gerado à noite cujo primeiro acionamento só sai de manhã não tem a noite contada. Um alerta sobre o qual ninguém foi acionado não tem valor. Veja [Tempo até a confirmação após o acionamento](/docs/incidents/settings#tempo-até-a-confirmação-após-o-acionamento).
 
 ### Participação em episódios
 
-**Alertas → Configurações → Participação em episódios** decide se um alerta pode estar em mais de um episódio. Ative **Um alerta só pode estar em um episódio** e um alerta que está em um episódio não é adicionado a nenhum outro, nem pelo painel, nem pela API, por um fluxo de trabalho ou por uma regra de agrupamento, até ser tirado desse episódio. Ele fica desativado até você ativá-lo, e só Proprietários do projeto e Administradores do projeto podem alterá-lo. Ativá-lo não tira nenhum alerta de um episódio. Veja [Um só episódio por incidente](/docs/incidents/episodes#um-só-episódio-por-incidente), que funciona da mesma forma para alertas.
+**Alertas → Configurações → Modelos e campos → Participação em episódios** decide se um alerta pode estar em mais de um episódio. Ative **Um alerta só pode estar em um episódio** e um alerta que está em um episódio não é adicionado a nenhum outro, nem pelo painel, nem pela API, por um fluxo de trabalho ou por uma regra de agrupamento, até ser tirado desse episódio. Ele fica desativado até você ativá-lo, e só Proprietários do projeto e Administradores do projeto podem alterá-lo. Ativá-lo não tira nenhum alerta de um episódio. Veja [Um só episódio por incidente](/docs/incidents/episodes#um-só-episódio-por-incidente), que funciona da mesma forma para alertas.
 
 ### Numeração
 

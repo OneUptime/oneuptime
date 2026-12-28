@@ -150,7 +150,12 @@ describe("Colour", () => {
     );
 
     expect(glyphStyle("pulse").color).toBe(lightColors.statusError);
-    expect(tileStyle().backgroundColor).toBe("rgba(180, 35, 24, 0.12)");
+    expect(tileStyle().backgroundColor).toBe(
+      withAlpha(lightColors.statusError, 0.12),
+    );
+    expect(tileStyle().backgroundColor).toMatch(
+      /^rgba\(\d+, \d+, \d+, 0.12\)$/,
+    );
   });
 
   test("a three-digit colour still produces a valid tile", async () => {

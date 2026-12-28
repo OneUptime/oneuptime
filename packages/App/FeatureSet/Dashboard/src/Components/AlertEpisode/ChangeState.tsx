@@ -30,7 +30,9 @@ import React, {
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import API from "Common/UI/Utils/API/API";
+import Toast from "Common/UI/Utils/Toast";
 import Exception from "Common/Types/Exception/Exception";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import { Black } from "Common/Types/BrandColors";
 import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -41,6 +43,9 @@ import EventStatusPanel, {
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { loadAlertSeverityOptions } from "../EventView/EventSeverityLoader";
+import { EventSeverityOption } from "../EventView/EventSeverityPicker";
+import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
 import useNoteTemplates from "../EventView/useNoteTemplates";
 import { getStateChangeFormFields } from "../EventView/StateChangeFormFields";
 import { BulkStateChangeNoteType } from "../../Utils/BulkStateChange";
@@ -71,7 +76,21 @@ export interface ComponentProps {
    * shown beside the state actions.
    */
   secondaryActions?: Array<EventPanelAction> | undefined;
+  /*
+   * What the page does after a state action. Awaited: when the page hands
+   * the header its states and timeline, this is the page reading the
+   * timeline again, and the header holds its buttons until it has (#12706).
+   */
   onActionComplete: () => void | Promise<void>;
+  /*
+   * The project's alert states and this episode's state timeline, as the
+   * page read them (#12706, as #12443 did for an alert's header). Handed
+   * down, the header reads neither itself - not as it mounts, not when
+   * refreshToken is bumped, not after its own state actions - only the
+   * episode. Without them, as on its own, it reads all three.
+   */
+  states?: Array<AlertState> | undefined;
+  stateTimeline?: Array<AlertEpisodeStateTimeline> | undefined;
   /*
    * Bump to reload the header after the episode changed somewhere else on
    * the page (an edit in the details card, say). The header stays on screen
@@ -83,11 +102,18 @@ export interface ComponentProps {
    * the header's facts, beside its state and severity. The page reads them.
    */
   peopleFacts?: Array<EventStatusFact> | undefined;
+  /*
+   * Optional quick-note callback offered as an "Add note" action in the
+   * 1-click Acknowledge confirmation toast and bound to keyboard shortcut U.
+   */
+  onPostUpdate?: (() => void) | undefined;
 }
 
 // What the state buttons' gate asks about: a row of the state timeline.
 const PRIVATE_RECORD_STATE_TIMELINE: AlertEpisodeStateTimeline =
   new AlertEpisodeStateTimeline();
+// What the inline severity picker's gate asks about: the episode itself.
+const PRIVATE_RECORD_ALERT_EPISODE: AlertEpisode = new AlertEpisode();
 
 const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -102,19 +128,31 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
    */
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(PRIVATE_RECORD_STATE_TIMELINE);
+  const episodeUpdatePrivateOptions: PermissionGateOptions | undefined =
+    usePrivateRecordGateOptions(PRIVATE_RECORD_ALERT_EPISODE);
   const episodeIdString: string = props.episodeId.toString();
 
   const [showModal, setShowModal] = useState<boolean>(false);
+  const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false);
 
   const [hasLoaded, setHasLoaded] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [refreshError, setRefreshError] = useState<string>("");
 
   const [episode, setEpisode] = useState<AlertEpisode | null>(null);
-  const [alertStates, setAlertStates] = useState<Array<AlertState>>([]);
-  const [episodeStateTimelines, setEpisodeStateTimelines] = useState<
+  const [ownAlertStates, setAlertStates] = useState<Array<AlertState>>([]);
+  const [ownEpisodeStateTimelines, setEpisodeStateTimelines] = useState<
     Array<AlertEpisodeStateTimeline>
   >([]);
+
+  // The page's, when it hands them down (#12706); else the header's own.
+  const isHandedDown: boolean = Boolean(props.states && props.stateTimeline);
+  const alertStates: Array<AlertState> =
+    props.states && props.stateTimeline ? props.states : ownAlertStates;
+  const episodeStateTimelines: Array<AlertEpisodeStateTimeline> =
+    props.states && props.stateTimeline
+      ? props.stateTimeline
+      : ownEpisodeStateTimelines;
 
   const [selectedAlertState, setSelectedAlertState] = useState<
     AlertState | undefined
@@ -143,10 +181,15 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         throw new BadDataException("ProjectId not found.");
       }
 
+      /*
+       * Handed its states and timeline by the page, the header reads the
+       * episode alone: the page reads the timeline again itself, and hands
+       * it down (#12706).
+       */
       const [loadedEpisode, loadedStates, loadedTimelines]: [
         AlertEpisode | null,
-        ListResult<AlertState>,
-        ListResult<AlertEpisodeStateTimeline>,
+        ListResult<AlertState> | null,
+        ListResult<AlertEpisodeStateTimeline> | null,
       ] = await Promise.all([
         ModelAPI.getItem<AlertEpisode>({
           modelType: AlertEpisode,
@@ -162,6 +205,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
             lastAlertAddedAt: true,
             currentAlertStateId: true,
             alertSeverity: {
+              _id: true,
               name: true,
               color: true,
             },
@@ -171,45 +215,49 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
             },
           },
         }),
-        ModelAPI.getList<AlertState>({
-          modelType: AlertState,
-          query: {
-            projectId: projectId,
-          },
-          limit: 99,
-          skip: 0,
-          select: {
-            _id: true,
-            isResolvedState: true,
-            isAcknowledgedState: true,
-            isCreatedState: true,
-            name: true,
-            color: true,
-            order: true,
-            isArchived: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-          requestOptions: {},
-        }),
-        ModelAPI.getList<AlertEpisodeStateTimeline>({
-          modelType: AlertEpisodeStateTimeline,
-          query: {
-            alertEpisodeId: props.episodeId,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            alertStateId: true,
-            startsAt: true,
-          },
-          sort: {
-            startsAt: SortOrder.Ascending,
-          },
-          requestOptions: {},
-        }),
+        isHandedDown
+          ? Promise.resolve(null)
+          : ModelAPI.getList<AlertState>({
+              modelType: AlertState,
+              query: {
+                projectId: projectId,
+              },
+              limit: 99,
+              skip: 0,
+              select: {
+                _id: true,
+                isResolvedState: true,
+                isAcknowledgedState: true,
+                isCreatedState: true,
+                name: true,
+                color: true,
+                order: true,
+                isArchived: true,
+              },
+              sort: {
+                order: SortOrder.Ascending,
+              },
+              requestOptions: {},
+            }),
+        isHandedDown
+          ? Promise.resolve(null)
+          : ModelAPI.getList<AlertEpisodeStateTimeline>({
+              modelType: AlertEpisodeStateTimeline,
+              query: {
+                alertEpisodeId: props.episodeId,
+              },
+              limit: LIMIT_PER_PROJECT,
+              skip: 0,
+              select: {
+                _id: true,
+                alertStateId: true,
+                startsAt: true,
+              },
+              sort: {
+                startsAt: SortOrder.Ascending,
+              },
+              requestOptions: {},
+            }),
       ]);
 
       if (requestId !== requestIdRef.current) {
@@ -217,8 +265,14 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
       }
 
       setEpisode(loadedEpisode);
-      setAlertStates(loadedStates.data);
-      setEpisodeStateTimelines(loadedTimelines.data);
+
+      if (loadedStates) {
+        setAlertStates(loadedStates.data);
+      }
+
+      if (loadedTimelines) {
+        setEpisodeStateTimelines(loadedTimelines.data);
+      }
       setError("");
       setRefreshError("");
       hasLoadedRef.current = true;
@@ -281,14 +335,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
     });
   };
 
-  if (error) {
-    return <EpisodeHeaderError message={error} onRetry={retryLoad} />;
-  }
-
-  if (!hasLoaded) {
-    return <EpisodeHeaderSkeleton loadingText="Loading episode" />;
-  }
-
   const timelineDates: Array<EventStateTimelineDate> =
     episodeStateTimelines.map(
       (timeline: AlertEpisodeStateTimeline): EventStateTimelineDate => {
@@ -344,6 +390,148 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
       states: alertStates,
     }) || undefined;
 
+  const isResolved: boolean = ResolvedStateUtil.isResolved({
+    list: StateListType.AlertState,
+    states: alertStates,
+    stateId: currentStateId,
+  });
+
+  const canChangeState: boolean = PermissionGate.check(
+    PRIVATE_RECORD_STATE_TIMELINE,
+    ModelAction.Create,
+    privateRecordOptions,
+  ).isAllowed;
+
+  const canUpdateSeverity: boolean = PermissionGate.check(
+    PRIVATE_RECORD_ALERT_EPISODE,
+    ModelAction.Update,
+    episodeUpdatePrivateOptions,
+  ).isAllowed;
+
+  /*
+   * Instant 1-click Acknowledge: matches single Alert triage so responders
+   * stop on-call paging for an episode and its alerts without a modal.
+   */
+  const acknowledgeImmediately: (
+    targetState: AlertState,
+  ) => Promise<void> = async (targetState: AlertState): Promise<void> => {
+    if (isAcknowledging || !targetState.id) {
+      return;
+    }
+
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+    if (!projectId) {
+      Toast.error(
+        (translator.translateText("Could not acknowledge episode") as string) ||
+          "Could not acknowledge episode",
+        {
+          description: (
+            <ErrorLine
+              message={API.getFriendlyMessage(
+                new BadDataException("ProjectId not found."),
+              )}
+            />
+          ),
+        },
+      );
+      return;
+    }
+
+    setIsAcknowledging(true);
+
+    try {
+      const timeline: AlertEpisodeStateTimeline =
+        new AlertEpisodeStateTimeline();
+      timeline.projectId = projectId;
+      timeline.alertEpisodeId = props.episodeId;
+      timeline.alertStateId = targetState.id;
+
+      await ModelAPI.create<AlertEpisodeStateTimeline>({
+        model: timeline,
+        modelType: AlertEpisodeStateTimeline,
+      });
+
+      await loadHeader();
+      await props.onActionComplete();
+
+      Toast.success(
+        (translator.translateText("Episode acknowledged") as string) ||
+          "Episode acknowledged",
+        props.onPostUpdate
+          ? {
+              action: {
+                title:
+                  (translator.translateText("Add note") as string) ||
+                  "Add note",
+                onClick: props.onPostUpdate,
+              },
+            }
+          : undefined,
+      );
+    } catch (err: unknown) {
+      Toast.error(
+        (translator.translateText("Could not acknowledge episode") as string) ||
+          "Could not acknowledge episode",
+        {
+          description: (
+            <ErrorLine message={API.getFriendlyMessage(err as Exception)} />
+          ),
+        },
+      );
+    } finally {
+      setIsAcknowledging(false);
+    }
+  };
+
+  const openModalForState: (stateId: string) => void = (
+    stateId: string,
+  ): void => {
+    const alertState: AlertState | undefined = alertStates.find(
+      (state: AlertState) => {
+        return state.id?.toString() === stateId;
+      },
+    );
+
+    if (
+      alertState &&
+      ackState?.id &&
+      alertState.id?.toString() === ackState.id.toString() &&
+      !isAcknowledgedStateId(currentStateId)
+    ) {
+      void acknowledgeImmediately(alertState);
+      return;
+    }
+
+    setSelectedAlertState(alertState);
+    setShowModal(true);
+  };
+
+  useEventTriageShortcuts({
+    isEnabled: hasLoaded && !error && !showModal && !isAcknowledging,
+    onAcknowledge:
+      canChangeState && ackState?.id && !isAcknowledgedStateId(currentStateId)
+        ? () => {
+            openModalForState(ackState.id!.toString());
+          }
+        : undefined,
+    onResolve:
+      canChangeState && resolvedState?.id && !isResolved
+        ? () => {
+            openModalForState(resolvedState.id!.toString());
+          }
+        : undefined,
+    onPostUpdate: props.onPostUpdate,
+  });
+
+  if (error) {
+    return <EpisodeHeaderError message={error} onRetry={retryLoad} />;
+  }
+
+  if (!hasLoaded) {
+    return <EpisodeHeaderSkeleton loadingText="Loading episode" />;
+  }
+
   const actions: Array<EventStateAction> = [];
 
   if (ackState && !isAcknowledgedStateId(currentStateId)) {
@@ -353,6 +541,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
       icon: IconProp.Check,
       buttonStyle: ButtonStyleType.PRIMARY,
       id: "episode-acknowledge-btn",
+      shortcutKey: "A",
     });
 
     if (resolvedState) {
@@ -362,22 +551,17 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         icon: IconProp.CheckCircle,
         buttonStyle: ButtonStyleType.OUTLINE,
         id: "episode-resolve-btn",
+        shortcutKey: "R",
       });
     }
-  } else if (
-    resolvedState &&
-    !ResolvedStateUtil.isResolved({
-      list: StateListType.AlertState,
-      states: alertStates,
-      stateId: currentStateId,
-    })
-  ) {
+  } else if (resolvedState && !isResolved) {
     actions.push({
       stateId: resolvedState.id?.toString() || "",
       label: "Resolve",
       icon: IconProp.CheckCircle,
       buttonStyle: ButtonStyleType.PRIMARY,
       id: "episode-resolve-btn",
+      shortcutKey: "R",
     });
   }
 
@@ -397,19 +581,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
     }),
     timelines: timelineDates,
   });
-
-  const openModalForState: (stateId: string) => void = (
-    stateId: string,
-  ): void => {
-    const alertState: AlertState | undefined = alertStates.find(
-      (state: AlertState) => {
-        return state.id?.toString() === stateId;
-      },
-    );
-
-    setSelectedAlertState(alertState);
-    setShowModal(true);
-  };
 
   /*
    * The modal looks its title, description and button text up; the ones
@@ -522,6 +693,33 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
               }
             : undefined
         }
+        severityPicker={
+          episode?.alertSeverity && canUpdateSeverity
+            ? {
+                currentSeverityId: episode.alertSeverity.id?.toString(),
+                severityList: StateListType.AlertSeverity,
+                loadSeverities: loadAlertSeverityOptions,
+                isDisabled: isAcknowledging,
+                onSelect: async (
+                  nextSeverity: EventSeverityOption,
+                ): Promise<void> => {
+                  await ModelAPI.updateById<AlertEpisode>({
+                    modelType: AlertEpisode,
+                    id: props.episodeId,
+                    data: {
+                      alertSeverityId: new ObjectID(nextSeverity.id),
+                    },
+                  });
+                  Toast.success(
+                    (translator.translateText("Severity updated") as string) ||
+                      "Severity updated",
+                  );
+                  await loadHeader();
+                  await props.onActionComplete();
+                },
+              }
+            : undefined
+        }
         isPrivate={episode?.isPrivate === true}
         /*
          * "Lasted", not "Resolved in": the pill runs to the CURRENT
@@ -541,6 +739,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         actions={actions}
         onActionClick={openModalForState}
         onStateSelect={openModalForState}
+        isDisabled={isAcknowledging}
         secondaryActions={props.secondaryActions}
         moreMenuTitle={translationKey("Move episode to")}
         facts={[
@@ -593,7 +792,11 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
           onSuccess={async (): Promise<void> => {
             setShowModal(false);
 
-            // Reload so the state, duration and actions reflect the change.
+            /*
+             * Read again so the state, duration and actions reflect the
+             * change: the episode here and, handed down, the timeline by the
+             * page (onActionComplete, awaited below).
+             */
             await loadHeader();
 
             await props.onActionComplete();

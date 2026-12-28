@@ -132,6 +132,39 @@ Una regola salvata prima con uno di questi non corrisponde a nulla finché non c
 
 Le regole di uno stesso tipo di un progetto condividono anche una quota di lavoro per ogni risorsa che controllano. È molto più di quanto servano a regole reali: ci stanno diecimila pattern semplici, e ogni testo che le regole leggono, come una descrizione lunga, la fa crescere in proporzione alla sua lunghezza. Una regola i cui pattern richiedono più di quanto resta non corrisponde a quella risorsa, nemmeno quando la sua condizione è che un testo non corrisponda. Una regola di privacy che non si può controllare del tutto conta invece come corrispondente: l'incidente, l'avviso o l'episodio diventa privato, e il suo feed nomina le regole che non è stato possibile controllare.
 
+## Regole scritte tramite l'API o Terraform
+
+La dashboard salva ciò a cui si applica una regola come condizioni, nel campo `criteria` della regola. Anche l'API, Terraform, la CLI e i flussi di lavoro possono scriverle, oppure scrivere un'impostazione per ogni cosa che la regola controlla, come `hostNamePattern` o `hostLabels` in una regola per gli host. Queste due forme dicono la stessa cosa:
+
+```json
+{ "hostNamePattern": "^db-" }
+```
+
+```json
+{
+  "criteria": {
+    "schemaVersion": 1,
+    "filterCondition": "All",
+    "filters": [
+      {
+        "field": "hostNamePattern",
+        "operator": "MatchesPattern",
+        "value": "^db-"
+      }
+    ]
+  }
+}
+```
+
+Una regola che ha `criteria` segue solo quelle condizioni, e conta ciò che è stato scritto per ultimo. Vale per ogni tipo di regola, non solo per le regole di etichette e di proprietari:
+
+- **Un'impostazione scritta in una regola con condizioni** sostituisce ciò che queste ne dicevano. `criteria` diventa `null`, e le altre impostazioni della regola contengono ciò che dicevano le condizioni.
+- **Le impostazioni non possono dire tutto**: né **Soddisfa almeno una** né **Non contiene**, per esempio. Una modifica che perderebbe una condizione del genere viene rifiutata, con un messaggio che dice cosa inviare al suo posto.
+- **`criteria` e impostazioni inviate insieme** devono dire la stessa cosa, altrimenti la richiesta viene rifiutata.
+- **Per tornare alle impostazioni**, inviale insieme a `criteria` come `null`.
+
+Salvare una regola nella dashboard cambia ciò a cui si applica solo se ne modifichi le condizioni. Se qualcuno lo fa e la regola è gestita da Terraform, il piano successivo mostra la differenza e il `terraform apply` successivo riporta la regola a ciò che dice il file. Se viene rifiutato, perché le nuove condizioni dicono ciò che le impostazioni non possono dire, metti `criteria` nel file o sostituisci la regola con una nuova: `terraform apply -replace`.
+
 ## Passaggi successivi
 
 :::cards

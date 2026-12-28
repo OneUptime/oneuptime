@@ -71,7 +71,7 @@ import { joinList } from "Common/UI/Utils/ListSeparator";
  * OnCallSetupApi.ts reads and writes the records.
  */
 
-export const ON_CALL_SETUP: string = "on_call";
+export { ON_CALL_SETUP } from "../GuidedSetupIds";
 
 // The docs' start-to-finish guide to this job (#6821), linked from the page.
 export const ON_CALL_SETUP_GUIDE_DOCS_PATH: string = "/docs/guides/paging";
@@ -833,8 +833,18 @@ export interface ResponderReach {
   userId: string;
   name: string;
   isReachable: boolean;
-  // Verified methods' types: "Email", "SMS", "Call", "Push", ...
+  /*
+   * Verified methods' types: "Email", "SMS", "Call", "Push", ... - not a
+   * number whose last pages were not delivered, which reaches nobody
+   * (#13085).
+   */
   channels: Array<string>;
+  /*
+   * Why they can't be paged, when On-Call Readiness says it is not for
+   * having no verified method: every number a page would use has stopped
+   * getting its pages (PagesNotDelivered, #13085). Absent otherwise.
+   */
+  problem?: WhoIsToldPersonProblem | undefined;
 }
 
 // The people a level names, as On-Call Readiness reports them.
@@ -940,7 +950,7 @@ export const getPolicyBreaks: (data: {
           policyName: policy.name,
           userId: person.userId,
           userName: person.name,
-          problem: WhoIsToldPersonProblem.NoVerifiedMethod,
+          problem: person.problem || WhoIsToldPersonProblem.NoVerifiedMethod,
         }),
       );
     }

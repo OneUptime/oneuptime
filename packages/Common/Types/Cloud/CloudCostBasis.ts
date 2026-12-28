@@ -76,6 +76,62 @@ export function getCloudCostBasisColumn(basis: unknown): CloudCostBasisColumn {
 }
 
 /*
+ * Each basis in US dollars (#12585): a cost billed in dollars, as billed,
+ * and one billed in another currency as its cloud converted it (Azure's
+ * CostUSD, a Google Cloud billing export's conversion rate) - nothing where
+ * its cloud did not say.
+ */
+export type CloudCostBasisUsdColumn =
+  | "costInUsd"
+  | "amortizedCostInUsd"
+  | "netCostInUsd";
+
+export const CLOUD_COST_BASIS_USD_COLUMNS: Readonly<
+  Record<CloudCostBasis, CloudCostBasisUsdColumn>
+> = {
+  [CloudCostBasis.Billed]: "costInUsd",
+  [CloudCostBasis.Amortized]: "amortizedCostInUsd",
+  [CloudCostBasis.Net]: "netCostInUsd",
+};
+
+// The one currency every cloud's own billing converts costs to.
+export const CLOUD_COST_USD: string = "USD";
+
+/*
+ * The least a cost billed in another currency must come to for nothing in
+ * US dollars to mean its cloud gave no dollars: a cloud converts a cost of
+ * a cent or more to a figure that is not nothing, while a fraction of a
+ * cent may round to nothing, and a series that adds up to nothing leaves
+ * float noise.
+ */
+export const CLOUD_COST_IN_USD_CHECK_MIN: number = 0.01;
+
+export function isCloudCostUsd(currency: string | null | undefined): boolean {
+  return (currency || "").trim().toUpperCase() === CLOUD_COST_USD;
+}
+
+/*
+ * The column a read of costs in a currency sums for a basis. In US
+ * dollars, every cost's dollars - billed in them, or converted by its
+ * cloud - so an account billed in euros whose cloud says what its costs
+ * come to in dollars is counted with the rest (#12585), and one whose
+ * cloud does not adds nothing. In any other currency, the costs billed in
+ * it: the read keeps to the rows in that currency.
+ */
+export function getCloudCostColumn(data: {
+  basis: unknown;
+  currency: string;
+}): CloudCostBasisColumn | CloudCostBasisUsdColumn {
+  const basis: CloudCostBasis = isCloudCostBasis(data.basis)
+    ? data.basis
+    : CloudCostBasis.Billed;
+
+  return isCloudCostUsd(data.currency)
+    ? CLOUD_COST_BASIS_USD_COLUMNS[basis]
+    : CLOUD_COST_BASIS_COLUMNS[basis];
+}
+
+/*
  * The basis that holds: the first of the choices that is one - a person's
  * own pick, then a budget's, then the project's - else the default.
  */

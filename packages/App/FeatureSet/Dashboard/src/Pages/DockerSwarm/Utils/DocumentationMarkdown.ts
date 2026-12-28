@@ -21,6 +21,7 @@ import {
   InstallScriptName,
   getInstallFileUrl,
 } from "Common/Types/InstallScripts/InstallScripts";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The Docker Swarm agent install guide. The agent (agents/DockerSwarmAgent)
@@ -145,6 +146,8 @@ export interface DockerSwarmSetupGuideOptions {
    * Omitted on the product pages, where the guide suggests a name instead.
    */
   clusterName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION).
+  serverVersion?: unknown;
 }
 
 interface ClusterName {
@@ -171,6 +174,7 @@ interface GuideData {
   apiKey: string;
   method: DockerSwarmInstallMethod;
   clusterName: ClusterName;
+  serverVersion?: unknown;
 }
 
 function isScript(data: GuideData): boolean {
@@ -247,10 +251,21 @@ export function getDockerSwarmEnvFile(data: {
   oneuptimeUrl: string;
   apiKey: string;
   clusterName: string;
+  serverVersion?: unknown;
 }): string {
-  return `ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${data.apiKey}
-DOCKER_SWARM_CLUSTER_NAME=${data.clusterName}`;
+  const aiAgentImageTag: string | null =
+    getResourceAiAgentImageTagEnvAssignment(data.serverVersion);
+  const lines: Array<string> = [
+    `ONEUPTIME_URL=${data.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${data.apiKey}`,
+    `DOCKER_SWARM_CLUSTER_NAME=${data.clusterName}`,
+  ];
+
+  if (aiAgentImageTag) {
+    lines.push(aiAgentImageTag);
+  }
+
+  return lines.join("\n");
 }
 
 /*
@@ -349,6 +364,7 @@ The script puts the agent in \`${DOCKER_SWARM_AGENT_INSTALL_DIR}\` and starts it
           oneuptimeUrl: data.oneuptimeUrl,
           apiKey: data.apiKey,
           clusterName: clusterName.name,
+          serverVersion: data.serverVersion,
         }),
       )}
 
@@ -565,6 +581,7 @@ export function getDockerSwarmSetupGuide(
     apiKey: options.apiKey,
     method: options.method,
     clusterName: resolveClusterName(options.clusterName),
+    serverVersion: options.serverVersion,
   };
 
   return {

@@ -8,7 +8,6 @@ import IncidentReminderRule from "Common/Models/DatabaseModels/IncidentReminderR
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentSlaRule from "Common/Models/DatabaseModels/IncidentSlaRule";
 import Label from "Common/Models/DatabaseModels/Label";
-import Monitor from "Common/Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import Runbook from "Common/Models/DatabaseModels/Runbook";
 import RunbookRule from "Common/Models/DatabaseModels/RunbookRule";
@@ -21,6 +20,7 @@ import ObjectID from "Common/Types/ObjectID";
 import RunbookRuleTriggerEntity from "Common/Types/Runbook/RunbookRuleTriggerEntity";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelListCache from "Common/UI/Utils/ModelListCache";
 import ProjectUtil from "Common/UI/Utils/Project";
 import React, {
   FunctionComponent,
@@ -31,7 +31,6 @@ import React, {
   useState,
 } from "react";
 import EventRulesHub, {
-  RulesHubMonitorOption,
   RulesHubSimpleOption,
 } from "../../../Components/Rules/EventRulesHub";
 import PageMap from "../../../Utils/PageMap";
@@ -76,9 +75,6 @@ const IncidentRulesHub: FunctionComponent<
   const [rulesByStage, setRulesByStage] = useState<
     Partial<Record<SimulatedRuleStageKey, Array<SimulatedRuleItem>>>
   >({});
-  const [severities, setSeverities] = useState<Array<RulesHubSimpleOption>>([]);
-  const [monitors, setMonitors] = useState<Array<RulesHubMonitorOption>>([]);
-  const [labels, setLabels] = useState<Array<RulesHubSimpleOption>>([]);
 
   const loadData: () => Promise<void> = useCallback(async (): Promise<void> => {
     const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
@@ -101,9 +97,6 @@ const IncidentRulesHub: FunctionComponent<
         PromiseSettledResult<ListResult<IncidentSlaRule>>,
         PromiseSettledResult<ListResult<IncidentReminderRule>>,
         PromiseSettledResult<ListResult<IncidentGroupingRule>>,
-        PromiseSettledResult<ListResult<IncidentSeverity>>,
-        PromiseSettledResult<ListResult<Monitor>>,
-        PromiseSettledResult<ListResult<Label>>,
       ] = await Promise.allSettled([
         ModelAPI.getList<IncidentPrivacyRule>({
           modelType: IncidentPrivacyRule,
@@ -288,35 +281,6 @@ const IncidentRulesHub: FunctionComponent<
             timeWindowMinutes: true,
           },
           sort: { priority: SortOrder.Ascending },
-        }),
-        ModelAPI.getList<IncidentSeverity>({
-          modelType: IncidentSeverity,
-          query: { projectId, isArchived: false },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: { _id: true, name: true },
-          sort: { order: SortOrder.Ascending },
-        }),
-        ModelAPI.getList<Monitor>({
-          modelType: Monitor,
-          query: { projectId },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            description: true,
-            labels: { _id: true },
-          },
-          sort: { name: SortOrder.Ascending },
-        }),
-        ModelAPI.getList<Label>({
-          modelType: Label,
-          query: { projectId, isArchived: false },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: { _id: true, name: true },
-          sort: { name: SortOrder.Ascending },
         }),
       ]);
 
@@ -518,39 +482,6 @@ const IncidentRulesHub: FunctionComponent<
         reminder: reminderRules,
         grouping: groupingRules,
       });
-
-      setSeverities(
-        settledData(results[8]).map(
-          (severity: IncidentSeverity): RulesHubSimpleOption => {
-            return {
-              id: severity._id?.toString() || "",
-              name: severity.name || "",
-            };
-          },
-        ),
-      );
-
-      setMonitors(
-        settledData(results[9]).map(
-          (monitor: Monitor): RulesHubMonitorOption => {
-            return {
-              id: monitor._id?.toString() || "",
-              name: monitor.name || "",
-              description: monitor.description,
-              labelIds: extractIds(monitor.labels),
-            };
-          },
-        ),
-      );
-
-      setLabels(
-        settledData(results[10]).map((label: Label): RulesHubSimpleOption => {
-          return {
-            id: label._id?.toString() || "",
-            name: label.name || "",
-          };
-        }),
-      );
     } catch (err: unknown) {
       setError(API.getFriendlyMessage(err));
     } finally {
@@ -561,6 +492,41 @@ const IncidentRulesHub: FunctionComponent<
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  /*
+   * The simulator's severity choices, read when its tab is first opened
+   * (#12434), through the reference-data cache that other readers of the
+   * project's severities share. The monitor and label pickers search the
+   * server themselves (EventRulesHub).
+   */
+  const loadSimulatorSeverities: () => Promise<Array<RulesHubSimpleOption>> =
+    useCallback(async (): Promise<Array<RulesHubSimpleOption>> => {
+      const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+      if (!projectId) {
+        return [];
+      }
+
+      const result: ListResult<IncidentSeverity> =
+        await ModelListCache.getList<IncidentSeverity>({
+          modelType: IncidentSeverity,
+          query: { projectId, isArchived: false },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: { _id: true, name: true },
+          sort: { order: SortOrder.Ascending },
+          projectId,
+        });
+
+      return result.data.map(
+        (severity: IncidentSeverity): RulesHubSimpleOption => {
+          return {
+            id: severity._id?.toString() || "",
+            name: severity.name || "",
+          };
+        },
+      );
+    }, []);
 
   const stageRoutes: Partial<Record<SimulatedRuleStageKey, Route>> =
     useMemo(() => {
@@ -605,9 +571,7 @@ const IncidentRulesHub: FunctionComponent<
       auditLogsRoute={RouteUtil.populateRouteParams(
         RouteMap[PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS] as Route,
       )}
-      severities={severities}
-      monitors={monitors}
-      labels={labels}
+      loadSimulatorSeverities={loadSimulatorSeverities}
     />
   );
 };

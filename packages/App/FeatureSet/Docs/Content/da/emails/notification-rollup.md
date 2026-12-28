@@ -13,7 +13,7 @@ OneUptime samler automatisk sådanne bølger i én e-mail. Det er slået til for
 
 ## Sådan virker det
 
-Hver ejernotifikation via e-mail, du modtager, tælles mod et lille budget, der holdes pr. projekt, pr. modtager, pr. e-mailadresse og pr. **kategori** af ressource — hændelser, alarmer, monitorer, planlagt vedligeholdelse, statussider, sonder, SLO'er og så videre.
+Hver ejernotifikation via e-mail, du modtager, tælles mod et lille budget, der holdes pr. projekt, pr. modtager, pr. e-mailadresse og pr. **kategori** af ressource — hændelser, advarsler, monitorer, planlagt vedligeholdelse, statussider, sonder, SLO'er og så videre.
 
 ```mermaid title="Sådan leveres en ejernotifikation via e-mail"
 flowchart TB
@@ -41,13 +41,13 @@ Emnelinjen fortæller dig omfanget _og typen_ af stormen, før du åbner den:
 [Acme Production] 112 notifications: 63 Monitors, 41 Incidents, 6 Alerts +2 more
 ```
 
-Indeni giver et oversigtskort det samlede antal, det tidsrum oversigten dækker, og fordelingen pr. kategori. Derunder er notifikationerne grupperet i én sektion pr. kategori, den mest presserende først — hændelser, så alarmer, så de monitorer og sonder, der opdagede dem — så det første under oversigten også er det første, der er et klik værd.
+Indeni giver et oversigtskort det samlede antal, det tidsrum oversigten dækker, og fordelingen pr. kategori. Derunder er notifikationerne grupperet i én sektion pr. kategori, den mest presserende først — hændelser, så advarsler, så de monitorer og sonder, der opdagede dem — så det første under oversigten også er det første, der er et klik værd.
 
 Hver sektion har én række pr. ressource i stedet for én række pr. hændelse:
 
 - **Rækkerne viser, hvor en ressource endte.** Blev en hændelse oprettet, så kvitteret og så løst, er det én enkelt række i den seneste tilstand, hvilket gør oversigten _mere_ aktuel, end tre separate e-mails ville have været.
 - **Tallene stemmer.** Hver række har tidspunktet for den seneste opdatering, og en række, der har opsuget flere, siger hvor mange, så sektionerne og oversigtskortet altid giver samme total.
-- **Alvorlighed og tilstand vises.** Kort for alarmer og hændelser viser alvorlighed og tilstand fra den seneste notifikation, inklusive egne navne. Ældre notifikationer i kø uden disse oplysninger vises stadig, blot uden de manglende etiketter.
+- **Alvorlighed og tilstand vises.** Kort for advarsler og hændelser viser alvorlighed og tilstand fra den seneste notifikation, inklusive egne navne. Ældre notifikationer i kø uden disse oplysninger vises stadig, blot uden de manglende etiketter.
 
 Tidspunkter vises i UTC, også med dato, når en oversigt spænder over mere end én dag.
 
@@ -69,6 +69,9 @@ Aldrig forsinket og aldrig talt med:
 | Instansens tilstand | Advarsler om Postgres, Valkey og ClickHouse til instansens administratorer |
 | Abonnenter på statussider | Hver e-mail, din statusside sender til dine egne abonnenter |
 | SLA-brud | En hændelse, du ejer, der overskrider sin SLA-frist for svar eller løsning |
+| Sikkerhedssager | En sag med Kritisk, et trin, der venter på din godkendelse, et responsmål, der er ved at blive overskredet eller er overskredet |
+| Godkendelse af offentlige noter | En offentlig note, der venter på din godkendelse |
+| Cloudomkostningsrapporter | Hver rapport, der sendes til dig eller til et team, du er med i, med dens fil |
 
 Kun e-mail er berørt. SMS, opkald, pushnotifikationer, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost og webhooks leveres med det samme, præcis som før — også for de notifikationer, hvis e-mail blev holdt tilbage.
 
@@ -82,6 +85,8 @@ Kun e-mail er berørt. SMS, opkald, pushnotifikationer, WhatsApp, Telegram, Slac
 | Ekstra forsinkelse for en tilbageholdt notifikation | Cirka seks minutter i værste fald. |
 
 Loftet pr. time håndhæves af databasen, ikke af en timer, så det holder også under en storm, der varer i timevis.
+
+Når mailserveren ikke tager imod en oversigts-e-mail, går intet tabt: dens notifikationer bliver i køen og sendes i den næste oversigt fem minutter senere sammen med det, der er holdt tilbage siden. OneUptime bliver ved med at prøve i et døgn, eller i en time, når mailserveren afviser selve e-mailen.
 
 ## Slå oversigten fra for dig selv
 
@@ -123,13 +128,13 @@ Vælg **Reduce routine emails** i kortet **Fewer routine emails**. Når ændring
 
 Det slår disse informative e-mails fra for dig i det aktuelle projekt:
 
-- Noter på hændelser, alarmer, episoder og planlagt vedligeholdelse.
+- Noter på hændelser, advarsler, episoder og planlagt vedligeholdelse.
 - Meddelelser om, at du er tilføjet som ejer af en ressource.
 - Nye monitorer og statussider.
-- Hændelser eller alarmer, der er føjet til eksisterende episoder.
+- Hændelser eller advarsler, der er føjet til eksisterende episoder.
 - At blive føjet til eller fjernet fra en vagtpolitik.
 
-Dine nuværende valg for oprettelse af hændelser og alarmer, tilstandsændringer, påmindelser, tildeling af hændelser, monitorers tilstand og vagter bevares, og ingen e-mail, du havde slået fra, slås til. Vagtkald, andre leveringskanaler, konto-e-mails, fakturerings-e-mails og e-mails til statusside-abonnenter berøres ikke.
+Dine nuværende valg for oprettelse af hændelser og advarsler, tilstandsændringer, påmindelser, tildeling af hændelser, monitorers tilstand og vagter bevares, og ingen e-mail, du havde slået fra, slås til. Vagtkald, andre leveringskanaler, konto-e-mails, fakturerings-e-mails og e-mails til statusside-abonnenter berøres ikke.
 
 Ændringerne gemmes samlet. Gennemgå kontakterne pr. hændelse under **Brugerindstillinger → Notifikationsindstillinger** for at slå en enkelt e-mail til igen. Disse indstillinger gælder også for notifikationer, der venter på en oversigt; en e-mail, der allerede er sendt, kan ikke kaldes tilbage. E-mailoversigten er stadig en særskilt indstilling, der styrer samlingen af de hændelser, du beholder.
 

@@ -52,6 +52,7 @@ import useCustomFieldColumns, {
 } from "../../../../UI/Components/ModelTable/useCustomFieldColumns";
 import ModelListCache from "../../../../UI/Utils/ModelListCache";
 import { CustomFieldDefinition } from "../../../../UI/Components/ModelTable/CustomFieldColumns";
+import AlertCustomField from "../../../../Models/DatabaseModels/AlertCustomField";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IncidentCustomField from "../../../../Models/DatabaseModels/IncidentCustomField";
 import CustomFieldType from "../../../../Types/CustomField/CustomFieldType";
@@ -200,5 +201,79 @@ describe("useCustomFieldColumns — settling", () => {
       expect(last.definitionNames).toEqual([]);
       expect(last.columnIds).toEqual([]);
     });
+  });
+});
+
+describe("useCustomFieldColumns — models whose classes a minified build calls the same (#12419)", () => {
+  test("another model's definitions load when the model changes, though both classes are called e", async () => {
+    const kinds: Array<{ new (): BaseModel }> = [
+      IncidentCustomField,
+      AlertCustomField,
+    ];
+    const names: Array<PropertyDescriptor | undefined> = kinds.map(
+      (modelType: { new (): BaseModel }): PropertyDescriptor | undefined => {
+        return Object.getOwnPropertyDescriptor(modelType, "name");
+      },
+    );
+
+    try {
+      for (const modelType of kinds) {
+        Object.defineProperty(modelType, "name", {
+          value: "e",
+          configurable: true,
+        });
+      }
+
+      getCurrentProjectIdMock.mockReturnValue(new ObjectID(PROJECT_ID));
+      getListMock.mockImplementation((...args: Array<any>) => {
+        const isAlert: boolean = args[0]?.modelType === AlertCustomField;
+
+        return Promise.resolve({
+          data: [
+            {
+              name: isAlert ? "Alert Field" : "Incident Field",
+              customFieldType: CustomFieldType.Text,
+            },
+          ],
+        });
+      });
+
+      const snapshots: Array<Snapshot> = [];
+      const onRender: (snapshot: Snapshot) => void = (
+        snapshot: Snapshot,
+      ): void => {
+        snapshots.push(snapshot);
+      };
+
+      const view: ReturnType<typeof render> = render(
+        <Harness
+          customFieldsModelType={IncidentCustomField}
+          onRender={onRender}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(snapshots[snapshots.length - 1]!.definitionNames).toEqual([
+          "Incident Field",
+        ]);
+      });
+
+      view.rerender(
+        <Harness
+          customFieldsModelType={AlertCustomField}
+          onRender={onRender}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(snapshots[snapshots.length - 1]!.definitionNames).toEqual([
+          "Alert Field",
+        ]);
+      });
+    } finally {
+      kinds.forEach((modelType: { new (): BaseModel }, index: number) => {
+        Object.defineProperty(modelType, "name", names[index]!);
+      });
+    }
   });
 });

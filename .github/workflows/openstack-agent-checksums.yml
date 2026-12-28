@@ -1,0 +1,66 @@
+name: OpenStack Agent Checksums
+
+# Is every sha256 the OpenStack agent's installers pin the one upstream
+# publishes for the archive they download?
+#
+# An install without Docker downloads the OpenTelemetry Collector's release
+# and openstack-exporter's, and refuses an archive whose sha256 is not the one
+# agents/OpenStackAgent/install.sh pins (install-logs.sh and install-traces.sh
+# pin the collector's too). #13273 moved the collector to 0.166.0 and kept
+# 0.165.0's checksums, so every install and upgrade without Docker stopped at
+# the download (#13457). The Tests/Ops suites serve archives of their own and
+# rewrite the pins to match them, and the OpenStack E2E, the one check that
+# downloads the real archives, is path-filtered and takes about an hour.
+#
+# Scripts/Release/OpenStackAgentChecksums.js reads each installer's versions
+# and pins, and compares them with the checksums upstream publishes for those
+# versions: <archive>.sha256 beside each collector archive, and
+# openstack-exporter's checksums file. It downloads no archive, and takes
+# seconds. It fails when a pin differs, naming the file and both values, and
+# when upstream cannot be read: it tries a failed download again, but never
+# passes a pin it did not compare.
+#
+# On every pull request that changes the installers or the check, every week
+# (a release upstream published again with other archives fails installs with
+# nothing here changed), and by hand. Path-filtered, so it must not be a
+# required check. Tests/Ops/OpenStackAgentChecksums.test.js tests the checker,
+# with the downloads stubbed, and holds this workflow to the above.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/openstack-agent-checksums.yml"
+      - "Scripts/Release/OpenStackAgentChecksums.js"
+      - "Scripts/Release/ReleaseAssets.js"
+      - "agents/OpenStackAgent/**"
+  schedule:
+    - cron: "29 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Every pinned sha256 against upstream's
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            Scripts/Release
+            agents/OpenStackAgent
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      # Plain Node.js: nothing to install. The release downloads are public,
+      # so it is sent no token.
+      - name: Compare each pin with upstream's checksums
+        run: node Scripts/Release/OpenStackAgentChecksums.js check

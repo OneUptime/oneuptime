@@ -44,7 +44,15 @@ function runMerge(configEnvContents) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "merge-env-"));
 
   fs.mkdirSync(path.join(dir, "Scripts", "Install"), { recursive: true });
-  fs.copyFileSync(SCRIPT_PATH, path.join(dir, "Scripts", "Install", "MergeEnvTemplate.js"));
+  fs.copyFileSync(
+    SCRIPT_PATH,
+    path.join(dir, "Scripts", "Install", "MergeEnvTemplate.js"),
+  );
+  // What it writes config.env with (#13029).
+  fs.copyFileSync(
+    path.join(path.dirname(SCRIPT_PATH), "WriteConfig.js"),
+    path.join(dir, "Scripts", "Install", "WriteConfig.js"),
+  );
   fs.copyFileSync(CONFIG_EXAMPLE_PATH, path.join(dir, "config.example.env"));
   fs.writeFileSync(path.join(dir, "config.env"), configEnvContents);
 
@@ -176,7 +184,7 @@ describe("MergeEnvTemplate carries renamed settings over", () => {
     const merged = runMerge("NODE_ENV=production\n");
 
     expect(valueOf(merged, "VALKEY_PASSWORD")).toBe(PLACEHOLDER);
-    expect(valueOf(merged, "VALKEY_HOST")).toBe("valkey");
+    expect(valueOf(merged, "VALKEY_HOST")).toBe("");
     expect(keysIn(merged)).not.toContain("REDIS_PASSWORD");
   });
 

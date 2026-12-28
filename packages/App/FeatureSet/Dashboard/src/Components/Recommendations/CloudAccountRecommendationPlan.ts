@@ -10,7 +10,9 @@ import {
   getCloudAlertWindow,
   readCloudTelemetryAttributes,
 } from "Common/Types/Monitor/CloudAlertTemplates";
-import MonitorRecommendationCatalog from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+// What the catalog offers a cloud resource, and no other type's templates (#12734).
+import cloudResourceRecommendations from "Common/Types/Monitor/Recommendation/Catalog/CloudResourceRecommendations";
+import { getAllPossibleRecommendationsOf } from "Common/Types/Monitor/Recommendation/Catalog/CatalogShared";
 import {
   MonitorRecommendationCoverageQuestion,
   getCoverageQuestions,
@@ -20,7 +22,6 @@ import {
   MonitorRecommendationArgs,
   MonitorRecommendationContext,
   MonitorRecommendationNotificationSettings,
-  MonitorRecommendationResourceType,
   MonitorRecommendationSeverity,
 } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
@@ -287,8 +288,7 @@ export default class CloudAccountRecommendationPlan {
         resource: CloudAccountRecommendationResource,
       ): Array<MonitorRecommendationCoverageQuestion> => {
         return getCoverageQuestions({
-          recommendations: MonitorRecommendationCatalog.getRecommendations(
-            MonitorRecommendationResourceType.CloudResource,
+          recommendations: cloudResourceRecommendations.getRecommendations(
             resource.context,
           ),
           args: getFingerprintArgs(resource),
@@ -352,10 +352,7 @@ export default class CloudAccountRecommendationPlan {
 
     for (const resource of sortedResources) {
       const recommendations: Array<MonitorRecommendation> =
-        MonitorRecommendationCatalog.getRecommendations(
-          MonitorRecommendationResourceType.CloudResource,
-          resource.context,
-        );
+        cloudResourceRecommendations.getRecommendations(resource.context);
 
       if (recommendations.length === 0) {
         continue;
@@ -443,11 +440,11 @@ export default class CloudAccountRecommendationPlan {
 
     const declaredOrder: Map<string, number> = new Map<string, number>();
 
-    MonitorRecommendationCatalog.getAllPossibleRecommendations(
-      MonitorRecommendationResourceType.CloudResource,
-    ).forEach((recommendation: MonitorRecommendation, index: number): void => {
-      declaredOrder.set(recommendation.recommendationId, index);
-    });
+    getAllPossibleRecommendationsOf(cloudResourceRecommendations).forEach(
+      (recommendation: MonitorRecommendation, index: number): void => {
+        declaredOrder.set(recommendation.recommendationId, index);
+      },
+    );
 
     const result: Array<CloudAccountRecommendationGroup> = Array.from(
       groups.values(),

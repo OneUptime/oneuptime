@@ -208,7 +208,7 @@ oneuptime whoami --check
 В OneUptime Cloud проект находится ниже плана **Growth**, поэтому его API-ключи перестали работать. Переведите проект на план выше, и тот же ключ снова заработает: в CLI ничего менять не нужно.
 :::
 
-:::details Сообщение «API error (422): You do not have permissions»
+:::details Сообщение «API error (422): You do not have permission to read incidents»
 Права ключа не покрывают то, что запрашивает команда. Дайте ключу роль или право на его странице в **Настройки проекта → Расширенный → Ключи API**: сообщение называет права, которые пропустили бы запрос.
 :::
 
@@ -222,6 +222,14 @@ oneuptime whoami --check
 
 :::details Запрос к адресу не проходит
 `Error: Request failed to https://...` означает, что CLI не смогла достучаться до OneUptime по этому адресу. Проверьте URL командой `oneuptime whoami`: это адрес, по которому вы открываете OneUptime, с `https://`, например `https://oneuptime.com`.
+:::
+
+:::details Адрес ответил, но не так, как отвечает OneUptime
+`Error: https://... answered with a web page, not as OneUptime does.` означает, что на команду ответило что-то другое: другой веб-сайт или прокси перед OneUptime, который сначала требует войти. OneUptime не видел эту команду, поэтому ничего не было сохранено, изменено или удалено, а код выхода — `1`. Проверьте URL командой `oneuptime whoami`. Если прокси требует войти, пропускайте запросы CLI без входа: ключ в них говорит, кто их отправил. Если перед адресом стоит `API error (502)`, `(503)` или `(504)`, прокси перед OneUptime не получил от него ответа: возможно, OneUptime запускается или остановлен. Повторите попытку через минуту.
+:::
+
+:::details Сертификат сервера не принят
+`Error: Request failed to https://... The server's certificate was not accepted` означает, что CLI не доверяет сертификату, который показал сервер: часто это сертификат, подписанный собственным центром сертификации вашей компании, или сертификат, который показывает прокси, проверяющий TLS. Положите сертификат центра в PEM-файл и задайте в `NODE_EXTRA_CA_CERTS` путь к нему: CLI доверяет ему наряду с сертификатами системы. `NODE_TLS_REJECT_UNAUTHORIZED=0` отключает проверку; делайте так, только чтобы что-то попробовать. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Дальнейшие шаги

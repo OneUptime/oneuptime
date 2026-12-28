@@ -281,16 +281,10 @@ describe("the note sheet", () => {
       </SafeAreaInsetsContext.Provider>,
     );
 
-    const scroll: ReturnType<typeof screen.getByTestId> =
-      screen.getByTestId("add-note-sheet");
-    const content: ViewStyle = flat(
-      (
-        scroll.props.children as React.ReactElement<{
-          contentContainerStyle: unknown;
-        }>
-      ).props.contentContainerStyle,
+    const footer: ViewStyle = flat(
+      screen.getByTestId("add-note-footer").props.style,
     );
-    expect(content.paddingBottom).toBe(
+    expect(footer.paddingBottom).toBe(
       Math.max(getScreenBottomPadding(INSETS.bottom, false), spacing.xl),
     );
   });
@@ -387,9 +381,19 @@ describe("the project switcher", () => {
   beforeEach(async () => {
     await AsyncStorage.clear();
     mockFetchProjects.mockReset();
+    /*
+     * Enough projects for the sheet's content-fit estimate to reach its
+     * 660pt ceiling so the tabletop and window caps are exercised directly.
+     */
     mockFetchProjects.mockResolvedValue(
       makeListResponse([
         makeProject({ _id: "project-a", name: "Acme Production" }),
+        makeProject({ _id: "project-b", name: "Acme Staging" }),
+        makeProject({ _id: "project-c", name: "Acme Sandbox" }),
+        makeProject({ _id: "project-d", name: "Billing Core" }),
+        makeProject({ _id: "project-e", name: "Checkout Edge" }),
+        makeProject({ _id: "project-f", name: "Search Index" }),
+        makeProject({ _id: "project-g", name: "Internal Tools" }),
       ]),
     );
   });
@@ -432,5 +436,31 @@ describe("the project switcher", () => {
     expect(
       flat(screen.getByTestId("project-switcher-sheet").props.style).height,
     ).toBe(Math.min(660, SIZE.height - INSETS.top - 32));
+  });
+
+  test("with a single project, it stays compact inside the fold half and rounds all corners above the fold", async () => {
+    mockFetchProjects.mockResolvedValue(
+      makeListResponse([
+        makeProject({ _id: "project-a", name: "Acme Production" }),
+      ]),
+    );
+    await openSwitcher(tabletop());
+
+    const belowFoldHeight: number = Number(
+      flat(screen.getByTestId("project-switcher-sheet").props.style).height,
+    );
+    expect(belowFoldHeight).toBe(300);
+    expect(belowFoldHeight).toBeLessThanOrEqual(BELOW_FOLD);
+
+    await keyboard(true);
+    const aboveFoldSheet: ViewStyle = flat(
+      screen.getByTestId("project-switcher-sheet").props.style,
+    );
+    expect(aboveFoldSheet.height).toBe(300);
+    expect(Number(aboveFoldSheet.height)).toBeLessThanOrEqual(ABOVE_FOLD);
+    expect(aboveFoldSheet).toMatchObject({
+      borderBottomLeftRadius: radius.xl,
+      borderBottomRightRadius: radius.xl,
+    });
   });
 });

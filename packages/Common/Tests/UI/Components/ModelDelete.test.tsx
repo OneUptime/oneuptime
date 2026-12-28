@@ -95,10 +95,9 @@ describe("ModelDelete", () => {
   });
 
   it("asks for confirmation before deleting anything", async () => {
-    const deleteItem: jest.SpyInstance = getJestSpyOn(
-      ModelAPI,
-      "deleteItem",
-    ).mockResolvedValue(undefined);
+    const deleteItem: jest.Spied<typeof ModelAPI.deleteItem> = jest
+      .spyOn(ModelAPI, "deleteItem")
+      .mockResolvedValue(undefined);
 
     renderDelete();
     openConfirmation();
@@ -108,10 +107,9 @@ describe("ModelDelete", () => {
   });
 
   it("deletes the model by id when no custom delete is given", async () => {
-    const deleteItem: jest.SpyInstance = getJestSpyOn(
-      ModelAPI,
-      "deleteItem",
-    ).mockResolvedValue(undefined);
+    const deleteItem: jest.Spied<typeof ModelAPI.deleteItem> = jest
+      .spyOn(ModelAPI, "deleteItem")
+      .mockResolvedValue(undefined);
 
     renderDelete();
     openConfirmation();
@@ -152,10 +150,9 @@ describe("ModelDelete", () => {
    * DELETE cannot carry - so the caller supplies the whole request.
    */
   it("runs the caller's delete instead of the generic one", async () => {
-    const deleteItem: jest.SpyInstance = getJestSpyOn(
-      ModelAPI,
-      "deleteItem",
-    ).mockResolvedValue(undefined);
+    const deleteItem: jest.Spied<typeof ModelAPI.deleteItem> = jest
+      .spyOn(ModelAPI, "deleteItem")
+      .mockResolvedValue(undefined);
 
     let customDeleteRan: boolean = false;
 
@@ -230,10 +227,9 @@ describe("ModelDelete", () => {
   });
 
   it("closes the confirmation without deleting when it is dismissed", async () => {
-    const deleteItem: jest.SpyInstance = getJestSpyOn(
-      ModelAPI,
-      "deleteItem",
-    ).mockResolvedValue(undefined);
+    const deleteItem: jest.Spied<typeof ModelAPI.deleteItem> = jest
+      .spyOn(ModelAPI, "deleteItem")
+      .mockResolvedValue(undefined);
 
     let customDeleteRan: boolean = false;
 

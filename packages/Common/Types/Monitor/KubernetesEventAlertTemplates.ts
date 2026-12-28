@@ -11,6 +11,7 @@ import MonitorCriteriaInstance from "./MonitorCriteriaInstance";
 import MonitorStep from "./MonitorStep";
 import MonitorStepLogMonitor from "./MonitorStepLogMonitor";
 import { KubernetesAlertTemplateArgs } from "./KubernetesAlertTemplates";
+import { KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE } from "./AlertScopeAttributes";
 
 /*
  * THE KUBERNETES WARNING EVENTS ALERT.
@@ -47,9 +48,8 @@ import { KubernetesAlertTemplateArgs } from "./KubernetesAlertTemplates";
 export const KUBERNETES_WARNING_EVENTS_TEMPLATE_ID: string =
   "k8s-warning-events";
 
-// The resource attribute every record of a cluster's agent carries.
-export const KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE: string =
-  "resource.k8s.cluster.name";
+// Declared with the other scope attributes, so reading it loads no templates (#12734).
+export { KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE };
 
 // How far back each check looks: a warning stays open while it repeats.
 export const KUBERNETES_WARNING_EVENTS_WINDOW_SECONDS: number = 300;

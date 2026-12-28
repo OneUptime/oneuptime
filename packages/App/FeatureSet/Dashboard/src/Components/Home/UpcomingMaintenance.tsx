@@ -3,6 +3,9 @@ import {
   getDateLocale,
   getDateTimeFormat,
 } from "Common/Types/DateLanguage";
+import { getOwnedByQuery } from "./HomeOverviewData";
+import { getHomeListRoute } from "./HomeListRoute";
+import { HomeOwnerFacets } from "./HomeOwnerFilter";
 import { formatRelativeTime, toDate } from "./HomeRelativeTime";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "./HomeRowCard";
 import AppLink from "../AppLink/AppLink";
@@ -12,6 +15,7 @@ import ScheduledMaintenanceStateUtil from "../../Utils/ScheduledMaintenanceState
 import Route from "Common/Types/API/Route";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
+import OwnedBy from "Common/Types/BaseDatabase/OwnedBy";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -19,7 +23,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useLiveRefresh from "Common/UI/Utils/UseLiveRefresh";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -45,7 +49,20 @@ import React, {
  * it waits for its Starts At - in the scheduled state, or in a state of the
  * project's own placed after Scheduled and before Ongoing - exactly the
  * events its status pages list as upcoming.
+ *
+ * While Home is filtered by owner (#12701), the windows are those the Owner
+ * chip matches, the card says so, and View all opens every event with the
+ * same chip set.
  */
+
+export const UPCOMING_MAINTENANCE_DESCRIPTION: string = translationKey(
+  "The next scheduled maintenance windows, soonest first.",
+);
+
+// The card's description while Home is filtered by owner (#12701).
+export const OWNERS_UPCOMING_MAINTENANCE_DESCRIPTION: string = translationKey(
+  "The next scheduled maintenance windows that match the owner filter, soonest first.",
+);
 
 export const UPCOMING_MAINTENANCE_LIMIT: number = 3;
 
@@ -56,8 +73,10 @@ export const UPCOMING_MAINTENANCE_LIVE_MODEL_TYPES: ReadonlyArray<{
 
 export const fetchUpcomingMaintenance: (
   projectId: ObjectID,
+  ownedBy?: OwnedBy | null,
 ) => Promise<{ items: Array<ScheduledMaintenance>; count: number }> = async (
   projectId: ObjectID,
+  ownedBy: OwnedBy | null = null,
 ): Promise<{ items: Array<ScheduledMaintenance>; count: number }> => {
   const waitingStates: Array<ScheduledMaintenanceState> =
     await ScheduledMaintenanceStateUtil.getWaitingToStartScheduledMaintenanceStates(
@@ -82,6 +101,7 @@ export const fetchUpcomingMaintenance: (
               return Boolean(id);
             }),
         ),
+        ...getOwnedByQuery<ScheduledMaintenance>(ownedBy),
       },
       select: {
         _id: true,
@@ -137,6 +157,9 @@ export interface ComponentProps {
   projectId: ObjectID;
   now: Date;
   refreshKey?: number | undefined;
+  // Home's owner filter (#12701): the windows it reads, and the list it opens.
+  ownedBy?: OwnedBy | null | undefined;
+  ownerFacets?: HomeOwnerFacets | null | undefined;
 }
 
 type UpcomingState =
@@ -149,9 +172,14 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const projectIdString: string = props.projectId.toString();
+  const ownedBy: OwnedBy | null = props.ownedBy || null;
+  // The owner filter by its value: "" for the whole project.
+  const ownerFilterKey: string = ownedBy ? ownedBy.toString() : "";
+  // What the card reads: the project, narrowed to the owner filter.
+  const readKey: string = `${projectIdString}|${ownerFilterKey}`;
   const [state, setState] = useState<UpcomingState>({ status: "loading" });
 
-  // The project the card last had an answer for.
+  // The project, and owner filter, the card last had an answer for.
   const answeredProjectId: MutableRefObject<string | null> = useRef<
     string | null
   >(null);
@@ -182,24 +210,25 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
     let isCurrent: boolean = true;
 
     /*
-     * Another project starts from nothing. Refresh keeps what is on screen
-     * until the new answer lands, so the card does not blink out and back
-     * while the same windows are read again.
+     * Another project, or another owner filter, starts from nothing.
+     * Refresh keeps what is on screen until the new answer lands, so the
+     * card does not blink out and back while the same windows are read
+     * again.
      */
-    if (answeredProjectId.current !== projectIdString) {
+    if (answeredProjectId.current !== readKey) {
       setState({ status: "loading" });
     }
 
-    fetchUpcomingMaintenance(new ObjectID(projectIdString))
+    fetchUpcomingMaintenance(new ObjectID(projectIdString), ownedBy)
       .then((result: { items: Array<ScheduledMaintenance>; count: number }) => {
         if (isCurrent) {
-          answeredProjectId.current = projectIdString;
+          answeredProjectId.current = readKey;
           setState({ status: "loaded", ...result });
         }
       })
       .catch(() => {
         if (isCurrent) {
-          answeredProjectId.current = projectIdString;
+          answeredProjectId.current = readKey;
           setState({ status: "failed" });
         }
       });
@@ -207,7 +236,7 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
     return () => {
       isCurrent = false;
     };
-  }, [projectIdString, props.refreshKey, liveRefreshKey]);
+  }, [projectIdString, ownerFilterKey, props.refreshKey, liveRefreshKey]);
 
   /*
    * Nothing coming up, or a role that may not read maintenance: the card is
@@ -226,8 +255,10 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
 
   const items: Array<ScheduledMaintenance> = state.items;
 
-  const listRoute: Route = RouteUtil.populateRouteParams(
-    RouteMap[PageMap.SCHEDULED_MAINTENANCE_EVENTS] as Route,
+  const listRoute: Route = getHomeListRoute(
+    PageMap.SCHEDULED_MAINTENANCE_EVENTS,
+    undefined,
+    ownedBy ? props.ownerFacets : null,
   );
 
   const renderBody: () => ReactElement = (): ReactElement => {
@@ -353,7 +384,11 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
       <Card
         fillHeight={true}
         title="Upcoming maintenance"
-        description="The next scheduled maintenance windows, soonest first."
+        description={
+          ownedBy
+            ? OWNERS_UPCOMING_MAINTENANCE_DESCRIPTION
+            : UPCOMING_MAINTENANCE_DESCRIPTION
+        }
         headerLayout="stacked"
         rightElement={
           <AppLink

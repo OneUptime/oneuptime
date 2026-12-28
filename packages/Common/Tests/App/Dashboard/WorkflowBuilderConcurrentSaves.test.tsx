@@ -13,6 +13,7 @@ import {
   fireEvent,
   render,
   RenderResult,
+  screen,
   waitFor,
   within,
 } from "@testing-library/react";
@@ -425,6 +426,13 @@ interface OpenBuilder {
   undoButton: () => HTMLElement;
 }
 
+// Modal portals into document.body; read conflict dialogs from the document.
+const conflictDialogs: () => Array<HTMLElement> = (): Array<HTMLElement> => {
+  return screen.queryAllByRole("dialog", {
+    name: WorkflowSaveConflictCopy.title,
+  });
+};
+
 const openBuilder: () => Promise<OpenBuilder> =
   async (): Promise<OpenBuilder> => {
     const rendered: RenderResult = render(<Builder {...PAGE_PROPS} />);
@@ -449,7 +457,7 @@ const openBuilder: () => Promise<OpenBuilder> =
         fireEvent.click(view.getByTestId(`drop-${stepId}`));
       },
       dialog: (): HTMLElement | null => {
-        return view.queryByRole("dialog", {
+        return screen.queryByRole("dialog", {
           name: WorkflowSaveConflictCopy.title,
         });
       },
@@ -568,7 +576,8 @@ describe("two builders open on one workflow", () => {
     // Nothing of B's was saved over A's change, and A was asked nothing.
     expect(server.revision).toBe(1);
     expect(stepIdsOf(server.graph)).toEqual(["manual-1"]);
-    expect(a.dialog()).toBeNull();
+    expect(conflictDialogs()).toHaveLength(1);
+    expect(a.saveStatus()).toHaveTextContent("Saved");
     expect(namedRevisions()).toEqual([0, 0]);
 
     fireEvent.click(

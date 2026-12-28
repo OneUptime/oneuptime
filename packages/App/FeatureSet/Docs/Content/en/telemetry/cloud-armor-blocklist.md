@@ -12,13 +12,13 @@ Your project's blocklist can be enforced in the Google Cloud Armor security poli
 
 ```mermaid title="From a block to Cloud Armor"
 flowchart TB
-    Block["A block on the blocklist"] --> Pass["OneUptime's pass,<br/>every minute"]
+    Block["A block on the blocklist"] --> Pass["OneUptime's pass,<br/>when a block changes"]
     Pass --> Rules["OneUptime's rules,<br/>or its address groups"]
     Rules --> Requests["Requests from the address<br/>are denied"]
     Pass -->|reads the policy back| Enforced["Enforced at:<br/>Cloud Armor (prod-lb)"]
 ```
 
-OneUptime keeps rules of its own in each security policy you pick, and puts the addresses the blocklist blocks in them. Every minute it changes what changed, one rule at a time, then reads the policy back. On the **Blocklist** page, a block's **Enforced At** names Cloud Armor (prod-lb) only once the policy holds the block; until then it is not enforced.
+OneUptime keeps rules of its own in each security policy you pick, and puts the addresses the blocklist blocks in them. Within a minute of a block being made, lifted or changed, it changes what changed, one rule at a time, then reads the policy back. It reads the policy back every few minutes besides, so a block taken out of it in Google Cloud is put back. On the **Blocklist** page, a block's **Enforced At** names Cloud Armor (prod-lb) only once the policy holds the block; until then it is not enforced.
 
 ## Before you begin
 

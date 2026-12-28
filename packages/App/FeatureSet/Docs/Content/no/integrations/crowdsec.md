@@ -147,7 +147,7 @@ Slik opprettes en utestengning, og slik slutter den:
 
 - Hver blokkering er én utestengningsbeslutning, opprettet slik `cscli decisions add` oppretter en, under scenarioet `oneuptime/blocklist`. CrowdSec beholder den som en manuell beslutning, så den deles aldri med Central API-et til CrowdSec med mindre du deler manuelle beslutninger. OneUptime leser og fjerner bare sine egne utestengninger, aldri en som en person eller CrowdSec har opprettet.
 - En blokkering med en slutt er en utestengning til nøyaktig den slutten, og CrowdSec opphever den da selv, enten OneUptime kan nå det eller ikke. En blokkering til den oppheves, er en utestengning på 7 dager, som fornyes når det er 3 dager eller mindre igjen, så en utestengning OneUptime ikke lenger holder ved like, slutter innen en uke.
-- **Opphev** fjerner utestengningen ved neste gjennomgang, innen ett minutt. En utestengning som er fjernet i CrowdSec, med `cscli decisions delete` eller en flush, opprettes på nytt ved neste gjennomgang så lenge blokkeringen varer.
+- **Opphev** fjerner utestengningen innen ett minutt. En utestengning som er fjernet i CrowdSec, med `cscli decisions delete` eller en flush, opprettes på nytt innen noen få minutter så lenge blokkeringen varer.
 - En adresse eller et område på en av CrowdSecs tillatelseslister utestenges aldri: Blokkeringen viser den som ikke håndhevet der, med navnet på tillatelseslisten, og en utestengning som allerede er opprettet, fjernes så snart en tillatelsesliste inneholder adressen.
 - Prosjektets egne adresser, for eksempel **Klarerte proxyer**, lastbalanserere og edge-nettverk, blokkeres aldri noe sted, heller ikke i CrowdSec. Når CrowdSec selv utestenger en av dem, sier OneUptime fra (se [Når CrowdSec utestenger en av dine egne adresser](#når-crowdsec-utestenger-en-av-dine-egne-adresser)).
 - Et domene, en URL eller en fil sendes ikke til CrowdSec.
@@ -276,7 +276,7 @@ Listene tilhører CrowdSec: Du kan bruke dem i dine egne verktøy, men ikke gi d
 | **Sign in to the Local API** | `POST /v1/watchers/login` godtar maskinen og passordet, eller klientsertifikatet, og nevner maskinen den logget på som. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` svarer, og hvor mange adresser og områder listene inneholder. Et Local API eldre enn 1.6.8, som ikke har noen, består. |
 | **Block with CrowdSec** | Bare med **Blokker adresser med CrowdSec** slått på: Maskinen kan lese OneUptimes beslutninger tilbake, og hvor mange som er i kraft. Kontrollen endrer ingenting. |
-| **Background workers**, **Security event storage** | OneUptimes egen side: en prosess tar jobbene fra Worker-køen, som lagrer det CrowdSec sender, og lageret for sikkerhetshendelser svarer. |
+| **Background workers**, **Security event storage** | OneUptimes egen side: en prosess tar jobbene fra Worker-køen, som legger blokkeringene dine inn i CrowdSec, og lageret for sikkerhetshendelser, der varslene fra CrowdSec lagres, svarer. |
 | **Alerts received** | For en lagret tilkobling: når det siste varselet kom frem. Ingen ennå er en advarsel, med en forklaring på hvordan du sender et testvarsel. |
 
 En test utestenger eller fjerner aldri noe. **Kopier rapport** kopierer sjekklisten som JSON, uten passordet eller tokener.
@@ -317,7 +317,7 @@ Hold musepekeren over **Håndhevet hos** for blokkeringen: Den nevner en tillate
 :::
 
 :::details CrowdSec sender varslene sine, men ingen lagres
-Det CrowdSec sender, lagres av bakgrunnsworkerne: På en selvdriftet installasjon med `DISABLE_QUEUE_WORKERS=true` på appen og uten en separat worker-utrulling tas varslene imot og lagres aldri. **Test tilkoblingen** viser det som en kontroll **Background workers** som har mislyktes. Sett den til `false`, eller kjør worker-utrullingen (Helm: `worker.enabled: true`).
+OneUptime lagrer det CrowdSec sender, innenfor forespørselen som bringer det, enten det kjører bakgrunnsworkere eller ikke: ingenting lagres senere. Når et varsel ikke kan lagres, svarer OneUptime `503` med `Retry-After`, og **Test tilkoblingen** viser en kontroll **Security event storage** som har mislyktes. På en selvdriftet installasjon kontrollerer du at ClickHouse kjører, og at appen kan nå den.
 :::
 
 ## Neste trinn

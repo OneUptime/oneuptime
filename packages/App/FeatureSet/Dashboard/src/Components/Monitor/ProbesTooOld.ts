@@ -3,6 +3,7 @@ import { JSONObject } from "Common/Types/JSON";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import ObjectID from "Common/Types/ObjectID";
 import ProbeReportedVersionUtil, {
   ProbeFeature,
   ProbeFeatureSupport,
@@ -17,25 +18,28 @@ import {
 
 /*
  * WHICH OF A MONITOR'S PROBES ARE TOO OLD FOR WHAT ITS STEPS NEED
- * (OneUptime issues #9759, #10788), and the words that say so - kept
+ * (OneUptime issues #9759, #10788, #14359), and the words that say so - kept
  * React-free, so tests read them without the Dashboard's React.
  *
- * Some steps need a feature only a newer custom probe has
+ * Some steps need a feature only a newer probe has
  * (ProbeReportedVersion's ProbeFeature):
  *
  *   - a one-time code (TOTP) secret's code, which a probe older than
  *     FIRST_PROBE_VERSION_WITH_TOTP_CODES cannot make (TotpProbeGate);
  *   - an API step's request body that is a JSON array, a single value or
  *     text, which a probe older than FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY
- *     cannot send (RequestBodyProbeGate).
+ *     cannot send (RequestBodyProbeGate);
+ *   - the LDAP answer that a Port step requires, for which a probe older than
+ *     FIRST_PROBE_VERSION_WITH_LDAP_ANSWER does not ask.
  *
  * OneUptime fails such a check on such a probe, with a sentence saying to
  * update it. The monitor forms say so before that happens, where the
  * probes are picked and where the steps are written (ProbesTooOldWarning),
  * one list of probes for each feature the steps need; the probe's own page
- * says what the probe cannot run (Components/Probe/ProbeVersion). A global
- * probe is never one: OneUptime's own probes are always current. A new
- * ProbeFeature needs its sentence here and a way to tell a step needs it.
+ * says what the probe cannot run (Components/Probe/ProbeVersion). Global
+ * probes are judged by the release they report too (#13123), and are
+ * Unknown (not TooOld) when they report none. A new ProbeFeature needs its
+ * sentence here and a way to tell a step needs it.
  */
 
 /*
@@ -54,12 +58,15 @@ export const PROBES_TOO_OLD_COPY: {
   olderThan: string;
 } = {
   /*
-   * Under the lists, in the monitor forms. It names no release: the first
-   * release of a feature is not known until it ships (ProbeCapability), and
-   * the latest image has every one.
+   * Under the lists, in the monitor forms. It never names the first release
+   * of a feature, which is not known until it ships (ProbeCapability): it
+   * names the image of the release this OneUptime runs, which every way to
+   * start a probe starts (#12960) and which has every feature this
+   * OneUptime checks a probe for (#13061). The latest image can be newer
+   * than a self-hosted OneUptime that has not upgraded yet.
    */
   howToUpdate: translationKey(
-    "To update a probe, start it again with the latest probe image.",
+    "To update a probe, start it again with the image of the release this OneUptime runs.",
   ),
   updateLink: translationKey("How to update a custom probe"),
   // A probe's version, on its page, when it says no release at all.
@@ -78,6 +85,9 @@ export const PROBES_TOO_OLD_FOR_FEATURE_COPY: Readonly<
   ),
   [ProbeFeature.AnyRequestBody]: translationKey(
     "These probes are too old to send a request body that is a JSON array, a single value or text, so this monitor's check fails on them:",
+  ),
+  [ProbeFeature.LdapAnswer]: translationKey(
+    "These probes are too old to ask for an LDAP answer, so this monitor's check fails on them:",
   ),
 };
 
@@ -129,6 +139,19 @@ export const doStepsNeedProbeThatSendsAnyBody: (
   });
 };
 
+// Whether a Port step is up only once the directory behind its port has answered (#14359).
+const doStepsRequireLdapAnswer: (data: MonitorStepsRead) => boolean = (
+  data: MonitorStepsRead,
+): boolean => {
+  if (data.monitorType !== MonitorType.Port) {
+    return false;
+  }
+
+  return stepsOf(data).some((monitorStep: MonitorStep): boolean => {
+    return monitorStep.data?.requireLdapAnswer === true;
+  });
+};
+
 /*
  * The features the steps may need, told from the steps alone: only then is
  * it worth reading the project's probes. A step that references a secret
@@ -148,6 +171,10 @@ export const getFeaturesStepsMayNeed: (
     features.push(ProbeFeature.AnyRequestBody);
   }
 
+  if (doStepsRequireLdapAnswer(data)) {
+    features.push(ProbeFeature.LdapAnswer);
+  }
+
   return features;
 };
 
@@ -155,7 +182,8 @@ export const getFeaturesStepsMayNeed: (
  * The features the steps need, in ProbeFeature's order: a one-time code
  * when a step asks for one or references a one-time code secret among
  * these names (null: unread, so a reference alone says nothing), a body
- * only a newer probe sends when a step has one.
+ * only a newer probe sends when a step has one, an LDAP answer when a step
+ * requires one.
  */
 export const getNeededFeatures: (
   data: MonitorStepsRead & { totpSecretNames: Array<string> | null },
@@ -173,6 +201,8 @@ export const getNeededFeatures: (
           });
         case ProbeFeature.AnyRequestBody:
           return doStepsNeedProbeThatSendsAnyBody(data);
+        case ProbeFeature.LdapAnswer:
+          return doStepsRequireLdapAnswer(data);
         default:
           return false;
       }
@@ -181,7 +211,16 @@ export const getNeededFeatures: (
 };
 
 // What a probe is read for here.
-export type ProbeRead = Probe | JSONObject;
+export interface ProbeVersionRead {
+  id?: string | ObjectID | null | undefined;
+  _id?: string | ObjectID | null | undefined;
+  name?: string | null | undefined;
+  isGlobalProbe?: boolean | null | undefined;
+  reportedVersion?: string | null | undefined;
+  lastAlive?: Date | string | null | undefined;
+}
+
+export type ProbeRead = Probe | ProbeVersionRead | JSONObject;
 
 function readOf(probe: ProbeRead): {
   id: string;
@@ -190,7 +229,7 @@ function readOf(probe: ProbeRead): {
   reportedVersion: string | null;
   lastAlive: Date | string | null;
 } {
-  const record: JSONObject = probe as JSONObject;
+  const record: Record<string, unknown> = probe as Record<string, unknown>;
   const id: unknown = (probe as Probe).id || record["_id"];
 
   return {
@@ -206,24 +245,24 @@ function readOf(probe: ProbeRead): {
 }
 
 /*
- * Of the project's probes, the ones among these ids too old for a
- * feature, in the order the ids give them, each once. A probe that is not
- * among the project's - a global probe - is never one, nor is one whose
- * release cannot be told.
+ * Of these probes (custom and global alike), the ones among these ids too
+ * old for a feature, in the order the ids give them, each once. A probe
+ * whose release cannot be told (one that never connected, a global probe
+ * that reports no release, or a build that is no release) is not one.
  */
 export const getProbesTooOldFor: (data: {
-  projectProbes: Array<ProbeRead>;
+  probes: Array<ProbeRead>;
   probeIds: Array<string>;
   feature: ProbeFeature;
 }) => Array<{ id: string; name: string }> = (data: {
-  projectProbes: Array<ProbeRead>;
+  probes: Array<ProbeRead>;
   probeIds: Array<string>;
   feature: ProbeFeature;
 }): Array<{ id: string; name: string }> => {
   const tooOld: Array<{ id: string; name: string }> = [];
 
   for (const probeId of data.probeIds) {
-    const probe: ProbeRead | undefined = data.projectProbes.find(
+    const probe: ProbeRead | undefined = data.probes.find(
       (candidate: ProbeRead): boolean => {
         return readOf(candidate).id === probeId;
       },

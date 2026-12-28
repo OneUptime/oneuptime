@@ -108,7 +108,7 @@ Flagget **Should be visible on status page?** (`isVisibleOnStatusPage`) er ikke 
 
 ### Detaljer — dine egendefinerte hendelsesfelt
 
-Dette trinnet vises bare når minst ett egendefinert hendelsesfelt har **Vis ved opprettelse** slått på under **Hendelser → Innstillinger → Egendefinerte felt** — eller, når du erklærer fra en mal, når malens **Egendefinerte felt ved opprettelse** spør om et. Det spør om de feltene, i deres **Rekkefølge** — rekkefølgen de er dratt i på den innstillingssiden — med inndataene typen krever: en nedtrekksliste, et tall, en dato, en ja/nei-bryter, lang tekst eller formatert tekst i Markdown-redigeringsverktøyet. Det utelates også for noen som ikke kan lese prosjektets egendefinerte hendelsesfelt: på OneUptime Cloud krever det abonnementet **Growth** eller høyere og en rolle som kan se egendefinerte hendelsesfelt.
+Dette trinnet vises bare når minst ett egendefinert hendelsesfelt har **Vis ved opprettelse** slått på under **Hendelser → Innstillinger → Felt og arbeidsflyt → Egendefinerte felt** — eller, når du erklærer fra en mal, når malens **Egendefinerte felt ved opprettelse** spør om et. Det spør om de feltene, i deres **Rekkefølge** — rekkefølgen de er dratt i på den innstillingssiden — med inndataene typen krever: en nedtrekksliste, et tall, en dato, en ja/nei-bryter, lang tekst eller formatert tekst i Markdown-redigeringsverktøyet. Det utelates også for noen som ikke kan lese prosjektets egendefinerte hendelsesfelt: på OneUptime Cloud krever det abonnementet **Growth** eller høyere og en rolle som kan se egendefinerte hendelsesfelt.
 
 - Et felt som er merket **Påkrevd ved opprettelse**, må fylles ut før du kan erklære. Et påkrevd ja/nei-felt — en bekreftelse for eksempel — må være slått på.
 - En 0 eller en bryter som er slått av, er et svar og lagres som det.
@@ -125,7 +125,7 @@ Dette trinnet vises bare når minst ett egendefinert hendelsesfelt har **Vis ved
 
 Dette er det eneste stedet der en vaktpolicy knyttes direkte til en hendelse. Alvorlighetsgrader har ingen vaktpolicy — alvorlighetsgraden er en etikett, og den påvirker bare tilkalling som *treffkriterium* i en vaktregel. Regler som er satt opp under **Hendelser → Regler → Vaktregler**, legger policyene sine til på toppen av det du velger her; det endelige settet som kjører, er foreningen av begge uten duplikater. En hendelse som erklæres i en senere tilstand, kjører ingen av dem — se [Erklært allerede bekreftet eller løst](#erklært-allerede-bekreftet-eller-løst). I et prosjekt som lar hendelser erklært for hånd starte som bekreftet, starter din som bekreftet nettopp fordi du ikke velger noen policy her, og en linje under feltet sier det så lenge ingen er valgt: velg en for å få personene dens tilkalt.
 
-Selve rollene settes opp under **Hendelser → Innstillinger → Hendelsesroller**. Et nytt prosjekt har én, Hendelsesleder; legg til Responder, Communications Lead eller det prosessen din ellers trenger der. Velger du ingen som Hendelsesleder, blir du det når hendelsen erklæres.
+Selve rollene settes opp under **Hendelser → Innstillinger → Felt og arbeidsflyt → Hendelsesroller**. Et nytt prosjekt har én, Hendelsesleder; legg til Responder, Communications Lead eller det prosessen din ellers trenger der. Velger du ingen som Hendelsesleder, blir du det når hendelsen erklæres.
 
 ### Hvem som eier den
 
@@ -143,7 +143,7 @@ Fortsetter du å erklære den samme typen hendelse — det samme tittelmønstere
 3. Endre det som er annerledes denne gangen, gå deretter gjennom trinnene, og erklær som vanlig.
 :::
 
-Har prosjektet ditt ingen maler ennå, får du i stedet en dialog **Ingen hendelsesmaler** med en knapp **Create Template** som tar deg til **Hendelser → Innstillinger → Hendelsesmaler**.
+Har prosjektet ditt ingen maler ennå, får du i stedet en dialog **Ingen hendelsesmaler** med en knapp **Create Template** som tar deg til **Hendelser → Innstillinger → Maler og notater → Hendelsesmaler**.
 
 Maler bygges med en egen veiviser i fire trinn — **Malinformasjon**, **Hendelsesdetaljer**, **Berørte ressurser**, **Vakt** — pluss trinnene **Egendefinerte felt** og **Egendefinerte felt ved opprettelse** etter **Berørte ressurser** når prosjektet ditt har egendefinerte hendelsesfelt. Malens **Innledende hendelsestilstand**, **Eiere** og **Etiketter** ligger under **Flere felt** på slutten av **Hendelsesdetaljer**. **Berørte ressurser** spør som erklæringsskjemaet gjør — **Monitorer**, deretter **Endre monitorstatus til**, deretter **Andre berørte ressurser**, med **Begrens til disse statussidene** under **Flere felt** — bortsett fra at en mal alltid spør om monitorstatusen: den gjelder også monitorene som velges når en hendelse erklæres fra malen. Dette er feltene:
 
@@ -283,6 +283,12 @@ I rekkefølge:
 
 Derfra er hendelsen live: den teller med i merket **Aktive hendelser** i sidemenyen til Hendelser (enhver tilstand over den løste tilstanden din teller som aktiv), den vises på statussidene som viser en av monitorene (bare de valgte, hvis du begrenset den), og **Tilstandstidslinje** begynner å registrere. Monitorene settes i statusen fra **Endre monitorstatus til**, og når den er erklært for hånd, settes sjekkene deres på pause til den er løst: se [Overvåking mens en hendelse er åpen](#overvåking-mens-en-hendelse-er-åpen).
 
+### Når mange hendelser åpnes samtidig, eller en server stopper
+
+Reglene, tilkallingene og grupperingen kjøres med en gang, på serveren som mottok opprettelsen. Det som kommer etter dem, kjøres i en bakgrunnsjobb: hendelsens Slack- og Microsoft Teams-kanaler og meldingen **Hendelse opprettet**, videosamtaler, SLA-en, påminnelser og OneUptime AI. Hver arbeider kjører et fast antall slike jobber om gangen (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard). I en storm av varsler venter resten på tur i køen. Et prosjekt med færre nye hendelser går først, så ett prosjekts storm ikke holder igjen et annet prosjekts kanaler. Tilkallinger venter aldri i denne køen. En hendelse som er løst før jobben kjøres, får ingen egen kanal; meldingen **Hendelse opprettet** går likevel til kanalene reglene dine nevner.
+
+Stopper serveren som mottok opprettelsen før reglene og tilkallingene er ferdige (en utrulling eller et krasj), tar jobben over omtrent ett minutt senere. Den kjører hvert trinn som ikke ble ferdig, og ingenting kjøres to ganger. Eiere og etiketter som allerede er lagt til, legges ikke til igjen. En policy som allerede har tilkalt, tilkaller ikke igjen, og en policy som aldri kjørte, tilkaller fortsatt. Den endrer også statusen til hendelsens monitorer og setter sjekkene deres på pause, med tillatelsene til den som erklærte hendelsen. Mislykkes et enkelt trinn mens serveren kjører videre, for eksempel fordi databasen ikke svarte et øyeblikk, kjører jobben det trinnet noen sekunder senere. En hendelse med personvernregler som ikke kunne leses, er privat, og ingen kanal hører om den, til de er lest.
+
 ### Erklært allerede bekreftet eller løst
 
 Å velge en senere **Innledende tilstand** — på skjemaet, via en mals **Innledende hendelsestilstand**, med `currentIncidentStateId` fra API-et, Terraform eller en arbeidsflyt, eller ved å be [Spør AI](/docs/ai/ask-ai) om en hendelse som allerede er bekreftet eller løst — registrerer en hendelse som noen allerede håndterer, eller som allerede er over. Det samme gjelder en hendelse som erklæres for hånd og ikke tilkaller noen, i et prosjekt som lar slike hendelser starte som bekreftet ([Hendelser erklært for hånd](/docs/incidents/states-and-severities#hendelser-erklært-for-hånd)). Den behandles ikke som en ny nødsituasjon:
@@ -295,7 +301,7 @@ flowchart TB
     over --> quiet["Ingen gruppering,<br/>runbooks, KI,<br/>kanal eller SLA"]
 ```
 
-- **Ved eller etter den bekreftede tilstanden din** — **Bekreftet**, eller enhver tilstand som står under den i **Hendelser → Innstillinger → Hendelsesstatus** — kjører ingen vaktpolicy, så ingen tilkalles. Hendelsen nevner fortsatt policyene sine, dem du valgte og dem vaktregler legger til, og feeden sier hvorfor på én linje: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ SLA-en, hvis en regel gir den en, starter allerede som besvart. Alt annet nedenfor kjører som for enhver ny hendelse.
+- **Ved eller etter den bekreftede tilstanden din** — **Bekreftet**, eller enhver tilstand som står under den i **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesstatus** — kjører ingen vaktpolicy, så ingen tilkalles. Hendelsen nevner fortsatt policyene sine, dem du valgte og dem vaktregler legger til, og feeden sier hvorfor på én linje: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ SLA-en, hvis en regel gir den en, starter allerede som besvart. Alt annet nedenfor kjører som for enhver ny hendelse.
 - **Ved eller etter den løste tilstanden din** — **Løst**, eller enhver tilstand som står under den — er hendelsen over, så i tillegg kjører ingenting som reagerer på en live hendelse:
   - den grupperes ikke i en episode, som kunne tilkalle igjen;
   - ingen runbook-regel og ingen AI-regel handler på den;
@@ -303,7 +309,7 @@ flowchart TB
   - det opprettes ingen Slack- eller Microsoft Teams-kanal for den;
   - monitorene beholder statusen sin og fortsetter å bli overvåket, uansett hva **Endre monitorstatus til** sier;
   - det startes ingen SLA for den.
-- **Hva som fortsatt skjer:** personvern-, eier-, etikett- og vaktregler kjører, eierne legges til og får beskjed om at den er opprettet, oppføringen **Hendelse opprettet** skrives i feeden og publiseres i Slack- og Microsoft Teams-kanalene reglene dine nevner, og statussidens abonnenter får beskjed når **Varsle statussideabonnenter** er slått på og hendelsen vises på statussiden deres. En hendelse som allerede er over, er fortsatt nytt for dem.
+- **Hva som fortsatt skjer:** personvern-, eier-, etikett- og vaktregler kjører, eierne legges til og får beskjed om at den er opprettet, oppføringen **Hendelse opprettet** skrives i feeden og publiseres i Slack- og Microsoft Teams-kanalene reglene dine nevner, og statussidens abonnenter får beskjed når **Varsle statussideabonnenter** er slått på og hendelsen vises på statussiden deres. En hendelse som allerede er over, er fortsatt nytt for dem, og meldingen deres sier at den er over.
 
 Varsler, varselepisoder og hendelsesepisoder følger samme regel: en som opprettes allerede bekreftet, tilkaller ingen, og en som opprettes løst, blir heller ikke gruppert, utbedret eller undersøkt av KI og får ingen egen kanal. En hendelse eller et varsel i opprettelsestilstanden — standarden, og hver en som en monitor åpner — setter i gang alt som før.
 

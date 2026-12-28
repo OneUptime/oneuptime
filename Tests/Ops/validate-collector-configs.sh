@@ -27,7 +27,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The version the agent images are built FROM. Keep this in step with the
 # Dockerfiles; validating against a different collector proves less than it
 # looks, because operator and receiver schemas move between releases.
-COLLECTOR_IMAGE="otel/opentelemetry-collector-contrib:0.165.0"
+COLLECTOR_IMAGE="otel/opentelemetry-collector-contrib:0.167.0"
 
 # The same image at the tag the Kubernetes agent chart pinned before this one
 # (its image.tag), which `helm upgrade --reuse-values` keeps: see the
@@ -248,6 +248,59 @@ VALIDATE_IMAGE="${COLLECTOR_IMAGE}"
 # (kubernetes-agent.componentType, #9930).
 DEPRECATED_ALIAS_LOG='alias is deprecated'
 
+# Collector 0.167.0 deprecates the `batch` processor in favour of exporter-level
+# batching (`sending_queue.batch`, #18802). Starting the collector catches any
+# regression that reintroduces `processors.batch`.
+DEPRECATED_BATCH_PROCESSOR_LOG='The batch processor is deprecated.'
+
+# Collector 0.167.0 deprecates docker_stats' `container_labels_to_metric_labels`
+# in favour of `container_labels_to_resource_attributes` (#13272). The warning
+# is logged when the receiver is constructed (before Start fails on the absent
+# Docker/Podman socket), so starting the collector catches any regression.
+DEPRECATED_DOCKER_STATS_LABELS_LOG='container_labels_to_metric_labels'
+
+check_no_docker_stats_deprecation() {
+  local label="$1"
+  local config="$2"
+  shift 2
+  local container="validate-docker-stats-$$-${RANDOM}"
+
+  echo "==> ${label}: docker_stats emits no container_labels_to_metric_labels deprecation"
+  chmod 0644 "${config}"
+  docker run -d --name "${container}" \
+    "${ENV_ARGS[@]}" \
+    "$@" \
+    "${STUB_MOUNTS[@]}" \
+    -v "$(dirname "${config}")":/validate:ro \
+    "${VALIDATE_IMAGE}" \
+    --config "/validate/$(basename "${config}")" >/dev/null
+
+  local logs=""
+  for _ in $(seq 1 60); do
+    logs="$(docker logs "${container}" 2>&1 || true)"
+    case "${logs}" in
+      *'Everything is ready'* | *'cannot start pipelines'* | *'collector server run finished with error'*) break ;;
+    esac
+    if [ "$(docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null)" != "true" ]; then
+      logs="$(docker logs "${container}" 2>&1 || true)"
+      break
+    fi
+    sleep 0.5
+  done
+  docker rm -f "${container}" >/dev/null 2>&1 || true
+
+  if ! grep -qE 'Everything is ready|cannot start pipelines' <<<"${logs}"; then
+    echo "    FAILED: ${label}: the collector built no component"
+    printf '%s\n' "${logs}" | tail -10
+    failures=$((failures + 1))
+  elif printf '%s\n' "${logs}" | grep -F "${DEPRECATED_DOCKER_STATS_LABELS_LOG}"; then
+    echo "    FAILED: ${label}: docker_stats logged deprecated container_labels_to_metric_labels warning"
+    failures=$((failures + 1))
+  else
+    echo "    ok"
+  fi
+}
+
 # check_no_deprecated_alias <label> <config> [-e NAME=value ...]
 #
 # `validate` builds every component but logs nothing it warns about, so the
@@ -293,6 +346,9 @@ check_no_deprecated_alias() {
   elif printf '%s\n' "${logs}" | grep -F "${DEPRECATED_ALIAS_LOG}"; then
     echo "    FAILED: ${label}: names a component by a deprecated alias"
     failures=$((failures + 1))
+  elif printf '%s\n' "${logs}" | grep -F "${DEPRECATED_BATCH_PROCESSOR_LOG}"; then
+    echo "    FAILED: ${label}: logged deprecated batch processor warning"
+    failures=$((failures + 1))
   else
     echo "    ok"
   fi
@@ -328,6 +384,10 @@ for agent in DockerAgent PodmanAgent DockerSwarmAgent VMwareAgent ProxmoxAgent C
   validate "${agent}" "${WORK_DIR}/${agent}.yaml"
 done
 
+for agent in DockerAgent PodmanAgent DockerSwarmAgent; do
+  check_no_docker_stats_deprecation "${agent}" "${WORK_DIR}/${agent}.yaml"
+done
+
 # The agent's config as each deployment tool's guide leaves it. A list that reads as nothing
 # and a list of quoted addresses are each a different target list to the receiver, and a job
 # with no targets at all has to build too.
@@ -356,11 +416,11 @@ validate "OpenStackAgent / logs from files" "${WORK_DIR}/OpenStackAgent-logs-fil
 cp "${REPO_ROOT}/agents/OpenStackAgent/otel-collector-logs-journald.yaml" "${WORK_DIR}/OpenStackAgent-logs-journald.yaml"
 validate "OpenStackAgent / logs from the journal" "${WORK_DIR}/OpenStackAgent-logs-journald.yaml"
 
-# OneUptime's default config for a Linux host (HostCollectorDefaultConfig), as
-# the server sends it to a host with the journal and systemd: its journald
-# operators file each line under its systemd unit (#9748). The file is the
-# default itself - HostCollectorDefaultConfig.test.ts fails while they differ.
-cp "${REPO_ROOT}/Tests/Ops/HostCollectorDefaults/linux.yaml" "${WORK_DIR}/HostCollector-linux.yaml"
+# OneUptime's default config for a Linux host, the very file the server sends
+# to a host with the journal and systemd: its journald operators file each
+# line under its systemd unit (#9748).
+cp "${REPO_ROOT}/rust/crates/ou-ingest/src/host_collector/defaults/linux-journald-systemd.yaml" \
+  "${WORK_DIR}/HostCollector-linux.yaml"
 validate "Host collector / OneUptime's default for Linux" "${WORK_DIR}/HostCollector-linux.yaml"
 # And on the release the host installers put on a host, which a host runs
 # the config on (HOST_COLLECTOR_PINNED_VERSION), read from where it is pinned.
@@ -533,6 +593,9 @@ fi
 # chart the way a user installs it. `--set logs.mode=daemonset` is what turns on
 # the filelog receiver that carries the severity chain; without it the operator
 # graph is not in the rendered output at all and this would validate nothing.
+# The cAdvisor scrape and hostmetrics are off by default (#12452) and turned on
+# here, so the receivers a user turns on, and an older release keeps, are
+# validated too.
 echo "==> rendering kubernetes-agent chart"
 helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
   --set clusterName=validate-only \
@@ -540,6 +603,8 @@ helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
   --set oneuptime.apiKey=validate-only \
   --set logs.enabled=true \
   --set logs.mode=daemonset \
+  --set cadvisor.enabled=true \
+  --set hostMetrics.enabled=true \
   >"${WORK_DIR}/kubernetes-agent.rendered.yaml"
 
 # js-yaml is a devDependency of this package, so the extraction runs with
@@ -1034,6 +1099,8 @@ for (const [job, namespace] of [
 # here can answer, so the Deployment config goes without that receiver (and
 # the events pipeline it alone feeds); the chart writes it the same for every
 # collector.
+# Such a release also keeps the older chart's cAdvisor scrape and hostmetrics,
+# which this chart turns off by default (#12452).
 echo "==> rendering kubernetes-agent chart for ${REUSE_VALUES_COLLECTOR_IMAGE}"
 helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
   --set clusterName=validate-only \
@@ -1041,6 +1108,8 @@ helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
   --set oneuptime.apiKey=validate-only \
   --set logs.enabled=true \
   --set logs.mode=daemonset \
+  --set cadvisor.enabled=true \
+  --set hostMetrics.enabled=true \
   --set image.tag="${REUSE_VALUES_COLLECTOR_IMAGE##*:}" \
   >"${WORK_DIR}/kubernetes-agent-reuse-values.rendered.yaml"
 node -e '

@@ -132,7 +132,7 @@ Die Karte bewertet jeden Wert mit den veröffentlichten Core-Web-Vitals-Grenzwer
 | FCP | unter 1800 ms | 1800 bis 3000 ms | 3000 ms oder mehr |
 | TTFB | unter 800 ms | 800 bis 1800 ms | 1800 ms oder mehr |
 
-Die Karte zeigt den **Mittelwert** über den gewählten Zeitraum, nicht das 75. Perzentil, das Googles Feldwerkzeuge melden. Das ist Absicht: OneUptime liest die Perzentile eines Histogramms aus seinen Buckets, ein Perzentil ist also nur so genau wie die Buckets, während der Mittelwert aus der exakten Summe und Anzahl des Histogramms stammt. Mit den Standard-Buckets von OpenTelemetry (`0, 5, 10, 25, 50, …`) landet jeder CLS-Wert im ersten Bucket, und ein 75. Perzentil würde für eine Seite, die sich kaum bewegt, 2,5 anzeigen.
+Die Karte zeigt den **Mittelwert** über den gewählten Zeitraum, nicht das 75. Perzentil, das Googles Feldwerkzeuge melden. Das ist Absicht: OneUptime liest die Perzentile eines Histogramms aus seinen Buckets, ein Perzentil ist also nur so genau wie die Buckets, während der Mittelwert aus der exakten Summe und Anzahl des Histogramms stammt. Mit den Standard-Buckets von OpenTelemetry (`0, 5, 10, 25, 50, …`) landet jeder CLS-Wert im ersten Bucket, und ein 75. Perzentil würde für eine Seite, die sich kaum bewegt, 2,5 anzeigen. Jeder Wert zählt einmal, und zwar dann, als er gemessen wurde, gleich wie lange sein Tab offen bleibt.
 
 > [!TIP]
 > Lesen Sie die Karte als Trend. Für das 75. Perzentil zeichnen Sie mit den obigen Bucket-Grenzen auf und stellen die Metrik dann auf der Seite **Metriken** mit der Aggregation **P75** dar. Ein Metrik-Monitor bietet dieselbe Wahl.
@@ -292,7 +292,7 @@ Die konkrete URL statt des Routenmusters aufzuzeichnen erzeugt eine Zeitreihe pr
 
 ## Warnung für eine Kennzahl
 
-Die Seite **Empfehlungen** der Anwendung bietet für jede Kennzahl einen fertigen Monitor. Jeder liest den Fünf-Minuten-Mittelwert seiner Metrik und löst aus, wenn er Googles Grenzwert für schlecht erreicht:
+Die Seite **Empfehlungen** der Anwendung bietet für jede Kennzahl einen fertigen Monitor. Jeder liest den Mittelwert dessen, was in den letzten fünf Minuten gemessen wurde, und löst aus, wenn er Googles Grenzwert für schlecht erreicht:
 
 | Empfehlung | Metrik | Löst aus bei | Schweregrad |
 | --- | --- | --- | --- |

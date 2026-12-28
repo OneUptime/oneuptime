@@ -1,0 +1,216 @@
+# Every pod of OneUptime carries the label appname: oneuptime (#12813), so
+# `kubectl get pods -l appname=oneuptime`, `kubectl logs -l appname=oneuptime`
+# and HelmChart/Public/diagnose.sh find each of them. ClickHouse's and
+# Keeper's pods carried only app.kubernetes.io labels, so the pod listing,
+# kubectl top and the logs left out the component most often killed for its
+# memory. Their StatefulSets' selectors stay as they were: a selector cannot
+# change. The pods CloudNativePG and the Altinity operator make get their
+# labels from inheritedMetadata and the installation's pod template.
+# Tests/Ops/HelmPodLabels.test.js renders the whole chart and holds every pod
+# template it renders to the same.
+suite: every pod carries appname
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: labels every pod template the default values render
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/global-runner.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/clickhouse-statefulset.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/postgresql-statefulset.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/valkey-statefulset.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/tests/test.yaml
+        documentSelector:
+          path: kind
+          value: Pod
+        equal:
+          path: metadata.labels.appname
+          value: oneuptime
+      - template: templates/doctor-cron-job.yaml
+        documentSelector:
+          path: kind
+          value: CronJob
+        equal:
+          path: spec.jobTemplate.spec.template.metadata.labels.appname
+          value: oneuptime
+
+  - it: names ClickHouse's pods as the other components' are named, and keeps its selector
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels.app
+          value: ou-clickhouse
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: clickhouse
+            app.kubernetes.io/instance: ou
+            app.kubernetes.io/component: clickhouse
+            app.kubernetes.io/part-of: clickhouse
+            shard: "0"
+
+  - it: labels the pods of the components a values file turns on
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      pgbouncer.enabled: true
+      clamav.enabled: true
+      testServer.enabled: true
+      home.enabled: true
+    asserts:
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/telemetry-writer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/clamav.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - template: templates/home.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+
+  - it: labels ClickHouse Keeper's pods, and keeps its selector
+    templates:
+      - templates/clickhouse-keeper.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    set:
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels.appname
+          value: oneuptime
+      - equal:
+          path: spec.template.metadata.labels.app
+          value: ou-clickhouse-keeper
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: clickhouse-keeper
+            app.kubernetes.io/instance: ou
+            app.kubernetes.io/component: clickhouse-keeper
+
+  - it: labels the ClickHouse pods the Altinity operator makes, from the installation's pod template
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    set:
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - equal:
+          path: spec.templates.podTemplates[0].metadata.labels.appname
+          value: oneuptime
+
+  - it: labels the PostgreSQL pods CloudNativePG makes with appname alone, not with the built-in StatefulSet's app
+    templates:
+      - templates/postgresql-cnpg-cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - equal:
+          path: spec.inheritedMetadata
+          value:
+            labels:
+              appname: oneuptime

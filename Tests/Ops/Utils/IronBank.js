@@ -51,22 +51,30 @@ function isGitIgnored(relativePath) {
 }
 
 /*
- * `ENV KEY=value` / `LABEL key="value"` instructions as an object, one pair
- * per instruction (every Dockerfile here writes them so).
+ * `ENV KEY=value ...` / `LABEL key="value" ...` instructions as an object,
+ * accepting either one pair or multiple whitespace-separated pairs per line
+ * (Dockerfiles using line continuations join into multi-pair ENV instructions).
  */
 function pairs(lines, keyword) {
   const values = {};
+  const pairPattern = /([^=\s]+)=("[^"]*"|\S+)/g;
   for (const line of lines) {
     if (!line.startsWith(`${keyword} `)) {
       continue;
     }
-    const match = new RegExp(`^${keyword} ([^=\\s]+)=("[^"]*"|\\S+)$`).exec(
-      line,
-    );
-    if (!match) {
-      throw new Error(`Not one ${keyword} pair: ${line}`);
+    const rest = line.slice(`${keyword} `.length).trim();
+    const matches = [...rest.matchAll(pairPattern)];
+    const reconstructed = matches
+      .map((match) => {
+        return match[0];
+      })
+      .join(" ");
+    if (matches.length === 0 || reconstructed !== rest.replace(/\s+/g, " ")) {
+      throw new Error(`Not valid ${keyword} pair(s): ${line}`);
     }
-    values[match[1]] = match[2].replace(/^"(.*)"$/, "$1");
+    for (const match of matches) {
+      values[match[1]] = match[2].replace(/^"(.*)"$/, "$1");
+    }
   }
   return values;
 }
@@ -169,17 +177,21 @@ function copies(lines) {
 }
 
 /*
- * The stages of a Dockerfile.tpl as `npm run prerun` renders it for
- * production, on a machine without operator certificates (as CI is).
+ * The stages of a release Dockerfile (a Dockerfile.tpl rendered for
+ * production, or a plain Dockerfile such as rust/Dockerfile.*).
  */
 function templateStages(template) {
-  return parseStages(
-    render(read(template), "production", {
-      fileExists: () => {
-        return false;
-      },
-    }),
-  );
+  const content = read(template);
+  if (template.endsWith(".tpl")) {
+    return parseStages(
+      render(content, "production", {
+        fileExists: () => {
+          return false;
+        },
+      }),
+    );
+  }
+  return parseStages(content);
 }
 
 /**

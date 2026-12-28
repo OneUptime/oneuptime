@@ -215,6 +215,31 @@ describe("PageScrollLock", () => {
       expect(document.body.style.paddingRight).toBe("");
     });
 
+    test("ignores implausible viewport discrepancies such as mobile layout expansion or zero clientWidth", () => {
+      // Mobile layout viewport overflow (e.g. 436px gap) is not a scrollbar.
+      setScrollbarWidth(436);
+
+      lockPageScroll();
+
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(document.body.style.paddingRight).toBe("");
+      expect(document.body.style.paddingLeft).toBe("");
+
+      unlockPageScroll();
+
+      // Default jsdom clientWidth === 0 must not pad body by the full window width.
+      Object.defineProperty(document.documentElement, "clientWidth", {
+        configurable: true,
+        value: 0,
+      });
+
+      lockPageScroll();
+
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(document.body.style.paddingRight).toBe("");
+      expect(document.body.style.paddingLeft).toBe("");
+    });
+
     test("pads only for the outermost dialog, so nesting does not stack gutters", () => {
       setScrollbarWidth(15);
 

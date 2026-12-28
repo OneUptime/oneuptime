@@ -1,0 +1,158 @@
+suite: declarative offline enterprise license token secret mount
+templates:
+  - app.yaml
+  - worker.yaml
+  - critical-worker.yaml
+  - telemetry-writer.yaml
+  - ingest.yaml
+  - probe.yaml
+  - nginx.yaml
+tests:
+  - it: does not mount or inject ENTERPRISE_LICENSE_TOKEN_FILE by default
+    template: app.yaml
+    documentIndex: 0
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENTERPRISE_LICENSE_TOKEN_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-enterprise-license-token
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-enterprise-license-token
+          any: true
+
+  - it: mounts the existing Secret read-only and sets ENTERPRISE_LICENSE_TOKEN_FILE on app
+    template: app.yaml
+    documentIndex: 0
+    set:
+      enterpriseLicense.offlineToken.existingSecret.name: my-offline-license
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-enterprise-license-token
+            secret:
+              secretName: my-offline-license
+              items:
+                - key: token
+                  path: token
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-enterprise-license-token
+            mountPath: /etc/oneuptime/license
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENTERPRISE_LICENSE_TOKEN_FILE
+            value: /etc/oneuptime/license/token
+
+  - it: honors a custom Secret key across app and worker pods
+    template: worker.yaml
+    documentIndex: 0
+    set:
+      worker.enabled: true
+      enterpriseLicense.offlineToken.existingSecret.name: sealed-license
+      enterpriseLicense.offlineToken.existingSecret.key: license.jwt
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-enterprise-license-token
+            secret:
+              secretName: sealed-license
+              items:
+                - key: license.jwt
+                  path: token
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-enterprise-license-token
+            mountPath: /etc/oneuptime/license
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENTERPRISE_LICENSE_TOKEN_FILE
+            value: /etc/oneuptime/license/token
+
+  - it: mounts the Secret and sets ENTERPRISE_LICENSE_TOKEN_FILE on critical-worker, telemetry-writer, and ingest
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      enterpriseLicense.offlineToken.existingSecret.name: gitops-license
+    asserts:
+      - template: critical-worker.yaml
+        documentIndex: 0
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENTERPRISE_LICENSE_TOKEN_FILE
+            value: /etc/oneuptime/license/token
+      - template: critical-worker.yaml
+        documentIndex: 0
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-enterprise-license-token
+            mountPath: /etc/oneuptime/license
+            readOnly: true
+      - template: telemetry-writer.yaml
+        documentIndex: 0
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENTERPRISE_LICENSE_TOKEN_FILE
+            value: /etc/oneuptime/license/token
+      - template: telemetry-writer.yaml
+        documentIndex: 0
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-enterprise-license-token
+            mountPath: /etc/oneuptime/license
+            readOnly: true
+      - template: ingest.yaml
+        documentIndex: 0
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENTERPRISE_LICENSE_TOKEN_FILE
+            value: /etc/oneuptime/license/token
+      - template: ingest.yaml
+        documentIndex: 0
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-enterprise-license-token
+            mountPath: /etc/oneuptime/license
+            readOnly: true
+
+  - it: never mounts the offline license Secret on probe or nginx pods
+    set:
+      enterpriseLicense.offlineToken.existingSecret.name: gitops-license
+    asserts:
+      - template: probe.yaml
+        documentIndex: 0
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENTERPRISE_LICENSE_TOKEN_FILE
+          any: true
+      - template: nginx.yaml
+        documentIndex: 0
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENTERPRISE_LICENSE_TOKEN_FILE
+          any: true

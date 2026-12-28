@@ -1,12 +1,12 @@
 # 오류 예산 정책
 
-오류 예산 정책은 SLO의 오류 예산이 줄어들 때 팀이 하기로 합의한 일을 적어 둔 것입니다. 예를 들어 절반을 쓰면 위험한 변경을 검토하고, 모두 쓰면 릴리스를 동결하는 식입니다. OneUptime은 예산이 도달한 정책 단계에 SLO를 두고, 그 단계에 대한 팀의 합의를 SLO의 페이지에 보여 주며, SLO가 단계에 들어갈 때 경고를 발생시키거나 인시던트를 선언할 수 있고, 단계가 바뀔 때마다 선택한 Slack, Microsoft Teams 또는 Mattermost 채널에 게시하며, CI/CD 파이프라인에 릴리스를 보류할지 여부를 알려 줍니다. 이것은 [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/)의 오류 예산 정책 방식입니다.
+오류 예산 정책은 SLO의 오류 예산이 줄어들 때 팀이 하기로 합의한 일을 적어 둔 것입니다. 예를 들어 절반을 쓰면 위험한 변경을 검토하고, 모두 쓰면 릴리스를 동결하는 식입니다. OneUptime은 예산이 도달한 정책 단계에 SLO를 두고, 그 단계에 대한 팀의 합의를 SLO의 페이지에 보여 주며, SLO가 단계에 들어갈 때 경고를 발생시키거나 인시던트를 선언할 수 있고, 단계가 바뀔 때마다 선택한 Slack, Microsoft Teams, Mattermost 또는 Matrix 채널에 게시하며, CI/CD 파이프라인에 릴리스를 보류할지 여부를 알려 줍니다. 이것은 [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/)의 오류 예산 정책 방식입니다.
 
 :::cards
 - [단계의 작동 방식](#단계의-작동-방식): 어떤 단계가 적용되는지, SLO가 언제 그 단계를 벗어나는지.
 - [정책 설정](#정책-설정): 권장 정책에서 시작하거나 직접 단계를 작성합니다.
 - [경고와 인시던트](#경고와-인시던트): SLO가 단계에 들어가면 팀에 알립니다.
-- [Slack, Microsoft Teams, Mattermost에 게시하기](#slack-microsoft-teams-mattermost에-게시하기): 아무도 호출하지 않고, SLO가 단계에 들어가거나 상태가 바뀌면 채널에 알립니다.
+- [Slack, Microsoft Teams, Mattermost, Matrix에 게시하기](#slack-microsoft-teams-mattermost-matrix에-게시하기): 아무도 호출하지 않고, SLO가 단계에 들어가거나 상태가 바뀌면 채널에 알립니다.
 - [배포 게이트](#배포-게이트): 단계가 배포를 동결하는 동안 CI/CD에서 릴리스를 보류합니다.
 - [API로 단계 읽기](#api로-단계-읽기): CI와 스크립트에서 단계를 확인합니다.
 :::
@@ -93,7 +93,7 @@ SLO에 단계가 없는 동안에는 페이지에 **추천 정책 사용** 이 �
 - SLO의 **개요** 에는 SLO가 있는 단계와 팀이 그 단계에서 하기로 합의한 일이 표시되므로, SLO를 여는 사람은 누구나 지금 적용되는 합의를 볼 수 있습니다. 단계가 배포를 동결하는 동안에는 단계 이름 아래의 빨간 배지에 언제부터 동결되었는지 표시됩니다.
 - **오류 예산 소진 추이** 차트는 위험 임계값 선 옆에 각 단계의 임계값마다 레이블이 붙은 선을 그립니다.
 - SLO의 **피드** 에는 단계가 바뀔 때마다 게시됩니다. SLO가 벗어난 단계와 들어간 단계, 남은 예산, 새 단계에서 팀이 하기로 합의한 일, 그리고 그 변화로 배포가 동결되었는지 다시 허용되었는지입니다.
-- 규칙이 지정한 Slack, Microsoft Teams, Mattermost 채널도 같은 게시물을 받습니다. [Slack, Microsoft Teams, Mattermost에 게시하기](#slack-microsoft-teams-mattermost에-게시하기)를 참고하세요.
+- 규칙이 지정한 Slack, Microsoft Teams, Mattermost, Matrix 채널도 같은 게시물을 받습니다. [Slack, Microsoft Teams, Mattermost, Matrix에 게시하기](#slack-microsoft-teams-mattermost-matrix에-게시하기)를 참고하세요.
 - SLO의 **감사 로그** 는 각 단계 변화와 배포가 동결되거나 다시 허용된 각 경우를 OneUptime이 직접 한 변경으로 기록하므로, **시스템 이벤트 저장** 이 켜져 있을 때만 보여 줍니다. [감사 로그 켜기](/docs/slo/feed-and-audit-logs#감사-로그-켜기)를 참고하세요. 단계 추가, 편집, 제거는 그 작업을 한 사람의 이름으로 기록됩니다.
 - SLO의 읽기 API는 단계와 배포 허용 여부를 반환합니다. [API로 단계 읽기](#api로-단계-읽기)와 [배포 게이트](#배포-게이트)를 참고하세요.
 
@@ -128,14 +128,14 @@ SLO error budget policy: {{sloName}} — {{policyTier}}
 
 기본 설명은 단계의 이름을 밝히고, 남은 예산을 단계의 임계값과 비교하며, 팀이 그 단계에서 하기로 합의한 일을 알려 줍니다.
 
-## Slack, Microsoft Teams, Mattermost에 게시하기
+## Slack, Microsoft Teams, Mattermost, Matrix에 게시하기
 
-규칙은 SLO의 오류 예산 정책에서 일어나는 각 변화를 팀이 읽는 Slack, Microsoft Teams 또는 Mattermost 채널에 아무도 호출하지 않고 게시할 수 있습니다. SLO가 단계에 들어갈 때, 덜 심각한 단계로 회복하거나 모든 단계에서 벗어날 때, 그리고 배포가 동결되거나 다시 허용될 때입니다. 각 규칙은 어떤 SLO의 어떤 변화를 게시할지 고르며, SLO의 상태 변화도 게시할 수 있습니다. [상태 변경](#상태-변경)을 참고하세요. 먼저 워크스페이스를 프로젝트에 연결하세요. [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams) 또는 [Mattermost](/docs/workspace-connections/mattermost)를 참고하세요.
+규칙은 SLO의 오류 예산 정책에서 일어나는 각 변화를 팀이 읽는 Slack, Microsoft Teams, Mattermost 또는 Matrix 채널에 아무도 호출하지 않고 게시할 수 있습니다. SLO가 단계에 들어갈 때, 덜 심각한 단계로 회복하거나 모든 단계에서 벗어날 때, 그리고 배포가 동결되거나 다시 허용될 때입니다. 각 규칙은 어떤 SLO의 어떤 변화를 게시할지 고르며, SLO의 상태 변화도 게시할 수 있습니다. [상태 변경](#상태-변경)을 참고하세요. 먼저 워크스페이스를 프로젝트에 연결하세요. [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost) 또는 [Matrix](/docs/workspace-connections/matrix)를 참고하세요.
 
 :::steps
 ### SLO의 워크스페이스 섹션 열기
 
-**SLOs** → **워크스페이스** → **Slack**, **Microsoft Teams** 또는 **Mattermost** 로 이동합니다. **워크스페이스** 섹션에는 프로젝트가 연결한 채팅 워크스페이스만 표시됩니다.
+**SLOs** → **워크스페이스** → **Slack**, **Microsoft Teams**, **Mattermost** 또는 **Matrix** 로 이동합니다. **워크스페이스** 섹션에는 프로젝트가 연결한 채팅 워크스페이스만 표시됩니다.
 
 ### 규칙 만들기
 

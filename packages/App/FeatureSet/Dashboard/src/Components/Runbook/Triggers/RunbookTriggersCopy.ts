@@ -688,6 +688,7 @@ export const TriggerDetailCopy: {
   readonly byWorkflow: string;
   readonly inputsCardTitle: string;
   readonly inputsCardDescription: string;
+  readonly manualInputsCardDescription: string;
   readonly playbookInputsCardDescription: string;
   readonly workflowInputsCardDescription: string;
   readonly copyInputsTitle: string;
@@ -703,6 +704,10 @@ export const TriggerDetailCopy: {
   // {{bash}} and {{javascript}} are drawn as code.
   inputsCardDescription: translationKey(
     "The values the webhook call sent. The steps read them as data: a Bash step as environment variables such as {{bash}}, a JavaScript step as {{javascript}}.",
+  ),
+  // {{bash}} and {{javascript}} are drawn as code.
+  manualInputsCardDescription: translationKey(
+    "The values provided when starting this run. The steps read them as data: a Bash step as environment variables such as {{bash}}, a JavaScript step as {{javascript}}.",
   ),
   // {{bash}} and {{javascript}} are drawn as code.
   playbookInputsCardDescription: translationKey(

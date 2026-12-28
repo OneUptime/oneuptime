@@ -491,6 +491,28 @@ export function withAttributeKeysOneALine<T>(rule: T): T {
   return rule;
 }
 
+// What a rule's service reads as once the service is deleted (#20395).
+export const DELETED_SERVICE: string = translationKey("A deleted service");
+
+/*
+ * A rule whose service is deleted, as its Edit form opens on it (#20395).
+ * The rule names the service still, and its record is gone, so the form's
+ * field would be empty, and the rule saved for every service. It holds the
+ * service it names, until a person picks another or none.
+ */
+export function withDeletedServiceKept<T>(rule: T): T {
+  const record: Record<string, unknown> = rule as unknown as Record<
+    string,
+    unknown
+  >;
+
+  if (record && !record["service"] && record["serviceId"]) {
+    record["service"] = record["serviceId"].toString();
+  }
+
+  return rule;
+}
+
 type IsLeftAtFunction = (value: unknown, defaultValue: unknown) => boolean;
 
 // Never touched, or still the value it starts with.
@@ -951,6 +973,7 @@ const getScrubRuleFormFields: (
         type: Service,
         labelField: "name",
         valueField: "_id",
+        notFoundLabel: DELETED_SERVICE,
       },
       collapsibleSection: advanced,
     },

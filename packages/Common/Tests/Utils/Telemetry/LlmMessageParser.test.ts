@@ -668,6 +668,242 @@ describe("provider message shapes inside any convention", () => {
   });
 });
 
+/*
+ * Gemini CLI writes an answer down as the pieces it came in, and the first
+ * 10,000 characters of each attribute. The server reads both by the same rules
+ * (llm_calls/message_parser.rs in ou-telemetry).
+ */
+describe("Gemini CLI (answers in pieces, attributes that were cut off)", () => {
+  // One message for each piece, none of which says why the answer ended.
+  function inPieces(parts: Array<Attributes>): Array<unknown> {
+    return [
+      ...parts.map((part: Attributes): unknown => {
+        return { role: "model", parts: [part] };
+      }),
+      null,
+    ];
+  }
+
+  // The JSON of a list up to `last`, with the mark Gemini CLI leaves there.
+  function cutOffAfter(list: Array<unknown>, last: string): string {
+    const whole: string = JSON.stringify(list);
+    const kept: string = whole.slice(0, whole.indexOf(last) + last.length);
+
+    return `${kept}...[TRUNCATED: original length ${whole.length}]`;
+  }
+
+  function rolesAndTexts(messages: Array<LlmMessage>): Array<Array<string>> {
+    return messages.map((message: LlmMessage): Array<string> => {
+      return [message.role, textOf(message)];
+    });
+  }
+
+  // Which of the messages lack their end.
+  function cutOffOf(messages: Array<LlmMessage>): Array<number> {
+    return messages.flatMap(
+      (message: LlmMessage, index: number): Array<number> => {
+        return message.cutOff ? [index] : [];
+      },
+    );
+  }
+
+  test("an answer that came in pieces is one answer", () => {
+    const content: LlmCallContent = read({
+      "gen_ai.output.messages": JSON.stringify(
+        inPieces([
+          { text: "The person ", thought: true },
+          { text: "wants a list.", thought: true },
+          { text: "I'm sorry, but I can't" },
+          { text: " " },
+          { text: "Or can I?", thought: true },
+          { text: "help with that.\n" },
+          { functionCall: { id: "call-1", name: "ls", args: { in: "docs" } } },
+          { functionCall: { id: "call-2", name: "ls", args: { in: "src" } } },
+          { text: "" },
+        ]),
+      ),
+    });
+
+    expect(rolesAndTexts(content.output)).toEqual([
+      ["assistant", "I'm sorry, but I can't help with that."],
+    ]);
+    expect(cutOffOf(content.output)).toEqual([]);
+    expect(
+      partsOf(content.output[0], LlmMessagePartType.Reasoning).map(
+        (part: LlmMessagePart): string => {
+          return part.text;
+        },
+      ),
+    ).toEqual(["The person wants a list.", "Or can I?"]);
+    expect(
+      partsOf(content.output[0], LlmMessagePartType.ToolCall).map(
+        (part: LlmMessagePart): string | undefined => {
+          return part.toolCallId;
+        },
+      ),
+    ).toEqual(["call-1", "call-2"]);
+  });
+
+  test("its event calls the model system, and has the instructions apart", () => {
+    const said: Attributes = {
+      "gen_ai.input.messages": JSON.stringify([
+        { role: "user", parts: [{ type: "text", content: "Is it up?" }] },
+        { role: "system", parts: [{ type: "text", content: "It is." }] },
+        { role: "user", parts: [{ type: "text", content: "Since when?" }] },
+      ]),
+      "gen_ai.output.messages": JSON.stringify([
+        {
+          finish_reason: "stop",
+          role: "system",
+          parts: [{ type: "text", content: "Since Monday." }],
+        },
+      ]),
+    };
+    const content: LlmCallContent = read({}, [
+      event("gen_ai.client.inference.operation.details", {
+        ...said,
+        "gen_ai.system_instructions": JSON.stringify([
+          { type: "text", content: "Be brief." },
+        ]),
+      }),
+    ]);
+
+    expect(content.systemInstructions).toBe("Be brief.");
+    expect(rolesAndTexts(content.input)).toEqual([
+      ["user", "Is it up?"],
+      ["assistant", "It is."],
+      ["user", "Since when?"],
+    ]);
+    expect(rolesAndTexts(content.output)).toEqual([
+      ["assistant", "Since Monday."],
+    ]);
+    // Without any apart, a system message is what it says it is.
+    expect(
+      rolesAndTexts(
+        read({}, [event("gen_ai.client.inference.operation.details", said)])
+          .input,
+      )[1],
+    ).toEqual(["system", "It is."]);
+  });
+
+  test("several answers to one question, each with why it ended, stay apart", () => {
+    const content: LlmCallContent = read({
+      "gen_ai.output.messages": JSON.stringify(
+        ["Yes.", "No."].map((text: string): unknown => {
+          return {
+            role: "assistant",
+            parts: [{ type: "text", content: text }],
+            finish_reason: "stop",
+          };
+        }),
+      ),
+    });
+
+    expect(rolesAndTexts(content.output)).toEqual([
+      ["assistant", "Yes."],
+      ["assistant", "No."],
+    ]);
+  });
+
+  test.each([
+    ["What is", [["user", "What is"]]],
+    [
+      "And in the first",
+      [
+        ["user", 'What is in "docs"?'],
+        ["assistant", "Two files."],
+        ["user", "And in the first"],
+      ],
+    ],
+    // Cut off before it says whose it is: it is the turn of the other one.
+    [
+      "It has",
+      [
+        ["user", 'What is in "docs"?'],
+        ["assistant", "Two files."],
+        ["user", "And in the first, line by line?"],
+        ["assistant", "It has"],
+      ],
+    ],
+    // Cut off before it says anything, and no JSON is shown.
+    ["[{", [["user", ""]]],
+  ])(
+    "a history cut off after %p is read as far as it goes",
+    (last: string, said: Array<Array<string>>) => {
+      const content: LlmCallContent = read({
+        "gen_ai.input.messages": cutOffAfter(
+          [
+            { role: "user", parts: [{ text: 'What is in "docs"?' }] },
+            { role: "model", parts: [{ text: "Two files." }] },
+            {
+              role: "user",
+              parts: [{ text: "And in the first, line by line?" }],
+            },
+            { parts: [{ text: "It has three lines." }], role: "model" },
+          ],
+          last,
+        ),
+      });
+
+      expect(rolesAndTexts(content.input)).toEqual(said);
+      // Only the last message is one whose end is missing.
+      expect(cutOffOf(content.input)).toEqual([said.length - 1]);
+    },
+  );
+
+  test.each([
+    ["Two ", "Two"],
+    ["files, I", "Two files, I"],
+    ["[{", ""],
+  ])(
+    "an answer cut off after %p says that its end is missing",
+    (last: string, text: string) => {
+      const content: LlmCallContent = read({
+        "gen_ai.output.messages": cutOffAfter(
+          inPieces([{ text: "Two " }, { text: "files, I think." }]),
+          last,
+        ),
+      });
+
+      expect(rolesAndTexts(content.output)).toEqual([["assistant", text]]);
+      expect(cutOffOf(content.output)).toEqual([0]);
+    },
+  );
+
+  test.each(["[BUG] It is slow", "[1, 2, 3] - sum these", "{name}, hello"])(
+    "%p only opens like a list, and is whole",
+    (text: string) => {
+      const content: LlmCallContent = read({ "gen_ai.input.messages": text });
+
+      expect(rolesAndTexts(content.input)).toEqual([["user", text]]);
+      expect(cutOffOf(content.input)).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["Be brief.\nBe kind."],
+    [{ parts: [{ text: "Be brief.\nBe kind." }] }],
+    [[{ text: "Be brief.\nBe kind." }]],
+  ])(
+    "instructions are read from the JSON %j, whole and cut off",
+    (instructions: unknown) => {
+      const whole: string = JSON.stringify(instructions);
+      const cutOff: string = `${whole.slice(0, whole.indexOf(" kind."))}...[TRUNCATED: original length 12001]`;
+
+      expect(read({ "gen_ai.system_instructions": whole })).toMatchObject({
+        systemInstructions: "Be brief.\nBe kind.",
+      });
+      expect(
+        read({ "gen_ai.system_instructions": whole }).areInstructionsCutOff,
+      ).toBeUndefined();
+      expect(read({ "gen_ai.system_instructions": cutOff })).toMatchObject({
+        systemInstructions: "Be brief.\nBe",
+        areInstructionsCutOff: true,
+      });
+    },
+  );
+});
+
 describe("the deprecated per-role events", () => {
   test("message events are history and gen_ai.choice is the answer", () => {
     const content: LlmCallContent = read({ "gen_ai.system": "openai" }, [

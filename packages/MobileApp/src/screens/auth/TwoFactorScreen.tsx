@@ -719,7 +719,7 @@ export default function TwoFactorScreen(): React.JSX.Element {
       compact
       icon={isUsingBackupCode ? "key-outline" : "shield-checkmark-outline"}
       eyebrow={
-        isUsingBackupCode ? "ACCOUNT RECOVERY" : "TWO-FACTOR AUTHENTICATION"
+        isUsingBackupCode ? "Account recovery" : "Two-factor authentication"
       }
       description={subtitle}
     >

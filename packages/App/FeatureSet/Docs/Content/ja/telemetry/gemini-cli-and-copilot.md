@@ -1,6 +1,6 @@
 # Gemini CLI と GitHub Copilot
 
-Gemini CLI と GitHub Copilot はどちらも自分で OpenTelemetry をエクスポートします。OneUptime に向ければ、モデルの呼び出し、トークン、コスト、ツールの呼び出しが、あなた自身のアプリの AI 呼び出しと並んで [AI / LLM](/docs/telemetry/ai-llm-observability) に届きます。チャージバックで最も重要な点が両者で異なります。Gemini CLI はすべてのレコードで人を特定しますが、Copilot は誰も特定しないので、開発者一人ひとりを自分で指定します。
+Gemini CLI と GitHub Copilot はどちらも自分で OpenTelemetry をエクスポートします。OneUptime に向ければ、モデルの呼び出し、トークン、コスト、ツールの呼び出しが、あなた自身のアプリの AI 呼び出しと並んで [AI / LLM](/docs/telemetry/ai-llm-observability) に届きます。チャージバックで最も重要な点が両者で異なります。Gemini CLI はサインインしている人を特定しますが、Copilot は誰も特定しないので、開発者一人ひとりを自分で指定します。
 
 :::cards
 - [Gemini CLI](#gemini-cli-を設定する): トレース付きでテレメトリをオンにし、OneUptime に直接送ります。
@@ -23,7 +23,7 @@ flowchart TB
 | | Gemini CLI | GitHub Copilot |
 | --- | --- | --- |
 | 送るもの | トレース、メトリクス、ログ | トレース、メトリクス、イベント (エージェント機能からのみ) |
-| 人の特定 | サインインしていれば `user.email` | なし: `enduser.id` と `user.email` を自分で設定 |
+| 人の特定 | サインインしていれば、メトリクスとログイベントの `user.email` | なし: `enduser.id` と `user.email` を自分で設定 |
 | プロンプトのテキスト | `logPrompts` をオフにしない限り送信 | `captureContent` をオンにしない限り送信しない |
 | 既定の送信先 | `http://localhost:4317` (gRPC) | `http://localhost:4318` (HTTP) |
 
@@ -35,7 +35,7 @@ flowchart TB
 
 ## Gemini CLI を設定する
 
-Gemini CLI はトレース、メトリクス、ログイベントを送り、誰かがサインインしていればすべてのレコードに `user.email` を付けます。OneUptime は `user.email` を従業員として読み取るので、対応表もマシンごとの設定もなしに、一人ひとりの支出が表示されます。
+Gemini CLI はトレース、メトリクス、ログイベントを送り、誰かが Google アカウントでサインインしていればメトリクスとログイベントに `user.email` を付けます。OneUptime は `user.email` を従業員として読み取り、誰も特定しないセッションの呼び出しを、そのセッションのメトリクスが特定する人の分として数えます。そのため、対応表もマシンごとの設定もなしに、一人ひとりの支出が **使用量** タブに表示されます。
 
 :::steps
 ### テレメトリをオンにする
@@ -70,11 +70,11 @@ Gemini CLI は起動時に設定を読み込むので、再起動してプロン
 このブロックの設定のうち、特に重要なのは次の 3 つです。
 
 - `otlpProtocol: "http"`。Gemini CLI は、指定しない限り gRPC を使います。HTTP では、ベース URL に `/v1/traces`、 `/v1/metrics`、 `/v1/logs` を自分で付け加えます。OneUptime はポート 443 で gRPC も受け付けますが ( [gRPC 経由の OTLP](/docs/telemetry/open-telemetry#grpc-上の-otlp) を参照)、HTTP のほうが簡単です。
-- `traces: true`。既定ではオフで、これがないと Gemini CLI のスパンにはモデルもトークン数も載らないため、料金を算出できません。Gemini CLI はコストのメトリクスも送りません。呼び出しのコストを見るにはトレースをオンにしてください。
+- `traces: true`。既定ではオフで、これがないと Gemini CLI のスパンにはモデルもトークン数も載らないため、料金を算出できません。Gemini CLI はコストのメトリクスも送りません。呼び出しのコストを見るにはトレースをオンにしてください。このコストは Google の定価による見積もりです。Gemini CLI の呼び出しは、プロンプトキャッシュから読まれたトークンの数も思考に使われたトークンの数も伝えないため、前者は通常の単価で数えられ、後者は含まれません。
 - `logPrompts: false`。下の警告を読んでください。
 
 > [!WARNING]
-> `logPrompts` は既定で `true` なので、テレメトリをオンにすると、エンジニアが入力するテキストが送られます。多くの場合、ソースコード、顧客データ、貼り付けた認証情報が含まれます。テレメトリをオンにするのと同じ変更でこれを `false` にしてください。デバッグのためにプロンプトが必要なら意図して判断し、必要な部分は **トレース → 設定** のスクラブルールでマスクしてください。
+> `logPrompts` は既定で `true` なので、テレメトリをオンにすると、エンジニアが入力するテキストが送られます。多くの場合、ソースコード、顧客データ、貼り付けた認証情報が含まれます。テレメトリをオンにするのと同じ変更でこれを `false` にしてください。デバッグのためにプロンプトが必要なら意図して判断し、必要な部分はスクラブルールでマスクしてください。ログ イベントには **ログ → 設定** のルール、スパンには **トレース → 設定** のルールを使います。`traces` がオンのときは、スパンにもこのテキストが入ります。一方のルールはもう一方には効きません。[機密データをスクラブする](/docs/telemetry/drop-filters-and-scrub-rules#機密データをスクラブする)を参照してください。
 
 ### 多数のマシンに配布する設定
 
@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` または `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | なし | エクスポートごとのヘッダー。ファイルではオブジェクト、変数では `key=value` の組か JSON |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | モデル、トークン、ペイロードをスパンに載せる |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | プロンプトのテキストをログイベントに載せる |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | プロンプトのテキストをログイベントに載せ、 `traces` がオンならプロンプトと回答のテキストをスパンにも載せる |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | なし | 代わりにテレメトリをファイルに書き出し、何が送られるかを確認する |
 
 コマンドラインフラグは `GEMINI_TELEMETRY_*` 変数より優先され、それは標準の `OTEL_EXPORTER_OTLP_*` 変数より優先され、それは `settings.json` より優先されます。Gemini CLI は `OTEL_EXPORTER_OTLP_HEADERS` も読み取るので、ほかのツールのためにすでに設定したヘッダーもそのまま届きます。
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 開始したセッション |
 | `gemini_cli.lines.changed` | エージェントが変更した行 |
 
-ログイベントには `gemini_cli.user_prompt`、 `gemini_cli.api_request`、 `gemini_cli.api_response`、 `gemini_cli.api_error`、 `gemini_cli.tool_call`、 `gemini_cli.file_operation` があります。すべてのレコードが `session.id`、 `installation.id`、 `active_approval_mode`、そしてサインインしていれば `user.email` を持ちます。OneUptime は `session.id` を会話 ID として読み取るので、Gemini CLI のセッション全体が、トレースがいくつあっても **会話** の下でひとつの会話として表示されます。
+ログイベントには `gemini_cli.user_prompt`、 `gemini_cli.api_request`、 `gemini_cli.api_response`、 `gemini_cli.api_error`、 `gemini_cli.tool_call`、 `gemini_cli.file_operation` があります。どのメトリクスとログイベントも `session.id`、 `installation.id`、 `active_approval_mode`、そしてサインインしていれば `user.email` を持ちます。スパンはセッションの ID を `gen_ai.conversation.id` として持つので、Gemini CLI のセッション全体が、トレースがいくつあっても **会話** の下でひとつの会話として表示されます。 `logPrompts` がオンなら、会話には話された内容も表示されます。フォルダーのファイル一覧など、Gemini CLI 自身が質問に加えた内容は、その下の **アプリが追加したコンテキスト** にあります。Gemini CLI が各呼び出しで送るのはチャットの最初の 10,000 文字だけです。それより後の質問は `gemini_cli.user_prompt` ログイベントから読み取られるので、そのログを読める人に表示されます。`@` でファイルを指定した質問のように、Gemini CLI がこのイベントを送らないこともあります。その場合、会話はメッセージが欠けている可能性のある場所を示します。
 
 メトリクスは通常の OpenTelemetry メトリクスです。どれでもダッシュボードのグラフにでき、 [メトリクス モニター](/docs/monitor/metrics-monitor) でアラートを出すこともできます。
 
@@ -221,7 +221,7 @@ export OTEL_RESOURCE_ATTRIBUTES="enduser.id=alice@example.com,user.email=alice@e
 | `user.email` | 従業員のメールアドレス。 **使用量** タブに表示される名前 |
 | `team.id`、`team`、`cost_center`、`department` | チームまたはコストセンター |
 
-これらはリソース属性なので、 `resource.enduser.id`、 `resource.user.email` のように届きます。OneUptime は ID とチームのキーを、 `resource.` 接頭辞の有無にかかわらず読み取ります。Gemini CLI はすでに `user.email` を送っているので、 `OTEL_RESOURCE_ATTRIBUTES` はチームのためだけに設定してください。
+これらはリソース属性なので、 `resource.enduser.id`、 `resource.user.email` のように届きます。OneUptime は ID とチームのキーを、 `resource.` 接頭辞の有無にかかわらず読み取ります。Gemini CLI はすでにメトリクスで `user.email` を送っています。 `OTEL_RESOURCE_ATTRIBUTES` は、チームのため、Google アカウントではなく API キーで使う人のため、そして **呼び出し** と **会話** でも人を表示するために設定してください。この 2 つは、呼び出し自体が特定する人だけを表示します。
 
 - 最初の呼び出しの前に ID を設定してください。ID なしで届いた呼び出しは、後から帰属させることができません。
 - Copilot の管理された設定に `resourceAttributes` を入れないでください。それは `OTEL_RESOURCE_ATTRIBUTES` より優先され、各マシンで設定した ID を置き換えてしまいます。

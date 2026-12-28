@@ -284,6 +284,12 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
   }, [props.modelType]);
 
   /*
+   * What its create form is named and found by: its table's name. A
+   * class's own name is what the bundler left of it (#12419).
+   */
+  const formKey: string = model.tableName || "";
+
+  /*
    * The table the states are records of - IncidentState, MonitorStatus -
    * which says how a state's name reads.
    */
@@ -1279,9 +1285,9 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
             refresh();
           }}
           formProps={{
-            name: `create-${props.modelType.name}-from`,
+            name: `create-${formKey}-from`,
             modelType: props.modelType,
-            id: `create-${props.modelType.name}-from`,
+            id: `create-${formKey}-from`,
             fields: props.formFields || [],
             formType: FormType.Create,
             steps: [],

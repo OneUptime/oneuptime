@@ -708,7 +708,7 @@ describe("How to turn on: the steps on that phone, as its app asks", () => {
     );
 
     expect(onceOn).toHaveTextContent(
-      "Once it's on, choose the alarm sound for on-call pages under Settings > Notifications > Alarm sound.",
+      "Once it's on, choose the alarm sound for on-call pages under Settings > Notifications > Alarm Sound.",
     );
     expect(onceOn).toHaveTextContent(
       "To hear it, silence the phone and send it a Test Notification from this list.",
@@ -716,7 +716,7 @@ describe("How to turn on: the steps on that phone, as its app asks", () => {
     expect(boldLabelsOf(onceOn)).toEqual([
       "Settings",
       "Notifications",
-      "Alarm sound",
+      "Alarm Sound",
     ]);
 
     const troubleshooting: HTMLElement = within(modal).getByTestId(

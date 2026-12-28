@@ -617,8 +617,26 @@ export interface DataObservabilityStoreSettings {
    */
   connectionRefusal: DataObservabilityStoreRefusal | null;
   canRemove: boolean;
+  // Why the caller may not remove it, when they may not; an older server does not say.
+  removeRefusal?: DataObservabilityStoreRefusal | null | undefined;
   // Why the caller may not delete it, when they may not; null when they may.
   deleteRefusal: DataObservabilityStoreRefusal | null;
+  /*
+   * A Dataverse environment's tables watched beside its core business
+   * tables and its own custom tables (#12552); null for any other database.
+   */
+  dataverseTables: DataObservabilityDataverseTables | null;
+}
+
+// The tables named to watch in a Dataverse environment, logical names in the order given.
+export interface DataObservabilityDataverseTables {
+  // Named on the Settings page, and changed there.
+  watched: Array<string>;
+  /*
+   * Named in the connection string's "tables", watched too and changed
+   * with the connection. Empty when a probe holds the connection string.
+   */
+  namedInConnection: Array<string>;
 }
 
 // Why a database's settings refuse a change, worded by the page that draws it.
@@ -629,11 +647,19 @@ export enum DataObservabilityStoreRefusal {
   DataSecuritySamplesIt = "DataSecuritySamplesIt",
   // Data Security relies on the database: only its admins delete it.
   DataSecurityReliesOnIt = "DataSecurityReliesOnIt",
+  // It holds tables the caller's permission does not reach, and each goes with it.
+  TablesOutOfReach = "TablesOutOfReach",
 }
 
-// A database's new name, or its new way in: either, or both.
+// A database's new name, its new way in, or the tables it watches: any of them.
 export interface DataObservabilityStoreUpdateRequest {
   name?: string | undefined;
+  /*
+   * A Dataverse environment's tables to watch beside the default ones, all
+   * of them - a list, or text with a name per line: none leaves only the
+   * default ones.
+   */
+  watchedTables?: Array<string> | string | undefined;
   connection?:
     | {
         collector: DataObservabilityCollector;
@@ -738,6 +764,11 @@ export interface DataObservabilityTableErrorLog {
 // The errors in the services that write a table, that name it.
 export interface DataObservabilityTableErrors {
   services: Array<string>;
+  /*
+   * How many of those services are left out, as the caller may not read
+   * their exceptions or their logs; an older server does not say.
+   */
+  servicesLeftOut?: number | undefined;
   exceptions: Array<DataObservabilityTableErrorException>;
   logs: Array<DataObservabilityTableErrorLog>;
 }
@@ -749,6 +780,23 @@ export interface DataObservabilityAiAppTable {
   serviceName: string;
   lastChangedAt: string | null;
 }
+
+// The Storage Paths page: the buckets whose name holds a text, every one when it is left out.
+export interface DataObservabilityStoragePathsRequest {
+  search?: string | undefined;
+  skip?: number | undefined;
+  limit?: number | undefined;
+}
+
+export interface DataObservabilityStoragePathsResponse {
+  // This page of the buckets that match, by name.
+  stores: Array<DataObservabilityStoragePathStore>;
+  // How many match.
+  count: number;
+}
+
+// How many buckets the Storage Paths page shows at a time.
+export const DEFAULT_DATA_OBSERVABILITY_STORAGE_PATHS_PAGE: number = 25;
 
 // A bucket a cloud connection found, and which of its paths are watched like tables.
 export interface DataObservabilityStoragePathStore {

@@ -86,7 +86,7 @@ O seletor lista apenas as páginas de status que a pessoa pode ler, e as funçõ
 
 ### Decidir o que toda mensagem diz
 
-Em **Incidentes → Configurações → Campos personalizados**, defina os campos personalizados de incidente que sua equipe responde toda vez, por exemplo `Impact` (uma lista suspensa), `Expected Resolution` (uma data e hora) e `Acknowledgement` (um interruptor sim/não). Arraste-os para a **Ordem** em que você quer que sejam perguntados e listados, e ligue **Mostrar na criação** para que o formulário de declaração os peça, **Obrigatório na criação** onde uma resposta é indispensável, e **Incluir nas notificações aos assinantes** para os que todo público pode ler. Eles passam então a estar no e-mail padrão de toda página. Veja [Campos personalizados](/docs/incidents/settings#campos-personalizados).
+Em **Incidentes → Configurações → Campos e fluxo de trabalho → Campos personalizados**, defina os campos personalizados de incidente que sua equipe responde toda vez, por exemplo `Impact` (uma lista suspensa), `Expected Resolution` (uma data e hora) e `Acknowledgement` (um interruptor sim/não). Arraste-os para a **Ordem** em que você quer que sejam perguntados e listados, e ligue **Mostrar na criação** para que o formulário de declaração os peça, **Obrigatório na criação** onde uma resposta é indispensável, e **Incluir nas notificações aos assinantes** para os que todo público pode ler. Eles passam então a estar no e-mail padrão de toda página. Veja [Campos personalizados](/docs/incidents/settings#campos-personalizados).
 
 ### Personalizar o e-mail de cada página (opcional)
 
@@ -115,7 +115,7 @@ O formulário avisa você:
 
 A etapa **Detalhes**, logo depois de **Recursos afetados**, pede os campos personalizados de incidente marcados com **Mostrar na criação** (veja [Declarar um incidente](/docs/incidents/declaring-incidents)). As respostas dela vão para toda página que o incidente alcança: os valores de campos personalizados pertencem ao incidente, não a uma página de status.
 
-**Criar a partir de modelo** preenche o campo a partir do modelo. As páginas de um modelo são definidas na etapa **Recursos afetados** dele quando você o cria, e depois no cartão **Escopo de páginas de status** dele (**Incidentes → Configurações → Modelos de incidentes**). Como nos outros campos do modelo, uma lista que você mesmo define prevalece. As páginas de um modelo são preenchidas mesmo para um responsável que não pode ler páginas de status: quem configurou o modelo as escolheu para todos que declaram a partir dele.
+**Criar a partir de modelo** preenche o campo a partir do modelo. As páginas de um modelo são definidas na etapa **Recursos afetados** dele quando você o cria, e depois no cartão **Escopo de páginas de status** dele (**Incidentes → Configurações → Modelos e notas → Modelos de incidentes**). Como nos outros campos do modelo, uma lista que você mesmo define prevalece. As páginas de um modelo são preenchidas mesmo para um responsável que não pode ler páginas de status: quem configurou o modelo as escolheu para todos que declaram a partir dele.
 
 ### Quem será notificado
 
@@ -188,13 +188,13 @@ A caixa de seleção só aparece quando marcá-la enviaria algo: pelo menos uma 
 
 Uma página adicionada depois fica sabendo do que acontece em seguida: as notas públicas posteriores, as mudanças de estado e o post-mortem. Ela não recebe as notas e as mudanças de estado que saíram antes de ela ser adicionada. Se ela precisar se atualizar, publique uma nota pública.
 
-O mesmo registro faz o **Tentar novamente** em uma notificação de "criado" que falhou retomar de onde parou: as páginas que já foram avisadas são puladas. Uma página só conta como avisada quando todos os assinantes dela receberam a mensagem; uma página em que uma mensagem falhou, ou em que o envio parou no meio, a recebe de novo por inteiro. O registro é gravado à medida que cada página termina, então isso vale mesmo para um envio que foi interrompido. Ele é mantido por página, não por assinante: os assinantes de uma página em que o envio parou no meio e que já tinham recebido a mensagem a recebem uma segunda vez.
+**Tentar novamente** em uma notificação de "criado" que falhou continua de onde ela parou: as páginas que já foram avisadas são puladas, e nas outras só a recebem os assinantes aos quais a mensagem ainda não foi enviada. Uma página conta como avisada quando todos os assinantes dela receberam a mensagem.
 
 Para recomeçar do zero, por exemplo depois de corrigir um modelo ou uma configuração de SMTP, marque **Enviá-la novamente a todas as páginas de status, incluindo as já alcançadas** na confirmação do **Tentar novamente**: o botão passa a ser **Reenviar para todas as páginas**, o registro é esvaziado, e toda página que o incidente alcança agora a recebe de novo. Depois de uma notificação que saiu por inteiro, o **Status de notificação do assinante** na **Visão geral** do incidente oferece **Reenviar**, que faz o mesmo. As duas confirmações listam as páginas que ela alcançaria agora, ou dizem que não alcançaria ninguém; a confirmação simples do **Tentar novamente** lista as páginas já alcançadas como não reenviadas, já que as pula. Nenhuma delas é oferecida para uma notificação que foi pulada, ou que ainda está na fila ou sendo enviada, nem para quem não pode editar o incidente.
 
 Pela API, envie `"miscDataProps": {"notifyAddedStatusPagesOfIncidentCreated": true}` com a atualização que muda `statusPages`. Voltar você mesmo `subscriberNotificationStatusOnIncidentCreated` para `Pending` ainda reenvia a notificação de "criado" para toda página que o incidente alcança, como sempre fez: o registro é esvaziado junto. Depois de uma falha, em vez disso, ela retoma de onde o envio que falhou parou. Para enviá-la a toda página também depois de uma falha, adicione `"miscDataProps": {"resendIncidentCreatedToAllStatusPages": true}` a essa atualização. Essa solicitação é recusada para uma notificação que foi pulada, ou que está na fila ou sendo enviada.
 
-Gravar `shouldStatusPageSubscribersBeNotifiedOnIncidentCreated` não é um desses casos. Ele é escolhido quando o incidente é declarado, e nenhuma função de projeto pode mudá-lo pela API depois. Um workflow, que grava como o sistema, e o administrador mestre de uma instância podem, mas isso apenas armazena o novo valor. Gravá-lo de volta sem mudança, como faz um workflow que copia o incidente inteiro, não envia nada de novo, e ligá-lo depois não envia a notificação de "criado" sem a qual o incidente foi declarado. Desligado antes de essa notificação sair, ela é pulada.
+Gravar `shouldStatusPageSubscribersBeNotifiedOnIncidentCreated` não é um desses casos. Ele é escolhido quando o incidente é declarado, e nenhuma função de projeto pode mudá-lo pela API depois. A etapa de um workflow também não pode: ela age como Administrador do projeto ou como diz o **Executar como** dela. Uma etapa que grava o campo é recusada, mesmo uma que copia o incidente inteiro e o grava de volta sem mudança. O administrador mestre de uma instância pode, mas isso apenas armazena o novo valor: ligá-lo depois não envia a notificação de "criado" sem a qual o incidente foi declarado. Desligado antes de essa notificação sair, ela é pulada.
 
 ### Remover páginas de status
 
@@ -214,7 +214,7 @@ Para um incidente limitado a páginas de status específicas, um endereço de e-
 
 Mensagens de webhook, Slack e Microsoft Teams nunca são mescladas. Os payloads delas nomeiam a página de status a que se destinam, e uma integração que escuta por página precisa ver todas as páginas.
 
-Isso vale apenas dentro de um envio. Alguém inscrito em `Site 03` e `Site 05` que recebeu o e-mail de "criado" por `Site 03` o recebe de novo quando `Site 05` é adicionado depois. Um incidente que não está limitado a nenhuma página envia uma mensagem por inscrição, como sempre.
+Isso vale apenas para um envio e suas novas tentativas. Alguém inscrito em `Site 03` e `Site 05` que recebeu o e-mail de "criado" por `Site 03` o recebe de novo quando `Site 05` é adicionado depois. Um incidente que não está limitado a nenhuma página envia uma mensagem por inscrição, como sempre.
 
 ## O que toda mensagem traz
 
@@ -244,7 +244,7 @@ Um monitor tem um único status, e toda página de status que lista o monitor o 
 
 - **O feed do incidente.** A entrada de "criado" de um incidente limitado lista as páginas às quais ele está limitado. Toda mudança na lista adiciona uma entrada que lista as páginas adicionadas e removidas, e se as páginas adicionadas vão receber a notificação de "criado".
 - **Cada notificação a assinantes.** A entrada **Notificação de assinante enviada** no feed do incidente lista, em **Mostrar detalhes**, cada página para a qual o envio foi: quantas mensagens foram enviadas e quantas falharam em cada canal, e o assunto com que o e-mail dela saiu. Ela também lista as páginas que o envio pulou e por quê (já avisadas, ou sem mostrar incidentes), as páginas que o escopo deixou de fora, e se o e-mail e o SMS foram enviados uma vez por endereço. Quando o envio colocou valores de campos personalizados em uma mensagem, a lista termina com eles, em **Custom fields sent**.
-- **O status da notificação.** A mensagem de status de cada notificação diz, para cada página, quantas mensagens foram enviadas e quantas falharam em cada canal, e depois de uma falha o que o **Tentar novamente** vai fazer. Um envio que foi interrompido no meio, porque o servidor dele reiniciou ou parou de responder, é marcado como falha com uma mensagem que começa com `Interrupted:`, em vez de ficar em andamento. Veja [Verificar o que foi enviado](/docs/status-pages/subscribers#verificar-o-que-foi-enviado).
+- **O status da notificação.** A mensagem de status de cada notificação diz, para cada página, quantas mensagens foram enviadas e quantas falharam em cada canal, e depois de uma falha o que o **Tentar novamente** vai fazer. Um envio cujo servidor reinicia ou para de responder no meio do caminho continua sozinho com os assinantes que ainda não o receberam. Veja [Verificar o que foi enviado](/docs/status-pages/subscribers#verificar-o-que-foi-enviado).
 - **Logs de notificação** em cada página de status mostram cada mensagem que aquela página enviou.
 
 Veja [Notas, responsáveis e feed de incidentes](/docs/incidents/notes-owners-and-feed) para o próprio feed.

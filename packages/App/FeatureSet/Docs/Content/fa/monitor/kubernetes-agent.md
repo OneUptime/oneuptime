@@ -3,7 +3,7 @@
 عامل Kubernetes در OneUptime یک چارت Helm است که متریک‌ها، رویدادها و لاگ‌های پاد خوشه شما، ترِیس‌های برنامه که با eBPF گرفته می‌شوند، و متریک‌های سیستم‌عامل هر گره را جمع می‌کند و به OneUptime می‌فرستد. یک `helm install` آن را سر جایش می‌گذارد، بی‌آنکه کد برنامه‌هایتان تغییر کند. [مانیتورهای Kubernetes](/docs/monitor/kubernetes-monitor) بر پایه آنچه می‌فرستد هشدار می‌دهند.
 
 > [!NOTE]
-> این صفحه و عامل Kubernetes هر دو همان Helm chart عامل Kubernetes وان‌آپتایم را نصب می‌کنند. از این صفحه برای نصب سریع و مرحله‌به‌مرحله با Helm و پیش‌تنظیم پلتفرم خود استفاده کنید، یا برای مرجع کامل اصلی (همه گزینه‌ها، افزونه Amazon EKS، OpenShift و عامل هوش مصنوعی Kubernetes) به [عامل Kubernetes](/docs/telemetry/kubernetes-agent) بروید.
+> این صفحه و عامل Kubernetes هر دو همان Helm chart عامل Kubernetes OneUptime را نصب می‌کنند. از این صفحه برای نصب سریع و مرحله‌به‌مرحله با Helm و پیش‌تنظیم پلتفرم خود استفاده کنید، یا برای مرجع کامل اصلی (همه گزینه‌ها، افزونه Amazon EKS، OpenShift و عامل هوش مصنوعی Kubernetes) به [عامل Kubernetes](/docs/telemetry/kubernetes-agent) بروید.
 
 :::cards
 - [نصب عامل](#نصب-عامل): چهار گام با Helm.
@@ -32,7 +32,7 @@ flowchart LR
 | بار کاری | نوع | چه می‌کند | به‌طور پیش‌فرض روشن |
 | --- | --- | --- | --- |
 | گردآورنده خوشه | Deployment | متریک‌های خوشه، رویدادهای Kubernetes و مشخصات کامل پادها، گره‌ها و بارهای کاری، از API در Kubernetes. | بله |
-| گردآورنده گره | DaemonSet | لاگ‌های پاد از `/var/log/pods`، متریک‌های kubelet و cAdvisor، و متریک‌های سیستم‌عامل گره. | بله |
+| گردآورنده گره | DaemonSet | لاگ‌های پاد از `/var/log/pods`، متریک‌های kubelet، و اگر روشنشان کنید، متریک‌های cAdvisor و متریک‌های سیستم‌عامل گره. | بله |
 | ابزارگذاری eBPF (OBI) | DaemonSet | ترِیس‌ها و متریک‌های درخواست HTTP، gRPC، SQL و Redis از هر پاد، و نقشه سرویس. | خیر |
 | عامل AI در Kubernetes | Deployment | به OneUptime AI اجازه می‌دهد هنگام بررسی یک حادثه یا هشدار روی این خوشه، `kubectl` فقط‌خواندنی اجرا کند. | خیر |
 | موتور و پرسشگر هزینه | Deployments | اینکه هر namespace و بار کاری چقدر هزینه دارد: OpenCost، Prometheus کوچکی که لازم دارد، و عامل هزینه که حاصل محاسبه آن‌ها را می‌فرستد. | بله، جز با پیش‌تنظیم‌های `gke-autopilot` و `eks-fargate` |
@@ -64,7 +64,7 @@ helm repo update
 URL را با URL در OneUptime خودتان، و دو جای‌نگهدار را با کلید دریافت داده و نام خوشه جایگزین کنید:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -93,11 +93,11 @@ kubectl get pods -n oneuptime-agent
 
 | پیش‌تنظیم | برای | لاگ‌های پاد | روی هر گره |
 | --- | --- | --- | --- |
-| `standard` (پیش‌فرض) | خودمدیریت، **EKS on EC2**، **GKE Standard**، **AKS**، minikube، kind، k3s | گردآورنده گره `/var/log/pods` را می‌خواند | متریک‌های kubelet، cAdvisor و سیستم‌عامل |
-| `gke-autopilot` | **GKE Autopilot** | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند | متریک‌های kubelet و cAdvisor، بدون `hostPath` |
+| `standard` (پیش‌فرض) | خودمدیریت، **EKS on EC2**، **GKE Standard**، **AKS**، minikube، kind، k3s | گردآورنده گره `/var/log/pods` را می‌خواند | متریک‌های kubelet، و متریک‌های cAdvisor و سیستم‌عامل اگر روشن شوند |
+| `gke-autopilot` | **GKE Autopilot** | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند | متریک‌های kubelet، و متریک‌های cAdvisor اگر روشن شوند، بدون `hostPath` |
 | `eks-fargate` | **EKS Fargate** | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند | هیچ: Fargate هیچ DaemonSet اجرا نمی‌کند |
-| `openshift` | **OpenShift**: OpenShift Container Platform، ROSA، ARO، OKD | گردآورنده گره `/var/log/pods` را می‌خواند | متریک‌های kubelet، cAdvisor و سیستم‌عامل |
-| `openshift-restricted` | **OpenShift**، جایی که مدیر نمی‌خواهد SCC اضافه کند | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند | متریک‌های kubelet و cAdvisor، بدون `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform، ROSA، ARO، OKD | گردآورنده گره `/var/log/pods` را می‌خواند | متریک‌های kubelet، و متریک‌های cAdvisor و سیستم‌عامل اگر روشن شوند |
+| `openshift-restricted` | **OpenShift**، جایی که مدیر نمی‌خواهد SCC اضافه کند | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند | متریک‌های kubelet، و متریک‌های cAdvisor اگر روشن شوند، بدون `hostPath` |
 
 اگر مطمئن نیستید، `preset` را تعیین‌نشده بگذارید تا `standard` را بگیرید. اگر نصب با خطای Pod Security که `hostPath` را نام می‌برد شکست خورد، دوباره با `gke-autopilot` نصب کنید، یا روی EKS Fargate با `eks-fargate`.
 
@@ -108,7 +108,7 @@ GKE Autopilot و EKS Fargate پادهای privileged را هم رد می‌کن�
 :::tabs
 @tab Standard
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -116,7 +116,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -125,7 +125,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -134,7 +134,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -150,7 +150,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 برچسب‌هایی که هنگام نصب می‌دهید به خوشه، و به سرویس‌ها و میزبان‌هایی که این عامل گزارش می‌کند، وصل می‌شوند. `--set oneuptime.labels.<key>=<value>` به یک برچسب پروژه با نام `<key>:<value>` تبدیل می‌شود:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -175,7 +175,7 @@ clusterName: prod
 ```
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f values.yaml
 ```
@@ -201,27 +201,27 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 برای جمع کردن لاگ‌های پادهای روی گره‌های Windows هم، حالت ترکیبی را روشن کنید:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.windowsPods.enabled=true
 ```
 
 آن‌گاه دنبال‌کننده لاگ کنار گردآورنده‌های گره اجرا می‌شود، فقط برای پادهای روی گره‌های Windows. پادهای Linux همان دنبال کردن ارزان‌تر فایل را نگه می‌دارند، و این دو پادها را بر پایه سیستم‌عامل گره میان خود تقسیم می‌کنند، پس هیچ خط لاگی دو بار فرستاده نمی‌شود.
 
-- **نسخه ایمیج دنبال‌کننده.** تقسیمی که فقط Windows را هدف می‌گیرد در ایمیج `kubernetes-log-tailer` ساخته شده است. ایمیج قدیمی‌تر آن را نادیده می‌گیرد و *همه* پادها را دنبال می‌کند، و لاگ‌های هر پاد Linux را دو بار می‌فرستد. `logs.api.image.tag` را به نسخه‌ای قدیمی‌تر از نسخه انتشار چارت سنجاق نکنید، و اگر ممکن است گره‌ای ایمیج قدیمی `release` را در حافظه نهان داشته باشد، `--set logs.api.image.pullPolicy=Always` را به دستور ارتقا اضافه کنید.
+- **نسخه ایمیج دنبال‌کننده.** تقسیمی که فقط Windows را هدف می‌گیرد در دنبال‌کننده لاگ ساخته شده است که از ایمیج `oneuptime/agent` اجرا می‌شود. چارت مقدارهایی را که هنوز ایمیج جایگزین‌شده `kubernetes-log-tailer` را نام می‌برند رد می‌کند: `logs.api.image.repository` را روی `oneuptime/agent` یا روی آینه خودتان از آن تنظیم کنید. `logs.api.image.tag` را به نسخه‌ای قدیمی‌تر از نسخه انتشار چارت سنجاق نکنید، و اگر ممکن است گره‌ای ایمیج قدیمی `release` را در حافظه نهان داشته باشد، `--set logs.api.image.pullPolicy=Always` را به دستور ارتقا اضافه کنید.
 - **پالایش بر پایه شدت.** وقتی `filters.logs.minSeverity` تعیین شده باشد، خطی که شدت قابل تشخیصی ندارد در مسیر گردآورنده گره کنار گذاشته می‌شود اما در مسیر دنبال‌کننده لاگ نگه داشته می‌شود – [پالایش بر پایه شدت لاگ](/docs/telemetry/kubernetes-agent#پالایش-بر-پایه-شدت-لاگ) را ببینید. در نتیجه پادهای Windows ممکن است خط‌های بی‌سطح بیشتری از پادهای Linux بفرستند.
 
 ## ترِیس‌های برنامه با eBPF
 
-چارت [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) را روی هر گره اجرا می‌کند. OBI برنامه‌های eBPF را در هسته Linux بارگذاری می‌کند و ترافیک شبکه هر پاد را زیر نظر می‌گیرد، پس می‌تواند فراخوانی‌های HTTP و HTTPS، gRPC، و SQL و Redis را بدون هیچ تغییری در برنامه‌هایتان بازسازی کند: نه SDK، نه sidecar. آن‌ها را به‌صورت ترِیس و متریک درخواست به OneUptime می‌فرستد.
+با `--set ebpf.enabled=true` (یا `--set profile=full`)، چارت [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) را روی هر گره اجرا می‌کند. OBI برنامه‌های eBPF را در هسته Linux بارگذاری می‌کند و ترافیک شبکه هر پاد را زیر نظر می‌گیرد، پس می‌تواند فراخوانی‌های HTTP و HTTPS، gRPC، و SQL و Redis را بدون هیچ تغییری در برنامه‌هایتان بازسازی کند: نه SDK، نه sidecar. آن‌ها را به‌صورت ترِیس و متریک درخواست به OneUptime می‌فرستد.
 
 سرویس‌های شما در یکی دو دقیقه زیر **محصولات ← ترِیس‌ها** و روی نقشه سرویس پدیدار می‌شوند، با `k8s.cluster.name` برابر نام خوشه، پس می‌توانید بر پایه خوشه فیلتر کنید.
 
-### چه وقت eBPF را خاموش کنید
+### روشن کردن eBPF
 
-eBPF به‌طور پیش‌فرض روشن است. در این حالت‌ها آن را با `--set ebpf.enabled=false` خاموش کنید:
+eBPF به‌طور پیش‌فرض خاموش است. آن را با `--set ebpf.enabled=true` روشن کنید، مگر در این حالت‌ها:
 
-- خوشه **GKE Autopilot** یا **EKS Fargate** است. پیش‌تنظیم‌های آن‌ها این کار را برایتان می‌کنند: این دو پادهای privileged را رد می‌کنند، و OBI برای بارگذاری برنامه‌هایش باید privileged باشد.
+- خوشه **GKE Autopilot** یا **EKS Fargate** است. پیش‌تنظیم‌های آن‌ها eBPF را خاموش نگه می‌دارند، هر چه `ebpf.enabled` بگوید: این دو پادهای privileged را رد می‌کنند، و OBI برای بارگذاری برنامه‌هایش باید privileged باشد.
 - گره‌ها هسته‌ای قدیمی‌تر از **Linux 5.8** بدون BTF اجرا می‌کنند. Debian 11، Ubuntu 20.10، Fedora 34، RHEL 9 و نسخه‌های بعدی مشکلی ندارند.
 - برنامه‌هایتان از پیش با یک SDK از OpenTelemetry ترِیس می‌فرستند، و نمی‌خواهید آن‌ها دو بار برسند.
 
@@ -259,7 +259,7 @@ OBI همچنین ترِیس را از یک فراخوانی عبور می‌ده
 - **هر خط لاگ دیگر** بی‌تغییر، بدون پیوند، جمع می‌شود، مگر اینکه `ebpf.logEnricher.plainText=true` را هم تنظیم کنید. در آن صورت OBI ` trace_id=… span_id=…` را به آن اضافه می‌کند و گردآورنده گره شناسه‌ها را به رکورد لاگ منتقل می‌کند و از خط حذف می‌کند، پس OneUptime آن را همان‌طور که برنامه شما نوشته نشان می‌دهد. خط داخل فایل لاگ کانتینر، که `kubectl logs` چاپ می‌کند، بخش افزوده‌شده را نگه می‌دارد.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.logToTraceCorrelation=true
 ```
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.logToTraceCorrelation` | `false` | غنی‌ساز لاگ OBI و برداشتن `trace_id` در گردآورنده گره را روشن می‌کند. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | غنی‌ساز به کدام فرایندها دست می‌زند. هر مدخل یک انتخابگر [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) در OBI است، با فیلدهایی مانند `exe_path`، `languages`، `k8s_pod_labels`، `k8s_pod_annotations`، `open_ports` و `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | خط‌های لاگ متن ساده (غیر JSON) را هم پیوند می‌دهد. خطی را که فایل لاگ کانتینر نگه می‌دارد تغییر می‌دهد. |
+
+> [!NOTE]
+> در این حالت هر خطی که یک فرایند انتخاب‌شده می‌نویسد دو بار در فایل لاگ کانتینر روی گره می‌آید، یک بار به شکل بایت‌های صفر: OBI نمی‌تواند جلوی نوشتن را بگیرد، پس روی خط را با صفر می‌پوشاند و خودش آن را دوباره می‌نویسد؛ چه JSON باشد چه نباشد، و چه ترِیسی برای پیوند دادن باشد چه نباشد. گردآورنده گره بایت‌های صفر را دور می‌ریزد. با این حال فایل حدود دو برابر سریع‌تر پر و چرخانده می‌شود، `grep` آن را فایل باینری می‌پندارد، و هر گردآورنده لاگ دیگری روی گره هم باید خط‌هایی را که با `^[\x00\s]*$` می‌خوانند دور بریزد. هیچ نسخه‌ای از OBI تا 1.0.1 گزینه‌ای برای جلوگیری از آن ندارد، پس `ebpf.logEnricher.services` را روی سرویس‌هایی بگذارید که لاگ‌هایشان را پیوند می‌دهید.
 
 #### عامل‌های APM که با آن از کار می‌افتند
 
@@ -339,7 +342,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 **پروفایل‌گیری به‌طور پیش‌فرض خاموش است:** به ازای هر گره CPU و حافظه بیشتری از ابزارگذاری eBPF مصرف می‌کند. آن را با `--set profiling.enabled=true` روشن کنید.
 
-وقتی ابزارگذاری eBPF هم روشن باشد (پیش‌فرض)، هر نمونه ترِیسی را که به آن تعلق دارد با خود دارد، پس یک اسپن نمودار شعله‌ای خودش را دارد. برای این کار، چارت از OBI می‌خواهد زمینه ترِیس در حال اجرا را در دسترس نگه دارد (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`)، که برای برنامه‌های ابزارگذاری‌شده در هر جابه‌جایی زمینه ناهمگام کمی هزینه دارد. برای نمودارهای شعله‌ای بدون پیوند به اسپن‌ها، `profiling.obiProcessContext=false` را تعیین کنید.
+وقتی ابزارگذاری eBPF هم روشن باشد (به‌طور پیش‌فرض خاموش)، هر نمونه ترِیسی را که به آن تعلق دارد با خود دارد، پس یک اسپن نمودار شعله‌ای خودش را دارد. برای این کار، چارت از OBI می‌خواهد زمینه ترِیس در حال اجرا را در دسترس نگه دارد (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`)، که برای برنامه‌های ابزارگذاری‌شده در هر جابه‌جایی زمینه ناهمگام کمی هزینه دارد. برای نمودارهای شعله‌ای بدون پیوند به اسپن‌ها، `profiling.obiProcessContext=false` را تعیین کنید.
 
 پروفایل‌گیری به **Linux 5.10** یا بالاتر، و یک پاد privileged با شناسه‌های فرایند گره نیاز دارد: نمی‌تواند روی GKE Autopilot یا EKS Fargate اجرا شود، و پیش‌تنظیم‌هایشان آن را خاموش نگه می‌دارند. روی گره‌هایی که خودشان کانتینرند، مانند kind یا k3d، نمی‌تواند فرایندها را از هم تشخیص دهد، و تقریباً هیچ نمونه‌ای به یک اسپن پیوند نمی‌خورد.
 
@@ -356,10 +359,10 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 | گزینه | پیش‌فرض | چه اضافه می‌کند |
 | --- | --- | --- |
-| `hostMetrics.enabled` | روشن | متریک‌های سیستم‌عامل هر گره از `/proc` و `/sys`: صف‌های I/O دیسک، inodeهای سیستم فایل، خطاهای رابط شبکه، صفحه‌بندی و میانگین بار. در گردآورنده گره اجرا می‌شود، بدون پاد اضافه. |
+| `hostMetrics.enabled` | خاموش | متریک‌های سیستم‌عامل هر گره از `/proc` و `/sys`: صف‌های I/O دیسک، inodeهای سیستم فایل، خطاهای رابط شبکه، صفحه‌بندی و میانگین بار. در گردآورنده گره اجرا می‌شود، بدون پاد اضافه. هیچ صفحه یا قالب مانیتوری در OneUptime آن‌ها را نمی‌خواند، و گردآورنده گره برای خواندنشان فایل‌سیستم ریشه گره را سوار می‌کند: برای نمودارها و مانیتورهای خودتان روشنشان کنید. |
 | `kubeletstats.utilizationMetrics.enabled` | روشن | CPU و حافظه کانتینر و پاد به‌صورت درصدی از request و limit آن‌ها، که قالب‌های Pod CPU Saturating Container Limit و Pod Memory Saturating Container Limit می‌خوانند. کانتینری بدون limit (یا request) هیچ‌یک از این سری‌ها را ندارد، و پاد فقط وقتی دارد که همه کانتینرهایش داشته باشند. |
-| `kubeletstats.volumeMetrics.enabled` | روشن | فضای آزاد و کل هر PVC (`k8s.volume.available`، `k8s.volume.capacity`)، با نام Claim آن: مصرف، فضای آزاد و ظرفیت در صفحه‌های Persistent Volume Claimها، و آن‌چه قالب PVC Almost Full می‌خواند. Claimی که ۸۰٪ یا بیشتر پر باشد، زیر **نیاز به توجه** خوشه فهرست می‌شود. چند سری برای هر Volume و هر Pod، برای Volumeهایی که داده نگه می‌دارند (Claimها، emptyDirها، hostPathها): Volumeهای configMap، secret، downwardAPI و توکن service account یک Pod روی همان گره کنار گذاشته می‌شوند. |
-| `cadvisor.enabled` | روشن | throttling در CPU و کشته شدن‌های OOM از `/metrics/cadvisor` هر kubelet: `container_cpu_cfs_throttled_seconds_total`، `container_cpu_cfs_periods_total` و `container_oom_events_total`، و هیچ چیز دیگر. |
+| `kubeletstats.volumeMetrics.enabled` | روشن | فضای آزاد و کل هر PVC (`k8s.volume.available`، `k8s.volume.capacity`)، با نام Claim آن: مصرف، فضای آزاد و ظرفیت در صفحه‌های Persistent Volume Claimها، و آن‌چه قالب PVC Almost Full می‌خواند. Claimی که ۸۰٪ یا بیشتر پر باشد، زیر «نیاز به توجه» خوشه فهرست می‌شود. چند سری برای هر Volume و هر Pod، برای Volumeهایی که داده نگه می‌دارند (Claimها، emptyDirها، hostPathها): Volumeهای configMap، secret، downwardAPI و توکن service account یک Pod روی همان گره کنار گذاشته می‌شوند. |
+| `cadvisor.enabled` | خاموش | throttling در CPU و کشته شدن‌های OOM از `/metrics/cadvisor` هر kubelet: `container_cpu_cfs_throttled_seconds_total`، `container_cpu_cfs_periods_total` و `container_oom_events_total`، و هیچ چیز دیگر. هیچ صفحه یا قالب مانیتوری در OneUptime آن‌ها را نمی‌خواند، و هر بار خواندن، kubelet را وادار می‌کند متریک‌های cAdvisor همه کانتینرهایش را بسازد: برای نمودارها و مانیتورهای خودتان روشنش کنید. |
 | `kubeStateMetrics.enabled` | خاموش | فازهای پاد (Pending، Terminating)، پادهایی که زمان‌بندی نمی‌شوند، دلیل‌های انتظار کانتینر (CrashLoopBackOff، ImagePullBackOff) و مصرف سهمیه منابع، از kube-state-metrics. `kubeStateMetrics.mode: bundled` (پیش‌فرض) یک kube-state-metrics کوچک برایتان اجرا می‌کند؛ `external` نمونه‌ای را که خودتان اجرا می‌کنید، در `kubeStateMetrics.endpoint`، می‌خواند. |
 | `auditLogs.enabled` | خاموش | لاگ ممیزی Kubernetes، `/var/log/kubernetes/audit.log`: هر درخواست به API، از سوی چه کسی، روی چه چیزی. فقط خوشه‌های خودمدیریت: خوشه‌های مدیریت‌شده (EKS، GKE، AKS، DOKS) آن را به ارائه‌دهنده ابر می‌فرستند. |
 | `csi.enabled` | خاموش | متریک‌های درایورهای ذخیره‌سازی CSI، از پادهایی با برچسب `app=csi-driver` یا `app.kubernetes.io/component=csi-driver`: زمان‌های attach و detach حجم، شکست‌های تأمین، IOPS. |
@@ -390,13 +393,13 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `kubeStateMetrics.enabled` | `false` | وضعیت خوشه از kube-state-metrics. |
 | `aiAgent.enabled` | `false` | عامل AI در Kubernetes. برای اینکه چه کارهایی می‌تواند بکند، [عامل هوش مصنوعی Kubernetes](/docs/telemetry/kubernetes-agent#عامل-هوش-مصنوعی-kubernetes) را ببینید. |
 
-[`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) در چارت هر گزینه را فهرست و توضیح می‌دهد، و [عامل Kubernetes](/docs/telemetry/kubernetes-agent) پالایش، نمونه‌برداری و پایین نگه داشتن حجم داده را پوشش می‌دهد.
+[`values.yaml`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/kubernetes-agent/values.yaml) در چارت هر گزینه را فهرست و توضیح می‌دهد، و [عامل Kubernetes](/docs/telemetry/kubernetes-agent) پالایش، نمونه‌برداری و پایین نگه داشتن حجم داده را پوشش می‌دهد.
 
 ## ارتقا
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -406,7 +409,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -442,7 +445,7 @@ curl -fsSL https://oneuptime.com/install/kubernetes-agent/troubleshoot.sh \
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot
@@ -487,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details یک دنبال‌کننده لاگ برای خوشه کافی نیست (حالت api)
-namespaceها را میان چند release تقسیم کنید، که هر کدام با قاعده‌های namespace خودش نصب شده باشد:
+تعداد دنبال‌کننده‌های لاگ را بیشتر کنید. آن‌ها پادها را میان خود تقسیم می‌کنند، پس لاگ‌های هر پاد را یکی از آن‌ها می‌خواند و می‌فرستد:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-بالا بردن `logs.api.replicas` دنبال‌کننده‌های بیشتری اضافه می‌کند، اما هر کدام همه namespaceهای مجاز را می‌خواند، پس برای پرهیز از تکرار همچنان باید namespaceها را تقسیم کنید.
+یک دنبال‌کننده لاگ چند هزار کانتینر را می‌خواند. تعداد را با همین تنظیم تغییر دهید، نه با `kubectl scale`: هر دنبال‌کننده یک Deployment جداگانه است و همه پادهای یک Deployment همان لاگ‌ها را می‌خوانند.
 :::
 
 ## گام‌های بعدی

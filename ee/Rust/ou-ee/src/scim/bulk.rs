@@ -1,0 +1,616 @@
+//! SCIM 2.0 response builders, error formatting, and RFC 7644 §3.7 bulk operations.
+
+use super::*;
+use crate::caller::{Caller, Session};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+
+// ============================================================================
+// SCIM 2.0 In-Memory Runtime State & Per-Route Axum Routers
+// ============================================================================
+
+/// Stored SCIM user record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScimUserRecord {
+    /// User UUID.
+    pub id: String,
+    /// Primary username / email.
+    pub user_name: String,
+    /// Display name.
+    pub display_name: String,
+    /// Active flag.
+    pub active: bool,
+    /// Assigned real group IDs (empty -> member of auto-managed `"Unassigned"` team).
+    pub groups: BTreeSet<String>,
+}
+
+/// Formats an RFC 7644 SCIM error response with `application/scim+json`.
+pub fn scim_error_response(status: StatusCode, scim_type: Option<&str>, detail: &str) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, SCIM_CONTENT_TYPE)],
+        Json(scim_error_body(status, scim_type, detail)),
+    )
+        .into_response()
+}
+
+/// An RFC 7644 SCIM error (`generateSCIMErrorResponse`): what a refused
+/// request answers, and what a failed Bulk operation carries.
+fn scim_error_body(status: StatusCode, scim_type: Option<&str>, detail: &str) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "schemas": [SCIM_ERROR_SCHEMA],
+        "status": status.as_u16().to_string(),
+        "detail": detail,
+    });
+    if let Some(st) = scim_type {
+        body["scimType"] = serde_json::Value::String(st.to_string());
+    }
+    body
+}
+
+/// A SCIM operation that failed, as Node answers the error it failed with
+/// (`getScimErrorStatus`): a route answers it, and a Bulk operation carries
+/// it as its result.
+#[derive(Debug)]
+pub(crate) struct ScimFailure {
+    pub(crate) status: StatusCode,
+    pub(crate) scim_type: Option<&'static str>,
+    pub(crate) detail: String,
+}
+
+impl ScimFailure {
+    /// `BadRequestException`: `400`, `invalidValue`.
+    pub(crate) fn bad_request(detail: &str) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            scim_type: Some("invalidValue"),
+            detail: detail.to_string(),
+        }
+    }
+
+    /// `Conflict` (`409`, `scimType: "uniqueness"`, `#14489` #6).
+    pub(crate) fn conflict(detail: &str) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            scim_type: Some("uniqueness"),
+            detail: detail.to_string(),
+        }
+    }
+
+    /// `NotFoundException`: `404`.
+    pub(crate) fn not_found(detail: &str) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            scim_type: None,
+            detail: detail.to_string(),
+        }
+    }
+
+    /// A refusal below the plan SCIM needs: `402`.
+    pub(crate) fn below_plan(detail: &str) -> Self {
+        Self {
+            status: StatusCode::PAYMENT_REQUIRED,
+            scim_type: None,
+            detail: detail.to_string(),
+        }
+    }
+
+    /// Server error: `500`, in Node's words for any unexpected error
+    /// ([`SCIM_INTERNAL_ERROR_MESSAGE`]); `why` is logged, never answered.
+    pub(crate) fn internal(why: &str) -> Self {
+        tracing::error!(why, "A SCIM request failed.");
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            scim_type: None,
+            detail: SCIM_INTERNAL_ERROR_MESSAGE.to_string(),
+        }
+    }
+
+    pub(crate) fn body(&self) -> serde_json::Value {
+        scim_error_body(self.status, self.scim_type, &self.detail)
+    }
+
+    pub(crate) fn into_response(self) -> Response {
+        scim_error_response(self.status, self.scim_type, &self.detail)
+    }
+}
+
+pub(crate) fn scim_json_response(status: StatusCode, body: serde_json::Value) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, SCIM_CONTENT_TYPE)],
+        Json(body),
+    )
+        .into_response()
+}
+
+/// Why a SCIM request without `Bearer ` credentials is refused.
+pub(crate) const BEARER_REQUIRED: &str = "Bearer token is required for SCIM authentication";
+
+/// Why a SCIM request is refused whose credentials no connection at that id
+/// takes: a malformed id, a missing connection and wrong credentials alike.
+pub(crate) const NO_CONNECTION_TAKES_THEM: &str =
+    "Invalid bearer token or SCIM configuration not found";
+
+/// Why an access token is refused once its client secret is gone.
+pub(crate) const ACCESS_TOKEN_SECRET_ENDED: &str = "The client secret this access token was issued with has expired, or is no longer one of the connection's secrets. Request a new access token with a current client secret.";
+
+/// A SCIM `401` (`sendScimError`), naming the scheme to authenticate with.
+pub(crate) fn scim_unauthorized(detail: &str) -> Response {
+    let mut response = scim_error_response(StatusCode::UNAUTHORIZED, None, detail);
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static("Bearer realm=\"OneUptime SCIM\""),
+    );
+    response
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TokenRefusal {
+    pub(crate) status: StatusCode,
+    error: &'static str,
+    pub(crate) description: &'static str,
+}
+
+/// A request that is not one (`400`).
+pub(crate) const fn bad_token_request(
+    error: &'static str,
+    description: &'static str,
+) -> TokenRefusal {
+    TokenRefusal {
+        status: StatusCode::BAD_REQUEST,
+        error,
+        description,
+    }
+}
+
+/// One description for every client that is not one: it tells a guesser nothing.
+pub(crate) const INVALID_CLIENT: TokenRefusal = TokenRefusal {
+    status: StatusCode::UNAUTHORIZED,
+    error: "invalid_client",
+    description: "The client ID is not a SCIM connection's, or the client secret is not one of its secrets, or that secret has expired.",
+};
+
+/// What Node answers when issuing the token itself fails (`500`).
+pub(crate) const SERVER_ERROR: TokenRefusal = TokenRefusal {
+    status: StatusCode::INTERNAL_SERVER_ERROR,
+    error: "server_error",
+    description: "OneUptime could not issue an access token. Try again.",
+};
+
+/// Reads the OAuth `client_id` and `client_secret` from `Authorization: Basic` or the form body.
+pub(crate) fn token_client_credentials(
+    headers: &HeaderMap,
+    params: &HashMap<String, String>,
+) -> Result<(String, String, bool), TokenRefusal> {
+    let body_client_id = params.get("client_id");
+    let body_client_secret = params.get("client_secret");
+    let basic = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_at_checked(6))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic "));
+    let Some((_, encoded)) = basic else {
+        return match (body_client_id, body_client_secret) {
+            (Some(client_id), Some(client_secret)) => {
+                Ok((client_id.clone(), client_secret.clone(), false))
+            }
+            _ => Err(TokenRefusal {
+                status: StatusCode::UNAUTHORIZED,
+                error: "invalid_client",
+                description: "Authenticate the client: HTTP Basic with the client ID and secret, or client_id and client_secret in the body.",
+            }),
+        };
+    };
+    if body_client_secret.is_some() {
+        return Err(bad_token_request(
+            "invalid_request",
+            "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
+        ));
+    }
+    let decoded = String::from_utf8_lossy(&js::base64_bytes(encoded)).into_owned();
+    let (client_id, client_secret) = decoded
+        .split_once(':')
+        .and_then(|(id, secret)| Some((form_decode(id)?, form_decode(secret)?)))
+        .ok_or(INVALID_CLIENT)?;
+    if body_client_id.is_some_and(|id| *id != client_id) {
+        return Err(bad_token_request(
+            "invalid_request",
+            "The client_id in the body is not the one HTTP Basic names.",
+        ));
+    }
+    Ok((client_id, client_secret, true))
+}
+
+/// `decodeURIComponent(value.replace(/\+/g, " "))`, or `None` where it throws:
+/// a `%` not followed by two hex digits, or bytes that are not UTF-8.
+pub(super) fn form_decode(value: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut rest = value.as_bytes();
+    while let Some((&c, tail)) = rest.split_first() {
+        rest = tail;
+        match c {
+            b'+' => bytes.push(b' '),
+            b'%' => {
+                let (hex, tail) = rest.split_at_checked(2)?;
+                let hex = std::str::from_utf8(hex)
+                    .ok()
+                    .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+                bytes.push(u8::from_str_radix(hex, 16).ok()?);
+                rest = tail;
+            }
+            _ => bytes.push(c),
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// A token response (RFC 6749 §5.1, §5.2), never cached: the token, or the
+/// refusal's error and why, a `401` naming the Basic scheme to a client that
+/// authenticated with it.
+pub(crate) fn token_response(result: Result<String, (TokenRefusal, bool)>) -> Response {
+    let (status, body, basic_challenge) = match result {
+        Ok(token) => (
+            StatusCode::OK,
+            serde_json::json!({
+                "access_token": token,
+                "token_type": "Bearer",
+                "expires_in": SCIM_OAUTH_TOKEN_TTL_SECS
+            }),
+            false,
+        ),
+        Err((refusal, via_basic)) => (
+            refusal.status,
+            serde_json::json!({
+                "error": refusal.error,
+                "error_description": refusal.description
+            }),
+            via_basic && refusal.status == StatusCode::UNAUTHORIZED,
+        ),
+    };
+    let mut response = (status, Json(body)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    if basic_challenge {
+        headers.insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Basic realm=\"OneUptime SCIM\""),
+        );
+    }
+    response
+}
+
+/// user": an identity provider looking up a user it has not created yet must
+/// get none, or it goes on to update somebody else.
+pub(crate) fn unanswered_user_filter(
+    terms: &[ScimFilterTerm],
+    is_status_page: bool,
+) -> Option<&'static str> {
+    let plain = |term: &ScimFilterTerm, attribute: &str| {
+        term.sub_attribute.is_none() && term.attribute == attribute
+    };
+    if is_status_page {
+        let answered = match terms {
+            [] => true,
+            [only] => plain(only, "username"),
+            _ => false,
+        };
+        return (!answered).then_some(
+            r#"A status page's private users are filtered by userName only, as in userName eq "someone@example.com"."#,
+        );
+    }
+    let answered = terms
+        .iter()
+        .all(|t| ["username", "externalid", "id"].iter().any(|a| plain(t, a)));
+    (!answered).then_some("OneUptime filters users by userName, externalId and id.")
+}
+
+/// Why a group filter is not answered, or `None` when it is: OneUptime filters
+/// groups by `displayName`, `id`, and `members` - or `members.value`, or
+/// `members[value eq "..."]` (`GROUP_FILTER_ATTRIBUTES`). Any other filter is
+/// invalid, never "every group": an identity provider takes the single group
+/// that matches as its own.
+pub(crate) fn unanswered_group_filter(terms: &[ScimFilterTerm]) -> Option<&'static str> {
+    let is_answered = |term: &ScimFilterTerm| match term.sub_attribute.as_deref() {
+        None => {
+            ["displayname", "id", "members", "members.value"].contains(&term.attribute.as_str())
+        }
+        Some(part) => term.attribute == "members" && part == "value",
+    };
+    let answered = terms.iter().all(is_answered);
+    (!answered).then_some("OneUptime filters groups by displayName, id and members.")
+}
+
+pub(crate) const PROJECT_USER_NOT_FOUND: &str = "User not found or not part of this project";
+
+/// Node's 404 for a group the project's connection does not hold.
+pub(crate) const PROJECT_GROUP_NOT_FOUND: &str = "Group not found or not part of this project";
+
+const MEMBERS_NOT_A_LIST: &str =
+    "members must be a list of members, as in [{\"value\": \"<user id>\"}]";
+
+/// The user ids a group's POST or PUT lists (`data["members"] || []`): a
+/// list of members, or no members when it sends none.
+pub(crate) fn listed_member_ids(
+    members: Option<&serde_json::Value>,
+) -> Result<Vec<String>, ScimFailure> {
+    match members {
+        Some(serde_json::Value::Array(members)) => Ok(member_ids_of(members)),
+        Some(value) if js_truthy(value) => Err(ScimFailure::bad_request(MEMBERS_NOT_A_LIST)),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// Whether JavaScript reads `value` as true (`Boolean(value)`).
+fn js_truthy(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(flag) => *flag,
+        serde_json::Value::Number(number) => number.as_f64() != Some(0.0),
+        serde_json::Value::String(text) => !text.is_empty(),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
+    }
+}
+
+// ============================================================================
+// SCIM Bulk (RFC 7644 §3.7)
+// ============================================================================
+
+/// The most operations one Bulk request may hold (`validateBulkRequest(body,
+/// 1000)`), as the ServiceProviderConfig says.
+pub const SCIM_BULK_MAX_OPERATIONS: usize = 1000;
+
+/// The schema a Bulk request names.
+pub(super) const SCIM_BULK_REQUEST_SCHEMA: &str =
+    "urn:ietf:params:scim:api:messages:2.0:BulkRequest";
+
+/// The schema a Bulk response names.
+pub(crate) const SCIM_BULK_RESPONSE_SCHEMA: &str =
+    "urn:ietf:params:scim:api:messages:2.0:BulkResponse";
+
+/// The methods a Bulk operation may have, as Node lists them.
+const SCIM_BULK_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
+
+/// What one Bulk operation does, and to which resource.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BulkAction<'a> {
+    Create,
+    Replace(&'a str),
+    Patch(&'a str),
+    Delete(&'a str),
+}
+
+/// One operation of a Bulk request, as `validateBulkRequest` and
+/// `parseBulkOperationPath` read it.
+#[derive(Debug)]
+pub(crate) struct BulkOperation<'a> {
+    /// Its method, in upper case, as its result names it.
+    pub(crate) method: &'static str,
+    pub(crate) path: &'a str,
+    pub(crate) resource_type: &'a str,
+    pub(crate) action: BulkAction<'a>,
+    pub(crate) bulk_id: Option<&'a serde_json::Value>,
+    pub(crate) data: &'a serde_json::Value,
+}
+
+/// What a Bulk operation that succeeded answers.
+#[derive(Debug)]
+pub(crate) struct BulkDone {
+    pub(crate) status: &'static str,
+    pub(crate) location: String,
+    pub(crate) response: Option<serde_json::Value>,
+}
+
+/// object, or whose method or path is something other than text: those are
+/// refused here as having no method or path, or an invalid one.
+pub(crate) fn read_bulk_request(
+    body: &serde_json::Value,
+) -> Result<Vec<BulkOperation<'_>>, String> {
+    let names_bulk_request = match body.get("schemas") {
+        Some(serde_json::Value::Array(schemas)) => schemas
+            .iter()
+            .any(|schema| schema.as_str() == Some(SCIM_BULK_REQUEST_SCHEMA)),
+        Some(serde_json::Value::String(schemas)) => schemas.contains(SCIM_BULK_REQUEST_SCHEMA),
+        _ => false,
+    };
+    if !names_bulk_request {
+        return Err(format!(
+            "Invalid or missing schema. Expected {SCIM_BULK_REQUEST_SCHEMA}"
+        ));
+    }
+    let Some(serde_json::Value::Array(operations)) = body.get("Operations") else {
+        return Err("Operations array is required".to_string());
+    };
+    if operations.is_empty() {
+        return Err("At least one operation is required".to_string());
+    }
+    if operations.len() > SCIM_BULK_MAX_OPERATIONS {
+        return Err(format!(
+            "Too many operations. Maximum allowed is {SCIM_BULK_MAX_OPERATIONS}"
+        ));
+    }
+    operations
+        .iter()
+        .zip(1..)
+        .map(|(operation, number)| read_bulk_operation(operation, number))
+        .collect()
+}
+
+/// The `number`th operation of a Bulk request, or why it is refused.
+fn read_bulk_operation(
+    operation: &serde_json::Value,
+    number: usize,
+) -> Result<BulkOperation<'_>, String> {
+    let Some(method) = operation.get("method").filter(|method| js_truthy(method)) else {
+        return Err(format!("Operation {number}: method is required"));
+    };
+    let written = method
+        .as_str()
+        .map_or_else(|| method.to_string(), ToString::to_string);
+    let upper = method.as_str().map(str::to_uppercase);
+    let Some(name) = SCIM_BULK_METHODS
+        .into_iter()
+        .find(|name| upper.as_deref() == Some(*name))
+    else {
+        return Err(format!(
+            "Operation {number}: invalid method '{written}'. Must be one of: {}",
+            SCIM_BULK_METHODS.join(", ")
+        ));
+    };
+    let Some(path) = operation
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| !path.is_empty())
+    else {
+        return Err(format!("Operation {number}: path is required"));
+    };
+    let data = operation.get("data").filter(|data| js_truthy(data));
+    if name != "DELETE" && data.is_none() {
+        return Err(format!(
+            "Operation {number}: data is required for {name} operations"
+        ));
+    }
+    let (resource_type, resource_id) = parse_bulk_operation_path(path);
+    let action = match (name, resource_id) {
+        ("POST", _) => BulkAction::Create,
+        (_, None) => {
+            return Err(format!(
+                "Operation {number}: resource ID is required in path for {written} operations"
+            ));
+        }
+        ("PUT", Some(id)) => BulkAction::Replace(id),
+        ("PATCH", Some(id)) => BulkAction::Patch(id),
+        (_, Some(id)) => BulkAction::Delete(id),
+    };
+    Ok(BulkOperation {
+        method: name,
+        path,
+        resource_type,
+        action,
+        bulk_id: operation.get("bulkId"),
+        data: data.unwrap_or(&serde_json::Value::Null),
+    })
+}
+
+/// A Bulk operation's path, `/<resource type>/<id>`: its resource type and
+/// id (`parseBulkOperationPath`), an empty id being none.
+fn parse_bulk_operation_path(path: &str) -> (&str, Option<&str>) {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    match path.split_once('/') {
+        None => (path, None),
+        Some((resource_type, rest)) => {
+            let id = rest.split_once('/').map_or(rest, |(id, _)| id);
+            (resource_type, Some(id).filter(|id| !id.is_empty()))
+        }
+    }
+}
+
+/// The caller's project, as `getAuthorizedConnection` asks for it before it reads
+/// anything of the connection: `getUserMiddleware`, then
+/// `CommonAPI.assertAuthenticatedProjectPrincipal` (a member of the project the
+/// request names, or its API key).
+pub(crate) async fn callers_project(caller: &Caller) -> Result<(Session, String), Response> {
+    let session = caller.session().await?;
+    let project = session
+        .assert_authenticated_project_principal()?
+        .to_string();
+    Ok((session, project))
+}
+
+/// The columns a rotation writes as the person (`SCIMOAuthClientSecret.ts`): the new
+/// secret's hash, and the current one's as the previous while it still works. When
+/// each stops working is OneUptime's to write (`ServerSetColumns`), so not asked of
+/// the person.
+pub(crate) fn rotated_secret_columns(
+    new_hash: &str,
+    live_current_hash: Option<String>,
+) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([
+        (
+            "oauthClientSecretHash".to_string(),
+            serde_json::Value::String(new_hash.to_string()),
+        ),
+        (
+            "oauthPreviousClientSecretHash".to_string(),
+            live_current_hash.map_or(serde_json::Value::Null, serde_json::Value::String),
+        ),
+    ])
+}
+
+/// How many resources a list gives when a request does not say, and how many at most
+/// (`SCIM_DEFAULT_PAGE_SIZE`, `SCIM_MAX_PAGE_SIZE`). The provider's configuration names the latter.
+const DEFAULT_PAGE_SIZE: i64 = 100;
+pub(crate) const MAX_PAGE_SIZE: i64 = 200;
+
+/// The part of a list that one request is answered with (RFC 7644, section 3.4.2.4).
+pub(crate) struct ScimPage<T> {
+    pub(crate) items: Vec<T>,
+    /// The number of the first one, counted from 1.
+    start: usize,
+    /// How many there are on all pages.
+    total: usize,
+}
+
+impl<T> ScimPage<T> {
+    /// The page of `all` that a request asks for with `startIndex` and `count`.
+    pub(crate) fn of(all: Vec<T>, start_index: Option<i64>, count: Option<i64>) -> Self {
+        let total = all.len();
+        let start = usize::try_from(start_index.unwrap_or(1).max(1)).unwrap_or(usize::MAX);
+        let count = count.unwrap_or(DEFAULT_PAGE_SIZE).clamp(0, MAX_PAGE_SIZE);
+        let size = usize::try_from(count).unwrap_or_default();
+        Self {
+            items: all.into_iter().skip(start - 1).take(size).collect(),
+            start,
+            total,
+        }
+    }
+
+    /// The answer, with `resources` for the page's items.
+    pub(crate) fn answer(&self, resources: Vec<Value>) -> Value {
+        serde_json::json!({
+            "schemas": [SCIM_LIST_SCHEMA],
+            "totalResults": self.total,
+            "startIndex": self.start,
+            "itemsPerPage": resources.len(),
+            "Resources": resources,
+        })
+    }
+}
+
+impl ScimPage<Value> {
+    /// A list that is always given whole.
+    pub(crate) fn whole(resources: Vec<Value>) -> Value {
+        let page = Self {
+            items: Vec::new(),
+            start: 1,
+            total: resources.len(),
+        };
+        page.answer(resources)
+    }
+}
+
+/// Parses `/scim/oauth/token` body accepting either JSON or `application/x-www-form-urlencoded`
+/// (`#14489` #12).
+pub(crate) fn parse_oauth_token_params(body: &str) -> HashMap<String, String> {
+    let trimmed = body.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+            return map
+                .into_iter()
+                .filter_map(|(k, v)| match v {
+                    Value::String(s) => Some((k, s)),
+                    _ => None,
+                })
+                .collect();
+        }
+    }
+    url::form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect()
+}

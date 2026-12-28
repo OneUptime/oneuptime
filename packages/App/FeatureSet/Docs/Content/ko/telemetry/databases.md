@@ -178,7 +178,7 @@ OneUptime이 읽는 것은 Pod 메타데이터, 레이블, 이미지, 선언된 
 
 5분마다 연결된 각 Docker 또는 Podman 호스트의 컨테이너를 같은 방식으로 이미지에 따라 분류한 다음, 이름과 Compose, Swarm, Testcontainers 레이블로 묶고 걸러 냅니다. 실행하는 명령으로는 판단하지 않습니다(아래 참조). 하나의 Compose 서비스(Compose 프로젝트 및 서비스 레이블 기준)나 하나의 Swarm 서비스에 속한 컨테이너는 멤버가 여러 개인 하나의 데이터베이스이며, 그 워크로드는 해당 서비스입니다(`Compose service/<project>-<service>`, `Swarm service/<service>`). 그 밖의 컨테이너는 정확한 이름(`Container/<name>`)으로 각각 별도의 데이터베이스가 되므로 `redis-6379`와 `redis-6380`은 두 개로 유지됩니다. Testcontainers, `docker compose run` 일회성 실행, kubelet이 Docker 노드에서 실행하는 컨테이너(Kubernetes 감지가 Pod로 찾아냅니다), 10분 미만으로 실행된 컨테이너는 데이터베이스가 되지 않습니다. 컨테이너의 나이는 가동 시간이므로, 이미 그만큼 실행된 컨테이너는 에이전트를 설치한 뒤 첫 실행에서 데이터베이스가 됩니다. **인스턴스**는 실행 중인 컨테이너를 세며, 각 컨테이너의 페이지는 해당 데이터베이스로 다시 연결됩니다(**Open database**). 같은 이름으로 두 번 등록된 호스트는 가장 최근에 확인된 등록을 통해 한 번만 읽습니다.
 
-에이전트는 `otel-collector-config.yaml`이 레이블을 복사하게 되면(`container_labels_to_metric_labels`) 각 컨테이너의 메트릭과 함께 그 레이블을 보냅니다. 이전 Docker 또는 Podman 에이전트는 그렇게 하지 않으니 업데이트하세요. 그렇지 않으면 Testcontainers 실행과 일회성 실행을 포함해 모든 컨테이너가 각각 별도의 데이터베이스가 됩니다.
+에이전트는 `otel-collector-config.yaml`이 레이블을 복사하게 되면(`container_labels_to_resource_attributes`) 각 컨테이너의 메트릭과 함께 그 레이블을 보냅니다. 이전 Docker 또는 Podman 에이전트는 그렇게 하지 않으니 업데이트하세요. 그렇지 않으면 Testcontainers 실행과 일회성 실행을 포함해 모든 컨테이너가 각각 별도의 데이터베이스가 됩니다.
 
 Kubernetes와 달리 컨테이너의 명령줄은 읽지 않습니다(시크릿이 들어 있을 수 있으므로 에이전트가 보내지 않습니다). 따라서 데이터베이스 이미지로 오래 실행되는 클라이언트나 디버그 컨테이너(`sleep infinity`, `psql`이나 `redis-cli` 루프)는 10분 동안 실행되면 데이터베이스가 됩니다. 정리하려면 보관하세요. 사람이 보관한 데이터베이스는 보관된 상태로 유지됩니다. 그대로 두면 컨테이너가 멈추고 7일 후에 [자동으로 보관](#수명-주기-보관-보존)됩니다.
 
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI 에이전트
 
-Database Agent의 `docker-compose.yml`은 **데이터베이스 AI 에이전트**(`oneuptime-database-ai-agent` 서비스, 이미지 `oneuptime/resource-ai-agent:release`)도 실행합니다. OneUptime AI는 이 데이터베이스의 인시던트나 경고를 조사하는 동안 에이전트에 진단(`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`)을 요청하고, 허용한 경우에만 수정을 적용합니다. 수정은 실행 중인 쿼리 하나를 취소하거나 세션 하나를 종료하는 것입니다. `db`는 SQL이 아닙니다. 각 명령은 고정된 카탈로그의 작업 하나이며, 에이전트가 엔진 자체의 드라이버를 통해 모든 문에 시간 제한이 있는 읽기 전용 세션에서 실행합니다. OneUptime AI는 SQL, Redis 명령, MongoDB 셸 코드를 절대 작성하지 않으며, 쿼리 텍스트는 모든 리터럴이 `?`로 바뀐 상태로 돌아옵니다.
+Database Agent의 `docker-compose.yml`은 **데이터베이스 AI 에이전트**(`oneuptime-database-ai-agent` 서비스, 이미지 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)도 실행합니다. OneUptime AI는 이 데이터베이스의 인시던트나 경고를 조사하는 동안 에이전트에 진단(`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`)을 요청하고, 허용한 경우에만 수정을 적용합니다. 수정은 실행 중인 쿼리 하나를 취소하거나 세션 하나를 종료하는 것입니다. `db`는 SQL이 아닙니다. 각 명령은 고정된 카탈로그의 작업 하나이며, 에이전트가 엔진 자체의 드라이버를 통해 모든 문에 시간 제한이 있는 읽기 전용 세션에서 실행합니다. OneUptime AI는 SQL, Redis 명령, MongoDB 셸 코드를 절대 작성하지 않으며, 쿼리 텍스트는 모든 리터럴이 `?`로 바뀐 상태로 돌아옵니다.
 
 - **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 데이터베이스의 인시던트와 경고를 조사하며, 데이터베이스의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 빼세요.
 - PostgreSQL, MySQL(과 MariaDB, Percona Server), Redis(와 Valkey, KeyDB, Dragonfly), MongoDB를 지원합니다. SQL Server, Oracle, Elasticsearch / OpenSearch, Memcached에서는 아무것도 실행하지 않으며, 데이터베이스의 **AI → AI 에이전트** 페이지에 그렇게 표시합니다.
@@ -451,7 +451,7 @@ Database Agent의 `docker-compose.yml`은 **데이터베이스 AI 에이전트**
 | `ONEUPTIME_AI_DATABASE_USERNAME` | 모니터링 로그인 | AI 에이전트 전용 로그인으로, 이 둘 중 하나라도 설정되면 `DATABASE_USERNAME` / `DATABASE_PASSWORD` 대신 사용됩니다. 그대로 씁니다. Collector의 로그인과 달리 `$`를 두 번 쓰지 않습니다 |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | 그 로그인의 비밀번호. 작은따옴표로 감싸세요 |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: 에이전트가 연결하는 데이터베이스. MongoDB: 로그인의 인증 데이터베이스 |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 컨테이너에 마운트한 PEM CA 번들(`oneuptime-database-ai-agent`의 주석 처리된 `volumes` 참조)로, `DATABASE_TLS_INSECURE=false`일 때 서버 인증서를 이것으로 검증합니다 |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 컨테이너에 마운트한 PEM CA 번들(`oneuptime-database-ai-agent`의 주석 처리된 `volumes` 참조)로, `DATABASE_TLS_INSECURE=false`일 때 서버 인증서를 이것으로 검증합니다. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector의 ID | AI 에이전트를 Collector와 다른 데이터베이스로 등록합니다. OneUptime에서의 ID 또는 `<engine>\|<address>:<port>`를 씁니다. 비워 두세요 |
 | `LOG_LEVEL` | `info` | AI 에이전트의 로그 수준: `debug`, `info`, `warn`, `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true`이면 에이전트가 이 서버의 데이터베이스를 데이터 옵저버빌리티용으로 읽을 수 있습니다. 그 밖의 값은 꺼진 상태로 둡니다 |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-`logs` 파이프라인의 `batch` 앞에 추가하세요.
+`logs` 파이프라인에 추가하세요.
 
 ## 엔드포인트와 단일 소유자 규칙
 
@@ -651,7 +651,7 @@ processors:
 
 ## 데이터베이스의 경고
 
-데이터베이스의 **경고** 탭과 **인시던트** 탭은 그 데이터베이스를 지정하는 모니터가 연 항목을 보여 줍니다. 데이터베이스가 진행 중인 예정된 유지 관리 기간에 있는 동안, 그 모니터는 기간 밖의 리소스도 함께 지정하지 않는 한 새 인시던트나 경고를 열지 않습니다. 상태는 계속 갱신되며, 기간 전에 연 항목은 계속 해결됩니다. 데이터베이스는 다른 리소스처럼 인시던트, 경고, 예정된 유지 관리에 직접 연결할 수도 있습니다. 데이터베이스 자체의 **인시던트**, **경고**, **예정된 유지 관리** 탭에서 만들면 데이터베이스가 이미 선택된 상태로 시작합니다.
+데이터베이스의 **경고** 탭과 **인시던트** 탭은 그 데이터베이스를 지정하는 모니터가 연 항목을 보여 줍니다. 데이터베이스가 진행 중인 예정된 유지 관리 기간에 있는 동안, 그 모니터는 기간 밖의 다른 것도 함께 감시하지 않는 한 새 인시던트나 경고를 열지 않습니다. 상태는 계속 갱신되며, 기간 전에 연 항목은 계속 해결됩니다. 데이터베이스는 다른 리소스처럼 인시던트, 경고, 예정된 유지 관리에 직접 연결할 수도 있습니다. 데이터베이스 자체의 **인시던트**, **경고**, **예정된 유지 관리** 탭에서 만들면 데이터베이스가 이미 선택된 상태로 시작합니다.
 
 ### 권장 모니터
 
@@ -672,7 +672,7 @@ processors:
 
 ### 무엇에 경고를 걸까
 
-임계값이 있는 게이지(한도 대비 연결, 메모리, 복제 지연, 캐시 적중률, 차단된 세션) 또는 같은 스크레이프에서 얻은 두 게이지의 비율입니다. 누적 카운터(느린 쿼리, 교착 상태, 거부된 연결, 축출)는 증가하기만 하고 모니터에는 비율 함수가 없으므로, 원시 값에 대한 임계값은 한 번 발생한 뒤 해제되지 않습니다. 그래도 **메트릭** 탭은 이를 비율로 차트에 보여 줍니다. 이런 카운터에 경고를 걸려면 Collector에서 `cumulativetodelta` 프로세서로 델타로 바꾸세요. 그러면 각 포인트가 이전 포인트 이후의 증가량이 되고, 모니터 창 전체의 합계(Sum)에 임계값을 적용할 수 있습니다. 에이전트의 `otel-collector-config.yaml`에서 프로세서를 추가하고 `metrics` 파이프라인의 `batch` 앞에 넣으세요:
+임계값이 있는 게이지(한도 대비 연결, 메모리, 복제 지연, 캐시 적중률, 차단된 세션) 또는 같은 스크레이프에서 얻은 두 게이지의 비율입니다. 누적 카운터(느린 쿼리, 교착 상태, 거부된 연결, 축출)는 증가하기만 하고 모니터에는 비율 함수가 없으므로, 원시 값에 대한 임계값은 한 번 발생한 뒤 해제되지 않습니다. 그래도 **메트릭** 탭은 이를 비율로 차트에 보여 줍니다. 이런 카운터에 경고를 걸려면 Collector에서 `cumulativetodelta` 프로세서로 델타로 바꾸세요. 그러면 각 포인트가 이전 포인트 이후의 증가량이 되고, 모니터 창 전체의 합계(Sum)에 임계값을 적용할 수 있습니다. 에이전트의 `otel-collector-config.yaml`에서 프로세서를 추가하고 `metrics` 파이프라인에 넣으세요:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 경고를 거는 카운터만 나열하세요. 그 뒤로는 데이터베이스의 차트가 그 메트릭을 간격별 값으로 보여 줍니다. 업그레이드는 구성을 교체하고 편집한 사본을 그 옆에 남기므로([업그레이드 및 제거](#업그레이드-및-제거) 참조), 업그레이드한 뒤 편집 내용을 다시 적용하세요.
@@ -711,7 +711,6 @@ SQL Server의 `sqlserver.*.rate` 메트릭(일괄 처리 요청, 컴파일, 잠�
 
 | 변수 | 기본값 | 제어하는 항목 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 10분마다 실행되는 각 작업이 살펴보는 15분 창 안에서 트레이스가 엔드포인트의 데이터베이스를 만들기 전에 필요한 쿼리 수(`pg.connect` 같은 연결 스팬은 세지 않음) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | 트레이스, Kubernetes, Docker, Podman, Collector가 새 데이터베이스 만들기를 멈추기 전까지 프로젝트가 가질 수 있는 보관되지 않은 활성 감지 데이터베이스 수. 예외는 직접 만든 데이터베이스뿐이며, `0`은 자동 생성을 끕니다 |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 손대지 않은 감지된 데이터베이스가 확인되지 않은 채 보관되기까지의 일수(최소 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector가 조용해진 뒤 Engine metrics가 연결 끊김으로 표시되기까지의 분(최소 10). 마지막 데이터 이후 최소 이 시간이 지나야 하며, 최대 약 12분이 더 걸립니다([수명 주기](#수명-주기-보관-보존) 참조) |

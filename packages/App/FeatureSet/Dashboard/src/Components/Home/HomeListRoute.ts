@@ -1,3 +1,4 @@
+import { HomeOwnerFacets, getOwnerFilteredListQuery } from "./HomeOwnerFilter";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
@@ -9,24 +10,33 @@ import Dictionary from "Common/Types/Dictionary";
  * list holds more than Home counted, as the SLOs list does for SLOs at risk,
  * `query` carries the list's own filters, already encoded for the address
  * (TableFilterUrlState.getLinkQueryParams), so it opens showing exactly what
- * the number counted.
+ * the number counted. While Home is filtered by owner (#12701),
+ * `ownerFacets` sets the list's Owner chip to the same people and teams.
  */
 export type GetHomeListRouteFunction = (
   pageMap: PageMap,
   query?: Dictionary<string> | undefined,
+  ownerFacets?: HomeOwnerFacets | null | undefined,
 ) => Route;
 
 export const getHomeListRoute: GetHomeListRouteFunction = (
   pageMap: PageMap,
   query?: Dictionary<string> | undefined,
+  ownerFacets?: HomeOwnerFacets | null | undefined,
 ): Route => {
   const route: Route = RouteUtil.populateRouteParams(
     RouteMap[pageMap] as Route,
   );
 
-  if (!query || Object.keys(query).length === 0) {
+  const params: Dictionary<string> | undefined = getOwnerFilteredListQuery({
+    pageMap: pageMap,
+    query: query,
+    ownerFacets: ownerFacets,
+  });
+
+  if (!params || Object.keys(params).length === 0) {
     return route;
   }
 
-  return route.addQueryParams(query);
+  return route.addQueryParams(params);
 };

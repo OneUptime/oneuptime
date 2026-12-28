@@ -67,6 +67,12 @@ import {
   dashboardTranslator,
   readDashboardLocale,
 } from "../../Helpers/DashboardLocales";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * WHAT A TEMPLATE'S PAGE SAYS ABOUT ITS LINKED MONITORS, ONE LANGUAGE EACH
@@ -402,6 +408,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 async function openPage(language: string): Promise<void> {
@@ -1283,6 +1290,7 @@ describe("Link Existing Monitors, Unlink from Template and Delete change the tem
 
   test("while its dialog is closed, the line follows the change, and once it is done the page reads its monitors again", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
 
     try {
       activeChanges.mockResolvedValue([
@@ -1344,5 +1352,91 @@ describe("Link Existing Monitors, Unlink from Template and Delete change the tem
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  /*
+   * #12692: the line was read every ten seconds on a setInterval of its
+   * own, on and on in a tab left hidden.
+   */
+  describe("the line follows the change only while the tab is shown", () => {
+    const RUNNING: MonitorTemplateChangeView = changeView({
+      id: "change-running",
+      status: MonitorTemplateChangeStatus.Running,
+      progress: {
+        ...emptyMonitorTemplateChangeProgress(2000),
+        processed: 400,
+        changed: 400,
+      },
+    });
+
+    test("hidden for an hour nothing is read; shown again, once at once, and again ten seconds later", async () => {
+      jest.useFakeTimers();
+      tickOnTheInterval();
+
+      try {
+        activeChanges.mockResolvedValue([RUNNING]);
+
+        await openPage("de");
+        await screen.findByTestId("monitor-template-active-change");
+        const reads: number = activeChanges.mock.calls.length;
+
+        await setTabVisibility("hidden");
+        await advance(60 * 60 * 1000);
+        expect(activeChanges.mock.calls.length).toBe(reads);
+
+        await setTabVisibility("visible");
+        expect(activeChanges.mock.calls.length).toBe(reads + 1);
+
+        await advance(ACTIVE_CHANGE_REFRESH_MS - 1000);
+        expect(activeChanges.mock.calls.length).toBe(reads + 1);
+        await advance(1000);
+        expect(activeChanges.mock.calls.length).toBe(reads + 2);
+        expect(
+          screen.getByTestId("monitor-template-active-change"),
+        ).toBeInTheDocument();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    test("a read that outlasts the ten seconds is left to land: none starts on top of it", async () => {
+      jest.useFakeTimers();
+      tickOnTheInterval();
+
+      try {
+        activeChanges.mockResolvedValue([RUNNING]);
+
+        await openPage("de");
+        await screen.findByTestId("monitor-template-active-change");
+        const reads: number = activeChanges.mock.calls.length;
+        let answer: () => void = (): void => {};
+
+        activeChanges.mockImplementation(() => {
+          return new Promise((resolve: (value: unknown) => void) => {
+            answer = (): void => {
+              resolve([RUNNING]);
+            };
+          });
+        });
+
+        await advance(ACTIVE_CHANGE_REFRESH_MS);
+        expect(activeChanges.mock.calls.length).toBe(reads + 1);
+
+        // A minute goes by while it runs: not a read among it.
+        await advance(60 * 1000);
+        expect(activeChanges.mock.calls.length).toBe(reads + 1);
+
+        activeChanges.mockResolvedValue([RUNNING]);
+        await act(async () => {
+          answer();
+        });
+
+        // The next ten seconds read once more, not the six it skipped.
+        await advance(ACTIVE_CHANGE_REFRESH_MS);
+        expect(activeChanges.mock.calls.length).toBe(reads + 2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });

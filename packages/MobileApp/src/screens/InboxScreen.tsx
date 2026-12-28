@@ -323,14 +323,14 @@ export default function InboxScreen(): React.JSX.Element {
                           name={
                             selected ? category.selectedIcon : category.icon
                           }
-                          size={17}
+                          size={16}
                           color={contentColor}
                         />
                       ) : null}
                       <Text
                         style={{
                           ...typography.callout,
-                          fontWeight: selected ? "700" : "600",
+                          fontWeight: selected ? "600" : "500",
                           color: contentColor,
                         }}
                       >
@@ -353,7 +353,7 @@ export default function InboxScreen(): React.JSX.Element {
                           <Text
                             style={{
                               ...typography.caption,
-                              fontWeight: "700",
+                              fontWeight: "600",
                               fontVariant: ["tabular-nums"],
                               color: selected
                                 ? theme.colors.actionPrimary
@@ -368,12 +368,12 @@ export default function InboxScreen(): React.JSX.Element {
                         testID={`inbox-category-${category.key}-indicator`}
                         style={{
                           position: "absolute",
-                          left: spacing.lg,
-                          right: spacing.lg,
+                          left: spacing.md,
+                          right: spacing.md,
                           bottom: -1,
-                          height: 3,
-                          borderTopLeftRadius: 3,
-                          borderTopRightRadius: 3,
+                          height: 2,
+                          borderTopLeftRadius: 2,
+                          borderTopRightRadius: 2,
                           backgroundColor: selected
                             ? theme.colors.actionPrimary
                             : "transparent",

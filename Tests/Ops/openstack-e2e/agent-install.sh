@@ -681,7 +681,9 @@ phase_root_docker() {
   local log="$PHASE_DIR/install.log" status=0 started since folder clouds_before
   ln -sfn "$CURRENT_RELEASE" "$WORK/served"
   folder="$(mktemp -d)"
-  started="$(date +%s)"
+  # From the next second: the last phase's collector sent its last batch as it was taken away,
+  # moments ago, and it can land in this second.
+  started="$(($(date +%s) + 1))"
   application_credential_answers "uid-65532" \
     | timeout 900 sudo bash -euo pipefail -c "umask 077; cd '$folder'; $(cat "$DOCS/install-docker.sh")" \
       >"$log" 2>&1 || status=$?
@@ -811,7 +813,9 @@ phase_without_docker() {
   HOLDER_PID=$!
 
   section "The docs' commands, as written, under a umask of 077: no to an application credential"
-  started="$(date +%s)"
+  # From the next second: the last phase's collector sent its last batch as it was taken away,
+  # moments ago, and it can land in this second.
+  started="$(($(date +%s) + 1))"
   password_answers "$HOSTILE_CLOUD_NAME" \
     | timeout 900 bash -euo pipefail -c "umask 077; cd '$folder'; $(cat "$DOCS/install-without-docker.sh")" \
       >"$log" 2>&1 || status=$?

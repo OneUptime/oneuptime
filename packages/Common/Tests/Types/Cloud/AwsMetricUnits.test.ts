@@ -1,5 +1,6 @@
+import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import { describe, expect, test } from "@jest/globals";
-import { AWS_CLOUDWATCH_UNITS } from "../../../Server/Utils/CloudConnection/Aws/AwsCloudWatch";
 import {
   AWS_DOCUMENTED_METRIC_UNITS,
   AWS_DOCUMENTED_METRIC_UNITS_READ_ON,
@@ -18,6 +19,22 @@ import {
  * said none - is the one AWS documents: the key metrics' catalog's, every
  * other's from each service's CloudWatch metrics page.
  */
+// The units CloudWatch's answers may say, as the server reads them.
+const AWS_CLOUDWATCH_UNITS: Array<string> = ((): Array<string> => {
+  const source: string = readRustModuleSource(
+    path.join(
+      __dirname,
+      "../../../../../rust/crates/ou-domain-core/src/cloud_reads/aws_cloudwatch.rs",
+    ),
+  );
+  const list: string =
+    source.split("const AWS_CLOUDWATCH_UNITS")[1]?.split("];")[0] || "";
+
+  return [...list.matchAll(/"([^"]+)"/g)].map((match: RegExpMatchArray) => {
+    return match[1]!;
+  });
+})();
+
 describe("the units AWS documents", () => {
   test("cover every namespace a connection reads, each read from AWS's own pages", () => {
     expect(AWS_DOCUMENTED_METRIC_UNITS_READ_ON).toMatch(/^\d{4}-\d{2}-\d{2}$/);

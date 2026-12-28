@@ -86,6 +86,9 @@ const mockedAxios: FakeTransport = axios as unknown as FakeTransport;
 
 const DASHBOARD_ID: string = "ab000000-0000-4000-8000-0000000000a1";
 
+// The file of the dashboard's favicon, as the metadata names it.
+const FAVICON_FILE_ID: string = "ab000000-0000-4000-8000-0000000000f1";
+
 const PREVIEW_PATH: string = `/public-dashboard/${DASHBOARD_ID}`;
 
 const METADATA_URL: string = `${PUBLIC_DASHBOARD_API_URL.toString()}/metadata/${DASHBOARD_ID}`;
@@ -193,13 +196,11 @@ describe("the public dashboard app shows what the metadata says this visitor may
       isPublicDashboard: true,
       enableMasterPassword: true,
       pageTitle: "Checkout status",
-      faviconFile: {
-        file: Buffer.from("favicon").toString("base64"),
-        fileType: "image/png",
-      },
+      // Named by its file, never sent as its bytes (#12479).
+      faviconFileId: FAVICON_FILE_ID,
       description: "",
       pageDescription: "",
-      logoFile: null,
+      logoFileId: null,
     };
 
     server.on(HTTPMethod.POST, METADATA_URL, [
@@ -220,13 +221,47 @@ describe("the public dashboard app shows what the metadata says this visitor may
     expect(target.startsWith(`${PREVIEW_PATH}/master-password`)).toBe(true);
     expect(navigateSpy.mock.calls[0]![0]).toBeInstanceOf(Route);
     expect(document.title).toBe("Checkout status");
+    // From its own route, which the browser keeps, at its file's address.
     expect(
       document.querySelector('link[rel="icon"]')?.getAttribute("href"),
     ).toBe(
-      `data:image/png;base64,${Buffer.from("favicon").toString("base64")}`,
+      `${PUBLIC_DASHBOARD_API_URL.toString()}/favicon/${DASHBOARD_ID}?v=${FAVICON_FILE_ID}`,
     );
     expect(PublicDashboardUtil.requiresMasterPassword()).toBe(true);
     expect(server.sent.length).toBe(1);
+  });
+
+  test("asks the metadata for the dashboard's images by their routes, not for their bytes", async () => {
+    server.on(HTTPMethod.POST, METADATA_URL, [
+      {
+        status: 200,
+        data: {
+          _id: DASHBOARD_ID,
+          name: "Checkout",
+          isPublicDashboard: true,
+          enableMasterPassword: false,
+          pageTitle: "",
+          faviconFileId: null,
+          description: "",
+          pageDescription: "",
+          logoFileId: null,
+        },
+      },
+    ]);
+
+    renderApp();
+
+    expect(
+      await screen.findByText("The dashboard itself", undefined, {
+        timeout: 15000,
+      }),
+    ).toBeTruthy();
+
+    const body: unknown = server.sent[0]?.data;
+
+    expect(typeof body === "string" ? JSON.parse(body) : body).toEqual({
+      images: "routes",
+    });
   });
 
   test("a dashboard anyone with the link may view opens", async () => {
@@ -239,10 +274,10 @@ describe("the public dashboard app shows what the metadata says this visitor may
           isPublicDashboard: true,
           enableMasterPassword: false,
           pageTitle: "",
-          faviconFile: null,
+          faviconFileId: null,
           description: "Orders and payments",
           pageDescription: "",
-          logoFile: null,
+          logoFileId: null,
         },
       },
     ]);

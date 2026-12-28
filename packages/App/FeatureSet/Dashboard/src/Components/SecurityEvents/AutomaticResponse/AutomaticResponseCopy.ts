@@ -124,6 +124,10 @@ export const WOULD_HAVE_STOPPED: PluralTemplate = {
   other:
     "It would have reached the hourly limit of automatic blocks {{count}} times, and paged your security owners.",
 };
+export const WOULD_HAVE_STOPPED_ADDRESSES: PluralTemplate = {
+  one: "It would have left {{count}} address alone past the hourly limit.",
+  other: "It would have left {{count}} addresses alone past the hourly limit.",
+};
 export const TURN_IT_ON_QUESTION: string = translationKey("Turn it on?");
 
 // On: what it did in the last week.

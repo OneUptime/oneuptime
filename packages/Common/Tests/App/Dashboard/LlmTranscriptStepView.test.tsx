@@ -189,6 +189,32 @@ describe("what the person said", () => {
     expect(document.querySelector("img")).toBeNull();
   });
 
+  test("what the app added stands closed under their words", () => {
+    renderStep(
+      makeStep(LlmTranscriptStepType.UserMessage, {
+        text: "What is in docs?",
+        context: "This is the Gemini CLI.\nToday's date is Friday.",
+      }),
+    );
+
+    const context: HTMLElement = screen.getByTestId("llm-step-context");
+
+    expect(screen.getByTestId("llm-step-text").textContent).toBe(
+      "What is in docs?",
+    );
+    expect(context).not.toHaveAttribute("open");
+    expect(context.querySelector("summary")).toHaveTextContent(
+      "Context the app added",
+    );
+    expect(context).toHaveTextContent("Today's date is Friday.");
+  });
+
+  test("a message the app added nothing to has nothing under it", () => {
+    renderStep(makeStep(LlmTranscriptStepType.UserMessage, { text: "Hi" }));
+
+    expect(screen.queryByTestId("llm-step-context")).not.toBeInTheDocument();
+  });
+
   test("a very long message is folded behind Show more", () => {
     const long: string = `${"word ".repeat(400)}END`;
 
@@ -340,6 +366,45 @@ describe("what the AI answered", () => {
     expect(screen.getByTestId("llm-step-empty-answer")).toHaveTextContent(
       "The AI returned an empty answer.",
     );
+    expect(screen.queryByTestId("llm-step-cut-off")).not.toBeInTheDocument();
+  });
+
+  test("thinking is an empty answer only when nothing came of it", () => {
+    for (const [issues, isEmpty] of [
+      [[], false],
+      [[LlmAnswerIssue.Empty], true],
+    ] as Array<[Array<LlmAnswerIssue>, boolean]>) {
+      renderStep(
+        makeStep(LlmTranscriptStepType.AssistantMessage, {
+          reasoning: "I have to read the file first.",
+          issues: issues,
+        }),
+      );
+
+      expect(screen.queryAllByTestId("llm-step-empty-answer")).toHaveLength(
+        isEmpty ? 1 : 0,
+      );
+      cleanup();
+    }
+  });
+
+  test("an answer of which only the start was sent says so, and is not empty", () => {
+    for (const text of ["Lisbon is", ""]) {
+      renderStep(
+        makeStep(LlmTranscriptStepType.AssistantMessage, {
+          text: text,
+          cutOff: true,
+        }),
+      );
+
+      expect(screen.getByTestId("llm-step-cut-off")).toHaveTextContent(
+        "The rest was cut off before it reached OneUptime.",
+      );
+      expect(
+        screen.queryByTestId("llm-step-empty-answer"),
+      ).not.toBeInTheDocument();
+      cleanup();
+    }
   });
 
   test("an answer known only from history says where it came from, and has no call of its own", async () => {
@@ -436,6 +501,26 @@ describe("tools", () => {
       screen.getByText("The result was not recorded."),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("llm-tool-toggle")).not.toBeInTheDocument();
+  });
+
+  test("a result of which only the start was sent says so, also when that says nothing", () => {
+    for (const text of ["3 flights", ""]) {
+      renderStep(
+        makeStep(LlmTranscriptStepType.ToolResult, {
+          toolName: "search_flights",
+          text: text,
+          cutOff: true,
+        }),
+      );
+
+      expect(screen.getByTestId("llm-step-cut-off")).toHaveTextContent(
+        "The rest was cut off before it reached OneUptime.",
+      );
+      expect(
+        screen.queryByText("The result was not recorded."),
+      ).not.toBeInTheDocument();
+      cleanup();
+    }
   });
 
   test("an unnamed tool is named by its call", () => {
@@ -546,6 +631,16 @@ describe("failures, unrecorded answers, activity and instructions", () => {
     }
   });
 
+  test("a chat history of which only the start was sent is one quiet line", () => {
+    const element: HTMLElement = renderStep(
+      makeStep(LlmTranscriptStepType.HistoryCutOff),
+    );
+
+    expect(element).toHaveTextContent(
+      "The chat history was cut off before it reached OneUptime. A message may be missing here.",
+    );
+  });
+
   test("changed instructions are folded between the messages", () => {
     const element: HTMLElement = renderStep(
       makeStep(LlmTranscriptStepType.Instructions, {
@@ -555,6 +650,22 @@ describe("failures, unrecorded answers, activity and instructions", () => {
 
     expect(element).toHaveTextContent("The AI's instructions changed");
     expect(element.querySelector("details")).not.toHaveAttribute("open");
+    expect(screen.queryByTestId("llm-step-cut-off")).not.toBeInTheDocument();
+  });
+
+  test("changed instructions of which only the start was sent say so", () => {
+    const element: HTMLElement = renderStep(
+      makeStep(LlmTranscriptStepType.Instructions, {
+        text: "You are now a",
+        cutOff: true,
+      }),
+    );
+
+    expect(
+      within(element.querySelector("details") as HTMLElement).getByTestId(
+        "llm-step-cut-off",
+      ),
+    ).toHaveTextContent("The rest was cut off before it reached OneUptime.");
   });
 });
 

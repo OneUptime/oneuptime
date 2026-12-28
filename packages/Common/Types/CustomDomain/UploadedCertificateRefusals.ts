@@ -28,6 +28,24 @@ export const UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE: string = translationKey(
   "The certificate could not be read. Paste it in PEM format, starting with -----BEGIN CERTIFICATE-----.",
 );
 
+/*
+ * A certificate browsers would refuse on the day it is saved (#12972): one
+ * that has expired, one whose validity has not started, and one that is not
+ * for the domain - its names, a wildcard included, do not cover it.
+ */
+export const UPLOADED_CERTIFICATE_EXPIRED_MESSAGE: string = translationKey(
+  "The certificate has expired, so browsers would refuse it. Paste the renewed certificate.",
+);
+
+export const UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE: string =
+  translationKey(
+    "The certificate is not valid yet, so browsers would refuse it. Paste it once its validity has started, or paste one that is valid now.",
+  );
+
+export const UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE: string = translationKey(
+  "The certificate is not for this domain: none of its names, wildcards included, covers it. Paste a certificate issued for this domain.",
+);
+
 export const UPLOADED_KEY_UNREADABLE_MESSAGE: string = translationKey(
   "The private key could not be read. Paste it in PEM format, starting with -----BEGIN PRIVATE KEY-----.",
 );
@@ -44,6 +62,9 @@ export const UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE: string = translationKey(
 export const UPLOADED_CERTIFICATE_REFUSALS: ReadonlyArray<string> = [
   UPLOADED_CERTIFICATE_MISSING_MESSAGE,
   UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
+  UPLOADED_CERTIFICATE_EXPIRED_MESSAGE,
+  UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE,
+  UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE,
   UPLOADED_KEY_UNREADABLE_MESSAGE,
   UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE,
   UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE,
@@ -52,6 +73,9 @@ export const UPLOADED_CERTIFICATE_REFUSALS: ReadonlyArray<string> = [
 // The refusals about the certificate: the half the dialog shows as stored.
 export const UPLOADED_CERTIFICATE_HALF_REFUSALS: ReadonlyArray<string> = [
   UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
+  UPLOADED_CERTIFICATE_EXPIRED_MESSAGE,
+  UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE,
+  UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE,
 ];
 
 /*

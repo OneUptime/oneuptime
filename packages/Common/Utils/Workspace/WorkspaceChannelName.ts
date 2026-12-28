@@ -168,6 +168,8 @@ export default class WorkspaceChannelName {
 
   public static readonly MATTERMOST_MAX_LENGTH: number = 64;
 
+  public static readonly MATRIX_MAX_LENGTH: number = 80;
+
   /*
    * How many names are tried for one channel: the name, then -2, -3, -4 and
    * -5 after it while the workspace says the name is taken.
@@ -182,6 +184,10 @@ export default class WorkspaceChannelName {
 
     if (workspaceType === WorkspaceType.Mattermost) {
       return WorkspaceChannelName.MATTERMOST_MAX_LENGTH;
+    }
+
+    if (workspaceType === WorkspaceType.Matrix) {
+      return WorkspaceChannelName.MATRIX_MAX_LENGTH;
     }
 
     return WorkspaceChannelName.SLACK_MAX_LENGTH;

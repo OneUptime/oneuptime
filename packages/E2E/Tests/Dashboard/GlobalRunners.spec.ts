@@ -3,7 +3,14 @@ import {
   gotoProjectPage,
   registerAndCreateProject,
 } from "./Helpers/ProductOnboarding";
-import { APIResponse, Locator, Page, expect, test } from "@playwright/test";
+import {
+  APIResponse,
+  Locator,
+  Page,
+  Response,
+  expect,
+  test,
+} from "@playwright/test";
 import URL from "Common/Types/API/URL";
 import {
   BUNDLED_GLOBAL_RUNNER_DESCRIPTION,
@@ -353,7 +360,21 @@ test.describe("Global Runners", () => {
       await useGlobalRunners.click();
       const modal: Locator = page.getByTestId("modal");
       await expect(modal).toContainText("Stop using global Runners?");
-      await modal.getByTestId("modal-footer-submit-button").click();
+      /*
+       * The switch moves as it is pressed, before the server has the change:
+       * a run started in between still goes to a global Runner, so wait for
+       * the server's answer.
+       */
+      const [saved]: [Response, void] = await Promise.all([
+        page.waitForResponse((response: Response): boolean => {
+          return (
+            response.request().method() === "PUT" &&
+            response.url() === urlFor(`/api/project/${projectId}`)
+          );
+        }, SERVER),
+        modal.getByTestId("modal-footer-submit-button").click(),
+      ]);
+      expect(saved.ok(), await saved.text()).toBe(true);
       await expect(useGlobalRunners).toHaveAttribute(
         "aria-checked",
         "false",

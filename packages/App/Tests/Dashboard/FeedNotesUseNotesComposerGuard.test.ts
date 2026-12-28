@@ -117,6 +117,15 @@ const NOTE_WRITERS_WITHOUT_THE_COMPOSER: Record<string, string> = {
     "Pins a telemetry investigation to an incident as a private note it builds itself (the investigation's query and link). Nobody types the note, so there is nothing to compose.",
 };
 
+/*
+ * Places that only read an incident's notes - never write one, so there is
+ * nothing to compose - and why.
+ */
+const NOTE_READERS: Record<string, string> = {
+  "Components/Postmortem/Document/usePostmortemIncidentFacts.ts":
+    "Reads the incident's notes, oldest first, to put its timeline into the postmortem as a table (#12075). It writes none.",
+};
+
 const SOURCE_FILE: RegExp = /\.tsx?$/;
 
 // The forms a note could be written through.
@@ -245,7 +254,9 @@ describe("no note form outside the composer", () => {
           return entry.file;
         })
         .filter((file: string): boolean => {
-          return !NOTE_WRITERS_WITHOUT_THE_COMPOSER[file];
+          return (
+            !NOTE_WRITERS_WITHOUT_THE_COMPOSER[file] && !NOTE_READERS[file]
+          );
         });
 
       expect(configuring).toEqual([kind.kindFile]);
@@ -254,6 +265,18 @@ describe("no note form outside the composer", () => {
       );
     },
   );
+
+  test("each place that only reads notes says why, and writes none", () => {
+    for (const [file, reason] of Object.entries(NOTE_READERS)) {
+      const source: string = read(file);
+
+      expect(reason.length).toBeGreaterThan(20);
+      expect(source).toContain("ModelAPI.getList");
+      expect(source).not.toMatch(
+        /ModelAPI\.(create|createOrUpdate|updateById)\(/,
+      );
+    }
+  });
 
   test("each place that writes a note without the composer says why", () => {
     for (const [file, reason] of Object.entries(

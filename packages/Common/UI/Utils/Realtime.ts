@@ -1,9 +1,9 @@
 import { HOST, HTTP_PROTOCOL } from "../Config";
 import API from "./API/API";
 import { setOpenLiveConnection } from "./LiveConnection";
+import { getRealtimeConnectionOptions } from "./RealtimeConnectionOptions";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import { RealtimeRoute } from "../../ServiceRoute";
 import URL from "../../Types/API/URL";
 import DatabaseType from "../../Types/BaseDatabase/DatabaseType";
 import { JSONObject } from "../../Types/JSON";
@@ -13,6 +13,89 @@ import SocketIO, { Socket } from "socket.io-client";
 import ModelEventType from "../../Types/Realtime/ModelEventType";
 import ListenToModelEventJSON from "../../Types/Realtime/ListenToModelEventJSON";
 import EventName from "../../Types/Realtime/EventName";
+import ListenToModelEventOutcome, {
+  ListenToModelEventAnswer,
+} from "../../Types/Realtime/ListenToModelEventOutcome";
+import {
+  parsePostmortemDocumentEvent,
+  PostmortemDocumentEvent,
+  PostmortemDocumentJoinAnswer,
+  PostmortemDocumentRefusal,
+  PostmortemDocumentUpdateAnswer,
+} from "../../Types/Realtime/PostmortemDocumentMessages";
+
+/*
+ * What a page holding a postmortem's document is told on its channel
+ * (Realtime.openPostmortemDocument, #12071).
+ */
+export interface PostmortemDocumentChannelHandlers {
+  // The page's Yjs state vector of the document, as base64: asked at every join.
+  getStateVector: () => string;
+  // A join answered: joined, with what the page is missing, or refused.
+  onJoined: (answer: PostmortemDocumentJoinAnswer) => void;
+  // Someone else's edit or cursor.
+  onEvent: (event: PostmortemDocumentEvent) => void;
+  // The connection dropped: the channel joins again once it is back.
+  onDisconnected: () => void;
+}
+
+// A page's way to a postmortem's document, over the realtime connection.
+export interface PostmortemDocumentChannel {
+  // An edit, as a Yjs update in base64; answered once the server kept it.
+  sendUpdate: (update: string) => Promise<PostmortemDocumentUpdateAnswer>;
+  // Who is here and where their cursor is, as an awareness update in base64.
+  sendAwareness: (update: string) => void;
+  // Joins again, with the page's state vector as it is now.
+  rejoin: () => void;
+  close: () => void;
+}
+
+const isJoinAnswer: (
+  value: unknown,
+) => value is PostmortemDocumentJoinAnswer = (
+  value: unknown,
+): value is PostmortemDocumentJoinAnswer => {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+
+  if (record["isJoined"] === true) {
+    return (
+      typeof record["canEdit"] === "boolean" &&
+      typeof record["update"] === "string" &&
+      typeof record["stateVector"] === "string"
+    );
+  }
+
+  return (
+    record["isJoined"] === false &&
+    Object.values(PostmortemDocumentRefusal).includes(
+      record["refusal"] as PostmortemDocumentRefusal,
+    )
+  );
+};
+
+const isUpdateAnswer: (
+  value: unknown,
+) => value is PostmortemDocumentUpdateAnswer = (
+  value: unknown,
+): value is PostmortemDocumentUpdateAnswer => {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+
+  return (
+    record["isSaved"] === true ||
+    (record["isSaved"] === false &&
+      Object.values(PostmortemDocumentRefusal).includes(
+        record["refusal"] as PostmortemDocumentRefusal,
+      ))
+  );
+};
 
 export interface ListenToModelEvent<
   Model extends AnalyticsBaseModel | BaseModel,
@@ -36,14 +119,21 @@ interface ListenToProjectUsageJSON {
 
 /*
  * One subscription a caller holds: what the server has to be asked for (again
- * after every reconnect) - the join's event and its request - and the handler
- * listening on its room.
+ * after every reconnect) - the join's event and its request - the event that
+ * asks the server to leave the room with the same request once nobody holds
+ * it, and the handler listening on its room.
  */
 interface RealtimeSubscription {
   joinEvent: EventName;
+  leaveEvent: EventName;
   request: ListenToModelEventJSON | ListenToProjectUsageJSON;
   roomId: string;
   handler: (data: JSONObject) => void;
+}
+
+// A join sent and not answered yet: the project of its room, lower-cased.
+interface PendingJoin {
+  project: string;
 }
 
 export default abstract class Realtime {
@@ -65,6 +155,19 @@ export default abstract class Realtime {
   public static readonly MAX_AUTHENTICATION_RETRY_DELAY_IN_MS: number =
     15 * 60 * 1000;
 
+  /*
+   * How long a room nothing on the page listens to any more is kept before
+   * the server is asked to leave it (#12410). A page that goes and comes
+   * back within it - a route change between pages of the same lists, a
+   * component mounted twice, a list that subscribes again with new
+   * options - listens again in the room the socket is still in. Without
+   * the leave, the socket stayed in every room it ever joined until the
+   * connection was replaced (the session's renewal, every 15 minutes), and
+   * each of those rooms' events cost the server a decision of who may read
+   * the record, for this socket's person too.
+   */
+  public static readonly ROOM_LEAVE_DELAY_IN_MS: number = 10 * 1000;
+
   private static socket: Socket;
 
   /*
@@ -74,6 +177,39 @@ export default abstract class Realtime {
    * this is what gets re-sent on every (re)connect.
    */
   private static subscriptions: Set<RealtimeSubscription> = new Set();
+
+  /*
+   * The rooms no subscription holds any more, each with its leave waiting
+   * for ROOM_LEAVE_DELAY_IN_MS: a subscription to the room meanwhile keeps
+   * it, and a new connection, which is in no room, has none to leave.
+   */
+  private static pendingLeaves: Map<string, ReturnType<typeof setTimeout>> =
+    new Map();
+
+  /*
+   * How long a join waits for the server's answer (#12589). A server that
+   * gives none (an older release, during a rolling deploy) leaves the room
+   * unknown when this runs out, and the next listener asks for it again, as
+   * every listener did before.
+   */
+  public static readonly JOIN_ANSWER_TIMEOUT_IN_MS: number = 10 * 1000;
+
+  /*
+   * The rooms the server answered this connection's join of with Joined,
+   * each with its project, lower-cased as room names write it (#12589). A
+   * listener to one of them asks the server for nothing: the socket is in
+   * it. Forgotten when the room is left, when the server says the socket
+   * left the project's rooms, and with the connection.
+   */
+  private static joinedRooms: Map<string, string> = new Map();
+
+  /*
+   * The rooms whose join waits for the server's answer, each with that join.
+   * A listener meanwhile waits for that answer rather than asking again. An
+   * answer to a join that is no longer the room's (the room left, the
+   * connection replaced) says nothing about the room now.
+   */
+  private static pendingJoins: Map<string, PendingJoin> = new Map();
 
   private static isRecoveringAuthentication: boolean = false;
 
@@ -107,19 +243,36 @@ export default abstract class Realtime {
   }
 
   public static init(): void {
-    const socket: Socket = SocketIO(new URL(HTTP_PROTOCOL, HOST).toString(), {
-      path: RealtimeRoute.toString(),
-    });
+    // Straight over a WebSocket, long-polling only where one cannot open (#12173).
+    const socket: Socket = SocketIO(
+      new URL(HTTP_PROTOCOL, HOST).toString(),
+      getRealtimeConnectionOptions(),
+    );
 
     // Initial connect and every reconnect: the new connection is in no rooms.
     socket.on("connect", (): void => {
+      this.forgetPendingLeaves();
+      this.forgetJoins();
       this.resubscribeAll();
     });
 
     socket.on(
       EventName.AuthenticationRequired,
       (payload: JSONObject | undefined): void => {
+        // The session ended ({}): the socket has left every room.
+        if (!payload || typeof payload !== "object" || !payload["tenantId"]) {
+          this.forgetJoins();
+        }
+
         this.onAuthenticationRequired(payload);
+      },
+    );
+
+    // Who may open a project changed, and the socket left its rooms.
+    socket.on(
+      EventName.ProjectRoomsLeft,
+      (left: JSONObject | undefined): void => {
+        this.forgetJoinsOfProject(left);
       },
     );
 
@@ -134,6 +287,8 @@ export default abstract class Realtime {
     socket.on(
       EventName.SsoAuthorizationRequired,
       (refused: JSONObject | undefined): void => {
+        // A refused join, or the project's rooms left: none of them is joined.
+        this.forgetJoinsOfProject(refused);
         this.onSsoAuthorizationRequired(refused);
       },
     );
@@ -185,6 +340,7 @@ export default abstract class Realtime {
 
     return this.subscribe(
       EventName.ListenToModalEvent,
+      EventName.StopListenToModelEvent,
       listenToModelEventJSON,
       roomId,
       (data: JSONObject): void => {
@@ -220,6 +376,7 @@ export default abstract class Realtime {
 
     return this.subscribe(
       EventName.ListenToProjectUsage,
+      EventName.StopListenToProjectUsage,
       { tenantId: tenantId.toString() },
       RealtimeUtil.getProjectUsageRoomId(tenantId),
       (): void => {
@@ -243,6 +400,7 @@ export default abstract class Realtime {
 
     return this.subscribe(
       EventName.ListenToModalEvent,
+      EventName.StopListenToModelEvent,
       listenToModelEventJSON,
       roomId,
       (model: JSONObject): void => {
@@ -267,7 +425,7 @@ export default abstract class Realtime {
     return {
       eventType: listenToModelEvent.eventType,
       modelType: modelType,
-      modelName: listenToModelEvent.modelType.name,
+      modelName: this.getModelNameOf(listenToModelEvent),
       tenantId: listenToModelEvent.tenantId.toString(),
       ...(listenToModelEvent.modelId
         ? { modelId: listenToModelEvent.modelId.toString() }
@@ -286,16 +444,193 @@ export default abstract class Realtime {
     if (listenToModelEvent.modelId) {
       return RealtimeUtil.getRecordRoomId(
         listenToModelEvent.tenantId,
-        listenToModelEvent.modelType.name,
+        this.getModelNameOf(listenToModelEvent),
         listenToModelEvent.modelId,
       );
     }
 
     return RealtimeUtil.getRoomId(
       listenToModelEvent.tenantId,
-      listenToModelEvent.modelType.name,
+      this.getModelNameOf(listenToModelEvent),
       listenToModelEvent.eventType,
     );
+  }
+
+  /*
+   * The name the server knows a model by: its table's. The server names a
+   * model's rooms by it (RealtimeUtil) and finds the model by it
+   * (getModelTypeByName). A class's own name is what the bundler left of
+   * it, and it is not the table's for Log (LogItemV3), APIKeyPermission
+   * (ApiKeyPermission) and 22 more (#12419).
+   */
+  private static getModelNameOf<Model extends AnalyticsBaseModel | BaseModel>(
+    listenToModelEvent: ListenToModelEvent<Model>,
+  ): string {
+    return new listenToModelEvent.modelType().tableName || "";
+  }
+
+  // How long a join or an edit waits for the server's answer.
+  public static readonly POSTMORTEM_DOCUMENT_ANSWER_TIMEOUT_IN_MS: number =
+    15 * 1000;
+
+  /*
+   * Opens an incident's postmortem document to write it together (#12071):
+   * joins its room - again after every reconnect, with the page's state
+   * vector as it is then, so the server sends what the page missed and the
+   * page sends what the server missed - and hears the others' edits and
+   * cursors there. A join refused for an expired session refreshes it and
+   * reconnects, as a model event's refused join does; one refused for SSO
+   * tells the page's SSO listeners. Close it when the page is done.
+   */
+  public static openPostmortemDocument(data: {
+    tenantId: ObjectID;
+    incidentId: ObjectID;
+    handlers: PostmortemDocumentChannelHandlers;
+  }): PostmortemDocumentChannel {
+    if (!this.socket) {
+      this.init();
+    }
+
+    const socket: Socket = this.socket;
+    const tenantId: string = data.tenantId.toString().toLowerCase();
+    const incidentId: string = data.incidentId.toString().toLowerCase();
+    const roomId: string = RealtimeUtil.getPostmortemDocumentRoomId(
+      tenantId,
+      incidentId,
+    );
+    let isClosed: boolean = false;
+
+    const onRoomEvent: (payload: unknown) => void = (
+      payload: unknown,
+    ): void => {
+      const event: PostmortemDocumentEvent | null =
+        parsePostmortemDocumentEvent(payload);
+
+      if (event && !isClosed) {
+        data.handlers.onEvent(event);
+      }
+    };
+
+    const join: () => void = (): void => {
+      if (isClosed || !socket.connected) {
+        return;
+      }
+
+      socket.timeout(this.POSTMORTEM_DOCUMENT_ANSWER_TIMEOUT_IN_MS).emit(
+        EventName.JoinPostmortemDocument,
+        {
+          tenantId: tenantId,
+          incidentId: incidentId,
+          stateVector: data.handlers.getStateVector(),
+        },
+        (error: Error | null, answer: unknown): void => {
+          if (isClosed) {
+            return;
+          }
+
+          const reply: PostmortemDocumentJoinAnswer =
+            !error && isJoinAnswer(answer)
+              ? answer
+              : { isJoined: false, refusal: PostmortemDocumentRefusal.Failed };
+
+          if (!reply.isJoined) {
+            if (
+              reply.refusal === PostmortemDocumentRefusal.AuthenticationRequired
+            ) {
+              this.requestAuthenticationRecovery({
+                mayLetGo: false,
+                isUrgent: true,
+              });
+            }
+
+            if (reply.refusal === PostmortemDocumentRefusal.SsoRequired) {
+              this.onSsoAuthorizationRequired({ tenantId: tenantId });
+            }
+          }
+
+          data.handlers.onJoined(reply);
+        },
+      );
+    };
+
+    const onConnect: () => void = (): void => {
+      join();
+    };
+
+    const onDisconnect: () => void = (): void => {
+      if (!isClosed) {
+        data.handlers.onDisconnected();
+      }
+    };
+
+    socket.on(roomId, onRoomEvent);
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+
+    join();
+
+    return {
+      sendUpdate: (update: string): Promise<PostmortemDocumentUpdateAnswer> => {
+        return new Promise<PostmortemDocumentUpdateAnswer>(
+          (resolve: (answer: PostmortemDocumentUpdateAnswer) => void): void => {
+            if (isClosed || !socket.connected) {
+              resolve({
+                isSaved: false,
+                refusal: PostmortemDocumentRefusal.Failed,
+              });
+              return;
+            }
+
+            socket
+              .timeout(this.POSTMORTEM_DOCUMENT_ANSWER_TIMEOUT_IN_MS)
+              .emit(
+                EventName.PostmortemDocumentUpdate,
+                { tenantId: tenantId, incidentId: incidentId, update: update },
+                (error: Error | null, answer: unknown): void => {
+                  resolve(
+                    !error && isUpdateAnswer(answer)
+                      ? answer
+                      : {
+                          isSaved: false,
+                          refusal: PostmortemDocumentRefusal.Failed,
+                        },
+                  );
+                },
+              );
+          },
+        );
+      },
+      sendAwareness: (update: string): void => {
+        if (!isClosed && socket.connected) {
+          socket.emit(EventName.PostmortemDocumentAwareness, {
+            tenantId: tenantId,
+            incidentId: incidentId,
+            update: update,
+          });
+        }
+      },
+      rejoin: (): void => {
+        join();
+      },
+      close: (): void => {
+        if (isClosed) {
+          return;
+        }
+
+        isClosed = true;
+
+        if (socket.connected) {
+          socket.emit(EventName.LeavePostmortemDocument, {
+            tenantId: tenantId,
+            incidentId: incidentId,
+          });
+        }
+
+        socket.off(roomId, onRoomEvent);
+        socket.off("connect", onConnect);
+        socket.off("disconnect", onDisconnect);
+      },
+    };
   }
 
   public static emit(eventName: string, data: JSONObject): void {
@@ -308,18 +643,23 @@ export default abstract class Realtime {
 
   private static subscribe(
     joinEvent: EventName,
+    leaveEvent: EventName,
     request: ListenToModelEventJSON | ListenToProjectUsageJSON,
     roomId: string,
     handler: (data: JSONObject) => void,
   ): () => void {
     const subscription: RealtimeSubscription = {
       joinEvent: joinEvent,
+      leaveEvent: leaveEvent,
       request: request,
       roomId: roomId,
       handler: handler,
     };
 
     this.subscriptions.add(subscription);
+
+    // Let go a moment ago, and not left yet: the room is kept.
+    this.cancelLeave(roomId);
 
     this.socket.on(roomId, handler);
 
@@ -330,39 +670,181 @@ export default abstract class Realtime {
      * send it a second time on connect.
      */
     if (this.socket.connected) {
-      this.socket.emit(joinEvent, request);
+      this.join(subscription);
     }
 
     // Stop listening to the event.
     const stopListening: () => void = (): void => {
-      this.subscriptions.delete(subscription);
+      // Stopped already: nothing more to let go.
+      if (!this.subscriptions.delete(subscription)) {
+        return;
+      }
 
       /*
        * Only this subscription's handler. Removing every listener on the room
        * would also silence any other subscription to the same room.
        */
       this.socket.off(roomId, handler);
+
+      // The room's last listener: the server is asked to leave it, a moment later.
+      if (!this.isRoomHeld(roomId)) {
+        this.leaveLater(subscription);
+      }
     };
 
     return stopListening;
   }
 
-  private static resubscribeAll(): void {
-    // The server's join is idempotent, so identical requests go once.
-    const sentRequests: Set<string> = new Set();
-
+  // Whether a subscription still listens in the room.
+  private static isRoomHeld(roomId: string): boolean {
     for (const subscription of this.subscriptions) {
-      const requestKey: string = `${subscription.joinEvent}|${JSON.stringify(
-        subscription.request,
-      )}`;
-
-      if (sentRequests.has(requestKey)) {
-        continue;
+      if (subscription.roomId === roomId) {
+        return true;
       }
+    }
 
-      sentRequests.add(requestKey);
+    return false;
+  }
 
-      this.socket.emit(subscription.joinEvent, subscription.request);
+  /*
+   * Asks the server to leave the room of the subscription stopped last, once
+   * ROOM_LEAVE_DELAY_IN_MS has gone by with nothing listening there, with
+   * the request it was joined with (the server names the room from it, as
+   * the join did). Disconnected by then, there is nothing to leave: the
+   * server let go of every room with the connection, and the next one joins
+   * only the rooms still held.
+   */
+  private static leaveLater(subscription: RealtimeSubscription): void {
+    const roomId: string = subscription.roomId;
+
+    this.cancelLeave(roomId);
+
+    this.pendingLeaves.set(
+      roomId,
+      setTimeout((): void => {
+        this.pendingLeaves.delete(roomId);
+
+        if (!this.socket.connected || this.isRoomHeld(roomId)) {
+          return;
+        }
+
+        // Left: the next listener there asks to join it again.
+        this.forgetJoin(roomId);
+        this.socket.emit(subscription.leaveEvent, subscription.request);
+      }, this.ROOM_LEAVE_DELAY_IN_MS),
+    );
+  }
+
+  /*
+   * Asks the server to join the subscription's room, unless the socket is in
+   * it (the server answered Joined) or a join of it waits for its answer
+   * (#12589). Every part of a page that listens in a room asked for it once
+   * each before, and each join cost the server a full decision of who may
+   * hear the room, to change nothing.
+   *
+   * Asked again after any other answer: one refused, or one the server
+   * could not decide (its permission cache down, say), is asked again by the
+   * next listener, as it always was. The same goes when no answer comes in
+   * JOIN_ANSWER_TIMEOUT_IN_MS (a server that answers no join).
+   */
+  private static join(subscription: RealtimeSubscription): void {
+    const roomId: string = subscription.roomId;
+
+    if (this.joinedRooms.has(roomId) || this.pendingJoins.has(roomId)) {
+      return;
+    }
+
+    // This join, by identity: the room's for as long as its answer means something.
+    const pendingJoin: PendingJoin = {
+      project: String(subscription.request.tenantId).toLowerCase(),
+    };
+    this.pendingJoins.set(roomId, pendingJoin);
+
+    this.socket
+      .timeout(this.JOIN_ANSWER_TIMEOUT_IN_MS)
+      .emit(
+        subscription.joinEvent,
+        subscription.request,
+        (error: Error | null, answer?: ListenToModelEventAnswer): void => {
+          // The room left, or the connection replaced, since it was asked.
+          if (this.pendingJoins.get(roomId) !== pendingJoin) {
+            return;
+          }
+
+          this.pendingJoins.delete(roomId);
+
+          if (
+            !error &&
+            answer &&
+            answer.outcome === ListenToModelEventOutcome.Joined
+          ) {
+            this.joinedRooms.set(roomId, pendingJoin.project);
+          }
+        },
+      );
+  }
+
+  // The room's join, answered or waiting, is forgotten: the room is asked for again.
+  private static forgetJoin(roomId: string): void {
+    this.joinedRooms.delete(roomId);
+    this.pendingJoins.delete(roomId);
+  }
+
+  // A new connection is in no room, and an ended session left them all.
+  private static forgetJoins(): void {
+    this.joinedRooms.clear();
+    this.pendingJoins.clear();
+  }
+
+  // The socket is in no room of the project the payload names (tenantId).
+  private static forgetJoinsOfProject(payload: JSONObject | undefined): void {
+    const tenantId: unknown =
+      payload && typeof payload === "object" ? payload["tenantId"] : undefined;
+
+    if (typeof tenantId !== "string" || !tenantId) {
+      return;
+    }
+
+    const project: string = tenantId.toLowerCase();
+
+    for (const [roomId, roomProject] of Array.from(this.joinedRooms)) {
+      if (roomProject === project) {
+        this.joinedRooms.delete(roomId);
+      }
+    }
+
+    // A join still waiting may have been decided before the change: its answer is not kept.
+    for (const [roomId, pendingJoin] of Array.from(this.pendingJoins)) {
+      if (pendingJoin.project === project) {
+        this.pendingJoins.delete(roomId);
+      }
+    }
+  }
+
+  // The room's leave, if one is waiting, is not asked.
+  private static cancelLeave(roomId: string): void {
+    const pendingLeave: ReturnType<typeof setTimeout> | undefined =
+      this.pendingLeaves.get(roomId);
+
+    if (pendingLeave !== undefined) {
+      clearTimeout(pendingLeave);
+      this.pendingLeaves.delete(roomId);
+    }
+  }
+
+  // A new connection is in no room: no leave waiting is asked.
+  private static forgetPendingLeaves(): void {
+    for (const pendingLeave of this.pendingLeaves.values()) {
+      clearTimeout(pendingLeave);
+    }
+
+    this.pendingLeaves.clear();
+  }
+
+  // Every room a subscription holds, asked for once (join keeps each to one).
+  private static resubscribeAll(): void {
+    for (const subscription of this.subscriptions) {
+      this.join(subscription);
     }
   }
 

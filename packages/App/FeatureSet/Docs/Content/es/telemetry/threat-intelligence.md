@@ -79,7 +79,7 @@ En uno o dos minutos, la fila del feed muestra **Último sondeo**, y **Resumen d
 | **Gravedad del incidente** | Como **Gravedad de la alerta**, para los incidentes. |
 | **Escribir un hallazgo de detección al coincidir** | Activado por defecto: cada coincidencia escribe un hallazgo en el flujo de eventos. |
 
-Los tokens, las claves y las contraseñas de un feed se cifran y no vuelven a mostrarse después de guardarlos. Para cambiarlos, elige **Actualizar credenciales** en la fila del feed y elige **Token bearer**, **Usuario y contraseña** o **Sin inicio de sesión**, que borra lo almacenado: tu elección sustituye el inicio de sesión del feed, así que guardar un token borra una contraseña guardada, y al revés. Una lista no ofrece token. En un feed de CrowdSec, **Actualizar credenciales** pide solo una nueva **Clave de API del bouncer**, y su siguiente sondeo vuelve a leer todas las decisiones.
+Los tokens, las claves y las contraseñas de un feed se cifran y no vuelven a mostrarse después de guardarlos. Para cambiarlos, elige **Actualizar credenciales** en la fila del feed y elige **Token bearer**, **Usuario y contraseña** o **Sin inicio de sesión**, que borra lo almacenado: tu elección sustituye el inicio de sesión del feed, así que guardar un token borra una contraseña guardada, y al revés. Una lista no ofrece token. En un feed de CrowdSec, **Actualizar credenciales** pide solo una nueva **Clave de API del bouncer**, y su siguiente sondeo vuelve a leer todas las decisiones. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ### Cómo se consulta un feed
 
@@ -87,7 +87,7 @@ Cada consulta pide los objetos añadidos desde la anterior, mediante el cursor `
 
 Las consultas se identifican con el user agent `OneUptime/<version> (+https://oneuptime.com)`. Si el firewall del proveedor responde `403`, pídele que lo permita: muchos firewalls bloquean las peticiones que parecen un script sin nombre.
 
-Un feed desactivado no se consulta ni se coteja. Los indicadores que ya tiene siguen marcando eventos nuevos hasta que caducan.
+Un feed desactivado no se consulta ni se coteja. Los indicadores que ya tiene siguen marcando eventos nuevos hasta que caducan. Al eliminar un feed, sus indicadores también dejan de coincidir.
 
 ### Cómo se lee una lista
 
@@ -154,6 +154,7 @@ Un indicador puede nombrar un rango de direcciones IPv4 o IPv6: el `198.51.100.0
 
 - Un indicador coincide desde su `valid_from` hasta su `valid_until`. Sin `valid_until`, sigue activo 365 días desde `valid_from`, y volver a consultarlo no lo alarga.
 - Un indicador revocado, o uno actualizado con un `valid_until` en el pasado, deja de coincidir en cuanto se consulta la actualización. Lo mismo un valor que el proveedor quita de un patrón actualizado.
+- Al cambiar la **Confianza mínima** o la **Confianza** de un feed, este vuelve a leer su fuente desde el principio, y el nuevo valor se aplica a todos sus indicadores. Los que quedan por debajo del nuevo mínimo dejan de coincidir.
 - Los valores se guardan en minúsculas y se cotejan sin importar sus mayúsculas.
 
 La tabla **Indicadores** lista los indicadores tal como están guardados, con un **Estado** de **Activo**, **Caducado** o **Revocado**. Un indicador consultado de nuevo puede aparecer dos veces durante un tiempo, y una fila caducada o revocada sigue en la lista hasta que la limpieza del almacenamiento la elimina, hasta un mes aproximadamente después de caducar. El cotejo siempre comprueba la validez y la revocación, así que una fila así nunca coincide.
@@ -192,11 +193,13 @@ El marcado solo conoce los indicadores que existen cuando llega un evento: los e
 
 ### Cotejados cada minuto
 
-Cada minuto, los indicadores activos de cada feed habilitado se cotejan con los eventos cuya hora de evento cae desde la comprobación anterior del feed. Así se atrapa la inteligencia que llegó después de que se marcara un evento.
+Cada minuto, los indicadores activos de cada feed habilitado se cotejan con los eventos que llegaron desde la comprobación anterior del feed, hasta hace medio minuto, aunque ocurrieran hasta un día antes. Así se atrapa la inteligencia que llegó después de que se marcara un evento.
 
-- La primera comprobación cubre los últimos 15 minutos. Tras una caída, la siguiente comprobación recupera como mucho las últimas 24 horas.
-- Cada ventana se comprueba una vez. La inteligencia que llega después de comprobarse su ventana solo se aplica a eventos posteriores.
-- Un evento que llega tarde, con una hora anterior a la comprobación anterior, se sigue marcando al llegar, pero no se coteja.
+- La primera comprobación cubre los últimos 15 minutos. Tras una caída, las comprobaciones recuperan como mucho las últimas 24 horas.
+- Cada evento se comprueba una vez. La inteligencia que llega después solo se aplica a eventos posteriores.
+- Una comprobación que falla, porque no se pueden leer sus eventos o no se puede escribir un caso, una alerta o un incidente, se repite cada minuto y no abre nada dos veces. Lo que se rechaza tres veces, o sigue fallando al cabo de una hora, se abandona, y el **Error de la última coincidencia** del feed dice durante un día qué falta.
+- Un evento que llega más de un día después de ocurrir se marca al llegar, pero no se coteja.
+- Mientras los eventos que llegaron esperan a guardarse, las comprobaciones esperan con ellos, igual que las ejecuciones de las reglas de detección: consulta [Eventos de seguridad](/docs/telemetry/security-events).
 - Cada comprobación registra cada valor de indicador coincidente como un Detection Finding, hasta 10.000 por feed. Se abren alertas, incidentes y casos para los 100 valores vistos en más eventos; el resto comparte un caso sobre el feed, y el **Error de la última coincidencia** del feed dice cuántos coincidieron.
 
 ### Qué hace una coincidencia

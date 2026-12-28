@@ -37,13 +37,13 @@ De sjablonen, per categorie waaronder de kiezer ze toont:
 
 | Categorie | Sjablonen |
 | --- | --- |
-| Bewaking en APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Bewaking en APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incidentrespons | Incident Dashboard, Alert Dashboard |
-| Infrastructuur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastructuur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Aanbevolen** bevat Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard en Metrics Dashboard. Een sjabloon is een beginpunt, geen koppeling: zodra het dashboard is gemaakt, pas je het aan zoals je wilt. Het sjabloon werkt het later niet meer bij.
 
-Elk infrastructuursjabloon toont alleen zijn eigen soort resource, via het [Resourcetype](/docs/dashboards/variables#telemetry-attribute) van zijn variabele: een Docker Swarm Dashboard in een project zonder swarm blijft leeg, en zegt dat, in plaats van de containers en logs van al het andere te tonen.
+Elk infrastructuursjabloon toont alleen zijn eigen soort resource, via het [Resourcetype](/docs/dashboards/variables#telemetry-attribute) van zijn variabele: een Docker Swarm Dashboard in een project zonder swarm blijft leeg, en zegt dat, in plaats van de containers en logs van al het andere te tonen. De uitzondering is, op het Active Directory Dashboard, de lijst met wijzigingen in accounts, groepen en beleid: die toont de beveiligingsgebeurtenissen van je hele project.
 
 ## Bewerken en opslaan
 
@@ -108,7 +108,7 @@ In leesmodus bepaalt de tijdsbereikkiezer van de werkbalk het venster dat elke g
 
 Lijsten met incidenten, waarschuwingen, monitors en resources tonen hun huidige toestand, wat het tijdsbereik ook is.
 
-Naast het tijdsbereik leest het menu voor automatisch vernieuwen elke widget opnieuw elke 5 seconden, 10 seconden, 30 seconden, 1 minuut, 5 minuten of 15 minuten, met een aftelling tot de volgende vernieuwing. Laat het uit staan terwijl je onderzoek doet, zodat het beeld stil blijft staan. Het dashboard opent met zijn standaard automatisch vernieuwen: uit, tenzij iemand die het bewerkt iets anders instelt.
+Naast het tijdsbereik leest het menu voor automatisch vernieuwen elke widget opnieuw elke 5 seconden, 10 seconden, 30 seconden, 1 minuut, 5 minuten of 15 minuten, met een aftelling tot de volgende vernieuwing. Een widget die buiten beeld is gescrold, wordt opnieuw gelezen zodra je ernaar terugscrolt. Zijn de leesacties van de vorige vernieuwing nog niet allemaal terug als de volgende aan de beurt is, zoals wanneer de server traag is, dan slaat het dashboard die vernieuwing over in plaats van alles twee keer op te vragen. Laat het uit staan terwijl je onderzoek doet, zodat het beeld stil blijft staan. Het dashboard opent met zijn standaard automatisch vernieuwen: uit, tenzij iemand die het bewerkt iets anders instelt.
 
 De tijdsbereikkiezer, de variabelen en automatisch vernieuwen verschijnen zodra het dashboard een widget heeft.
 

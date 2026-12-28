@@ -10,7 +10,9 @@ import {
 import IconProp from "Common/Types/Icon/IconProp";
 import { CodeTaskSummaryJSON } from "Common/Types/AI/CodeTask";
 import CodeTaskStageUtil from "Common/Types/AI/CodeTaskStage";
+import { getErrorClassBadgeLabel } from "../../Utils/ExceptionErrorClassLabels";
 import CodeTaskStageBadge from "../Code/CodeTaskStageBadge";
+import { InsightNotedReason } from "./InsightNotedReason";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -35,6 +37,9 @@ export const INSIGHT_TYPE_LABELS: Record<AIInsightType, string> = {
   [AIInsightType.MetricDrift]: translationKey("Metric Drift"),
   [AIInsightType.DataDrift]: translationKey("Data Drift"),
   [AIInsightType.DeployRegression]: translationKey("Deploy Regression"),
+  [AIInsightType.FeatureFlagRegression]: translationKey(
+    "Feature Flag Regression",
+  ),
   [AIInsightType.ProfileHotspot]: translationKey("Slow Code"),
   [AIInsightType.TraceSlowOperation]: translationKey("Slow Operation"),
   [AIInsightType.TraceFailingOperation]: translationKey("Failing Operation"),
@@ -53,6 +58,14 @@ export const INSIGHT_TYPE_LABELS: Record<AIInsightType, string> = {
   [AIInsightType.MetricMissingRequestMetrics]: translationKey(
     "Missing Request Metrics",
   ),
+  [AIInsightType.LlmBadAnswerSpike]: translationKey("AI Bad Answer Spike"),
+  [AIInsightType.LlmToolLoop]: translationKey("AI Tool Loop"),
+  [AIInsightType.LlmCostRegression]: translationKey("AI Cost Regression"),
+  [AIInsightType.RumFrustrationSpike]: translationKey("Frustration Spike"),
+  [AIInsightType.RumWebVitalsRegression]: translationKey(
+    "Web Vitals Regression",
+  ),
+  [AIInsightType.ProductFunnelDrop]: translationKey("Funnel Conversion Drop"),
 };
 
 /*
@@ -67,19 +80,13 @@ export const STATUS_LABELS: Record<AIInsightStatus, string> =
 const SEVERITY_LABELS: Record<AIInsightSeverity, string> =
   AI_INSIGHT_SEVERITY_LABELS;
 
-// A severity in the reader's language.
-const SeverityLabel: FunctionComponent<{
-  severity: AIInsightSeverity;
-}> = (props: { severity: AIInsightSeverity }): ReactElement => {
+// An English label in the reader's language.
+const TranslatedLabel: FunctionComponent<{
+  label: string;
+}> = (props: { label: string }): ReactElement => {
   const translator: Translator = useTranslator();
 
-  return (
-    <>
-      {translator.translateText(
-        SEVERITY_LABELS[props.severity] || props.severity,
-      )}
-    </>
-  );
+  return <>{translator.translateText(props.label)}</>;
 };
 
 const SEVERITY_TONES: Record<AIInsightSeverity, PillTone> = {
@@ -110,8 +117,8 @@ const SEVERITY_TILE_CLASSES: Record<AIInsightSeverity, string> = {
 
 /*
  * ActionRequired is the attention state, FixOpened means the AI agent is on
- * it, the terminal human states are calm (green/gray), and Detected — a
- * transient state the scanner routes out of in the same tick — stays gray.
+ * it, the terminal human states are calm (green/gray), and so is Detected:
+ * what is only noted asks for nothing.
  */
 const STATUS_TONES: Record<AIInsightStatus, PillTone> = {
   [AIInsightStatus.Detected]: PillTone.Neutral,
@@ -138,6 +145,7 @@ const INSIGHT_TYPE_ICONS: Record<AIInsightType, IconProp> = {
   [AIInsightType.MetricDrift]: IconProp.ArrowTrendingUp,
   [AIInsightType.DataDrift]: IconProp.Database,
   [AIInsightType.DeployRegression]: IconProp.CloudArrowUp,
+  [AIInsightType.FeatureFlagRegression]: IconProp.Flag,
   [AIInsightType.ProfileHotspot]: IconProp.Gauge,
   [AIInsightType.TraceSlowOperation]: IconProp.Waterfall,
   [AIInsightType.TraceFailingOperation]: IconProp.XCircle,
@@ -150,6 +158,12 @@ const INSIGHT_TYPE_ICONS: Record<AIInsightType, IconProp> = {
   [AIInsightType.MetricHistogramBuckets]: IconProp.ChartBar,
   [AIInsightType.MetricMissingMetrics]: IconProp.EyeSlash,
   [AIInsightType.MetricMissingRequestMetrics]: IconProp.SignalSlash,
+  [AIInsightType.LlmBadAnswerSpike]: IconProp.ShieldExclamation,
+  [AIInsightType.LlmToolLoop]: IconProp.ArrowPath,
+  [AIInsightType.LlmCostRegression]: IconProp.CurrencyDollar,
+  [AIInsightType.RumFrustrationSpike]: IconProp.CursorArrowRays,
+  [AIInsightType.RumWebVitalsRegression]: IconProp.Gauge,
+  [AIInsightType.ProductFunnelDrop]: IconProp.Funnel,
 };
 
 export function getInsightTypeLabel(
@@ -241,7 +255,7 @@ export function getSeverityInlineElement(
           SEVERITY_DOT_CLASSES[severity] || "bg-gray-400"
         }`}
       />
-      <SeverityLabel severity={severity} />
+      <TranslatedLabel label={SEVERITY_LABELS[severity] || severity} />
     </span>
   );
 }
@@ -254,6 +268,8 @@ export function getStatusElement(
    * failed") instead of only that it has one.
    */
   fixTask?: CodeTaskSummaryJSON | null | undefined,
+  // Why it is only noted, said beside "Noted".
+  notedReason?: InsightNotedReason | undefined,
 ): ReactElement {
   if (!status) {
     return <></>;
@@ -269,10 +285,19 @@ export function getStatusElement(
   }
 
   return (
-    <Pill
-      text={getStatusLabel(status)}
-      tone={STATUS_TONES[status] || PillTone.Neutral}
-    />
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+      <Pill
+        text={getStatusLabel(status)}
+        tone={STATUS_TONES[status] || PillTone.Neutral}
+      />
+      {status === AIInsightStatus.Detected && notedReason ? (
+        <span className="text-xs text-gray-500">
+          <TranslatedLabel label={notedReason.label} />
+        </span>
+      ) : (
+        <></>
+      )}
+    </span>
   );
 }
 
@@ -290,4 +315,25 @@ export function getHumanVerdictElement(
     );
   }
   return <></>;
+}
+
+/*
+ * What the insight's triage judged it to be: a fault in the code, somebody's
+ * wrong input, a check doing its job, the environment. Nothing when it could
+ * not tell, or none has finished: a badge that says "we do not know" is noise.
+ */
+export function getTriageVerdictElement(
+  classification: string | undefined,
+): ReactElement | undefined {
+  const label: string | null = getErrorClassBadgeLabel(classification);
+
+  return label ? (
+    <Pill
+      text={label}
+      tone={PillTone.Neutral}
+      isDotHidden={true}
+      tooltip="Fault domain from AI triage"
+      dataTestId="ai-triage-verdict"
+    />
+  ) : undefined;
 }

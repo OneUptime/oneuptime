@@ -79,6 +79,8 @@ Angi disse **Repository permissions** under **Permissions & events**:
 | Pull requests | Read and write | Åpne og oppdatere pull requests, og legge ut gjennomganger |
 | Issues | Read and write | Legge ut appens kommentarer — **også på pull requests**, der GitHub sender samtalen gjennom issues-API-et |
 | Checks | Read and write | Valgfritt. Lese CI-resultatet for rettingenes pull requests, og legge til en check med hver produksjonsgjennomgang. Med Read-only leses CI-resultatet, men ingen check legges til; uten den forblir CI-statusen til rettingenes pull requests uverifisert |
+| Actions | Read-only | Valgfritt. Lese loggene fra de mislykkede GitHub Actions-jobbene i en rettings pull request, for å reparere CI-en dens. Uten den leser en reparasjon bare det de mislykkede checkene rapporterer |
+| Deployments | Read-only | Valgfritt. Motta den endelige statusen for hver GitHub-utrulling, for å registrere den som en utrulling |
 | Metadata | Read-only | Grunnleggende metadata for repositoriet (påkrevd av GitHub) |
 
 **Det er Issues: Read and write som gjør appen interaktiv.** Uten den mottas omtaler, men de mislykkes stille når appen prøver å svare — GitHub leverer kommentarer i pull request-samtaler fra issues-API-et, så denne ene tillatelsen avgjør hvert svar appen skriver. Se [Arbeid med OneUptime fra GitHub](/docs/ai/github-app).
@@ -91,19 +93,24 @@ OneUptime bruker to sett med hendelser, og de gjør ulike jobber.
 
 **Synkronisering av repositorier** — `installation` og `installation_repositories`. GitHub Apps mottar disse automatisk; de holder settet av tilkoblede repositorier i takt med hvor appen er installert.
 
-**Den interaktive appen** — disse må du abonnere på eksplisitt, og hver av dem gjør det mulig å gi appen oppgaver på en bestemt måte:
+**Den interaktive appen** — disse må du abonnere på eksplisitt, og hver av dem gjør noe bestemt mulig:
 
 | Hendelse | Hva den gjør mulig |
 | --- | --- |
+| **Check run** | å reparere en rettings pull request der CI-en feiler: OneUptime leser hva den mislykkede checken rapporterer, og pusher en retting til grenen til pull requesten, høyst to ganger. GitHub tilbyr bare denne hendelsen til en app med tillatelsen **Checks** |
+| **Check suite** | å lese CI-resultatet for en rettings pull request så snart CI-en er ferdig. GitHub tilbyr bare denne hendelsen til en app med tillatelsen **Checks** |
+| **Deployment status** | å registrere hver GitHub-utrulling som avsluttes (`success`, `failure`, `error` eller `inactive`), under [Utrullinger og endringer](/docs/telemetry/change-events). GitHub tilbyr bare denne hendelsen til en app med tillatelsen **Deployments** |
 | **Issue comment** | `@mention`-kommandoer i issues **og** i pull requests |
 | **Issues** | å tildele appen en issue, og repositoriets utløser-etikett |
 | **Pull request** | å be appen om en gjennomgang, og produksjonsgjennomganger av pull requests når de åpnes og endres |
 | **Pull request review** | en omtale skrevet i teksten til en innsendt gjennomgang |
 | **Pull request review comment** | en omtale i en innebygd kommentar i diffen |
+| **Release** | å registrere hver publiserte release under [Utrullinger og endringer](/docs/telemetry/change-events), med taggen, commiten og pull requestene den nevner |
+| **Workflow run** | å reparere en rettings pull request der GitHub Actions-workflowen feiler, ut fra loggene til de mislykkede jobbene. GitHub tilbyr bare denne hendelsen til en app med tillatelsen **Actions** |
 
 Hvis du ikke abonnerer på noen av disse, kobler GitHub-appen fortsatt til repositorier og åpner fortsatt rettingenes pull requests fra OneUptime — den svarer bare aldri på noe som skrives i GitHub. Det er den vanligste årsaken til «boten ignorerer meg». Se [Arbeid med OneUptime fra GitHub](/docs/ai/github-app) for hvilke kommandoer som finnes, og hvem som får gi dem.
 
-Andre hendelser (**Push**, **Workflow run**) bekreftes og ignoreres; å abonnere på dem slår ikke på varslinger eller CI/CD-automatisering.
+Andre hendelser, som **Push**, bekreftes og ignoreres; å abonnere på dem slår ikke på noe.
 
 ### Velg hvor appen kan installeres
 
@@ -189,7 +196,7 @@ Start tilkoblingen fra OneUptime, ikke fra appens side på GitHub: Lenken OneUpt
 
 **Når appen allerede er installert på kontoen**, for et annet prosjekt eller rett fra GitHub, blir den ikke koblet til av å installere den på nytt: GitHub åpner installasjonens innstillinger og sender deg aldri tilbake. Klikk i stedet på **Koble til en eksisterende installasjon** under **Koble til GitHub**. Du logger på GitHub, og OneUptime kobler til installasjonen GitHub-kontoen din administrerer. Administrerer den mer enn én, viser **Kode** dem: velg kontoen hvis repositorier prosjektet skal bruke.
 
-**Hvem som kan koble til.** Tilkoblingen importerer installasjonens repositorier til prosjektet og krever derfor tillatelse til å legge til koderepositorier: **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Innstillingsadministrator**, **Innstillingsmedlem**, eller et team med **Create Code Repository**. Et team som blokkerer tillatelsen, fjerner den. På OneUptime Cloud krever koderepositorier Growth-abonnementet eller høyere. For alle andre er kortet låst og sier hva som trengs. På GitHub må kontoen som installerer eller kobler til appen, administrere installasjonen: eieren av en personlig konto, eller noen med admin-tilgang til hvert repositorium installasjonen har tilgang til, slik en eier av organisasjonen har. Lesetilgang til ett av repositoriene er ikke nok.
+**Hvem som kan koble til.** Tilkoblingen importerer installasjonens repositorier til prosjektet og krever derfor tillatelse til å legge til koderepositorier: **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Innstillingsadministrator**, **Innstillingsmedlem**, **Kodeadministrator**, **Kodemedlem**, eller et team med **Create Code Repository**. Et team som blokkerer tillatelsen, fjerner den. På OneUptime Cloud krever koderepositorier Growth-abonnementet eller høyere. For alle andre er kortet låst og sier hva som trengs. På GitHub må kontoen som installerer eller kobler til appen, administrere installasjonen: eieren av en personlig konto, eller noen med admin-tilgang til hvert repositorium installasjonen har tilgang til, slik en eier av organisasjonen har. Lesetilgang til ett av repositoriene er ikke nok.
 
 **Fullfør innen 15 minutter, i samme nettleser.** Lenken virker én gang, i 15 minutter, i nettleseren som startet den. Når GitHub sender deg tilbake, kontrollerer OneUptime tillatelsen på nytt før den importerer noe.
 

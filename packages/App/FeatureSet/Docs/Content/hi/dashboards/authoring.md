@@ -37,13 +37,13 @@
 
 | श्रेणी | टेम्पलेट |
 | --- | --- |
-| निगरानी और APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| निगरानी और APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | घटना प्रतिक्रिया | Incident Dashboard, Alert Dashboard |
-| बुनियादी ढांचा | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| बुनियादी ढांचा | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **सुझाए गए** में Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard और Metrics Dashboard हैं। टेम्पलेट एक शुरुआती बिंदु है, कोई जुड़ाव नहीं: डैशबोर्ड बन जाने के बाद उसे अपनी मर्ज़ी से बदलें। बाद में टेम्पलेट उसे अपडेट नहीं करता।
 
-हर बुनियादी ढांचा टेम्पलेट अपने वेरिएबल के [संसाधन प्रकार](/docs/dashboards/variables#telemetry-attribute) के ज़रिए केवल अपनी तरह के संसाधन दिखाता है: बिना swarm वाले प्रोजेक्ट में Docker Swarm Dashboard बाकी सब के कंटेनर और लॉग दिखाने के बजाय खाली रहता है, और यह बताता भी है।
+हर बुनियादी ढांचा टेम्पलेट अपने वेरिएबल के [संसाधन प्रकार](/docs/dashboards/variables#telemetry-attribute) के ज़रिए केवल अपनी तरह के संसाधन दिखाता है: बिना swarm वाले प्रोजेक्ट में Docker Swarm Dashboard बाकी सब के कंटेनर और लॉग दिखाने के बजाय खाली रहता है, और यह बताता भी है। Active Directory Dashboard पर खातों, समूहों और नीतियों के बदलावों की सूची इसका अपवाद है: वह आपके पूरे प्रोजेक्ट के सुरक्षा इवेंट दिखाती है।
 
 ## संपादित करें और सहेजें
 
@@ -108,7 +108,7 @@ flowchart TB
 
 घटनाओं, अलर्ट, मॉनिटर और संसाधनों की सूचियाँ अपनी मौजूदा स्थिति दिखाती हैं, समय सीमा चाहे जो हो।
 
-समय सीमा के बगल में, ऑटो-रीफ़्रेश मेनू हर विजेट को हर 5 सेकंड, 10 सेकंड, 30 सेकंड, 1 मिनट, 5 मिनट या 15 मिनट पर फिर से पढ़ता है, और अगले रीफ़्रेश तक उलटी गिनती दिखाता है। जाँच-पड़ताल के दौरान इसे बंद रखें, ताकि दृश्य स्थिर रहे। डैशबोर्ड अपने डिफ़ॉल्ट ऑटो-रीफ़्रेश के साथ खुलता है: बंद, जब तक संपादन करने वाला कोई और अंतराल तय न करे।
+समय सीमा के बगल में, ऑटो-रीफ़्रेश मेनू हर विजेट को हर 5 सेकंड, 10 सेकंड, 30 सेकंड, 1 मिनट, 5 मिनट या 15 मिनट पर फिर से पढ़ता है, और अगले रीफ़्रेश तक उलटी गिनती दिखाता है। जो विजेट स्क्रॉल करके नज़र से बाहर चला गया है, वह तब फिर से पढ़ा जाता है जब आप वापस उस तक स्क्रॉल करते हैं। अगर पिछले रीफ़्रेश के सभी रीड अगले रीफ़्रेश तक वापस नहीं आए हैं, जैसे सर्वर धीमा होने पर, तो डैशबोर्ड सब कुछ दोबारा माँगने के बजाय वह रीफ़्रेश छोड़ देता है। जाँच-पड़ताल के दौरान इसे बंद रखें, ताकि दृश्य स्थिर रहे। डैशबोर्ड अपने डिफ़ॉल्ट ऑटो-रीफ़्रेश के साथ खुलता है: बंद, जब तक संपादन करने वाला कोई और अंतराल तय न करे।
 
 समय सीमा पिकर, वेरिएबल और ऑटो-रीफ़्रेश तभी दिखते हैं जब डैशबोर्ड में कोई विजेट हो।
 

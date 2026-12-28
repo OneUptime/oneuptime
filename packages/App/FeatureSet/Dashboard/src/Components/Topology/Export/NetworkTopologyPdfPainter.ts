@@ -308,6 +308,9 @@ function paintPath(
   }
   applyPaint(state, item.fill, item.stroke);
   state.join("round");
+  if (item.roundCaps) {
+    state.cap("round");
+  }
   for (const command of item.commands) {
     paintPathCommand(canvas, command);
   }

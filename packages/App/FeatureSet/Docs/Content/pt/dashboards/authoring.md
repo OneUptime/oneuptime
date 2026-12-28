@@ -37,13 +37,13 @@ Os modelos, pela categoria em que o seletor os lista:
 
 | Categoria | Modelos |
 | --- | --- |
-| Monitoramento e APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoramento e APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Resposta a incidentes | Incident Dashboard, Alert Dashboard |
-| Infraestrutura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infraestrutura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Recomendados** reúne Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard e Metrics Dashboard. Um modelo é um ponto de partida, não um vínculo: depois de criado o painel, mude-o como quiser. O modelo não o atualiza mais depois.
 
-Cada modelo de infraestrutura mostra apenas os recursos do seu próprio tipo, pelo [Tipo de recurso](/docs/dashboards/variables#telemetry-attribute) da sua variável: um Docker Swarm Dashboard em um projeto sem swarm fica vazio, e diz isso, em vez de mostrar os contêineres e os logs de todo o resto.
+Cada modelo de infraestrutura mostra apenas os recursos do seu próprio tipo, pelo [Tipo de recurso](/docs/dashboards/variables#telemetry-attribute) da sua variável: um Docker Swarm Dashboard em um projeto sem swarm fica vazio, e diz isso, em vez de mostrar os contêineres e os logs de todo o resto. A exceção, no Active Directory Dashboard, é a lista de alterações em contas, grupos e políticas: ela mostra os eventos de segurança do projeto inteiro.
 
 ## Editar e salvar
 
@@ -108,7 +108,7 @@ No modo de leitura, o seletor de intervalo de tempo da barra de ferramentas defi
 
 As listas de incidentes, alertas, monitores e recursos mostram o estado atual, seja qual for o intervalo de tempo.
 
-Ao lado do intervalo de tempo, o menu de atualização automática lê cada widget de novo a cada 5 segundos, 10 segundos, 30 segundos, 1 minuto, 5 minutos ou 15 minutos, com uma contagem regressiva até a próxima atualização. Deixe-a desligada enquanto investiga, para a visualização ficar parada. O painel abre com a sua atualização automática padrão: desligada, a menos que quem o edita defina outra.
+Ao lado do intervalo de tempo, o menu de atualização automática lê cada widget de novo a cada 5 segundos, 10 segundos, 30 segundos, 1 minuto, 5 minutos ou 15 minutos, com uma contagem regressiva até a próxima atualização. Um widget que saiu da vista ao rolar a página é lido de novo quando você volta até ele. Se as leituras da última atualização ainda não voltaram todas quando chega a próxima, como quando o servidor está lento, o painel pula essa atualização em vez de pedir tudo duas vezes. Deixe-a desligada enquanto investiga, para a visualização ficar parada. O painel abre com a sua atualização automática padrão: desligada, a menos que quem o edita defina outra.
 
 O seletor de intervalo de tempo, as variáveis e a atualização automática aparecem assim que o painel tem um widget.
 

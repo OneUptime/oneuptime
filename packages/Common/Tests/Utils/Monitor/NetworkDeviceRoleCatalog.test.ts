@@ -16,6 +16,7 @@ import {
   roleKeyForNode,
   stampForRoleKey,
 } from "../../../Utils/Monitor/NetworkDeviceRoleCatalog";
+import { NETWORK_DEVICE_ROLE_ICONS } from "../../../Types/NetworkDevice/NetworkDeviceRoleIcon";
 
 /*
  * This module is the ONLY place that turns a project's configured
@@ -39,6 +40,7 @@ const STAMP_FIELDS: ReadonlyArray<keyof TopologyNodeRoleStamp> = [
   "roleKey",
   "roleLabel",
   "roleShape",
+  "roleIcon",
   "isCoreLayerRole",
   "isSnmpWalkableRole",
 ];
@@ -91,6 +93,7 @@ const seededRoles: Array<TopologyDeviceRoleInput> =
         key: role.key,
         name: role.name,
         topologyShape: role.topologyShape,
+        topologyIcon: role.topologyIcon,
         isCoreLayer: role.isCoreLayer,
         isSnmpWalkable: role.isSnmpWalkable,
       };
@@ -304,7 +307,7 @@ describe("stampForRoleKey — an empty stamp is the fallback", () => {
     expect(stampForRoleKey("router", empty)).toEqual({});
   });
 
-  test("an empty stamp carries none of the six fields, not undefined ones", () => {
+  test("an empty stamp carries none of the seven fields, not undefined ones", () => {
     const stamp: TopologyNodeRoleStamp = stampForRoleKey("firewall", index);
 
     for (const field of STAMP_FIELDS) {
@@ -314,12 +317,13 @@ describe("stampForRoleKey — an empty stamp is the fallback", () => {
 });
 
 describe("stampForRoleKey — a field is stamped only when the row carries it", () => {
-  test("a fully configured row stamps all six fields", () => {
+  test("a fully configured row stamps all seven fields", () => {
     const index: Map<string, TopologyDeviceRoleInput> = buildDeviceRoleIndex([
       makeRole("router", {
         id: "role-id-1",
         name: "Edge Router",
         topologyShape: "hexagon",
+        topologyIcon: "router",
         isCoreLayer: true,
         isSnmpWalkable: true,
       }),
@@ -330,17 +334,18 @@ describe("stampForRoleKey — a field is stamped only when the row carries it", 
       roleKey: "router",
       roleLabel: "Edge Router",
       roleShape: "hexagon",
+      roleIcon: "router",
       isCoreLayerRole: true,
       isSnmpWalkableRole: true,
     });
   });
 
   /*
-   * The four fields the row says nothing about must stay ABSENT rather than
+   * The five fields the row says nothing about must stay ABSENT rather than
    * present-and-undefined, so the client falls back per field: the built-in
-   * shape, the built-in core set, the built-in SNMP-walkable set.
+   * shape, no icon, the built-in core set, the built-in SNMP-walkable set.
    */
-  test("a row with only a key and a name leaves the other four fields absent", () => {
+  test("a row with only a key and a name leaves the other five fields absent", () => {
     const index: Map<string, TopologyDeviceRoleInput> = buildDeviceRoleIndex([
       makeRole("router", { name: "Router" }),
     ]);
@@ -350,6 +355,7 @@ describe("stampForRoleKey — a field is stamped only when the row carries it", 
     expect(Object.keys(stamp).sort()).toEqual(["roleKey", "roleLabel"]);
     expect(stamp).not.toHaveProperty("roleId");
     expect(stamp).not.toHaveProperty("roleShape");
+    expect(stamp).not.toHaveProperty("roleIcon");
     expect(stamp).not.toHaveProperty("isCoreLayerRole");
     expect(stamp).not.toHaveProperty("isSnmpWalkableRole");
   });
@@ -497,6 +503,90 @@ describe("stampForRoleKey — topologyShape is validated, not trusted", () => {
   });
 });
 
+/*
+ * The icon (#12555) is checked like the shape: the service stores only the
+ * icons the map can draw, but a row written some other way, or an icon a
+ * later version took away, must reach no renderer that has no drawing for
+ * it. A role with no icon is drawn as its shape alone.
+ */
+describe("stampForRoleKey — topologyIcon is validated, not trusted", () => {
+  test("stamps each icon the map can draw", () => {
+    for (const icon of NETWORK_DEVICE_ROLE_ICONS) {
+      const index: Map<string, TopologyDeviceRoleInput> = buildDeviceRoleIndex([
+        makeRole("custom", { topologyIcon: icon }),
+      ]);
+
+      expect(stampForRoleKey("custom", index).roleIcon).toBe(icon);
+    }
+  });
+
+  test("stamps the key itself for an icon stored in another case or with padding", () => {
+    const index: Map<string, TopologyDeviceRoleInput> = buildDeviceRoleIndex([
+      makeRole("custom", { topologyIcon: "  Kiosk " }),
+    ]);
+
+    expect(stampForRoleKey("custom", index).roleIcon).toBe("kiosk");
+  });
+
+  test("drops an icon the map has no drawing for", () => {
+    for (const icon of [
+      "toaster",
+      "ip_phone",
+      "Point of sale",
+      "<svg onload=alert(1)>",
+      "https://example.com/icon.svg",
+    ]) {
+      const index: Map<string, TopologyDeviceRoleInput> = buildDeviceRoleIndex([
+        makeRole("custom", { topologyIcon: icon }),
+      ]);
+
+      expect(stampForRoleKey("custom", index)).not.toHaveProperty("roleIcon");
+    }
+  });
+
+  test("no icon - null, empty, blank or absent - stamps none", () => {
+    for (const icon of [null, undefined, "", "   "]) {
+      const index: Map<string, TopologyDeviceRoleInput> = buildDeviceRoleIndex([
+        makeRole("custom", { topologyIcon: icon }),
+      ]);
+
+      expect(stampForRoleKey("custom", index)).not.toHaveProperty("roleIcon");
+    }
+  });
+
+  test("a bad icon does not cost the row its shape, its label or its flags", () => {
+    const index: Map<string, TopologyDeviceRoleInput> = buildDeviceRoleIndex([
+      makeRole("posTerminal", {
+        name: "PoS Terminal",
+        topologyShape: "rect",
+        topologyIcon: "cash-drawer",
+        isCoreLayer: false,
+        isSnmpWalkable: false,
+      }),
+    ]);
+
+    expect(stampForRoleKey("posTerminal", index)).toEqual({
+      roleKey: "posTerminal",
+      roleLabel: "PoS Terminal",
+      roleShape: "rect",
+      isCoreLayerRole: false,
+      isSnmpWalkableRole: false,
+    });
+  });
+
+  test("an icon is stamped without a shape: the node draws it in the built-in shape", () => {
+    const index: Map<string, TopologyDeviceRoleInput> = buildDeviceRoleIndex([
+      makeRole("ups", { name: "UPS", topologyIcon: "ups" }),
+    ]);
+
+    expect(stampForRoleKey("ups", index)).toEqual({
+      roleKey: "ups",
+      roleLabel: "UPS",
+      roleIcon: "ups",
+    });
+  });
+});
+
 describe("stampForRoleKey — an explicit false is an answer", () => {
   /*
    * "This role is not core" and "this role says nothing about being core" are
@@ -604,12 +694,14 @@ describe("the eleven seeded defaults round-trip through the catalog", () => {
   const index: Map<string, TopologyDeviceRoleInput> =
     buildDeviceRoleIndex(seededRoles);
 
-  test("every default stamps its configured label, shape and layout flags", () => {
+  test("every default stamps its configured label, shape, icon and layout flags", () => {
     for (const role of DEFAULT_NETWORK_DEVICE_ROLES) {
       expect(stampForRoleKey(role.key, index)).toEqual({
         roleKey: role.key,
         roleLabel: role.name,
         roleShape: role.topologyShape,
+        // Host has no icon, and its stamp carries none.
+        ...(role.topologyIcon ? { roleIcon: role.topologyIcon } : {}),
         isCoreLayerRole: role.isCoreLayer,
         isSnmpWalkableRole: role.isSnmpWalkable,
       });
@@ -748,7 +840,7 @@ describe("applyRoleStamp", () => {
     ]);
   });
 
-  test("a full stamp copies all six fields onto the node", () => {
+  test("a full stamp copies all seven fields onto the node", () => {
     const node: NetworkTopologyNode = makeNode();
 
     applyRoleStamp(node, {
@@ -756,6 +848,7 @@ describe("applyRoleStamp", () => {
       roleKey: "router",
       roleLabel: "Edge Router",
       roleShape: "hexagon",
+      roleIcon: "router",
       isCoreLayerRole: true,
       isSnmpWalkableRole: true,
     });
@@ -764,8 +857,17 @@ describe("applyRoleStamp", () => {
     expect(node.roleKey).toBe("router");
     expect(node.roleLabel).toBe("Edge Router");
     expect(node.roleShape).toBe("hexagon");
+    expect(node.roleIcon).toBe("router");
     expect(node.isCoreLayerRole).toBe(true);
     expect(node.isSnmpWalkableRole).toBe(true);
+  });
+
+  test("a stamp without an icon leaves the node without one, rather than undefined", () => {
+    const node: NetworkTopologyNode = makeNode();
+
+    applyRoleStamp(node, { roleKey: "host", roleLabel: "Host" });
+
+    expect(node).not.toHaveProperty("roleIcon");
   });
 
   /*
@@ -959,7 +1061,7 @@ describe("the catalog end to end", () => {
 
   /*
    * And the same pass for a project with nothing configured: not one of the
-   * six fields appears, so every consumer downstream behaves exactly as it did
+   * seven fields appears, so every consumer downstream behaves exactly as it did
    * before device roles were configurable.
    */
   test("a project with no roles configured gets a node with no role fields at all", () => {

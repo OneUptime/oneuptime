@@ -185,11 +185,11 @@ OneUptime 122 टेम्पलेट देता है — 12 FlashArray क
 | Capacity Above 90% | क्षमता | गंभीर | `powerstore_cap_physical_used_percent`, `appliance_id` के अनुसार Max, पिछले 15 मिनट | > 90 — कोई अप्लायंस राइट ठुकराने के करीब है; ≤ 81 पर रिकवर |
 | High Read Latency | प्रदर्शन | चेतावनी | `powerstore_perf_avg_read_latency`, `appliance_id` के अनुसार Avg, पिछले 15 मिनट | > 5000 µs (5 ms); ≤ 4500 पर रिकवर |
 | High Write Latency | प्रदर्शन | चेतावनी | `powerstore_perf_avg_write_latency`, `appliance_id` के अनुसार Avg, पिछले 15 मिनट | > 5000 µs (5 ms); ≤ 4500 पर रिकवर |
-| Drive Failed | हार्डवेयर | गंभीर | `powerstore_hardware_Drive_state`, `name` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई ड्राइव खराब हो गई या निकाल दी गई; ≥ 1 पर रिकवर |
+| Drive Failed | हार्डवेयर | गंभीर | `powerstore_hardware_drive_state`, `name` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई ड्राइव खराब हो गई या निकाल दी गई; ≥ 1 पर रिकवर |
 | Node Unhealthy | हार्डवेयर | गंभीर | `powerstore_hardware_node_state`, `name` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई नोड Healthy नहीं है; ≥ 1 पर रिकवर |
-| Power Supply Unhealthy | हार्डवेयर | चेतावनी | `powerstore_hardware_Power_Supply_state`, `name` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई पावर सप्लाई खराब हो गई या उसकी पावर चली गई; ≥ 1 पर रिकवर |
-| Fan Unhealthy | हार्डवेयर | चेतावनी | `powerstore_hardware_Fan_state`, `name` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई फ़ैन खराब हो गया; ≥ 1 पर रिकवर |
-| Battery Unhealthy | हार्डवेयर | चेतावनी | `powerstore_hardware_Battery_state`, `name` के अनुसार Min, पिछले 10 मिनट | < 1 — किसी बैटरी बैकअप मॉड्यूल में खराबी आ गई; ≥ 1 पर रिकवर |
+| Power Supply Unhealthy | हार्डवेयर | चेतावनी | `powerstore_hardware_power_supply_state`, `name` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई पावर सप्लाई खराब हो गई या उसकी पावर चली गई; ≥ 1 पर रिकवर |
+| Fan Unhealthy | हार्डवेयर | चेतावनी | `powerstore_hardware_fan_state`, `name` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई फ़ैन खराब हो गया; ≥ 1 पर रिकवर |
+| Battery Unhealthy | हार्डवेयर | चेतावनी | `powerstore_hardware_battery_state`, `name` के अनुसार Min, पिछले 10 मिनट | < 1 — किसी बैटरी बैकअप मॉड्यूल में खराबी आ गई; ≥ 1 पर रिकवर |
 | Drive Wearing Out | हार्डवेयर | चेतावनी | `powerstore_wear_metrics_by_drive`, `name` के अनुसार Min, पिछले 15 मिनट | < 10 — किसी ड्राइव का 10% से कम एंड्योरेंस बचा है; ≥ 11 पर रिकवर |
 | NAS Server Not Started | फ़ाइल सिस्टम | चेतावनी | `powerstore_nas_server_operational_status`, `name` के अनुसार Max, पिछले 10 मिनट | < 1 — कोई NAS सर्वर रुका हुआ है या डिग्रेड है; ≥ 1 पर रिकवर |
 | Volume Not Ready | ऐरे स्वास्थ्य | चेतावनी | `powerstore_volume_state`, `name` के अनुसार Max, पिछले 15 मिनट | < 1 — कोई वॉल्यूम ऑफ़लाइन है; ≥ 1 पर रिकवर |
@@ -212,7 +212,7 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | टेम्पलेट | श्रेणी | गंभीरता | किस पर नज़र | कब ट्रिगर होता है |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | उपलब्धता | गंभीर | `netapp_cluster_new_status`, Count, पिछले 10 मिनट | पूरी विंडो में कोई डेटा नहीं — एजेंट या Harvest रुक गया, या क्लस्टर ने Harvest को जवाब देना बंद कर दिया; डेटा फिर से आने पर रिकवर |
-| Cluster Not Healthy | ऐरे स्वास्थ्य | चेतावनी | `netapp_cluster_new_status`, Max, पिछले 10 मिनट | < 1 — ONTAP क्लस्टर को स्वस्थ नहीं बताता; ≥ 1 पर रिकवर |
+| Cluster Not Healthy | ऐरे स्वास्थ्य | चेतावनी | `netapp_cluster_new_status`, Min, पिछले 10 मिनट | < 1 — ONTAP क्लस्टर को स्वस्थ नहीं बताता; ≥ 1 पर रिकवर |
 | System Health Alert | ऐरे स्वास्थ्य | चेतावनी | `netapp_health_support_alerts`, `name` के अनुसार Max, पिछले 5 मिनट | > 0 — ONTAP के सिस्टम स्वास्थ्य मॉनिटर ने एक अलर्ट उठाया (किसी शेल्फ़ तक का गायब पाथ, नोड की कनेक्टिविटी समस्या)। हर अलर्ट के लिए एक घटना; ONTAP के उसे क्लियर करने पर रिकवर |
 | Emergency EMS Event | ऐरे स्वास्थ्य | गंभीर | `netapp_ems_events` को `severity=emergency` पर फ़िल्टर, `message` के अनुसार Max, पिछले 1 घंटे, कोई भी रीडिंग | > 0 — ONTAP ने emergency स्तर का इवेंट लॉग किया। हर इवेंट के लिए एक घटना; बिना किसी और इवेंट के एक घंटा बीतने पर रिकवर |
 | Alert EMS Event | ऐरे स्वास्थ्य | गंभीर | `netapp_ems_events` को `severity=alert` पर फ़िल्टर, `message` के अनुसार Max, पिछले 1 घंटे, कोई भी रीडिंग | > 0 — ONTAP ने alert स्तर का इवेंट लॉग किया (कोई पंखा ख़राब हुआ); बिना किसी और इवेंट के एक घंटा बीतने पर रिकवर |
@@ -225,22 +225,22 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | High Read Latency | प्रदर्शन | चेतावनी | `netapp_cluster_read_latency`, Avg, पिछले 15 मिनट | > 10000 µs (10 ms); ≤ 9000 पर रिकवर |
 | High Write Latency | प्रदर्शन | चेतावनी | `netapp_cluster_write_latency`, Avg, पिछले 15 मिनट | > 10000 µs (10 ms); ≤ 9000 पर रिकवर |
 | Volume Latency Above 20 ms | प्रदर्शन | चेतावनी | `netapp_volume_read_latency`, `volume` और `svm` के अनुसार Avg, पिछले 15 मिनट | > 20000 µs; ≤ 18000 पर रिकवर |
-| Node Not Healthy | हार्डवेयर | गंभीर | `netapp_node_new_status`, `node` के अनुसार Max, पिछले 10 मिनट | < 1 — ONTAP नोड को स्वस्थ नहीं बताता; ≥ 1 पर रिकवर |
+| Node Not Healthy | हार्डवेयर | गंभीर | `netapp_node_new_status`, `node` के अनुसार Min, पिछले 10 मिनट | < 1 — ONTAP नोड को स्वस्थ नहीं बताता; ≥ 1 पर रिकवर |
 | Takeover Not Possible | हार्डवेयर | गंभीर | `netapp_health_ha_alerts`, `node` के अनुसार Max, पिछले 5 मिनट | > 0 — एक नोड अपने HA पार्टनर का काम नहीं संभाल सकता, इसलिए किसी विफलता से उस पार्टनर का स्टोरेज ऑफ़लाइन हो जाएगा; फिर से संभाल सकने पर रिकवर |
 | Disk Failed | हार्डवेयर | गंभीर | `netapp_health_disk_alerts` को `container_type=broken` पर फ़िल्टर, `disk` के अनुसार Max, पिछले 5 मिनट | > 0 — एक डिस्क ख़राब है; बदले जाने पर रिकवर |
 | Shelf Fault | हार्डवेयर | गंभीर | `netapp_health_shelf_alerts` को `severity=error` पर फ़िल्टर, `shelf` के अनुसार Max, पिछले 5 मिनट | > 0 — ONTAP किसी डिस्क शेल्फ़ पर त्रुटि बताता है (पावर सप्लाई, मॉड्यूल, पाथ); ONTAP के उसे क्लियर करने पर रिकवर |
 | Node Fan Failed | हार्डवेयर | चेतावनी | `netapp_node_failed_fan`, `node` के अनुसार Max, पिछले 10 मिनट | > 0 ख़राब पंखे; ≤ 0 पर रिकवर |
 | Node Power Supply Failed | हार्डवेयर | गंभीर | `netapp_node_failed_power`, `node` के अनुसार Max, पिछले 10 मिनट | > 0 ख़राब पावर सप्लाई; ≤ 0 पर रिकवर |
-| Shelf Power Supply Failed | हार्डवेयर | गंभीर | `netapp_shelf_psu_status`, `shelf` के अनुसार Max, पिछले 10 मिनट | < 1 — किसी शेल्फ़ की पावर सप्लाई सामान्य नहीं है; ≥ 1 पर रिकवर |
-| Shelf Fan Failed | हार्डवेयर | चेतावनी | `netapp_shelf_fan_status`, `shelf` के अनुसार Max, पिछले 10 मिनट | < 1 — किसी शेल्फ़ का पंखा सामान्य नहीं है; ≥ 1 पर रिकवर |
+| Shelf Power Supply Failed | हार्डवेयर | गंभीर | `netapp_shelf_psu_status`, `shelf` के अनुसार Min, पिछले 10 मिनट | < 1 — किसी शेल्फ़ की पावर सप्लाई सामान्य नहीं है; ≥ 1 पर रिकवर |
+| Shelf Fan Failed | हार्डवेयर | चेतावनी | `netapp_shelf_fan_status`, `shelf` के अनुसार Min, पिछले 10 मिनट | < 1 — किसी शेल्फ़ का पंखा सामान्य नहीं है; ≥ 1 पर रिकवर |
 | Ethernet Port Down | हार्डवेयर | चेतावनी | `netapp_health_network_ethernet_port_alerts`, `port` और `node` के अनुसार Max, पिछले 5 मिनट | > 0 — एक सक्षम Ethernet पोर्ट बंद है; उसका लिंक फिर से चालू होने पर रिकवर |
 | FC Port Link Failures | हार्डवेयर | चेतावनी | `netapp_fcp_link_failure`, `port` और `node` के अनुसार Max, पिछले 15 मिनट | > 0 — विंडो के दौरान किसी Fibre Channel पोर्ट का लिंक विफल हुआ; ≤ 0 पर रिकवर |
 | SnapMirror Behind Schedule | रेप्लिकेशन | चेतावनी | `netapp_snapmirror_lag_time` को `netapp_snapmirror_schedule_seconds` से भाग देकर, `destination_location` के अनुसार Max, पिछले 15 मिनट | > 1.5 — कोई संबंध अपने शेड्यूल के डेढ़ अंतराल से ज़्यादा पीछे है (घंटे भर वाले शेड्यूल पर 90 मिनट); ≤ 1.35 पर रिकवर |
 | SnapMirror Relationship Unhealthy | रेप्लिकेशन | गंभीर | `netapp_snapmirror_labels` को `healthy=false` पर फ़िल्टर, `destination_location` के अनुसार Max, पिछले 5 मिनट | > 0 — ONTAP संबंध को अस्वस्थ बताता है, कारण उसके `unhealthy_reason` लेबल में; ONTAP के उसे स्वस्थ बताने पर रिकवर |
 | SnapMirror Lag Above 1 Day | रेप्लिकेशन | चेतावनी | `netapp_snapmirror_lag_time`, `destination_location` के अनुसार Max, पिछले 15 मिनट | > 86400 s, उसका शेड्यूल जो भी हो; ≤ 77760 पर रिकवर |
-| Aggregate Offline | उपलब्धता | गंभीर | `netapp_aggr_new_status`, `aggr` के अनुसार Max, पिछले 10 मिनट | < 1 — कोई एग्रीगेट ऑनलाइन नहीं है, इसलिए उसके किसी भी वॉल्यूम तक नहीं पहुँचा जा सकता; ≥ 1 पर रिकवर |
-| Volume Offline | उपलब्धता | चेतावनी | `netapp_volume_new_status`, `volume` और `svm` के अनुसार Max, पिछले 10 मिनट | < 1 — कोई वॉल्यूम ऑनलाइन नहीं है; ≥ 1 पर रिकवर |
-| LUN Offline | उपलब्धता | गंभीर | `netapp_lun_new_status`, `lun`, `volume` और `svm` के अनुसार Max, पिछले 10 मिनट | < 1 — कोई LUN ऑनलाइन नहीं है, और उसके होस्ट वह डिस्क खो चुके हैं; ≥ 1 पर रिकवर |
+| Aggregate Offline | उपलब्धता | गंभीर | `netapp_aggr_new_status`, `aggr` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई एग्रीगेट ऑनलाइन नहीं है, इसलिए उसके किसी भी वॉल्यूम तक नहीं पहुँचा जा सकता; ≥ 1 पर रिकवर |
+| Volume Offline | उपलब्धता | चेतावनी | `netapp_volume_new_status`, `volume` और `svm` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई वॉल्यूम ऑनलाइन नहीं है; ≥ 1 पर रिकवर |
+| LUN Offline | उपलब्धता | गंभीर | `netapp_lun_new_status`, `lun`, `volume` और `svm` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई LUN ऑनलाइन नहीं है, और उसके होस्ट वह डिस्क खो चुके हैं; ≥ 1 पर रिकवर |
 | SVM Stopped | उपलब्धता | चेतावनी | `netapp_svm_labels` को `state=stopped` और `type=data` पर फ़िल्टर, `svm` के अनुसार Max, पिछले 10 मिनट | > 0 — कोई डेटा SVM रुका हुआ है; फिर से चलने पर रिकवर। ONTAP जिन SVM को अपने लिए रखता है, उन पर कभी नज़र नहीं रखी जाती |
 
 ### PowerMax
@@ -276,7 +276,7 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | Capacity Above 80% | क्षमता | चेतावनी | `powerscale_ifs_used_percent`, Max, पिछले 15 मिनट | > 80, वर्चुअल हॉट स्पेयर के लिए रखी गई जगह गिनकर; ≤ 72 पर रिकवर |
 | Capacity Above 90% | क्षमता | गंभीर | `powerscale_ifs_used_percent`, Max, पिछले 5 मिनट | > 90 — क्लस्टर राइट अस्वीकार करने के करीब है; ≤ 81 पर रिकवर |
 | Quota Near Its Limit | क्षमता | चेतावनी | `powerscale_quota_used_percent`, `quota` के अनुसार Max, पिछले 15 मिनट | उसकी हार्ड सीमा का > 90, या हार्ड सीमा न होने पर उसकी सॉफ़्ट सीमा का। हर कोटा के लिए एक घटना; ≤ 81 पर रिकवर |
-| Quota Full | क्षमता | गंभीर | `powerscale_quota_used_percent`, `quota` के अनुसार Max, पिछले 5 मिनट | ≥ 100 — हार्ड सीमा पर कोटा के पाथ के नीचे राइट विफल होती हैं। हर कोटा के लिए एक घटना; < 90 पर रिकवर |
+| Quota Full | क्षमता | गंभीर | `powerscale_quota_used_percent`, `quota` के अनुसार Max, पिछले 15 मिनट | ≥ 100 — हार्ड सीमा पर कोटा के पाथ के नीचे राइट विफल होती हैं। हर कोटा के लिए एक घटना; < 90 पर रिकवर |
 | High Protocol Latency | प्रदर्शन | चेतावनी | `powerscale_protocol_latency_microseconds`, `protocol` के अनुसार Max, पिछले 10 मिनट | सबसे धीमे नोड पर > 20000 µs (20 ms)। हर प्रोटोकॉल के लिए एक घटना; ≤ 18000 पर रिकवर |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `powerstore_volume_state` | — | PowerStore | `count` | जब तक वॉल्यूम Ready है तब तक 1, जब तक वह Initializing, Offline है या नष्ट किया जा रहा है तब तक 0। जिस वॉल्यूम तक होस्ट नहीं पहुँच पा रहे, उसे ढूँढ़ने के लिए name के अनुसार समूहित करें। |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | होस्ट को दिखने वाला हर वॉल्यूम का आकार, बाइट में। |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | होस्ट द्वारा हर वॉल्यूम में लिखा गया डेटा बाइट में, डीडुप्लिकेशन और कम्प्रेशन से पहले। |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | हर वॉल्यूम की औसत रीड लेटेंसी माइक्रोसेकंड में। धीमा वॉल्यूम ढूँढ़ने के लिए volume_id के अनुसार समूहित करें, जिसमें वॉल्यूम का नाम होता है। |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | हर वॉल्यूम की औसत राइट लेटेंसी माइक्रोसेकंड में। |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | हर वॉल्यूम के प्रति सेकंड रीड ऑपरेशन। |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | हर वॉल्यूम के प्रति सेकंड राइट ऑपरेशन। |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | हर वॉल्यूम से प्रति सेकंड पढ़े गए बाइट। |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | हर वॉल्यूम में प्रति सेकंड लिखे गए बाइट। |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | हर वॉल्यूम की औसत रीड लेटेंसी माइक्रोसेकंड में। धीमा वॉल्यूम ढूँढ़ने के लिए volume_id के अनुसार समूहित करें, जिसमें वॉल्यूम का नाम होता है। |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | हर वॉल्यूम की औसत राइट लेटेंसी माइक्रोसेकंड में। |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | हर वॉल्यूम के प्रति सेकंड रीड ऑपरेशन। |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | हर वॉल्यूम के प्रति सेकंड राइट ऑपरेशन। |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | हर वॉल्यूम से प्रति सेकंड पढ़े गए बाइट। |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | हर वॉल्यूम में प्रति सेकंड लिखे गए बाइट। |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | हर वॉल्यूम समूह के वॉल्यूम को प्रावधानित क्षमता, बाइट में। name के अनुसार समूहित करें। |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | होस्ट द्वारा हर वॉल्यूम समूह के वॉल्यूम में लिखा गया डेटा बाइट में, डीडुप्लिकेशन और कम्प्रेशन से पहले। |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | हर वॉल्यूम समूह के वॉल्यूम पर औसत रीड लेटेंसी, माइक्रोसेकंड में। volume_group_id के अनुसार समूहित करें, जिसमें समूह का नाम होता है। |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | हर वॉल्यूम समूह के वॉल्यूम पर औसत राइट लेटेंसी, माइक्रोसेकंड में। |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | हर वॉल्यूम समूह के वॉल्यूम पर प्रति सेकंड रीड और राइट ऑपरेशन। |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | हर वॉल्यूम समूह के वॉल्यूम पर औसत रीड लेटेंसी, माइक्रोसेकंड में। volume_group_id के अनुसार समूहित करें, जिसमें समूह का नाम होता है। |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | हर वॉल्यूम समूह के वॉल्यूम पर औसत राइट लेटेंसी, माइक्रोसेकंड में। |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | हर वॉल्यूम समूह के वॉल्यूम पर प्रति सेकंड रीड और राइट ऑपरेशन। |
 | `netapp_svm_new_status` | — | ONTAP | — | जब तक SVM चल रहा है तब तक 1 — `svm` से समूहित करें |
 | `netapp_svm_labels` | `state=stopped`, `type=data` | ONTAP | — | हर रुके हुए डेटा SVM के लिए एक सीरीज़ |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | हर वॉल्यूम की जगह का उपयोग में हिस्सा, जैसा `volume show` बताता है — `volume` और `svm` से समूहित करें |
@@ -624,22 +624,22 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | हर Ethernet और Fibre Channel इंटरफ़ेस पर प्रति सेकंड त्रुटियाँ — लगातार त्रुटियों का मतलब आमतौर पर खराब केबल, ऑप्टिक या स्विच पोर्ट है |
 | `purefb_hardware_health` | — | FlashBlade | — | हर हार्डवेयर कंपोनेंट (ब्लेड, फ़ैब्रिक मॉड्यूल, पावर सप्लाई, पंखे, ...) का स्वास्थ्य: 1 = स्वस्थ, 2 = अप्रयुक्त, 0 = अस्वस्थ। `name` के अनुसार न्यूनतम लें |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | जब तक किसी अप्लायंस का नोड Healthy है तब तक 1, किसी भी दूसरी स्थिति में 0, जिसका नाम उसका state लेबल बताता है (Failed, Disconnected, Initializing...)। name और appliance_id के अनुसार समूहित करें। |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | जब तक ड्राइव Healthy है तब तक 1, जब वह खराब हो गई हो, निकाल दी गई हो या तैयार न हो तब 0। हर ड्राइव के लिए एक घटना शुरू करने के लिए name के अनुसार समूहित करें। |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | जब तक ड्राइव Healthy है तब तक 1, जब वह खराब हो गई हो, निकाल दी गई हो या तैयार न हो तब 0। हर ड्राइव के लिए एक घटना शुरू करने के लिए name के अनुसार समूहित करें। |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | हर ड्राइव के राइट एंड्योरेंस का बचा हिस्सा, प्रतिशत में। 0 के पास की ड्राइव अपने जीवनकाल के अंत के करीब है: उसे बदलने की योजना बनाएँ। |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | जब तक नोड का फ़ैन मॉड्यूल Healthy है तब तक 1, जब वह खराब हो गया हो या निकाल दिया गया हो तब 0। |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | जब तक नोड की पावर सप्लाई Healthy है तब तक 1, जब वह खराब हो गई हो, इनपुट पावर खो चुकी हो या डिस्कनेक्ट हो गई हो तब 0। |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | जब तक नोड का बैटरी बैकअप मॉड्यूल Healthy है तब तक 1, जब उसमें खराबी आ गई हो या वह डिस्कनेक्ट हो गया हो तब 0। |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | जब तक नोड का फ़ैन मॉड्यूल Healthy है तब तक 1, जब वह खराब हो गया हो या निकाल दिया गया हो तब 0। |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | जब तक नोड की पावर सप्लाई Healthy है तब तक 1, जब वह खराब हो गई हो, इनपुट पावर खो चुकी हो या डिस्कनेक्ट हो गई हो तब 0। |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | जब तक नोड का बैटरी बैकअप मॉड्यूल Healthy है तब तक 1, जब उसमें खराबी आ गई हो या वह डिस्कनेक्ट हो गया हो तब 0। |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | जब तक Fibre Channel पोर्ट का लिंक अप है तब तक 1, जब तक वह डाउन है तब तक 0; जिस पोर्ट में कोई केबल नहीं लगी, वह हमेशा डाउन रहता है। fc_port_id के अनुसार समूहित करें, जिसमें पोर्ट का नाम होता है। |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | जब तक Ethernet पोर्ट का लिंक अप है तब तक 1, जब तक वह डाउन है तब तक 0। eth_port_id के अनुसार समूहित करें, जिसमें पोर्ट का नाम होता है। |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | हर Fibre Channel पोर्ट से होकर रीड की औसत लेटेंसी, माइक्रोसेकंड में। |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | हर Fibre Channel पोर्ट से होकर राइट की औसत लेटेंसी, माइक्रोसेकंड में। |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | हर Fibre Channel पोर्ट से होकर प्रति सेकंड रीड और राइट ऑपरेशन। |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | हर Fibre Channel पोर्ट से होकर प्रति सेकंड पढ़े और लिखे गए बाइट। |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | हर Fibre Channel पोर्ट पर प्रति सेकंड प्राप्त अमान्य CRC वाले फ़्रेम। लगातार त्रुटियों का मतलब आमतौर पर खराब केबल, ऑप्टिक या स्विच पोर्ट होता है। |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | हर Fibre Channel पोर्ट पर प्रति सेकंड लिंक विफलताएँ। कोई भी हो तो पोर्ट की केबल, ऑप्टिक और स्विच देखना उचित है। |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | हर Ethernet पोर्ट पर प्रति सेकंड प्राप्त बाइट। |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | हर Ethernet पोर्ट पर प्रति सेकंड भेजे गए बाइट। |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | हर Ethernet पोर्ट पर प्रति सेकंड CRC त्रुटि के साथ प्राप्त पैकेट। लगातार त्रुटियों का मतलब आमतौर पर खराब केबल, ऑप्टिक या स्विच पोर्ट होता है। |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | हर Fibre Channel पोर्ट से होकर रीड की औसत लेटेंसी, माइक्रोसेकंड में। |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | हर Fibre Channel पोर्ट से होकर राइट की औसत लेटेंसी, माइक्रोसेकंड में। |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | हर Fibre Channel पोर्ट से होकर प्रति सेकंड रीड और राइट ऑपरेशन। |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | हर Fibre Channel पोर्ट से होकर प्रति सेकंड पढ़े और लिखे गए बाइट। |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | हर Fibre Channel पोर्ट पर प्रति सेकंड प्राप्त अमान्य CRC वाले फ़्रेम। लगातार त्रुटियों का मतलब आमतौर पर खराब केबल, ऑप्टिक या स्विच पोर्ट होता है। |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | हर Fibre Channel पोर्ट पर प्रति सेकंड लिंक विफलताएँ। कोई भी हो तो पोर्ट की केबल, ऑप्टिक और स्विच देखना उचित है। |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | हर Ethernet पोर्ट पर प्रति सेकंड प्राप्त बाइट। |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | हर Ethernet पोर्ट पर प्रति सेकंड भेजे गए बाइट। |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | हर Ethernet पोर्ट पर प्रति सेकंड CRC त्रुटि के साथ प्राप्त पैकेट। लगातार त्रुटियों का मतलब आमतौर पर खराब केबल, ऑप्टिक या स्विच पोर्ट होता है। |
 | `netapp_node_new_status` | — | ONTAP | — | जब तक ONTAP नोड को स्वस्थ बताता है तब तक 1 — `node` से समूहित करें |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | हर नोड के प्रोसेसर कितने व्यस्त हैं |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | हर नोड के ख़राब पंखे |
@@ -707,16 +707,16 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | हर फ़ाइल सिस्टम की उपयोग की गई भौतिक जगह |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | हर फ़ाइल सिस्टम के प्रोविज़न किए गए आकार का अभी भी खाली हिस्सा, 0 से 1 — 0 के पास वह अपना कोटा भरने वाला है |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | जब तक NAS सर्वर Started है तब तक 1, जब तक वह Stopped, Starting, Stopping, फ़ेलओवर हो चुका या Degraded (अपने बैकअप नोड के बिना चल रहा) है तब तक 0। name के अनुसार समूहित करें। |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | हर NAS सर्वर द्वारा दिए गए रीड की औसत लेटेंसी, माइक्रोसेकंड में। nas_id के अनुसार समूहित करें, जिसमें सर्वर का नाम होता है। |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | हर NAS सर्वर द्वारा दिए गए राइट की औसत लेटेंसी, माइक्रोसेकंड में। |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | हर NAS सर्वर द्वारा दिए गए प्रति सेकंड रीड और राइट ऑपरेशन। |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | हर NAS सर्वर द्वारा दिए गए रीड की औसत लेटेंसी, माइक्रोसेकंड में। nas_id के अनुसार समूहित करें, जिसमें सर्वर का नाम होता है। |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | हर NAS सर्वर द्वारा दिए गए राइट की औसत लेटेंसी, माइक्रोसेकंड में। |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | हर NAS सर्वर द्वारा दिए गए प्रति सेकंड रीड और राइट ऑपरेशन। |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | हर फ़ाइल सिस्टम के आकार का उपयोग में हिस्सा, प्रतिशत में: उसका लॉजिकल उपयोग भाग उसका प्रावधानित आकार। name के अनुसार समूहित करें। |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | क्लाइंट को दिखने वाला हर फ़ाइल सिस्टम का आकार, बाइट में। |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | क्लाइंट द्वारा हर फ़ाइल सिस्टम में लिखा गया डेटा, बाइट में। |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | हर फ़ाइल सिस्टम से रीड की औसत लेटेंसी, माइक्रोसेकंड में। name के अनुसार समूहित करें। |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | हर फ़ाइल सिस्टम पर राइट की औसत लेटेंसी, माइक्रोसेकंड में। |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | हर फ़ाइल सिस्टम के प्रति सेकंड रीड ऑपरेशन। |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | हर फ़ाइल सिस्टम के प्रति सेकंड राइट ऑपरेशन। |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | हर फ़ाइल सिस्टम से रीड की औसत लेटेंसी, माइक्रोसेकंड में। name के अनुसार समूहित करें। |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | हर फ़ाइल सिस्टम पर राइट की औसत लेटेंसी, माइक्रोसेकंड में। |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | हर फ़ाइल सिस्टम के प्रति सेकंड रीड ऑपरेशन। |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | हर फ़ाइल सिस्टम के प्रति सेकंड राइट ऑपरेशन। |
 
 ### बकेट
 
@@ -759,7 +759,7 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | 2 | जाँचें कि _मॉनिटर का नाम_ ऑनलाइन है या नहीं | पहली क्वेरी में डेटा है | मॉनिटर को **कार्यरत** चिह्नित करता है। |
 
 > [!IMPORTANT]
-> `0` का मान भी डेटा है, इसलिए जो मेट्रिक अक्सर शून्य रहता है, जैसे रीस्टार्ट या त्रुटियाँ, वह मॉनिटर को ऑफ़लाइन नहीं करता। किसी मान पर अलर्ट के लिए किसी टेम्पलेट से शुरू करें या थ्रेशोल्ड वाला मानदंड जोड़ें। जब कोई डेटा आता ही नहीं और कोई मानदंड मेल नहीं खाता, तो मॉनिटर अपनी स्थिति बनाए रखता है और खुली घटनाएँ खुली रहती हैं: चुप्पी सुधार नहीं है। वह समय जब OneUptime स्वयं डेटा प्राप्त नहीं कर रहा था, कभी भी डेटा की कमी नहीं माना जाता: जिस जाँच की विंडो में वह समय हो, वह प्रतीक्षा करती है, जैसा कि [जब OneUptime डेटा प्राप्त नहीं कर रहा हो](/docs/monitor/when-oneuptime-is-not-receiving) बताता है।
+> `0` का मान भी डेटा है, इसलिए जो मेट्रिक अक्सर शून्य रहता है, जैसे रीस्टार्ट या त्रुटियाँ, वह मॉनिटर को ऑफ़लाइन नहीं करता। किसी मान पर अलर्ट के लिए किसी टेम्पलेट से शुरू करें या थ्रेशोल्ड वाला मानदंड जोड़ें। जब कोई डेटा आता ही नहीं और कोई मानदंड मेल नहीं खाता, तो मॉनिटर अपनी स्थिति बनाए रखता है और खुली घटनाएँ खुली रहती हैं: चुप्पी सुधार नहीं है। यही उस एक संसाधन पर भी लागू है जो दूसरों के रिपोर्ट करते रहने पर चुप हो जाता है, जब तक वह फिर से रिपोर्ट न करे, संग्रहीत न किया जाए या 24 घंटे चुप न रह चुका हो। वह समय जब OneUptime स्वयं डेटा प्राप्त नहीं कर रहा था, कभी भी डेटा की कमी नहीं माना जाता: जिस जाँच की विंडो में वह समय हो, वह प्रतीक्षा करती है, जैसा कि [जब OneUptime डेटा प्राप्त नहीं कर रहा हो](/docs/monitor/when-oneuptime-is-not-receiving) बताता है।
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` ऐरे का `storage.array.name` है - वह `STORAGE_ARRAY_NAME` जिसके साथ एजेंट शुरू किया गया था - न कि उसकी OneUptime ID। `storageSystem` `purestorage.flasharray`, `purestorage.flashblade` या `netapp.ontap` है। यह तय करता है कि फ़ॉर्म कौन सा कैटलॉग और टेम्पलेट दिखाता है, और वॉल्यूम या हार्डवेयर फ़िल्टर कौन सा लेबल पढ़ता है।
+`arrayIdentifier` ऐरे का `storage.array.name` है - वह `STORAGE_ARRAY_NAME` जिसके साथ एजेंट शुरू किया गया था - न कि उसकी OneUptime ID। `storageSystem` `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` या `hpe.nimble` है। यह तय करता है कि फ़ॉर्म कौन सा कैटलॉग और टेम्पलेट दिखाता है, और वॉल्यूम या हार्डवेयर फ़िल्टर कौन सा लेबल पढ़ता है।
 
 ## समस्या निवारण
 

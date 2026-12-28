@@ -31,6 +31,7 @@ describe("isValidCronExpression", () => {
     "15,45 * * * *",
     "5/15 * * * *",
     "0 0 1 jan,jul *",
+    "0 0 1 April *",
     "0 12 * * mon-fri",
     "0 0 * * 7",
     "0 */5 * * * *",
@@ -57,6 +58,9 @@ describe("isValidCronExpression", () => {
     "1,,2 * * * *",
     "*/5/2 * * * *",
     "1-2-3 * * * *",
+    // One Friday of a month, not every one.
+    "0 9 * * FRIL",
+    "0 9 * * FRI#2",
     "/5 * * * *",
     "0 0 * foo *",
     "0 0 L * *",

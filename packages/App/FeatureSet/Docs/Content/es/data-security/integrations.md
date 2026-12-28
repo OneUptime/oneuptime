@@ -5,7 +5,7 @@ Seguridad de datos no tiene un sistema de avisos ni una cola de seguridad propio
 :::cards
 - [Operaciones de seguridad](#operaciones-de-seguridad): Un caso de seguridad por cada almacén con un problema crítico.
 - [¿Fue una brecha de datos?](#fue-una-brecha-de-datos): Cada exposición crítica, evaluada: cuánto tiempo, quién podía leer los datos, de quién eran y las leyes sobre brechas de datos que pueden aplicarse.
-- [Alertas y guardia](#alertas-y-guardia): Avisa a quien esté de guardia cuando se abre un problema crítico.
+- [Alertas y guardia](#alertas-y-guardia): Avisa a quien esté de guardia cuando un problema se abre como crítico o pasa a serlo.
 - [Incidentes](#incidentes): Declara un incidente para una brecha de seguridad que deba gestionar tu proceso de incidentes.
 - [Propietarios](#propietarios): Analiza un problema, abre una pull request que lo corrija, o pregunta a Preguntar a la IA sobre tus datos y deja que actúe, con tu aprobación.
 - [OneUptime AI](#oneuptime-ai): Explica un problema, abre una pull request que lo corrige o consulta tus datos con Preguntar a la IA.
@@ -14,9 +14,10 @@ Seguridad de datos no tiene un sistema de avisos ni una cola de seguridad propio
 
 ## Cómo funciona
 
-```mermaid title="Qué sigue a un problema nuevo"
+```mermaid title="Qué sigue a un problema"
 flowchart TB
     issue["Se abre un<br/>problema,<br/>o se vuelve<br/>a abrir"] --> critical{"¿Es crítico?"}
+    worse["Un problema<br/>abierto pasa<br/>a ser crítico"] --> critical
     critical -->|"Sí"| soc["Un caso de<br/>seguridad<br/>sobre el almacén"]
     critical -->|"Sí, con las<br/>alertas activadas"| alert["Una alerta<br/>que avisa<br/>a quien esté<br/>de guardia"]
     critical -->|"Sí, con los<br/>incidentes activados"| incident["Un incidente<br/>gestionado<br/>por tu proceso"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Workflows que<br/>vigilan los<br/>problemas"]
 ```
 
-Cada una de estas acciones se ejecuta cuando una evaluación abre un problema, o lo vuelve a abrir. Cada una se hace en la medida de lo posible: el problema ya está abierto y en su cronología, así que una integración que falla se registra y se omite, y nunca se reintenta hasta crear un segundo caso o un segundo aviso. Lo que hizo cada una se escribe en la **Cronología** del problema, y la página del problema enlaza al caso, a la alerta y al incidente que originó.
+Cada una de estas acciones se ejecuta cuando una evaluación abre un problema, o lo vuelve a abrir, y ninguna espera a que se comprueben los demás almacenes del proyecto. Un problema abierto que pasa a ser crítico, como el de un bucket público en el que un escaneo encuentra después números de tarjeta, inicia en ese momento su caso, su alerta y su incidente. Lo que un problema inicia se escribe junto con el problema: si justo entonces la base de datos no responde o el servidor se reinicia, OneUptime lo vuelve a intentar durante un cuarto de hora. El caso, la alerta, el incidente y el correo llegan una vez cada vez que se abre el problema, y no una segunda vez porque alguien haya resuelto o eliminado alguno entretanto, ni porque el problema haya sido menos grave durante un tiempo. La alerta de un problema que se cierra se resuelve de la misma manera. Lo que hizo cada una, y lo que no se pudo hacer, se escribe en la **Cronología** del problema, y la página del problema enlaza al caso, a la alerta y al incidente que originó.
 
 | Ajuste | Por defecto | Qué hace |
 | --- | --- | --- |
@@ -46,6 +47,8 @@ Cada almacén es una entidad propia en Operaciones de seguridad, del tipo **Alma
 A partir de ahí, el caso se gestiona como cualquier otro: se asigna, se anota, se cierra y los playbooks del proyecto responden a él. Las detecciones del almacén cuentan para su riesgo en [Riesgo de entidades](/docs/telemetry/security-entity-risk), como las de cualquier entidad. Consulta [Casos de seguridad y playbooks](/docs/telemetry/security-cases).
 
 Cualquier caso de seguridad, lo haya abierto lo que lo haya abierto, muestra los datos en riesgo en su **Impacto**: los almacenes con datos sensibles de los que trata el caso, y cada almacén al que pueden llegar sus usuarios y roles, el más sensible primero, con lo que contiene cada uno, cuántos registros aproximadamente, lo expuesto que está y cuántas identidades pueden llegar a él. Una sesión de rol asumido que nombra el caso cuenta como su rol, y una dirección de correo como los usuarios de la nube a los que pertenece. Se lee con los propios permisos del lector, así que un rol que no puede leer Seguridad de datos ve que esa parte queda fuera.
+
+Los cambios en tus almacenes más sensibles llegan a Operaciones de seguridad como [eventos de seguridad](/docs/telemetry/security-events). Cuando el registro de actividad de una cuenta de AWS conectada muestra un cambio en quién puede acceder a un almacén con datos de nivel **Restringido** o **Confidencial**, en su protección o en sus instantáneas, el cambio se convierte en un evento: qué se hizo, en qué almacén, cómo de sensible es, cuándo y quién lo hizo, y si fue el propio OneUptime. Cuatro reglas ya preparadas, en **Seguridad de datos** dentro de la **Biblioteca de reglas**, encuentran los cambios ante los que hay que actuar: un bucket que se hizo público, una instantánea de base de datos que se compartió, una base de datos que se exportó y la desactivación del cifrado, del control de versiones o del registro de accesos de un bucket.
 
 ## ¿Fue una brecha de datos?
 
@@ -81,7 +84,7 @@ Seguridad de datos nunca resuelve un incidente, ni siquiera cuando su problema s
 
 Los propietarios de un almacén son personas y equipos, en la página **Propietarios** del almacén. Son a quienes va dirigido un problema: reciben el correo, y **Este almacén sensible no tiene propietario** falla en un almacén sensible que no tiene ninguno.
 
-Con **Notificar a los propietarios** activado, cada evaluación que abre problemas en un almacén envía a sus propietarios un solo correo (a las personas propietarias y a los miembros de los equipos propietarios, hasta 50) titulado con el número de problemas nuevos del almacén, como «Data Security: 2 new issues on orders-db». Enumera la gravedad y el título de cada problema nuevo y la sensibilidad del almacén, y enlaza al almacén. Nunca lleva una muestra.
+Con **Notificar a los propietarios** activado, cada evaluación que abre problemas en un almacén envía a sus propietarios un solo correo (a las personas propietarias y a los miembros de los equipos propietarios, hasta 50) titulado con el número de problemas nuevos del almacén, como «Data Security: 2 new issues on orders-db». Enumera la gravedad y el título de cada problema nuevo y la sensibilidad del almacén, y enlaza al almacén. Nunca lleva una muestra. La **Cronología** del problema indica a cuántos de los propietarios se envió el correo.
 
 Mientras OneUptime AI trabaja por su cuenta en los problemas nuevos, el correo espera su análisis, hasta 10 minutos, y da a cada problema analizado dos líneas más: su veredicto y por qué, y el camino más corto hacia la corrección. Cada propietario recibe las líneas que puede leer: un propietario que no puede leer el problema no recibe ninguna, y se omite una línea que se basa en algo que no puede leer.
 
@@ -107,6 +110,9 @@ Un almacén sin propietarios puede recibirlos de la IA de OneUptime. Lee lo que 
 - **Problema de seguridad de datos → Al crear** se ejecuta cuando un problema se abre por primera vez. Lee su gravedad en un bloque **Si / Si no**, y publica los críticos en un canal o abre un ticket en tu gestor de incidencias.
 - **Problema de seguridad de datos → Al actualizar**, con **Campos que vigilar** en su estado, se ejecuta cuando un problema se resuelve, se acepta o se vuelve a abrir.
 - **Almacén de datos → Al crear** se ejecuta cuando el descubrimiento encuentra un almacén, por ejemplo para avisar a un equipo de cada bucket nuevo.
+- **Almacén de datos → Al actualizar**, con **Exposición** y **Sensibilidad** en **Campos que vigilar**, se ejecuta cuando OneUptime descubre que un almacén ahora es público, o que contiene datos más sensibles que antes. Vigila **Archivado** para saber que un almacén ha desaparecido de tu nube, o que ha vuelto.
+
+OneUptime revisa cada almacén una y otra vez. Lo que cambia en cada pasada inicia solo un workflow que vigila justo ese campo: cuándo se vio, se leyó, se escaneó o se usó el almacén por última vez, cuándo se escanea de nuevo, cuánto contiene, y cuándo se recopilaron sus tablas por última vez, cuántas eran y qué se dejó fuera. Un workflow sin **Campos que vigilar** se ejecuta con cualquier otro cambio.
 
 Consulta [Desencadenantes de workflows](/docs/workflows/triggers) para ver los campos que pasa cada desencadenante.
 
@@ -180,35 +186,35 @@ Todo lo que guarda Seguridad de datos es un registro de la API de OneUptime, que
 | Los propietarios, las reglas del propietario y las reglas de etiquetas | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | Lo que la IA de OneUptime propone para un problema, y por qué actuó o no en uno | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-Algunas respuestas se calculan bajo demanda en lugar de guardarse. Cada una es un `POST`:
+Algunas respuestas se calculan bajo demanda en lugar de guardarse. Cada una es un `POST`. Una clave de API obtiene lo que sus permisos y etiquetas le dejan leer. Lo que requiere a una persona, como aprobar un cambio que propone OneUptime AI, rechaza una clave de API y lo dice.
 
-| Ruta | Qué hace |
-| --- | --- |
-| `/data-security/overview` | Las cifras de la Vista general: almacenes por sensibilidad y categoría, problemas abiertos por gravedad, los problemas de mayor riesgo y sus últimos 30 días |
-| `/data-security/compliance` | La puntuación y los requisitos de cada marco |
-| `/data-security/resource-scope` | Los almacenes de datos de un recurso (un clúster de Kubernetes, un host de Docker o Podman, una base de datos, un servicio o un recurso en la nube) y de qué recurso siguen los interruptores de cumplimiento |
-| `/data-security/resource-compliance` | Los marcos de un recurso: sus puntuaciones para los almacenes del recurso, y lo que está desactivado para él |
-| `/data-security/record-of-processing` | El registro de actividades de tratamiento del RGPD, una fila por cada almacén que contiene datos personales. Un almacén que OneUptime conserva para tu seguridad tiene un objeto `declared`: su propia finalidad y retención, y quién puede leerlo |
-| `/data-store/<id>/declared` | Lo que dice el registro de un almacén que OneUptime conserva para tu seguridad: qué contiene, por qué, durante cuánto tiempo y quién puede leerlo |
-| `/data-store/<id>/scan-now` | **Escanear ahora**: muestrea el contenido del almacén al momento |
-| `/data-store/<id>/check-now` | **Comprobar ahora**: vuelve a leer la configuración del almacén y ejecuta sus comprobaciones |
-| `/data-store-finding/<id>/scrub` | **Depurar** en un hallazgo de telemetría |
-| `/data-store-finding/<id>/drop-metric-impact` | Lo que **Descartar esta métrica** descartaría para un hallazgo en el nombre de una métrica: cuántas métricas, y los monitores, paneles, SLO y reglas de grabación que las leen |
-| `/data-store-finding/<id>/drop-metric` | **Descartar esta métrica**: una regla de canalización de métricas que descarta para siempre los nuevos puntos de datos de esas métricas del servicio. Recibe `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **Explicar con IA**: el análisis de OneUptime AI de un problema, tal como lo escribe **Analizar el problema**. Devuelve el análisis que guarda el problema cuando no cambió nada en lo que se basa y, si no, escribe uno nuevo; `{"force": true}` escribe uno nuevo, como **Analizar de nuevo** |
-| `/data-security-issue/<id>/analysis` | El análisis que guarda el problema, tal como puedes leerlo. Nunca pregunta a OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | **Corregir con IA** en un problema |
-| `/data-store/<id>/response-actions` | Qué acciones de respuesta admite el almacén ahora, y por qué no |
-| `/data-store/<id>/respond` | Una acción de respuesta en el almacén, como **Bloquear el acceso público** o **Activar el control de versiones**, con el problema desde el que se ejecutó |
-| `/data-security-ai-proposal/<id>/approve` | **Aprobar** en un cambio que propone la IA de OneUptime, que lo hace con tus propios permisos. Recibe el `expectedPlanFingerprint` de la propuesta que se te mostró, y rechaza una que cambió desde entonces |
-| `/data-security-ai-proposal/<id>/dismiss` | **Descartar propuesta**, con `{"reason": "..."}`, que se añade a la cronología del problema |
-| `/data-security-ai-proposal/<id>/undo` | **Deshacer** en un cambio que hizo la IA de OneUptime: se revierte y el almacén se vuelve a comprobar |
-| `/security-case/<id>/exposure-assessment` | La evaluación de la exposición de un caso de seguridad, tal como puedes leerla: lo que calcula código simple del almacén al que se refiere, y el informe de OneUptime AI |
-| `/security-case/<id>/exposure-assessment/assess` | **Evaluar esta exposición**: inicia la evaluación del caso, del almacén que nombra `{"dataStoreId": "..."}` cuando el caso trata de más de uno |
-| `/security-case/<id>/exposure-assessment/draft` | **Redactar con OneUptime AI**: OneUptime AI redacta cada parte que ninguna persona editó. No se envía nada |
-| `/security-case/<id>/exposure-assessment/edit` | Una parte con las propias palabras de una persona, como `{"part": "regulatorNotice", "markdown": "..."}`, que nunca se vuelve a redactar |
-| `/security-case/<id>/exposure-assessment/people` | Dónde viven las personas a las que se refieren los datos, como `{"places": ["EEA", "GB"]}`; una lista vacía retira la respuesta |
-| `/security-case/<id>/exposure-assessment/held-for` | Si tu organización guarda los datos para otra organización, `{"forAnother": true}` o `false`; `null` retira la respuesta |
+| Ruta | Qué hace | Quién puede llamarla |
+| --- | --- | --- |
+| `/data-security/overview` | Las cifras de la Vista general: almacenes por sensibilidad y categoría, problemas abiertos por gravedad, los problemas de mayor riesgo y sus últimos 30 días | Una persona o una clave de API |
+| `/data-security/compliance` | La puntuación y los requisitos de cada marco | Una persona o una clave de API |
+| `/data-security/resource-scope` | Los almacenes de datos de un recurso (un clúster de Kubernetes, un host de Docker o Podman, una base de datos, un servicio o un recurso en la nube) y de qué recurso siguen los interruptores de cumplimiento | Una persona o una clave de API |
+| `/data-security/resource-compliance` | Los marcos de un recurso: sus puntuaciones para los almacenes del recurso, y lo que está desactivado para él | Una persona o una clave de API |
+| `/data-security/record-of-processing` | El registro de actividades de tratamiento del RGPD, una fila por cada almacén que contiene datos personales. Un almacén que OneUptime conserva para tu seguridad tiene un objeto `declared`: su propia finalidad y retención, y quién puede leerlo | Una persona o una clave de API |
+| `/data-store/<id>/declared` | Lo que dice el registro de un almacén que OneUptime conserva para tu seguridad: qué contiene, por qué, durante cuánto tiempo y quién puede leerlo | Una persona o una clave de API |
+| `/data-store/<id>/scan-now` | **Escanear ahora**: muestrea el contenido del almacén al momento | Una persona o una clave de API |
+| `/data-store/<id>/check-now` | **Comprobar ahora**: vuelve a leer la configuración del almacén y ejecuta sus comprobaciones | Una persona o una clave de API |
+| `/data-store-finding/<id>/scrub` | **Depurar** en un hallazgo de telemetría | Una persona |
+| `/data-store-finding/<id>/drop-metric-impact` | Lo que **Descartar esta métrica** descartaría para un hallazgo en el nombre de una métrica: cuántas métricas, y los monitores, paneles, SLO y reglas de grabación que las leen | Una persona o una clave de API |
+| `/data-store-finding/<id>/drop-metric` | **Descartar esta métrica**: una regla de canalización de métricas que descarta para siempre los nuevos puntos de datos de esas métricas del servicio. Recibe `{"confirmDataLoss": true}` | Una persona |
+| `/data-security-issue/<id>/explain` | **Explicar con IA**: el análisis de OneUptime AI de un problema, tal como lo escribe **Analizar el problema**. Devuelve el análisis que guarda el problema cuando no cambió nada en lo que se basa y, si no, escribe uno nuevo; `{"force": true}` escribe uno nuevo, como **Analizar de nuevo** | Una persona |
+| `/data-security-issue/<id>/analysis` | El análisis que guarda el problema, tal como puedes leerlo. Nunca pregunta a OneUptime AI | Una persona o una clave de API |
+| `/data-security-issue/<id>/fix-with-ai` | **Corregir con IA** en un problema | Una persona |
+| `/data-store/<id>/response-actions` | Qué acciones de respuesta admite el almacén ahora, y por qué no | Una persona o una clave de API |
+| `/data-store/<id>/respond` | Una acción de respuesta en el almacén, como **Bloquear el acceso público** o **Activar el control de versiones**, con el problema desde el que se ejecutó | Una persona |
+| `/data-security-ai-proposal/<id>/approve` | **Aprobar** en un cambio que propone la IA de OneUptime, que lo hace con tus propios permisos. Recibe el `expectedPlanFingerprint` de la propuesta que se te mostró, y rechaza una que cambió desde entonces | Una persona |
+| `/data-security-ai-proposal/<id>/dismiss` | **Descartar propuesta**, con `{"reason": "..."}`, que se añade a la cronología del problema | Una persona |
+| `/data-security-ai-proposal/<id>/undo` | **Deshacer** en un cambio que hizo la IA de OneUptime: se revierte y el almacén se vuelve a comprobar | Una persona |
+| `/security-case/<id>/exposure-assessment` | La evaluación de la exposición de un caso de seguridad, tal como puedes leerla: lo que calcula código simple del almacén al que se refiere, y el informe de OneUptime AI | Una persona o una clave de API |
+| `/security-case/<id>/exposure-assessment/assess` | **Evaluar esta exposición**: inicia la evaluación del caso, del almacén que nombra `{"dataStoreId": "..."}` cuando el caso trata de más de uno | Una persona |
+| `/security-case/<id>/exposure-assessment/draft` | **Redactar con OneUptime AI**: OneUptime AI redacta cada parte que ninguna persona editó. No se envía nada | Una persona |
+| `/security-case/<id>/exposure-assessment/edit` | Una parte con las propias palabras de una persona, como `{"part": "regulatorNotice", "markdown": "..."}`, que nunca se vuelve a redactar | Una persona |
+| `/security-case/<id>/exposure-assessment/people` | Dónde viven las personas a las que se refieren los datos, como `{"places": ["EEA", "GB"]}`; una lista vacía retira la respuesta | Una persona |
+| `/security-case/<id>/exposure-assessment/held-for` | Si tu organización guarda los datos para otra organización, `{"forAnother": true}` o `false`; `null` retira la respuesta | Una persona |
 
 El [proveedor de Terraform](/docs/terraform/index) tiene un recurso para cada tipo de registro que creas (los almacenes de datos que añades tú mismo, los tipos de datos personalizados, los ajustes de las comprobaciones, los ajustes de cumplimiento, las reglas de residencia, las reglas del propietario y las de etiquetas) con el nombre del registro, como `oneuptime_residency_rule`.
 

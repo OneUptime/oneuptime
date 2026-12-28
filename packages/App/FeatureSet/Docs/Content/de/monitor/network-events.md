@@ -96,7 +96,7 @@ Jedes Ereignis trägt außerdem:
 Jede Sonde lauscht auf Port 5140 auf Syslog, über UDP und über TCP. Über TCP ist eine Nachricht eine Zeile, oder ihr geht ihre Länge voraus, wie RFC 6587 es beschreibt. Die Sonde leitet alle paar Sekunden an OneUptime weiter, was sie hört, und OneUptime ordnet jede Nachricht einem Gerät anhand der Adresse zu, von der sie kam:
 
 1. einem Gerät, das die Sonde abfragt und dessen Hostname diese Adresse ist (oder zu ihr auflöst) oder das sie auf seiner Seite **Einstellungen** unter **Weitere Adressen** führt;
-2. auf Ihrer eigenen (benutzerdefinierten) Sonde jedem Gerät im Projekt mit dieser Adresse oder mit dem Hostnamen, den die Nachricht trägt, wenn genau ein Gerät diesen Namen hat;
+2. auf Ihrer eigenen (benutzerdefinierten) Sonde jedem Gerät im Projekt mit dieser Adresse (nummerieren Standorte ihre Netze gleich, nur einem an einem Standort, an dem die Sonde Geräte abfragt oder Standardsonde ist) oder mit dem Hostnamen, den die Nachricht trägt, wenn genau ein Gerät diesen Namen hat;
 3. andernfalls wird die Nachricht auf Ihrer eigenen Sonde für die Ereignisseite des Netzwerks unter **Sendet Syslog oder SNMP-Traps, noch kein Gerät** aufbewahrt, bis Sie sagen, zu welchem Gerät sie gehört. Eine globale Sonde verwirft sie.
 
 Eine Zeile von einer unbekannten Adresse, die keine Syslog-Priorität hat und kein Ereignis ist, gilt als Rauschen und wird verworfen.
@@ -121,6 +121,8 @@ Der Syslog-Empfänger ist standardmäßig eingeschaltet. Seine Einstellungen sin
 | `PROBE_SYSLOG_RECEIVER_ENABLED` | Auf `false` setzen, um den Syslog-Empfänger auszuschalten | `true` |
 | `PROBE_SYSLOG_RECEIVER_PORT` | Der Port, für UDP und TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | Weitergeleitete Nachrichten pro Minute, über alle Geräte hinweg | `600` |
+
+Auf `probe-1`, der Sonde, die ein selbst gehostetes OneUptime mit Docker Compose betreibt, setzen Sie die ersten beiden in `config.env` als `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` und `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` und führen dann `npm start` aus. Sie nutzt das eigene Netzwerk des Servers und darf auch auf einem Port unter 1024 lauschen, etwa 514.
 
 Über dem Limit leitet die Sonde weiterhin die Nachrichten weiter, die sie als Netzwerkereignisse liest, noch einmal so viele, damit eine Flut von Routinezeilen nicht die eine verdrängt, die einen Verbindungsausfall meldet. Eine Sonde, die älter ist als diese Funktion, lauscht nur, wenn sie mit `PROBE_SYSLOG_RECEIVER_ENABLED=true` gestartet wird, und nur über UDP: Aktualisieren Sie sie.
 
@@ -246,7 +248,7 @@ Eine Pipeline gehört zu ihrem Projekt. Um eine in einem anderen Projekt zu verw
 
 - **Syslog über TLS** (RFC 5425). Die Sonde nimmt einfaches UDP und TCP an; halten Sie den Weg zwischen den Geräten und der Sonde in einem Netzwerk, dem Sie vertrauen.
 - **Parser zwischen Projekten teilen.** Eine Pipeline lässt sich noch nicht exportieren und importieren.
-- **Ereignisse aus anderen SNMP-Traps als den vier Standard-Traps.** Die eigenen Traps eines Herstellers werden als Logs gespeichert, und Warnungen dazu richten Sie mit dem Kriterium **SNMP-Trap empfangen (Trap-OID)** des [Network-Device-Monitors](/docs/monitor/network-device-monitor) ein.
+- **Ereignisse aus anderen SNMP-Traps als den vier Standard-Traps.** Die eigenen Traps eines Herstellers werden als Logs gespeichert, und Warnungen dazu richten Sie mit dem Kriterium **SNMP-Trap empfangen (Trap-OID)** des [Network-Device-Monitors](/docs/monitor/network-device-monitor) ein. Damit ein solcher Trap auf den Ereignisseiten erscheint, benennen Sie sein Ereignis in einer [Protokoll-Pipeline](/docs/telemetry/log-pipelines), deren Filter auf `attributes.snmpTrap.oid` passt.
 - **Cambium-cnMatrix-Switches, Aruba Mobility Controller und FortiGate im CEF-Modus.** Ihre Nachrichten werden gespeichert und sind durchsuchbar; Ereignisse werden daraus noch nicht gelesen.
 - **Eine Live-Ansicht.** Die Ereignisseite zeigt, was beim Öffnen angekommen war; verwenden Sie ihre Schaltfläche zum Aktualisieren oder die Live-Ansicht unter **Protokolle**.
 
@@ -256,6 +258,6 @@ Wenn eine Ereignisseite noch ihre Einrichtungsschritte zeigt:
 
 - **Empfängt die Sonde überhaupt etwas?** Die Ereignisseite des Netzwerks listet unter **Sendet Syslog oder SNMP-Traps, noch kein Gerät** jede Adresse auf, die im Zeitraum Syslog oder SNMP-Traps gesendet hat. Steht das Gerät dort, sendet es von einer Adresse, die nicht sein Hostname ist: Tragen Sie diese Adresse bei ihm unter **Weitere Adressen** ein.
 - **Firewalls und Docker.** Erlauben Sie Port 5140 vom Gerät zur Sonde, und veröffentlichen Sie den Port, wenn die Sonde in Docker läuft. Viele Geräte senden an Port 514, wenn man es ihnen nicht anders sagt.
-- **Das Log der Sonde.** Beim Start schreibt die Sonde den Port ins Log, auf dem sie lauscht, oder dass sie ihn nicht öffnen konnte. Verwirft sie Nachrichten wegen `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, schreibt sie einmal pro Minute ins Log, wie viele.
+- **Das Log der Sonde.** Beim Start schreibt die Sonde den Port ins Log, auf dem sie lauscht, oder dass sie ihn nicht öffnen konnte. Verwirft sie Nachrichten wegen `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, schreibt sie einmal pro Minute ins Log, wie viele es waren und welche Adresse am meisten gesendet hat.
 - **Eine globale Sonde.** Ein Gerät, das von einer globalen Sonde abgefragt wird, kann ihr aus einem privaten Netzwerk kein Syslog senden. Betreiben Sie eine benutzerdefinierte Sonde im Netzwerk des Geräts und wählen Sie sie in den Einstellungen des Geräts aus.
 - **Nachrichten kommen an, aber keine Ereignisse.** Die Seite sagt das, und jede Nachricht steht auf dem Tab **Protokolle** des Geräts. Prüfen Sie, dass das Gerät Informationsmeldungen sendet, nicht nur Fehler, und dass das Produkt eines derer unter [Was OneUptime liest](#was-oneuptime-liest) ist; andernfalls benennen Sie seine Ereignisse in einer Log-Pipeline.

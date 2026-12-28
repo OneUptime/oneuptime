@@ -640,7 +640,6 @@ export default function MonitorDetailScreen({
       {activeIssuesList.length > 0 ? (
         <ResponseSection
           title="Open Issues"
-          iconName="alert-circle-outline"
           count={activeIssuesList.length}
           testID="monitor-open-issues-section"
         >
@@ -752,7 +751,7 @@ export default function MonitorDetailScreen({
           testID="monitor-uptime-section"
           style={{ marginBottom: spacing.xxl }}
         >
-          <SectionHeader title="Uptime" iconName="bar-chart-outline" />
+          <SectionHeader title="Uptime" />
           <MonitorUptimeCard summary={uptimeSummary} />
         </View>
       ) : null}
@@ -764,7 +763,7 @@ export default function MonitorDetailScreen({
         testID="monitor-summary-section"
         style={{ marginBottom: spacing.xxl }}
       >
-        <SectionHeader title="Monitor Summary" iconName="pulse-outline" />
+        <SectionHeader title="Monitor Summary" />
         {probesError ? (
           <QueryErrorNotice
             message="Unable to load the latest monitor measurements."
@@ -807,11 +806,11 @@ export default function MonitorDetailScreen({
         ) : null}
       </View>
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
       ) : null}
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         <ResponseInfoRow
           label="Type"
           value={getMonitorTypeLabel(monitor.monitorType)}
@@ -836,7 +835,7 @@ export default function MonitorDetailScreen({
       ) : null}
       {statusTimeline && statusTimeline.length > 0 ? (
         <View style={{ marginBottom: spacing.xxl }}>
-          <SectionHeader title="Status History" iconName="time-outline" />
+          <SectionHeader title="Status History" />
           <StatusHistory entries={statusTimeline} />
         </View>
       ) : null}
@@ -848,11 +847,7 @@ export default function MonitorDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection
-          title="Activity Feed"
-          iconName="list-outline"
-          count={feed.length}
-        >
+        <ResponseSection title="Activity Feed" count={feed.length}>
           <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}

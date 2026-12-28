@@ -13,7 +13,7 @@ Pipelines staan onder **Logboeken → Instellingen → Pipelines**.
 
 ## Hoe een pipeline draait
 
-Pipelines draaien op elk logboek dat OneUptime opneemt, of het nu OpenTelemetry-logboeken, syslog of Fluentd zijn, na de drop-filters en scrubregels en voordat het logboek wordt opgeslagen:
+Pipelines draaien op elk logboek dat OneUptime opneemt, of het nu OpenTelemetry-logboeken, syslog, Fluentd of het logboek van een SNMP-trap zijn, na de drop-filters en scrubregels en voordat het logboek wordt opgeslagen:
 
 ```mermaid title="Waar pipelines draaien terwijl een logboek wordt opgenomen"
 flowchart TB
@@ -30,8 +30,9 @@ flowchart TB
 
 - **Pipelines draaien op volgorde**: de volgorde van de lijst, die u wijzigt door rijen te slepen. Een pipeline raakt alleen de logboeken waarop zijn filter overeenkomt, en elke pipeline waarvan het filter overeenkomt draait, niet alleen de eerste.
 - **Ook processors draaien op volgorde**, en elke processor ziet wat de vorige heeft gemaakt; een parser moet dus vóór een processor staan die de velden leest die de parser eruit haalt. Ook het filter van een latere pipeline ziet wat eerdere pipelines hebben veranderd.
-- **De verwerking gebeurt bij de opname.** Een wijziging aan een pipeline geldt voor logboeken die daarna binnenkomen, binnen ongeveer een minuut; al opgeslagen logboeken worden niet opnieuw verwerkt.
+- **De verwerking gebeurt bij de opname.** Een wijziging aan een pipeline geldt voor logboeken die daarna binnenkomen, binnen enkele seconden; al opgeslagen logboeken worden niet opnieuw verwerkt.
 - **Een processor gooit nooit een logboek weg en maakt het nooit leeg.** Een regel die een parser niet kan lezen, gaat ongewijzigd door. Gebruik **Logboeken → Instellingen → Drop-filters** om logboeken weg te gooien.
+- **Noem een attribuut zoals het wordt verzonden**, ook een attribuut dat de resource verzendt, zoals `deployment.environment`. Met `resource.` ervoor, zoals in `resource.deployment.environment`, wordt alleen dat van de resource bedoeld.
 - **Alleen ingeschakelde pipelines en processors draaien.** Schakel er een uit op zijn pagina om hem te pauzeren zonder zijn instellingen te verliezen.
 
 ## Processortypen
@@ -66,7 +67,7 @@ Klik onder **Processors** op **Processor toevoegen**, vul een **Processornaam** 
 
 ### Ze op volgorde zetten
 
-Sleep processors om de volgorde te wijzigen waarin ze draaien, en sleep pipelines op dezelfde manier in de lijst **Pipelines**. Nieuwe logboeken worden binnen ongeveer een minuut verwerkt.
+Sleep processors om de volgorde te wijzigen waarin ze draaien, en sleep pipelines op dezelfde manier in de lijst **Pipelines**. Nieuwe logboeken worden binnen enkele seconden verwerkt.
 :::
 
 ### Filtervoorwaarden

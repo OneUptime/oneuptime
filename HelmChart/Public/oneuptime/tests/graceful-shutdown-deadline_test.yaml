@@ -1,0 +1,276 @@
+suite: each pod's shutdown fits the time Kubernetes gives it
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # A pod gets terminationGracePeriodSeconds after its preStop sleep begins;
+  # the process gets what is left after the sleep. It used to finish its
+  # shutdown in at most 45 seconds and give a queue worker 15 to finish its
+  # jobs, whatever the pod was given: a worker pod given 90 seconds "so
+  # in-flight BullMQ jobs complete" left a longer job to run again once its
+  # lock ran out (#12921). Each Deployment that runs OneUptime's code now
+  # sets GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS to that time less 5 seconds,
+  # so the process ends, or says what it gave up on, before Kubernetes
+  # kills it.
+
+  # --- the stock values ---------------------------------------------------------------
+  - it: gives the app 60 - 10 - 5 = 45 seconds
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "45000"
+
+  - it: gives the worker 90 - 0 - 5 = 85 seconds, enough for a 60-second job
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "85000"
+
+  - it: gives the critical worker 90 - 0 - 5 = 85 seconds, as the worker
+    templates:
+      - templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      criticalWorker.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "85000"
+
+  - it: gives the telemetry writer 90 - 10 - 5 = 75 seconds
+    templates:
+      - templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWriter.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "75000"
+
+  - it: gives ingest 60 - 10 - 5 = 45 seconds
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "45000"
+
+  - it: gives the ingress 60 - 10 - 5 = 45 seconds
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "45000"
+
+  - it: gives home 60 - 10 - 5 = 45 seconds
+    templates:
+      - templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      home.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "45000"
+
+  - it: gives a probe 90 - 0 - 5 = 85 seconds
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "85000"
+
+  - it: gives the global runner, which has no preStop sleep, 90 - 5 = 85 seconds
+    templates:
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      globalRunner.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "85000"
+
+  - it: gives the test server, which has no preStop sleep, 60 - 5 = 55 seconds
+    templates:
+      - templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      testServer.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "55000"
+
+  # --- values the operator sets ---------------------------------------------------------
+  - it: follows a service's own terminationGracePeriodSeconds and preStopSleepSeconds
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      app.terminationGracePeriodSeconds: 120
+      app.preStopSleepSeconds: 20
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 120
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "95000"
+
+  - it: follows the deployment-wide defaults, and a preStop sleep turned off
+    templates:
+      - templates/nginx.yaml
+      - templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      home.enabled: true
+      deployment.terminationGracePeriodSeconds: 100
+      deployment.preStopSleepSeconds: 15
+      home.preStopSleepSeconds: 0
+    asserts:
+      - template: templates/nginx.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "80000"
+      - template: templates/home.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "95000"
+
+  - it: never sets less than 5 seconds, the least the process takes
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      app.terminationGracePeriodSeconds: 10
+      app.preStopSleepSeconds: 10
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "5000"
+
+  - it: leaves the variable to extraEnv when it sets it, once
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      extraEnv:
+        - name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+          value: "30000"
+    asserts:
+      - template: templates/app.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "30000"
+      - template: templates/app.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "45000"
+      - template: templates/worker.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "85000"
+
+  - it: leaves it to a service's own extraEnv too
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      worker.extraEnv:
+        - name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+          value: "200000"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "200000"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+            value: "85000"

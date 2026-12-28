@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   RouteAttributes,
   pageRoutesIn,
@@ -413,8 +414,9 @@ describe("every route is actually mounted", () => {
         element: "<StorageArrayRoutes {...commonPageProps} />",
       },
     ]);
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(readSource("App.tsx"))).toContain(
-      'lazy(()=>{returnimport("./Routes/StorageArrayRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/StorageArrayRoutes",()=>{returnimport("./Routes/StorageArrayRoutes");});})',
     );
   });
 
@@ -699,36 +701,26 @@ describe("the side menus reach the whole product", () => {
     expect(dense(viewSideMenu)).toContain("counts[item.countKey]");
   });
 
-  test("the inventory summary fields the layout reads are the ones the API sends", () => {
-    const api: string = fs.readFileSync(
+  test("the Rust server mounts POST /storage-array-resource/inventory-summary/{storageArrayId}", () => {
+    const api: string = readRustModuleSource(
       path.join(
         __dirname,
         "..",
         "..",
         "..",
-        "Common",
-        "Server",
-        "API",
-        "StorageArrayResourceAPI.ts",
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-core",
+        "src",
+        "network_inventory",
       ),
-      "utf8",
     );
-    for (const summaryKey of [
-      "volumeCount",
-      "hostCount",
-      "podCount",
-      "directoryCount",
-      "fileSystemCount",
-      "bucketCount",
-      "hardwareCount",
-      "driveCount",
-      "controllerCount",
-      "networkInterfaceCount",
-      "unhealthyHardwareCount",
-    ]) {
-      expect(api).toContain(`${summaryKey}:`);
-    }
-    expect(api).toContain("/inventory-summary/:storageArrayId");
+    expect(api).toContain(
+      '"/storage-array-resource/inventory-summary/{storageArrayId}"',
+    );
+    expect(api).toContain("post(storage_array_summary)");
+    expect(api).toContain("async fn storage_array_summary(");
   });
 
   test("the array side menu scopes activity counts by the storageArrays relation", () => {
@@ -844,10 +836,11 @@ describe("the install guide is wired to the shipped agent", () => {
 
   test("the config forbids splitting a scrape across exports", () => {
     /*
-     * The comment explaining WHY it is absent mentions the key, so only an
-     * actual YAML setting line counts.
+     * Every Pure Storage config keeps max_size: 0 in sending_queue.batch and
+     * never uses the deprecated send_batch_max_size setting.
      */
     expect(markdownSource).not.toMatch(/^\s*send_batch_max_size:/m);
+    expect(markdownSource).toMatch(/^\s*max_size:\s*0$/m);
   });
 
   test("the guide documents every agent environment variable", () => {

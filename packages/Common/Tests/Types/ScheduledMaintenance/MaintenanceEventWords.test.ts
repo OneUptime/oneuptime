@@ -30,10 +30,10 @@ import FormTargetType, {
   FormTargetTypeText,
 } from "../../../Types/Form/FormTargetType";
 import { DefaultUptimeHistoryLabels } from "../../../Types/Monitor/UptimeHistoryLabels";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import {
   RULE_RUN_TYPE_METADATA,
   RuleRunType,
@@ -160,8 +160,8 @@ describe("the nouns Common fills sentences with name the record as the model doe
 describe("Common's sentences about the record call it a maintenance event", () => {
   function permissionDescription(permission: Permission): string {
     return (
-      PermissionHelper.getAllPermissionProps().find(
-        (props: PermissionProps): boolean => {
+      PermissionDescriptions.getAllPermissionProps().find(
+        (props: DescribedPermissionProps): boolean => {
           return props.permission === permission;
         },
       )?.description || ""
@@ -242,13 +242,14 @@ describe("Common's sentences about the record call it a maintenance event", () =
   });
 
   test("no permission's description uses the retired name", () => {
-    const retired: Array<string> = PermissionHelper.getAllPermissionProps()
-      .filter((props: PermissionProps): boolean => {
-        return RETIRED_NAME.test(props.description);
-      })
-      .map((props: PermissionProps): string => {
-        return props.title;
-      });
+    const retired: Array<string> =
+      PermissionDescriptions.getAllPermissionProps()
+        .filter((props: DescribedPermissionProps): boolean => {
+          return RETIRED_NAME.test(props.description);
+        })
+        .map((props: DescribedPermissionProps): string => {
+          return props.title;
+        });
 
     expect(retired).toEqual([]);
   });

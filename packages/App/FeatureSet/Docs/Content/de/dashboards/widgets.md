@@ -60,7 +60,7 @@ Nutzen Sie es, wenn die Form der Linie die Geschichte erzählt: Latenz, Fehler, 
 
 ### Wert
 
-Eine große Zahl mit einer Sparkline: der Wert der Abfrage über den ganzen Zeitbereich, summiert bei einer Summe oder Anzahl, der höchste bei einem Maximum, der niedrigste bei einem Minimum und sonst der Mittelwert. Ein Pfeil vergleicht die zweite Hälfte des Bereichs mit der ersten, jede Hälfte auf dieselbe Weise berechnet, gefärbt nach **Trendrichtung**: ob ein höherer Wert besser oder schlechter ist, oder abgeleitet aus dem Namen der Metrik. Zeigen Sie auf den Pfeil, um die Werte beider Hälften zu sehen, und auf die Sparkline, um Wert und Zeit eines beliebigen Punkts abzulesen. **Warnschwelle** färbt den Hintergrund gelb und **Kritischer Schwellenwert** rot, sobald der Wert sie erreicht.
+Eine große Zahl mit einer Sparkline: der Wert der Abfrage über den ganzen Zeitbereich, summiert bei einer Summe oder Anzahl, der höchste bei einem Maximum, der niedrigste bei einem Minimum und sonst der Mittelwert. Ein Pfeil vergleicht die zweite Hälfte des Bereichs mit der ersten, jede Hälfte auf dieselbe Weise berechnet, gefärbt nach **Trendrichtung**: ob ein höherer Wert besser oder schlechter ist, oder abgeleitet aus dem Namen der Metrik. Zeigen Sie auf den Pfeil, um die Werte beider Hälften zu sehen, und auf die Sparkline, um Wert und Zeit eines beliebigen Punkts abzulesen. **Warnschwelle** färbt den Hintergrund gelb und **Kritischer Schwellenwert** rot, sobald der Wert sie erreicht. In den **Anzeigeeinstellungen** der Abfrage macht **In Rate pro Sekunde umrechnen** daraus eine Rate, etwa Anfragen pro Sekunde bei einer Anzahl von Anfragen, und **Einheit** legt fest, in welcher Einheit sie angezeigt wird.
 
 Nutzen Sie es, wenn eine Zahl die Frage beantwortet: die Fehlerquote, die P95-Latenz oder die heute bedienten Anfragen.
 
@@ -228,7 +228,7 @@ Was Ihre Clouds kosten, neben den Diensten, die es ausgeben, für den Zeitbereic
 - **Aufschlüsseln nach**: Dienste, Regionen, Konten oder Ressourcen. Die Aufschlüsselung einer Kostenansicht listet ihre Gruppen und was keine Gruppe übernimmt.
 - **Kostenbasis**: abgerechnet, amortisiert oder netto. Leer ist es die des Projekts, mit der Kosten öffnet.
 
-Die Zahlen sind in der Währung, in der die meisten Ihrer Konten abgerechnet werden. Es zu sehen erfordert dasselbe wie Kosten zu sehen: Jeder Betrachter sieht, was er lesen darf. Ein öffentliches Dashboard zeigt nur seinen Titel. Siehe [Cloud-Kosten und Einsparungen](/docs/telemetry/cloud-costs#berichte-und-exporte) für Berichte und Exporte derselben Zahlen.
+Die Zahlen sind in der Währung, in der Kosten sie zeigt: der, in der die meisten Ihrer Konten abgerechnet werden, oder US-Dollar, wo ihre Clouds genug von ihnen umrechnen. Es zu sehen erfordert dasselbe wie Kosten zu sehen: Jeder Betrachter sieht, was er lesen darf. Ein öffentliches Dashboard zeigt nur seinen Titel. Siehe [Cloud-Kosten und Einsparungen](/docs/telemetry/cloud-costs#berichte-und-exporte) für Berichte und Exporte derselben Zahlen.
 
 ## Externe Datenquellen
 

@@ -14,7 +14,7 @@ Ein API-Monitor ruft nach Zeitplan einen HTTP-Endpunkt auf, mit der Methode, den
 
 ## So funktioniert es
 
-Bei jeder Prüfung sendet eine Sonde die Anfrage, folgt Weiterleitungen und hält den Statuscode, die Antwortzeit, die Header und den Body fest. Eine Anfrage, die fehlschlägt, in ein Zeitlimit läuft, mit einem Status `4xx` oder `5xx` antwortet oder länger als 10 Sekunden dauert, wird erneut versucht, bis zur Zahl der Wiederholungen, die Sie zulassen. Danach prüft OneUptime das Ergebnis anhand der Kriterien des Monitors.
+Bei jeder Prüfung sendet eine Sonde die Anfrage, folgt Weiterleitungen und hält den Statuscode, die Antwortzeit, die Header und den Body fest. Eine Anfrage, die fehlschlägt, in ein Zeitlimit läuft, mit einem Status `4xx` oder `5xx` antwortet oder länger als 10 Sekunden dauert, wird erneut versucht, bis zur Zahl der Wiederholungen, die Sie zulassen. Das gilt nicht, wenn die Kriterien des Monitors diese Antwort so akzeptieren, wie sie ist. Danach prüft OneUptime das Ergebnis anhand der Kriterien des Monitors.
 
 ```mermaid title="Eine Prüfung einer API"
 sequenceDiagram
@@ -35,7 +35,7 @@ Eine Sonde, die ihre eigene Netzwerkverbindung verloren hat, meldet kein Ergebni
 ## Bevor Sie beginnen
 
 - **Eine Rolle, die Monitore erstellen darf**: Projektinhaber, Projektadministrator, Projektmitglied, Monitor-Administrator oder Monitor-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
-- **Eine Sonde, die die API erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor der API, lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Eine API in einem privaten Netzwerk braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk, die private Adressen erreichen darf: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
+- **Eine Sonde, die die API erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor der API, lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Die Prüfungen tragen den `User-Agent` `OneUptime-Probe/<version>`, sofern der Monitor keinen eigenen setzt, sodass ein Bot-Filter sie am Namen `OneUptime-Probe` einlassen kann. Jeder Client kann diesen Namen senden, gehen Sie also nach den Adressen, wo Sie sie kennen. Eine API in einem privaten Netzwerk braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk, die private Adressen erreichen darf: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
 - **Anmeldedaten als Monitor-Geheimnisse.** Braucht die API einen Schlüssel oder ein Token, speichern Sie ihn zuerst als [Monitor-Geheimnis](/docs/monitor/monitor-secrets), damit der Monitor nur einen Verweis darauf enthält.
 
 ## Einen API-Monitor erstellen
@@ -98,7 +98,7 @@ Verwenden Sie `{{random}}` auf dieselbe Weise: `https://api.example.com/health?n
 
 ### API-Anfragetyp
 
-Die HTTP-Methode, die gesendet wird. **GET** ist der Standard; die anderen sind **POST**, **PUT**, **PATCH**, **DELETE** und **HEAD**. Wird eine Anfrage **HEAD** mit einem Status `4xx` oder `5xx` beantwortet, wiederholt die Sonde sie als `GET`.
+Die HTTP-Methode, die gesendet wird. **GET** ist der Standard; die anderen sind **POST**, **PUT**, **PATCH**, **DELETE** und **HEAD**. Wird eine Anfrage **HEAD** mit einem Status `4xx` oder `5xx` beantwortet, wiederholt die Sonde sie als `GET`. Hat ein Server `HEAD` mit `405` oder `501` beantwortet, sendet dieser Monitor eine Stunde lang gleich `GET`.
 
 ### Weitere Felder
 
@@ -150,9 +150,9 @@ Das Client-Zertifikat wird nur vorgelegt, solange die Anfrage beim Ursprung der 
 
 #### Wiederholungen und Zeitlimits
 
-**Wiederholungen bei Fehlschlag** zählt die Wiederholungen _nach_ dem ersten Versuch, also führt `0` die Prüfung einmal aus und `2` bis zu dreimal. Bleibt das Feld leer, gilt der Standard der Sonde: 3, sofern `PROBE_MONITOR_RETRY_LIMIT` der Sonde nichts anderes sagt. Die Sonde wartet zwischen den Versuchen eine Sekunde, und jeder Versuch bekommt das volle **Anfrage-Zeitlimit (Sekunden)**.
+**Wiederholungen bei Fehlschlag** zählt die Wiederholungen _nach_ dem ersten Versuch, also führt `0` die Prüfung einmal aus und `2` bis zu dreimal. Bleibt das Feld leer, gilt der Standard der Sonde: 3, sofern `PROBE_MONITOR_RETRY_LIMIT` der Sonde nichts anderes sagt. Die Sonde wartet zwischen den Versuchen eine Sekunde. Eine Prüfung muss in 90 % des Überwachungsintervalls passen: Jeder Versuch bekommt das volle **Anfrage-Zeitlimit (Sekunden)** oder die verbleibende Zeit, wenn sie kürzer ist, und ein fehlgeschlagener Versuch wird nur wiederholt, wenn noch Zeit für einen ebenso langen bleibt. Ein Monitor, der jede Minute geprüft wird, bekommt mit dem Standardwert von 60 Sekunden einen einzigen Versuch von 54 Sekunden, wenn nichts antwortet.
 
-Diese Fehler werden wiederholt: Verbindungsfehler, Zeitüberschreitungen, Antworten `4xx` und `5xx` sowie Antworten, die langsamer als 10 Sekunden sind. Diese nicht, weil ein neuer Versuch nichts an ihnen ändert: eine ungültige oder gesperrte URL, mehr als 10 Weiterleitungen und eine Antwort größer als 512 KiB.
+Diese Fehler werden wiederholt: Verbindungsfehler, Zeitüberschreitungen, Antworten `4xx` und `5xx` sowie Antworten, die langsamer als 10 Sekunden sind. Diese nicht, weil ein neuer Versuch nichts an ihnen ändert: eine ungültige oder gesperrte URL, mehr als 10 Weiterleitungen und eine Antwort größer als 512 KiB. Ebenso wenig ein Status `4xx` oder `5xx`, den Ihre Kriterien als online werten, etwa der `401` einer Seite hinter einer Anmeldung oder der `404` einer Adresse, die verschwunden bleiben muss. Eine Antwort, die langsamer als 10 Sekunden ist, wird nur wiederholt, wenn ein Kriterium die Antwortzeit liest.
 
 ## Überwachungskriterien
 
@@ -232,7 +232,7 @@ Um einen Neustart zu überstehen, schalten Sie für den Antworttext-Filter **Die
 ## Fehlerbehebung
 
 :::details Die API beantwortet meine Anfragen, aber der Monitor ist offline
-Die Sonde hat eine andere Antwort bekommen als Sie. Die Ursache des Vorfalls und **Überwachungsprotokolle** am Monitor zeigen, was die Sonde gesehen hat. Prüfen Sie, ob die Sonde sendet, was die API erwartet: die Methode, den Header `Authorization`, den Body. Auch eine Firewall oder ein Ratenbegrenzer vor der API kann die Sonden blockieren: Lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu.
+Die Sonde hat eine andere Antwort bekommen als Sie. Die Ursache des Vorfalls und **Überwachungsprotokolle** am Monitor zeigen, was die Sonde gesehen hat. Prüfen Sie, ob die Sonde sendet, was die API erwartet: die Methode, den Header `Authorization`, den Body. Auch eine Firewall oder ein Ratenbegrenzer vor der API kann die Sonden blockieren: Lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Ein Bot-Filter kann die Prüfungen auch an ihrem `User-Agent` einlassen, `OneUptime-Probe/<version>`.
 :::
 
 :::details Der Monitor sendet `{{monitorSecrets.NAME}}` wörtlich

@@ -427,7 +427,7 @@ const INCIDENT: DialogCase = {
         eventNumber="INC-42"
         title={TITLE}
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
         notifyStatusPageSubscribersByDefault={true}
       />
     );
@@ -449,7 +449,7 @@ const PRIVATE_INCIDENT: DialogCase = {
         eventNumber="INC-42"
         title={TITLE}
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
         isPrivate={true}
         notifyStatusPageSubscribersByDefault={true}
       />
@@ -484,7 +484,7 @@ const ALERT: DialogCase = {
         eventNumber="ALT-7"
         title={TITLE}
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
       />
     );
   },
@@ -498,11 +498,11 @@ const INCIDENT_EPISODE: DialogCase = {
   otherTable: "IncidentEpisodeOwnerUser",
   noteFold: ADD_PRIVATE_NOTE,
   noteKey: "privateNote",
-  buttonId: "episode-acknowledge-btn",
-  dialogName: "Acknowledge Episode",
+  buttonId: "episode-resolve-btn",
+  dialogName: "Resolve Episode",
   formId: "create-episode-state-timeline",
   stateIdField: "incidentStateId",
-  targetStateId: ACKNOWLEDGED_ID,
+  targetStateId: RESOLVED_ID,
   respond: (): void => {
     respondWithEvent({
       stateModel: IncidentState,
@@ -531,11 +531,11 @@ const ALERT_EPISODE: DialogCase = {
   otherTable: "AlertEpisodeOwnerUser",
   noteFold: ADD_PRIVATE_NOTE,
   noteKey: "privateNote",
-  buttonId: "episode-acknowledge-btn",
-  dialogName: "Acknowledge Episode",
+  buttonId: "episode-resolve-btn",
+  dialogName: "Resolve Episode",
   formId: "create-episode-state-timeline",
   stateIdField: "alertStateId",
-  targetStateId: ACKNOWLEDGED_ID,
+  targetStateId: RESOLVED_ID,
   respond: (): void => {
     respondWithEvent({
       stateModel: AlertState,

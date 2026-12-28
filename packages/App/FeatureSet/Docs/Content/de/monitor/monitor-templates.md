@@ -201,7 +201,7 @@ Lassen Sie das Array weg oder setzen Sie es auf `[]`, um jede unterstützte Schr
 | Website, API, Ping, IP, Port, SSL-Zertifikat, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Nur API | `requestHeaders`, `requestType`, `requestBody` |
 | Website und API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (Client-Zertifikat, Schlüssel und Passphrase zusammen) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (der Port eines Port-Monitors und seine LDAP-Prüfung zusammen) |
 | Synthetischer Monitor, Benutzerdefinierter JavaScript-Code | `customCode` |
 | Synthetischer Monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS-Server und Port zusammen), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ Lassen Sie das Array weg oder setzen Sie es auf `[]`, um jede unterstützte Schr
 | Protokolle, Sicherheitsereignisse, Traces, KI / LLM, Metriken, Ausnahmen, Profile | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (die gesamte Konfiguration des Monitors) |
 | Sondenstatus | `probeStatusMonitor.probeIds` |
 
-Infrastruktur-Monitore (Kubernetes, Docker-Container, Host, Podman-Container, Proxmox, Docker Swarm, Ceph, Speicher-Array, IoT-Gerät) bieten ihren Ressourcen-Selektor, Filter (alle außer Host), Metrikabfragen und das Abfragezeitfenster an. Ihre Namen stehen unter **Einstellungen für die Vorlagensynchronisierung** in einer Vorlage dieses Typs.
+Infrastruktur-Monitore (Kubernetes, Docker-Container, Host, Podman-Container, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, Speicher-Array, IoT-Gerät) bieten ihren Ressourcen-Selektor, Filter (alle außer Host), Metrikabfragen und das Abfragezeitfenster an. Ihre Namen stehen unter **Einstellungen für die Vorlagensynchronisierung** in einer Vorlage dieses Typs.
 :::
 
 ## Fehlerbehebung

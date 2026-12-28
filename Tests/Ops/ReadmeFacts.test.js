@@ -740,8 +740,8 @@ describe("installing with Docker Compose", () => {
         INSTALLER,
       );
       // The website serves the script the command fetches, which asks for HOST.
-      expect(read("packages/Home/Routes.ts")).toContain(
-        'app.get("/install.sh", (_req: ExpressRequest, res: ExpressResponse) => {',
+      expect(read("rust/crates/ou-home/src/server.rs")).toContain(
+        '.get("/install.sh", get(handle_install_sh))',
       );
       expect(read("packages/Home/Scripts/Install.sh")).toContain(
         "Which address will people use to open OneUptime?",
@@ -763,10 +763,10 @@ describe("installing with Docker Compose", () => {
   test("npm start ends with the status check, which says OneUptime is up only once the backend holds ready", () => {
     const statusCheck = read("Tests/Scripts/status-check.sh");
 
-    // Then only the doctor's quiet run, which says what needs attention (#6826).
+    // Then only the removal of a Valkey that OneUptime runs without now (#18704), and the doctor's quiet run, which says what needs attention (#6826); its full run when the check fails (#12806).
     expect(
       packageJson.scripts.start.endsWith(
-        "&& npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
+        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/StopTurnedOffServices.js --after-start && node ./Scripts/Install/Doctor.js --after-start",
       ),
     ).toBe(true);
     expect(packageJson.scripts["status-check"]).toContain(
@@ -788,12 +788,23 @@ describe("installing with Docker Compose", () => {
     },
   );
 
-  test("the first account to sign up becomes the instance's admin", () => {
-    expect(read("packages/Common/Server/Services/UserService.ts")).toContain(
-      "data.user.isMasterAdmin = await this.isInstanceAwaitingFirstUser();",
+  /*
+   * #12837: the first account becomes the instance's admin, and only a
+   * sign-up that holds the server's setup token creates it. npm start prints
+   * the link that holds it once OneUptime is up (Tests/Scripts/status-check.sh).
+   */
+  test("only the sign-up link npm start prints creates the first account, the instance's admin", () => {
+    const authRouter = read("rust/crates/ou-auth/src/router/account.rs");
+    const statusCheck = read("Tests/Scripts/status-check.sh");
+
+    expect(authRouter).toContain("first_admin::setup_token_matches(");
+    expect(authRouter).toContain("is_creating_first_admin");
+    expect(statusCheck).toContain("/accounts/register?setup=$(url_encode");
+    expect(statusCheck.indexOf("/accounts/register?setup=")).toBeGreaterThan(
+      statusCheck.indexOf("OneUptime is up!"),
     );
     expect(ENGLISH.text).toContain(
-      "open `http://localhost`, or your server's address, and sign up. The first account becomes the instance's admin.",
+      "it prints the sign-up link that creates the instance's admin account, on `http://localhost` or your server's address: open it and sign up. Only that link, which holds your server's setup token, can create the first account.",
     );
   });
 
@@ -1220,8 +1231,18 @@ describe("the top of the README", () => {
     );
     expect(Math.min(...fillsOf(light).map(luminanceOf))).toBeLessThan(0.2);
     expect(Math.max(...fillsOf(dark).map(luminanceOf))).toBeGreaterThan(0.8);
-    expect(header).toContain('src="/docs/static/images/logo-light.svg"');
-    expect(header).toContain('src="/docs/static/images/logo-dark.svg"');
+    /*
+     * The header links its files by their content (#12398,
+     * Docs/Utils/DocsStaticAssets.ts), or by their plain address under
+     * /docs/static where a page is rendered without it.
+     */
+    expect(header).toContain("return '/docs/static' + assetPath;");
+    expect(header).toContain(
+      "src=\"<%= docsStatic('/images/logo-light.svg') %>\"",
+    );
+    expect(header).toContain(
+      "src=\"<%= docsStatic('/images/logo-dark.svg') %>\"",
+    );
   });
 
   test.each(byLanguage)(
@@ -1365,9 +1386,7 @@ describe("Persian keeps English punctuation in place", () => {
  * beside the docs page in its own language.
  */
 describe("the MCP server", () => {
-  const registryEntry = JSON.parse(
-    read("packages/App/FeatureSet/MCP/server.json"),
-  );
+  const registryEntry = JSON.parse(read("Scripts/MCP/server.json"));
   const address = registryEntry.remotes[0].url;
 
   test.each(byLanguage)(

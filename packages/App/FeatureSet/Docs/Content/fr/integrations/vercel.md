@@ -165,7 +165,7 @@ Sur la facture, chaque ressource a une ligne pour ses utilisateurs, ses moniteur
 | Supprimez le projet dans OneUptime | La ressource est aussi supprimée dans Vercel. |
 
 > [!CAUTION]
-> Supprimer un projet supprime définitivement ses moniteurs, sa page de statut, ses incidents et sa télémétrie. Exportez d'abord tout ce que vous voulez garder.
+> Supprimer un projet supprime définitivement ses moniteurs, sa page de statut et ses incidents, et sa télémétrie sous 24 heures. Exportez d'abord tout ce que vous voulez garder.
 
 ## OneUptime auto-hébergé
 

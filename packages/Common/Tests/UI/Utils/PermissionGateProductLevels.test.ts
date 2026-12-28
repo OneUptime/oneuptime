@@ -68,7 +68,8 @@ import StorageArray from "../../../Models/DatabaseModels/StorageArray";
 import TeamPermission from "../../../Models/DatabaseModels/TeamPermission";
 import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
 import XcpNgPool from "../../../Models/DatabaseModels/XcpNgPool";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import ProductKey from "../../../Types/Product/ProductKey";
 import {
   getLevelsOfProduct,

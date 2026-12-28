@@ -14,6 +14,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import type { SpyInstance } from "jest-mock";
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import {
@@ -25,8 +26,10 @@ import {
   getRuleTargetSummary,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceNotificationRulesHubHelper";
 import WorkspaceNotificationRulesPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/WorkspaceNotificationRules";
+import { WORKSPACE_BROKEN_STATUS_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceBrokenStatus";
 import WorkspaceNotificationRule from "../../../Models/DatabaseModels/WorkspaceNotificationRule";
 import Route from "../../../Types/API/Route";
+import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
@@ -257,5 +260,72 @@ describe("WorkspaceNotificationRules unified hub page", () => {
     await waitFor(() => {
       expect(screen.getByText("Post Sev-1 to Ops")).toBeInTheDocument();
     });
+  });
+
+  /*
+   * A rule whose channel refuses its posts (#12939): its row says so -
+   * Not working, since when, the channel and what Slack said - and a rule
+   * that posts says nothing of the kind. Read with the rules, in the one
+   * request.
+   */
+  test("a rule whose channel refuses its posts says so on its row", async () => {
+    const since: Date = new Date("2026-12-04T09:12:00.000Z");
+    const archivedRule: WorkspaceNotificationRule = makeRule({
+      id: "14000000-0000-4000-8000-000000000030",
+      name: "Post to the old channel",
+      workspaceType: WorkspaceType.Slack,
+      eventType: NotificationRuleEventType.Incident,
+      existingChannelNames: "incidents-2025",
+    });
+    archivedRule.brokenSince = since;
+    archivedRule.brokenReason = "#incidents-2025: is_archived";
+
+    const workingRule: WorkspaceNotificationRule = makeRule({
+      id: "14000000-0000-4000-8000-000000000031",
+      name: "Post to ops",
+      workspaceType: WorkspaceType.Slack,
+      eventType: NotificationRuleEventType.Incident,
+      existingChannelNames: "ops",
+    });
+
+    const getList: SpyInstance = jest
+      .spyOn(ModelAPI, "getList")
+      .mockResolvedValue({
+        data: [archivedRule, workingRule],
+        count: 2,
+        skip: 0,
+        limit: 500,
+      } as never) as unknown as SpyInstance;
+
+    render(
+      <MemoryRouter>
+        <WorkspaceNotificationRulesPage
+          pageRoute={{} as never}
+          currentProject={null}
+          hasPaymentMethod={false}
+        />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Post to the old channel")).toBeInTheDocument();
+    });
+
+    expect(
+      (getList.mock.calls[0]![0] as { select: Record<string, unknown> }).select,
+    ).toMatchObject({ brokenSince: true, brokenReason: true });
+
+    const statuses: Array<HTMLElement> = screen.getAllByTestId(
+      WORKSPACE_BROKEN_STATUS_TEST_ID,
+    );
+
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]!).toHaveAttribute("data-scope", "rule_channel");
+    expect(
+      screen.getByTestId(`${WORKSPACE_BROKEN_STATUS_TEST_ID}-since`)
+        .textContent,
+    ).toBe(
+      `Not working since ${OneUptimeDate.getDateAsLocalShortDateTimeString(since)}: Slack said #incidents-2025: is_archived`,
+    );
   });
 });

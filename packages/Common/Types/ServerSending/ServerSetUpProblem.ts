@@ -61,7 +61,7 @@ export const SERVER_SET_UP_PROBLEMS: {
   callNotSetUp: translationKey(
     "No Twilio account or call gateway is set up under Settings > Call and SMS.",
   ),
-  // The server's Twilio account, used for one kind of message (TwilioPhoneNumbers.getCannotSendReason).
+  // The server's Twilio account, used for one kind of message.
   twilioUsedForSmsOnly: translationKey(
     "This Twilio config is used for SMS only, so it makes no calls.",
   ),

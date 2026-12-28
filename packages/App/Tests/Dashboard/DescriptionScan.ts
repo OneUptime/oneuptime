@@ -306,10 +306,7 @@ const TOOLTIP_TAGS: ReadonlySet<string> = new Set<string>([
 const TOOLTIP_TAG_ENDING: RegExp = /(MetricTitle|HeroTileTitle|Tooltip)$/;
 
 const DIALOG_TAG: RegExp = /(Modal|Dialog)$/;
-const DIALOG_TAGS: ReadonlySet<string> = new Set<string>([
-  "SideOver",
-  "DuplicateModel",
-]);
+const DIALOG_TAGS: ReadonlySet<string> = new Set<string>(["SideOver"]);
 const EMPTY_TAG: RegExp = /EmptyState/;
 const SWITCH_TAG: RegExp = /^(Toggle|ModelSwitch\w*)$|Switch(Row|Card)$/;
 const FIELD_TAGS: ReadonlySet<string> = new Set<string>([
@@ -727,6 +724,11 @@ export class DescriptionScanner {
     }
 
     if (properties.has("title") && properties.has("submitButtonText")) {
+      return "dialog";
+    }
+
+    // How a kind of record is copied (DuplicatePlan): Duplicate's dialog says it.
+    if (properties.has("leftOut") && properties.has("parts")) {
       return "dialog";
     }
 

@@ -280,7 +280,7 @@ Hver modell prises etter sin egen pris, uansett hvilken form id-en har: `gpt-4o-
 
 Tokens som et span rapporterer som lest fra eller skrevet til leverandørens prompt-cache, prises etter leverandørens cachepriser, skrivinger etter 5-minuttersprisen, og en modell som tar mer for en lang prompt, som Claude Haiku 5.5 over 100 000 tokens, prises etter lengden på prompten. Anslagene er listepriser: batchrabatter, hurtigmoduser og regionale tillegg tas ikke med.
 
-For å prise en modell selv (en forhandlet pris, en finjustert modell eller en modell du drifter selv) legger du den til på fanen **Priser**, under **Egendefinerte LLM-priser**: et **Modellprefiks**, en **Inputpris (USD per 1M tokens)** og en **Outputpris (USD per 1M tokens)**. Det lengste matchende prefikset vinner på tvers av prisene dine og den innebygde listen; ved likt vinner prisen din. Prisen din gjelder for hvert inputtoken, bufret eller ikke. En pris gjelder for kall som kommer inn omtrent ett minutt etter at du lagrer den; kall som allerede er lagret, beholder kostnaden sin.
+For å prise en modell selv (en forhandlet pris, en finjustert modell eller en modell du drifter selv) legger du den til på fanen **Priser**, under **Egendefinerte LLM-priser**: et **Modellprefiks**, en **Inputpris (USD per 1M tokens)** og en **Outputpris (USD per 1M tokens)**. Det lengste matchende prefikset vinner på tvers av prisene dine og den innebygde listen; ved likt vinner prisen din. Prisen din gjelder for hvert inputtoken, bufret eller ikke. En pris gjelder for kall som kommer inn noen sekunder etter at du lagrer den; kall som allerede er lagret, beholder kostnaden sin.
 
 ## Daglige kostnadsbudsjetter
 
@@ -347,7 +347,7 @@ OneUptime leser OpenTelemetrys GenAI-konvensjoner og skrivemåtene OpenLLMetry, 
 | Avslutningsårsak | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Feil | `error.type` |
 
-Et span teller som et AI-kall når det bærer en av disse verdiene, eller et attributt som begynner med `gen_ai.`, `llm.` eller `traceloop.`. Tokens totalt er input pluss output når ingen total rapporteres. Nøklene `gen_ai.usage.total_tokens` og `gen_ai.usage.cost` er ikke en del av konvensjonene, som ikke definerer noen av dem; OneUptime leser dem fordi vanlige instrumenteringer sender dem.
+Et span teller som et AI-kall når det nevner en leverandør, en modell, en operasjon, en agent eller et verktøy med en av disse nøklene, eller bærer et attributt som begynner med `gen_ai.`, `llm.`, `openinference.` eller `traceloop.`. En `session.id` eller en `error.type` alene er ikke nok, for dem har vanlige span også. Tokens totalt er input pluss output når ingen total rapporteres. Nøklene `gen_ai.usage.total_tokens` og `gen_ai.usage.cost` er ikke en del av konvensjonene, som ikke definerer noen av dem; OneUptime leser dem fordi vanlige instrumenteringer sender dem.
 
 Leverandøren lagres under navnet fra konvensjonene, uansett hvilken stavemåte som kommer: `az.ai.openai` og `azure_openai` som `azure.ai.openai`, `az.ai.inference` som `azure.ai.inference`, `OpenAI` som `openai`. Et kall som et OpenAI-SDK kaller `openai`, men sender til et endepunkt hos Azure OpenAI eller Microsoft Foundry, kjent på sin `server.address` eller OpenLLMetrys `gen_ai.openai.api_base`, lagres som `azure.ai.openai`. **Kall** viser leverandøren ved navn, og et kall til en Azure-deployment viser deploymenten det ba om, med modellen som betjente det og priser det, under.
 
@@ -366,6 +366,8 @@ Samtalevisningen leser meldingene til et kall fra, i denne rekkefølgen:
 - meldingsmatrisene i `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` og `output.value`.
 
 Når et kalls spenn ikke har noen prompt eller noe svar, leses det fra loggpostene som bærer kallets trace- og span-id: de samme hendelsene, sendt via loggsignalet, navngitt i postens attributt `event.name` eller i feltet for hendelsesnavnet. En post med tracens id, men uten span-id hører til tracens eneste modellkall, eller til kallet den ble sendt under, og utelates når det ikke er ett kall. Det spennet registrerer, vinner, så et kall som er registrert på begge måter, viser hver melding én gang.
+
+Meldinger fra modellen i `gen_ai.output.messages` som ikke sier hvorfor de sluttet, er deler av ett svar og vises som ett. Når en klient har kuttet en prompt eller et svar, slik Gemini CLI gjør etter 10 000 tegn, viser samtalen meldingene før kuttet og sier at resten mangler.
 
 ## Feilsøking
 

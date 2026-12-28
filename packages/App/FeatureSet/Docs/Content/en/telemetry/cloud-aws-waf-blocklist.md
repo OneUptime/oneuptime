@@ -12,14 +12,14 @@ Your project's blocklist can be enforced in the AWS WAF web ACLs in front of you
 
 ```mermaid title="From a block to AWS WAF"
 flowchart TB
-    Block["A block on the blocklist"] --> Pass["OneUptime's pass,<br/>every minute"]
+    Block["A block on the blocklist"] --> Pass["OneUptime's pass,<br/>when a block changes"]
     Pass --> Sets["OneUptime's IP sets<br/>in the web ACL's Region"]
     Sets --> Rule["OneUptime's rule<br/>in the web ACL"]
     Rule --> Requests["Requests from the address<br/>are blocked"]
     Pass -->|reads the sets back| Enforced["Enforced at:<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime keeps its own IP sets in each Region a picked web ACL is in, and a rule in each web ACL that blocks the addresses in them. Every minute it writes each set once with what the blocklist holds, then reads the sets back. On the **Blocklist** page, a block's **Enforced At** names AWS WAF (prod-alb) only once AWS WAF holds the block and the web ACL's rule blocks its set; until then it is not enforced.
+OneUptime keeps its own IP sets in each Region a picked web ACL is in, and a rule in each web ACL that blocks the addresses in them. Within a minute of a block being made, lifted or changed, it writes each set once with what the blocklist holds, then reads the sets back. It reads them back every few minutes besides, so a block taken out of a set in AWS is put back. On the **Blocklist** page, a block's **Enforced At** names AWS WAF (prod-alb) only once AWS WAF holds the block and the web ACL's rule blocks its set; until then it is not enforced.
 
 ## Before you begin
 

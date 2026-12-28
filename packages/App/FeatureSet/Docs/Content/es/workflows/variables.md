@@ -146,7 +146,7 @@ Debajo de algunos campos, el formulario añade una línea de ayuda para el prove
 
 Cuando guardas una variable OAuth 2.0 nueva, OneUptime obtiene su primer token de inmediato y te dice lo que respondió el proveedor. Una errata en el secreto o en la URL aparece en ese momento, no horas después en una ejecución fallida. Obtener un token escribe en la variable, así que necesita permiso para editar variables del flujo de trabajo; si puedes crear variables pero no editarlas, la primera ejecución de un flujo de trabajo que use la variable obtiene su token en su lugar.
 
-La página de la variable (haz clic en **Ver** en su fila) tiene una tarjeta **Ajustes de OAuth 2.0**. **Editar configuración** recorre los mismos pasos **Proveedor** (URL del token), **Credenciales** (ID de cliente) y **Avanzado** (alcance, parámetros adicionales, autenticación del cliente). **Siguiente** avanza y **Guardar cambios** está en el último paso. Todos los pasos ya están rellenados, así que la lista de pasos junto al formulario abre cualquiera de ellos: cambia un ajuste en su paso y después abre el último paso y guarda. El tipo de concesión queda fijo una vez guardado.
+La página de la variable (haz clic en **Ver** en su fila) tiene una tarjeta **Ajustes de OAuth 2.0**. **Editar configuración** recorre los mismos pasos **Proveedor** (URL del token), **Credenciales** (ID de cliente) y **Avanzado** (alcance, parámetros adicionales, autenticación del cliente). **Siguiente** avanza y **Guardar cambios** está en el último paso. Todos los pasos ya están rellenados, así que la lista de pasos junto al formulario abre cualquiera de ellos: cambia un ajuste en su paso y después abre el último paso y guarda. El tipo de concesión queda fijo una vez guardado. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la URL del token, se vuelve a pedir.
 
 ### La tarjeta Token de acceso
 
@@ -221,7 +221,7 @@ El bloque **Ejecutar JavaScript personalizado** no recibe las variables automát
 
 ## Recorrer arrays
 
-Dentro de un campo de texto puedes repetir un fragmento de texto para cada elemento de una lista con `{{#each path}}…{{/each}}`. Dentro del bloque, `{{property}}` lee del elemento actual, `{{@index}}` es su posición empezando en 0, y `{{this}}` es el propio elemento en listas de valores simples. Los nombres dentro de un bloque `{{#each}}` se recortan, así que los espacios sobrantes no hacen daño ahí, a diferencia de en cualquier otro sitio.
+Dentro de un campo de texto puedes repetir un fragmento de texto para cada elemento de una lista con `{{#each path}}…{{/each}}`. Dentro del bloque, `{{property}}` lee del elemento actual, `{{@index}}` es su posición empezando en 0, y `{{this}}` es el propio elemento en listas de valores simples. Los espacios sobrantes dentro de las llaves no hacen daño ahí, como en cualquier otro sitio.
 
 Por ejemplo, este **Texto del mensaje** enumera todas las alertas que envió un webhook:
 
@@ -279,7 +279,7 @@ Envía `PUT /api/workflow-variable/<variable-id>` con una cabecera `ApiKey` y �
 
 Un cuerpo plano sin la envoltura `data` se rechaza con un 400. Envía solo los campos que de verdad quieras cambiar; `name` y `description` pueden quedarse fuera de la carga.
 
-La clave de API necesita **Edit Workflow Variables**. No hace falta permiso de lectura: la actualización no vuelve a leer la fila.
+La clave de API necesita **Edit Workflow Variables**, **Read Workflow Variables** y un permiso para leer flujos de trabajo, como **Read Workflow**, porque una variable se lee a través de su flujo de trabajo. Sin ellos, la actualización se rechaza.
 
 Dos cosas a vigilar:
 
@@ -293,7 +293,7 @@ Dos cosas a vigilar:
 - **Una referencia que no se resuelve se deja tal cual, no se vacía.** Hacer referencia a algo que no existe no es un error, y tampoco te da una cadena vacía: las llaves pasan tal cual, así que `{{local.components.api-get-1.returnValues.body}}` con un ID de paso mal escrito acaba literalmente en tu mensaje de Slack, tu URL o el cuerpo de tu solicitud, y la ejecución sigue indicando **Ejecutado**. La pestaña **Pasos** de la ejecución muestra en el paso una advertencia que nombra cualquier referencia que se haya colado, y marca el ajuste en el que estaba como **No se resolvió**; el registro de la ejecución lleva la misma línea de advertencia. La excepción es un ID que un componente de datos lee o escribe, como `_id` en su **Consulta**: ahí el paso se detiene antes de leer o escribir nada, toma su salida **Error** y dice qué referencia no se resolvió y qué comprobar.
 - **Un campo sin contenido llega vacío.** No todos los registros tienen todos los campos. Una alerta que ningún monitor generó, como una de un SLO o una creada a mano, no tiene monitor, así que `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` no tiene nada que dar: en un mensaje no aparece nada, y por sí solo en JSON es `null`. Lo mismo ocurre con una descripción que nadie escribió, un campo personalizado que el registro no tiene, un **Find One** que no encontró ningún registro, una lista sin ese elemento y un campo que el bloque no transmite, lo que además pone en el paso una advertencia que dice qué añadir a sus **Campos que pasar**. Una URL y un bloque que lee o escribe registros son las excepciones, porque un vacío cambiaría aquello sobre lo que actúa el bloque: ahí la referencia se queda tal cual, y un ID detiene el bloque. Para tomar otro camino, comprueba el valor con **está vacío** en un **Si / Si no**. Para nombrar el SLO detrás de una alerta, transmite su nombre y usa `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **El panel de problemas no puede comprobar los nombres de las variables.** Señala las referencias de componente que no puede emparejar — un ID de paso desconocido, un valor de retorno desconocido, una raíz mal formada — antes de guardar. No puede saber si una variable existe. Los ajustes de un bloque sí: una referencia a una variable que falta aparece allí como una ficha ámbar. Fuera de eso, una variable renombrada solo la detecta el registro de la ejecución.
-- **Los espacios dentro de las llaves no se recortan.** `{{ local.variables.NAME }}` es una búsqueda distinta de `{{local.variables.NAME}}` y nunca se resuelve. La única excepción es dentro de un bloque `{{#each}}`, donde los nombres se recortan.
+- **Los espacios dentro de las llaves no hacen daño.** `{{ local.variables.NAME }}` y `{{local.variables.NAME}}` encuentran la misma variable.
 
 ## Siguientes pasos
 

@@ -41,6 +41,7 @@ import {
 } from "../NetworkDevice/DeviceRoleFormFields";
 import {
   SnmpConfigModelFields,
+  DEVICE_SNMP_PORT_DESCRIPTION,
   getSnmpConfigFormFields,
 } from "../../Pages/NetworkDevice/SnmpConfigFormFields";
 import { getMacAddressFormField } from "../../Pages/NetworkDevice/MacAddressFormField";
@@ -304,6 +305,7 @@ const AddNeighborToMonitoringModal: FunctionComponent<ComponentProps> = (
     const snmpFields: Fields<SnmpConfigModelFields> = getSnmpConfigFormFields({
       stepId: "snmp",
       communityStringDescription: SNMP_COMMUNITY_FIELD_DESCRIPTION,
+      portDescription: DEVICE_SNMP_PORT_DESCRIPTION,
     }).map((field: Field<SnmpConfigModelFields>, index: number) => {
       if (index !== 0) {
         return field;

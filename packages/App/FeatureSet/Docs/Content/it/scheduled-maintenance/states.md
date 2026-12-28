@@ -50,7 +50,7 @@ Ogni nuovo progetto parte con quattro stati di manutenzione, in quest'ordine:
 | **Terminato** | `3`     | `isEndedState`     | `#4a4a4a` | La finestra è finita, e i controlli riprendono.                |
 | **Completato** | `4`    | `isResolvedState`  | `#2ab57d` | Qualcuno ha approvato il lavoro, e i promemoria ai proprietari si fermano. |
 
-I quattro stati contrassegnati portano l'etichetta **Integrato** nella pagina delle impostazioni. Potete rinominarli, ricolorarli e trascinarli, ma mantengono il loro ordine e non si possono eliminare: il loro **Elimina** resta bloccato, e dice perché.
+I quattro stati contrassegnati portano l'etichetta **Integrato** nella pagina delle impostazioni. Potete rinominarli, ricolorarli e trascinarli, ma mantengono il loro ordine e non si possono eliminare: il loro **Elimina** resta bloccato, e dice perché. Mantengono anche i loro flag: una modifica inviata tramite l'API, Terraform o un flusso di lavoro che toglierebbe un flag, o lo darebbe a un secondo stato, viene rifiutata, spiegando il perché.
 
 **Terminato** e **Completato** sono entrambi conclusi. La differenza è chi sposta l'evento: OneUptime lo porta a **Terminato** al suo **Termina il**, e una persona, un pulsante della chat o l'API lo porta a **Completato** una volta verificato il lavoro.
 
@@ -144,7 +144,7 @@ Archivia uno stato creato da te che il tuo team non deve più usare, invece di e
 
 La pagina **Cronologia stato** dell'evento è la registrazione di ogni stato in cui è stato. La sua scheda li disegna come una cronologia: una banda con ogni stato lungo quanto è durato e, sotto, ogni cambio, il più recente per primo. **Tabella**, nell'intestazione della scheda, li elenca invece come righe, con **Stato della manutenzione programmata**, **Inizia il**, **Termina il**, **Durata**, se gli iscritti dovevano essere avvisati e com'è andata la loro notifica.
 
-Nella dashboard le righe si possono aggiungere ed eliminare, ma non modificare, e un evento ne conserva sempre almeno una. Tramite l'API si può correggere lo `startsAt` di una riga, e ogni misurazione calcolata dalla cronologia lo segue. Eliminare la riga più recente riporta l'evento allo stato della riga precedente.
+Nella dashboard le righe si possono aggiungere ed eliminare, ma non modificare, e un evento ne conserva sempre almeno una. Tramite l'API si può correggere lo `startsAt` di una riga, e ogni misurazione calcolata dalla cronologia lo segue. La riga precedente finisce allora al nuovo orario, che deve trovarsi tra gli inizi delle righe precedente e successiva. Eliminare la riga più recente riporta l'evento allo stato della riga precedente.
 
 > [!WARNING]
 > Eliminare una riga riscrive la storia dell'evento e ogni misurazione calcolata da essa. Usatelo per correggere un errore, non per fare ordine.

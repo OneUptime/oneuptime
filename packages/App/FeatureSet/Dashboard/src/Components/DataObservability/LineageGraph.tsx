@@ -176,6 +176,7 @@ const ROLE_LABELS: Readonly<Record<LineageCardRole, string>> = {
 const PIPELINE: string = translationKey("Pipeline");
 const DROPPED: string = translationKey("Dropped");
 const FRESH: string = translationKey("Fresh");
+const NOT_WATCHED: string = translationKey("Not watched");
 const FAILED_PIPELINE: string = translationKey("{{pipeline}} failed");
 
 const OPEN_ALERTS: PluralTemplate = {
@@ -536,6 +537,7 @@ export function getLineageCardOpenAlerts(data: {
 export const LINEAGE_CHIP_ROW_CLASS_NAME: string =
   "mt-1.5 flex h-[1.75em] flex-wrap items-center gap-1 overflow-hidden";
 export const LINEAGE_CHIP_LEAST: string = "4.8em";
+// tailwind-runtime-classes: basis-[4.8em]
 export const LINEAGE_FIRST_CHIP_CLASS_NAME: string = "flex max-w-full shrink-0";
 export const LINEAGE_SECOND_CHIP_CLASS_NAME: string = `flex min-w-0 max-w-max grow basis-[${LINEAGE_CHIP_LEAST}]`;
 
@@ -644,6 +646,13 @@ const CardChips: FunctionComponent<CardChipsProps> = (
         chips.push({
           key: "fresh",
           pill: <Pill text={FRESH} color={Green500} size={PillSize.Small} />,
+        });
+      } else if (node.freshness === DataAssetFreshness.NotWatched) {
+        chips.push({
+          key: "not-watched",
+          pill: (
+            <Pill text={NOT_WATCHED} color={Gray500} size={PillSize.Small} />
+          ),
         });
       }
     }

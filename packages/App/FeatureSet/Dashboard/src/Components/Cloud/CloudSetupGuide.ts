@@ -348,7 +348,7 @@ function collectorConfig(
   context: CloudGuideContext,
   options: CollectorConfigOptions,
 ): string {
-  const processors: string = options.processors || "[resourcedetection, batch]";
+  const processors: string = options.processors || "[resourcedetection]";
   return codeBlock(
     "yaml",
     [
@@ -369,12 +369,15 @@ function collectorConfig(
       "    timeout: 5s",
       ...(options.detectorExtraLines || []),
       ...(options.extraProcessorLines || []),
-      "  batch: {}",
       "exporters:",
       "  otlphttp/oneuptime:",
       `    endpoint: ${otlpEndpoint(context)}`,
       "    headers:",
       "      x-oneuptime-token: ${env:ONEUPTIME_TOKEN}",
+      "    sending_queue:",
+      "      sizer: items",
+      "      queue_size: 100000",
+      "      batch: {}",
       ...(options.healthCheck
         ? ["extensions:", "  health_check:", "    endpoint: 0.0.0.0:13133"]
         : []),
@@ -1275,7 +1278,7 @@ const buildAwsElasticBeanstalkGuide: CloudGuideBuilder = (
               "      - key: service.instance.id",
               "        action: delete",
             ],
-            processors: "[resourcedetection, resource, batch]",
+            processors: "[resourcedetection, resource]",
           }),
           tx(
             "In the Collector the first detector to set an attribute wins, so keep `elastic_beanstalk` ahead of `ec2`.",

@@ -65,6 +65,7 @@ import {
   CloudStreamSetup,
   CloudStreamWhat,
   getCloudStreamSetup,
+  getCloudStreamStartWhat,
   getDefaultCloudStreamChoices,
   streamsLogs,
   streamsMetrics,
@@ -98,7 +99,9 @@ import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence
 /*
  * Stream metrics and logs, for an AWS connection - laid out as every
  * "connect this" guide in the product is (Let AI fix problems, Add Host):
- * the guide's one question on top - what to stream - then numbered steps:
+ * the guide's one question on top - what to stream, starting on what the
+ * stream brings, or on logs when Set up logs opened it - then numbered
+ * steps:
  *
  *   1. a stream key: Firehose sends it with every delivery, and OneUptime
  *      keeps only its fingerprint, so it is shown once, here. A connection
@@ -135,6 +138,12 @@ export { CLOUD_STREAM_DIALOG_TEST_ID };
 
 export interface ComponentProps {
   connection: CloudConnection;
+  /*
+   * Opened to set logs up (Set up logs): the question starts on logs, with
+   * the metrics the stream may carry already (getCloudStreamStartWhat).
+   * Otherwise it starts on what the stream brings, else metrics.
+   */
+  forLogs?: boolean | undefined;
   onClose: () => void;
   // A key was made: the list reads its connections again.
   onChanged: () => void;
@@ -179,6 +188,11 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
   const [choices, setChoices] = useState<CloudStreamChoices>(() => {
     return getDefaultCloudStreamChoices(
       getCloudStreamDefaultRegions(props.connection.lastPullResult),
+      getCloudStreamStartWhat({
+        streamKeyCreatedAt: props.connection.streamKeyCreatedAt,
+        streamSummary: props.connection.streamSummary,
+        forLogs: props.forLogs,
+      }),
     );
   });
   const [madeKey, setMadeKey] = useState<CloudStreamKeyMade | null>(null);

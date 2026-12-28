@@ -48,7 +48,7 @@ Jedes neue Projekt beginnt mit drei Warnungsstatus, in dieser Reihenfolge:
 | **Bestätigt**    | `2`     | `isAcknowledgedState` | `#ffbf53` | Jemand kümmert sich darum, und die Alarmierung endet. |
 | **Behoben**      | `3`     | `isResolvedState`     | `#2ab57d` | Die Warnung ist vorbei und zählt nicht mehr als aktiv. |
 
-Die drei Status mit Flag tragen auf der Einstellungsseite die Markierung **Vordefiniert**. Sie können sie umbenennen, umfärben und verschieben, aber sie behalten ihre Reihenfolge, erstellt vor bestätigt vor behoben, und sie lassen sich nicht löschen: Ihr **Löschen** bleibt gesperrt und sagt, warum.
+Die drei Status mit Flag tragen auf der Einstellungsseite die Markierung **Vordefiniert**. Sie können sie umbenennen, umfärben und verschieben, aber sie behalten ihre Reihenfolge, erstellt vor bestätigt vor behoben, und sie lassen sich nicht löschen: Ihr **Löschen** bleibt gesperrt und sagt, warum. Auch ihre Flags behalten sie: Eine Änderung über die API, Terraform oder einen Workflow, die ein Flag entfernen oder es einem zweiten Status geben würde, wird mit Begründung abgelehnt.
 
 ## Was jedes Flag bewirkt
 
@@ -65,7 +65,7 @@ Ein Status, den Sie hinzufügen, ist ein Schritt, den Ihr Team durchläuft und d
 :::steps
 ### Die Statusliste öffnen
 
-Gehen Sie zu **Warnungen → Einstellungen → Warnungsstatus**. Die Karte **Warnungsstatus** listet Ihre Status in ihrer Reihenfolge. Jede Zeile zeigt Farbe und Namen, als was eine Warnung in ihr **Zählt als**, und ihre Beschreibung.
+Gehen Sie zu **Warnungen → Einstellungen → Status & Schweregrade → Warnungsstatus**. Die Karte **Warnungsstatus** listet Ihre Status in ihrer Reihenfolge. Jede Zeile zeigt Farbe und Namen, als was eine Warnung in ihr **Zählt als**, und ihre Beschreibung.
 
 ### Den Status anlegen
 
@@ -91,7 +91,7 @@ Jeder Statuswechsel einer Warnung wird an der Liste geprüft, egal wer ihn ausl�
 - **Ein Wechsel in den Status, in dem sie schon ist, wird abgelehnt**: "Alert state cannot be same as previous state."
 - **Auswahllisten bieten nur die Status nach dem aktuellen an**, sodass niemandem ein Wechsel angeboten wird, der abgelehnt würde.
 
-Für Warnungsepisoden gilt dieselbe Liste, mit eigenen Meldungen ("Episode cannot transition to …"). Der einzige Schritt zurück nach oben ist OneUptimes eigener: eine Gruppierungsregel, die eine kürzlich behobene Episode wieder öffnet. Um einen versehentlich gesetzten Status zu korrigieren, löschen Sie seine Zeile auf der Seite **Zustands-Zeitachse** der Warnung; die Warnung kehrt in den Status ihrer neuesten verbleibenden Zeile zurück.
+Für Warnungsepisoden gilt dieselbe Liste, mit eigenen Meldungen ("Episode cannot transition to …"). Der einzige Schritt zurück nach oben ist OneUptimes eigener: eine Gruppierungsregel, die eine kürzlich behobene Episode wieder öffnet. Um einen versehentlich gesetzten Status zu korrigieren, löschen Sie seine Zeile auf der Seite **Zustands-Zeitachse** der Warnung; die Warnung kehrt in den Status ihrer neuesten verbleibenden Zeile zurück. Ist die Warnung dann nicht mehr bestätigt, geht die Alarmierung dort weiter, wo sie aufgehört hat: Jede Bereitschaftsrichtlinie alarmiert ihre nächste Stufe, und Personen, deren Regeln noch etwas zu senden haben, erhalten es.
 
 ## Die vorangelegten Schweregrade
 
@@ -106,7 +106,7 @@ Vorfälle beginnen mit drei Schweregraden, Warnungen mit zwei. Wenn die Vorlage 
 
 ## Schweregrade bearbeiten
 
-Gehen Sie zu **Warnungen → Einstellungen → Warnungsschweregrad**. Die Karte **Warnungsschweregrade** listet sie, den schwersten zuerst; ziehen Sie eine Zeile, um ihren Rang zu ändern. **Warnungsschweregrad erstellen** fügt einen am Ende der Liste hinzu, als leichtesten, mit denselben Feldern **Name**, **Beschreibung** und **Farbe** wie ein Status.
+Gehen Sie zu **Warnungen → Einstellungen → Status & Schweregrade → Warnungsschweregrad**. Die Karte **Warnungsschweregrade** listet sie, den schwersten zuerst; ziehen Sie eine Zeile, um ihren Rang zu ändern. **Warnungsschweregrad erstellen** fügt einen am Ende der Liste hinzu, als leichtesten, mit denselben Feldern **Name**, **Beschreibung** und **Farbe** wie ein Status.
 
 Der Rang entscheidet, welcher Schweregrad gewinnt, wo OneUptime sie vergleicht: Der Schweregrad einer Episode steigt auf den der schwersten Warnung, die ihr beitritt. Schweregrade haben keine Flags und keine Löschsperre: Jeder Schweregrad lässt sich löschen, auch die beiden vorangelegten.
 
@@ -142,7 +142,7 @@ Der Kopfbereich bietet **Bestätigen** und **Beheben** an, solange die Warnung n
 Eine Warnung ist bestätigt, sobald sie in Ihren bestätigten Status wechselt oder in einen Status danach, auch einen behobenen. Dann:
 
 - **Die Bereitschaft alarmiert nicht mehr für sie.** Ihre Bereitschaftsrichtlinien alarmieren die nächste Stufe nicht.
-- **Bestätigen wird nicht mehr angeboten**, weder im Kopfbereich noch in Slack und Microsoft Teams, wo eine erneute Bestätigung mit "Alert is already acknowledged." oder "Alert is already resolved." abgelehnt wird. Wer danach auf seine Alarmierung antwortet, bestätigt die Alarmierung, und die Warnung bleibt, wo sie ist.
+- **Bestätigen wird nicht mehr angeboten**, weder im Kopfbereich noch in Slack und Microsoft Teams, wo eine zu spät gedrückte Schaltfläche sagt, wer schneller war und wann, etwa "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Wer danach auf seine Alarmierung antwortet, bestätigt die Alarmierung, und die Warnung bleibt, wo sie ist.
 - **Die Zeit bis zur Bestätigung steht fest**, ab dem ersten solchen Wechsel: die erste Kachel der **Übersicht** und eine Messung, die endet, wenn **Die Warnung wird bestätigt**.
 
 ## Was Beheben bewirkt
@@ -167,7 +167,7 @@ Sie einzutragen braucht die Berechtigung, die Warnung zu bearbeiten, getrennt vo
 Die Seite **Zustands-Zeitachse** einer Warnung ist das Protokoll jedes Status, in dem sie war. Ihre Karte zeichnet sie als Zeitachse: ein Band mit jedem Status so lang, wie er dauerte, und darunter jeder Wechsel, die neuesten zuerst. **Tabelle** im Kopf der Karte listet sie stattdessen als Zeilen, mit **Warnungsstatus**, **Beginnt am**, **Endet am** und **Dauer**.
 
 - **Ursache anzeigen** zeigt die Grundursache, die mit diesem Wechsel festgehalten wurde.
-- **Protokolle anzeigen** zeigt, was OneUptime beim Wechsel der Warnung festgehalten hat, etwa die Monitorprüfung, die ihn auslöste.
+- **Protokolle anzeigen** zeigt, was OneUptime beim Wechsel der Warnung festgehalten hat, etwa die Monitorprüfung, die ihn auslöste. Ist die Änderung älter als 90 Tage, zeigt die Ansicht nur die Zusammenfassung dieser Prüfung, sofern ein selbst gehosteter Server Prüfungen nicht länger vollständig aufbewahrt: siehe [Datenaufbewahrung](/docs/telemetry/data-retention).
 
 Zeilen lassen sich hinzufügen und löschen, aber nicht bearbeiten, und eine Warnung behält immer mindestens eine. Das Löschen der neuesten Zeile setzt die Warnung in den Status der Zeile davor zurück.
 

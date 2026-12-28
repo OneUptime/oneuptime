@@ -92,7 +92,7 @@ export default function NotificationChannelsSheet({
         <View style={{ gap: spacing.lg }}>
           <View style={{ gap: spacing.sm }}>
             <AppText variant="overline" tone="secondary">
-              Contact Channels ({config.channels.length})
+              Contact channels ({config.channels.length})
             </AppText>
             {config.channels.length === 0 ? (
               <AppText variant="subhead" tone="secondary">
@@ -144,7 +144,7 @@ export default function NotificationChannelsSheet({
 
           <View style={{ gap: spacing.sm }}>
             <AppText variant="overline" tone="secondary">
-              Active Rules ({config.rules.length})
+              Active rules ({config.rules.length})
             </AppText>
             {config.rules.length === 0 ? (
               <AppText variant="subhead" tone="secondary">

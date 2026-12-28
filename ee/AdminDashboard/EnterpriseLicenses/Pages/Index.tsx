@@ -14,6 +14,14 @@ import {
   isOverUserLimit,
 } from "../Components/LicenseUtil";
 import { getLicenseItemName } from "../Components/LicenseBulkCopy";
+import {
+  CUSTOMER_EMAIL_DESCRIPTION,
+  EMAIL_LICENSE_DESCRIPTION,
+  EMAIL_LICENSE_TITLE,
+  OTHER_CONTACTS_DESCRIPTION,
+  OTHER_CONTACTS_PLACEHOLDER,
+  OTHER_CONTACTS_TITLE,
+} from "../Components/LicenseContactFields";
 import useLicenseBulkActions, {
   LicenseBulkActionsResult,
 } from "../Components/useLicenseBulkActions";
@@ -310,11 +318,39 @@ const EnterpriseLicenses: FunctionComponent = (): ReactElement => {
               },
               title: "Email",
               stepId: "customer",
-              description:
-                "The address the customer booked their meeting with. Joins this licence to the conversion that produced it.",
+              description: CUSTOMER_EMAIL_DESCRIPTION,
               fieldType: FormFieldSchemaType.Email,
               required: false,
               placeholder: "buyer@acme.com",
+            },
+            {
+              field: {
+                otherContactEmails: true,
+              },
+              title: OTHER_CONTACTS_TITLE,
+              stepId: "customer",
+              description: OTHER_CONTACTS_DESCRIPTION,
+              fieldType: FormFieldSchemaType.LongText,
+              required: false,
+              placeholder: OTHER_CONTACTS_PLACEHOLDER,
+              disableSpellCheck: true,
+            },
+            /*
+             * On by default: a customer hears about their license from
+             * OneUptime the moment it exists (#13779). Off, for a license
+             * someone hands over themselves; Send License Email on the
+             * license's page sends it later.
+             */
+            {
+              field: {
+                isLicenseEmailPending: true,
+              },
+              title: EMAIL_LICENSE_TITLE,
+              stepId: "customer",
+              description: EMAIL_LICENSE_DESCRIPTION,
+              fieldType: FormFieldSchemaType.Toggle,
+              required: false,
+              defaultValue: true,
             },
             {
               field: {
@@ -585,7 +621,7 @@ const EnterpriseLicenses: FunctionComponent = (): ReactElement => {
                 },
                 title: "OneUptime Enterprise License Email",
                 description:
-                  "OneUptime email address that gets a copy of every license notification sent to customers.",
+                  "OneUptime email address that gets a copy of every expiry reminder and user limit email sent to customers.",
                 fieldType: FormFieldSchemaType.Email,
                 required: false,
                 placeholder: "enterprise@oneuptime.com",
@@ -596,7 +632,7 @@ const EnterpriseLicenses: FunctionComponent = (): ReactElement => {
                 },
                 title: "Expiry Reminder (Days)",
                 description:
-                  "How many days before a license expires that daily reminder emails start going out.",
+                  "How many days before a license expires that its customer gets the first reminder. More follow, up to the end of its grace period.",
                 fieldType: FormFieldSchemaType.PositiveNumber,
                 required: false,
                 placeholder: `${EnterpriseLicenseUsageUtil.defaultExpiryReminderDays}`,

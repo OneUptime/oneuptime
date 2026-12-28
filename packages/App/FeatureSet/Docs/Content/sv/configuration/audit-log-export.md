@@ -53,7 +53,7 @@ Klicka på **Skriv en testfil** eller **Skicka en testpost**. Lagring får filen
 Klicka på **Nästa**, namnge exporten och klicka på **Börja exportera**. De första posterna kommer inom några minuter.
 :::
 
-Exportens rad visar hur det går: **Exporterar**, **Misslyckas**, **Pausad**, **Väntar på poster** eller **Startar**. **Skicka ett test** skickar ett test med de sparade inställningarna, och **Redigera** ändrar dem: En inloggningsuppgift som du lämnar tom behåller den sparade.
+Exportens rad visar hur det går: **Exporterar**, **Misslyckas**, **Pausad**, **Väntar på poster** eller **Startar**. **Skicka ett test** skickar ett test med de sparade inställningarna, och **Redigera** ändrar dem: En inloggningsuppgift som du lämnar tom behåller den sparade. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras adressen måste den anges igen.
 
 ## Mål
 
@@ -90,6 +90,8 @@ Nyckeln behöver bara `s3:PutObject` på mappen:
   ]
 }
 ```
+
+En bucket med Object Lock och en standardlagringstid fungerar också: med bara behörigheten ovan kan OneUptimes nyckel inte ändra eller ta bort en fil innan den tiden har gått ut. OneUptime tar aldrig bort det som har exporterats, så hur länge filerna finns kvar avgörs av bucketens egen lagringstid och dess livscykelregler.
 
 ### S3-kompatibel lagring
 

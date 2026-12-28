@@ -1,0 +1,196 @@
+# An upgrade that turns on ingress.enabled keeps the gateway's LoadBalancer
+# (#12855): changing its type releases its external address, and whatever
+# still uses that address - DNS records, the CNAME records of custom domains,
+# probes, OpenTelemetry exporters - stops working. So only a new install gets
+# an internal gateway by itself; an existing one keeps its Service until
+# nginx.service.type says otherwise, and helm upgrade says how to switch.
+# While it is kept, TRUSTED_PROXY_HOPS stays 1, since whoever comes in around
+# the controller would choose the address OneUptime sees at 2. An upgrade that
+# turns on Gateway API routes (gatewayApi.enabled, #12867) does the same.
+#
+# The live Service is the one kubernetesProvider holds; ingress-fronted-
+# gateway_test.yaml covers a new install, where lookup finds nothing.
+suite: ingress fronted gateway on upgrade
+release:
+  name: oneuptime
+  namespace: oneuptime
+  upgrade: true
+kubernetesProvider:
+  scheme:
+    "v1/Service":
+      gvr:
+        group: ""
+        version: "v1"
+        resource: "services"
+      namespaced: true
+  objects:
+    - kind: Service
+      apiVersion: v1
+      metadata:
+        name: oneuptime-nginx
+        namespace: oneuptime
+      spec:
+        type: LoadBalancer
+set:
+  host: oneuptime.example.com
+tests:
+  - it: keeps the existing LoadBalancer when an upgrade turns on the Ingress
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+
+  - it: keeps TRUSTED_PROXY_HOPS at 1 while it does
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+
+  - it: says it kept the LoadBalancer, and how to switch
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- oneuptime-nginx is a second way in to OneUptime, around your ingress controller\.'
+      - matchRegexRaw:
+          pattern: 'A new install with ingress\.enabled gets an internal \(ClusterIP\) gateway Service\. This upgrade kept the type the Service already has: a change releases its external address, and whatever still uses that address stops working\.'
+      - matchRegexRaw:
+          pattern: 'To close it, first point everything that still uses that address at your ingress controller: DNS records, the CNAME records of status pages and dashboards on custom domains, probes and OpenTelemetry exporters\. Then run helm upgrade with nginx\.service\.type=ClusterIP: the chart then sets trustedProxyHops to 2\.'
+      - notMatchRegexRaw:
+          pattern: "OneUptime sees visitors at a node's address"
+
+  - it: switches once nginx.service.type says ClusterIP
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: ClusterIP
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+
+  - it: reads the address two proxies in once it has switched
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: ClusterIP
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: says nothing about a second way in once it has switched
+    templates:
+      - templates/NOTES.txt
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.service.type: ClusterIP
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "ACTION REQUIRED"
+      - matchRegexRaw:
+          pattern: 'trustedProxyHops is 2, which the chart set for that class\.'
+
+  - it: changes nothing on an upgrade without an Ingress
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+
+  - it: keeps the externalTrafficPolicy note on an upgrade without an Ingress
+    templates:
+      - templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "ACTION RECOMMENDED -- OneUptime sees visitors at a node's address\\."
+      - notMatchRegexRaw:
+          pattern: "ACTION REQUIRED"
+
+  # ---------------------------------------------------------------------------
+  # Behind a Gateway (gatewayApi.enabled, #12867), the same
+  # ---------------------------------------------------------------------------
+  - it: keeps the existing LoadBalancer when an upgrade turns on Gateway API routes
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs:
+        - name: eg
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+
+  - it: keeps TRUSTED_PROXY_HOPS at 1 behind the Gateway while it does
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs:
+        - name: eg
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+
+  - it: says it kept the LoadBalancer around the Gateway, and how to switch
+    templates:
+      - templates/NOTES.txt
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs:
+        - name: eg
+    asserts:
+      - matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- oneuptime-nginx is a second way in to OneUptime, around your Gateway\.'
+      - matchRegexRaw:
+          pattern: 'A new install with gatewayApi\.enabled gets an internal \(ClusterIP\) gateway Service\. This upgrade kept the type the Service already has'
+      - matchRegexRaw:
+          pattern: 'Then run helm upgrade with nginx\.service\.type=ClusterIP: the chart then sets trustedProxyHops to 2\.'

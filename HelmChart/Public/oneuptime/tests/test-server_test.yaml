@@ -1,0 +1,59 @@
+# The test server (testServer, off by default) is a Deployment and the
+# Service in front of it. The Service used to render outside the condition
+# the Deployment renders under, so every install got a test-server Service on
+# port 3800 with no pod behind it (#12529). Both now render together or not
+# at all, as every optional service's do.
+suite: the test server renders its Service only with its Deployment
+templates:
+  - templates/test-server.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: renders nothing at the defaults, the Service included
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the Deployment and the Service in front of it once testServer.enabled is true
+    set:
+      testServer.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 2
+      - documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: metadata.name
+          value: ou-test-server
+      - documentSelector:
+          path: kind
+          value: Service
+        equal:
+          path: metadata.name
+          value: ou-test-server
+      - documentSelector:
+          path: kind
+          value: Service
+        equal:
+          path: spec.selector
+          value:
+            app: ou-test-server
+      - documentSelector:
+          path: kind
+          value: Service
+        equal:
+          path: spec.ports
+          value:
+            - port: 3800
+              targetPort: 3800
+              name: http
+
+  - it: renders neither when deployment.disableDeployments is true
+    set:
+      testServer.enabled: true
+      deployment.disableDeployments: true
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -1,12 +1,12 @@
 # Marca e domínios da página de status
 
-Sua página de status é a única tela do OneUptime que seus clientes olham, então ela deve ter a sua cara e ficar no seu próprio domínio, como `status.yourcompany.com`. Esta página percorre a página **Marca** cartão por cartão e depois coloca a página de status no seu domínio: adicione o domínio, adicione os registros DNS dele, e o certificado SSL gratuito vem sozinho.
+Sua página de status é a única tela do OneUptime que seus clientes olham, então ela deve ter a sua cara e ficar no seu próprio domínio, como `status.yourcompany.com`. Esta página percorre a página **Aparência** cartão por cartão e depois coloca a página de status no seu domínio: adicione o domínio, adicione os registros DNS dele, e o certificado SSL gratuito vem sozinho.
 
 > [!TIP]
 > Novo por aqui? Siga primeiro o guia: [Publicar uma página de status](/docs/guides/status-page).
 
 :::cards
-- [A página Marca](#a-página-marca): Logotipo, tema, título, favicon, links, rodapé, cores e idiomas.
+- [A página Aparência](#a-página-aparência): Logotipo, tema, título, favicon, links, rodapé, cores e idiomas.
 - [HTML, CSS e JavaScript personalizados](#html-css-e-javascript-personalizados): Tudo o que os controles embutidos não cobrem.
 - [Domínios personalizados](#domínios-personalizados): Seu próprio nome de host, com um certificado gratuito.
 - [A coluna Status](#ler-a-coluna-status-do-domínio): Em que ponto cada domínio está no caminho para o HTTPS.
@@ -14,21 +14,21 @@ Sua página de status é a única tela do OneUptime que seus clientes olham, ent
 
 ## Onde fica cada controle de marca
 
-Abra uma página de status: a seção **Marca** do menu lateral dela tem três itens:
+Abra uma página de status: a seção **Marca** do menu lateral dela tem duas páginas, a primeira com duas abas:
 
 | Página | O que você define ali |
 | ---- | ------------------ |
-| **Marca** | Logotipo e imagem de capa, o tema (claro, escuro ou conforme o dispositivo de cada visitante), links do cabeçalho, o texto de introdução, a linha de direitos autorais e os links do rodapé. Recolhidos em **Mais configurações**: o título da página e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa. |
+| **Aparência** (na aba **Marca visual**) | Logotipo e imagem de capa, o tema (claro, escuro ou conforme o dispositivo de cada visitante), links do cabeçalho, o texto de introdução, a linha de direitos autorais e os links do rodapé. Recolhidos em **Mais configurações**: o título da página e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa. |
+| **Aparência** (na aba **HTML, CSS e JavaScript**) | HTML do cabeçalho, HTML do rodapé, CSS personalizado, JavaScript personalizado. |
 | **Domínios personalizados** | Seu próprio domínio, o registro DNS dele e o certificado SSL gratuito dele. |
-| **HTML, CSS e JavaScript** | HTML do cabeçalho, HTML do rodapé, CSS personalizado, JavaScript personalizado. |
 
 Três coisas que parecem marca ficam, em vez disso, em **Páginas de status → sua página → Avançado → Configurações** (`{id}/settings`), porque decidem o que a página mostra, e não a aparência dela: a porcentagem geral de tempo de atividade, quais status de monitor contam contra o tempo de atividade e a linha "Powered by OneUptime". As duas primeiras são linhas do cartão **O que sua página de status mostra** dessa tela, e a linha tem um cartão próprio, logo abaixo, recolhido em **Mais configurações**.
 
-A marca ficava dividida entre telas separadas de **Marca essencial**, **Cabeçalho**, **Rodapé**, **Página de visão geral** e **Idiomas**. Os endereços antigos delas (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` e `{id}/languages`) agora abrem a página **Marca**, então favoritos e links antigos continuam funcionando.
+A marca ficava dividida entre telas separadas de **Marca essencial**, **Cabeçalho**, **Rodapé**, **Página de visão geral** e **Idiomas**. Os endereços antigos delas (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` e `{id}/languages`) agora abrem a página **Aparência**, então favoritos e links antigos continuam funcionando.
 
-## A página Marca
+## A página Aparência
 
-**Páginas de status → sua página → Marca → Marca** (`{id}/branding`). Cada cartão salva por conta própria. Depois do logotipo e do tema, os cartões seguem a sua página de status de cima para baixo: os links do cabeçalho, o texto de introdução no topo da visão geral e, depois, o rodapé. O que pouca gente muda fica recolhido em **Mais configurações**, no final: o título e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa.
+**Páginas de status → sua página → Marca → Aparência** (na aba **Marca visual**, `{id}/branding`). Cada cartão salva por conta própria. Depois do logotipo e do tema, os cartões seguem a sua página de status de cima para baixo: os links do cabeçalho, o texto de introdução no topo da visão geral e, depois, o rodapé. O que pouca gente muda fica recolhido em **Mais configurações**, no final: o título e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa.
 
 ### Logotipo e imagem de capa
 
@@ -145,7 +145,7 @@ Antes eram dois cartões próprios, **Porcentagem geral de tempo de atividade** 
 
 ## HTML, CSS e JavaScript personalizados
 
-**Páginas de status → sua página → Marca → HTML, CSS e JavaScript** (`{id}/custom-code`) tem quatro cartões, cada um editado por conta própria e armazenado em uma coluna da página de status:
+**Páginas de status → sua página → Marca → Aparência** (na aba **HTML, CSS e JavaScript**, `{id}/custom-code`) tem quatro cartões, cada um editado por conta própria e armazenado em uma coluna da página de status:
 
 | Cartão | Coluna | O que contém |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ Antes eram dois cartões próprios, **Porcentagem geral de tempo de atividade** 
 
 No OneUptime Cloud, adicionar ou alterar qualquer um deles exige o plano **Growth**. Esvaziar um deles funciona em qualquer plano, então o código personalizado que um período de teste adicionou sempre pode ser removido.
 
-**Não há seletor de cor da marca.** Além do **Tema**, que deixa a página clara ou escura, os únicos controles de cor embutidos, em qualquer lugar, são **Cor Padrão da Barra** e as regras de cor das barras do gráfico de histórico, em **Mais configurações** na página **Marca**. Fontes, cores de fundo, cores de destaque e ajustes de layout passam todos pelo **CSS Personalizado**. Se você estava procurando um campo de "cor da marca", esta é a resposta: ele não existe, e esta caixa é a forma de fazer isso.
+**Não há seletor de cor da marca.** Além do **Tema**, que deixa a página clara ou escura, os únicos controles de cor embutidos, em qualquer lugar, são **Cor Padrão da Barra** e as regras de cor das barras do gráfico de histórico, em **Mais configurações** na página **Aparência**. Fontes, cores de fundo, cores de destaque e ajustes de layout passam todos pelo **CSS Personalizado**. Se você estava procurando um campo de "cor da marca", esta é a resposta: ele não existe, e esta caixa é a forma de fazer isso.
 
 **Código personalizado no tema escuro.** O seu CSS e o seu HTML personalizados valem nos dois temas. Enquanto a página está escura, o elemento `<html>` dela tem a classe `dark`, então uma regra CSS que começa com `html.dark` estiliza só o tema escuro: `html.dark .my-banner { background: #1e293b; }`. Uma regra sem isso vale nos dois, então uma cor de fundo ou de texto que você define para a página clara continua também na escura: confira o seu CSS personalizado nos dois temas. Se a página tem CSS personalizado ou HTML personalizado no cabeçalho ou no rodapé, o cartão **Tema** avisa isso abaixo das opções.
 
@@ -220,7 +220,7 @@ Em **Domínio** (texto de exemplo `status.example.com`), digite o endereço comp
 
 #### Manter o certificado gratuito, ou enviar o seu
 
-**Mais campos** começa recolhido, e o cabeçalho dele diz qual certificado o domínio vai usar: "Emitimos um certificado SSL gratuito para este domínio e o renovamos automaticamente." Abra-o só para usar um certificado seu: ative **Carregar Certificado Personalizado** e cole o **Certificado** e a **Chave privada do certificado** em formato PEM. Os dois passam então a ser obrigatórios. A chave é armazenada criptografada e nunca mais é mostrada. Um certificado e uma chave que não combinam são recusados, com o motivo abaixo do campo errado.
+**Mais campos** começa recolhido, e o cabeçalho dele diz qual certificado o domínio vai usar: "Emitimos um certificado SSL gratuito para este domínio e o renovamos automaticamente." Abra-o só para usar um certificado seu: ative **Carregar Certificado Personalizado** e cole o **Certificado** e a **Chave privada do certificado** em formato PEM. Os dois passam então a ser obrigatórios. A chave é armazenada criptografada e nunca mais é mostrada. Um certificado e uma chave que não combinam são recusados, com o motivo abaixo do campo errado. O mesmo vale para um certificado que expirou ou ainda não é válido, e para um cujos nomes não cobrem o domínio: um certificado curinga cobre os nomes um nível abaixo do nome dele.
 
 #### Continuar
 
@@ -255,14 +255,14 @@ O OneUptime segue toda a cadeia de CNAME, então conta um registro que aponta pa
 
 Assim que o registro CNAME é encontrado, a caixa de diálogo diz "Seu registro CNAME está verificado." e o que acontece em seguida com o certificado. O certificado gratuito é pedido nesse momento. Se as requisições para o endereço ainda não chegarem ao OneUptime, por exemplo porque um proxy na frente de um servidor auto-hospedado não repassa o endereço, a caixa de diálogo avisa: o certificado não pode ser emitido até que elas cheguem.
 
-O OneUptime verifica o registro CNAME de cada domínio não verificado a cada 15 minutos e verifica o seu assim que ele está no ar, quer você volte ou não. Até que um domínio esteja verificado e o certificado dele esteja pronto, a linha dele tem uma ação **Configuração de DNS** que abre a mesma caixa de diálogo. Em um domínio verificado cujo pedido de certificado continua falhando, ou cujo certificado expirou, **Verificar agora** ali pede de novo e mostra por que o último pedido falhou. Ele faz no máximo um pedido por domínio a cada 15 minutos; nesse meio-tempo, o OneUptime continua tentando sozinho.
+O OneUptime verifica o registro CNAME de cada domínio não verificado e verifica o seu assim que ele está no ar, quer você volte ou não: a cada 15 minutos na primeira hora depois que o domínio é adicionado, a cada hora no primeiro dia, diariamente nos primeiros 30 dias e semanalmente depois disso. Editar o domínio, ou um **Verificar agora** que não encontra nenhum registro, faz isso recomeçar. Até que um domínio esteja verificado e o certificado dele esteja pronto, a linha dele tem uma ação **Configuração de DNS** que abre a mesma caixa de diálogo. Em um domínio verificado cujo pedido de certificado continua falhando, ou cujo certificado expirou, **Verificar agora** ali pede de novo e mostra por que o último pedido falhou. Ele faz no máximo um pedido por domínio a cada 15 minutos; nesse meio-tempo, o OneUptime continua tentando sozinho.
 
 ### Certificados SSL
 
 Todo domínio personalizado recebe um certificado gratuito do Let's Encrypt, emitido e renovado automaticamente. Não há nada para clicar:
 
 - **Verificar agora** pede o certificado no momento em que o registro é encontrado. A caixa de diálogo então diz que o certificado costuma estar no ar em até 15 minutos.
-- Quando a verificação a cada 15 minutos verifica um domínio, ela pede o certificado do domínio na mesma verificação.
+- Quando uma verificação programada verifica um domínio, ela pede o certificado do domínio na mesma verificação.
 - A renovação é automática, bem antes de o certificado expirar. Se o seu DNS não responder por um momento enquanto um certificado está sendo renovado, o certificado continua sendo servido e é renovado em uma tentativa posterior. Uma verificação de DNS que falha nunca remove um certificado que ainda é válido.
 
 Um certificado novo é servido em até 15 minutos depois de emitido, porque essa é a frequência com que os certificados são gravados nos servidores que respondem pelo seu domínio. A coluna Status diz _geralmente_ em até 15 minutos: quando muitos domínios estão esperando ao mesmo tempo, eles são processados alguns de cada vez.
@@ -273,7 +273,9 @@ Se um pedido falhar, a coluna Status do domínio diz isso, com o motivo na linha
 
 Se você enviou o seu próprio certificado em **Mais campos**, o OneUptime serve esse, em até 15 minutos depois de salvar. Envie o substituto dele antes que ele expire, editando o domínio.
 
-Uma instalação auto-hospedada sem chave de conta do Let's Encrypt, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` no chart Helm), não emite certificados gratuitos. Ali, um domínio fica no ar assim que o registro CNAME é verificado, e a coluna Status diz isso: sirva o HTTPS dele no seu próprio proxy ou balanceador de carga, ou envie um certificado em **Mais campos**.
+Quando um domínio está prestes a deixar de abrir por HTTPS por uma causa que só o seu projeto pode corrigir, os Proprietários do projeto recebem um e-mail com o nome do domínio, o motivo, a data em que ele para de funcionar e a página **Domínios personalizados** dele, e a Saúde da configuração do projeto diz isso no topo. Isso acontece com um certificado gratuito que não consegue ser renovado há um dia e tem menos de três semanas pela frente, com um registro CNAME que não aponta mais para o OneUptime enquanto o certificado ainda é servido, ou com um certificado que você carregou e que expira em até 30 dias, e de novo em até 7. Cada caso é avisado uma vez, em no máximo um e-mail por dia. Um servidor auto-hospedado não envia esse e-mail com `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` no chart Helm).
+
+Uma instalação auto-hospedada emite certificados gratuitos quando tem uma chave de conta do Let's Encrypt. Com `PROVISION_SSL=true` (`ssl.provision` no chart Helm), o OneUptime cria uma e a guarda. Atrás de um proxy seu, `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` no chart Helm) faz o mesmo: os domínios personalizados precisam então chegar ao próprio servidor nas portas 80 e 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` no chart Helm) define uma chave sua em vez disso. Sem nenhum desses, ela não emite certificados gratuitos. Ali, um domínio fica no ar assim que o registro CNAME é verificado, e a coluna Status diz isso: sirva o HTTPS dele no seu próprio proxy ou balanceador de carga, ou envie um certificado em **Mais campos**.
 
 ### Reemitir um certificado
 
@@ -290,17 +292,19 @@ O mesmo botão, com o mesmo limite de 24 horas, fica nos domínios personalizado
 
 ### Ler a coluna Status do domínio
 
-A coluna **Status** diz em que ponto cada domínio está no caminho para o HTTPS, em um de oito estados. Quando um pedido falhou, o motivo está na linha de baixo.
+A coluna **Status** diz em que ponto cada domínio está no caminho para o HTTPS, em um de dez estados. Quando um pedido falhou, o motivo está na linha de baixo.
 
 | O que a coluna Status diz | O que significa |
 | --------------------------- | ------------- |
-| Aguardando o DNS: adicione o registro CNAME. | O registro CNAME ainda não foi encontrado. Abra **Configuração de DNS** para ver o registro, adicione-o no seu provedor de DNS e depois clique em **Verificar agora** ou espere a verificação a cada 15 minutos. |
+| Aguardando o DNS: adicione o registro CNAME. | O registro CNAME ainda não foi encontrado. Abra **Configuração de DNS** para ver o registro, adicione-o no seu provedor de DNS e depois clique em **Verificar agora** ou espere a próxima verificação programada. |
 | Emitindo um certificado gratuito, geralmente em até 15 minutos. | O registro está verificado, e o certificado está sendo pedido ou gravado. Não há nada a fazer. |
 | Ainda não foi possível emitir um certificado gratuito. Continuamos tentando. | O registro está verificado, mas o pedido do certificado dele falhou, pelo motivo indicado na linha de baixo. Corrija a causa, depois abra **Configuração de DNS** e clique em **Verificar agora** para pedir de novo na hora. |
 | Certificado expirado. Continuamos tentando renová-lo. | O certificado do domínio expirou porque as renovações dele falharam. Abra **Configuração de DNS** e clique em **Verificar agora** para renová-lo na hora e ver por quê. |
 | Certificado emitido, renovado automaticamente. | Pronto. O domínio serve o certificado dele em HTTPS, e o OneUptime o renova. |
 | Certificado emitido, mas a renovação falhou. Continuamos tentando. | O domínio ainda serve um certificado válido, mas a última renovação dele falhou, pelo motivo indicado na linha de baixo. O OneUptime tenta de novo bem antes de o certificado expirar. |
 | Usa o seu certificado carregado. | O registro está verificado, e o domínio é servido com o certificado que você enviou. |
+| O certificado carregado expira em breve. Carregue um renovado. | O certificado que você carregou expira em até 30 dias, na data da linha de baixo. Edite o domínio e cole o certificado renovado antes disso. A Saúde da configuração do projeto também avisa. |
+| O certificado carregado expirou. Carregue um renovado. | O certificado que você carregou expirou na data da linha de baixo, então os navegadores recusam o domínio. Edite o domínio e cole o certificado renovado. |
 | Verificado. Usa o HTTPS do seu próprio proxy. | Numa instalação auto-hospedada sem chave de conta do Let's Encrypt, o registro está verificado e o domínio está no ar. O HTTPS dele fica por conta do seu próprio proxy, a menos que você envie um certificado. |
 
 :::details Um domínio continua em "Aguardando o DNS" muito depois de eu adicionar o registro
@@ -308,7 +312,7 @@ Abra **Configuração de DNS** e clique em **Verificar agora**: embaixo do regis
 :::
 
 :::details A coluna Status diz que não foi possível emitir um certificado gratuito
-Procure no seu domínio um registro CAA que deixe `letsencrypt.org` de fora e, em uma instalação auto-hospedada, verifique se o seu servidor responde na porta 80. Corrija a causa e depois clique em **Verificar agora** em **Configuração de DNS** para pedir de novo.
+A coluna Status dá o próprio motivo do Let's Encrypt e o que fazer a respeito: muitas vezes um registro CAA no seu domínio que deixa `letsencrypt.org` de fora ou, em uma instalação auto-hospedada, um servidor que não responde na porta 80. Corrija a causa e depois clique em **Verificar agora** em **Configuração de DNS** para pedir de novo.
 :::
 
 ### Quem pode verificar e reemitir

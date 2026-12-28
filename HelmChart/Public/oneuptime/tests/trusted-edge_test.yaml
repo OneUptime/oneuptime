@@ -1,0 +1,299 @@
+# host only through a trusted edge (nginx.trustedEdge).
+#
+# For an install whose host a CDN proxies, while status pages and dashboards on
+# custom domains reach the gateway directly: nginx.trustedEdge.enabled has the
+# gateway answer host only to connections from the CDN's addresses
+# (Cloudflare's published ranges unless addresses says otherwise, and
+# extraAddresses) and from the cluster's own private networks. Custom domains
+# keep taking every connection (packages/Nginx/Tests/TrustedEdgeOnly.test.js
+# runs nginx itself):
+#
+#   - nothing changes while it is off, so an upgrade restarts no gateway;
+#   - on, the gateway's script gets the switch and the addresses, each once;
+#   - it is refused with no address, behind an ingress controller or a Gateway
+#     of yours, which every connection would come from, and with a host name
+#     or a port among the addresses;
+#   - the notes and OneUptime Health say when it lets everyone in: behind a
+#     Service that hands the gateway every connection from a node's address.
+suite: host only through a trusted edge
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: leaves the gateway as it was while it is off
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_TRUSTED_EDGE_ONLY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_TRUSTED_EDGE_ADDRESSES
+          any: true
+
+  - it: leaves it as it was with addresses of your own but the switch off
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.trustedEdge.enabled: false
+      nginx.trustedEdge.extraAddresses:
+        - 192.0.2.0/24
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_TRUSTED_EDGE_ONLY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_TRUSTED_EDGE_ADDRESSES
+          any: true
+
+  - it: hands the gateway's script the switch and Cloudflare's published ranges, in one line
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.trustedEdge.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_TRUSTED_EDGE_ONLY
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_TRUSTED_EDGE_ADDRESSES
+            value: "173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
+
+  - it: takes the addresses of your own CDN instead of Cloudflare's
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.trustedEdge.addresses:
+        - 192.0.2.0/24
+        - 2001:db8::/32
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_TRUSTED_EDGE_ADDRESSES
+            value: "192.0.2.0/24,2001:db8::/32"
+
+  - it: adds extraAddresses to Cloudflare's, each address once
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.trustedEdge.extraAddresses:
+        - 198.51.100.7
+        - 173.245.48.0/20
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_TRUSTED_EDGE_ADDRESSES
+            value: "173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32,198.51.100.7"
+
+  - it: takes extraAddresses alone once addresses is emptied
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.trustedEdge.addresses: []
+      nginx.trustedEdge.extraAddresses:
+        - 192.0.2.10
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_TRUSTED_EDGE_ADDRESSES
+            value: "192.0.2.10"
+
+  - it: refuses the switch with no address to trust
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.trustedEdge.addresses: []
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.trustedEdge.enabled needs nginx.trustedEdge.addresses or nginx.trustedEdge.extraAddresses: the IP addresses and CIDR ranges of the CDN that serves host. addresses holds Cloudflare's unless you set it. Without one, host would refuse everyone outside the cluster."
+
+  - it: refuses it with the addresses taken away too
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.trustedEdge.addresses: null
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.trustedEdge.enabled needs nginx.trustedEdge.addresses or nginx.trustedEdge.extraAddresses: the IP addresses and CIDR ranges of the CDN that serves host. addresses holds Cloudflare's unless you set it. Without one, host would refuse everyone outside the cluster."
+
+  - it: refuses it behind an ingress controller of yours, which every connection would come from
+    templates:
+      - templates/nginx.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.trustedEdge.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.trustedEdge.enabled has the gateway refuse host to every connection but your CDN's and the cluster's, and behind your ingress controller or Gateway (ingress.enabled, gatewayApi.enabled) every connection comes from the controller, inside the cluster, so it would let everyone in. Accept host only from your CDN's addresses at your controller instead, and turn nginx.trustedEdge.enabled off."
+
+  - it: refuses it behind a Gateway of yours too
+    templates:
+      - templates/nginx.yaml
+    set:
+      host: oneuptime.example.com
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs:
+        - name: eg
+      nginx.trustedEdge.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.trustedEdge.enabled has the gateway refuse host to every connection but your CDN's and the cluster's, and behind your ingress controller or Gateway (ingress.enabled, gatewayApi.enabled) every connection comes from the controller, inside the cluster, so it would let everyone in. Accept host only from your CDN's addresses at your controller instead, and turn nginx.trustedEdge.enabled off."
+
+  - it: refuses a host name among the addresses
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.trustedEdge.extraAddresses:
+        - edge.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/nginx/trustedEdge/extraAddresses/0': 'edge.example.com' does not match pattern '^([0-9]{1,3}([.][0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$'
+
+  - it: refuses an address with a port
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.trustedEdge.addresses:
+        - 192.0.2.0/24
+        - 192.0.2.10:443
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/nginx/trustedEdge/addresses/1': '192.0.2.10:443' does not match pattern '^([0-9]{1,3}([.][0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$'
+
+  # Under externalTrafficPolicy Cluster, kube-proxy hands the gateway every
+  # connection from the address of the node it came through: a private one,
+  # which the gateway lets in. The notes say so, and OneUptime Health beside
+  # them (the ConfigMap <release>-chart-findings).
+  - it: says it lets everyone in behind a Service that hands the gateway a node's address
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      nginx.trustedEdge.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "ACTION RECOMMENDED -- nginx\\.trustedEdge\\.enabled lets everyone in\\."
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.json"]
+          pattern: '"id":"trusted-edge-at-node","setting":"nginx\.service\.externalTrafficPolicy","severity":"warn","words":"nginx\.trustedEdge\.enabled has the gateway answer host only to your CDN'
+
+  - it: says it with Cluster named too, which silences the note on visitors at a node's address
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.service.externalTrafficPolicy: Cluster
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "ACTION RECOMMENDED -- nginx\\.trustedEdge\\.enabled lets everyone in\\."
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "OneUptime sees visitors at a node's address"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: 'set\s+nginx\.service\.externalTrafficPolicy=Local and run helm upgrade'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: 'set nginx\.proxyProtocol\.enabled \(docs/configuration\.md in the\s+chart, "Accept host only through your CDN"\)'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.json"]
+          pattern: '"id":"trusted-edge-at-node"'
+
+  - it: says nothing of it under externalTrafficPolicy Local, where each connection keeps its own address
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.service.externalTrafficPolicy: Local
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "nginx\\.trustedEdge\\.enabled lets everyone in"
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.json"]
+          pattern: "trusted-edge-at-node"
+
+  - it: nor while the gateway takes the PROXY protocol, which names the address the load balancer took each connection from
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    set:
+      nginx.trustedEdge.enabled: true
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "nginx\\.trustedEdge\\.enabled lets everyone in"
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.json"]
+          pattern: "trusted-edge-at-node"
+
+  - it: nor while it is off
+    templates:
+      - templates/chart-findings.yaml
+      - templates/NOTES.txt
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "nginx\\.trustedEdge\\.enabled lets everyone in"
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.json"]
+          pattern: "trusted-edge-at-node"

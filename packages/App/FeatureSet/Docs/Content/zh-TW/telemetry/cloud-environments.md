@@ -20,7 +20,7 @@ flowchart TB
     subgraph workload["你的工作負載"]
         direction LR
         app["使用 OpenTelemetry<br/>SDK 的應用程式"]
-        sidecar["Sidecar Collector<br/>(選用)"]
+        sidecar["Sidecar 收集器<br/>(選用)"]
     end
     app -->|"OTLP"| sidecar
     app -->|"OTLP + token"| ingest["OneUptime"]
@@ -94,7 +94,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 8. `host.id`
 9. `host.name`
 
-平台自己的識別會刻意排在最前面。sidecar Collector 與應用程式的 SDK 都看得到它，而且它在重新啟動後保持不變。SDK 通常會為每個程序產生新的 `service.instance.id`（Node.js SDK 預設就是如此），因此如果先用它當作金鑰，一個 ECS 任務就會被拆成兩列。只有在平台沒有設定自己的識別時，才會使用 `service.instance.id`。[支援的平台](#支援的平台) 中的 **執行個體識別** 欄列出每個平台上典型設定所使用的屬性。
+平台自己的識別會刻意排在最前面。Sidecar 收集器與應用程式的 SDK 都看得到它，而且它在重新啟動後保持不變。SDK 通常會為每個程序產生新的 `service.instance.id`（Node.js SDK 預設就是如此），因此如果先用它當作金鑰，一個 ECS 任務就會被拆成兩列。只有在平台沒有設定自己的識別時，才會使用 `service.instance.id`。[支援的平台](#支援的平台) 中的 **執行個體識別** 欄列出每個平台上典型設定所使用的屬性。
 
 ### 新增環境
 
@@ -126,7 +126,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 
 應用程式從未傳送過的數字不會顯示為 0。沒有傳送過追蹤的應用程式，其請求、錯誤率與延遲圖格顯示 **未收到追蹤**；正在執行、但遙測資料沒有指出任何執行個體的應用程式，其 **執行個體** 圖格顯示 **未回報**。在應用程式傳送追蹤、日誌、執行個體與版本之前，它的 **概覽** 頂端會顯示 **設定檢查**：每種遙測資料一列，標明 **已接收**、**未收到** 或 **需要設定**，以及需要加入什麼。
 
-30 天內沒有傳送任何資料的應用程式會連同其修訂版本一起被移除；30 天內沒有任何執行個體回報的修訂版本也會被移除，除非應用程式仍在執行它。在自行託管的 OneUptime 上，可以用 `CLOUD_APP_RETENTION_DAYS` 設定這個 30。
+30 天內沒有傳送任何資料的應用程式會連同其修訂版本一起被移除；30 天內沒有任何執行個體回報的修訂版本也會被移除，除非應用程式仍在執行它。天數從該環境最後一次遙測資料往回計算，因此不再傳送資料的環境會保留它的應用程式。在自行託管的 OneUptime 上，可以用 `CLOUD_APP_RETENTION_DAYS` 設定這個 30。
 
 ## 哪些不是雲端環境
 
@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### 為遙測資料加上雲端屬性
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar 收集器
 任務、執行個體或複本中的第二個容器。應用程式匯出到 `localhost:4318`，Collector 的 `resourcedetection` 處理器會在經過的所有資料上加上 `cloud.*`。權杖由 Collector 保管，在 ECS 上它還會傳送每個任務的 CPU 與記憶體：
 
 ```yaml title="collector.yaml"
@@ -164,27 +164,31 @@ processors:
 ### 將 OTLP 匯出到 OneUptime
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar 收集器
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
 ```
 

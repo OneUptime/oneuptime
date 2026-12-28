@@ -140,6 +140,10 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getList: (...args: Array<any>) => {
         return getListMock(...args);
       },
+      // The headers of a read that is not a model's: whether the server pages a number (#12627).
+      getCommonHeaders: () => {
+        return {};
+      },
     },
   };
 });
@@ -234,10 +238,15 @@ import UserSMS from "../../../Models/DatabaseModels/UserSMS";
 import UserTelegram from "../../../Models/DatabaseModels/UserTelegram";
 import UserWebhook from "../../../Models/DatabaseModels/UserWebhook";
 import UserWhatsApp from "../../../Models/DatabaseModels/UserWhatsApp";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import Color from "../../../Types/Color";
 import Email from "../../../Types/Email";
+import { JSONObject } from "../../../Types/JSON";
+import Phone from "../../../Types/Phone";
+import API from "../../../UI/Utils/API/API";
 import NotificationRuleType from "../../../Types/NotificationRule/NotificationRuleType";
 import OnCallRuleKind from "../../../Types/NotificationRule/OnCallRuleKind";
 import ObjectID from "../../../Types/ObjectID";
@@ -1298,5 +1307,383 @@ describe("OnCallRulesTable", () => {
       isArchived: true,
     });
     expect(severityRead[0].query.projectId.toString()).toBe(PROJECT_ID_STRING);
+  });
+
+  /*
+   * A NUMBER AN ADMINISTRATOR ADDED, NOT VERIFIED YET (#12627). A
+   * self-hosted server may page it before it is verified (#11265); then a
+   * rule may name it, as a page reaches it, and the dropdown says it is
+   * unverified under its name - in the words the person's Notification
+   * Methods use for it. A server that does not page it never offers it.
+   */
+  describe("a number an administrator added, not verified yet (#12627)", () => {
+    const UNVERIFIED_BUT_PAGED_DESCRIPTION: string =
+      "Added by admin · Active (Unverified)";
+
+    const SUPPLIED_ADMIN_CALL_ID: string =
+      "00000000-0000-4000-8000-0000000000d4";
+    const MASKED_ADMIN_CALL: string = "+1 ••• ••• 0199";
+
+    // The signed-in user's own numbers: one an admin added, one they added.
+    const OWN_ADMIN_SMS_ID: string = "00000000-0000-4000-8000-0000000000e2";
+    const OWN_SELF_SMS_ID: string = "00000000-0000-4000-8000-0000000000e3";
+    const OWN_ADMIN_CALL_ID: string = "00000000-0000-4000-8000-0000000000e4";
+
+    const suppliedAdminCall: (
+      isUsableUnverified: boolean,
+    ) => NotificationMethodChoice = (
+      isUsableUnverified: boolean,
+    ): NotificationMethodChoice => {
+      return {
+        methodType: "Call",
+        methodId: SUPPLIED_ADMIN_CALL_ID,
+        maskedIdentifier: MASKED_ADMIN_CALL,
+        isVerified: false,
+        ...(isUsableUnverified ? { isUsableUnverified: true } : {}),
+      };
+    };
+
+    let policyReads: Array<string> = [];
+
+    /*
+     * Whether this server pages such numbers, as the person's own
+     * Notification Methods read answers it (GET
+     * /user-notification-method-admin/user/:id).
+     */
+    const givenPolicy: (allow: boolean | "fails") => void = (
+      allow: boolean | "fails",
+    ): void => {
+      policyReads = [];
+
+      jest.spyOn(API, "get").mockImplementation((data: unknown) => {
+        policyReads.push(
+          (data as { url: { toString: () => string } }).url.toString(),
+        );
+
+        if (allow === "fails") {
+          return Promise.resolve(
+            new HTTPErrorResponse(500, { message: "down" }, {}),
+          ) as never;
+        }
+
+        return Promise.resolve(
+          new HTTPResponse<JSONObject>(
+            200,
+            { methods: [], allowUnverifiedAdminPhoneNotifications: allow },
+            {},
+          ),
+        ) as never;
+      });
+    };
+
+    const phoneRow: <TModel extends UserSMS | UserCall>(
+      modelType: { new (): TModel },
+      id: string,
+      phone: string,
+      flags: { isVerified: boolean; isAddedByAdmin: boolean },
+    ) => TModel = <TModel extends UserSMS | UserCall>(
+      modelType: { new (): TModel },
+      id: string,
+      phone: string,
+      flags: { isVerified: boolean; isAddedByAdmin: boolean },
+    ): TModel => {
+      const row: TModel = new modelType();
+      row._id = id;
+      row.phone = new Phone(phone);
+      row.isVerified = flags.isVerified;
+      row.isAddedByAdmin = flags.isAddedByAdmin;
+      return row;
+    };
+
+    // The signed-in user's numbers, beside the severities and their email.
+    const givenOwnPhones: (data: {
+      smses: Array<UserSMS>;
+      calls: Array<UserCall>;
+    }) => void = (data: {
+      smses: Array<UserSMS>;
+      calls: Array<UserCall>;
+    }): void => {
+      getListMock.mockImplementation((request: any) => {
+        if (
+          request.modelType === IncidentSeverity ||
+          request.modelType === AlertSeverity
+        ) {
+          return Promise.resolve({
+            data: buildSeverities(request.modelType),
+            count: 2,
+            skip: 0,
+            limit: 2,
+          });
+        }
+
+        if (request.modelType === UserEmail) {
+          const userEmail: UserEmail = new UserEmail();
+          userEmail._id = OWN_EMAIL_ID;
+          userEmail.email = new Email(OWN_EMAIL_ADDRESS);
+
+          return Promise.resolve({
+            data: [userEmail],
+            count: 1,
+            skip: 0,
+            limit: 1,
+          });
+        }
+
+        if (request.modelType === UserSMS) {
+          return Promise.resolve({
+            data: data.smses,
+            count: data.smses.length,
+            skip: 0,
+            limit: data.smses.length,
+          });
+        }
+
+        if (request.modelType === UserCall) {
+          return Promise.resolve({
+            data: data.calls,
+            count: data.calls.length,
+            skip: 0,
+            limit: data.calls.length,
+          });
+        }
+
+        return Promise.resolve({ data: [], count: 0, skip: 0, limit: 0 });
+      });
+    };
+
+    const OWN_PHONES: { smses: Array<UserSMS>; calls: Array<UserCall> } = {
+      smses: [
+        phoneRow(UserSMS, OWN_ADMIN_SMS_ID, "+15550199", {
+          isVerified: false,
+          isAddedByAdmin: true,
+        }),
+        phoneRow(UserSMS, OWN_SELF_SMS_ID, "+15550177", {
+          isVerified: false,
+          isAddedByAdmin: false,
+        }),
+      ],
+      calls: [
+        phoneRow(UserCall, OWN_ADMIN_CALL_ID, "+15550199", {
+          isVerified: false,
+          isAddedByAdmin: true,
+        }),
+      ],
+    };
+
+    const optionValues: (table: CapturedTableProps) => Array<string> = (
+      table: CapturedTableProps,
+    ): Array<string> => {
+      return getMethodOptions(table).map(
+        (option: { label: string; value: string }): string => {
+          return option.value;
+        },
+      );
+    };
+
+    test("for somebody else, while the server pages it: offered, saying it is unverified, and a rule created on it points at it", async () => {
+      await renderForOtherUser([...SUPPLIED_METHODS, suppliedAdminCall(true)]);
+
+      const options: Array<{ label: string; value: string }> = getMethodOptions(
+        capturedTables[0]!,
+      );
+
+      expect(options).toContainEqual({
+        label: `Phone call: ${MASKED_ADMIN_CALL}`,
+        value: SUPPLIED_ADMIN_CALL_ID,
+        description: UNVERIFIED_BUT_PAGED_DESCRIPTION,
+        ...TRANSLATED_LABEL_OPTION,
+      });
+
+      // A verified method says nothing more than its name.
+      expect(
+        options.find((option: { label: string; value: string }) => {
+          return option.value === SUPPLIED_SMS_ID;
+        }),
+      ).toEqual({
+        label: `SMS: ${MASKED_SMS}`,
+        value: SUPPLIED_SMS_ID,
+        ...TRANSLATED_LABEL_OPTION,
+      });
+
+      // The unverified Telegram, which nothing pages, is still withheld.
+      expect(optionValues(capturedTables[0]!)).not.toContain(
+        SUPPLIED_TELEGRAM_ID,
+      );
+
+      const created: UserNotificationRule =
+        await capturedTables[0]!.onBeforeCreate(new UserNotificationRule(), {
+          notificationMethod: SUPPLIED_ADMIN_CALL_ID,
+        });
+
+      expect(getMethodColumnsSet(created)).toEqual([
+        { column: "userCallId", value: SUPPLIED_ADMIN_CALL_ID },
+      ]);
+    });
+
+    test("for somebody else, while the server does not page it: neither offered nor accepted", async () => {
+      await renderForOtherUser([...SUPPLIED_METHODS, suppliedAdminCall(false)]);
+
+      expect(optionValues(capturedTables[0]!)).not.toContain(
+        SUPPLIED_ADMIN_CALL_ID,
+      );
+
+      const created: UserNotificationRule =
+        await capturedTables[0]!.onBeforeCreate(new UserNotificationRule(), {
+          notificationMethod: SUPPLIED_ADMIN_CALL_ID,
+        });
+
+      expect(getMethodColumnsSet(created)).toEqual([]);
+    });
+
+    test("on your own page, while the server pages it: your number an admin added is offered, saying so; one you added yourself is not", async () => {
+      givenOwnPhones(OWN_PHONES);
+      givenPolicy(true);
+
+      await renderAndSettle(ownPageAt(OnCallRuleKind.Incidents));
+
+      await waitFor(() => {
+        expect(
+          optionValues(capturedTables[capturedTables.length - 1]!),
+        ).toContain(OWN_ADMIN_SMS_ID);
+      });
+
+      const options: Array<{ label: string; value: string }> = getMethodOptions(
+        capturedTables[capturedTables.length - 1]!,
+      );
+
+      expect(options).toEqual([
+        {
+          label: "Phone call: +15550199",
+          value: OWN_ADMIN_CALL_ID,
+          description: UNVERIFIED_BUT_PAGED_DESCRIPTION,
+          ...TRANSLATED_LABEL_OPTION,
+        },
+        {
+          label: `Email: ${OWN_EMAIL_ADDRESS}`,
+          value: OWN_EMAIL_ID,
+          ...TRANSLATED_LABEL_OPTION,
+        },
+        {
+          label: "SMS: +15550199",
+          value: OWN_ADMIN_SMS_ID,
+          description: UNVERIFIED_BUT_PAGED_DESCRIPTION,
+          ...TRANSLATED_LABEL_OPTION,
+        },
+      ]);
+
+      // Asked once per table, about the signed-in user.
+      expect(policyReads.length).toBeGreaterThan(0);
+      for (const url of policyReads) {
+        expect(url).toContain(
+          `/user-notification-method-admin/user/${CURRENT_USER_ID_STRING}`,
+        );
+      }
+
+      const created: UserNotificationRule = await capturedTables[
+        capturedTables.length - 1
+      ]!.onBeforeCreate(new UserNotificationRule(), {
+        notificationMethod: OWN_ADMIN_SMS_ID,
+      });
+
+      expect(getMethodColumnsSet(created)).toEqual([
+        { column: "userSmsId", value: OWN_ADMIN_SMS_ID },
+      ]);
+
+      // One you added yourself waits for its code: not taken either.
+      const notOffered: UserNotificationRule = await capturedTables[
+        capturedTables.length - 1
+      ]!.onBeforeCreate(new UserNotificationRule(), {
+        notificationMethod: OWN_SELF_SMS_ID,
+      });
+
+      expect(getMethodColumnsSet(notOffered)).toEqual([]);
+    });
+
+    test("on your own page, your numbers are read verified or not, with who added each", async () => {
+      givenOwnPhones(OWN_PHONES);
+      givenPolicy(true);
+
+      await renderAndSettle(ownPageAt(OnCallRuleKind.Incidents));
+
+      for (const modelType of [UserSMS, UserCall]) {
+        const read: any = getListMock.mock.calls.find((call: Array<any>) => {
+          return call[0].modelType === modelType;
+        });
+
+        expect(read).toBeDefined();
+        expect(read[0].query["isVerified"]).toBeUndefined();
+        expect(read[0].select).toEqual({
+          phone: true,
+          isVerified: true,
+          isAddedByAdmin: true,
+        });
+      }
+    });
+
+    test.each([
+      ["does not page them", false as boolean | "fails"],
+      ["cannot be asked", "fails" as boolean | "fails"],
+    ])(
+      "on your own page, while the server %s: no number waiting for its code is offered",
+      async (_when: string, allow: boolean | "fails") => {
+        givenOwnPhones(OWN_PHONES);
+        givenPolicy(allow);
+
+        await renderAndSettle(ownPageAt(OnCallRuleKind.Incidents));
+
+        await waitFor(() => {
+          expect(policyReads.length).toBeGreaterThan(0);
+        });
+        await waitFor(() => {
+          expect(
+            optionValues(capturedTables[capturedTables.length - 1]!),
+          ).toEqual([OWN_EMAIL_ID]);
+        });
+      },
+    );
+
+    test("on your own page, the server is not asked when no number of yours waits for its code after an admin added it", async () => {
+      givenOwnPhones({
+        smses: [
+          phoneRow(UserSMS, OWN_SELF_SMS_ID, "+15550177", {
+            isVerified: false,
+            isAddedByAdmin: false,
+          }),
+        ],
+        calls: [
+          phoneRow(UserCall, OWN_ADMIN_CALL_ID, "+15550199", {
+            isVerified: true,
+            isAddedByAdmin: true,
+          }),
+        ],
+      });
+      givenPolicy(true);
+
+      await renderAndSettle(ownPageAt(OnCallRuleKind.Incidents));
+
+      await waitFor(() => {
+        expect(
+          optionValues(capturedTables[capturedTables.length - 1]!),
+        ).toContain(OWN_ADMIN_CALL_ID);
+      });
+
+      expect(policyReads).toEqual([]);
+
+      // A verified number reads as it always did: its name, nothing more.
+      expect(
+        getMethodOptions(capturedTables[capturedTables.length - 1]!).find(
+          (option: { label: string; value: string }) => {
+            return option.value === OWN_ADMIN_CALL_ID;
+          },
+        ),
+      ).toEqual({
+        label: "Phone call: +15550199",
+        value: OWN_ADMIN_CALL_ID,
+        ...TRANSLATED_LABEL_OPTION,
+      });
+      expect(
+        optionValues(capturedTables[capturedTables.length - 1]!),
+      ).not.toContain(OWN_SELF_SMS_ID);
+    });
   });
 });

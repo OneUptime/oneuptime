@@ -50,7 +50,7 @@ Elk nieuw project begint met vier onderhoudsstatussen, in deze volgorde:
 | **Beëindigd** | `3`     | `isEndedState`     | `#4a4a4a` | Het venster is voorbij, en de controles hervatten.             |
 | **Voltooid**  | `4`     | `isResolvedState`  | `#2ab57d` | Iemand heeft het werk goedgekeurd, en de herinneringen aan de eigenaren stoppen. |
 
-De vier gemarkeerde statussen dragen het label **Ingebouwd** op de instellingenpagina. Je kunt ze hernoemen, een andere kleur geven en verslepen, maar ze houden hun volgorde en kunnen niet worden verwijderd: hun **Verwijderen** blijft vergrendeld, en zegt waarom.
+De vier gemarkeerde statussen dragen het label **Ingebouwd** op de instellingenpagina. Je kunt ze hernoemen, een andere kleur geven en verslepen, maar ze houden hun volgorde en kunnen niet worden verwijderd: hun **Verwijderen** blijft vergrendeld, en zegt waarom. Ook hun vlaggen houden ze: een wijziging via de API, Terraform of een workflow die een vlag zou weghalen, of hem aan een tweede status zou geven, wordt geweigerd, met de reden.
 
 **Beëindigd** en **Voltooid** zijn allebei voorbij. Het verschil is wie de gebeurtenis verplaatst: OneUptime zet haar op **Beëindigd** op haar **Eindigt op**, en een persoon, een chatknop of de API zet haar op **Voltooid** zodra het werk is gecontroleerd.
 
@@ -144,7 +144,7 @@ Archiveer een eigen status die uw team niet meer moet gebruiken, in plaats van d
 
 De pagina **Statustijdlijn** van de gebeurtenis is het overzicht van elke status waarin ze heeft gestaan. Haar kaart tekent ze als tijdlijn: een band met elke status zo lang als die duurde, en daaronder elke wijziging, de nieuwste eerst. **Tabel**, in de kop van de kaart, toont ze in plaats daarvan als rijen, met **Status van gepland onderhoud**, **Begint op**, **Eindigt op**, **Duur**, of abonnees bericht moesten krijgen en hoe hun melding verliep.
 
-In het dashboard kunnen rijen worden toegevoegd en verwijderd, maar niet bewerkt, en een gebeurtenis houdt er altijd minstens één. Via de API kan de `startsAt` van een rij worden gecorrigeerd, en elke meting die uit de tijdlijn wordt berekend, volgt die. Als je de nieuwste rij verwijdert, gaat de gebeurtenis terug naar de status van de rij ervoor.
+In het dashboard kunnen rijen worden toegevoegd en verwijderd, maar niet bewerkt, en een gebeurtenis houdt er altijd minstens één. Via de API kan de `startsAt` van een rij worden gecorrigeerd, en elke meting die uit de tijdlijn wordt berekend, volgt die. De rij ervoor eindigt dan op de nieuwe tijd, die tussen het begin van de rij ervoor en dat van de rij erna moet liggen. Als je de nieuwste rij verwijdert, gaat de gebeurtenis terug naar de status van de rij ervoor.
 
 > [!WARNING]
 > Een rij verwijderen herschrijft de geschiedenis van de gebeurtenis en elke meting die daaruit is berekend. Gebruik het om een fout te corrigeren, niet om op te ruimen.

@@ -288,6 +288,13 @@ jest.mock(
     return stubModule("InvestigationPanel");
   },
 );
+// The header's own read of the AI status (#12512).
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/AI/InvestigationHeaderReader",
+  () => {
+    return stubModule("InvestigationHeaderReader");
+  },
+);
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Incident/IncidentFeed",
   () => {

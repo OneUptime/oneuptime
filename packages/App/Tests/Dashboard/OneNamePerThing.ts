@@ -143,6 +143,17 @@ const PAGERDUTY_INCIDENT_WORKFLOWS: string =
 const TEAMS_WORKFLOWS: string =
   "Microsoft Teams' Workflows app, which makes an incoming webhook URL: Microsoft's name for it";
 
+/*
+ * The Admin Dashboard's Microsoft Teams alert destination (#12789): the URL
+ * it posts to is a Teams channel's incoming webhook, or one Teams' Workflows
+ * app makes. Its strings are not translated yet, so they say Microsoft's word
+ * in English; translated, they say it as "Workflows de Teams" does.
+ */
+const TEAMS_WORKFLOW_URL_KEYS: ReadonlyArray<string> = [
+  "The channel's incoming webhook, or the URL of a workflow that posts to it.",
+  "Enter a Microsoft Teams incoming webhook or workflow URL.",
+];
+
 const WORKFLOW_STEPS_MESSAGE: string =
   "the run log's own message, which the product writes in English and the page quotes as written";
 
@@ -155,6 +166,7 @@ export const ONE_NAME: Readonly<Record<string, ReadonlyArray<OneName>>> = {
       title: "Workflows",
       word: /flux de travail/i,
       others: /workflow/i,
+      keptKeys: keptForOneReason(TEAMS_WORKFLOW_URL_KEYS, TEAMS_WORKFLOWS),
       keptPhrases: [
         {
           phrase: /workflows?\s+(?:New Relic|dans New Relic|Jira)/i,
@@ -174,6 +186,7 @@ export const ONE_NAME: Readonly<Record<string, ReadonlyArray<OneName>>> = {
       title: "Workflows",
       word: /fluss[oi] di lavoro/i,
       others: /workflow/i,
+      keptKeys: keptForOneReason(TEAMS_WORKFLOW_URL_KEYS, TEAMS_WORKFLOWS),
       keptPhrases: [
         {
           phrase: /workflows?\s+(?:New Relic|in New Relic|di New Relic|Jira)/i,
@@ -220,6 +233,7 @@ export const ONE_NAME: Readonly<Record<string, ReadonlyArray<OneName>>> = {
       title: "Workflows",
       word: /arbejdsgang/i,
       others: /workflow/i,
+      keptKeys: keptForOneReason(TEAMS_WORKFLOW_URL_KEYS, TEAMS_WORKFLOWS),
       keptPhrases: [
         {
           // Jira's own word in Danish is arbejdsgang, as Atlassian's Danish screens say it.

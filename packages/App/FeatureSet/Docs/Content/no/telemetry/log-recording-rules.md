@@ -31,7 +31,7 @@ flowchart TB
 
 - **Ett punkt per minutt per serie.** Logger grupperes i buckets på 1 minutt etter tidsstempelet. Hver bucket gir ett punkt for hver unike kombinasjon av verdiene i grupperingsattributtene.
 - **Beregnes 30 sekunder etter at minuttet er over.** Den korte ventetiden lar logger som kommer litt sent, likevel havne i riktig minutt. En logg som kommer senere enn det, telles ikke.
-- **Ingen hull, ingen dobbelttelling.** Hver regel husker det siste minuttet den skrev (vist som **Computed Until** i regellisten). Etter en omstart av workeren eller annen nedetid henter den inn minuttene den gikk glipp av, opptil 60 minutter tilbake, og den skriver aldri samme minutt to ganger.
+- **Ingen hull, ingen dobbelttelling.** Hver regel husker det siste minuttet den skrev (vist som **Beregnet til** i regellisten). Etter en omstart av workeren eller annen nedetid henter den inn minuttene den gikk glipp av, opptil 60 minutter tilbake, og den skriver aldri samme minutt to ganger.
 - **En telling uten gruppering har aldri hull.** Et minutt uten samsvarende logger skrives som `0`. Alle andre regler skriver ingenting for et minutt uten noe å aggregere, så diagrammer og monitorer ser manglende data i stedet for en oppdiktet null.
 - **Skrives som enhver annen avledet måling.** Punktene er Gauge-datapunkter med regelens **Navn på utdata-måling**, de bærer grupperingsattributtene og `oneuptime.derived.log_rule_id` (regelens ID), og de følger samme oppbevaring som punktene fra opptaksreglene for målinger og spor: 15 dager.
 
@@ -54,7 +54,7 @@ Snevre inn regelen under **Which Logs** med telemetritjenester, alvorlighetsgrad
 
 ### Del opp resultatet og lagre
 
-Legg eventuelt til attributter under **Grupper etter** og en **Enhet**. Sjekk linjen nederst i editoren, og lagre deretter. Innen noen få minutter viser regellisten et tidspunkt under **Computed Until**.
+Legg eventuelt til attributter under **Grupper etter** og en **Enhet**. Sjekk linjen nederst i editoren, og lagre deretter. Innen noen få minutter viser regellisten et tidspunkt under **Beregnet til**.
 :::
 
 | Felt | Hva det gjør |
@@ -72,6 +72,8 @@ Legg eventuelt til attributter under **Grupper etter** og en **Enhet**. Sjekk li
 Linjen nederst i editoren sier hva regelen kommer til å skrive, f.eks. `avg(latency) by gw_name, profile_name`.
 
 En regel kan filtrere på høyst 10 attributter og 100 telemetritjenester.
+
+Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
 
 ### Aggregeringer
 
@@ -160,7 +162,7 @@ Via API-et, MCP eller Terraform er **definisjonen** av samme regel:
 
 Gjenta med `jitter` (`sdwan.gateway.jitter.ms`, enhet `ms`) og `packet_loss` (`sdwan.gateway.packet_loss.percent`, enhet `%`) for de to andre SLA-målingene. En regel **Count of logs** filtrert på `gw_status` = `down` og gruppert etter `gw_name` teller meldingene om nede gatewayer per gateway.
 
-Innen noen få minutter viser regellisten et tidspunkt under **Computed Until**, og `sdwan.gateway.latency.ms` dukker opp i målingsutforskeren: velg den, grupper etter `gw_name`, og du har én latenslinje per gateway.
+Innen noen få minutter viser regellisten et tidspunkt under **Beregnet til**, og `sdwan.gateway.latency.ms` dukker opp i målingsutforskeren: velg den, grupper etter `gw_name`, og du har én latenslinje per gateway.
 
 ### Få varsel når latensen til én gateway holder seg høy
 

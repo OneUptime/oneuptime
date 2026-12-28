@@ -145,7 +145,7 @@ Cada solicitud de una prueba tiene un plazo de 20 segundos. Una prueba nunca imp
 
 ## Enviar eventos de seguridad a Elastic Security
 
-OneUptime también puede enviar lo que encuentra a Elasticsearch, como documentos Elastic Common Schema (ECS) en un flujo de datos, para que las alertas, cronologías y reglas de detección de Elastic Security vean las detecciones de OneUptime junto a las tuyas. Una detección es un documento con `event.kind` `alert`, y cualquier otro evento tiene `event.kind` `event`.
+OneUptime también puede enviar lo que encuentra a Elasticsearch, como documentos Elastic Common Schema (ECS) en un flujo de datos, para que las alertas, cronologías y reglas de detección de Elastic Security vean las detecciones de OneUptime junto a las tuyas. Una detección es un documento con `event.kind` `alert`, y cualquier otro evento tiene `event.kind` `event`. Un evento con `event.category` tiene también un `event.type`, por ejemplo `start` para un inicio de sesión, `end` para un cierre de sesión, `connection` para una conexión de red y `denied` para una que se bloqueó.
 
 :::steps
 ### Crear una clave de API que pueda escribir
@@ -154,7 +154,7 @@ En Kibana, abre **Stack Management → API keys**, haz clic en **Create API key*
 
 ### Añadir el destino
 
-Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Elastic Security en **SIEM** y haz clic en **Siguiente**. Rellena la **URL de Elasticsearch**, el endpoint de Elasticsearch del despliegue y no el de Kibana, y pega la clave en **Clave de API**. **Flujo de datos** es opcional: si queda vacío, los documentos van a `logs-oneuptime.security-default`, que Elasticsearch crea en la primera escritura.
+Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Elastic Security en **SIEM** y haz clic en **Siguiente**. Rellena la **URL de Elasticsearch**, el endpoint de Elasticsearch del despliegue y no el de Kibana, y pega la clave en **Clave de API**. **Flujo de datos** es opcional: si queda vacío, los documentos van a `logs-oneuptime.security-default`, que Elasticsearch crea en la primera escritura. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ### Enviar un evento de prueba y empezar a enviar
 
@@ -182,7 +182,11 @@ Los privilegios de la clave, para el flujo de datos por defecto:
 ```
 
 - Los documentos van en lotes de hasta 500, cada uno con el id propio de su evento, así que un evento enviado dos veces se guarda una sola vez.
-- Un documento que Elasticsearch no puede mapear se deja fuera y se nombra en **Ver error**, y uno que no puede aceptar por ahora (`429`) se vuelve a enviar.
+- Un documento que Elasticsearch no puede aceptar por ahora (`429`) se reintenta.
+- Un documento que Elasticsearch no puede mapear se nombra en **Ver error**, y el **Estado** indica **Algunos eventos sin enviar**. OneUptime lo vuelve a enviar a los cinco minutos, y después con menos frecuencia, durante un máximo de 7 días; esperan hasta 200 eventos a la vez.
+- Cuando Elasticsearch no responde, o rechaza la configuración o todos los eventos, el destino conserva su posición y vuelve a intentarlo en la siguiente ejecución. Su **Estado** indica **Fallando**, y **Ver error** muestra lo que respondió Elasticsearch. Al cabo de una hora, tus Administradores de seguridad, o tus Propietarios del proyecto si no hay ninguno, reciben un correo.
+- Lo que llegó hace más de un día y aún no se pudo enviar ya no se envía. **Ver error** indica cuántos eventos fueron y cuándo llegaron.
+- Un evento que llega más de un día después de ocurrir, como el de un portátil que estuvo sin conexión, no se envía. **Ver error** indica cuántos fueron y cuándo llegaron.
 - Las alertas que OneUptime importó de Elastic Security nunca se le devuelven.
 
 ## Solución de problemas

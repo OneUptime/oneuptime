@@ -484,6 +484,28 @@ const TraceTable: FunctionComponent<ComponentProps> = (
             },
             {
               field: {
+                durationUnixNano: true,
+              },
+              title: "Duration",
+              type: FieldType.Element,
+              getElement: (span: Span): ReactElement => {
+                const durationNano: number = Number(span.durationUnixNano || 0);
+                const divisibilityFactor: ReturnType<
+                  typeof SpanUtil.getDivisibilityFactor
+                > = SpanUtil.getDivisibilityFactor(durationNano);
+
+                return (
+                  <span className="font-mono text-sm tabular-nums text-gray-900">
+                    {SpanUtil.getSpanDurationAsString({
+                      divisibilityFactor,
+                      spanDurationInUnixNano: durationNano,
+                    })}
+                  </span>
+                );
+              },
+            },
+            {
+              field: {
                 startTime: true,
               },
               title: "Seen At",

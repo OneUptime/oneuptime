@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Nessuno| Default["Stato predefinito"]
 ```
 
-Ogni minuto, OneUptime conta i log che corrispondono ai filtri del monitor e sono arrivati nella sua finestra di tempo. Confronta quel conteggio con i criteri del monitor dall'alto verso il basso, e il primo criterio che corrisponde decide cosa succede. Se nessuno corrisponde, il monitor torna al suo stato predefinito.
+Ogni minuto, OneUptime conta i log che corrispondono ai filtri del monitor e sono stati scritti nella sua finestra di tempo. Confronta quel conteggio con i criteri del monitor dall'alto verso il basso, e il primo criterio che corrisponde decide cosa succede. Se nessuno corrisponde, il monitor torna al suo stato predefinito.
 
 ## Prima di iniziare
 
@@ -97,7 +97,7 @@ Un log senza numero di gravità prende la gravità dal suo testo di gravità, in
 ## Come viene valutato
 
 - **Ogni minuto.** Un monitor log non viene controllato da sonde, quindi non ha un intervallo da impostare né una pagina **Sonde e intervallo**.
-- **Un numero per valutazione.** Il monitor conta i log che corrispondono a ogni filtro e sono arrivati entro la **Finestra temporale** prima della valutazione. Con **Ultimi 5 minuti**, ogni valutazione guarda indietro di cinque minuti, quindi le finestre di valutazioni consecutive si sovrappongono.
+- **Un numero per valutazione.** Il monitor conta i log che corrispondono a ogni filtro e sono stati scritti entro la **Finestra temporale** prima della valutazione. Con **Ultimi 5 minuti**, ogni valutazione guarda indietro di cinque minuti, quindi le finestre di valutazioni consecutive si sovrappongono.
 - **Nessun log significa un conteggio di 0.** Un servizio che smette di scrivere log produce 0, che è ciò che cerca **I log si fermano**.
 - **L'interruzione di OneUptime stesso non è silenzio.** Finché la finestra di tempo contiene un periodo in cui OneUptime stesso non riceveva dati (si stava riavviando, veniva aggiornato o recuperava un arretrato), il controllo attende: lo stato non cambia e nessun incidente o avviso viene aperto o risolto. Vedete [Quando OneUptime non riceve dati](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criteri dall'alto verso il basso.** Decide il primo criterio che corrisponde, quindi mettete per primo il più grave. Un monitor raggruppato funziona diversamente: controlla ogni criterio per ogni gruppo (vedete [La valutazione dei criteri cambia](#la-valutazione-dei-criteri-cambia)).
@@ -119,7 +119,7 @@ I criteri di un monitor log hanno un solo **Tipo di filtro**: **Numero di log**,
 | **Anomalmente basso** | sotto quell'intervallo |
 | **Anomalo** | fuori da quell'intervallo, in un senso o nell'altro |
 
-Le condizioni di anomalia non hanno un **Valore**. Scegliete una **Sensibilità** (Basso, Medio, quella predefinita, oppure Alto) e, nei criteri personalizzati, una **Finestra di riferimento** di 14 (quella predefinita), 28, 60 o 90 giorni. OneUptime trasforma il conteggio in un tasso al minuto e lo confronta con finestre della stessa durata attorno alla stessa ora delle settimane precedenti, fin dove arriva la **Finestra di riferimento**; ciò che accade adesso non fa mai parte di questo confronto. Il riferimento copre solo i servizi e le gravità del monitor: i suoi filtri di testo e di attributi non ne fanno parte. Contano anche i minuti senza log, quindi un servizio spesso silenzioso non risulta insolitamente basso per il solo fatto di tacere. Una finestra risulta insolitamente alta solo rispetto alle finestre che contenevano log, e solo con almeno 20, 10 o 5 log con sensibilità Basso, Medio o Alto, così né la solita raffica di un job né le prime righe di un servizio silenzioso lo fanno scattare. Finché i servizi del monitor non hanno due settimane di storico, il criterio sta ancora imparando e non scatta.
+Le condizioni di anomalia non hanno un **Valore**. Scegliete una **Sensibilità** (Basso, Medio, quella predefinita, oppure Alto) e, nei criteri personalizzati, una **Finestra di riferimento** di 14 (quella predefinita), 28, 60 o 90 giorni. OneUptime trasforma il conteggio in un tasso al minuto e lo confronta con finestre della stessa durata attorno alla stessa ora delle settimane precedenti, fin dove arriva la **Finestra di riferimento**; ciò che accade adesso non fa mai parte di questo confronto. Il riferimento conta con tutti i filtri del monitor, compresi quelli di testo e di attributi. Un monitor con uno di questi ha bisogno dei log memorizzati di più di due settimane: dove vengono conservati per meno tempo, il criterio continua a imparare e non scatta mai. Contano anche i minuti senza log, quindi un servizio spesso silenzioso non risulta insolitamente basso per il solo fatto di tacere. Una finestra risulta insolitamente alta solo rispetto alle finestre che contenevano log, e solo con almeno 20, 10 o 5 log con sensibilità Basso, Medio o Alto, così né la solita raffica di un job né le prime righe di un servizio silenzioso lo fanno scattare. Finché i servizi del monitor non hanno due settimane di storico, il criterio sta ancora imparando e non scatta.
 
 Un monitor log creato in Crea monitor parte con la regola di ciò che avete scelto in **Di cosa deve informarti questo monitor?**:
 
@@ -129,7 +129,7 @@ Un monitor log creato in Crea monitor parte con la regola di ciò che avete scel
 | **Compare un messaggio** | **Più di** `0` in **Ultimi 5 minuti** | Crea un avviso, che si risolve da solo |
 | **I log si fermano** | **Esattamente** `0` in **Ultimi 10 minuti** | Dichiara un incidente, che si risolve da solo |
 
-Un monitor log creato tramite l'API o Terraform senza criteri parte con questi criteri:
+Un monitor log creato tramite l'API o Terraform ha solo i criteri che gli date. Senza criteri non viene mai valutato e resta nello stato in cui è partito. Questi due sono un inizio:
 
 | Criterio | Filtro | Effetto |
 | --- | --- | --- |
@@ -230,7 +230,7 @@ Il valore di ogni attributo di Group By è una [variabile di modello](/docs/moni
 - Fino a 10 attributi. Ogni combinazione distinta dei loro valori è un gruppo.
 - Un log che non porta un attributo di Group By viene contato con un **valore vuoto** per quell'attributo, quindi i log senza l'attributo formano un gruppo a sé, il cui avviso non nomina alcun valore per esso. Se tutti gli avvisi arrivano senza valore di gruppo, controllate la chiave dell'attributo: una pipeline dei log con un prefisso di destinazione salva `con_name` come `sophos.con_name`.
 - I valori di gruppo più lunghi di 256 caratteri vengono troncati a 256.
-- Per ogni controllo vengono valutati al massimo **100 gruppi**: i 100 con più log. Quando ne corrispondono di più, gli altri vengono saltati per quel controllo e viene registrato un avviso nel log; restringete i filtri del monitor per coprirli.
+- **Ogni gruppo viene valutato a ogni controllo**, fino a 10.000 gruppi. Quando ne corrispondono di più, il controllo prende prima i gruppi con un avviso o un incidente aperto, poi quelli con più log. Per gli altri in quel controllo nulla si apre né si risolve, e il log del monitor dice quanti sono. In quel caso restringete i filtri del monitor o raggruppate per attributi con meno valori.
 
 ### La valutazione dei criteri cambia
 
@@ -250,7 +250,7 @@ I criteri vengono controllati dall'alto verso il basso e decide la prima corrisp
 :::
 
 :::details Un criterio di anomalia non scatta mai
-Sta ancora imparando: i servizi del monitor non hanno ancora due settimane di storico. Su un monitor con **Raggruppa per attributi**, le condizioni di anomalia non corrispondono mai; usate lì una soglia.
+Sta ancora imparando: i servizi del monitor non hanno ancora due settimane di storico, oppure il monitor filtra per testo o attributo e i suoi log non vengono conservati per più di due settimane. Su un monitor con **Raggruppa per attributi**, le condizioni di anomalia non corrispondono mai; usate lì una soglia.
 :::
 
 :::details Gli avvisi di gruppo arrivano senza valore di gruppo

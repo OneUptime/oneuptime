@@ -257,6 +257,8 @@ afterEach(() => {
 
 describe("the master page of a tab", () => {
   let posted: Array<{ url: string; data: unknown }> = [];
+  // What the tab read with GET: its page's settings.
+  let read: Array<string> = [];
 
   const masterPageAnswer: (pageId: string) => JSONObject = (
     pageId: string,
@@ -276,6 +278,7 @@ describe("the master page of a tab", () => {
 
   beforeEach(() => {
     posted = [];
+    read = [];
 
     getJestSpyOn(API, "post").mockImplementation(
       async (options: {
@@ -293,6 +296,19 @@ describe("the master page of a tab", () => {
             {},
           );
         }
+
+        return new HTTPErrorResponse(404, { message: "Not found" }, {});
+      },
+    );
+
+    // The page's settings are read with GET (#12390).
+    getJestSpyOn(API, "get").mockImplementation(
+      async (options: {
+        url: { toString: () => string };
+      }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+        const url: string = options.url.toString();
+
+        read.push(url);
 
         for (const pageId of [PAGE_A, PAGE_B]) {
           if (url.endsWith(`/master-page/${pageId}`)) {
@@ -337,10 +353,16 @@ describe("the master page of a tab", () => {
     return result!;
   };
 
+  // The page settings the tab read, with GET or (as before #12390) POST.
   const masterPagesRead: () => Array<string> = (): Array<string> => {
-    return posted
-      .map((post: { url: string }): string => {
-        return new globalThis.URL(post.url).pathname;
+    return [
+      ...read,
+      ...posted.map((post: { url: string }): string => {
+        return post.url;
+      }),
+    ]
+      .map((url: string): string => {
+        return new globalThis.URL(url).pathname;
       })
       .filter((path: string): boolean => {
         return path.startsWith("/status-page-api/master-page/");

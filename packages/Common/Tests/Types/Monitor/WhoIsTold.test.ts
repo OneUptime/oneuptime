@@ -3,10 +3,12 @@ import {
   WhoIsToldBreakKind,
   WhoIsToldChannels,
   WhoIsToldCriteria,
+  WhoIsToldEpisode,
   WhoIsToldEvent,
   WhoIsToldFix,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerKind,
+  WhoIsToldOwnerNotReached,
   WhoIsToldOwnerProblem,
   WhoIsToldOwnersSource,
   WhoIsToldPagingState,
@@ -15,8 +17,13 @@ import {
   WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldServerChannel,
+  WhoIsToldStatusPage,
+  WhoIsToldWorkspaceEventKind,
+  WhoIsToldWorkspaceRule,
   getChannelsSwitchedOff,
   getReachablePeople,
+  getWhoIsToldEpisodePolicies,
+  getWhoIsToldPagedPolicies,
   getWhoIsToldBreakMessage,
   getWhoIsToldBreaks,
   getWhoIsToldHeadline,
@@ -26,6 +33,8 @@ import {
   redactWhoIsTold,
   canWhoIsToldChannelSendNow,
   getWhoIsToldOwnersAsTold,
+  getWhoIsToldOwnersNotReached,
+  isWhoIsToldLeftToEpisode,
   isWhoIsToldPersonPagedAtOnce,
 } from "../../../Types/Monitor/WhoIsTold";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
@@ -488,6 +497,204 @@ describe("a person with no rule for the severity is reached by what the fallback
       isReachable: false,
       problem: WhoIsToldPersonProblem.NoVerifiedMethod,
     });
+  });
+});
+
+/*
+ * #13085: an SMS or WhatsApp number whose last pages were not delivered
+ * (#12946) reaches nobody, as On-Call Readiness counts it: a page still
+ * texts it, and nothing says that text arrives. Somebody a page sends
+ * only to such numbers can't be paged, and says why; anybody else is
+ * reached by the rest, and only the rest is said.
+ */
+describe("a number whose last pages were not delivered reaches nobody, as On-Call Readiness says (#13085)", () => {
+  const ruled: Parameters<typeof getWhoIsToldPersonReach>[0] = {
+    ruleMethods: [],
+    hasNoRule: false,
+    isOptedOut: false,
+    fallbackChannels: [],
+    verifiedChannels: [],
+    isFallbackEnabled: true,
+    channelsOff: [],
+  };
+
+  test("their rules text only such a number: can't be paged, with the channel kept to name", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+        ],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS],
+      isFallback: false,
+      isReachable: false,
+      problem: WhoIsToldPersonProblem.PagesNotDelivered,
+    });
+  });
+
+  test("a WhatsApp number and a text number, neither delivered: can't be paged by either", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+          {
+            channel: OnCallPageChannel.WhatsApp,
+            isVerified: true,
+            isUndelivered: true,
+          },
+        ],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS, OnCallPageChannel.WhatsApp],
+      isFallback: false,
+      isReachable: false,
+      problem: WhoIsToldPersonProblem.PagesNotDelivered,
+    });
+  });
+
+  test("another method of their rules still delivered: reached, and by it alone", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+          { channel: OnCallPageChannel.Email, isVerified: true },
+        ],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.Email],
+      isFallback: false,
+      isReachable: true,
+    });
+  });
+
+  test("a second number of theirs on the same channel still delivered: texted, and reached", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: false,
+          },
+        ],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS],
+      isFallback: false,
+      isReachable: true,
+    });
+  });
+
+  test("such a number on a channel the project switched off: the switch is the break, as before", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+        ],
+        channelsOff: [OnCallPageChannel.SMS],
+      }).problem,
+    ).toBe(WhoIsToldPersonProblem.ChannelsOff);
+  });
+
+  test("an unverified method is no verified method, whatever became of its pages", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: false,
+            isUndelivered: true,
+          },
+        ],
+      }).problem,
+    ).toBe(WhoIsToldPersonProblem.NoVerifiedMethod);
+  });
+
+  test("no rule, and the fallback's one pick is such a number: can't be paged", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        hasNoRule: true,
+        fallbackChannels: [OnCallPageChannel.SMS],
+        undeliveredFallbackChannels: [OnCallPageChannel.SMS],
+        verifiedChannels: [OnCallPageChannel.SMS, OnCallPageChannel.Call],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS],
+      isFallback: true,
+      isReachable: false,
+      problem: WhoIsToldPersonProblem.PagesNotDelivered,
+    });
+  });
+
+  test("no rule, and the fallback picks a method still delivered: reached by it, as before", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        hasNoRule: true,
+        fallbackChannels: [OnCallPageChannel.WhatsApp],
+        undeliveredFallbackChannels: [OnCallPageChannel.SMS],
+        verifiedChannels: [OnCallPageChannel.SMS, OnCallPageChannel.WhatsApp],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.WhatsApp],
+      isFallback: true,
+      isReachable: true,
+    });
+  });
+
+  test("a reader that says nothing of what became of pages reads as before", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [{ channel: OnCallPageChannel.SMS, isVerified: true }],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS],
+      isFallback: false,
+      isReachable: true,
+    });
+  });
+
+  test("the break says why, as the card does", () => {
+    expect(
+      getWhoIsToldBreakMessage({
+        kind: WhoIsToldBreakKind.PersonUnreachable,
+        fix: WhoIsToldFix.OnCallReadiness,
+        userName: "Ana Lopez",
+        problem: WhoIsToldPersonProblem.PagesNotDelivered,
+      }),
+    ).toBe(
+      "Ana Lopez is paged only where their last pages were not delivered, so a page won't reach them.",
+    );
   });
 });
 
@@ -1199,6 +1406,18 @@ describe("a break's sentence", () => {
       }),
     ).toBe(
       "Nobody is paged: no on-call rule matches alerts from this monitor, and its criteria names no on-call policy. Add an on-call rule for alerts.",
+    );
+  });
+
+  test("an episode that notifies instead of its alerts and pages nobody says both places that page for it (#18921)", () => {
+    expect(
+      getWhoIsToldBreakMessage({
+        kind: WhoIsToldBreakKind.EpisodePagesNobody,
+        fix: WhoIsToldFix.AlertGroupingRules,
+        recordKind: OnCallTestPageRecordKind.Alert,
+      }),
+    ).toBe(
+      "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode. Add an on-call policy to the grouping rule, or an on-call rule for alert episodes.",
     );
   });
 
@@ -2437,5 +2656,699 @@ describe("the names the chain gained, as one caller may see them", () => {
     expect(JSON.stringify(shown)).not.toContain('"name":"Checkout"');
     // The owner they are told of was never named: a person not in the project.
     expect(shown.owners.notReached?.[0]?.name).toBe("");
+  });
+});
+
+/*
+ * PAGED THROUGH THE EPISODE A GROUPING RULE OPENS (#12124). The episode
+ * runs policies of its own: an incident or alert that pages nobody itself
+ * is no break when its episode pages somebody, and the episode's policies
+ * and people are checked as its own are - not too generous, not too strict.
+ */
+describe("what opens, grouped into an episode that pages (#12124)", () => {
+  const GROUPING_RULE_ID: string = "6810bbbb-0000-4000-8000-000000000011";
+  const EPISODE_RULE_ID: string = "6810bbbb-0000-4000-8000-000000000012";
+  const EPISODE_LABEL_RULE_ID: string = "6810bbbb-0000-4000-8000-000000000013";
+
+  function episode(
+    overrides: Partial<WhoIsToldEpisode> = {},
+  ): WhoIsToldEpisode {
+    return {
+      rules: [{ id: EPISODE_RULE_ID, name: "Page for checkout episodes" }],
+      policies: [policy({ ruleIds: [EPISODE_RULE_ID] })],
+      ...overrides,
+    };
+  }
+
+  // An alert no on-call rule of its own pages, grouped into this episode.
+  function grouped(data: {
+    episode?: WhoIsToldEpisode | undefined;
+    kind?: OnCallTestPageRecordKind;
+    policies?: Array<WhoIsToldPolicy>;
+  }): WhoIsToldEvent {
+    const kind: OnCallTestPageRecordKind =
+      data.kind || OnCallTestPageRecordKind.Alert;
+
+    return event({
+      kind: kind,
+      rules: [],
+      policies: data.policies || [],
+      groupingRule: {
+        id: GROUPING_RULE_ID,
+        name: "Checkout outages",
+        kind: kind,
+        episodePolicies: [],
+        ...(data.episode ? { episode: data.episode } : {}),
+      },
+    });
+  }
+
+  test("its own policies, then its episode's, are every policy it runs", () => {
+    const own: WhoIsToldPolicy = policy({ id: OTHER_POLICY_ID });
+    const item: WhoIsToldEvent = grouped({
+      policies: [own],
+      episode: episode(),
+    });
+
+    expect(getWhoIsToldEpisodePolicies(item)).toEqual(episode().policies);
+    expect(
+      getWhoIsToldPagedPolicies(item).map((one: WhoIsToldPolicy): string => {
+        return one.id;
+      }),
+    ).toEqual([OTHER_POLICY_ID, POLICY_ID]);
+    // An older server's answer says nothing of the episode: only its own.
+    expect(getWhoIsToldPagedPolicies(grouped({ policies: [own] }))).toEqual([
+      own,
+    ]);
+    expect(getWhoIsToldEpisodePolicies(event())).toEqual([]);
+  });
+
+  test("an alert that pages nobody itself, whose episode pages somebody, is no break", () => {
+    expect(
+      breaksOf({
+        criteria: [criteria({ events: [grouped({ episode: episode() })] })],
+      }),
+    ).toEqual([]);
+    // Nor in a project whose only other rules are its incidents'.
+    expect(
+      breaksOf({
+        criteria: [criteria({ events: [grouped({ episode: episode() })] })],
+        alertRules: false,
+      }),
+    ).toEqual([]);
+  });
+
+  test("an incident that pages nobody itself, whose episode pages somebody, is no break", () => {
+    expect(
+      breaksOf({
+        criteria: [
+          criteria({
+            events: [
+              grouped({
+                kind: OnCallTestPageRecordKind.Incident,
+                episode: episode(),
+              }),
+            ],
+          }),
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  test("an episode that pages nobody leaves the break as it was", () => {
+    const pagesNobody: WhoIsToldEpisode = episode({ rules: [], policies: [] });
+
+    expect(
+      kindsOf(
+        breaksOf({
+          criteria: [criteria({ events: [grouped({ episode: pagesNobody })] })],
+        }),
+      ),
+    ).toEqual([WhoIsToldBreakKind.NobodyPaged]);
+    expect(
+      kindsOf(
+        breaksOf({
+          criteria: [criteria({ events: [grouped({ episode: pagesNobody })] })],
+          alertRules: false,
+        }),
+      ),
+    ).toEqual([WhoIsToldBreakKind.OnlyIncidentsHaveRules]);
+    // An older server's answer, with no episode: as before.
+    expect(
+      kindsOf(breaksOf({ criteria: [criteria({ events: [grouped({})] })] })),
+    ).toEqual([WhoIsToldBreakKind.NobodyPaged]);
+  });
+
+  test("a grouping rule that waits for more matching records is no break: the project chose it", () => {
+    expect(
+      breaksOf({
+        criteria: [
+          criteria({
+            events: [grouped({ episode: episode({ recordsToOpen: 3 }) })],
+          }),
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  test("the episode's policies are checked as its own: one with no escalation rule, a person who can't be paged", () => {
+    expect(
+      kindsOf(
+        breaksOf({
+          criteria: [
+            criteria({
+              events: [
+                grouped({
+                  episode: episode({
+                    policies: [policy({ levelCount: 0, people: [] })],
+                  }),
+                }),
+              ],
+            }),
+          ],
+        }),
+      ),
+    ).toEqual([WhoIsToldBreakKind.PolicyHasNoLevels]);
+
+    const unreachable: Array<WhoIsToldBreak> = breaksOf({
+      criteria: [
+        criteria({
+          events: [
+            grouped({
+              episode: episode({
+                policies: [
+                  policy({
+                    people: [
+                      person({
+                        isReachable: false,
+                        channels: [],
+                        problem: WhoIsToldPersonProblem.NoVerifiedMethod,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+            }),
+          ],
+        }),
+      ],
+    });
+
+    expect(kindsOf(unreachable)).toEqual([
+      WhoIsToldBreakKind.PersonUnreachable,
+    ]);
+    expect(unreachable[0]).toMatchObject({
+      policyId: POLICY_ID,
+      userId: ANA,
+      problem: WhoIsToldPersonProblem.NoVerifiedMethod,
+    });
+  });
+
+  test("a channel only the episode's people are paged by is in use: a server that can't send it is a break", () => {
+    const bySms: WhoIsToldEvent = grouped({
+      episode: episode({
+        policies: [
+          policy({ people: [person({ channels: [OnCallPageChannel.SMS] })] }),
+        ],
+      }),
+    });
+
+    expect(
+      breaksOf({
+        criteria: [criteria({ events: [bySms] })],
+        channels: channels({ serverCanSendSms: false }),
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        kind: WhoIsToldBreakKind.ServerCannotSend,
+        channel: WhoIsToldServerChannel.SMS,
+      }),
+    ]);
+  });
+
+  test("a channel switched off that only the episode's people would be paged by is a break", () => {
+    const smsOff: WhoIsToldEvent = grouped({
+      episode: episode({
+        policies: [
+          policy({
+            people: [
+              person({
+                isReachable: false,
+                channels: [OnCallPageChannel.SMS],
+                problem: WhoIsToldPersonProblem.ChannelsOff,
+              }),
+            ],
+          }),
+        ],
+      }),
+    });
+
+    expect(
+      kindsOf(
+        breaksOf({
+          criteria: [criteria({ events: [smsOff] })],
+          channels: channels({ isSmsOn: false }),
+        }),
+      ),
+    ).toEqual([WhoIsToldBreakKind.ChannelOff]);
+  });
+
+  test("an alert whose declared incident pages only through its episode is no break", () => {
+    const incident: WhoIsToldEvent = grouped({
+      kind: OnCallTestPageRecordKind.Incident,
+      episode: episode(),
+    });
+
+    expect(
+      breaksOf({
+        criteria: [
+          criteria({
+            events: [
+              event({
+                kind: OnCallTestPageRecordKind.Alert,
+                rules: [],
+                policies: [],
+                declares: {
+                  rule: { id: RULE_ID, name: "Alerts become incidents" },
+                  waitInMinutes: 0,
+                  incident: incident,
+                },
+              }),
+            ],
+          }),
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  describe("as one caller may see it", () => {
+    const withEpisode: WhoIsToldEvent = grouped({
+      episode: episode({
+        labelRules: [{ id: EPISODE_LABEL_RULE_ID, name: "Checkout labels" }],
+        recordsToOpen: 3,
+      }),
+    });
+
+    function redacted(
+      readable: {
+        policies?: Array<string>;
+        episodeRules?: Array<string>;
+        episodeLabelRules?: Array<string>;
+        groupingRules?: Array<string>;
+        ownerRules?: Array<string>;
+        workspaceRules?: Array<string>;
+        statusPages?: Array<string>;
+        monitorGroups?: Array<string>;
+      },
+      opened: WhoIsToldEvent = withEpisode,
+    ): WhoIsToldResult {
+      return redactWhoIsTold({
+        result: resultWith([criteria({ events: [opened] })]),
+        readablePolicyIds: new Set<string>(readable.policies || []),
+        readableRuleIds: new Set<string>(),
+        readableOwnerRuleIds: new Set<string>(readable.ownerRules || []),
+        readableStatusPageIds: new Set<string>(readable.statusPages || []),
+        readableMonitorGroupIds: new Set<string>(readable.monitorGroups || []),
+        readableWorkspaceRuleIds: new Set<string>(
+          readable.workspaceRules || [],
+        ),
+        readableGroupingRuleIds: new Set<string>(readable.groupingRules || []),
+        readableEpisodeRuleIds: new Set<string>(readable.episodeRules || []),
+        readableEpisodeLabelRuleIds: new Set<string>(
+          readable.episodeLabelRules || [],
+        ),
+      });
+    }
+
+    test("read whole by a reader who may read it all", () => {
+      const shown: WhoIsToldResult = redacted({
+        policies: [POLICY_ID],
+        episodeRules: [EPISODE_RULE_ID],
+        episodeLabelRules: [EPISODE_LABEL_RULE_ID],
+        groupingRules: [GROUPING_RULE_ID],
+      });
+
+      expect(shown.criteria[0]!.events[0]!.groupingRule).toEqual(
+        withEpisode.groupingRule,
+      );
+    });
+
+    test("a rule or policy they may not read keeps its place without its name, and nothing of who", () => {
+      const shown: WhoIsToldResult = redacted({});
+      const told: WhoIsToldEpisode =
+        shown.criteria[0]!.events[0]!.groupingRule!.episode!;
+
+      expect(told.rules).toEqual([{ id: EPISODE_RULE_ID, name: "" }]);
+      expect(told.labelRules).toEqual([
+        { id: EPISODE_LABEL_RULE_ID, name: "" },
+      ]);
+      expect(told.recordsToOpen).toBe(3);
+      expect(told.policies).toEqual([
+        expect.objectContaining({
+          id: POLICY_ID,
+          name: "",
+          isHidden: true,
+          people: [],
+        }),
+      ]);
+      // Ana is the owner it emails; of the episode's page, nothing is said.
+      expect(JSON.stringify(told)).not.toContain("Ana Lopez");
+      expect(JSON.stringify(shown)).not.toContain("Checkout labels");
+      expect(JSON.stringify(shown)).not.toContain("Page for checkout episodes");
+      // Somebody is still paged, through a policy they can't see: no break.
+      expect(
+        breaksOf({ criteria: shown.criteria }).map(
+          (brk: WhoIsToldBreak): WhoIsToldBreakKind => {
+            return brk.kind;
+          },
+        ),
+      ).not.toContain(WhoIsToldBreakKind.NobodyPaged);
+    });
+
+    test("the status pages it shows on are named to who may read them, and keep their places for the rest (#20123)", () => {
+      const groupId: string = "6810eeee-0000-4000-8000-000000000002";
+      const page: WhoIsToldStatusPage = {
+        id: STATUS_PAGE_ID,
+        name: "Payments status",
+        groups: [{ id: groupId, name: "Checkout" }],
+      };
+      const shown: WhoIsToldEvent = grouped({
+        episode: episode({ statusPages: [page] }),
+      });
+      const pagesTold: (
+        result: WhoIsToldResult,
+      ) => Array<WhoIsToldStatusPage> | undefined = (
+        result: WhoIsToldResult,
+      ): Array<WhoIsToldStatusPage> | undefined => {
+        return result.criteria[0]!.events[0]!.groupingRule!.episode!
+          .statusPages;
+      };
+
+      expect(
+        pagesTold(
+          redacted(
+            { statusPages: [STATUS_PAGE_ID], monitorGroups: [groupId] },
+            shown,
+          ),
+        ),
+      ).toEqual([page]);
+      expect(pagesTold(redacted({}, shown))).toEqual([
+        { id: STATUS_PAGE_ID, name: "", groups: [{ id: groupId, name: "" }] },
+      ]);
+      // One that shows on none is not said to show on any.
+      expect(pagesTold(redacted({}))).toBeUndefined();
+    });
+
+    test("whom it emails, the rules that add them and the chats that post it are told as a record's own are (#19183)", () => {
+      const ownerRuleId: string = "6810bbbb-0000-4000-8000-000000000014";
+      const chatRule: WhoIsToldWorkspaceRule = {
+        id: "6810bbbb-0000-4000-8000-000000000015",
+        name: "Checkout episodes",
+        workspaceType: "Slack",
+        channelNames: ["checkout"],
+        createsNewChannel: false,
+        eventKind: WhoIsToldWorkspaceEventKind.AlertEpisode,
+      };
+      const telling: WhoIsToldEvent = grouped({
+        episode: episode({
+          policies: [
+            policy({
+              pagesAtOnce: true,
+              people: [person({ channelsAtOnce: [OnCallPageChannel.Email] })],
+            }),
+          ],
+          owners: {
+            source: WhoIsToldOwnersSource.Named,
+            userNames: ["Ana Lopez", "Ben Ito"],
+            teamNames: [],
+            recipients: [
+              { userId: ANA, name: "Ana Lopez", isNamed: true, teamNames: [] },
+              { userId: BEN, name: "Ben Ito", isNamed: true, teamNames: [] },
+            ],
+          },
+          ownerRules: [{ id: ownerRuleId, name: "Owners of checkout" }],
+          workspaceRules: [chatRule],
+        }),
+      });
+      const episodeTold: (shown: WhoIsToldResult) => WhoIsToldEpisode = (
+        shown: WhoIsToldResult,
+      ): WhoIsToldEpisode => {
+        return shown.criteria[0]!.events[0]!.groupingRule!.episode!;
+      };
+
+      const whole: WhoIsToldEpisode = episodeTold(
+        redacted(
+          {
+            policies: [POLICY_ID],
+            ownerRules: [ownerRuleId],
+            workspaceRules: [chatRule.id],
+          },
+          telling,
+        ),
+      );
+
+      // Its page reaches Ana first.
+      expect(whole.owners).toEqual({
+        source: WhoIsToldOwnersSource.Named,
+        userNames: ["Ben Ito"],
+        teamNames: [],
+        pagedOwners: [{ userId: ANA, name: "Ana Lopez" }],
+      });
+      expect(whole.ownerRules).toEqual([
+        { id: ownerRuleId, name: "Owners of checkout" },
+      ]);
+      expect(whole.workspaceRules).toEqual([chatRule]);
+
+      const cut: WhoIsToldEpisode = episodeTold(redacted({}, telling));
+
+      expect(cut.owners).toEqual({
+        source: WhoIsToldOwnersSource.Named,
+        userNames: ["Ana Lopez", "Ben Ito"],
+        teamNames: [],
+      });
+      expect(cut.ownerRules).toEqual([{ id: ownerRuleId, name: "" }]);
+      expect(cut.workspaceRules).toEqual([
+        { ...chatRule, name: "", channelNames: [] },
+      ]);
+    });
+
+    test("an owner no email reaches is told with the rule that names them, by the reader's right to that rule (#20122)", () => {
+      const episodeOwnerRuleId: string = "6810bbbb-0000-4000-8000-000000000016";
+      const alertOwnerRuleId: string = "6810bbbb-0000-4000-8000-000000000017";
+      const inGroupingRule: WhoIsToldOwnerNotReached = {
+        kind: WhoIsToldOwnerKind.User,
+        id: BEN,
+        name: "",
+        problem: WhoIsToldOwnerProblem.NotInProject,
+        addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
+        rule: { id: GROUPING_RULE_ID, name: "Checkout outages" },
+      };
+      const byEpisodeOwnerRule: WhoIsToldOwnerNotReached = {
+        kind: WhoIsToldOwnerKind.Team,
+        id: "6810cccc-0000-4000-8000-000000000018",
+        name: "Night shift",
+        problem: WhoIsToldOwnerProblem.TeamHasNobodyInProject,
+        addedBy: WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+        rule: { id: episodeOwnerRuleId, name: "Owners of episodes" },
+      };
+      const ofTheAlert: WhoIsToldOwnerNotReached = {
+        ...inGroupingRule,
+        addedBy: WhoIsToldOwnerAddedBy.OwnerRule,
+        rule: { id: alertOwnerRuleId, name: "Owners of alerts" },
+      };
+      const opened: WhoIsToldEvent = grouped({
+        episode: episode({
+          owners: {
+            source: WhoIsToldOwnersSource.ProjectOwners,
+            userNames: [],
+            teamNames: [],
+            notReached: [inGroupingRule, byEpisodeOwnerRule],
+          },
+        }),
+      });
+      opened.owners = { ...opened.owners, notReached: [ofTheAlert] };
+
+      // The alert's own first, then its episode's.
+      expect(getWhoIsToldOwnersNotReached(opened)).toEqual([
+        ofTheAlert,
+        inGroupingRule,
+        byEpisodeOwnerRule,
+      ]);
+      expect(getWhoIsToldOwnersNotReached(event())).toEqual([]);
+
+      const seen: (
+        readable: Parameters<typeof redacted>[0],
+      ) => Array<WhoIsToldOwnerNotReached> = (
+        readable: Parameters<typeof redacted>[0],
+      ): Array<WhoIsToldOwnerNotReached> => {
+        return getWhoIsToldOwnersNotReached(
+          redacted(readable, opened).criteria[0]!.events[0]!,
+        );
+      };
+
+      expect(
+        seen({
+          groupingRules: [GROUPING_RULE_ID],
+          ownerRules: [episodeOwnerRuleId, alertOwnerRuleId],
+        }),
+      ).toEqual([ofTheAlert, inGroupingRule, byEpisodeOwnerRule]);
+
+      // A grouping rule's name goes by who may read grouping rules, not owner rules.
+      expect(seen({ groupingRules: [GROUPING_RULE_ID] })).toEqual([
+        { ...ofTheAlert, rule: { id: alertOwnerRuleId, name: "" } },
+        inGroupingRule,
+        { ...byEpisodeOwnerRule, rule: { id: episodeOwnerRuleId, name: "" } },
+      ]);
+      expect(
+        seen({ ownerRules: [GROUPING_RULE_ID, episodeOwnerRuleId] }),
+      ).toEqual([
+        { ...ofTheAlert, rule: { id: alertOwnerRuleId, name: "" } },
+        { ...inGroupingRule, rule: { id: GROUPING_RULE_ID, name: "" } },
+        byEpisodeOwnerRule,
+      ]);
+    });
+  });
+});
+
+/*
+ * AN EPISODE THAT NOTIFIES INSTEAD OF ITS ALERTS (#18921). An alert that is
+ * in an episode of a grouping rule with "Notify on episode instead of each
+ * alert" runs no on-call policy of its own (#13248): its episode is all that
+ * pages, so an episode that pages nobody is a break whatever the alert's own
+ * policies are.
+ */
+describe("an alert whose grouping rule notifies on the episode instead of each alert (#18921)", () => {
+  const GROUPING_RULE_ID: string = "6810bbbb-0000-4000-8000-000000000021";
+  const EPISODE_RULE_ID: string = "6810bbbb-0000-4000-8000-000000000022";
+
+  // An alert such a rule groups. Its episode runs `episodePolicies`.
+  function quiet(
+    data: {
+      own?: Array<WhoIsToldPolicy>;
+      episodePolicies?: Array<WhoIsToldPolicy>;
+      recordsToOpen?: number;
+      declares?: WhoIsToldEvent["declares"];
+      notifiesOnEpisodeOnly?: boolean;
+    } = {},
+  ): WhoIsToldEvent {
+    return event({
+      kind: OnCallTestPageRecordKind.Alert,
+      rules: [],
+      policies: data.own || [],
+      declares: data.declares,
+      groupingRule: {
+        id: GROUPING_RULE_ID,
+        name: "Checkout outages",
+        kind: OnCallTestPageRecordKind.Alert,
+        episodePolicies: [],
+        notifiesOnEpisodeOnly: data.notifiesOnEpisodeOnly ?? true,
+        episode: {
+          rules: [],
+          policies: data.episodePolicies || [],
+          recordsToOpen: data.recordsToOpen,
+        },
+      },
+    });
+  }
+
+  function breaksOfAlert(
+    alert: WhoIsToldEvent,
+    project: { alertRules?: boolean; policies?: boolean } = {},
+  ): Array<WhoIsToldBreak> {
+    return breaksOf({ criteria: [criteria({ events: [alert] })], ...project });
+  }
+
+  test("is left to its episode from the first alert, unless the rule waits for more of them", () => {
+    expect(isWhoIsToldLeftToEpisode(quiet())).toBe(true);
+    expect(isWhoIsToldLeftToEpisode(quiet({ recordsToOpen: 1 }))).toBe(true);
+    // Until the third, each alert tells people itself.
+    expect(isWhoIsToldLeftToEpisode(quiet({ recordsToOpen: 3 }))).toBe(false);
+    expect(
+      isWhoIsToldLeftToEpisode(quiet({ notifiesOnEpisodeOnly: false })),
+    ).toBe(false);
+    expect(isWhoIsToldLeftToEpisode(event())).toBe(false);
+  });
+
+  test("is no break while its episode pages somebody", () => {
+    const paged: Array<WhoIsToldPolicy> = [
+      policy({ ruleIds: [EPISODE_RULE_ID] }),
+    ];
+
+    expect(breaksOfAlert(quiet({ episodePolicies: paged }))).toEqual([]);
+    expect(
+      breaksOfAlert(quiet({ episodePolicies: paged }), { alertRules: false }),
+    ).toEqual([]);
+    expect(
+      breaksOfAlert(
+        quiet({
+          own: [policy({ id: OTHER_POLICY_ID })],
+          episodePolicies: paged,
+          recordsToOpen: 3,
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("is a break of the grouping rule when its episode pages nobody", () => {
+    const expected: Array<WhoIsToldBreak> = [
+      makeWhoIsToldBreak({
+        kind: WhoIsToldBreakKind.EpisodePagesNobody,
+        fix: WhoIsToldFix.AlertGroupingRules,
+        recordKind: OnCallTestPageRecordKind.Alert,
+      }),
+    ];
+
+    expect(breaksOfAlert(quiet())).toEqual(expected);
+    // An on-call rule for alerts would page nobody for it.
+    expect(breaksOfAlert(quiet(), { alertRules: false })).toEqual(expected);
+  });
+
+  test("in a project with no on-call policy yet, the first policy is what is missing", () => {
+    expect(breaksOfAlert(quiet(), { policies: false })).toEqual([
+      expect.objectContaining({
+        kind: WhoIsToldBreakKind.NobodyPaged,
+        fix: WhoIsToldFix.OnCallGuidedSetup,
+      }),
+    ]);
+  });
+
+  test("the policies alerts run until the episode opens don't make up for an episode that pages nobody", () => {
+    expect(
+      kindsOf(breaksOfAlert(quiet({ own: [policy()], recordsToOpen: 3 }))),
+    ).toEqual([WhoIsToldBreakKind.EpisodePagesNobody]);
+    // Their own breaks are said beside it.
+    expect(
+      kindsOf(
+        breaksOfAlert(
+          quiet({
+            own: [policy({ levelCount: 0, people: [] })],
+            recordsToOpen: 3,
+          }),
+        ),
+      ),
+    ).toEqual([
+      WhoIsToldBreakKind.EpisodePagesNobody,
+      WhoIsToldBreakKind.PolicyHasNoLevels,
+    ]);
+  });
+
+  test("alerts nobody is paged for, before or in an episode, are one break", () => {
+    expect(kindsOf(breaksOfAlert(quiet({ recordsToOpen: 3 })))).toEqual([
+      WhoIsToldBreakKind.NobodyPaged,
+    ]);
+  });
+
+  test("is no break when the incident it becomes pages somebody", () => {
+    const declares: WhoIsToldEvent["declares"] = {
+      rule: { id: RULE_ID, name: "Alerts become incidents" },
+      waitInMinutes: 0,
+      incident: event(),
+    };
+
+    expect(breaksOfAlert(quiet({ declares: declares }))).toEqual([]);
+    expect(
+      breaksOfAlert(
+        quiet({ own: [policy()], recordsToOpen: 3, declares: declares }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a reader who may not read the grouping rule still learns that it notifies on the episode instead", () => {
+    const shown: WhoIsToldResult = redactWhoIsTold({
+      result: resultWith([criteria({ events: [quiet()] })]),
+      readablePolicyIds: new Set<string>(),
+      readableRuleIds: new Set<string>(),
+      readableOwnerRuleIds: new Set<string>(),
+      readableStatusPageIds: new Set<string>(),
+      readableGroupingRuleIds: new Set<string>(),
+      readableEpisodeRuleIds: new Set<string>(),
+      readableEpisodeLabelRuleIds: new Set<string>(),
+    });
+
+    expect(shown.criteria[0]!.events[0]!.groupingRule).toMatchObject({
+      name: "",
+      notifiesOnEpisodeOnly: true,
+    });
+    expect(JSON.stringify(shown)).not.toContain("Checkout outages");
   });
 });

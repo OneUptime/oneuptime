@@ -17,6 +17,7 @@ flowchart TB
 - **Etikettregler** och **Ägarregler**, för varje resurs som har dem: monitorer, incidenter, incidentepisoder, larm, larmepisoder, underhållshändelser, statussidor, tjänster, värdar, Kubernetes-kluster, Docker-värdar, Docker Swarm-kluster, Podman-värdar, Proxmox-kluster, OpenStack-moln, VMware vCenter, XCP-ng-pooler, Ceph-kluster, lagringsmatriser, databaser, datalager, tabeller, pipelines, köer, IoT-flottor, serverlösa funktioner, molnresurser, RUM-applikationer, instrumentpaneler, jourpolicyer, jourscheman, policyer för inkommande samtal, arbetsflöden, runbooks, nätverksenheter och SLO:er.
 - **Sekretessregler**, för incidenter, larm, incidentepisoder och larmepisoder.
 - **Monitorregler** på en statussida. De synkroniserar redan om sidan varje gång en regel sparas; att köra en synkroniserar den direkt.
+- **Monitorgruppsregler** på en statussida, där projektet har monitorgrupper aktiverade. Precis som monitorregler synkroniserar de redan om sidan varje gång en regel sparas; att köra en synkroniserar den direkt.
 - **Monitorregler** på en SLO. De synkroniserar redan om SLO:n varje gång en regel sparas; att köra en synkroniserar SLO:ns monitorer direkt. Se [Monitorer och monitorregler](/docs/slo/monitor-rules).
 
 Regler som utför en åtgärd i stället för att beskriva en resurs (**Jourregler**, **Runbook-regler**, **AI-regler** och **Grupperingsregler**) kan inte köras på befintliga poster. Att köra dem skulle larma personer, köra runbooks, starta åtgärder eller organisera om episoder för incidenter som redan är över.
@@ -70,7 +71,7 @@ Markera regler i tabellen, öppna menyn för massåtgärder och välj **Kör nu*
 - **Regeln tillämpas på samma sätt som när resursen skapas**, inklusive etiketter och ägare som ärvs från en incidents monitorer, värdar och tjänster. Där resursen har ett aktivitetsflöde registrerar flödet vilken regel som ändrade den.
 - **Inaktiverade regler körs inte.** Aktivera regeln först.
 - **Monitorregler för statussidor** lägger till de monitorer som de matchar och tar bort de monitorer som de tidigare lagt till men inte längre matchar. Monitorer som lagts till på sidan för hand rörs aldrig.
-- **En enskild körning omfattar upp till 100 000 resurser.** I ett större projekt stoppar körningen och säger det; kör regeln igen för att fortsätta.
+- **En enskild körning omfattar upp till 100 000 resurser.** I ett större projekt stoppar körningen där och säger det: välj **Fortsätt** i dialogrutan för att fortsätta med resten. Regler som du kör från menyn för massåtgärder går igenom hela projektet.
 
 ## Nästa steg
 

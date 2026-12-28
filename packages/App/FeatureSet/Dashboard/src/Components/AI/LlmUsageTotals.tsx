@@ -1,20 +1,12 @@
-import React, {
-  FunctionComponent,
-  ReactElement,
-  useEffect,
-  useState,
-} from "react";
+import React, { FunctionComponent, ReactElement } from "react";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import IconProp from "Common/Types/Icon/IconProp";
-import ObjectID from "Common/Types/ObjectID";
 import {
-  LlmUsageDimension,
   LlmUsageFigures,
   LlmUsageResponse,
   LlmUsageSource,
 } from "Common/Types/Telemetry/LlmUsageApi";
-import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { LlmTile } from "../LlmConversations/LlmSummaryTiles";
@@ -24,7 +16,6 @@ import {
   formatLlmShare,
   formatLlmTokens,
 } from "../LlmConversations/LlmConversationFormat";
-import { fetchLlmUsage } from "./LlmObservabilityReads";
 import {
   LLM_USAGE_SOURCE_WORDS,
   isFromUsageMetrics,
@@ -42,12 +33,18 @@ export const SHOW_FAILED_AI_CALLS: string = translationKey(
 /*
  * THE TOTALS ABOVE WHO-SPENDS-WHAT.
  *
- * The calls, input and output tokens and cost for the Usage tab's range, in
- * one read of /telemetry/llm/usage: the AI calls the apps send (GenAI
- * spans), each model call once, and the usage metrics the coding tools send
- * (GenAI metrics), each service counted from the signal it sends - never
- * both for one service, and never one signal for the whole project, so a
- * coding tool's metrics count beside the apps' calls (LlmUsageReader).
+ * The calls, input and output tokens and cost for the Usage tab's range:
+ * the AI calls the apps send (GenAI spans), each model call once, and the
+ * usage metrics the coding tools send (GenAI metrics), each service counted
+ * from the signal it sends - never both for one service, and never one
+ * signal for the whole project, so a coding tool's metrics count beside the
+ * apps' calls (LlmUsageReader).
+ *
+ * They are the totals of the read the breakdown beside them makes of
+ * /telemetry/llm/usage (#12276). A read's totals add up every service,
+ * whatever its rows are grouped by, so they are the range's for every
+ * dimension; a read of their own was a second read of every AI call and
+ * every usage metric of the range, beside the breakdown's.
  *
  * Each figure says where it came from: from AI calls, from usage metrics,
  * or from both (some services' calls and other services' metrics). A read
@@ -58,10 +55,6 @@ export const SHOW_FAILED_AI_CALLS: string = translationKey(
  * Conversations, which a coding-assistant fleet never fills; the Usage tab
  * is where that fleet's usage lives, so its totals live here.
  */
-
-export interface ComponentProps {
-  range: InBetween<Date>;
-}
 
 export interface LlmUsageTotals {
   // null while loading, or when the read failed.
@@ -74,59 +67,29 @@ export const EMPTY_LLM_USAGE_TOTALS: LlmUsageTotals = {
   failed: false,
 };
 
-export async function fetchLlmUsageTotals(
-  range: InBetween<Date>,
-): Promise<LlmUsageTotals> {
-  const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+// A read's totals, or a read that failed: "—", never a 0 nobody measured.
+export function getLlmUsageTotals(
+  usage: LlmUsageResponse | null,
+): LlmUsageTotals {
+  return usage
+    ? { figures: usage.totals, failed: false }
+    : { figures: null, failed: true };
+}
 
-  if (!projectId) {
-    return EMPTY_LLM_USAGE_TOTALS;
-  }
-
-  try {
-    const usage: LlmUsageResponse = await fetchLlmUsage({
-      range: range,
-      dimension: LlmUsageDimension.None,
-    });
-
-    return { figures: usage.totals, failed: false };
-  } catch {
-    // Not known: "—", never a 0 nobody measured.
-    return { figures: null, failed: true };
-  }
+export interface ComponentProps {
+  range: InBetween<Date>;
+  // The totals of the breakdown's read of the range.
+  totals: LlmUsageTotals;
+  // While the range's totals are being read.
+  isLoading: boolean;
 }
 
 const LlmUsageTotalsTiles: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const [totals, setTotals] = useState<LlmUsageTotals>(EMPTY_LLM_USAGE_TOTALS);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-
-  useEffect(() => {
-    let cancelled: boolean = false;
-
-    setIsLoading(true);
-
-    fetchLlmUsageTotals(props.range)
-      .then((next: LlmUsageTotals) => {
-        if (!cancelled) {
-          setTotals(next);
-          setIsLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setTotals({ figures: null, failed: true });
-          setIsLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [props.range.startValue.getTime(), props.range.endValue.getTime()]);
-
+  const totals: LlmUsageTotals = props.totals;
+  const isLoading: boolean = props.isLoading;
   const figures: LlmUsageFigures | null = totals.figures;
 
   const number: (

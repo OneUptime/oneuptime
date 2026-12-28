@@ -146,7 +146,7 @@ describe("the changes dialog's title", () => {
       </I18nextProvider>,
     );
 
-    expect(screen.getByTestId("modal-title")).toHaveTextContent(
+    expect(screen.getByTestId("side-over-title")).toHaveTextContent(
       `${words["Delete"]} · ${words["Monitor"]}`,
     );
   });

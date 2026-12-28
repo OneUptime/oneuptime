@@ -1,13 +1,17 @@
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
   SecurityEventConnectorCatalog,
+  SecurityEventConnectorCategories,
+  SecurityEventConnectorCategory,
   SecurityEventConnectorDefinition,
 } from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import SecurityEventConnectorProvider from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import SecurityEventProviderTile from "./SecurityEventProviderTile";
 
 export const SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID: string =
@@ -62,12 +66,11 @@ export const SECURITY_EVENT_CONNECTION_REQUIREMENTS: Array<SecurityEventConnecti
 /*
  * The Security Event Connections table with nothing in it.
  *
- * It used to be a centred icon and paragraph, a button, a grey requirements
- * box and a grid of eight heavy docs cards, each block a different width
- * and alignment. Now the products are the page: a short header says what a
- * connection does, every product in the catalog is one tile that starts
- * connecting it (and still links its setup guide), and what a connection
- * needs sits underneath.
+ * A short header says what a connection does, category filter pills let
+ * teams narrow the catalog by SIEM, EDR / XDR, cloud security, network
+ * security or identity, every product in the catalog is one card that
+ * explains what it imports and starts connecting it (with its setup guide
+ * raised as a sibling link), and what a connection needs sits underneath.
  *
  * It renders inside the table's ErrorMessage, which centres its content and
  * puts a "Refresh?" link below it, so the header is centred on the same
@@ -77,9 +80,31 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
+  const [selectedCategory, setSelectedCategory] =
+    useState<SecurityEventConnectorCategory | null>(null);
 
   const providersHeadingId: string = `${SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}-providers-heading`;
   const requirementsHeadingId: string = `${SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}-requirements-heading`;
+
+  const visibleCatalog: Array<SecurityEventConnectorDefinition> =
+    selectedCategory
+      ? SecurityEventConnectorCatalog.filter(
+          (definition: SecurityEventConnectorDefinition): boolean => {
+            return definition.category === selectedCategory;
+          },
+        )
+      : SecurityEventConnectorCatalog;
+
+  const countForCategory: (
+    category: SecurityEventConnectorCategory,
+  ) => number = (category: SecurityEventConnectorCategory): number => {
+    return SecurityEventConnectorCatalog.filter(
+      (definition: SecurityEventConnectorDefinition): boolean => {
+        return definition.category === category;
+      },
+    ).length;
+  };
 
   return (
     <div
@@ -101,7 +126,7 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
           className="mt-1.5 max-w-xl text-sm leading-6 text-gray-500"
         >
           {translateString(
-            "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.",
+            "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.",
           )}
         </p>
         <div className="mt-5">
@@ -135,7 +160,7 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
       <section
         id={`${SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}-providers`}
         aria-labelledby={providersHeadingId}
-        className="mt-10"
+        className="mt-8"
       >
         <h4
           id={providersHeadingId}
@@ -147,24 +172,85 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
               : "Supported products",
           )}
         </h4>
+
+        <div
+          role="group"
+          aria-label={translateString("Filter by category")}
+          data-testid={`${SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}-category-filters`}
+          className="mt-2.5 flex flex-wrap items-center gap-1.5"
+        >
+          <button
+            type="button"
+            aria-pressed={selectedCategory === null}
+            data-testid={`${SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}-category-all`}
+            onClick={() => {
+              setSelectedCategory(null);
+            }}
+            className={
+              selectedCategory === null
+                ? "inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                : "inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            }
+          >
+            <span>{translateString("All")}</span>
+            <span
+              className={
+                selectedCategory === null ? "text-indigo-600" : "text-gray-500"
+              }
+            >
+              {translator.formatNumber(SecurityEventConnectorCatalog.length)}
+            </span>
+          </button>
+
+          {SecurityEventConnectorCategories.map(
+            (category: SecurityEventConnectorCategory): ReactElement => {
+              const count: number = countForCategory(category);
+              const isSelected: boolean = selectedCategory === category;
+              const slug: string = category
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "-");
+
+              return (
+                <button
+                  key={category}
+                  type="button"
+                  aria-pressed={isSelected}
+                  data-testid={`${SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}-category-${slug}`}
+                  onClick={() => {
+                    setSelectedCategory(isSelected ? null : category);
+                  }}
+                  className={
+                    isSelected
+                      ? "inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      : "inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  }
+                >
+                  <span>{translateString(category)}</span>
+                  <span
+                    className={isSelected ? "text-indigo-600" : "text-gray-500"}
+                  >
+                    {translator.formatNumber(count)}
+                  </span>
+                </button>
+              );
+            },
+          )}
+        </div>
+
         {/*
          * Columns from the card's own width, not the viewport's: beside the
          * Security Events side menu the card is narrower than the page, by a
-         * different amount at each size, and Tailwind here has no container
-         * queries. A column is at least a quarter of the row (less the three
-         * gaps), so there are never more than four, and at least as wide as
-         * a tile needs: 17rem for the row a tile is below lg, where the icon
-         * and the plus sit beside the name, and 11.5rem for the upright card
-         * it is from lg, where the name has the tile's whole width (see
-         * SecurityEventProviderTile). The products sit one, two, three or
-         * four to a row, as the card allows.
+         * different amount at each size. Each column is at least a third of
+         * the row (less two 0.875rem gaps, so at most three columns) and at
+         * least 15.5rem wide so product titles stay on one line and each
+         * card has room for its description and footer.
          */}
         <ul
           role="list"
           aria-labelledby={providersHeadingId}
-          className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(17rem,calc((100%_-_2.25rem)/4))),1fr))] gap-3 lg:grid-cols-[repeat(auto-fill,minmax(min(100%,max(11.5rem,calc((100%_-_2.25rem)/4))),1fr))]"
+          className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(15.5rem,calc((100%_-_1.75rem)/3))),1fr))] gap-3.5"
         >
-          {SecurityEventConnectorCatalog.map(
+          {visibleCatalog.map(
             (definition: SecurityEventConnectorDefinition): ReactElement => {
               return (
                 <SecurityEventProviderTile

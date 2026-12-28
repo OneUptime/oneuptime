@@ -145,7 +145,7 @@ Hver forespørsel i en test har en frist på 20 sekunder. En test importerer ald
 
 ## Send sikkerhetshendelser til Elastic Security
 
-OneUptime kan også sende det den finner til Elasticsearch, som Elastic Common Schema (ECS)-dokumenter i en datastrøm, slik at varslene, tidslinjene og deteksjonsreglene i Elastic Security ser OneUptimes deteksjoner ved siden av dine egne. En deteksjon er et dokument med `event.kind` `alert`, og alle andre hendelser har `event.kind` `event`.
+OneUptime kan også sende det den finner til Elasticsearch, som Elastic Common Schema (ECS)-dokumenter i en datastrøm, slik at varslene, tidslinjene og deteksjonsreglene i Elastic Security ser OneUptimes deteksjoner ved siden av dine egne. En deteksjon er et dokument med `event.kind` `alert`, og alle andre hendelser har `event.kind` `event`. En hendelse med `event.category` har også en `event.type`, for eksempel `start` for en pålogging, `end` for en utlogging, `connection` for en nettverkstilkobling og `denied` for en som ble blokkert.
 
 :::steps
 ### Opprett en API-nøkkel som kan skrive
@@ -154,7 +154,7 @@ OneUptime kan også sende det den finner til Elasticsearch, som Elastic Common S
 
 ### Legg til målet
 
-Åpne **Produkter → Sikkerhetshendelser → Tilkoblinger**. Klikk på **Legg til mål** under **Send til SIEM-et ditt**, velg Elastic Security under **SIEM**, og klikk på **Neste**. Fyll inn **Elasticsearch-URL**, Elasticsearch-endepunktet til deploymenten og ikke Kibanas, og lim inn nøkkelen i **API-nøkkel**. **Datastrøm** er valgfri: står den tom, går dokumentene til `logs-oneuptime.security-default`, som Elasticsearch oppretter ved første skriving.
+Åpne **Produkter → Sikkerhetshendelser → Tilkoblinger**. Klikk på **Legg til mål** under **Send til SIEM-et ditt**, velg Elastic Security under **SIEM**, og klikk på **Neste**. Fyll inn **Elasticsearch-URL**, Elasticsearch-endepunktet til deploymenten og ikke Kibanas, og lim inn nøkkelen i **API-nøkkel**. **Datastrøm** er valgfri: står den tom, går dokumentene til `logs-oneuptime.security-default`, som Elasticsearch oppretter ved første skriving. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ### Send en testhendelse og begynn å sende
 
@@ -182,7 +182,11 @@ Nøkkelens rettigheter, for standard datastrøm:
 ```
 
 - Dokumenter sendes i bunter på opptil 500, hvert med sin hendelses egen id, så en hendelse som sendes to ganger, lagres én gang.
-- Et dokument Elasticsearch ikke kan mappe, utelates og nevnes i **Vis feil**, og et den ikke kan ta imot akkurat nå (`429`), sendes på nytt.
+- Et dokument Elasticsearch ikke kan ta imot akkurat nå (`429`), prøves på nytt.
+- Et dokument Elasticsearch ikke kan mappe, nevnes i **Vis feil**, og **Status** viser **Noen hendelser ikke sendt**. OneUptime sender det på nytt etter fem minutter, deretter sjeldnere, i opptil 7 dager; opptil 200 hendelser venter om gangen.
+- Når Elasticsearch ikke svarer, eller avviser innstillingene eller alle hendelser, beholder målet plassen sin og prøver igjen ved neste kjøring. **Status** viser da **Feiler**, og **Vis feil** viser hva Elasticsearch svarte. Etter en time får Sikkerhetsadministratorene dine, eller Prosjekteierne dine der det ikke finnes noen, en e-post.
+- Det som kom inn for mer enn et døgn siden og ennå ikke kunne sendes, sendes ikke lenger. **Vis feil** sier hvor mange hendelser det var, og når de kom inn.
+- En hendelse som kommer inn mer enn et døgn etter at den skjedde, for eksempel fra en bærbar PC som var offline, sendes ikke. **Vis feil** sier hvor mange det var, og når de kom inn.
 - Varsler OneUptime har importert fra Elastic Security, sendes aldri tilbake dit.
 
 ## Feilsøking

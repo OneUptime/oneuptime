@@ -16,7 +16,9 @@ const {
   readTemplate,
   resolveLocation,
   stripComments,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
+const { scriptPath } = require("./StubNginx");
 
 const REPO_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
 const RUN_SCRIPT_PATH = path.join(NGINX_DIRECTORY, "run.sh");
@@ -32,7 +34,8 @@ const IRONBANK_DOCKERFILE_PATH = path.join(
   "Dockerfile",
 );
 
-const template = readTemplate();
+// OneUptime's own server blocks: the OTLP over gRPC port's is not one (#12977).
+const template = withoutOtlpGrpcPort(readTemplate());
 const serverBlocks = getServerBlocks(template);
 const primaryServerBlock = serverBlocks.find((block) => {
   return /server_name\s+localhost\s+ingress/.test(block.body);
@@ -69,10 +72,14 @@ function runDetectWorkerProcesses(envOverrides = {}) {
   assert.ok(start !== -1 && end !== -1, "detect_worker_processes() missing");
 
   const fnSource = source.slice(start, end + 3);
-  const result = spawnSync("bash", ["-c", `${fnSource}\ndetect_worker_processes`], {
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, ...envOverrides },
-  });
+  const result = spawnSync(
+    "bash",
+    ["-c", `${fnSource}\ndetect_worker_processes`],
+    {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, ...envOverrides },
+    },
+  );
 
   assert.equal(result.status, 0, result.stderr);
   return result.stdout.trim();
@@ -93,7 +100,7 @@ function renderWithRealScript(envOverrides = {}) {
     const result = spawnSync("sh", [ENVSUBST_SCRIPT_PATH], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: scriptPath(),
         NGINX_ENVSUBST_TEMPLATE_DIR: templatesDir,
         NGINX_ENVSUBST_OUTPUT_DIR: outDir,
         APP_PORT: "3002",
@@ -244,31 +251,44 @@ test("all three server blocks expand gzip_types with SVG, WASM, and manifest JSO
   }
 });
 
-test("versioned static assets (tailwind & woff2 fonts) match immutable caching across all three server blocks", () => {
+// A subset of Inter, as every page names it (#12399).
+const INTER_SUBSET_SAMPLE =
+  "/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2";
+// Vazirmatn, Inter's Arabic-script face, as every page names it (#12653).
+const ARABIC_SCRIPT_FONT_SAMPLE =
+  "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2";
+
+test("versioned static assets (tailwind, woff2 fonts, Inter's subsets, Vazirmatn) match immutable caching across all three server blocks", () => {
   for (const [block, samplePaths] of [
     [
       httpCustomDomainBlock,
       [
         "/assets/js/tailwind-3.4.5.js",
-        "/assets/fonts/InterVariable.woff2",
+        "/assets/fonts/CourierPrime-Regular.woff2",
         "/status-page/assets/js/tailwind-3.4.5.js",
         "/public-dashboard/dist/chunk-ABCDEFGH.js",
+        INTER_SUBSET_SAMPLE,
+        ARABIC_SCRIPT_FONT_SAMPLE,
       ],
     ],
     [
       httpsCustomDomainBlock,
       [
         "/assets/js/tailwind-3.4.5.js",
-        "/assets/fonts/InterVariable.woff2",
+        "/assets/fonts/CourierPrime-Regular.woff2",
         "/status-page/dist/chunk-ABCDEFGH.js",
+        INTER_SUBSET_SAMPLE,
+        ARABIC_SCRIPT_FONT_SAMPLE,
       ],
     ],
     [
       primaryServerBlock,
       [
         "/dashboard/assets/js/tailwind-3.4.5.js",
-        "/status-page/assets/fonts/InterVariable.woff2",
+        "/dashboard/assets/fonts/CourierPrime-Regular.woff2",
         "/public-dashboard/assets/js/tailwind-3.4.5.js",
+        INTER_SUBSET_SAMPLE,
+        ARABIC_SCRIPT_FONT_SAMPLE,
       ],
     ],
   ]) {
@@ -292,7 +312,16 @@ test(
   { skip: envsubstSkipReason },
   () => {
     const defaultRendered = renderWithRealScript();
-    assert.ok(!defaultRendered.includes("proxy_cache_path"));
+    // No micro-cache unless asked; the pages' own files are kept either way (#12395).
+    assert.ok(
+      !defaultRendered.includes(
+        "proxy_cache_path /var/cache/nginx/status-page",
+      ),
+    );
+    assert.ok(!defaultRendered.includes("status_page_cache"));
+    assert.ok(
+      defaultRendered.includes("proxy_cache_path /var/cache/nginx/static "),
+    );
     assert.ok(!defaultRendered.includes("limit_req_zone"));
     assert.ok(!defaultRendered.includes("upstream backend_app"));
 
@@ -317,10 +346,15 @@ test(
     );
     assert.ok(edgeProtectedRendered.includes("proxy_cache status_page_cache;"));
     assert.ok(edgeProtectedRendered.includes("proxy_cache_lock on;"));
+    // Stale on errors, never while updating (#12391, StatusPageMicroCache.test.js).
     assert.ok(
       edgeProtectedRendered.includes(
-        "proxy_cache_use_stale updating error timeout",
+        "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
       ),
+    );
+    assert.doesNotMatch(
+      edgeProtectedRendered,
+      /^\s*proxy_cache_use_stale\b[^;]*\bupdating\b/m,
     );
     assert.ok(
       edgeProtectedRendered.includes(
@@ -335,7 +369,7 @@ test(
   },
 );
 
-test("packages/Nginx/Dockerfile.tpl and IronBank/Ingress/Dockerfile both use exec-form CMD [\"./run.sh\"]", () => {
+test('packages/Nginx/Dockerfile.tpl and IronBank/Ingress/Dockerfile both use exec-form CMD ["./run.sh"]', () => {
   const releaseDockerfile = stripComments(
     fs.readFileSync(DOCKERFILE_PATH, "utf8"),
   );

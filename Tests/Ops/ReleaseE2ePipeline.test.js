@@ -22,7 +22,8 @@
  * organization's concurrent-job limit, so a push to `release` mid-run would
  * have one release publish images of two commits, all tagged with its
  * version and labelled with its github.sha. A job stays on the branch tip
- * only from BRANCH_TIP_CHECKOUTS, which says why.
+ * only from BRANCH_TIP_CHECKOUTS, which says why, and checks out an earlier
+ * release, beside the run's commit, only from EARLIER_RELEASE_CHECKOUTS.
  *
  * The e2e jobs wait for the images of the stack they boot and nothing else:
  * they used to wait for the Helm chart test and, through it, a 35-minute
@@ -45,6 +46,9 @@ const yaml = require("js-yaml");
 
 const { ancestorsOf } = require("./Utils/ReleaseWorkflow");
 const { evaluateExpressions } = require("./Utils/WorkflowExpression");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const WORKFLOWS_DIR = ".github/workflows";
@@ -99,6 +103,54 @@ const BRANCH_TIP_CHECKOUTS = {
   [TEST_RELEASE]: {},
   [RELEASE]: {},
 };
+
+/**
+ * The jobs that also check out an earlier release of OneUptime, by workflow,
+ * as { job: "why it must" }. That is no branch tip: the ref is the version a
+ * step of the same job reads with Scripts/Release/PreviousRelease.js, which
+ * prints only a release's tag, and the checkout goes into a folder of its
+ * own, beside the run's own commit, which the job runs from
+ * (checksOutAnEarlierRelease).
+ */
+const EARLIER_RELEASE_CHECKOUTS = {
+  [TEST_RELEASE]: {},
+  [RELEASE]: {
+    "test-previous-release-on-new-schema":
+      "It runs the release before on the database this release migrated (#12888), with that release's compose files, config template and smoke specs.",
+    "test-update-from-previous-release":
+      "It installs the release before, as the people who run OneUptime did, and updates it to this one (#13759).",
+  },
+};
+
+// `${{ steps.<id>.outputs.<name> }}`: an output of a step of the job.
+const STEP_OUTPUT_REF = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.[\w-]+\s*\}\}$/;
+
+/**
+ * Whether a checkout step of `job` gets an earlier release, as
+ * EARLIER_RELEASE_CHECKOUTS allows: its ref is an output of a step before it
+ * that runs Scripts/Release/PreviousRelease.js, and its `path` is a folder of
+ * its own.
+ * @param {Object} job
+ * @param {Object} step
+ * @returns {boolean}
+ */
+function checksOutAnEarlierRelease(job, step) {
+  const inputs = step.with || {};
+  const ref = STEP_OUTPUT_REF.exec(String(inputs.ref || ""));
+  const folder = String(inputs.path || "").replace(/^\.\/|\/+$/g, "");
+  const steps = job.steps || [];
+
+  if (!ref || folder === "" || folder === ".") {
+    return false;
+  }
+
+  return steps.slice(0, steps.indexOf(step)).some((candidate) => {
+    return (
+      candidate.id === ref[1] &&
+      /\bScripts\/Release\/PreviousRelease\.js\b/.test(commandOf(candidate))
+    );
+  });
+}
 
 /**
  * Whether a step checks out this repository: any actions/checkout, unless its
@@ -192,7 +244,8 @@ function stackImages(composeFiles) {
           return !service.profiles || service.profiles.length === 0;
         })
         .map((service) => {
-          return service.image;
+          // Without the IMAGE_REGISTRY the jobs leave empty.
+          return service.image ? withoutRegistryPrefix(service.image) : "";
         })
         .filter(Boolean),
     ),
@@ -322,6 +375,51 @@ describe("the helpers this suite reads the workflows with", () => {
     );
   });
 
+  test("tell a checkout of an earlier release from one of the branch tip", () => {
+    const find = {
+      id: "previous",
+      run: 'node ./Scripts/Release/PreviousRelease.js "9.9.9"',
+    };
+    const checkout = (inputs) => {
+      return { uses: "actions/checkout@v4", with: inputs };
+    };
+    const earlier = checkout({
+      ref: "${{ steps.previous.outputs.version }}",
+      path: "previous-release",
+    });
+
+    expect(checksOutAnEarlierRelease({ steps: [find, earlier] }, earlier)).toBe(
+      true,
+    );
+
+    // Into the workspace, where the job's own code is.
+    const inWorkspace = checkout({
+      ref: "${{ steps.previous.outputs.version }}",
+    });
+    expect(
+      checksOutAnEarlierRelease({ steps: [find, inWorkspace] }, inWorkspace),
+    ).toBe(false);
+
+    // A ref another kind of step writes, or one written after the checkout.
+    const other = {
+      id: "previous",
+      run: 'echo "version=main" >> "$GITHUB_OUTPUT"',
+    };
+    expect(
+      checksOutAnEarlierRelease({ steps: [other, earlier] }, earlier),
+    ).toBe(false);
+    expect(checksOutAnEarlierRelease({ steps: [earlier, find] }, earlier)).toBe(
+      false,
+    );
+
+    // The branch tip, into a folder of its own.
+    const tip = checkout({
+      ref: "${{ github.ref }}",
+      path: "previous-release",
+    });
+    expect(checksOutAnEarlierRelease({ steps: [find, tip] }, tip)).toBe(false);
+  });
+
   test("read a run's jobs with those of the workflows it calls", () => {
     const labels = jobsOfRun(RELEASE).map(([label]) => {
       return label;
@@ -355,25 +453,19 @@ describe(`${TEST_RELEASE}: a started run finishes`, () => {
   });
 
   /*
-   * generate-build-number creates a tag through the API, which can be
-   * refused - it was, once, while a newer push changed the workflows - and
-   * every job waiting for it is skipped when it fails. Only a job that reads
-   * the number may wait for it, so a failed counter costs that job, not the
-   * run's images and e2e.
+   * A run outlives the pushes after it, and GitHub refuses the workflow token
+   * a tag at its commit once one of them has changed a workflow (run
+   * 37040970616). No job reads a build number here, so none makes that tag.
    */
-  test.each(jobs)(
-    "%s waits for generate-build-number only if it reads the build number",
-    (_name, job) => {
-      const needs = needsOf(job);
-      const reads = JSON.stringify(job.steps || []).includes(
-        "needs.generate-build-number.outputs",
-      );
-
-      expect({
-        waits: needs.includes("generate-build-number"),
-      }).toEqual({ waits: reads });
-    },
-  );
+  test("makes no tag: its token only reads the repository, and no job overrides it", () => {
+    expect(workflow.permissions.contents).toBe("read");
+    expect(
+      jobs.filter(([, job]) => {
+        return job.permissions !== undefined;
+      }),
+    ).toEqual([]);
+    expect(read(TEST_RELEASE)).not.toContain("generate-build-number");
+  });
 });
 
 describe.each([TEST_RELEASE, RELEASE])(
@@ -383,6 +475,10 @@ describe.each([TEST_RELEASE, RELEASE])(
     const branchTip = BRANCH_TIP_CHECKOUTS[workflow];
     const mayCheckOutBranchTip = (label) => {
       return Object.prototype.hasOwnProperty.call(branchTip, label);
+    };
+    const earlierRelease = EARLIER_RELEASE_CHECKOUTS[workflow];
+    const mayCheckOutAnEarlierRelease = (label) => {
+      return Object.prototype.hasOwnProperty.call(earlierRelease, label);
     };
 
     test("checks out code in its jobs (the check below is not vacuous)", () => {
@@ -399,12 +495,53 @@ describe.each([TEST_RELEASE, RELEASE])(
       }),
     )(
       "%s checks out the commit that triggered the run, never the branch tip",
-      (_label, job) => {
+      (label, job) => {
         for (const step of (job.steps || []).filter(checksOutThisRepository)) {
+          if (
+            mayCheckOutAnEarlierRelease(label) &&
+            checksOutAnEarlierRelease(job, step)
+          ) {
+            continue;
+          }
           expect(RUN_COMMIT_REFS).toContain((step.with || {}).ref);
         }
       },
     );
+
+    test("lets a job check out an earlier release only if it says why, and still does, beside the run's own commit", () => {
+      const byLabel = new Map(jobs);
+      const problems = Object.entries(earlierRelease).flatMap(
+        ([label, reason]) => {
+          const job = byLabel.get(label);
+          if (!job) {
+            return [`${label} is not a job of this run`];
+          }
+          if (typeof reason !== "string" || reason.trim() === "") {
+            return [
+              `${label} does not say why it checks out an earlier release`,
+            ];
+          }
+          const checkouts = (job.steps || []).filter(checksOutThisRepository);
+          if (
+            !checkouts.some((step) => {
+              return checksOutAnEarlierRelease(job, step);
+            })
+          ) {
+            return [
+              `${label} checks out no earlier release; take it off the list`,
+            ];
+          }
+          const first = checkouts[0].with || {};
+          return RUN_COMMIT_REFS.includes(first.ref) && !first.path
+            ? []
+            : [
+                `${label} does not check out the run's own commit into the workspace first`,
+              ];
+        },
+      );
+
+      expect(problems).toEqual([]);
+    });
 
     test("lets a job check out the branch tip only if it says why, and still does", () => {
       const byLabel = new Map(jobs);
@@ -583,17 +720,17 @@ describe(`${TEST_RELEASE}: each e2e job waits for exactly the images it runs`, (
 
 /**
  * Runs an actions/github-script step's script as the action does - the body
- * of an async function of `github` and `context` - with each ${{ }}
+ * of an async function of `github`, `context` and `core` - with each ${{ }}
  * expression in it replaced from `expressions`. An expression with no value
  * there throws, rather than reaching the script as literal text.
  * `setTimeout`, if given, stands in for the global one the script waits on.
  * @param {object} step
- * @param {{github: object, context: object, expressions: Object<string, string>, setTimeout?: Function}} scope
+ * @param {{github: object, context: object, core?: object, expressions: Object<string, string>, setTimeout?: Function}} scope
  * @returns {Promise<unknown>}
  */
 function runGithubScript(
   step,
-  { github, context, expressions, setTimeout = global.setTimeout },
+  { github, context, core, expressions, setTimeout = global.setTimeout },
 ) {
   const script = step.with.script.replace(
     /\$\{\{\s*(.+?)\s*\}\}/g,
@@ -608,12 +745,203 @@ function runGithubScript(
     return undefined;
   }).constructor;
 
-  return new AsyncFunction("github", "context", "setTimeout", script)(
+  return new AsyncFunction("github", "context", "core", "setTimeout", script)(
     github,
     context,
+    core,
     setTimeout,
   );
 }
+
+/*
+ * The build number is the highest build-number-<n> tag and one more, held by
+ * a tag the job makes. onyxmueller/build-tag-number made it at the run's
+ * commit, which GitHub refuses the workflow token when main has changed a
+ * workflow since the release was cut: 18.7.3's run skipped every job that
+ * reads the number (50127089163).
+ */
+describe(`${RELEASE}: the build number's tag is made where the workflow token may make one`, () => {
+  const step = readYaml(RELEASE).jobs["generate-build-number"].steps.find(
+    ({ id }) => {
+      return id === "buildnumber";
+    },
+  );
+  const COUNTERS = ["refs/tags/build-number-9", "refs/tags/build-number-10"];
+
+  /*
+   * The step on a GitHub with the tags `refs`, which answers the first tags it
+   * is asked to make with the statuses in `refusals`, and whose main is at
+   * the next of `heads` each time it is asked.
+   */
+  const takeNumber = async ({
+    refs = COUNTERS,
+    heads = ["main-1"],
+    refusals = [],
+    deleteRef = jest.fn().mockResolvedValue({}),
+  } = {}) => {
+    const repository = { owner: "OneUptime", repo: "oneuptime" };
+    const listMatchingRefs = jest.fn();
+    const asked = [];
+    const waits = [];
+    const core = { setOutput: jest.fn(), warning: jest.fn() };
+    const github = {
+      paginate: async (list, options) => {
+        expect(list).toBe(listMatchingRefs);
+        expect(options).toEqual({ ...repository, ref: "tags/build-number-" });
+        return refs.map((ref) => {
+          return { ref };
+        });
+      },
+      rest: {
+        git: {
+          listMatchingRefs,
+          deleteRef,
+          createRef: async ({ ref, sha }) => {
+            const status = refusals[asked.length];
+
+            asked.push(`${ref} at ${sha}`);
+            if (status) {
+              throw Object.assign(new Error(`GitHub said ${status}`), {
+                status,
+              });
+            }
+          },
+        },
+        repos: {
+          get: async () => {
+            return { data: { default_branch: "main" } };
+          },
+          getBranch: async ({ branch }) => {
+            expect(branch).toBe("main");
+            return { data: { commit: { sha: heads[waits.length] } } };
+          },
+        },
+      },
+    };
+    const failed = await runGithubScript(step, {
+      github,
+      context: { repo: repository, sha: "the-release-commit" },
+      core,
+      expressions: {},
+      setTimeout: (resolve, ms) => {
+        waits.push(ms);
+        resolve();
+      },
+    }).then(
+      () => {
+        return null;
+      },
+      (error) => {
+        return error.message;
+      },
+    );
+
+    return {
+      asked,
+      failed,
+      waits,
+      number: core.setOutput.mock.calls,
+      deleted: deleteRef.mock.calls.map(([{ ref }]) => {
+        return ref;
+      }),
+      warnings: core.warning.mock.calls.flat(),
+    };
+  };
+
+  test("at main's head, never at the run's own commit, one above the highest, whose tags it removes", async () => {
+    expect(await takeNumber()).toEqual({
+      asked: ["refs/tags/build-number-11 at main-1"],
+      failed: null,
+      waits: [],
+      number: [["build_number", "11"]],
+      deleted: ["tags/build-number-9", "tags/build-number-10"],
+      warnings: [],
+    });
+  });
+
+  test("the first number is 1, and a tag that only looks like a counter is let be", async () => {
+    expect(
+      await takeNumber({ refs: ["refs/tags/build-number-of-ios"] }),
+    ).toMatchObject({
+      asked: ["refs/tags/build-number-1 at main-1"],
+      number: [["build_number", "1"]],
+      deleted: [],
+    });
+  });
+
+  test("422, another run took the number first: the next one", async () => {
+    expect(
+      await takeNumber({ refusals: [422, 422], heads: ["a", "a", "a"] }),
+    ).toMatchObject({
+      asked: [
+        "refs/tags/build-number-11 at a",
+        "refs/tags/build-number-12 at a",
+        "refs/tags/build-number-13 at a",
+      ],
+      failed: null,
+      waits: [2000, 4000],
+      number: [["build_number", "13"]],
+    });
+  });
+
+  test("403, main changed a workflow since its head was read: the same number at its new head", async () => {
+    expect(
+      await takeNumber({ refusals: [403], heads: ["old", "new"] }),
+    ).toMatchObject({
+      asked: [
+        "refs/tags/build-number-11 at old",
+        "refs/tags/build-number-11 at new",
+      ],
+      failed: null,
+      number: [["build_number", "11"]],
+    });
+  });
+
+  test.each([
+    ["the fifth refusal", [403, 422, 403, 422, 403], 5],
+    ["an answer that no other try mends", [401], 1],
+  ])(
+    "%s fails the job, with no number and every counter kept",
+    async (_what, refusals, tries) => {
+      const result = await takeNumber({ refusals, heads: Array(5).fill("a") });
+
+      expect(result.asked).toHaveLength(tries);
+      expect(result).toMatchObject({
+        failed: `GitHub said ${refusals[tries - 1]}`,
+        number: [],
+        deleted: [],
+      });
+    },
+  );
+
+  test("a counter GitHub does not remove costs a warning, not the number", async () => {
+    expect(
+      await takeNumber({
+        deleteRef: jest.fn().mockRejectedValueOnce(new Error("not now")),
+      }),
+    ).toMatchObject({
+      failed: null,
+      number: [["build_number", "11"]],
+      warnings: ["Could not delete refs/tags/build-number-9: not now"],
+    });
+  });
+
+  test("it is the one ref a workflow's script makes, and none uses an action that tags its run's commit", () => {
+    const making = fs
+      .readdirSync(path.join(REPO_ROOT, WORKFLOWS_DIR))
+      .flatMap((file) => {
+        return (
+          read(`${WORKFLOWS_DIR}/${file}`).match(
+            /\bcreateRef\b|build-tag-number|\bgit tag\b|git\/refs/g,
+          ) || []
+        ).map((found) => {
+          return `${WORKFLOWS_DIR}/${file}: ${found}`;
+        });
+      });
+
+    expect(making).toEqual([`${RELEASE}: createRef`]);
+  });
+});
 
 /*
  * A draft release has no tag. GitHub cuts it when finalize-github-release
@@ -666,9 +994,8 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
   test("finds the steps that create, fill and publish the release (the checks below are not vacuous)", () => {
     // The draft step is written out three times, as retries.
     expect(draftSteps.length).toBeGreaterThanOrEqual(3);
-    // SBOMs, the reports, the infrastructure agent, the Android agent, and
-    // the Android and iOS apps.
-    expect(uploadSteps.length).toBeGreaterThanOrEqual(6);
+    // SBOMs, the reports, the Android agent, and the Android and iOS apps.
+    expect(uploadSteps.length).toBeGreaterThanOrEqual(5);
     expect(publish).toBeDefined();
   });
 
@@ -994,6 +1321,7 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
       "Attach the Android agent to release",
       "Upload APK to GitHub Release",
       "Upload IPA to GitHub Release",
+      "Attach the CLI binaries to release",
     ]);
   });
 
@@ -1030,7 +1358,6 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
       expect(required).toEqual(
         expect.arrayContaining([
           "draft-github-release",
-          "infrastructure-agent-build",
           "generate-sboms",
           "helm-chart-deploy",
         ]),

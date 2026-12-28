@@ -41,6 +41,7 @@ export const WORKSPACE_TYPES: ReadonlyArray<WorkspaceType> = [
   WorkspaceType.Slack,
   WorkspaceType.MicrosoftTeams,
   WorkspaceType.Mattermost,
+  WorkspaceType.Matrix,
 ];
 
 export interface WorkspaceConnections {

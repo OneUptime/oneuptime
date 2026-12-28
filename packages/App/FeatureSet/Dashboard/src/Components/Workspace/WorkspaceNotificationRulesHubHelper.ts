@@ -2,7 +2,9 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import WorkspaceNotificationRule from "Common/Models/DatabaseModels/WorkspaceNotificationRule";
 import Route from "Common/Types/API/Route";
-import BaseNotificationRule from "Common/Types/Workspace/NotificationRules/BaseNotificationRule";
+import BaseNotificationRule, {
+  getAllExistingChannelNames,
+} from "Common/Types/Workspace/NotificationRules/BaseNotificationRule";
 import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/EventType";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -40,6 +42,7 @@ export const WORKSPACE_RULE_PRODUCTS: ReadonlyArray<WorkspaceRuleProductDefiniti
           PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         [WorkspaceType.Mattermost]:
           PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
+        [WorkspaceType.Matrix]: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
       },
     },
     {
@@ -56,6 +59,7 @@ export const WORKSPACE_RULE_PRODUCTS: ReadonlyArray<WorkspaceRuleProductDefiniti
           PageMap.ALERTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         [WorkspaceType.Mattermost]:
           PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST,
+        [WorkspaceType.Matrix]: PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
       },
     },
     {
@@ -69,6 +73,7 @@ export const WORKSPACE_RULE_PRODUCTS: ReadonlyArray<WorkspaceRuleProductDefiniti
           PageMap.MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         [WorkspaceType.Mattermost]:
           PageMap.MONITORS_WORKSPACE_CONNECTION_MATTERMOST,
+        [WorkspaceType.Matrix]: PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX,
       },
     },
     {
@@ -82,6 +87,8 @@ export const WORKSPACE_RULE_PRODUCTS: ReadonlyArray<WorkspaceRuleProductDefiniti
           PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         [WorkspaceType.Mattermost]:
           PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST,
+        [WorkspaceType.Matrix]:
+          PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX,
       },
     },
     {
@@ -96,6 +103,8 @@ export const WORKSPACE_RULE_PRODUCTS: ReadonlyArray<WorkspaceRuleProductDefiniti
           PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         [WorkspaceType.Mattermost]:
           PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+        [WorkspaceType.Matrix]:
+          PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX,
       },
     },
     {
@@ -113,6 +122,8 @@ export const WORKSPACE_RULE_PRODUCTS: ReadonlyArray<WorkspaceRuleProductDefiniti
           PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         [WorkspaceType.Mattermost]:
           PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+        [WorkspaceType.Matrix]:
+          PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX,
       },
     },
     {
@@ -126,6 +137,7 @@ export const WORKSPACE_RULE_PRODUCTS: ReadonlyArray<WorkspaceRuleProductDefiniti
           PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         [WorkspaceType.Mattermost]:
           PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST,
+        [WorkspaceType.Matrix]: PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX,
       },
     },
   ];
@@ -216,17 +228,7 @@ export function getRuleTargetSummary(
     | (BaseNotificationRule & { shouldCreateNewChannel?: boolean | undefined })
     | undefined;
 
-  const existingChannels: Array<string> =
-    payload?.shouldPostToExistingChannel && payload?.existingChannelNames
-      ? payload.existingChannelNames
-          .split(",")
-          .map((channel: string): string => {
-            return channel.trim();
-          })
-          .filter((channel: string): boolean => {
-            return channel.length > 0;
-          })
-      : [];
+  const existingChannels: Array<string> = getAllExistingChannelNames(payload);
 
   const createsNewChannel: boolean = Boolean(payload?.shouldCreateNewChannel);
   const postsToChatsCount: number =

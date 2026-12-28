@@ -79,7 +79,7 @@ En une minute ou deux, la ligne du flux affiche **Dernière interrogation**, et 
 | **Gravité de l'incident** | Comme **Gravité de l'alerte**, pour les incidents. |
 | **Écrire un Detection Finding en cas de correspondance** | Activé par défaut : chaque correspondance écrit un constat dans le flux d'événements. |
 
-Les jetons, les clés et les mots de passe d'un flux sont chiffrés et ne sont plus jamais affichés après l'enregistrement. Pour les changer, choisissez **Mettre à jour les identifiants** dans la ligne du flux, puis **Jeton bearer**, **Nom d'utilisateur et mot de passe** ou **Sans connexion**, qui efface ce qui est enregistré : votre choix remplace la connexion du flux, donc enregistrer un jeton efface un mot de passe enregistré, et inversement. Une liste ne propose pas de jeton. Pour un flux CrowdSec, **Mettre à jour les identifiants** ne demande qu'une nouvelle **Clé API du bouncer**, et l'interrogation suivante relit chaque décision.
+Les jetons, les clés et les mots de passe d'un flux sont chiffrés et ne sont plus jamais affichés après l'enregistrement. Pour les changer, choisissez **Mettre à jour les identifiants** dans la ligne du flux, puis **Jeton bearer**, **Nom d'utilisateur et mot de passe** ou **Sans connexion**, qui efface ce qui est enregistré : votre choix remplace la connexion du flux, donc enregistrer un jeton efface un mot de passe enregistré, et inversement. Une liste ne propose pas de jeton. Pour un flux CrowdSec, **Mettre à jour les identifiants** ne demande qu'une nouvelle **Clé API du bouncer**, et l'interrogation suivante relit chaque décision. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Comment un flux est interrogé
 
@@ -87,7 +87,7 @@ Chaque interrogation demande les objets ajoutés depuis la précédente, via le 
 
 Les interrogations se présentent avec l'user agent `OneUptime/<version> (+https://oneuptime.com)`. Si le pare-feu du fournisseur répond `403`, demandez-lui de l'autoriser : beaucoup de pare-feux bloquent les requêtes qui ressemblent à un script anonyme.
 
-Un flux désactivé n'est ni interrogé ni confronté. Les indicateurs qu'il possède déjà continuent de marquer les nouveaux événements jusqu'à leur expiration.
+Un flux désactivé n'est ni interrogé ni confronté. Les indicateurs qu'il possède déjà continuent de marquer les nouveaux événements jusqu'à leur expiration. Quand un flux est supprimé, ses indicateurs cessent aussi de correspondre.
 
 ### Comment une liste est lue
 
@@ -154,6 +154,7 @@ Un indicateur peut désigner une plage d'adresses IPv4 ou IPv6 : le `198.51.100.
 
 - Un indicateur correspond de son `valid_from` à son `valid_until`. Sans `valid_until`, il reste actif 365 jours à partir de `valid_from`, et l'interroger de nouveau ne prolonge pas ce délai.
 - Un indicateur révoqué, ou mis à jour avec un `valid_until` dans le passé, cesse de correspondre dès que la mise à jour est interrogée. De même pour une valeur que le fournisseur retire d'un motif mis à jour.
+- Quand la **Confiance minimale** ou la **Confiance** d'un flux change, il relit sa source depuis le début, et la nouvelle valeur s'applique à tous ses indicateurs. Ceux qui sont sous le nouveau minimum cessent de correspondre.
 - Les valeurs sont stockées en minuscules et confrontées sans tenir compte de la casse.
 
 Le tableau **Indicateurs** liste les indicateurs tels qu'ils sont stockés, avec un **Statut** **Actif**, **Expiré** ou **Révoqué**. Un indicateur interrogé de nouveau peut apparaître deux fois pendant un moment, et une ligne expirée ou révoquée reste listée jusqu'à ce que le nettoyage du stockage la retire, jusqu'à environ un mois après son expiration. La confrontation vérifie toujours la validité et la révocation, donc une telle ligne ne correspond jamais.
@@ -192,11 +193,13 @@ Le marquage ne connaît que les indicateurs qui existent à l'arrivée d'un év�
 
 ### Confrontés chaque minute
 
-Chaque minute, les indicateurs actifs de chaque flux activé sont confrontés aux événements dont l'heure d'événement tombe depuis la vérification précédente du flux. Cela rattrape le renseignement arrivé après le marquage d'un événement.
+Chaque minute, les indicateurs actifs de chaque flux activé sont confrontés aux événements arrivés depuis la vérification précédente du flux, jusqu'à il y a une demi-minute, même s'ils se sont produits jusqu'à un jour plus tôt. Cela rattrape le renseignement arrivé après le marquage d'un événement.
 
-- La première vérification couvre les 15 dernières minutes. Après une panne, la vérification suivante rattrape au plus les 24 dernières heures.
-- Chaque fenêtre est vérifiée une fois. Le renseignement qui arrive après la vérification de sa fenêtre ne s'applique qu'aux événements ultérieurs.
-- Un événement arrivé en retard, avec une heure antérieure à la vérification précédente, est encore marqué à l'arrivée, mais n'est pas confronté.
+- La première vérification couvre les 15 dernières minutes. Après une panne, les vérifications rattrapent au plus les 24 dernières heures.
+- Chaque événement est vérifié une fois. Le renseignement qui arrive ensuite ne s'applique qu'aux événements ultérieurs.
+- Une vérification qui échoue, parce que ses événements ne peuvent pas être lus ou qu'un dossier, une alerte ou un incident ne peut pas être écrit, est refaite chaque minute et n'ouvre rien deux fois. Ce qui est refusé trois fois, ou échoue encore au bout d'une heure, est abandonné, et l'**Erreur de la dernière correspondance** du flux indique pendant un jour ce qui manque.
+- Un événement qui arrive plus d'un jour après s'être produit est marqué à l'arrivée, mais n'est pas confronté.
+- Tant que des événements arrivés attendent d'être stockés, les vérifications attendent avec eux, comme les exécutions des règles de détection : voir [Événements de sécurité](/docs/telemetry/security-events).
 - Chaque vérification enregistre chaque valeur d'indicateur correspondante comme un Detection Finding, jusqu'à 10 000 par flux. Des alertes, des incidents et des dossiers s'ouvrent pour les 100 valeurs vues dans le plus d'événements ; les autres partagent un dossier sur le flux, et l'**Erreur de la dernière correspondance** du flux indique combien ont correspondu.
 
 ### Ce que fait une correspondance

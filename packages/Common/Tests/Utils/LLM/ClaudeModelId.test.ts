@@ -2,7 +2,6 @@ import ClaudeModelId, {
   ClaudeModelFamily,
   ClaudeModelVersion,
 } from "../../../Utils/LLM/ClaudeModelId";
-import ClaudeModels from "../../../Server/Utils/LLM/ClaudeModels";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -210,34 +209,5 @@ describe("ClaudeModelId.parse", () => {
       major: undefined,
       minor: 0,
     });
-  });
-});
-
-describe("one reading of a Claude id", () => {
-  /*
-   * ClaudeModels (the Anthropic wire's sampling and thinking rules) reads
-   * ids through ClaudeModelId. If it ever grew a parser of its own again,
-   * the price a call is charged at and the request it is sent with could
-   * disagree about which model it is.
-   */
-  test.each([
-    ...EVERY_SHAPE_OF_A_MODEL.map((shape: IdShape): string => {
-      return shape.modelName;
-    }),
-    ...NAMES_NO_VERSIONED_CLAUDE_MODEL.filter(
-      (modelName: string | undefined): modelName is string => {
-        return modelName !== undefined;
-      },
-    ),
-  ])("ClaudeModels.parse(%p) is ClaudeModelId.parse's", (modelName: string) => {
-    expect(ClaudeModels.parse(modelName)).toEqual(
-      ClaudeModelId.parse(modelName),
-    );
-  });
-
-  test("ClaudeModels' family enum is ClaudeModelId's", () => {
-    expect(ClaudeModels.parse("claude-opus-5-5")?.family).toBe(
-      ClaudeModelFamily.Opus,
-    );
   });
 });

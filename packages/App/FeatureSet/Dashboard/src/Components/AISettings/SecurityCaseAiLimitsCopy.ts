@@ -140,7 +140,7 @@ export const SecurityCaseAiLimitsCopy: {
   // While Work cases end to end is off: the rows do nothing yet.
   offLine: string;
   limitsLine: string;
-  // Block addresses' On its own: a Security Admin confirms it.
+  // Block addresses' On its own: who may set it confirms it.
   edgeConfirmTitle: string;
   edgeConfirmDescription: string;
   edgeConfirmButton: string;
@@ -160,14 +160,12 @@ export const SecurityCaseAiLimitsCopy: {
   ),
   edgeConfirmTitle: translationKey("Block addresses without asking?"),
   edgeConfirmDescription: translationKey(
-    "OneUptime AI will block a case's address for 24 hours with nobody asked first, never a protected one. You confirm this as a Security Admin.",
+    "OneUptime AI will block a case's address for 24 hours with nobody asked first, never a protected one. OneUptime keeps who confirmed this, and when.",
   ),
   edgeConfirmButton: translationKey("Confirm and Turn On"),
-  edgeConfirmedOn: translationKey(
-    "A Security Admin confirmed this on {{date}}.",
-  ),
+  edgeConfirmedOn: translationKey("Confirmed on {{date}}."),
   edgeNotConfirmed: translationKey(
-    "No Security Admin has confirmed this yet, so OneUptime AI asks until one does.",
+    "Nobody has confirmed this yet, so OneUptime AI asks until a Project Owner or Project Admin does.",
   ),
   edgeConfirmNowButton: translationKey("Confirm"),
 };

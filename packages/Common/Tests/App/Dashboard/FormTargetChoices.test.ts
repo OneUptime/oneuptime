@@ -10,7 +10,6 @@ import PermissionGate, {
   ModelAction,
   PermissionGateResult,
 } from "../../../UI/Utils/PermissionGate";
-import { getJestSpyOn } from "../../Spy";
 import FormsCopy from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormsCopy";
 import {
   FORM_TARGET_ICONS,
@@ -59,8 +58,8 @@ function gatesFor(gates: {
   incident?: PermissionGateResult;
   alert?: PermissionGateResult;
   maintenance?: PermissionGateResult;
-}): jest.SpyInstance {
-  return getJestSpyOn(PermissionGate, "check").mockImplementation(((
+}): jest.Spied<typeof PermissionGate.check> {
+  return jest.spyOn(PermissionGate, "check").mockImplementation(((
     model: unknown,
   ): PermissionGateResult => {
     if (model instanceof Incident) {
@@ -112,7 +111,7 @@ describe("getFormTargetSetUpGate", () => {
       modelClass: new () => unknown,
       refused: PermissionGateResult,
     ) => {
-      const check: jest.SpyInstance = gatesFor({
+      const check: jest.Spied<typeof PermissionGate.check> = gatesFor({
         incident: REFUSED_INCIDENT,
         alert: REFUSED_ALERT,
         maintenance: REFUSED_MAINTENANCE,

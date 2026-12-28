@@ -72,7 +72,7 @@ Ouvrez n'importe quelle exécution pour voir sa checklist. Le haut de la page mo
 - **Approuvé par** sur une étape qui a attendu une approbation, une fois qu'elle s'est exécutée.
 - Pendant la pause, **Ignorer** sur les étapes automatisées suivantes qui n'exigent pas d'approbation.
 
-Tant que l'exécution est en cours, la page s'actualise toute seule toutes les 30 secondes. Cliquez sur **Actualiser** pour voir l'état le plus récent tout de suite.
+Tant que l'exécution est en cours, la page s'actualise toute seule toutes les 2 secondes pendant que des étapes s'exécutent, et toutes les 15 secondes lorsqu'elle attend une étape manuelle ou une approbation. Cliquez sur **Actualiser** pour voir l'état le plus récent tout de suite.
 
 ## Terminer, approuver et ignorer des étapes
 

@@ -10,6 +10,11 @@ import {
   SearchQueryValue,
   compileAttributeChipValues,
 } from "Common/Types/Telemetry/TelemetrySearchQuery";
+import {
+  addToOwnList,
+  readOwnValue,
+  writeOwnValue,
+} from "Common/Utils/LookupTable";
 
 /*
  * Instance scope for the Exceptions list.
@@ -141,13 +146,9 @@ export function mergeExceptionInstanceScopes(
           continue;
         }
 
-        if (!merged[key]) {
-          merged[key] = [];
-        }
-
         for (const value of values) {
-          if (!merged[key]!.includes(value)) {
-            merged[key]!.push(value);
+          if (!readOwnValue(merged, key)?.includes(value)) {
+            addToOwnList(merged, key, value);
           }
         }
       }
@@ -173,7 +174,7 @@ export function mergeExceptionInstanceScopes(
           continue;
         }
 
-        merged[key] = [...(merged[key] || []), ...values];
+        addToOwnList(merged, key, ...values);
       }
     }
 
@@ -233,12 +234,9 @@ export function getExceptionAttributeSelections(input: {
     if (attributeKey.trim() === "" || cleanValues.length === 0) {
       return;
     }
-    if (!selections[attributeKey]) {
-      selections[attributeKey] = [];
-    }
     for (const value of cleanValues) {
-      if (!selections[attributeKey]!.includes(value)) {
-        selections[attributeKey]!.push(value);
+      if (!readOwnValue(selections, attributeKey)?.includes(value)) {
+        addToOwnList(selections, attributeKey, value);
       }
     }
   };
@@ -300,10 +298,12 @@ function serializePredicates(
   const ordered: Record<string, Array<unknown>> = {};
 
   for (const key of Object.keys(predicates).sort()) {
-    ordered[key] = (predicates[key] || []).map(
-      (value: SearchQueryValue): unknown => {
+    writeOwnValue(
+      ordered,
+      key,
+      (predicates[key] || []).map((value: SearchQueryValue): unknown => {
         return typeof value === "string" ? value : value.toJSON();
-      },
+      }),
     );
   }
 
@@ -323,9 +323,11 @@ export function getExceptionInstanceScopeKey(input: {
 }): string {
   const orderedSelections: Record<string, Array<string>> = {};
   for (const key of Object.keys(input.scope.attributeSelections).sort()) {
-    orderedSelections[key] = [
-      ...(input.scope.attributeSelections[key] || []),
-    ].sort();
+    writeOwnValue(
+      orderedSelections,
+      key,
+      [...(input.scope.attributeSelections[key] || [])].sort(),
+    );
   }
 
   return JSON.stringify([
@@ -394,23 +396,23 @@ export function buildExceptionInstanceScopeQuery(input: {
     }
 
     const merged: ScopeValue | undefined = mergeScopeValues(
-      attributes[attributeKey],
+      readOwnValue(attributes, attributeKey),
       Array.isArray(compiled) ? compiled : [compiled],
     );
 
     if (merged !== undefined) {
-      attributes[attributeKey] = merged;
+      writeOwnValue(attributes, attributeKey, merged);
     }
   }
 
   for (const attributeKey of Object.keys(input.scope.attributePredicates)) {
     const merged: ScopeValue | undefined = mergeScopeValues(
-      attributes[attributeKey],
+      readOwnValue(attributes, attributeKey),
       input.scope.attributePredicates[attributeKey] || [],
     );
 
     if (merged !== undefined) {
-      attributes[attributeKey] = merged;
+      writeOwnValue(attributes, attributeKey, merged);
     }
   }
 

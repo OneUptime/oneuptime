@@ -86,7 +86,7 @@ Dienste, Hosts, Kubernetes-Cluster, Docker- und Podman-Hosts, Docker Swarm-, Pro
 ### Wenn Plan oder Lizenz keine Überschreibungen mehr umfassen
 
 - **In einer selbst gehosteten Installation** gelten Überschreibungen nicht mehr, sobald die Enterprise-Testphase oder die Kulanzfrist ohne Lizenz endet. Neue Telemetrie wird für den Standard des Projekts aufbewahrt, die Karten werden schreibgeschützt, und nichts, was Sie gesetzt haben, wird gelöscht: Aktivieren Sie eine Lizenz, und sie gelten wieder. Siehe [Enterprise Edition](/docs/self-hosted/enterprise#wenn-eine-lizenz-abläuft-oder-fehlt).
-- **In OneUptime Cloud** gilt eine Überschreibung, die eine Testphase gesetzt hat, unterhalb des Scale-Plans weiter. Ihre Seite zeigt sie unter der Upgrade-Karte, mit einer Schaltfläche **Überschreibung entfernen**, die in jedem Plan funktioniert. Eine Überschreibung erneut zu setzen erfordert den Scale-Plan.
+- **In OneUptime Cloud** gilt eine Überschreibung, die aus einer Testphase oder einem höheren Plan übrig ist, unterhalb des Scale-Plans weiter, und Telemetrie wird für die Tage abgerechnet, die sie festlegt. Entfernen können Sie sie in jedem Plan: Klicken Sie unter der Upgrade-Karte auf **Überschreibung entfernen**. Die des Projekts finden Sie unter **Weitere Einstellungen** auf **Datenaufbewahrung**, die eines Dienstes oder einer Ressource unter **Weitere Einstellungen** auf deren Seite **Einstellungen**. Über die API setzen Sie `telemetryRetentionConfig` auf `null`, bei einem Dienst oder einer Ressource auch `retainTelemetryDataForDays`. Eine Überschreibung erneut zu setzen, auch eine mit weniger Tagen, erfordert den Scale-Plan.
 
 ## Andere Daten mit eigener Aufbewahrung
 
@@ -97,10 +97,24 @@ Dienste, Hosts, Kubernetes-Cluster, Docker- und Podman-Hosts, Docker Swarm-, Pro
 | Monitor-Metriken und die Metriken, die SLOs aufzeichnen | 30 Tage, sofern nicht geändert | In einer selbst gehosteten Installation **Aufbewahrung der Überwachungsmetriken (Tage)** im Admin Dashboard |
 | [Telemetrie-Nutzung](/docs/telemetry/usage), eine Zählung pro Ressource, Signal und Tag | 120 Tage, sofern nicht geändert | In einer selbst gehosteten Installation **Aufbewahrung der Telemetrie-Nutzung (Tage)** im Admin Dashboard |
 | Behobene Vorfälle und Warnungen, mit ihren Zeitachsen, Notizen und Dateien | Bis das Projekt eine Dauer wählt | **Vorfälle → Einstellungen → Datenaufbewahrung** und **Warnungen → Einstellungen → Datenaufbewahrung**: siehe [Datenaufbewahrung](/docs/incidents/settings#datenaufbewahrung). In einer selbst gehosteten Installation bindet **Höchstens behalten** im Admin Dashboard jedes Projekt an ein Limit |
+| Benachrichtigungsprotokolle: E-Mails, SMS, Anrufe, Push-Benachrichtigungen, Webhooks sowie WhatsApp-, Telegram- und Workspace-Nachrichten | 30 Tage, sofern nicht geändert; 3 Tage in OneUptime Cloud | In einer selbst gehosteten Installation **Benachrichtigungsprotokolle** im Admin Dashboard |
+| Ausführungsprotokolle: Workflow-Ausführungen, Ausführungen von Bereitschaftsrichtlinien und die Alarmierungen, die sie gesendet haben, Datenpipeline-Ausführungen und KI-Protokolle | 90 Tage, sofern nicht geändert; in OneUptime Cloud 30 Tage und 90 für Datenpipeline-Ausführungen | In einer selbst gehosteten Installation **Ausführungsprotokolle** im Admin Dashboard |
+| Die Prüfung hinter jedem Vorfall, jeder Warnung und jeder Statusänderung eines Monitors, wie **Protokolle anzeigen** sie zeigt | Vollständig 90 Tage, sofern nicht geändert, 90 Tage in OneUptime Cloud; danach nur ihre Zusammenfassung: Statuscode, Antwortzeit und die Kriterien, die sie erfüllt hat | In einer selbst gehosteten Installation **Vollständige Prüfungen** im Admin Dashboard |
+| Code-Aufgaben, Untersuchungen von Vorfällen und Warnungen und Chats von OneUptime AI, mit jedem Schritt, den die KI gemacht hat | 90 Tage, sofern nicht geändert, 90 Tage in OneUptime Cloud, gezählt ab der letzten Nachricht einer Aufgabe oder eines Chats; was noch läuft, bleibt erhalten, ebenso eine Aufgabe, deren Pull-Request offen ist oder deren zusammengeführter Fix noch in der Produktion geprüft wird | In einer selbst gehosteten Installation **Aufgaben, Untersuchungen und Chats** im Admin Dashboard |
+| Die Statusänderungen jedes Monitors, mit der Prüfung hinter jeder, und sein Feed | Alle, sofern nicht geändert; in OneUptime Cloud Feed-Einträge 3 Jahre | In einer selbst gehosteten Installation **Statuswechsel** im Admin Dashboard |
+
+### Statusverlauf der Monitore
+
+Laufzeit, Statusseiten und SLOs werden aus den Statusänderungen jedes Monitors berechnet, daher werden alle aufbewahrt, bis ein Administrator unter **Statusverlauf der Monitore** im Admin Dashboard eine Dauer wählt: 400 Tage oder 2, 3 oder 5 Jahre. Danach gilt jeden Tag:
+
+- Jede Statusänderung, die länger zurück endete, wird mit der Prüfung dahinter gelöscht, ebenso jeder ältere Eintrag im Feed eines Monitors.
+- Der aktuelle Status eines Monitors und jede Änderung, die einen Teil der letzten 90 Tage abdeckt, bleiben immer erhalten, sodass Statusseiten, Monitor-Übersichten und Monitor-Gruppen nie einen Tag verlieren, den sie zeigen.
+- Jede Dauer ist länger als die 366 Tage, die ein SLO zurückblicken kann, daher misst ein SLO dasselbe.
+- Die Laufzeit über einen Zeitraum, der vor der ältesten aufbewahrten Änderung beginnt, zählt nur die Zeit, die die aufbewahrten Änderungen abdecken, und die Status-Zeitachse eines Monitors beginnt bei dieser Änderung.
 
 ## Was Aufbewahrung kostet
 
-- **In OneUptime Cloud** wird Telemetrie pro aufgenommenem GB abgerechnet, und der Preis pro GB enthält 15 Tage Aufbewahrung. Längere Aufbewahrung kostet anteilig mehr: 30 Tage kosten pro GB doppelt so viel wie 15. Kürzere Aufbewahrung kostet anteilig weniger, aber Aufbewahrung unter 7 Tagen wird als 7 Tage abgerechnet. **Projekteinstellungen → Telemetrie & APM → Nutzung** zeigt Tag für Tag, wie viel jeder Dienst gesendet hat und wie lange es aufbewahrt wird.
+- **In OneUptime Cloud** wird Telemetrie pro aufgenommenem GB abgerechnet, und der Preis pro GB enthält 15 Tage Aufbewahrung. Längere Aufbewahrung kostet anteilig mehr: 30 Tage kosten pro GB doppelt so viel wie 15. Kürzere Aufbewahrung kostet anteilig weniger, aber Aufbewahrung unter 7 Tagen wird als 7 Tage abgerechnet. Jeder Datensatz wird für die Tage abgerechnet, die er aufbewahrt wird: Ein Telemetrietyp, ein Protokoll-Schweregrad, ein Span-Status oder ein Dienst, den Sie länger aufbewahren, kostet mehr als der Rest, und was Sie kürzer aufbewahren, kostet weniger. Eine Ausnahme kostet nicht mehr, wenn sie mit dem Protokoll oder Span, aus dem sie stammt, länger aufbewahrt wird. Auch eine Überschreibung, die aus einer Testphase oder einem höheren Plan übrig ist, zählt, bis Sie [sie entfernen](#wenn-plan-oder-lizenz-keine-überschreibungen-mehr-umfassen). **Projekteinstellungen → Telemetrie & APM → Nutzung** zeigt Tag für Tag, wie viel jeder Dienst gesendet hat und wie lange es aufbewahrt wird.
 - **Beim Selbsthosten** liegt Telemetrie in ClickHouse, und die Aufbewahrung vervielfacht dessen Speicherplatz. Siehe [Dimensionierung](/docs/installation/sizing#aufbewahrung-und-ihr-einfluss-auf-den-speicher).
 
 Telemetrie, die Sie nicht brauchen, kostet nichts, wenn sie nie gespeichert wird: [Drop-Filter & Scrub-Regeln](/docs/telemetry/drop-filters-and-scrub-rules) verwerfen sie beim Ankommen.
@@ -116,7 +130,7 @@ Aufbewahrungs-Überschreibungen erfordern in einer selbst gehosteten Installatio
 :::
 
 :::details Speicherplatz wird einen Tag nach dem Ablauf der Daten frei
-Abgelaufene Datensätze erscheinen nicht mehr in Suchen, Diagrammen und Listen, sobald sie ablaufen. Auf der Festplatte werden Protokolle und Metriken um die erste Mitternacht danach gelöscht, sodass ihr Platz bis zu einen Tag später frei wird.
+Abgelaufene Datensätze erscheinen nicht mehr in Suchen, Diagrammen und Listen, sobald sie ablaufen. Auf der Festplatte werden Protokolle, Metriken, Traces, Ausnahmen und Profile um die erste Mitternacht danach gelöscht, sodass ihr Platz bis zu einen Tag später frei wird.
 :::
 
 ## Nächste Schritte

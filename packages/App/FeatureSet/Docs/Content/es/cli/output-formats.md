@@ -149,6 +149,7 @@ Los registros y los recuentos van a la salida estándar, y los errores y las adv
 | Un `list` que no encuentra nada | `No results found.` | `[]` |
 | Un `get` o un `create` | Una fila por campo | El registro |
 | Un `count` | El número | El número |
+| Un `count-by-group` | Una fila por grupo, con su número | `groups` y `hasMore` |
 | Un `update` | Una línea vacía | `{}` |
 | Un `delete` | `Monitor <id> deleted successfully.` | El `_id` del registro y `"deleted": true` |
 | Un `acknowledge`, `resolve`, `start` o `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | El `_id` del registro, la `action`, si cambió (`changed`) y su `state` |

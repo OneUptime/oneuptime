@@ -1,4 +1,9 @@
 import PageComponentProps from "../../PageComponentProps";
+import WorkflowPendingApprovals from "../../../Components/Workflow/WorkflowPendingApprovals";
+import {
+  getWorkflowRunListCopy,
+  WorkflowRunListCopy,
+} from "../WorkflowRunListCopy";
 import OneUptimeDate from "Common/Types/Date";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -22,6 +27,7 @@ import WorkflowStatusElement, {
 } from "Common/UI/Components/Workflow/WorkflowStatus";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { BILLING_ENABLED } from "Common/UI/Config";
 import WorkflowLogs from "Common/Models/DatabaseModels/WorkflowLog";
 import React, {
   Fragment,
@@ -35,12 +41,23 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   // The run open in the modal: what it shows, and what Download saves.
   const [openRun, setOpenRun] = useState<OpenWorkflowRun | null>(null);
-  // Changed when a new run starts from the open run, so the list shows it.
+  // Changed when a run starts or goes on from this page, so the list shows it.
   const [refreshToggle, setRefreshToggle] = useState<string>("");
+  // The last 30 days on OneUptime Cloud; as long as this server keeps run logs elsewhere.
+  const listCopy: WorkflowRunListCopy = getWorkflowRunListCopy(BILLING_ENABLED);
+
+  const readRunsAgain: VoidFunction = (): void => {
+    setRefreshToggle(OneUptimeDate.getCurrentDate().toString());
+  };
 
   return (
     <Fragment>
       <>
+        <WorkflowPendingApprovals
+          workflowId={modelId}
+          onDecided={readRunsAgain}
+        />
+
         <ModelTable<WorkflowLogs>
           modelType={WorkflowLogs}
           id="workflow-logs-table"
@@ -114,11 +131,9 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
           isViewable={false}
           cardProps={{
             title: "Runs",
-            description: "Every run of this workflow, from the last 30 days.",
+            description: listCopy.description,
           }}
-          noItemsMessage={
-            "Looks like this workflow did not run so far in the last 30 days."
-          }
+          noItemsMessage={listCopy.noItemsMessage}
           showRefreshButton={true}
           refreshToggle={refreshToggle}
           viewPageRoute={Navigation.getCurrentRoute()}
@@ -231,9 +246,7 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
         {openRun && (
           <WorkflowRunWindow
             openRun={openRun}
-            onRunStarted={() => {
-              setRefreshToggle(OneUptimeDate.getCurrentDate().toString());
-            }}
+            onRunStarted={readRunsAgain}
             onClose={() => {
               setOpenRun(null);
             }}

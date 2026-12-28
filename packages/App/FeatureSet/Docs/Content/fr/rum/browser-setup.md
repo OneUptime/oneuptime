@@ -166,7 +166,7 @@ Tout ce que contient l'extrait est envoyé à vos visiteurs : n'importe qui peut
 | --- | --- |
 | **Origines autorisées** | Les requêtes ne sont acceptées que depuis ces origines, chacune avec son schéma et son port éventuel. Un hôte peut commencer par un seul joker `*.` : `https://*.example.com` couvre chaque sous-domaine de `example.com`, mais pas `example.com` lui-même. |
 | **Limite de requêtes par minute** | Un plafond unique pour tous les visiteurs qui utilisent la clé : 6000 requêtes par minute, sauf si vous fixez le vôtre. |
-| **Nom du service épinglé** | Impose `service.name` sur tout ce que la clé écrit, pour qu'une copie ne puisse écrire que dans cette seule application. |
+| **Nom du service épinglé** | Impose `service.name` sur tout ce que la clé écrit, pour qu'une copie ne puisse écrire que dans cette seule application. Les relectures de session et les événements d'analyse produit ne sont acceptés que si l'`appIdentifier` de l'enregistreur est ce nom. |
 | **Expire le** | Après cette date, la clé n'est plus acceptée. |
 | **Activé** | Désactivez-le pour arrêter immédiatement une clé qui a fuité. |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-Construisez-les avec le même objet `resource`, pour que leurs journaux et métriques soient classés sous la même application.
+Construisez-les avec le même objet `resource`, pour que leurs journaux et métriques soient classés sous la même application. Avec `temporalityPreference`, chaque export contient ce qui a été mesuré depuis le précédent, donc chaque mesure est envoyée une seule fois.
 
 Un pipeline de journaux n'envoie que les entrées que votre code écrit : écrivez-en une partout où se passe quelque chose qui mérite d'être su :
 

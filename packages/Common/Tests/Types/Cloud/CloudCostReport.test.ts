@@ -114,6 +114,7 @@ function content(
           amount: 5000,
           spent: 2500,
           month: "2026-11",
+          lastMonth: "2026-11",
           basis: "amortized",
         },
       ],
@@ -548,6 +549,93 @@ describe("the report as written", () => {
     ]);
   });
 
+  test("a budget's line says its period, and in a cost view's report the group it is for (#18756)", () => {
+    const budgets: CloudCostReportContent["section"]["budgets"] = [
+      {
+        name: "Cloud",
+        amount: 10000,
+        spent: 9500,
+        month: "2026-10",
+        lastMonth: "2026-12",
+        basis: "billed",
+      },
+      {
+        name: "Card fees",
+        groupName: "Payments",
+        amount: 200,
+        spent: 50,
+        month: "2026-04",
+        lastMonth: "2027-03",
+        basis: "billed",
+      },
+      {
+        name: "Data",
+        groupName: "Data",
+        amount: 100,
+        spent: 150,
+        month: "2026-11",
+        lastMonth: "2026-11",
+        basis: "billed",
+      },
+    ];
+    const write: (
+      lines: CloudCostReportContent["section"]["budgets"],
+    ) => CloudCostReportText = (
+      lines: CloudCostReportContent["section"]["budgets"],
+    ): CloudCostReportText => {
+      return writeCloudCostReport({
+        content: content({
+          scope: CloudCostReportScope.CostView,
+          section: { ...content().section, budgets: lines },
+        }),
+        translator: ENGLISH,
+      });
+    };
+    const getBudgetRows: (
+      text: CloudCostReportText,
+    ) => Array<CloudCostReportTextRow> | undefined = (
+      text: CloudCostReportText,
+    ): Array<CloudCostReportTextRow> | undefined => {
+      return text.sections.find((section: { title: string }): boolean => {
+        return section.title === "Budget";
+      })?.rows;
+    };
+    const text: CloudCostReportText = write(budgets);
+
+    expect(text.stats[0]).toEqual({
+      label: "Budget",
+      value: "95%",
+      hint: "$9,500 of $10,000 from October 2026 to December 2026",
+    });
+    expect(getBudgetRows(text)).toEqual([
+      {
+        name: "Cloud",
+        value: "95%",
+        hint: "$9,500 of $10,000 from October 2026 to December 2026",
+      },
+      {
+        name: "Card fees · Payments",
+        value: "25%",
+        hint: "$50.00 of $200.00 from April 2026 to March 2027",
+      },
+      {
+        name: "Data",
+        value: "150%",
+        hint: "$150.00 of $100.00 in November 2026",
+      },
+    ]);
+
+    // A group's budget is never said of the whole: it stands in the list.
+    const ofAGroup: CloudCostReportText = write(budgets.slice(1, 2));
+
+    expect(
+      ofAGroup.stats.map((stat: { label: string }): string => {
+        return stat.label;
+      }),
+    ).not.toContain("Budget");
+    expect(getBudgetRows(ofAGroup)).toHaveLength(1);
+  });
+
   test("a period that cost nothing says so, and accounts in another currency are named", () => {
     const text: CloudCostReportText = writeCloudCostReport({
       content: content({
@@ -575,6 +663,48 @@ describe("the report as written", () => {
       "Cost basis: Amortized. Currency: USD. A cloud reports the last day or two late, and in part.",
       "Left out, as billed in another currency: Shop EU (EUR).",
     ]);
+  });
+
+  test("accounts counted in US dollars, as their clouds converted them, are named before those left out (#12585)", () => {
+    const text: CloudCostReportText = writeCloudCostReport({
+      content: content({
+        convertedCurrencies: [
+          { name: "Azure EU", currency: "EUR" },
+          { name: "Tokyo", currency: "JPY" },
+        ],
+        otherCurrencies: [{ name: "AWS China", currency: "CNY" }],
+      }),
+      translator: ENGLISH,
+    });
+
+    expect(text.notes.slice(-3)).toEqual([
+      "Cost basis: Amortized. Currency: USD. A cloud reports the last day or two late, and in part.",
+      "In US dollars, as their cloud converted their costs: Azure EU (EUR), Tokyo (JPY).",
+      "Left out, as billed in another currency: AWS China (CNY).",
+    ]);
+
+    // None converted: nothing said of it.
+    expect(
+      writeCloudCostReport({
+        content: content({ convertedCurrencies: [] }),
+        translator: ENGLISH,
+      }).notes.join(" "),
+    ).not.toContain("converted");
+
+    // In the reader's language, the accounts as named.
+    expect(
+      writeCloudCostReport({
+        content: content({
+          convertedCurrencies: [{ name: "Azure EU", currency: "EUR" }],
+        }),
+        translator: createTranslator((sentence: string) => {
+          return sentence ===
+            "In US dollars, as their cloud converted their costs: {{accounts}}."
+            ? "In US-Dollar, umgerechnet von ihrer Cloud: {{accounts}}."
+            : undefined;
+        }, "de"),
+      }).notes,
+    ).toContain("In US-Dollar, umgerechnet von ihrer Cloud: Azure EU (EUR).");
   });
 
   test("in German: the reader's sentences, figures and dates; names as written", () => {

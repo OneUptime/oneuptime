@@ -1903,13 +1903,24 @@ export function attachPoolerServices(
 // ---- Docker / Podman containers -------------------------------------------
 
 /*
+ * Prefix `docker_stats`'s `container_labels_to_resource_attributes` adds to
+ * every container label it copies onto resource attributes (OTel semantic
+ * conventions: `container.label.<key>`). Older agents using the deprecated
+ * `container_labels_to_metric_labels` copy them under the bare `<key>` name.
+ */
+export const CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX: string =
+  "container.label.";
+
+/*
  * Every container label classifyContainer reads: the Swarm / Compose
  * service that groups replicas, and the marks of Testcontainers runs,
  * `docker compose run` one-offs and kubelet-managed containers. The Docker
  * and Podman agents copy exactly these onto their docker_stats metrics as
- * resource attributes (`container_labels_to_metric_labels`, same names),
- * and the metrics ingest stores them as the container row's labels — the
- * one inventory path every agent version runs.
+ * `container.label.<key>` resource attributes
+ * (`container_labels_to_resource_attributes`), and the metrics ingest (as well
+ * as the ContainerHost readings path) reads both `resource.container.label.<key>`
+ * and legacy `resource.<key>` from older agents, storing them under `<key>`
+ * on the container row — the one inventory path every agent version runs.
  */
 export const CONTAINER_CLASSIFIER_LABEL_KEYS: ReadonlyArray<string> = [
   "com.docker.compose.oneoff",
@@ -1927,6 +1938,32 @@ export const CONTAINER_CLASSIFIER_LABEL_KEYS: ReadonlyArray<string> = [
 const SWARM_TASK_ID_REGEX: RegExp = /^[a-z0-9]{25}$/;
 const SWARM_SLOT_REGEX: RegExp = /^(?:\d+|[a-z0-9]{25})$/;
 
+function stripContainerLabelPrefix(key: string): string {
+  return key.startsWith(CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX)
+    ? key.slice(CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX.length)
+    : key;
+}
+
+function containerLabelValue(
+  labels: Record<string, unknown>,
+  key: string,
+): string | null {
+  return (
+    labelValue(labels, `${CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}${key}`) ??
+    labelValue(labels, key)
+  );
+}
+
+function hasContainerLabel(
+  labels: Record<string, unknown>,
+  key: string,
+): boolean {
+  return (
+    hasLabel(labels, `${CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}${key}`) ||
+    hasLabel(labels, key)
+  );
+}
+
 /*
  * Containers that are never a long-lived database server of their own:
  * Testcontainers runs (CI), `docker compose run` one-offs, and containers
@@ -1936,18 +1973,22 @@ const SWARM_SLOT_REGEX: RegExp = /^(?:\d+|[a-z0-9]{25})$/;
 function isEphemeralOrManagedContainer(
   labels: Record<string, unknown>,
 ): boolean {
-  for (const key of Object.keys(labels)) {
+  for (const rawKey of Object.keys(labels)) {
+    const key: string = stripContainerLabelPrefix(rawKey);
     if (key === "org.testcontainers" || key.startsWith("org.testcontainers.")) {
       return true;
     }
   }
-  const oneOff: string | null = labelValue(labels, "com.docker.compose.oneoff");
+  const oneOff: string | null = containerLabelValue(
+    labels,
+    "com.docker.compose.oneoff",
+  );
   if (oneOff && oneOff.toLowerCase() === "true") {
     return true;
   }
   return (
-    hasLabel(labels, "io.kubernetes.pod.name") ||
-    hasLabel(labels, "io.kubernetes.container.name")
+    hasContainerLabel(labels, "io.kubernetes.pod.name") ||
+    hasContainerLabel(labels, "io.kubernetes.container.name")
   );
 }
 
@@ -1983,7 +2024,7 @@ function containerWorkload(
   labels: Record<string, unknown>,
 ): { workloadKind: ContainerWorkloadKind; workloadName: string } {
   const swarmService: string | null =
-    labelValue(labels, "com.docker.swarm.service.name") ||
+    containerLabelValue(labels, "com.docker.swarm.service.name") ||
     swarmServiceFromTaskName(containerName);
   if (swarmService) {
     return {
@@ -1993,11 +2034,11 @@ function containerWorkload(
   }
 
   const project: string | null =
-    labelValue(labels, "com.docker.compose.project") ||
-    labelValue(labels, "io.podman.compose.project");
+    containerLabelValue(labels, "com.docker.compose.project") ||
+    containerLabelValue(labels, "io.podman.compose.project");
   const service: string | null =
-    labelValue(labels, "com.docker.compose.service") ||
-    labelValue(labels, "io.podman.compose.service");
+    containerLabelValue(labels, "com.docker.compose.service") ||
+    containerLabelValue(labels, "io.podman.compose.service");
   if (project && service) {
     return {
       workloadKind: ContainerWorkloadKind.ComposeService,

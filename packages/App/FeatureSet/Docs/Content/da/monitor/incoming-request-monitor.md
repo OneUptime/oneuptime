@@ -89,7 +89,7 @@ Send **GET**- eller **POST**-anmodninger til denne URL. HEAD accepteres og behan
 
 ### Send en brødtekst i anmodningen
 
-Hvis du vil bruge felter inde i brødteksten — `{{requestBody.status}}` i en hændelsestitel, en JSON-sti i grupperingen af hændelser eller et kriterium med et JavaScript-udtryk — skal du sende `Content-Type: application/json`. Det er det format, denne dokumentation går ud fra overalt. Brødteksten skal være et JSON-objekt eller et JSON-array: ugyldig JSON eller en enkeltstående værdi som `"error"` afvises med en `500`.
+Hvis du vil bruge felter inde i brødteksten — `{{requestBody.status}}` i en hændelsestitel, en JSON-sti i grupperingen af hændelser eller et kriterium med et JavaScript-udtryk — skal du sende `Content-Type: application/json`. Det er det format, denne dokumentation går ud fra overalt. Brødteksten skal være et JSON-objekt eller et JSON-array: ugyldig JSON eller en enkeltstående værdi som `"error"` afvises med en `400`.
 
 | Indholdstype | Hvad kriterier og skabeloner ser |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Værdi, der betyder genoprettet | `resolved` | Den nøjagtige værdi, der markerer, at problemet er ovre |
 | Maks. hændelser pr. anmodning | `100` (standard) | Sikkerhedsloft, så et felt med mange værdier ikke kan åbne et ubegrænset antal hændelser |
 
+**Maks. hændelser pr. anmodning** begrænser, hvor mange værdier i én anmodning der læses. Når mere end 50 af dem skal have en ny hændelse på én gang, får de første 50 deres egen, og der åbnes én hændelse mere for resten: titlen siger, hvor mange værdier den står for, beskrivelsen nævner dem, og den løses, når den sidste af dem er løst. Advarsler fungerer på samme måde.
+
 Grupperingen hører til det kriterium, den er slået til i. Monitorens andre kriterier grupperer ikke: når et af dem matcher en anmodning, åbner det sin hændelse og advarsel, som det ville på en monitor, hvor intet kriterium grupperer.
 
 ### Syntaks for stier
 
 Stier skal starte med det bogstavelige præfiks `requestBody.`. En sti uden det — `alerts[*].labels.alertname` — finder ingen værdi i nogen anmodning. Indpakningen `{{ }}` er valgfri: `requestBody.status` og `{{requestBody.status}}` opfører sig ens.
 
-- `[*]` folder sig ud over et array — én hændelse pr. **særskilt** værdi. To elementer med samme værdi slås sammen til én hændelse, og den hændelses tilstand (aktiv/løst) tages fra det **første** matchende element. **Kun den første `[*]` i en sti er et jokertegn**; `requestBody.groups[*].alerts[*].name` matcher ingenting.
+- `[*]` folder sig ud over et array — én hændelse pr. **særskilt** værdi. Elementer med samme værdi deler én hændelse: den åbnes og forbliver åben, så længe **ét** af dem stadig er aktivt, og løses først, når **alle** i payloaden er løst. **Kun den første `[*]` i en sti er et jokertegn**; `requestBody.groups[*].alerts[*].name` matcher ingenting.
 - `[0]` og `[last]` vælger et enkelt element og må komme efter en `[*]`.
 - Objekt- og arrayværdier, tomme strenge og null-værdier springes over. `0` og `false` er gyldige nøgler.
 - Brødteksten skal være et JSON-objekt; en payload, hvis øverste niveau er et array, grupperes ikke.
@@ -391,7 +393,7 @@ En advarsel, du selv føjer til et kriterium, starter også med **Løs advarsel 
 
 En genopretning løser kun hændelserne og advarslerne fra det kriterium, der læser den: det, hvis **Felt, der signalerer genopretning** og **Værdi, der betyder genoprettet** matcher payloaden. Et andet kriteriums hændelser og advarsler for samme værdi forbliver åbne, og dem fra et kriterium, der lader felterne stå tomme, løses manuelt.
 
-**Maks. hændelser pr. anmodning** begrænser udtrækningen, ikke kun oprettelsen. Nøgler ud over loftet er også usynlige for løsningen, så i en payload med flere særskilte nøgler end loftet lukker en advarsel, der melder `resolved` ud over loftet, ikke sin hændelse.
+**Maks. hændelser pr. anmodning** begrænser, hvor mange værdier i én payload der kan åbne en hændelse: de første, der er aktive, i payloadens rækkefølge. En værdi tæller én gang, uanset hvor mange elementer der har den. Værdier, der er løst, tæller ikke med, og deres hændelser løses, uanset hvor i payloaden de står. Er flere værdier aktive, åbnes der intet nyt for resten, og kortet **Monitor-resumé** siger, hvor mange de er.
 
 > [!NOTE]
 > En monitor med et kriterium, der grupperer efter et felt i indholdet, evaluerer hver anmodning, den modtager, én ad gangen og i den rækkefølge, de kom, så en byge af advarsler og genopretninger åbner og løser hver værdis hændelse og advarsel. Op til 1.000 anmodninger, eller 16 MB af dem, venter på at blive evalueret; derudover springes de ældste ventende over, og kortet **Monitor-resumé** siger hvor mange. Det nævner også den grænse, der blev nået, og en selvhostet installation kan ændre begge: se [Noter om selvhosting](#noter-om-selvhosting). En monitor uden gruppering evaluerer kun den nyeste af de anmodninger, der venter på den.
@@ -431,7 +433,7 @@ For en monitor, som andre systemer sender deres advarsler til, bør en hændelse
 
 ## Skriv i Slack uden at tilkalde nogen
 
-Et staging-miljø, eller et produkt, hvis problemer kan vente, vil måske have en anmodning skrevet i en chatkanal uden at tilkalde nogen. En advarsel, der ikke nævner nogen vagtpolitik, gør netop det: den skrives i Slack, Microsoft Teams eller Mattermost via projektets arbejdsområderegler og starter ingen eskalering.
+Et staging-miljø, eller et produkt, hvis problemer kan vente, vil måske have en anmodning skrevet i en chatkanal uden at tilkalde nogen. En advarsel, der ikke nævner nogen vagtpolitik, gør netop det: den skrives i Slack, Microsoft Teams, Mattermost eller Matrix via projektets arbejdsområderegler og starter ingen eskalering.
 
 :::steps
 1. Åbn kriteriet, og slå **Når filtre matcher, oprettes en advarsel.** til under **Handlinger**. Lad dens **Vagtpolitikker** være tomme.
@@ -556,13 +558,13 @@ Headernavne og -værdier sammenlignes i deres helhed. Angiv hele værdien, for e
 Klik på **Bekræft abonnement** i kortet **Monitor-resumé** på monitorens **Oversigt**. Er der kommet nyere anmodninger, så åbn **Overvågningslogs**, og klik på **Vis oversigt** i bekræftelsens række. Med **Behold anmodningsindhold** slået fra gemmer monitoren ingen brødtekst og dermed heller intet link: slå det til i monitorens **Indstillinger**, så vises den seneste anmodning igen med sit link.
 :::
 
-:::details Afsenderen får en 500
+:::details Afsenderen får en 400
 Anmodningen siger `Content-Type: application/json`, men dens brødtekst er ikke et JSON-objekt eller et JSON-array. Send gyldig JSON eller en anden indholdstype.
 :::
 
 ## Noter om selvhosting
 
-En monitor, der grupperer efter et felt i indholdet, holder hver anmodning i Valkey, indtil det er dens tur. På en selvhostet installation begrænser tre indstillinger det. Med Docker Compose sætter du dem i `config.env`; med Helm under `incomingRequests` i chartets værdier, som giver app- og worker-pods de samme:
+En monitor, der grupperer efter et felt i indholdet, holder hver anmodning i PostgreSQL, indtil det er dens tur. På en selvhostet installation begrænser tre indstillinger det. Med Docker Compose sætter du dem i `config.env`; med Helm under `incomingRequests` i chartets værdier, som giver app- og worker-pods de samme:
 
 | Indstilling | Helm-værdi | Standard | Interval | Hvad den begrænser |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ En monitor, der grupperer efter et felt i indholdet, holder hver anmodning i Val
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` til `512` | De megabyte anmodninger, én monitor lader vente. Derudover springes de ældste ventende over. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` til `1000` | De anmodninger, ét job evaluerer, før monitorens job sættes i kø igen, bag hvert job, der allerede venter. |
 
-Hæv de to første for afsendere, der sender i kraftigere byger, som en core-switch, der går ned og udløser tusindvis af advarsler på én gang, og sænk den anden for en lille Valkey. Når anmodninger springes over, siger kortet **Monitor-resumé**, hvilken grænse der blev nået. En værdi, der ikke er et helt tal i sit interval, bruges ikke: standarden gør, og appen logger en meddelelse, der nævner indstillingen.
+Hæv de to første for afsendere, der sender i kraftigere byger, som en core-switch, der går ned og udløser tusindvis af advarsler på én gang, og sænk den anden for en lille database. Når anmodninger springes over, siger kortet **Monitor-resumé**, hvilken grænse der blev nået. En værdi, der ikke er et helt tal i sit interval, bruges ikke: standarden gør, og appen logger en meddelelse, der nævner indstillingen.
 
 ## Næste trin
 

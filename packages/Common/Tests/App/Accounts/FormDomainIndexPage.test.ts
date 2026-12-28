@@ -131,13 +131,21 @@ describe("the sign-in pages", () => {
     expect(marksOf(doc)).toEqual([]);
   });
 
-  test("keep their titles, description, manifest and Slack app id", () => {
+  test("keep their titles, description and Slack app id", () => {
     expect(titlesOf(doc)).toEqual([
       "OneUptime Accounts",
       "OneUptime | Account",
     ]);
     expect(doc.querySelector('meta[name="description"]')).not.toBeNull();
-    expect(doc.querySelector('link[rel="manifest"]')).not.toBeNull();
     expect(doc.querySelector('meta[name="slack-app-id"]')).not.toBeNull();
+  });
+
+  /*
+   * The sign-in pages are not an app to install; the Dashboard is, with its
+   * own manifest. The link they had named a file that does not exist, so
+   * every view cost a request that 404'd (#12404).
+   */
+  test("link no app manifest", () => {
+    expect(doc.querySelector('link[rel="manifest"]')).toBeNull();
   });
 });

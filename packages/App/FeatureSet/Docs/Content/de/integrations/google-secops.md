@@ -232,6 +232,7 @@ OneUptime kann seine Funde auch an Google SecOps senden, damit das SIEM, in dem 
 | Sicherheitsereignis | UDM-Ereignistyp |
 | --- | --- |
 | Eine Anmeldung | `USER_LOGIN` |
+| Eine Abmeldung | `USER_LOGOUT` |
 | Ein Prozess wird gestartet, geöffnet, injiziert oder beendet | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | Ein Prozess erhöht seine Berechtigungen | `PROCESS_PRIVILEGE_ESCALATION` |
 | Jede andere Prozessaktivität | `PROCESS_UNCATEGORIZED` |
@@ -247,7 +248,7 @@ Legen Sie in Google Cloud ein Dienstkonto in dem Projekt an, an das Ihre SecOps-
 
 ### Das Ziel hinzufügen
 
-Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Google SecOps unter **SIEM** und klicken Sie auf **Weiter**. Wählen Sie die **Region**, tragen Sie den **Ressourcenname der Instanz** wie beim Connector oben ein und fügen Sie den Schlüssel in **JSON des Dienstkontos** ein.
+Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Google SecOps unter **SIEM** und klicken Sie auf **Weiter**. Wählen Sie die **Region**, tragen Sie den **Ressourcenname der Instanz** wie beim Connector oben ein und fügen Sie den Schlüssel in **JSON des Dienstkontos** ein. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Ein Testereignis senden
 
@@ -260,7 +261,10 @@ Behalten Sie unter **Was gesendet wird** die Auswahl **Nur Erkennungen**, also w
 
 - Ein Ziel sendet die Ereignisse, die ab dem Speichern eintreffen, nie den bisherigen Verlauf des Projekts, und sendet neue jede Minute.
 - Warnungen, die OneUptime aus Google SecOps importiert hat, werden nie dorthin zurückgesendet.
-- Antwortet Google SecOps nicht oder lehnt es einen Stapel ab, behält das Ziel seine Stelle und versucht es beim nächsten Lauf erneut. Sein **Status** lautet dann **Fehlerhaft**, und **Fehler anzeigen** zeigt, was Google SecOps geantwortet hat.
+- Ein Ereignis, das Google SecOps ablehnt, wird in **Fehler anzeigen** genannt, und der **Status** lautet **Einige Ereignisse nicht gesendet**. OneUptime sendet es nach fünf Minuten erneut, dann seltener, bis zu 7 Tage lang; bis zu 200 Ereignisse warten gleichzeitig.
+- Antwortet Google SecOps nicht oder lehnt es die Einstellungen oder jedes Ereignis ab, behält das Ziel seine Stelle und versucht es beim nächsten Lauf erneut. Sein **Status** lautet dann **Fehlerhaft**, und **Fehler anzeigen** zeigt, was Google SecOps geantwortet hat. Nach einer Stunde erhalten Ihre Sicherheits-Administratoren, oder Ihre Projektinhaber, wo es keinen gibt, eine E-Mail.
+- Was vor mehr als einem Tag eingetroffen ist und noch nicht gesendet werden konnte, wird nicht mehr gesendet. **Fehler anzeigen** nennt, wie viele Ereignisse das waren und wann sie eingetroffen sind.
+- Ein Ereignis, das mehr als einen Tag nach seinem Geschehen eintrifft, etwa von einem Laptop, der offline war, wird nicht gesendet. **Fehler anzeigen** nennt, wie viele das waren und wann sie eingetroffen sind.
 
 ## Fehlerbehebung
 
@@ -305,6 +309,7 @@ Eine Abfrage wurde versucht und etwas darin ist fehlgeschlagen, eine Abfrage kon
 - `Google SecOps alerts fetch returned ...`: Chronicle hat mit `200` geantwortet, aber der Text war kein lesbarer Strom von Erkennungswarnungen: leer, kein JSON oder eine Form, die der Parser nicht kennt. Das wird mit Absicht gemeldet statt als leeres Zeitfenster gezählt: Einen nicht lesbaren Text als „keine Warnungen“ zu behandeln, würde den Cursor über alles Verpasste hinwegrücken.
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`: Chronicle hat die Anfrage angenommen, ausgeführt und die Abfrage im zurückgegebenen Text abgelehnt (`validSnapshotQuery` oder `validBaselineQuery` false, oder `queryValidationErrors`). Das ist die Ablehnung von Google, und es gibt darin nirgends einen HTTP-Status.
 - `timed out after 60 seconds with no response`: Weder der OAuth-Endpunkt von Google noch Chronicle hat geantwortet, bevor der Client aufgab (ein Verbindungstest nutzt eine Frist von 20 Sekunden pro Anfrage und meldet denselben Wortlaut mit dieser Zahl). Es kam nichts zurück, deshalb ordnet die Meldung keiner Seite etwas zu; prüfen Sie den ausgehenden Verkehr des OneUptime-Workers ebenso wie den Mandanten.
+- `Google SecOps detections search did not complete: Could not reach data source: ...`, oder dasselbe mit `token exchange` oder einem anderen Schritt: Die Anfrage bekam keine Antwort: ein Name, der sich nicht auflösen lässt, ein Zertifikat, dem OneUptime nicht vertraut, oder eine abgelehnte Adresse. Es ist keine Erkennung angekommen. Prüfen Sie, ob die OneUptime-App und die Worker `oauth2.googleapis.com` und den Chronicle-Host Ihrer Region, etwa `us-chronicle.googleapis.com`, über HTTPS erreichen, durch jeden Proxy, den Sie verwenden.
 - Eine Meldung, die zu keinem der obigen Punkte passt, kam nicht von Google. Eine, die mit einem Feldnamen beginnt, `Region`, `Instance resource name` oder `Service account JSON`, heißt, dass die gespeicherten Einstellungen die Prüfung nicht bestehen: Bearbeiten Sie die Verbindung oder ersetzen Sie den Schlüssel mit **Anmeldedaten aktualisieren**. Eine Verbindung, die aus dem früheren Google-SecOps-Connector übernommen wurde und deren gespeicherte Einstellungen die heutigen Regeln nicht mehr bestehen, landet hier, bis sie bearbeitet wird. Andernfalls lag der Fehler auf der Seite von OneUptime: Meist sind die Erkennungen angekommen, und das Schreiben in den Telemetriespeicher ist fehlgeschlagen.
 :::
 

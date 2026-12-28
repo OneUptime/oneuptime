@@ -413,6 +413,50 @@ describe("mobile recorder configuration", () => {
     jest.useRealTimers();
   });
 
+  /*
+   * One status has several causes: a 403 is a key that is switched off, or
+   * one of another app. The server's sentence says which.
+   */
+  test.each([
+    [
+      403,
+      {
+        error: "key-disabled",
+        message: "This telemetry ingestion key has been disabled.",
+        directive: "stop",
+        reason: "key-disabled",
+      },
+      "This telemetry ingestion key has been disabled.",
+    ],
+    [
+      403,
+      { error: "This project has been blocked." },
+      "This project has been blocked.",
+    ],
+    [403, { message: "<h1>Blocked</h1>" }, undefined],
+    [403, { message: "x".repeat(257) }, undefined],
+    [403, "Forbidden", undefined],
+    [404, null, undefined],
+  ])(
+    "keeps the server's words of a policy refused with a %s: %j",
+    async (status: number, body: unknown, message: string | undefined) => {
+      const config: ReturnType<typeof normalizeReplayConfig> =
+        await fetchReplayConfig(
+          validateStartOptions(
+            startOptions({
+              fetch: jest.fn(async () => {
+                return response(status, body);
+              }),
+            }),
+          )!,
+        );
+
+      expect(config.enabled).toBe(false);
+      expect(config.disabledReason).toBe(`config-http-${status}`);
+      expect(config.disabledMessage).toBe(message);
+    },
+  );
+
   test("scrubs identifier-shaped route segments as well as query and fragment", () => {
     expect(sanitizeRoute("/users/alice%40example.com?token=private#x")).toBe(
       "/users/[redacted]",

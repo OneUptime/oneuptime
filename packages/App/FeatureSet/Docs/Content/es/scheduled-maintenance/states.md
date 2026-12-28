@@ -50,7 +50,7 @@ Cada proyecto nuevo empieza con cuatro estados de mantenimiento, en este orden:
 | **Finalizado** | `3`    | `isEndedState`     | `#4a4a4a` | La ventana ha terminado, y las comprobaciones se reanudan.     |
 | **Completado** | `4`    | `isResolvedState`  | `#2ab57d` | Alguien aprobó el trabajo, y los recordatorios a los propietarios paran. |
 
-Los cuatro estados marcados llevan la etiqueta **Predefinido** en la página de ajustes. Puedes cambiarles el nombre, el color y arrastrarlos, pero mantienen su orden y no se pueden eliminar: su **Eliminar** sigue bloqueado y dice por qué.
+Los cuatro estados marcados llevan la etiqueta **Predefinido** en la página de ajustes. Puedes cambiarles el nombre, el color y arrastrarlos, pero mantienen su orden y no se pueden eliminar: su **Eliminar** sigue bloqueado y dice por qué. También conservan sus indicadores: un cambio enviado por la API, Terraform o un flujo de trabajo que quitaría un indicador, o se lo daría a un segundo estado, se rechaza, explicando por qué.
 
 **Finalizado** y **Completado** están ambos terminados. La diferencia es quién mueve el evento: OneUptime lo pasa a **Finalizado** en su **Termina en**, y una persona, un botón de chat o la API lo pasa a **Completado** una vez revisado el trabajo.
 
@@ -144,7 +144,7 @@ Archive un estado propio que su equipo ya no deba usar, en lugar de eliminarlo. 
 
 La página **Cronología de estados** del evento es el registro de cada estado en el que ha estado. Su tarjeta los dibuja como una cronología: una banda con cada estado tan largo como duró y, debajo, cada cambio, el más reciente primero. **Tabla**, en la cabecera de la tarjeta, los lista como filas, con **Estado del mantenimiento programado**, **Comienza en**, **Termina en**, **Duración**, si se debía avisar a los suscriptores y cómo fue su notificación.
 
-En el panel, las filas se pueden añadir y eliminar, pero no editar, y un evento conserva siempre al menos una. A través de la API se puede corregir el `startsAt` de una fila, y cada medición calculada a partir de la cronología lo sigue. Eliminar la fila más reciente devuelve el evento al estado de la fila anterior.
+En el panel, las filas se pueden añadir y eliminar, pero no editar, y un evento conserva siempre al menos una. A través de la API se puede corregir el `startsAt` de una fila, y cada medición calculada a partir de la cronología lo sigue. La fila anterior termina entonces a la nueva hora, que debe quedar entre los comienzos de las filas anterior y siguiente. Eliminar la fila más reciente devuelve el evento al estado de la fila anterior.
 
 > [!WARNING]
 > Eliminar una fila reescribe el historial del evento y cada medición calculada a partir de él. Úsalo para corregir un error, no para ordenar.

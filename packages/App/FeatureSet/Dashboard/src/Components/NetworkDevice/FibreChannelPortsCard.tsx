@@ -1,5 +1,6 @@
 import MetricView from "../Metrics/MetricView";
 import { chartWordsInReadersLanguage } from "../Metrics/Utils/ChartWordsInReadersLanguage";
+import { readablePortName } from "./PortName";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
@@ -74,7 +75,9 @@ function seriesOfPort(data: AggregateModel, fallback: string): ChartSeries {
 
   const name: unknown = attributes?.["interfaceName"];
 
-  return { title: typeof name === "string" && name ? name : fallback };
+  return {
+    title: typeof name === "string" && name ? readablePortName(name) : fallback,
+  };
 }
 
 const FibreChannelPortsCard: FunctionComponent<ComponentProps> = (
@@ -151,9 +154,8 @@ const FibreChannelPortsCard: FunctionComponent<ComponentProps> = (
               // The worst moment of a bucket is what a port's trouble looks like.
               aggegationType: AggregationType.Max,
             },
-            groupBy: {
-              attributes: true,
-            },
+            // The port each line is named by (seriesOfPort, #12507).
+            groupByAttributeKeys: ["interfaceName"],
           },
           getSeries: (data: AggregateModel): ChartSeries => {
             return seriesOfPort(data, counterTitle);

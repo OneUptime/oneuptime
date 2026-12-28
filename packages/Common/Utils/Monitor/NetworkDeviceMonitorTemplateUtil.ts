@@ -3,6 +3,7 @@ import MonitorTemplate from "../../Models/DatabaseModels/MonitorTemplate";
 import NetworkDevice from "../../Models/DatabaseModels/NetworkDevice";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject } from "../../Types/JSON";
+import { MonitorStepNetworkDeviceMonitorUtil } from "../../Types/Monitor/MonitorStepNetworkDeviceMonitor";
 import MonitorSteps from "../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
@@ -11,12 +12,11 @@ import MonitorTemplateCustomFieldUtil from "./MonitorTemplateCustomFieldUtil";
 /*
  * Materialises a project MonitorTemplate for one discovered NetworkDevice.
  *
- * A Network Device template necessarily contains a concrete device id today:
- * the ordinary template form uses the same required step editor as a Monitor.
- * That id is only a design-time placeholder when the template is used by
- * discovery automation. Every step is therefore cloned and rebound here; the
- * template object must never be mutated, because the same instance can serve a
- * whole discovered estate.
+ * A Network Device template's steps carry a `networkDeviceMonitor` block whose
+ * device id may be left blank (as in the recommended alert pack and templates
+ * created without a sample device) or hold a design-time placeholder. Every
+ * step is therefore cloned and rebound here; the template object must never be
+ * mutated, because the same instance can serve a whole discovered estate.
  *
  * This utility deliberately performs no database or permission work. Callers
  * remain responsible for fetching a template with its labels, then persisting
@@ -66,6 +66,28 @@ export interface BuildMonitorFromTemplateData {
 }
 
 export default class NetworkDeviceMonitorTemplateUtil {
+  /**
+   * Deep-clone a Network Device monitor template's steps and ensure every
+   * step carries a `networkDeviceMonitor` block (defaulting to an unbound
+   * placeholder when no device was picked in the form). Both
+   * `validateMonitorSteps` and the server's `assert_device_template_steps`
+   * require that block to exist on every step of a Network Device template.
+   */
+  public static ensureTemplateMonitorSteps(
+    monitorSteps: MonitorSteps,
+  ): MonitorSteps {
+    const clonedSteps: MonitorSteps = MonitorSteps.clone(monitorSteps);
+
+    for (const step of clonedSteps.data?.monitorStepsInstanceArray || []) {
+      if (step.data && !step.data.networkDeviceMonitor) {
+        step.data.networkDeviceMonitor =
+          MonitorStepNetworkDeviceMonitorUtil.getDefault();
+      }
+    }
+
+    return clonedSteps;
+  }
+
   /**
    * Deep-clone a Network Device monitor's steps and point every step at the
    * supplied device. The source MonitorSteps and every nested object remain

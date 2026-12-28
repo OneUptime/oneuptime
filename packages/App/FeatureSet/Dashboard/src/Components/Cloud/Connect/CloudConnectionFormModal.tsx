@@ -18,7 +18,8 @@ import {
 } from "Common/Types/CloudConnection/CloudConnectionSetupCommands";
 import { CloudConnectionTestResult } from "Common/Types/CloudConnection/CloudConnectionTest";
 import IconProp from "Common/Types/Icon/IconProp";
-import { JSONObject, JSONValue } from "Common/Types/JSON";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
@@ -29,6 +30,7 @@ import Field, {
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { credentialOnEdit } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -51,8 +53,8 @@ import React, {
   useState,
 } from "react";
 import FleetBaselineAlertsPanel from "../../Recommendations/FleetBaselineAlertsPanel";
-import { enableMissingFleetBaselineAlerts } from "../../Recommendations/FleetBaselineAlertsUtil";
 import { runCloudConnectionTest } from "./CloudConnectApi";
+import { isCloudConnectionIdInLink } from "./CloudConnectRoutes";
 import {
   ACCESS_STEP_ID,
   AUTH_METHOD_FIELD,
@@ -66,6 +68,7 @@ import {
   getCommandSettingFields,
   getCredentialsMoreFields,
   getMissingCloudConnectionFields,
+  isCloudConnectionMoved,
   getPastedFieldTitles,
   getReadScopeField,
   isCredentialValueField,
@@ -85,6 +88,10 @@ import {
   getCloudReadIntervalRaisedWords,
 } from "./CloudConnectionWords";
 import CloudSetupCommand from "./CloudSetupCommand";
+import {
+  CloudConnectionReach,
+  getCloudConnectionTestReach,
+} from "./CloudStreamWords";
 
 /*
  * Connect a cloud account, or edit a connection. The cloud is picked from
@@ -130,7 +137,41 @@ export interface ComponentProps {
    */
   awsRoleSetup?: CloudConnectionAwsRoleSetup | undefined;
   onClose: () => void;
-  onSaved: (connection: { name: string; isNew: boolean }) => void;
+  onSaved: (connection: CloudConnectionSaved) => void;
+}
+
+// What saving told the page.
+export interface CloudConnectionSaved {
+  // The name as the form had it: the one typed, else the connection's, else its cloud's.
+  name: string;
+  isNew: boolean;
+  // How often it is read, as saved.
+  readIntervalInMinutes: number;
+  // A new connection's id, as the server answered; undefined when it said none.
+  connectionId?: string | undefined;
+  /*
+   * What the last test before connecting found - its accounts and Regions -
+   * for a streaming dialog opened before the first read
+   * (getCloudStreamReach); undefined when no test found any.
+   */
+  reach?: CloudConnectionReach | undefined;
+}
+
+// The id the server answered a creation with: undefined when it is no connection's id.
+export function readCreatedCloudConnectionId(
+  created: unknown,
+): string | undefined {
+  if (!created || typeof created !== "object") {
+    return undefined;
+  }
+
+  const record: { _id?: unknown; id?: unknown } = created as {
+    _id?: unknown;
+    id?: unknown;
+  };
+  const id: string = String(record._id || record.id || "");
+
+  return isCloudConnectionIdInLink(id) ? id : undefined;
 }
 
 function fieldTypeFor(field: CloudConnectionField): FormFieldSchemaType {
@@ -181,6 +222,12 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
 
   // The test reads the form as it is when the button is pressed.
   const latestValues: MutableRefObject<JSONObject> = useRef<JSONObject>({});
+  /*
+   * What the last test found: where a streaming dialog opened right after
+   * connecting starts, before the first read says it.
+   */
+  const lastTestResult: MutableRefObject<CloudConnectionTestResult | null> =
+    useRef<CloudConnectionTestResult | null>(null);
   const moreFields: FormFieldCollapsibleSection<JSONObject> = useRef(
     getAdvancedFormSection<JSONObject>(),
   ).current;
@@ -442,6 +489,18 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
     ].filter(isCredentialValueField);
   };
 
+  // Whether the form signs in elsewhere: the stored secret is not used there.
+  const isMoved: (values: FormValues<JSONObject>) => boolean = (
+    values: FormValues<JSONObject>,
+  ): boolean => {
+    return isCloudConnectionMoved({
+      definition,
+      values: values as JSONObject,
+      connection: props.connection,
+      fallbackMethod: defaultMethod,
+    });
+  };
+
   const isSecret: (field: CloudConnectionField) => boolean = (
     field: CloudConnectionField,
   ): boolean => {
@@ -486,6 +545,7 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
         getMissingCloudConnectionFields({
           definition,
           values: values as JSONObject,
+          // A stored secret asked for again says so itself.
           isEditing,
           fallbackMethod: defaultMethod,
         });
@@ -603,31 +663,16 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
 
       seen.add(name);
 
-      fields.push({
+      const asked: Field<JSONObject> = {
         field: { [name]: true },
         title: field.title,
-        description:
-          isEditing && isSecret(field)
-            ? translator.translateTemplate(
-                "{{description}} Leave blank to keep the stored value.",
-                {
-                  description: composedValue(
-                    (inSentence: Translator): string => {
-                      return (
-                        inSentence.translateText(field.description) ||
-                        field.description
-                      );
-                    },
-                  ),
-                },
-              )
-            : field.description,
+        description: field.description,
         stepId: CREDENTIALS_STEP_ID,
         fieldType: fieldTypeFor(field),
         /*
          * What is still missing is said once, on the paste above
-         * (getMissingCloudConnectionFields: a stored secret is never
-         * missing on edit); the server checks every value again.
+         * (getMissingCloudConnectionFields); the server checks every value
+         * again.
          */
         required: false,
         hideOptionalLabel: true,
@@ -635,13 +680,37 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
         showIf: (values: FormValues<JSONObject>): boolean => {
           return methodOf(values as JSONObject) === method.method;
         },
-        ...(isEditing && isSecret(field)
-          ? { placeholder: "Unchanged" }
-          : field.placeholder
-            ? { placeholder: field.placeholder }
-            : {}),
+        ...(field.placeholder ? { placeholder: field.placeholder } : {}),
         collapsibleSection: valuesFold,
-      });
+      };
+
+      if (!isEditing || !isSecret(field)) {
+        fields.push(asked);
+        continue;
+      }
+
+      fields.push(
+        ...credentialOnEdit<JSONObject>({
+          // Stored secrets can never be read back: blank keeps one.
+          kept: {
+            ...asked,
+            description: translator.translateTemplate(
+              "{{description}} Leave blank to keep the stored value.",
+              {
+                description: composedValue((inSentence: Translator): string => {
+                  return (
+                    inSentence.translateText(field.description) ||
+                    field.description
+                  );
+                }),
+              },
+            ),
+            placeholder: "Unchanged",
+          },
+          asked: { ...asked, required: field.required },
+          isMoved,
+        }),
+      );
     }
   }
 
@@ -678,7 +747,7 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
         getMissingCloudConnectionFields({
           definition,
           values: values as JSONObject,
-          isEditing,
+          isEditing: isEditing && !isMoved(values),
           fallbackMethod: defaultMethod,
         });
 
@@ -712,15 +781,22 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
             }
             autoStart={stepId === TEST_STEP_ID}
             isEditing={isEditing}
-            runTest={(): Promise<CloudConnectionTestResult> => {
-              return runCloudConnectionTest(
-                cloudConnectionTestBody({
-                  definition,
-                  values: latestValues.current,
-                  connection: props.connection,
-                  fallbackMethod: defaultMethod,
-                }),
-              );
+            runTest={async (): Promise<CloudConnectionTestResult> => {
+              lastTestResult.current = null;
+
+              const result: CloudConnectionTestResult =
+                await runCloudConnectionTest(
+                  cloudConnectionTestBody({
+                    definition,
+                    values: latestValues.current,
+                    connection: props.connection,
+                    fallbackMethod: defaultMethod,
+                  }),
+                );
+
+              lastTestResult.current = result;
+
+              return result;
             }}
           />
           {!isEditing && stepId === TEST_STEP_ID ? (
@@ -802,6 +878,9 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
             values["name"] as JSONValue | undefined,
           ).trim();
 
+          // A new connection's id, for the dialog that follows to open its streaming.
+          let connectionId: string | undefined = undefined;
+
           if (isEditing && props.connection?.id) {
             await ModelAPI.updateById<CloudConnection>({
               modelType: CloudConnection,
@@ -825,13 +904,25 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
             model.secrets = JSON.stringify(submission.secrets);
             model.isEnabled = true;
 
-            await ModelAPI.create<CloudConnection>({
+            const response: HTTPResponse<
+              JSONObject | JSONArray | CloudConnection | Array<CloudConnection>
+            > = await ModelAPI.create<CloudConnection>({
               model,
               modelType: CloudConnection,
             });
 
+            connectionId = readCreatedCloudConnectionId(response.data);
+
             if (enableBaselineAlerts) {
               try {
+                /*
+                 * Loaded when they are created, not with the page that
+                 * holds the dialog (#12704), and then with the cloud alert
+                 * templates alone (#12734).
+                 */
+                const { enableMissingFleetBaselineAlerts } = await import(
+                  "../../Recommendations/FleetBaselineAlertsUtil"
+                );
                 await enableMissingFleetBaselineAlerts({
                   resourceType: MonitorRecommendationResourceType.CloudResource,
                   context: { cloudProvider: definition.provider },
@@ -848,6 +939,14 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
           props.onSaved({
             name: name || props.connection?.name || definition.title,
             isNew: !isEditing,
+            readIntervalInMinutes: getCloudConnectionReadIntervalInMinutes(
+              definition,
+              submission.config[READ_INTERVAL_FIELD_KEY],
+            ),
+            connectionId,
+            reach: isEditing
+              ? undefined
+              : getCloudConnectionTestReach(lastTestResult.current),
           });
         } catch (err) {
           setIsLoading(false);

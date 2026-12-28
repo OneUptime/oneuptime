@@ -506,10 +506,9 @@ describe("from the service's page to the form", () => {
       },
     );
 
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation((): void => {});
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation((): void => {});
 
     render(
       <MemoryRouter>

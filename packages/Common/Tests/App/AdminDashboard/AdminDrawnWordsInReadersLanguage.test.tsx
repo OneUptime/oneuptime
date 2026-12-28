@@ -14,8 +14,15 @@ import fs from "fs";
 import path from "path";
 import React, { ReactElement } from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  CLICKHOUSE_PRUNING_LOG_WORDS,
+  getInstanceHealthLogColumns,
+} from "../../../Types/InstallationHealth/InstanceHealthLogWords";
+import InstanceCapacityUtil from "../../../Types/InstanceCapacity/InstanceCapacity";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { createTranslator } from "../../../Types/Translator";
+import { formatProgressPercent } from "../../../UI/Components/ProgressBar/ProgressBar";
 
 /*
  * WHAT THE ADMIN'S OWN PAGES DREW AS WRITTEN, IN THE READER'S LANGUAGE (#8555).
@@ -86,7 +93,6 @@ jest.mock("../../../UI/Utils/User", () => {
 
 import MigrationStatus from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/MigrationStatus";
 import ClickhouseCapacity from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacity";
-import ClickhouseCapacitySummary from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacitySummary";
 import InstanceHealthLogs from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstanceHealthLogs";
 import SupportBundle from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SupportBundle";
 import EnterpriseFeatureUpgrade from "../../../../App/FeatureSet/AdminDashboard/src/Components/EnterpriseEdition/EnterpriseFeatureUpgrade";
@@ -306,6 +312,8 @@ const CAPACITY: JSONObject = {
   dataSizeInBytes: 5 * 1024 * 1024 * 1024,
   diskTotalInBytes: 300,
   diskFreeInBytes: 90,
+  // Telemetry ClickHouse should have deleted (#12779).
+  pastRetentionInBytes: 2 * 1024 * 1024 * 1024,
   diskByNode: [
     {
       shardNum: 1,
@@ -500,6 +508,7 @@ describe.each(LANGUAGES)(
       "ClickHouse data",
       "Disk used",
       "Disk total",
+      "Past retention",
     ];
 
     test("the sentence, the stats and the local tables' columns read in the language", async () => {
@@ -545,6 +554,23 @@ describe.each(LANGUAGES)(
       expect(pageText()).toContain(label);
     });
 
+    // #12759: a replica that did not answer hides only its own disks, and is named.
+    test("replicas that did not answer are named, as one sentence", async () => {
+      capacity = { ...CAPACITY, unansweredReplicas: ["ch-3"] };
+
+      await drawIn(language, <ClickhouseCapacity />);
+
+      expect(
+        await screen.findByTestId("clickhouse-unanswered-replicas"),
+      ).toHaveTextContent(
+        sentenceIn(
+          language,
+          "No answer from {{replicas}}, so the disks there are not shown.",
+          { replicas: "ch-3" },
+        ),
+      );
+    });
+
     test("an unreachable ClickHouse says so as one sentence", async () => {
       capacity = { connected: false };
 
@@ -560,38 +586,6 @@ describe.each(LANGUAGES)(
           wordIn(language, "No local ClickHouse table sizes were reported."),
         ),
       ).toBeVisible();
-    });
-
-    test("the Health landing page's summary names the fullest of the disks in the language", async () => {
-      await drawIn(language, <ClickhouseCapacitySummary />);
-
-      const label: string = [
-        sentenceIn(language, "Fullest of {{count}} disks", {
-          count: digits(language, 2),
-        }),
-        sentenceIn(language, "Shard {{shard}}", {
-          shard: digits(language, 2),
-        }),
-        "ch-2",
-        "default",
-      ].join(separatorIn(language));
-
-      expect(
-        await screen.findByText(
-          wordIn(language, "ClickHouse is reachable from this instance."),
-        ),
-      ).toBeVisible();
-      expect(pageText()).toContain(label);
-      expect(pageText()).toContain(
-        sentenceIn(language, "ClickHouse data: {{size}}", {
-          size: "5.0\u00A0GB",
-        }),
-      );
-
-      if (language !== "en") {
-        expect(pageText()).not.toContain("Fullest of");
-        expect(pageText()).not.toContain("ClickHouse data:");
-      }
     });
   },
 );
@@ -642,6 +636,159 @@ describe.each(LANGUAGES)(
         "Waiting for Reclaim",
         ...METRICS,
       ]);
+    });
+
+    test("each step of a pruning says what it did in the language", async () => {
+      const templates: Array<string> = Object.values(
+        CLICKHOUSE_PRUNING_LOG_WORDS,
+      );
+
+      healthLogs = templates.map(
+        (template: string, index: number): JSONObject => {
+          return {
+            ...HEALTH_LOGS[0],
+            _id: `log-${index}`,
+            message: "The English the server wrote.",
+            ...getInstanceHealthLogColumns({
+              template: template,
+              values: { error: "Code: 241" },
+            }),
+          };
+        },
+      );
+
+      await drawIn(language, <InstanceHealthLogs />);
+      await screen.findAllByText(wordIn(language, "ClickHouse Data Pruning"));
+
+      for (const template of templates) {
+        expect(pageText()).toContain(
+          sentenceIn(language, template, { error: "Code: 241" }),
+        );
+      }
+
+      expect(pageText()).not.toContain("The English the server wrote.");
+      expectNoEnglishOf(language, templates);
+    });
+
+    /*
+     * Pruning deletes telemetry, whatever filled the disk: the entry says how
+     * much of what was used was telemetry and, when that is less than half,
+     * what makes room for the rest (#13128).
+     */
+    const SHARE: string =
+      "Telemetry took {{telemetry}} of the {{used}} used on the fullest disk.";
+    const SOMETHING_ELSE: string =
+      "Most of it was something else, which pruning does not touch. On Docker Compose, npm run cleanup removes the images of earlier releases, and OneUptime's data can have a disk of its own.";
+    const OWN_DISK: string = "Put OneUptime's data on its own disk";
+
+    test.each([
+      { telemetry: 80e9, used: 90e9, somethingElse: false },
+      // Half of it, and one byte less.
+      { telemetry: 45e9, used: 90e9, somethingElse: false },
+      { telemetry: 45e9 - 1, used: 90e9, somethingElse: true },
+      { telemetry: 12e9, used: 90e9, somethingElse: true },
+      { telemetry: 0, used: 90e9, somethingElse: true },
+    ])(
+      "a pruning with $telemetry of $used bytes of telemetry says so",
+      async ({
+        telemetry,
+        used,
+        somethingElse,
+      }: {
+        telemetry: number;
+        used: number;
+        somethingElse: boolean;
+      }) => {
+        healthLogs = [
+          {
+            ...HEALTH_LOGS[0],
+            metadata: {
+              telemetryInBytes: telemetry,
+              worstDisk: { host: "ch-1", usedInBytes: used },
+            },
+          },
+        ];
+
+        await drawIn(language, <InstanceHealthLogs />);
+
+        const inLanguage: (bytes: number) => string = (
+          bytes: number,
+        ): string => {
+          return InstanceCapacityUtil.formatBytes(
+            bytes,
+            createTranslator(undefined, language),
+          );
+        };
+
+        const line: HTMLElement = await screen.findByTestId("pruned-disk");
+
+        expect(line).toBeVisible();
+        expect(pageText()).toContain(
+          sentenceIn(language, SHARE, {
+            telemetry: inLanguage(telemetry),
+            used: inLanguage(used),
+          }),
+        );
+        expect(pageText().includes(wordIn(language, SOMETHING_ELSE))).toBe(
+          somethingElse,
+        );
+
+        const guide: HTMLElement | null = screen.queryByText(
+          wordIn(language, OWN_DISK),
+        );
+
+        expect(guide?.closest("a")?.getAttribute("href") ?? null).toBe(
+          somethingElse
+            ? "/docs/installation/docker-compose#put-oneuptimes-data-on-its-own-disk"
+            : null,
+        );
+        expectNoEnglishOf(language, [SOMETHING_ELSE, OWN_DISK]);
+      },
+    );
+
+    test("an entry from before the server kept both says neither", async () => {
+      healthLogs = [
+        { ...HEALTH_LOGS[0], _id: "a", metadata: { partitions: 3 } },
+        {
+          ...HEALTH_LOGS[0],
+          _id: "b",
+          metadata: { worstDisk: { usedInBytes: 90e9 } },
+        },
+        { ...HEALTH_LOGS[0], _id: "c", metadata: { telemetryInBytes: 12e9 } },
+        { ...HEALTH_LOGS[1], _id: "d" },
+      ];
+
+      await drawIn(language, <InstanceHealthLogs />);
+      await screen.findAllByText(wordIn(language, "ClickHouse Data Pruning"));
+
+      expect(screen.queryByTestId("pruned-disk")).toBeNull();
+    });
+
+    test("writes how full the disk was as the language does", async () => {
+      healthLogs = [
+        {
+          ...HEALTH_LOGS[0],
+          capacityBeforePercent: 91.24,
+          capacityAfterPercent: 74.96,
+          thresholdPercent: 85,
+          targetPercent: 70,
+        },
+      ];
+
+      await drawIn(language, <InstanceHealthLogs />);
+      await screen.findAllByText(wordIn(language, "ClickHouse Data Pruning"));
+
+      for (const [percent, english] of [
+        [91.24, "91.2%"],
+        [74.96, "75.0%"],
+        [85, "85.0%"],
+        [70, "70.0%"],
+      ] as Array<[number, string]>) {
+        const written: string = formatProgressPercent(percent, language, 1);
+
+        expect(pageText()).toContain(written);
+        expect(pageText().includes(english)).toBe(written === english);
+      }
     });
 
     test("with nothing recorded, it says so in the language", async () => {

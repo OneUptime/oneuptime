@@ -8,18 +8,16 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Every change worth remembering about a data asset. The asset's page says
@@ -86,9 +84,7 @@ const columnAccess: {
 })
 @CrudApiEndpoint(new Route("/data-asset-feed"))
 @OwnedThrough("dataAssetId", DataAsset)
-@Entity({
-  name: "DataAssetFeed",
-})
+@TimeOrderedIds()
 @TableMetadata({
   tableName: "DataAssetFeed",
   singularName: "Data Asset Feed",
@@ -97,7 +93,7 @@ const columnAccess: {
   tableDescription:
     "The timeline of a data asset: when it was found, which columns changed, and when it was dropped or restored.",
 })
-@Index(["dataAssetId", "postedAt"]) // The asset's timeline, newest first.
+// The asset's timeline, newest first.
 export default class DataAssetFeed extends BaseModel {
   @ColumnAccessControl(columnAccess)
   @TableColumn({
@@ -108,22 +104,9 @@ export default class DataAssetFeed extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -131,11 +114,6 @@ export default class DataAssetFeed extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -148,33 +126,15 @@ export default class DataAssetFeed extends BaseModel {
     description: "The data asset this entry is about.",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
   })
-  @ManyToOne(
-    () => {
-      return DataAsset;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataAssetId" })
   public dataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Data Asset ID",
     description: "ID of the data asset this entry is about.",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataAssetId?: ObjectID = undefined;
 
@@ -188,18 +148,6 @@ export default class DataAssetFeed extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -209,11 +157,6 @@ export default class DataAssetFeed extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -225,11 +168,6 @@ export default class DataAssetFeed extends BaseModel {
     description: "What happened to the data asset, in Markdown.",
     example: "Column **discount_code** (`varchar`) was added.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public feedInfoInMarkdown?: string = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -239,11 +177,6 @@ export default class DataAssetFeed extends BaseModel {
     title: "More Information (in Markdown)",
     description: "More information in Markdown",
     example: "Was `integer`, now `bigint`.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-    unique: false,
   })
   public moreInformationInMarkdown?: string = undefined;
 
@@ -256,11 +189,6 @@ export default class DataAssetFeed extends BaseModel {
     description: "What kind of change this entry records.",
     example: "ColumnAdded",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public dataAssetFeedEventType?: DataAssetFeedEventType = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -270,13 +198,6 @@ export default class DataAssetFeed extends BaseModel {
     title: "Color",
     description: "Display color for this feed item",
     example: "#3498db",
-  })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: false,
-    unique: false,
-    transformer: Color.getDatabaseTransformer(),
   })
   public displayColor?: Color = undefined;
 
@@ -290,18 +211,6 @@ export default class DataAssetFeed extends BaseModel {
       "Relation to the user this entry is about or was done by (if a person was involved)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -312,11 +221,6 @@ export default class DataAssetFeed extends BaseModel {
       "ID of the user this entry is about or was done by (if a person was involved)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -325,11 +229,6 @@ export default class DataAssetFeed extends BaseModel {
     description: "Date and time when the feed was posted",
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public postedAt?: Date = undefined;
 }

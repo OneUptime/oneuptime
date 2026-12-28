@@ -10,8 +10,8 @@ import CloudApp from "Common/Models/DatabaseModels/CloudApp";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import CloudResourceInstance from "Common/Models/DatabaseModels/CloudResourceInstance";
 import Route from "Common/Types/API/Route";
-import Includes from "Common/Types/BaseDatabase/Includes";
 import Query from "Common/Types/BaseDatabase/Query";
+import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import {
   MANAGED_CLOUD_PLATFORMS,
@@ -19,6 +19,7 @@ import {
   getCloudProviderForPlatform,
   getManagedCloudPlatformLabel,
 } from "Common/Types/Cloud/CloudPlatform";
+import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -55,9 +56,11 @@ import {
 } from "./CloudAppCells";
 import CloudAppFacts, { CloudAppFact } from "./CloudAppFacts";
 import { getAppsCloudAccountFacet } from "./AppPlatformsAccountFacet";
+import { fetchEnvironmentCloudAccountOptions } from "./AppPlatformsAccountOptions";
 import useResourceOwners, {
   UseResourceOwnersResult,
 } from "../ResourceOwners/useResourceOwners";
+import { ResourceFacet } from "../ResourceOwners/ResourceFacet";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 
@@ -80,6 +83,14 @@ import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
  * All Apps has a Cloud Account chip above the rows: an app is in the
  * account its environment is in (AppPlatformsAccountFacet). Cloud's
  * Overview links here with it set to the accounts Cloud reads.
+ *
+ * All Apps finds its apps through the environment each runs in, which the
+ * database joins (#12685), and each row reads its environment's platform,
+ * account and Region the same way. It read every unarchived environment
+ * first - the first 10,000 - and asked for their apps by id: an IN list of
+ * up to 10,000 ids (680 KB of request) with every page, sort and count of
+ * the list, and an app of an environment past the first 10,000 was never
+ * listed.
  */
 
 export const APPS_TABLE_TITLE: string = translationKey("Apps");
@@ -113,19 +124,78 @@ export interface ComponentProps {
   id: string;
   /*
    * One environment's apps (its Apps tab), with the environment already
-   * read; unset, every app of every environment listed here.
+   * read; unset, every app of App Platforms' environments (All Apps).
    */
   environment?: (CloudResourceScopeSource & { _id?: unknown }) | undefined;
-  /*
-   * The environments whose apps are listed (All Apps), by id: their apps'
-   * numbers are read through their cloud.* attributes, and each row names
-   * its environment. Unset with `environment`.
-   */
-  environments?: ReadonlyMap<string, CloudResource> | undefined;
 }
+
+/*
+ * The environments whose apps All Apps lists: App Platforms' own, archived
+ * ones left out, as the environments are. The list asks for the apps
+ * through the environment each runs in; the page asks the same of the
+ * environments themselves, to know whether the project has one yet.
+ */
+export function getAllAppsEnvironmentQuery(): Query<CloudResource> {
+  return {
+    isArchived: false,
+    cloudResourceKind: CloudResourceKind.Environment,
+  };
+}
+
+/*
+ * What All Apps reads of each row's environment, through the relation:
+ * where the app runs (platform and Region, under its name) and the scope
+ * its numbers are read in (fetchCloudAppSignals).
+ */
+const ROW_ENVIRONMENT_SELECT: Select<CloudResource> = {
+  cloudPlatform: true,
+  cloudAccountId: true,
+  cloudRegion: true,
+};
+
+/*
+ * All Apps' chips: the Cloud Account chip, its accounts read once. The same
+ * list every render: the chips are read from it.
+ */
+const ALL_APPS_FACETS: Array<ResourceFacet> = [
+  getAppsCloudAccountFacet(fetchEnvironmentCloudAccountOptions),
+];
+
+const NO_FACETS: Array<ResourceFacet> = [];
 
 function idOf(value: unknown): string {
   return value === null || value === undefined ? "" : String(value);
+}
+
+/*
+ * The environments of the rows on a page of All Apps, by id, each as its
+ * row read it through the relation: the scope their numbers are read in.
+ * Exported for tests.
+ */
+export function getEnvironmentsOfApps(
+  apps: ReadonlyArray<CloudApp>,
+): Map<string, CloudResourceScopeSource> {
+  const environments: Map<string, CloudResourceScopeSource> = new Map<
+    string,
+    CloudResourceScopeSource
+  >();
+
+  for (const app of apps) {
+    const environmentId: string = idOf(app.cloudResourceId);
+    const environment: CloudResource | undefined = app.cloudResource;
+
+    if (!environmentId || !environment || environments.has(environmentId)) {
+      continue;
+    }
+
+    environments.set(environmentId, {
+      cloudPlatform: environment.cloudPlatform || undefined,
+      cloudAccountId: environment.cloudAccountId || undefined,
+      cloudRegion: environment.cloudRegion || undefined,
+    });
+  }
+
+  return environments;
 }
 
 const CloudAppsTable: FunctionComponent<ComponentProps> = (
@@ -153,7 +223,8 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
 
   const environmentId: string = idOf(props.environment?._id);
 
-  const environments: ReadonlyMap<string, CloudResourceScopeSource> =
+  // An environment's own Apps tab: the one environment, read already.
+  const tabEnvironment: ReadonlyMap<string, CloudResourceScopeSource> =
     useMemo((): ReadonlyMap<string, CloudResourceScopeSource> => {
       if (props.environment && environmentId) {
         return new Map<string, CloudResourceScopeSource>([
@@ -161,12 +232,8 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
         ]);
       }
 
-      return (
-        (props.environments as
-          | ReadonlyMap<string, CloudResourceScopeSource>
-          | undefined) || new Map<string, CloudResourceScopeSource>()
-      );
-    }, [environmentId, props.environment, props.environments]);
+      return new Map<string, CloudResourceScopeSource>();
+    }, [environmentId, props.environment]);
 
   /*
    * All Apps' chips: the account an app's environment is in. An
@@ -176,10 +243,7 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
     useResourceOwners<CloudApp>({
       persistKey: environmentId ? undefined : props.id,
       showOwnerFacet: false,
-      extraFacets:
-        environmentId || !props.environments
-          ? []
-          : [getAppsCloudAccountFacet(props.environments)],
+      extraFacets: environmentId ? NO_FACETS : ALL_APPS_FACETS,
     });
 
   const baseQuery: Query<CloudApp> = useMemo((): Query<CloudApp> => {
@@ -187,16 +251,8 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
       return { cloudResourceId: new ObjectID(environmentId) };
     }
 
-    return {
-      cloudResourceId: new Includes(
-        Array.from((props.environments || new Map()).keys()).map(
-          (id: string): ObjectID => {
-            return new ObjectID(id);
-          },
-        ),
-      ),
-    } as Query<CloudApp>;
-  }, [environmentId, props.environments]);
+    return { cloudResource: getAllAppsEnvironmentQuery() } as Query<CloudApp>;
+  }, [environmentId]);
 
   // The list's own environments, narrowed by the chip when it is set.
   const query: Query<CloudApp> = environmentId
@@ -233,7 +289,12 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
         setIsLoadingPlatformSignals(false);
       });
 
-    fetchCloudAppSignals({ apps, environments })
+    fetchCloudAppSignals({
+      apps,
+      environments: environmentId
+        ? tabEnvironment
+        : getEnvironmentsOfApps(apps),
+    })
       .then((result: CloudAppSignalResult): void => {
         if (thisFetch !== fetchCount.current) {
           return;
@@ -266,7 +327,7 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
       });
   };
 
-  // A new set of environments is a new list: forget the old numbers.
+  // Another environment's apps, or All Apps, is a new list: forget the old numbers.
   useEffect(() => {
     setSignals(new Map<string, CloudAppSignals>());
     setLiveInstances(new Map<string, number>());
@@ -307,9 +368,8 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
     const facts: Array<CloudAppFact> = [];
 
     if (!environmentId) {
-      const environment: CloudResource | undefined = props.environments?.get(
-        idOf(app.cloudResourceId),
-      );
+      // As the row read it, through the relation.
+      const environment: CloudResource | undefined = app.cloudResource;
       const platform: string = getManagedCloudPlatformLabel(
         app.cloudPlatform || environment?.cloudPlatform,
       );
@@ -376,6 +436,8 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
         // ...or, on App Service, its site's numbers (#10406).
         providerResourceId: true,
         platformCloudResourceId: true,
+        // All Apps: where each app runs, and the scope of its numbers.
+        ...(environmentId ? {} : { cloudResource: ROW_ENVIRONMENT_SELECT }),
       }}
       searchableFields={["name", "serviceName"]}
       cardProps={{

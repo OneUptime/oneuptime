@@ -1,7 +1,7 @@
 import { expect, Locator, Page, test, TestInfo } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -392,18 +392,19 @@ test.describe("one function", () => {
        * the hint above each ("Your code with the library code it calls"
        * wraps where "Self in its own code" does not).
        */
-      const tops: Array<number> = [];
-      for (const testId of [
-        "profiles-panel-self",
-        "profiles-panel-total",
-        "profiles-panel-own",
-      ]) {
-        const box: { y: number } | null = await panel
-          .getByTestId(testId)
-          .boundingBox();
-        expect(box).not.toBeNull();
-        tops.push(box!.y);
-      }
+      const tops: Array<number> = (
+        await boxesInOneFrame(
+          [
+            "profiles-panel-self",
+            "profiles-panel-total",
+            "profiles-panel-own",
+          ].map((testId: string): Locator => {
+            return panel.getByTestId(testId);
+          }),
+        )
+      ).map((box: FrameBox): number => {
+        return box.y;
+      });
       expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
     }
     await screenshot(page, testInfo, "function-panel");

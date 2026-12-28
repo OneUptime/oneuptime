@@ -117,7 +117,7 @@ docker compose up -d
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime نرخ‌های سواپی را هم که هر VM و استخر منب
 
 ### وضعیت روشن و خاموش VM
 
-گیرنده هیچ متریکی برای وضعیت روشن و خاموش یک VM نمی‌فرستد. این گیرنده `vcenter.vm.cpu.*` را **فقط برای VMهای روشن** می‌فرستد، پس OneUptime وضعیت را از آنچه در هر نوبت جمع‌آوری رسیده است استنباط می‌کند: VMای که متریک‌های CPU گزارش کرده **روشن** است؛ VMای که فقط مصرف حافظه و دیسک را گزارش کرده **خاموش** است (یا معلق: vSphere اینجا این دو را از هم جدا نمی‌کند). الگوهای VM وضعیت روشن و خاموش ندارند. این کار **کل یک نوبت جمع‌آوری را یکجا** می‌خواند، و به همین دلیل پردازشگر `batch` همراه بسته یک `send_batch_size` بزرگ دارد و عمداً هیچ `send_batch_max_size` ندارد: جمع‌آوری‌ای که میان دو صدور تقسیم شود، شمارش‌های موجودی را صفر می‌کند و VMها را «خاموش» نشان می‌دهد. تنظیمات batch را همان‌طور که همراه بسته آمده نگه دارید.
+گیرنده هیچ متریکی برای وضعیت روشن و خاموش یک VM نمی‌فرستد. این گیرنده `vcenter.vm.cpu.*` را **فقط برای VMهای روشن** می‌فرستد، پس OneUptime وضعیت را از آنچه در هر نوبت جمع‌آوری رسیده است استنباط می‌کند: VMای که متریک‌های CPU گزارش کرده **روشن** است؛ VMای که فقط مصرف حافظه و دیسک را گزارش کرده **خاموش** است (یا معلق: vSphere اینجا این دو را از هم جدا نمی‌کند). الگوهای VM وضعیت روشن و خاموش ندارند. این کار **کل یک نوبت جمع‌آوری را یکجا** می‌خواند، و به همین دلیل `sending_queue.batch` همراه صادرکننده یک `min_size` بزرگ دارد و عمداً `max_size: 0` (بدون سقف) تنظیم شده است: جمع‌آوری‌ای که میان دو صدور تقسیم شود، شمارش‌های موجودی را صفر می‌کند و VMها را «خاموش» نشان می‌دهد. تنظیمات batch را همان‌طور که همراه بسته آمده نگه دارید.
 
 ## vCenter در OneUptime
 
@@ -447,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ sudo rm -r /opt/oneuptime-vmware-agent
 
 ## عامل هوش مصنوعی
 
-فایل `docker-compose.yml` عامل، **عامل هوش مصنوعی VMware** را هم اجرا می‌کند: `oneuptime-vmware-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`). وقتی OneUptime AI حادثه یا هشداری را روی این vCenter بررسی می‌کند، فرمان‌های فقط‌خواندنی `govc` را از راه آن اجرا می‌کند — `govc vm.info web-01`، `govc events -n 50 /DC/vm/web-01`، `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — و فقط اگر اجازه دهید، اصلاح‌هایی مانند روشن کردن دوباره یک VM را اعمال می‌کند. مانند کالکتور، با vCenter نام‌گذاری‌شده در `VMWARE_VCENTER_NAME` ثبت می‌شود و در OneUptime در صفحه **هوش مصنوعی** > **عامل هوش مصنوعی** همان vCenter دیده می‌شود.
+فایل `docker-compose.yml` عامل، **عامل هوش مصنوعی VMware** را هم اجرا می‌کند: `oneuptime-vmware-ai-agent` (ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). وقتی OneUptime AI حادثه یا هشداری را روی این vCenter بررسی می‌کند، فرمان‌های فقط‌خواندنی `govc` را از راه آن اجرا می‌کند — `govc vm.info web-01`، `govc events -n 50 /DC/vm/web-01`، `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — و فقط اگر اجازه دهید، اصلاح‌هایی مانند روشن کردن دوباره یک VM را اعمال می‌کند. مانند کالکتور، با vCenter نام‌گذاری‌شده در `VMWARE_VCENTER_NAME` ثبت می‌شود و در OneUptime در صفحه **هوش مصنوعی** > **عامل هوش مصنوعی** همان vCenter دیده می‌شود.
 
 - **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** همین که عامل وصل شود، OneUptime AI حادثه‌ها و هشدارهای این vCenter را با آن بررسی می‌کند و صفحه **نمای کلی** همان vCenter وضعیت عامل را نشان می‌دهد. برای توقف، `ONEUPTIME_AI_INVESTIGATION=false` را جایی که عامل اجرا می‌شود تنظیم کنید (**تغییر** زیر **کارهای مجاز هوش مصنوعی** در صفحه عامل هوش مصنوعی روشش را نشان می‌دهد)، یا عامل را کنار بگذارید.
 - **نقش vSphere مرز سخت است.** بررسی‌ها با کاربر **Read-Only** جمع‌کننده (`VCENTER_USERNAME` / `VCENTER_PASSWORD`) وارد می‌شوند که فقط می‌تواند بخواند و هیچ چیز دیگر. اصلاح‌ها به کاربری از آنِ خود عامل هوش مصنوعی نیاز دارند که نقشش اجازه روشن و خاموش کردن و بازنشانی ماشین‌های مجازی را بدهد (`VirtualMachine.Interact.PowerOn`، `PowerOff` و `Reset`)، فقط روی پوشه‌هایی اعطا شود که هوش مصنوعی مجاز به اصلاحشان است، و به‌صورت `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD` تنظیم شود.
@@ -531,7 +531,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details vCenter قطع‌شده نشان داده می‌شود
-وقتی OneUptime به مدت ۱۵ دقیقه هیچ چیزی از یک vCenter دریافت نکند، vCenter قطع‌شده می‌شود؛ OneUptime هر ۵ دقیقه بررسی می‌کند، و زمانی که خودش داده دریافت نمی‌کرد به حساب نمی‌آید. بررسی کنید که کالکتور در حال اجراست، لاگ‌هایش خطای صدور نشان نمی‌دهند و هر نوبت جمع‌آوری در `VCENTER_COLLECTION_INTERVAL` به پایان می‌رسد (مورد موجودی‌های بزرگ را در پایین ببینید). vCenter با داده‌های بعدی‌اش دوباره متصل می‌شود.
+وقتی OneUptime به مدت ۱۵ دقیقه هیچ چیزی از یک vCenter دریافت نکند، vCenter قطع‌شده می‌شود؛ OneUptime هر ۵ دقیقه بررسی می‌کند، و زمانی که خودش داده دریافت نمی‌کرد به حساب نمی‌آید. بررسی کنید که کالکتور در حال اجراست، لاگ‌هایش خطای صدور نشان نمی‌دهند و هر نوبت جمع‌آوری در `VCENTER_COLLECTION_INTERVAL` به پایان می‌رسد (مورد موجودی‌های بزرگ را در پایین ببینید). vCenter با داده‌های بعدی‌اش دوباره متصل می‌شود. یک vCenter که یک [پراب](/docs/telemetry/vmware-agentless) آن را کمتر از هر ۵ دقیقه یک بار جمع‌آوری می‌کند، فقط وقتی قطع‌شده می‌شود که دو جمع‌آوری پشت سر هم نرسد.
 :::
 
 :::details خطاهای x509 یا TLS
@@ -547,7 +547,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details همه VMها خاموش نشان داده می‌شوند
-وضعیت روشن و خاموش یک VM از نقطه‌های داده `vcenter.vm.cpu.*` استنباط می‌شود که در همان نوبت جمع‌آوری با نقطه‌های داده حافظه و دیسک آن می‌رسند ([وضعیت روشن و خاموش VM](#وضعیت-روشن-و-خاموش-vm) را ببینید). اگر پردازشگر `batch` را تغییر داده و یک `send_batch_max_size` افزوده‌اید، موجودی بزرگ میان چند صدور تقسیم می‌شود و نقطه‌های داده CPU در درخواستی جدا از بقیه می‌نشینند: تنظیمات batch همراه بسته را برگردانید.
+وضعیت روشن و خاموش یک VM از نقطه‌های داده `vcenter.vm.cpu.*` استنباط می‌شود که در همان نوبت جمع‌آوری با نقطه‌های داده حافظه و دیسک آن می‌رسند ([وضعیت روشن و خاموش VM](#وضعیت-روشن-و-خاموش-vm) را ببینید). اگر `sending_queue.batch` را تغییر داده و یک `max_size` غیرصفر گذاشته‌اید، موجودی بزرگ میان چند صدور تقسیم می‌شود و نقطه‌های داده CPU در درخواستی جدا از بقیه می‌نشینند: تنظیمات batch همراه بسته را برگردانید.
 :::
 
 :::details میزبانی «پاسخ نمی‌دهد» یا «هیچ مصرفی گزارش نشده» نشان می‌دهد

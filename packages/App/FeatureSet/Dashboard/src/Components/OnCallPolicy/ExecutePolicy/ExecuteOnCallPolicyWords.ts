@@ -18,13 +18,18 @@ import { EventStanding } from "../../../Utils/EventDuration";
  *     getOnCallPolicyStartedOnResolvedRecordMessage). The menu item says so
  *     before the form is filled in, locked with why, instead of after it is
  *     sent.
- *   - On an ACKNOWLEDGED record, the form says that the policy still pages
- *     its people until one of them answers, so whoever starts it knows that
- *     the acknowledgement already there - or another one - will not stop
- *     it.
+ *   - On an ACKNOWLEDGED record, the form says that each policy picked still
+ *     pages its people until one of them answers, so whoever starts them
+ *     knows that the acknowledgement already there - or another one - will
+ *     not stop them.
  *   - On an OPEN record, or one whose state could not be read, the form says
- *     how long the policy pages, and the item is offered as it always was:
+ *     how long each policy pages, and the item is offered as it always was:
  *     the server still has the last word.
+ *
+ * The form picks one policy or several (ExecuteOnCallPoliciesModal, #13651),
+ * and each pages on its own: one of its people answering stops it, not
+ * somebody another policy paged. So the sentences say "each policy you
+ * pick" and "its people".
  *
  * One table for the four feeds, so they say it in the same words, and every
  * sentence whole for each record: a translation never builds one from
@@ -46,10 +51,10 @@ export const EXECUTE_ON_CALL_POLICY_WORDS: Record<
 > = {
   [OnCallPageRecordType.Incident]: {
     open: translationKey(
-      "Pages the people of the policy you pick about this incident, level by level, until one of them answers or the incident is resolved.",
+      "Each policy you pick pages its people about this incident, level by level, until one of them answers or the incident is resolved.",
     ),
     acknowledged: translationKey(
-      "This incident is acknowledged already. The policy you pick still pages its people, level by level, until one of them answers or the incident is resolved.",
+      "This incident is acknowledged already. Each policy you pick still pages its people, level by level, until one of them answers or the incident is resolved.",
     ),
     resolved: translationKey(
       "This incident is resolved, so no on-call policy can be started for it.",
@@ -57,10 +62,10 @@ export const EXECUTE_ON_CALL_POLICY_WORDS: Record<
   },
   [OnCallPageRecordType.Alert]: {
     open: translationKey(
-      "Pages the people of the policy you pick about this alert, level by level, until one of them answers or the alert is resolved.",
+      "Each policy you pick pages its people about this alert, level by level, until one of them answers or the alert is resolved.",
     ),
     acknowledged: translationKey(
-      "This alert is acknowledged already. The policy you pick still pages its people, level by level, until one of them answers or the alert is resolved.",
+      "This alert is acknowledged already. Each policy you pick still pages its people, level by level, until one of them answers or the alert is resolved.",
     ),
     resolved: translationKey(
       "This alert is resolved, so no on-call policy can be started for it.",
@@ -68,10 +73,10 @@ export const EXECUTE_ON_CALL_POLICY_WORDS: Record<
   },
   [OnCallPageRecordType.IncidentEpisode]: {
     open: translationKey(
-      "Pages the people of the policy you pick about this incident episode, level by level, until one of them answers or the episode is resolved.",
+      "Each policy you pick pages its people about this incident episode, level by level, until one of them answers or the episode is resolved.",
     ),
     acknowledged: translationKey(
-      "This incident episode is acknowledged already. The policy you pick still pages its people, level by level, until one of them answers or the episode is resolved.",
+      "This incident episode is acknowledged already. Each policy you pick still pages its people, level by level, until one of them answers or the episode is resolved.",
     ),
     resolved: translationKey(
       "This incident episode is resolved, so no on-call policy can be started for it.",
@@ -79,10 +84,10 @@ export const EXECUTE_ON_CALL_POLICY_WORDS: Record<
   },
   [OnCallPageRecordType.AlertEpisode]: {
     open: translationKey(
-      "Pages the people of the policy you pick about this alert episode, level by level, until one of them answers or the episode is resolved.",
+      "Each policy you pick pages its people about this alert episode, level by level, until one of them answers or the episode is resolved.",
     ),
     acknowledged: translationKey(
-      "This alert episode is acknowledged already. The policy you pick still pages its people, level by level, until one of them answers or the episode is resolved.",
+      "This alert episode is acknowledged already. Each policy you pick still pages its people, level by level, until one of them answers or the episode is resolved.",
     ),
     resolved: translationKey(
       "This alert episode is resolved, so no on-call policy can be started for it.",
@@ -143,9 +148,10 @@ export function getMenuLock(
 }
 
 /*
- * The form's description: on an acknowledged record, that the policy still
- * pages its people until one of them answers; on a record resolved while
- * the form was open, why nothing will be started; else how long it pages.
+ * The form's description: on an acknowledged record, that each policy
+ * picked still pages its people until one of them answers; on a record
+ * resolved while the form was open, why nothing will be started; else how
+ * long each pages.
  */
 export function getExecuteOnCallPolicyDescription(data: {
   recordType: OnCallPageRecordType;

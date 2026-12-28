@@ -14,7 +14,7 @@ En webstedsmonitor tjekker, at en webside svarer. Ved hvert tjek anmoder en sond
 
 ## Sådan virker det
 
-Ved hvert tjek anmoder en sonde om URL'en, følger omdirigeringer og registrerer, hvad der kom tilbage: statuskoden, svartiden, headerne og, når et kriterium har brug for den, brødteksten. En anmodning, der fejler, får timeout, svarer med en status `4xx` eller `5xx` eller tager længere end 10 sekunder, forsøges igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
+Ved hvert tjek anmoder en sonde om URL'en, følger omdirigeringer og registrerer, hvad der kom tilbage: statuskoden, svartiden, headerne og, når et kriterium har brug for den, brødteksten. En anmodning, der fejler, får timeout, svarer med en status `4xx` eller `5xx` eller tager længere end 10 sekunder, forsøges igen, op til det antal genforsøg, du tillader. Det sker ikke, når monitorens kriterier accepterer svaret, som det er. Derefter kører OneUptime resultatet gennem monitorens kriterier.
 
 ```mermaid title="Ét tjek af et websted"
 flowchart TB
@@ -28,7 +28,7 @@ flowchart TB
     criteria -->|"2xx eller 3xx"| up["I drift"]
 ```
 
-Når ingen af monitorens kriterier læser svarets brødtekst (et filter **Svarets brødtekst** eller **JavaScript-udtryk**), sender sonden en anmodning `HEAD` i stedet for et `GET` og gentager den som `GET`, hvis serveren afviser `HEAD`. Din servers adgangslogge kan vise begge.
+Når ingen af monitorens kriterier læser svarets brødtekst (et filter **Svarets brødtekst** eller **JavaScript-udtryk**), sender sonden en anmodning `HEAD` i stedet for et `GET` og gentager den som `GET`, hvis serveren afviser `HEAD`. Din servers adgangslogge kan vise begge. Når en server har svaret `HEAD` med `405` eller `501`, sender den monitor `GET` med det samme den næste time. En monitor, hvis kriterier kun tæller en fejlstatus som online, som `401` fra en side bag et login, sender altid `GET`.
 
 Sonden kontrollerer webstedets certifikat, som en browser gør, også om udstederen har tilbagekaldt det. Et tilbagekaldt certifikat får kontrollen til at mislykkes ligesom et udløbet: monitoren går offline, og fejlårsagen siger, at certifikatet blev tilbagekaldt. **Tillad selvsignerede certifikater** slår disse kontroller fra for monitorens eget værtsnavn.
 
@@ -37,7 +37,7 @@ En sonde, der har mistet sin egen netværksforbindelse, rapporterer intet result
 ## Før du starter
 
 - **En rolle, der kan oprette monitorer**: Projektejer, Projektadministrator, Projektmedlem, Monitoradministrator eller Monitormedlem eller en brugerdefineret rolle med tilladelsen Create Monitor.
-- **En sonde, der kan nå webstedet.** Dit projekts standardsonder vælges for hver ny monitor. Står der en firewall foran webstedet, så tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et websted på et privat netværk har brug for en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk, som må nå private adresser: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
+- **En sonde, der kan nå webstedet.** Dit projekts standardsonder vælges for hver ny monitor. Står der en firewall foran webstedet, så tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Tjekkene bærer `User-Agent` `OneUptime-Probe/<version>`, så et botfilter kan lukke dem ind på navnet `OneUptime-Probe`. Enhver klient kan sende det navn, så gå efter adresserne, hvor du kender dem. Et websted på et privat netværk har brug for en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk, som må nå private adresser: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
 
 ## Opret en webstedsmonitor
 
@@ -137,9 +137,9 @@ Klientcertifikatet præsenteres kun, så længe anmodningen bliver på monitor-U
 
 #### Genforsøg og timeouts
 
-**Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Sonden venter et sekund mellem forsøgene, og hvert forsøg får hele **Anmodningstimeout (sekunder)**.
+**Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Sonden venter et sekund mellem forsøgene. Et tjek skal passe ind i 90 % af overvågningsintervallet: hvert forsøg får hele **Anmodningstimeout (sekunder)**, eller den tid, der er tilbage, når den er kortere, og et mislykket forsøg prøves kun igen, når der er tid tilbage til et lige så langt. En monitor, der tjekkes hvert minut med standardværdien på 60 sekunder, får ét forsøg på 54 sekunder, når intet svarer.
 
-Disse fejl forsøges igen: forbindelsesfejl, timeouts, svar `4xx` og `5xx` og svar, der er langsommere end 10 sekunder. Disse gør ikke, fordi et nyt forsøg ikke kan ændre dem: en ugyldig eller blokeret URL, mere end 10 omdirigeringer og et svar større end 512 KiB.
+Disse fejl forsøges igen: forbindelsesfejl, timeouts, svar `4xx` og `5xx` og svar, der er langsommere end 10 sekunder. Disse gør ikke, fordi et nyt forsøg ikke kan ændre dem: en ugyldig eller blokeret URL, mere end 10 omdirigeringer og et svar større end 512 KiB. Det gør en status `4xx` eller `5xx` heller ikke, når dine kriterier tæller den som online, som `401` fra en side bag et login eller `404` fra en adresse, der skal forblive væk. Et svar, der er langsommere end 10 sekunder, forsøges kun igen, når et kriterium læser svartiden.
 
 ## Overvågningskriterier
 
@@ -219,7 +219,7 @@ For at komme igennem en genstart skal du slå **Evaluér disse kriterier over en
 :::details Monitoren er offline, men webstedet indlæses i min browser
 Sonden fik et andet svar end din browser. Hændelsens grundårsag og **Overvågningslogs** på monitoren viser, hvad sonden så. Almindelige årsager:
 
-- En firewall eller et botfilter blokerer sonderne. Tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses).
+- En firewall eller et botfilter blokerer sonderne. Tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et botfilter kan også lukke tjekkene ind på den `User-Agent`, de bærer, `OneUptime-Probe/<version>`.
 - Webstedet kan kun nås på dit netværk. Brug en [brugerdefineret sonde](/docs/probe/custom-probe) inde i det.
 - Certifikatet er selvsigneret eller fra en privat certifikatudsteder. Slå **Tillad selvsignerede certifikater** til, eller overvåg certifikatet for sig med en [SSL-certifikatmonitor](/docs/monitor/ssl-certificate-monitor).
 :::

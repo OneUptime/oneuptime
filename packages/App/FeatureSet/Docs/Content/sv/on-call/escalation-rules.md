@@ -88,6 +88,15 @@ En incident, ett larm eller en episod som skapas redan bekräftad eller löst �
 
 En nivå som inte har någon att larma när den nås hoppas över direkt: nästa nivå larmas genast, utan att vänta. Det är en nivå utan mottagare, och en nivå vars mottagare inte ger någon att larma just då: ett team utan medlemmar, ett schema där ingen har jour, eller personer som är borta utan någon som täcker upp, har lämnat projektet eller inte kan nås alls. När ingen nivå har någon att larma slutar policyn direkt och upprepas inte.
 
+En nivå där inget av larmen levererades hoppas också över direkt. När operatören, push-tjänsten eller e-posttjänsten rapporterar att varje larm som en nivå skickade misslyckades (ett sms som inte levererades, ett samtal som misslyckades, en push-avisering som telefonen aldrig fick, ett e-postmeddelande som studsade) och de personer den larmade inte har något kvar att skicka, larmas nästa nivå genast, utan att vänta ut nivåns väntetid. Incidentens eller larmets flöde säger det. Nivån väntar som tidigare när något av dess larm fortfarande kan nå någon:
+
+- ett larm som inte har rapporterats än, eller som fortfarande skickas;
+- ett e-postmeddelande som e-postservern tog emot, om inte serverns egen e-posttjänst rapporterar att det studsade, vilket den gör när den är konfigurerad för det: se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål). Om ett e-postmeddelande som skickats via ett projekts egen SMTP-server kommer aldrig någon rapport, så det räknas som levererat;
+- ett samtal som ringde men inte besvarades: det nådde telefonen;
+- en person vars regler fortfarande har något att skicka, till exempel ett samtal efter 5 minuter, eller en avisering som upprepas tills den bekräftas.
+
+Ett meddelande som inte går i väg för att leverantören inte svarar räknas också som misslyckat: policyn går vidare, och OneUptime fortsätter att försöka skicka det tills larmet har besvarats, i högst ett dygn. Policyns sista nivå väntar alltid ut sin väntetid innan policyn börjar om eller stannar, så att en telefon som är avstängd inte larmas igen inom en minut. Larmandet slutar som vanligt när incidenten eller larmet bekräftas eller löses.
+
 För att upprepa en policy klickar du på **Redigera** på kortet **Upprepningspolicy**, väljer **Börja om från Level 1** och anger **Hur många gånger till?**.
 
 ### Eskaleringsöversikten
@@ -171,7 +180,7 @@ Ett larm som inte skickas säger varför i personens **Jourloggar** (Användarin
 
 Projektägarna får ett e-postmeddelande om det en gång, tills saldot har fyllts på eller kanalen är på igen.
 
-Ett larm som inte nådde OneUptimes aviseringstjänst säger `Could not reach the Notification service to send this (ECONNREFUSED).`, med nätverksfelets kod inom parentesen. Ett larm vars sändning aldrig blev klar, till exempel för att en server startade om under sändningen, säger `Sending did not finish within 15 minutes, so this notification may not have been sent.` Blir sändningen klar ändå ersätter resultatet det meddelandet.
+Ett larm vars sändning aldrig blev klar, till exempel för att en server startade om under sändningen, säger `Sending did not finish within 15 minutes, so this notification may not have been sent.` Blir sändningen klar ändå ersätter resultatet det meddelandet.
 
 På OneUptime Cloud betalas varje SMS, samtal, WhatsApp- och Telegram-meddelande från projektets saldo på **Projektinställningar > Aviseringar > Aviseringskanaler**: den exakta kostnaden dras från saldot när leverantören tar emot meddelandet, oavsett hur många meddelanden som går ut samtidigt.
 
@@ -263,7 +272,7 @@ Varje regels kort har **Redigera regel** och en **⋯**-meny med de andra åtgä
 
 Eskaleringsregler är resursen `/api/on-call-duty-policy-escalation-rule`; de personer, team och jourscheman som en regel larmar är resurserna `/api/on-call-duty-policy-escalation-rule-user`, `-team` och `-schedule`.
 
-- En regel som skapas utan `name` får sitt nivås namn, som i instrumentpanelen: **Level 3** för en regel som blir den tredje nivån i sin policy. Terraforms resurs för eskaleringsregler kräver fortfarande ett namn.
+- En regel som skapas utan `name` får sitt nivås namn, som i instrumentpanelen: **Level 3** för en regel som blir den tredje nivån i sin policy.
 - `escalateAfterInMinutes` har inget standardvärde utanför instrumentpanelen. En regel som skapas utan det väntar inte: nästa nivå larmas så snart den här har körts. Ange det uttryckligen — 30 är det som instrumentpanelen föreslår.
 - En regel som skapas med `onCallSchedules`, `teams` eller `users` (listor med id:n) i sina `miscDataProps` får de mottagarna; det är så instrumentpanelens väljare **Avisera** skickar dem. En regel som skapas utan dem larmar ingen förrän du lägger till mottagare via resurserna ovan.
 - En regel som skapas med `nextInRotationSchedules` (en lista med schema-id:n) i sina `miscDataProps` larmar nästa person i rotationen för vart och ett av de schemana. På resursen `-schedule` gör en rad med `pageNextInRotation` satt till `true` samma sak; värdet sätts när raden skapas.

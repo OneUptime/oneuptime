@@ -7,9 +7,11 @@ import {
   SearchValueOperator,
   SearchValuePredicate,
   compileAttributeChipValues,
+  joinAttributeConditions,
   parseSearchValue,
   predicateToQueryValue,
 } from "Common/Types/Telemetry/TelemetrySearchQuery";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
 import {
   getBaseFacetKey,
   isExcludeFacetKey,
@@ -470,6 +472,7 @@ const DROPPED_CHIP_LABELS: Record<string, string> = {
   serviceId: translationKey("services"),
   traceId: translationKey("traces"),
   spanId: translationKey("spans"),
+  sessionId: translationKey("sessions"),
   body: translationKey("message text"),
 };
 
@@ -486,7 +489,7 @@ const NOT_CARRIED_OVER_TEMPLATE: string = translationKey(
  * field for "is not" yet - and reads as what it leaves out: "excluded
  * severity", "excluded hosts".
  */
-const getDroppedFieldLabel: (
+export const getDroppedFieldLabel: (
   field: string,
   translator?: Translator | undefined,
 ) => string = (field: string, translator?: Translator | undefined): string => {
@@ -615,7 +618,9 @@ type ApplyLogsFacetFiltersToQueryFunction = (
  *    telemetry that carries a `service.name` the resource is not the row's
  *    primary entity at all. Each facet is its own AND group, so a cluster
  *    and a service intersect;
- *  - `attributes.<key>` facets land under `query.attributes[<key>]`;
+ *  - `attributes.<key>` facets land under `query.attributes[<key>]`, beside
+ *    what the search bar typed for that attribute and what the page itself is
+ *    scoped by: a log has to match all of them;
  *  - a `body` facet compiles to a CONTAINS match, not equality — a message
  *    filter is only ever a substring of the line, and equality on a body
  *    carrying a timestamp or a request id matches nothing. This is what
@@ -706,15 +711,24 @@ export const applyLogsFacetFiltersToQuery: ApplyLogsFacetFiltersToQueryFunction 
          * text submitted with Ctrl+Enter went through the parser. Two paths,
          * two answers, from one keystroke.
          */
-        const compiled: unknown = compileAttributeChipValues(
-          Array.from(values),
-        );
+        const compiled: SearchQueryValue | Array<SearchQueryValue> | undefined =
+          compileAttributeChipValues(Array.from(values));
 
         if (compiled === undefined) {
           continue;
         }
 
-        existing[attributeKey] = compiled;
+        writeOwnValue(
+          existing,
+          attributeKey,
+          joinAttributeConditions(
+            readOwnValue(existing, attributeKey) as
+              | SearchQueryValue
+              | Array<SearchQueryValue>
+              | undefined,
+            compiled,
+          ),
+        );
         (query as any).attributes = existing;
         continue;
       }
@@ -757,7 +771,8 @@ type ApplyLogsFacetExclusionsToQueryFunction = (
  * one predicate per column. The page's own service scope counts as kept, as
  * a chip's does. The aggregate requests drop them the same way
  * (applyLogsFacetExclusionsToRequest), so the chart and the counts agree
- * with the list.
+ * with the list. An attribute holds several conditions, so the values left
+ * out of it join what it has already: `k: >=500` and `!k: 503`.
  */
 export const applyLogsFacetExclusionsToQuery: ApplyLogsFacetExclusionsToQueryFunction =
   (query: Query<Log>, facetFilters: Map<string, Set<string>>): Query<Log> => {
@@ -809,18 +824,20 @@ export const applyLogsFacetExclusionsToQuery: ApplyLogsFacetExclusionsToQueryFun
         const attributeKey: string = key.substring(
           ATTRIBUTE_FACET_PREFIX.length,
         );
+
         const attributes: Record<string, unknown> = {
           ...((record["attributes"] as Record<string, unknown>) || {}),
         };
+        const joined: unknown = joinAttributeConditions(
+          readOwnValue(attributes, attributeKey) as
+            | SearchQueryValue
+            | Array<SearchQueryValue>
+            | undefined,
+          compileExcludedAttributeChipValues(values),
+        );
 
-        if (!attributeKey || attributes[attributeKey] !== undefined) {
-          continue;
-        }
-
-        const compiled: unknown = compileExcludedAttributeChipValues(values);
-
-        if (compiled !== undefined) {
-          attributes[attributeKey] = compiled;
+        if (attributeKey && joined !== undefined) {
+          writeOwnValue(attributes, attributeKey, joined);
           record["attributes"] = attributes;
         }
         continue;

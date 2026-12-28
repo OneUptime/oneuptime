@@ -31,7 +31,7 @@ flowchart TB
 
 - **Ein Punkt pro Minute und Reihe.** Protokolle werden nach ihrem Zeitstempel in 1-Minuten-Buckets gruppiert. Jeder Bucket erzeugt einen Punkt für jede unterschiedliche Kombination der Werte der Gruppierungsattribute.
 - **Berechnet 30 Sekunden nach dem Ende der Minute.** Die kurze Wartezeit lässt etwas verspätete Protokolle noch in ihrer Minute landen. Ein Protokoll, das später eintrifft, wird nicht gezählt.
-- **Keine Lücken, keine Doppelzählung.** Jede Regel merkt sich die letzte geschriebene Minute (in der Regelliste als **Computed Until** angezeigt). Nach einem Neustart des Workers oder einer anderen Ausfallzeit holt sie die verpassten Minuten bis zu 60 Minuten zurück nach und schreibt dieselbe Minute nie zweimal.
+- **Keine Lücken, keine Doppelzählung.** Jede Regel merkt sich die letzte geschriebene Minute (in der Regelliste als **Berechnet bis** angezeigt). Nach einem Neustart des Workers oder einer anderen Ausfallzeit holt sie die verpassten Minuten bis zu 60 Minuten zurück nach und schreibt dieselbe Minute nie zweimal.
 - **Eine Zählung ohne Gruppierung hat nie Lücken.** Eine Minute ohne zutreffende Protokolle wird als `0` geschrieben. Jede andere Regel schreibt für eine Minute ohne Daten nichts, sodass Diagramme und Monitore keine Daten sehen statt einer erfundenen Null.
 - **Geschrieben wie jede andere abgeleitete Metrik.** Die Punkte sind Gauge-Datenpunkte mit dem **Name der Ausgabemetrik** der Regel, sie tragen die Gruppierungsattribute und `oneuptime.derived.log_rule_id` (die ID der Regel) und folgen derselben Aufbewahrung wie die Punkte der Aufzeichnungsregeln für Metriken und Traces: 15 Tage.
 
@@ -54,7 +54,7 @@ Grenzen Sie die Regel unter **Which Logs** mit Telemetriediensten, Schweregraden
 
 ### Das Ergebnis aufteilen und speichern
 
-Fügen Sie optional Attribute unter **Gruppieren nach** und eine **Einheit** hinzu. Prüfen Sie die Zeile unten im Editor und speichern Sie dann. Innerhalb weniger Minuten zeigt die Regelliste eine Zeit unter **Computed Until**.
+Fügen Sie optional Attribute unter **Gruppieren nach** und eine **Einheit** hinzu. Prüfen Sie die Zeile unten im Editor und speichern Sie dann. Innerhalb weniger Minuten zeigt die Regelliste eine Zeit unter **Berechnet bis**.
 :::
 
 | Feld | Was es tut |
@@ -72,6 +72,8 @@ Fügen Sie optional Attribute unter **Gruppieren nach** und eine **Einheit** hin
 Die Zeile unten im Editor sagt, was die Regel schreiben wird, z. B. `avg(latency) by gw_name, profile_name`.
 
 Eine Regel kann auf höchstens 10 Attribute und 100 Telemetriedienste filtern.
+
+Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
 
 ### Aggregationen
 
@@ -160,7 +162,7 @@ Erstellen Sie unter **Protokolle → Einstellungen → Aufzeichnungsregeln** ein
 
 Wiederholen Sie das mit `jitter` (`sdwan.gateway.jitter.ms`, Einheit `ms`) und `packet_loss` (`sdwan.gateway.packet_loss.percent`, Einheit `%`) für die beiden anderen SLA-Messwerte. Eine Regel **Count of logs**, gefiltert auf `gw_status` = `down` und gruppiert nach `gw_name`, zählt die Gateway-down-Meldungen pro Gateway.
 
-Innerhalb weniger Minuten zeigt die Regelliste eine Zeit unter **Computed Until**, und `sdwan.gateway.latency.ms` erscheint im Metrik-Explorer: Wählen Sie sie, gruppieren Sie nach `gw_name`, und Sie haben eine Latenzlinie pro Gateway.
+Innerhalb weniger Minuten zeigt die Regelliste eine Zeit unter **Berechnet bis**, und `sdwan.gateway.latency.ms` erscheint im Metrik-Explorer: Wählen Sie sie, gruppieren Sie nach `gw_name`, und Sie haben eine Latenzlinie pro Gateway.
 
 ### Warnen, wenn die Latenz eines Gateways hoch bleibt
 

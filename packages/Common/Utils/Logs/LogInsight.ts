@@ -1,4 +1,3 @@
-import AIInsightSeverity from "../../Types/AI/AIInsightSeverity";
 import AIInsightType from "../../Types/AI/AIInsightType";
 import {
   LogInsightEvidence,
@@ -90,9 +89,6 @@ export const LOG_INSIGHT_MAX_ERROR_SERVICES: number = 3;
 export const LOG_INSIGHT_ERROR_PATTERN_ROWS: number = 10;
 export const LOG_INSIGHT_ERROR_PATTERNS_PER_SERVICE: number = 2;
 
-// An error logged this often in an hour is High; and one at Fatal.
-export const LOG_INSIGHT_HIGH_ERROR_PATTERN_COUNT: number = 1000;
-
 // The traces an error log keeps a few of, to open its requests from.
 export const LOG_INSIGHT_SAMPLE_TRACE_IDS: number = 3;
 
@@ -141,10 +137,6 @@ export const LOG_INSIGHT_MIN_NOISY_PERCENT: number = 25;
 export const LOG_INSIGHT_NOISY_SAMPLE_SIZE: number = 100000;
 export const LOG_INSIGHT_NOISY_PATTERN_ROWS: number = 5;
 export const LOG_INSIGHT_MAX_NOISY_SERVICES: number = 3;
-
-// A noisy log this large is Medium; the rest Low.
-export const LOG_INSIGHT_HIGH_NOISY_PERCENT: number = 50;
-export const LOG_INSIGHT_HIGH_NOISY_PATTERN_LOGS: number = 100000;
 
 // How much of a message a title names, in characters.
 export const LOG_INSIGHT_TITLE_PATTERN_LENGTH: number = 80;
@@ -760,30 +752,6 @@ export function getLogInsightTitle(data: {
       return evidence.gap === LogLoggingGap.SilentFailures
         ? `${withService(evidence.operationName || "An operation", data.serviceName)} fails without logging`
         : `${service}'s logs carry no trace context`;
-  }
-}
-
-export function getLogInsightSeverity(
-  evidence: LogInsightEvidence,
-): AIInsightSeverity {
-  switch (evidence.kind) {
-    case LogInsightKind.Error:
-      return (evidence.patternCount || 0) >=
-        LOG_INSIGHT_HIGH_ERROR_PATTERN_COUNT ||
-        (evidence.severities || []).includes(LogSeverity.Fatal)
-        ? AIInsightSeverity.High
-        : AIInsightSeverity.Medium;
-    case LogInsightKind.Noisy:
-      return getNoisyPercent(evidence) >= LOG_INSIGHT_HIGH_NOISY_PERCENT &&
-        (evidence.patternCount || 0) >= LOG_INSIGHT_HIGH_NOISY_PATTERN_LOGS
-        ? AIInsightSeverity.Medium
-        : AIInsightSeverity.Low;
-    case LogInsightKind.MissingLogging:
-    default:
-      // A failure nobody can read about costs users; the rest, visibility.
-      return evidence.gap === LogLoggingGap.SilentFailures
-        ? AIInsightSeverity.Medium
-        : AIInsightSeverity.Low;
   }
 }
 

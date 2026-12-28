@@ -27,8 +27,8 @@ flowchart TB
 - **Cinco sinais.** Registros, traços, métricas, perfis e eventos de segurança têm, cada um, um orçamento próprio. As reproduções de sessão têm limites próprios: veja [Reprodução de sessões](/docs/telemetry/session-replay).
 - **Orçamento total combinado opcional.** Um administrador da instância pode definir um orçamento diário e um limite de taxa para todos os sinais juntos em **Orçamento total padrão** ou **Orçamento total para este projeto** (exibido como a linha **Todos os sinais** e publicado em `signal` `total`).
 - **Divisão por sinal por administradores do projeto.** Proprietários do projeto e Administradores do projeto podem limitar sinais individuais dentro do orçamento diário do projeto em **Orçamentos por sinal** na página de uso, evitando que um sinal ruidoso consuma todo o orçamento.
-- **Os bytes são contados descomprimidos.** Uma requisição conta o tamanho do seu corpo depois de descomprimido, então comprimi-la não muda o que ela conta. Um GB são 1024³ bytes, e um MB, 1024² bytes.
-- **Conta o que chega, não o que é armazenado.** A telemetria que um [filtro de descarte](/docs/telemetry/drop-filters-and-scrub-rules) remove depois ainda conta, então um orçamento pode mostrar mais do que a página [Uso de telemetria](/docs/telemetry/usage), que conta o que foi armazenado.
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **A última requisição é armazenada inteira.** Uma requisição que chega enquanto um orçamento ainda tem espaço é armazenada por completo, então um orçamento esgotado pode mostrar um pouco mais de 100%.
 - **Nada é limitado até que um orçamento seja definido.** Toda instalação começa sem orçamentos, e um projeto sem nenhum nem chega a ser contado.
 - **As mudanças chegam a todos os servidores em até um minuto.**
@@ -51,6 +51,8 @@ No Admin Dashboard, acesse **Configurações → Servidor → Orçamentos de ing
 ### Definir os orçamentos diários
 
 No cartão **Orçamentos diários padrão**, clique em **Editar orçamentos diários padrão**, informe um número de GB para cada sinal a limitar, como **Registros (GB por dia)**, e clique em **Salvar alterações**. Deixe um sinal vazio para não ter limite.
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### Definir os limites de taxa, se precisar deles
 
@@ -201,7 +203,7 @@ Para ser avisado em 90% do orçamento de registros do projeto, crie um monitor d
 ## Solução de problemas
 
 :::details Um coletor registra 403 nas suas exportações
-O orçamento diário do projeto ou da chave para esse sinal se esgotou, e o coletor descarta o que não consegue enviar até o orçamento ser redefinido. Veja **Usado hoje** na página Uso. Peça ao administrador da instância para aumentar o orçamento do projeto, ou envie menos: um filtro de descarte não ajuda aqui, pois remove a telemetria depois que ela é contada.
+O orçamento diário do projeto ou da chave para esse sinal se esgotou, e o coletor descarta o que não consegue enviar até o orçamento ser redefinido. Veja **Usado hoje** na página Uso. Peça ao administrador da instância para aumentar o orçamento do projeto, envie menos ou adicione um filtro de descarte, para que registros desnecessários não sejam armazenados.
 :::
 
 :::details A telemetria de uma equipe parou de chegar, e nenhum remetente registra um erro
@@ -213,7 +215,7 @@ Ele envia mais rápido do que um limite de taxa permite. Ele tenta de novo depoi
 :::
 
 :::details Usado hoje é maior do que mostra a página Uso de telemetria
-Um orçamento conta a telemetria à medida que chega, descomprimida, incluindo o que os filtros de descarte removem depois. A página Uso conta o que foi armazenado, no dia seguinte.
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details Os orçamentos dizem que não foi possível ler as contagens de hoje

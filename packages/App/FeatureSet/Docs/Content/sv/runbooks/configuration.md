@@ -31,7 +31,7 @@ flowchart TB
 | Stegtyp | Körs på | Hur |
 | --- | --- | --- |
 | Manual | En person | Körningen väntar tills någon slutför eller hoppar över steget. |
-| JavaScript | En Runner | I en `isolated-vm`-sandlåda. |
+| JavaScript | En Runner | I Runnerns egen JavaScript-sandlåda. |
 | HTTP request | OneUptime Worker | Ett utgående HTTP-anrop. |
 | Bash | En Runner | `bash -c <script>`. |
 | SSH | En Runner | En SSH-anslutning som kör skriptet med bash på maskinen, inloggad med en hemlig [variabel](/docs/runbooks/variables). |
@@ -46,7 +46,7 @@ Utskicksmodellen:
 
 1. Den som skriver runbook-steget väljer en Runner i listrutan.
 2. När steget körs infogar Workern en rad i `RunnerJob` med `targetAgentId` satt till den Runnerns ID, eller till projektets standard-Runners för ett steg som inte valde någon, och statusen `Pending`. Ett JavaScript-steg som inte valde någon får i ett projekt utan standard-Runner som använder globala Runners i stället `runsOnGlobalRunner`.
-3. Just den Runnern (och bara den) tar jobbet atomiskt, kör det lokalt — Bash och kubectl via `bash -c <script>`, JavaScript i en `isolated-vm`-sandlåda, SSH genom en anslutning till maskinen, var och en med de variabler den nämner ifyllda — och skickar tillbaka resultatet. Vilken global Runner som helst får ta ett jobb med `runsOnGlobalRunner`.
+3. Just den Runnern (och bara den) tar jobbet atomiskt, kör det lokalt — Bash och kubectl via `bash -c <script>`, JavaScript i sin egen JavaScript-sandlåda, SSH genom en anslutning till maskinen, var och en med de variabler den nämner ifyllda — och skickar tillbaka resultatet. Vilken global Runner som helst får ta ett jobb med `runsOnGlobalRunner`.
 4. Workern fortsätter runbooket med resultatet.
 
 Det finns inte längre någon miljöflagga `RUNBOOK_BASH_ENABLED`. Om de här stegen fungerar i en installation beror helt på om projektet har en ansluten Runner med **Kör Runbooks** påslaget. Ett JavaScript-steg fungerar också på en global Runner.
@@ -75,7 +75,9 @@ Runbook-behörigheter finns i behörighetsgruppen `Runbook`:
 - `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — hantera Runners som kör steg i din egen infrastruktur. (De hette `*RunbookAgent` före namnbytet till Runner; befintliga tilldelningar har migrerats, så inget behöver tilldelas på nytt.)
 - `RunbookAdmin`, `RunbookMember`, `RunbookViewer` (roller) — `RunbookAdmin` bygger runbooks, deras regler och de Runners de körs på, och kör dem. `RunbookMember` öppnar runbooks och deras körningar och kör dem — startar en körning, slutför eller hoppar över dess steg och avbryter den — men skapar, ändrar och tar inte bort något runbook eller någon Runner. `RunbookViewer` läser runbooks och deras körningar och kör ingenting. `RunbookAdmin` samlar alla detaljerade behörigheter ovan.
 
-En roll kör de runbooks som dess omfång når. En tilldelning av `RunbookMember`, `RunbookAdmin` eller `ProjectMember` som är begränsad till vissa etiketter startar och för vidare körningar av de runbooks som har de etiketterna, en som är begränsad till **Owned** körningar av de runbooks som dess team äger, och ett teams blockering av en etikett tar de runbooks ifrån det. `CreateRunbookExecution` och `EditRunbookExecution` gäller körningar, som inte har några etiketter, så de når alla runbooks i projektet. Att godkänna ett åtgärdsförslag som startar ett runbook kontrolleras på samma sätt.
+En roll kör de runbooks som dess omfång når. En tilldelning av `RunbookMember`, `RunbookAdmin` eller `ProjectMember` som är begränsad till vissa etiketter startar och för vidare körningar av de runbooks som har de etiketterna, och en som är begränsad till **Owned** körningar av de runbooks som dess team äger. `CreateRunbookExecution` och `EditRunbookExecution` gäller körningar, som inte har några etiketter, så de når alla runbooks i projektet eller, begränsade till **Owned**, de runbooks som deras team äger. Att godkänna ett åtgärdsförslag som startar ett runbook kontrolleras på samma sätt.
+
+En blockering med etiketter på någon av dessa behörigheter tar bort de runbooks som har de etiketterna, oavsett vilken behörighet som kör dem; en på `EditRunbookExecution` hindrar att deras körningar förs vidare, inte att de startas. Den som en blockering hindrar från att köra ett runbook kan inte heller få det startat av en runbook-regel, en AI-regel, ett arbetsflöde eller en playbook, och kan inte godkänna ett steg i en playbook som kör det. En regel, ett arbetsflöde eller en playbook som redan startar det behåller det medan resten ändras.
 
 Ett runbooks schema och webhook startar körningar utan att någon är där, så att konfigurera något av dem kräver behörighet att redigera runbooket och att köra det, och detsamma gäller att se dess webhook-URL. Att stänga av dem kräver bara behörighet att redigera det. Se [Runbook-utlösare](/docs/runbooks/triggers#vem-får-konfigurera-utlösare).
 
@@ -87,13 +89,15 @@ Hur roller och detaljerade behörigheter samverkar beskrivs under [Användare, t
 
 ## Kö och worker
 
-Runbook-körningar körs i BullMQ-kön `Runbook`. Varje Worker-process kör som standard upp till 25 körningar samtidigt; sätt `RUNBOOK_CONCURRENCY` för att höja eller sänka antalet.
+Runbook-körningar körs i kön `Runbook` i PostgreSQL. Varje Worker-process kör som standard upp till 25 körningar samtidigt; sätt `RUNBOOK_CONCURRENCY` för att höja eller sänka antalet.
 
 När ett manuellt steg bockas av via API:et köas körningen igen för att fortsätta från nästa steg. Den väntar som `Scheduled` tills en Worker tar den igen, och en köad körning misslyckas aldrig för att den väntar.
 
+En köad körnings jobb kan gå förlorat innan en Worker tar det, till exempel om jobbet misslyckades innan körningen markerades som Running. Var femte minut letar OneUptime efter jobbet för varje körning som har väntat i fem minuter eller mer. När jobbet är borta köas körningen igen, så att den startar inom tio minuter, och dess sida säger när. En körning vars jobb går förlorat igen efter att den har köats om tre gånger, eller som då hade väntat i ett dygn, misslyckas med orsaken, så att den inte längre håller upp sin runbooks schema. En körning vars jobb fortfarande finns i kön lämnas i fred, hur länge den än väntar.
+
 ## Härdningsanteckningar
 
-- **JavaScript, Bash, SSH och kubectl** körs på en Runner-värd som du styr, inte på OneUptime Worker. JavaScript körs i ett eget `isolated-vm`-isolat med 128 MB minne och utan åtkomst till Runnerns filsystem eller processer; det kan göra HTTP-begäranden med `axios`, men begäranden till privata nätverk, loopback- och link-local-adresser avvisas. Bash körs via `bash -c`, med en tidsgräns som upprätthålls på Runnern. Ett JavaScript-steg som inte väljer någon körs på projektets standard-Runner eller, om ingen är angiven, på en global Runner.
+- **JavaScript, Bash, SSH och kubectl** körs på en Runner-värd som du styr, inte på OneUptime Worker. JavaScript körs i Runnerns egen JavaScript-sandlåda, en separat tolk med 128 MB minne och utan åtkomst till Runnerns filsystem eller processer; det kan göra HTTP-begäranden med `axios`, men begäranden till privata nätverk, loopback- och link-local-adresser avvisas. Bash körs via `bash -c`, med en tidsgräns som upprätthålls på Runnern. Ett JavaScript-steg som inte väljer någon körs på projektets standard-Runner eller, om ingen är angiven, på en global Runner.
 - **SSH-steg** loggar bara in när maskinen visar en av de värdnycklar som steget anger. Ett steg som inte anger någon godtar vilken nyckel som helst, och dess utdata nämner den som maskinen visade, så att den kan anges i steget.
 - **HTTP-steg** använder en tillåtande statusvalidering, så att ett 4xx- eller 5xx-svar registreras som ett misslyckat steg i stället för att kastas som ett undantag, och den registrerade outputen visar vad motparten faktiskt returnerade. Omdirigeringar följs inte. Workern anropar aldrig loopback- eller link-local-adresser, till exempel en metadataslutpunkt i molnet; på OneUptime Cloud avvisar den även privata nätverksadresser, och en självhostad OneUptime avvisar dem med `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **AI-steg** ser aldrig privata incidentanteckningar eller meddelanden från Slack och Microsoft Teams, och tidigare stegs output genomsöks efter hemligheter, som maskeras innan den når modellen. Inbäddade bilder och långa kodade data utelämnas från prompten. Se [AI](/docs/runbooks/authoring#ai).

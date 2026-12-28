@@ -26,14 +26,8 @@ set -euo pipefail
 
 OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${OPS_DIR}/../.." && pwd)"
-TEMPLATE="${REPO_ROOT}/packages/App/Dockerfile.tpl"
+DOCKERFILE="${REPO_ROOT}/rust/Dockerfile.app"
 BUILDX_CHECK="${REPO_ROOT}/Scripts/GHA/buildx_check.sh"
-
-WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
-
-node "${OPS_DIR}/Utils/DockerfileTemplate.js" "$TEMPLATE" production > "${WORK_DIR}/Dockerfile.production"
-node "${OPS_DIR}/Utils/DockerfileTemplate.js" "$TEMPLATE" development > "${WORK_DIR}/Dockerfile.development"
 
 FAILED=0
 
@@ -50,10 +44,9 @@ check() {
 	fi
 }
 
-check "production, default target" "${WORK_DIR}/Dockerfile.production"
-check "production, --target community" "${WORK_DIR}/Dockerfile.production" --target community
-check "production, --target enterprise" "${WORK_DIR}/Dockerfile.production" --target enterprise
-check "development" "${WORK_DIR}/Dockerfile.development"
+check "default target" "$DOCKERFILE"
+check "--target community" "$DOCKERFILE" --target community
+check "--target enterprise" "$DOCKERFILE" --target enterprise
 
 if [[ "$FAILED" -ne 0 ]]; then
 	echo "❌ BuildKit rejected the App Dockerfile" >&2

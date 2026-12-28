@@ -15,7 +15,17 @@ import useTranslateValue from "Common/UI/Utils/Translation";
 import { StateMoveList } from "Common/Utils/StateMove";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import EventSeverityPicker, {
+  EventSeverityPickerConfig,
+} from "./EventSeverityPicker";
+import EventStickyCommandBar from "./EventStickyCommandBar";
 import LiveDuration from "./LiveDuration";
 import { getEventStateMenuStates } from "./EventStateMenu";
 import EventStateTrack from "./EventStateTrack";
@@ -69,6 +79,7 @@ export interface EventStateAction {
   icon?: IconProp | undefined;
   buttonStyle: ButtonStyleType;
   id?: string | undefined;
+  shortcutKey?: string | undefined;
 }
 
 /*
@@ -84,6 +95,7 @@ export interface EventPanelAction {
   onClick: () => void;
   isDisabled?: boolean | undefined;
   tooltip?: string | undefined;
+  shortcutKey?: string | undefined;
   /*
    * An action that goes somewhere else - Open in Slack - is a link: it opens
    * in a new tab, and can be copied or opened with the browser's own
@@ -147,8 +159,17 @@ export interface ComponentProps {
   title?: string | undefined;
   currentStateId?: string | undefined;
   severity?: { name: string; color: Color } | undefined;
+  /*
+   * When supplied, turns the severity pill into a compact LayeredPopover
+   * picker so responders with edit permission can re-triage severity inline.
+   */
+  severityPicker?: EventSeverityPickerConfig | undefined;
   isPrivate?: boolean | undefined;
   privateTooltip?: string | undefined;
+  /*
+   * Set true to suppress the scrolled-past sticky command bar (defaults false).
+   */
+  isStickyCommandBarDisabled?: boolean | undefined;
   /*
    * How long, as the first of the facts: its label ("Ongoing for", "Lasted",
    * "Starts in") over the duration from durationStartsAt to durationEndsAt,
@@ -203,6 +224,63 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString, language } = useTranslateValue();
+  const panelRef: React.RefObject<HTMLElement> = useRef<HTMLElement>(null);
+  const [isStickyBarVisible, setIsStickyBarVisible] = useState<boolean>(false);
+
+  /*
+   * Observe the status panel card: once the responder scrolls past it into the
+   * timeline or telemetry below, reveal a compact sticky command bar right
+   * under the app header so key triage actions stay 1 click away.
+   */
+  useEffect(() => {
+    if (
+      props.isStickyCommandBarDisabled ||
+      typeof IntersectionObserver === "undefined" ||
+      !panelRef.current
+    ) {
+      setIsStickyBarVisible(false);
+      return undefined;
+    }
+
+    let headerHeight: number = 0;
+
+    if (typeof window !== "undefined" && typeof document !== "undefined") {
+      const rawHeight: string = window
+        .getComputedStyle(document.documentElement)
+        .getPropertyValue("--app-header-height");
+      const parsedHeight: number = Number.parseFloat(rawHeight);
+
+      if (Number.isFinite(parsedHeight) && parsedHeight > 0) {
+        headerHeight = parsedHeight;
+      }
+    }
+
+    const observer: IntersectionObserver = new IntersectionObserver(
+      (entries: Array<IntersectionObserverEntry>): void => {
+        const entry: IntersectionObserverEntry | undefined =
+          entries[entries.length - 1];
+
+        if (!entry) {
+          return;
+        }
+
+        const isScrolledPast: boolean =
+          !entry.isIntersecting && entry.boundingClientRect.top <= headerHeight;
+
+        setIsStickyBarVisible(isScrolledPast);
+      },
+      {
+        rootMargin: `-${headerHeight}px 0px 0px 0px`,
+        threshold: 0,
+      },
+    );
+
+    observer.observe(panelRef.current);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [props.isStickyCommandBarDisabled]);
 
   /*
    * The states the panel draws and offers: an archived state only while
@@ -312,6 +390,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
         id={action.id}
         type="button"
         title={lockReason ? undefined : translatedActionLabel}
+        aria-keyshortcuts={isDisabled ? undefined : action.shortcutKey}
         disabled={isDisabled}
         aria-disabled={isDisabled}
         onClick={() => {
@@ -458,6 +537,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
         id={action.id}
         type="button"
         title={hasReachableTooltip ? undefined : translatedActionLabel}
+        aria-keyshortcuts={isDisabled ? undefined : action.shortcutKey}
         disabled={isDisabled}
         aria-disabled={isDisabled}
         onClick={() => {
@@ -639,206 +719,231 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
   const noticeTone: EventHeaderNoticeTone = props.headerNoticeTone || "neutral";
 
   return (
-    <section
-      className={EVENT_HEADER_CLASS_NAME}
-      data-testid={EVENT_HEADER_TEST_IDS.header}
-      data-actions-beside-from={
-        besideWidthRem === null ? "never" : `${besideWidthRem}rem`
-      }
-    >
-      <div className={EVENT_HEADER_TOP_SECTION_CLASS_NAME}>
-        <div className={topRow.row} data-testid={EVENT_HEADER_TEST_IDS.top}>
-          <div
-            className={topRow.chips}
-            data-testid={EVENT_HEADER_TEST_IDS.chips}
-          >
-            {props.identifier && (
-              <span
-                className={EVENT_HEADER_NUMBER_CLASS_NAME}
-                title={translateLabel("Number")}
-                data-testid={EVENT_HEADER_TEST_IDS.number}
+    <>
+      <section
+        ref={panelRef}
+        className={EVENT_HEADER_CLASS_NAME}
+        data-testid={EVENT_HEADER_TEST_IDS.header}
+        data-actions-beside-from={
+          besideWidthRem === null ? "never" : `${besideWidthRem}rem`
+        }
+      >
+        <div className={EVENT_HEADER_TOP_SECTION_CLASS_NAME}>
+          <div className={topRow.row} data-testid={EVENT_HEADER_TEST_IDS.top}>
+            <div
+              className={topRow.chips}
+              data-testid={EVENT_HEADER_TEST_IDS.chips}
+            >
+              {props.identifier && (
+                <span
+                  className={EVENT_HEADER_NUMBER_CLASS_NAME}
+                  title={translateLabel("Number")}
+                  data-testid={EVENT_HEADER_TEST_IDS.number}
+                >
+                  {props.identifier}
+                </span>
+              )}
+              {currentState && (
+                <Pill
+                  color={currentState.color || Black}
+                  text={currentState.name}
+                  isUserContent={isStateNameAsWritten}
+                  tooltip="Current state"
+                />
+              )}
+              {props.severity &&
+                (props.severityPicker ? (
+                  <EventSeverityPicker
+                    severity={props.severity}
+                    config={props.severityPicker}
+                  />
+                ) : (
+                  <Pill
+                    color={props.severity.color || Black}
+                    text={props.severity.name}
+                    isUserContent={isSeverityNameAsWritten}
+                    tooltip="Severity"
+                  />
+                ))}
+              {props.isPrivate && (
+                <Pill
+                  color={Red500}
+                  text="Private"
+                  icon={IconProp.Lock}
+                  tooltip={
+                    props.privateTooltip ||
+                    "Visible only to owners, owner teams, and Project Admins."
+                  }
+                />
+              )}
+            </div>
+
+            {/*
+             * Before the actions in the page, as it is read and as a screen
+             * reader reads it; on a wide header drawn under the pills and the
+             * actions both.
+             */}
+            {props.title && (
+              <h2
+                className={topRow.title}
+                data-testid={EVENT_HEADER_TEST_IDS.title}
               >
-                {props.identifier}
-              </span>
+                {/*
+                 * The title reads the way it is written. One that reads the
+                 * other way from the page (an English title on an Arabic
+                 * page) is a line of its own inside the heading
+                 * (EVENT_HEADER_TITLE_WORDS_CLASS_NAME): it wraps from its
+                 * own start and keeps its full stop at its own end, while
+                 * the heading keeps its place and its whole width in the
+                 * header. One that reads the page's way is drawn as it
+                 * always was.
+                 */}
+                {getLineDirection(props.title, language) ? (
+                  <IsolatedLine
+                    as="span"
+                    text={props.title}
+                    className={EVENT_HEADER_TITLE_WORDS_CLASS_NAME}
+                    dataTestId={EVENT_HEADER_TEST_IDS.titleWords}
+                  />
+                ) : (
+                  props.title
+                )}
+              </h2>
             )}
-            {currentState && (
-              <Pill
-                color={currentState.color || Black}
-                text={currentState.name}
-                isUserContent={isStateNameAsWritten}
-                tooltip="Current state"
-              />
-            )}
-            {props.severity && (
-              <Pill
-                color={props.severity.color || Black}
-                text={props.severity.name}
-                isUserContent={isSeverityNameAsWritten}
-                tooltip="Severity"
-              />
-            )}
-            {props.isPrivate && (
-              <Pill
-                color={Red500}
-                text="Private"
-                icon={IconProp.Lock}
-                tooltip={
-                  props.privateTooltip ||
-                  "Visible only to owners, owner teams, and Project Admins."
-                }
-              />
+
+            {hasActions && (
+              <div
+                className={topRow.actions}
+                role="group"
+                aria-label={translateLabel("Event actions")}
+                data-testid={EVENT_HEADER_TEST_IDS.actions}
+              >
+                {stateActions.length > 0 || secondaryActions.length > 0 ? (
+                  <div
+                    className={EVENT_HEADER_BUTTONS_CLASS_NAME}
+                    data-testid={EVENT_HEADER_TEST_IDS.buttons}
+                  >
+                    {stateActions.map((action: EventStateAction) => {
+                      return getActionButton(action);
+                    })}
+                    {secondaryActions.map((action: EventPanelAction) => {
+                      return getSecondaryActionButton(action);
+                    })}
+                  </div>
+                ) : (
+                  <></>
+                )}
+                {moreMenu ? (
+                  <div
+                    className={topRow.morePlace}
+                    data-testid={EVENT_HEADER_TEST_IDS.morePlace}
+                  >
+                    {moreMenu}
+                  </div>
+                ) : (
+                  <></>
+                )}
+              </div>
             )}
           </div>
 
-          {/*
-           * Before the actions in the page, as it is read and as a screen
-           * reader reads it; on a wide header drawn under the pills and the
-           * actions both.
-           */}
-          {props.title && (
-            <h2
-              className={topRow.title}
-              data-testid={EVENT_HEADER_TEST_IDS.title}
-            >
-              {/*
-               * The title reads the way it is written. One that reads the
-               * other way from the page (an English title on an Arabic
-               * page) is a line of its own inside the heading
-               * (EVENT_HEADER_TITLE_WORDS_CLASS_NAME): it wraps from its
-               * own start and keeps its full stop at its own end, while
-               * the heading keeps its place and its whole width in the
-               * header. One that reads the page's way is drawn as it
-               * always was.
-               */}
-              {getLineDirection(props.title, language) ? (
-                <IsolatedLine
-                  as="span"
-                  text={props.title}
-                  className={EVENT_HEADER_TITLE_WORDS_CLASS_NAME}
-                  dataTestId={EVENT_HEADER_TEST_IDS.titleWords}
-                />
-              ) : (
-                props.title
-              )}
-            </h2>
-          )}
-
-          {hasActions && (
-            <div
-              className={topRow.actions}
-              role="group"
-              aria-label={translateLabel("Event actions")}
-              data-testid={EVENT_HEADER_TEST_IDS.actions}
-            >
-              {stateActions.length > 0 || secondaryActions.length > 0 ? (
-                <div
-                  className={EVENT_HEADER_BUTTONS_CLASS_NAME}
-                  data-testid={EVENT_HEADER_TEST_IDS.buttons}
-                >
-                  {stateActions.map((action: EventStateAction) => {
-                    return getActionButton(action);
-                  })}
-                  {secondaryActions.map((action: EventPanelAction) => {
-                    return getSecondaryActionButton(action);
-                  })}
-                </div>
-              ) : (
-                <></>
-              )}
-              {moreMenu ? (
-                <div
-                  className={topRow.morePlace}
-                  data-testid={EVENT_HEADER_TEST_IDS.morePlace}
-                >
-                  {moreMenu}
-                </div>
-              ) : (
-                <></>
-              )}
+          {states.length > 1 && (
+            <div className="mt-4">
+              <EventStateTrack
+                states={states}
+                stateList={props.stateList}
+                currentStateId={props.currentStateId}
+              />
             </div>
           )}
         </div>
 
-        {states.length > 1 && (
-          <div className="mt-4">
-            <EventStateTrack
-              states={states}
-              stateList={props.stateList}
-              currentStateId={props.currentStateId}
-            />
+        {visibleFacts.length > 0 && (
+          <dl
+            data-testid={EVENT_HEADER_TEST_IDS.facts}
+            className={getEventHeaderFactsClassName(visibleFacts.length)}
+          >
+            {visibleFacts.map((fact: EventStatusFact, index: number) => {
+              return (
+                <div
+                  key={`${fact.label}-${index}`}
+                  className={
+                    fact.isEditableInPlace
+                      ? `${EVENT_HEADER_FACT_CLASS_NAME} ${EVENT_HEADER_EDITABLE_FACT_CLASS_NAME}`
+                      : EVENT_HEADER_FACT_CLASS_NAME
+                  }
+                >
+                  <dt className={EVENT_HEADER_FACT_LABEL_CLASS_NAME}>
+                    {fact.icon && (
+                      <Icon
+                        icon={fact.icon}
+                        className={EVENT_HEADER_FACT_LABEL_ICON_CLASS_NAME}
+                      />
+                    )}
+                    {fact.isLabelTyped ? (
+                      <IsolatedLine
+                        as="span"
+                        text={translateLabel(fact.label)}
+                        className={EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME}
+                      />
+                    ) : (
+                      <span className={EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME}>
+                        {translateLabel(fact.label)}
+                      </span>
+                    )}
+                    {/*
+                     * The value can be changed right there: a pencil after the
+                     * label while its control is pointed at, focused or open.
+                     */}
+                    {fact.isEditableInPlace && (
+                      <span
+                        aria-hidden="true"
+                        data-testid="event-header-fact-edit-hint"
+                        className="inline-flex"
+                      >
+                        <Icon
+                          icon={IconProp.Pencil}
+                          className={EVENT_HEADER_FACT_EDIT_HINT_CLASS_NAME}
+                        />
+                      </span>
+                    )}
+                  </dt>
+                  <dd className={EVENT_HEADER_FACT_VALUE_CLASS_NAME}>
+                    {fact.value}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        )}
+
+        {props.headerNotice && (
+          <div
+            className={EVENT_HEADER_NOTICE_CLASS_NAMES[noticeTone]}
+            data-testid={EVENT_HEADER_TEST_IDS.notice}
+            data-tone={noticeTone}
+          >
+            {props.headerNotice}
           </div>
         )}
-      </div>
+      </section>
 
-      {visibleFacts.length > 0 && (
-        <dl
-          data-testid={EVENT_HEADER_TEST_IDS.facts}
-          className={getEventHeaderFactsClassName(visibleFacts.length)}
-        >
-          {visibleFacts.map((fact: EventStatusFact, index: number) => {
-            return (
-              <div
-                key={`${fact.label}-${index}`}
-                className={
-                  fact.isEditableInPlace
-                    ? `${EVENT_HEADER_FACT_CLASS_NAME} ${EVENT_HEADER_EDITABLE_FACT_CLASS_NAME}`
-                    : EVENT_HEADER_FACT_CLASS_NAME
-                }
-              >
-                <dt className={EVENT_HEADER_FACT_LABEL_CLASS_NAME}>
-                  {fact.icon && (
-                    <Icon
-                      icon={fact.icon}
-                      className={EVENT_HEADER_FACT_LABEL_ICON_CLASS_NAME}
-                    />
-                  )}
-                  {fact.isLabelTyped ? (
-                    <IsolatedLine
-                      as="span"
-                      text={translateLabel(fact.label)}
-                      className={EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME}
-                    />
-                  ) : (
-                    <span className={EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME}>
-                      {translateLabel(fact.label)}
-                    </span>
-                  )}
-                  {/*
-                   * The value can be changed right there: a pencil after the
-                   * label while its control is pointed at, focused or open.
-                   */}
-                  {fact.isEditableInPlace && (
-                    <span
-                      aria-hidden="true"
-                      data-testid="event-header-fact-edit-hint"
-                      className="inline-flex"
-                    >
-                      <Icon
-                        icon={IconProp.Pencil}
-                        className={EVENT_HEADER_FACT_EDIT_HINT_CLASS_NAME}
-                      />
-                    </span>
-                  )}
-                </dt>
-                <dd className={EVENT_HEADER_FACT_VALUE_CLASS_NAME}>
-                  {fact.value}
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
-      )}
-
-      {props.headerNotice && (
-        <div
-          className={EVENT_HEADER_NOTICE_CLASS_NAMES[noticeTone]}
-          data-testid={EVENT_HEADER_TEST_IDS.notice}
-          data-tone={noticeTone}
-        >
-          {props.headerNotice}
-        </div>
-      )}
-    </section>
+      <EventStickyCommandBar
+        isVisible={isStickyBarVisible}
+        identifier={props.identifier}
+        title={props.title}
+        currentState={currentState}
+        stateList={props.stateList}
+        severity={props.severity}
+        durationStartsAt={props.durationStartsAt}
+        durationEndsAt={props.durationEndsAt}
+        stateActions={stateActions}
+        secondaryActions={secondaryActions}
+        onActionClick={props.onActionClick}
+        isDisabled={props.isDisabled}
+        stateChangeLockReason={stateChangeLockReason}
+      />
+    </>
   );
 };
 

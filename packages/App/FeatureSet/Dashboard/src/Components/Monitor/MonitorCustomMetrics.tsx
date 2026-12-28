@@ -126,6 +126,11 @@ const MonitorCustomMetrics: FunctionComponent<ComponentProps> = (
                 },
                 aggegationType: AggregationType.Avg,
               },
+              /*
+               * Each series' whole map on purpose (#12507): a custom metric carries
+               * whatever attributes the monitor's script gave it, and each distinct
+               * set is a line of its own.
+               */
               groupBy: {
                 attributes: true,
               },

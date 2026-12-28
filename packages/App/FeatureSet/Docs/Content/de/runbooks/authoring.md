@@ -29,11 +29,11 @@ Klicken Sie auf **Runbook erstellen**, geben Sie einen **Name** und optional ein
 
 ### Schritte hinzufügen
 
-Unter **Ihr Runbook beginnen** wählen Sie den Typ des ersten Schritts; unter dem letzten Schritt bietet **Weiteren Schritt hinzufügen** dieselben sieben Typen an. Jeder Schritt öffnet sich mit seinem **Titel** und dem, was sein Typ braucht; der Rest, etwa seine **Beschreibung** und die Timeouts, ist unter **Weitere Felder** eingeklappt. Sobald das Runbook einen Schritt hat, fügt **Schritt hinzufügen** oben auf der Karte einen Manual-Schritt hinzu.
+Unter **Ihr Runbook beginnen** wählen Sie den Typ des ersten Schritts. Sobald das Runbook einen Schritt hat, öffnet **Schritt hinzufügen** unter dem letzten Schritt dieselben sieben Typen, jeden mit dem, was er tut: Wählen Sie einen, um ihn am Ende hinzuzufügen. Jeder Schritt öffnet sich mit seinem **Titel** und dem, was sein Typ braucht; der Rest, etwa seine **Beschreibung** und die Timeouts, ist unter **Weitere Felder** eingeklappt.
 
 ### Die Schritte ordnen
 
-Schritte laufen **der Reihe nach**. Um die Reihenfolge zu ändern, ziehen Sie einen Schritt am Griff links in seiner Kopfzeile; mit der Tastatur fokussieren Sie den Griff, drücken die Leertaste, verschieben den Schritt mit den Pfeiltasten und drücken die Leertaste erneut.
+Schritte laufen **der Reihe nach**. Um die Reihenfolge zu ändern, verwenden Sie die Schaltflächen **Nach oben** und **Nach unten** in der Kopfzeile eines Schritts oder ziehen Sie einen Schritt am Griff links in seiner Kopfzeile; mit der Tastatur fokussieren Sie den Griff, drücken die Leertaste, verschieben den Schritt mit den Pfeiltasten und drücken die Leertaste erneut.
 
 ### Die Schritte speichern
 
@@ -74,7 +74,7 @@ Nutzen Sie ihn für das, was nur ein Mensch prüfen oder tun kann: „Bestätige
 
 ### JavaScript
 
-Ein JavaScript-Snippet, das in einer `isolated-vm`-Sandbox auf einem [Runbook-Agent](/docs/runbooks/agents) läuft, nicht auf dem OneUptime Worker: auf einem Ihrer eigenen, oder auf einem [globalen Runner](/docs/runbooks/agents#globale-runner), wenn der Schritt keinen wählt.
+Ein JavaScript-Snippet, das in der JavaScript-Sandbox auf einem [Runbook-Agent](/docs/runbooks/agents) läuft, nicht auf dem OneUptime Worker: auf einem Ihrer eigenen, oder auf einem [globalen Runner](/docs/runbooks/agents#globale-runner), wenn der Schritt keinen wählt.
 
 | Feld | Was es tut | Standard |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ Ein Server mit einem Zertifikat, das er selbst signiert hat oder das Ihre eigene
 Wenn viele Schritte Dienste aufrufen, die Ihre eigene CA signiert hat, legen Sie deren Zertifikat in einer [Runbook-Variablen](/docs/runbooks/variables) ab und schreiben Sie nur `{{global.variables.INTERNAL_CA}}` in **CA-Zertifikat**. Der Schritt liest die Variable bei jedem Lauf, sodass Sie bei einem Wechsel der CA nur die Variable einmal ändern. Eine einfache Variable genügt, denn ein Zertifikat ist kein Geheimnis; eine geheime funktioniert ebenso und wird in dem, was der Schritt erfasst, verborgen. Eine Variable, die es nicht gibt oder die kein Zertifikat enthält, lässt den Schritt fehlschlagen, bevor etwas gesendet wird, und der Fehler nennt die Variable. Solange **Selbstsignierte Zertifikate zulassen** an ist, liest der Schritt die Variable nicht.
 
 > [!TIP]
-> Um stattdessen Ihrer eigenen CA für alle Anfragen auf einmal zu vertrauen, Monitore eingeschlossen, setzt eine selbst gehostete Installation `NODE_EXTRA_CA_CERTS` auf ihren Containern.
+> Um stattdessen Ihrer eigenen CA für alle Anfragen auf einmal zu vertrauen, Monitore eingeschlossen, setzt eine selbst gehostete Installation `TRUSTED_CA_CERTIFICATES_FILE` mit Docker Compose oder `ssl.trustedCaBundle` auf Kubernetes. Siehe [Ihrer eigenen Zertifizierungsstelle vertrauen](/docs/self-hosted/private-network-access#ihrer-eigenen-zertifizierungsstelle-vertrauen).
 
 Über die API und Terraform ist der Schalter `allowSelfSignedCertificates` in der Konfiguration des Schritts, `true` oder `false`, und das CA-Zertifikat ihr `caCertificate`: das PEM als Text oder ein einzelner Variablenverweis. Ein Speichern wird abgelehnt, wenn `caCertificate` keines von beiden ist oder einen privaten Schlüssel enthält.
 
@@ -144,7 +144,7 @@ Ein Bash-Skript, ausgeführt mit `bash -c <script>` auf einem [Runbook-Agent](/d
 | **Ausführungs-Timeout** | Wie lange der Runner das Skript laufen lässt, bevor er es mit `SIGKILL` beendet. Erhöhen Sie ihn für Schritte, die zu Recht Minuten dauern. | 30 Sekunden |
 | **Übernahme-Timeout** | Wie lange der Worker darauf wartet, dass der Runner den Job übernimmt. | 2 Minuten |
 
-Das Skript läuft im Container des Runners, mit den Werkzeugen, die sein Image mitbringt, etwa `curl`, `wget` und dem `ssh`-Client, und mit dem Netzzugang des Hosts, auf dem es läuft. Zum Beispiel, um einen Dienst zu prüfen, den nur Ihr Netz erreicht:
+Das Skript läuft im Container des Runners, mit dem Netzzugang des Hosts, auf dem es läuft. Zum Beispiel, um einen Dienst zu prüfen, den nur Ihr Netz erreicht:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Ein Schritt läuft als Benutzer `node` (UID 1000) des Images, dessen Home-Verzeichnis `/home/node` ist: Binden Sie die Schlüssel und die Kubeconfig, die Ihre Schritte verwenden, unter `/home/node/.ssh` und `/home/node/.kube` ein, für diesen Benutzer lesbar. Das Image hat die grundlegenden Befehle von Debian sowie `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` und `xz`.
 
 Ist der gewählte Runner offline, wenn der Lauf diesen Schritt erreicht, wartet der Schritt bis zum **Übernahme-Timeout** (standardmäßig 2 Minuten) und schlägt dann wegen Zeitüberschreitung fehl. Fügen Sie unter **Runbooks → Runbook-Agents** einen Agenten hinzu, bevor Sie sich auf einen Bash-Schritt verlassen.
 
@@ -220,6 +222,8 @@ Lassen Sie die KI mitten im Lauf etwas analysieren, zusammenfassen oder entschei
 | **Auslöserkontext einbeziehen** | Ist es an, sieht die KI, was den Lauf gestartet hat: den verknüpften Vorfall, die Warnung oder das Wartungsereignis (Beschreibung, Schweregrad, aktueller Zustand, betroffene Monitore, Grundursache, Zustandsverlauf und öffentliche Notizen) oder wer das Runbook von Hand gestartet hat. |
 
 Damit ein Mensch eingebunden bleibt, schalten Sie **Genehmigung erforderlich** an dem Schritt nach einem KI-Schritt ein: Die KI analysiert, eine reagierende Person liest ihre Antwort, und der behebende Schritt läuft erst, wenn sie ihn genehmigt.
+
+Wenn für das Projekt [Externe MCP-Server](/docs/ai/external-mcp-servers) aktiviert sind, kann ein KI-Schritt während des Laufs deren nur lesende Werkzeuge auflisten und aufrufen – sowohl Werkzeuge, die der Server als nur lesend kennzeichnet, als auch solche, die ein Projektadministrator als nur lesend markiert hat. Werkzeuge, die etwas ändern können, werden in einem KI-Schritt nie aufgerufen, weil es keine Genehmigungskarte pro Aufruf gibt; legen Sie Änderungen in einen späteren Schritt mit eingeschaltetem **Genehmigung erforderlich**, oder genehmigen Sie sie in KI fragen.
 
 **Was die KI nie sieht.** Die Antwort eines KI-Schritts wird als Schrittausgabe auf der Ausführung gespeichert, und Ausführungen kann jeder mit Leseberechtigung für Runbooks lesen, ein größerer Kreis als beim Vorfall. Deshalb lässt der Auslöserkontext **private interne Notizen** und **Kanalnachrichten aus Slack und Microsoft Teams** weg. Die Ausgabe früherer Schritte wird nach Geheimnissen (Tokens, Schlüssel, Anmeldedaten) durchsucht, die geschwärzt werden, bevor sie an das Modell geht. Eingebettete Bilder und lange kodierte Daten, etwa ein Screenshot in der Beschreibung eines Vorfalls, werden ebenfalls weggelassen, mit einem kurzen Hinweis an ihrer Stelle.
 

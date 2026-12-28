@@ -110,7 +110,7 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: () => {
+      get: () => {
         return Promise.resolve(
           new HTTPResponse<JSONObject>(200, mockResponse, {}),
         );

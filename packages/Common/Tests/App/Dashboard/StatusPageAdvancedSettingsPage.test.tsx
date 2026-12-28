@@ -19,17 +19,25 @@ import React, { ReactElement } from "react";
 
 /*
  * A status page's Advanced -> Advanced Settings page, wired: the one "What
- * your status page shows" card for this page, then its JSON export, then
- * Archive, last. It used to be six cards with an Edit dialog each before the
- * Archive card, and the JSON export lived on a page no menu linked to. Two
- * more cards with an Edit dialog - Overall Uptime Percent and Downtime
- * Monitor Statuses, from Branding's Overview Page screen - sat under the
- * card until they became rows of its uptime row, where the number of days
- * the uptime covers already was.
+ * your status page shows" card for this page, then the forms it attaches,
+ * then its JSON export, then Archive, last. It used to be six cards with an
+ * Edit dialog each before the Archive card, and the JSON export lived on a
+ * page no menu linked to. Two more cards with an Edit dialog - Overall
+ * Uptime Percent and Downtime Monitor Statuses, from Branding's Overview Page
+ * screen - sat under the card until they became rows of its uptime row,
+ * where the number of days the uptime covers already was.
  *
  * The cards are recorded rather than drawn (each has a suite of its own);
  * what matters here is what the page hands them, in what order, and that
  * nothing else is on it.
+ *
+ * The Forms card (#13478) sits right under what the page shows: the forms
+ * attached to the status page, so its visitors can submit requests and
+ * follow them up in the Requests tab the page shows once one is attached.
+ * It came in drawn, and the page sent its reads here - the status page and
+ * the project's forms - which Tests/jest.setup.ts refuses. Its own suite
+ * (StatusPageFormsCard.test.tsx) draws it over stand-ins for those reads;
+ * here it is recorded like the rest, so the page sends nothing.
  *
  * Hiding the Powered by OneUptime line - an Enterprise feature few pages
  * use - waits folded under More settings, between what the page shows and
@@ -73,6 +81,14 @@ jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageDisplaySettingsCard",
   () => {
     return { __esModule: true, default: mockRecorder("display-settings") };
+  },
+);
+
+// The forms the status page attaches (#13478), right under what it shows.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageFormsCard",
+  () => {
+    return { __esModule: true, default: mockRecorder("forms") };
   },
 );
 
@@ -163,7 +179,13 @@ function propsOf(name: string): Record<string, unknown> {
 }
 
 describe("Advanced Settings", () => {
-  test("is what the page shows, the Powered by line, its export, then Archive, in that order", async () => {
+  /*
+   * The forms come right after what the page shows: attaching one adds to
+   * the page its visitors see (a Requests tab), as the card above does, so
+   * it comes before the folded Powered by line and what is done to the page
+   * as a whole.
+   */
+  test("is what the page shows, the forms its visitors submit requests through, the Powered by line, its export, then Archive, in that order", async () => {
     await renderPage();
 
     expect(
@@ -172,7 +194,7 @@ describe("Advanced Settings", () => {
         .map((element: HTMLElement): string | null => {
           return element.getAttribute("data-card");
         }),
-    ).toEqual(["display-settings", "powered-by", "export", "archive"]);
+    ).toEqual(["display-settings", "forms", "powered-by", "export", "archive"]);
   });
 
   test("the What your status page shows card is for this status page", async () => {
@@ -181,6 +203,14 @@ describe("Advanced Settings", () => {
     expect(
       (propsOf("display-settings")["statusPageId"] as ObjectID).toString(),
     ).toBe(STATUS_PAGE_ID);
+  });
+
+  test("the Forms card, under it, attaches forms to this status page", async () => {
+    await renderPage();
+
+    expect((propsOf("forms")["statusPageId"] as ObjectID).toString()).toBe(
+      STATUS_PAGE_ID,
+    );
   });
 
   test("the Powered by OneUptime card, under it, is for this status page", async () => {
@@ -289,7 +319,7 @@ describe("the Powered by OneUptime line, under More settings", () => {
     window.history.replaceState(null, "", "#");
   });
 
-  test("holds the Powered by card alone: what the page shows, the export and Archive stay outside", async () => {
+  test("holds the Powered by card alone: what the page shows, its forms, the export and Archive stay outside", async () => {
     await renderPage();
 
     expect(cardsIn(fold())).toEqual(["powered-by"]);

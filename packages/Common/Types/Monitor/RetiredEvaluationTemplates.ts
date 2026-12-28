@@ -90,5 +90,9 @@ export const RETIRED_EVALUATION_TEMPLATES: ReadonlyMap<string, string> =
 export const currentEvaluationTemplate: (template: string) => string = (
   template: string,
 ): string => {
+  if (typeof template !== "string") {
+    return "";
+  }
+
   return RETIRED_EVALUATION_TEMPLATES.get(template) ?? template;
 };

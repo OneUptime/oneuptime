@@ -53,6 +53,8 @@ flowchart TB
 
 Un `key:value` semplice la cui chiave non è un campo noto viene trattato come attributo, quindi `k8s.pod:api-0` e `@k8s.pod:api-0` significano la stessa cosa. Il prefisso `@` significa sempre «cerca negli attributi», con un'eccezione: nell'explorer delle eccezioni, `@type:`, `@service:`, `@env:` e `@class:` filtrano comunque quei campi.
 
+Un attributo che la riga non ha di suo viene letto dalla sua risorsa, dove OpenTelemetry mette `service.name` e `host.name`. Quindi `@service.name:checkout` e `@resource.service.name:checkout` trovano entrambi ciò che ha inviato il servizio `checkout`.
+
 Un testo che contiene per caso i due punti resta testo: `https://example.com` e `12:30` vengono cercati come parole, non letti come filtri.
 
 ## Corrispondenza dei valori
@@ -197,6 +199,7 @@ I chip fanno parte della vista salvata e dell'URL della pagina, quindi un filtro
 - I confronti numerici funzionano su valori di attributo memorizzati come testo; un valore che non è un numero non soddisfa mai un confronto.
 - Su log e tracce, un valore esatto, come `@http.route:/orders`, `@k:(a OR b)` o un valore su cui fate clic nella barra laterale delle faccette, viene cercato in un indice, quindi la ricerca di un valore che hanno poche righe resta veloce anche su intervalli di tempo lunghi. Caratteri jolly, «contiene», esclusioni e confronti leggono ogni riga di log o span dell'intervallo: quando una di queste ricerche è lenta, aggiungete un valore esatto o scegliete un intervallo più breve.
 - Una ricerca che dura più di 45 secondi viene interrotta. L'explorer lo segnala dove sarebbero i risultati, lascia la ricerca e i filtri come erano e offre **Riprova**; il grafico e i conteggi dei filtri lo segnalano al proprio posto quando esauriscono il tempo. Per portarla a termine, scegliete un intervallo più breve o aggiungete un valore esatto.
+- Quando corrispondono più di 10.000 span, la barra laterale delle faccette conta i tipi, i nomi e gli attributi nei 10.000 più recenti e lo segnala lì. I servizi e le altre risorse, gli stati, i tipi di span e le eccezioni sono contati in tutti gli span dell'intervallo.
 - Appena digitate `@key:` e vi fermate, la casella di ricerca suggerisce valori di quell'attributo presi dall'intervallo mostrato. I suggerimenti vengono da un campione di quell'intervallo, quindi un valore usato di rado può mancare: digitatelo e premete Invio.
 
 ## Passaggi successivi

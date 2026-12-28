@@ -24,7 +24,7 @@ import * as React from "react";
  * captioned so, and opened in the explorer with it. These pin the contract
  * every host relies on: the list without it is unchanged, a name it does
  * not know is averaged as before, a host's own row value still wins, and an
- * entity-scoped list - which aggregates by its own path - honours it too.
+ * entity-scoped list - read under its entity's scope - honours it too.
  * A row read as a total shows only its whole intervals (getMetricRowPoints).
  */
 

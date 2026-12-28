@@ -36,7 +36,7 @@ En politik tilkalder ingen, før noget kører den. Hver hændelse, advarsel og e
 | --- | --- | --- |
 | Selve posten | Feltet **Vagtpolitik**, når en hændelse eller advarsel oprettes, en hændelsesskabelon eller den sammenfoldede del **Vagt** i en monitor kriterier | [Opret en hændelse](/docs/incidents/declaring-incidents) |
 | Vagtregler | **Hændelser → Regler → Vagtregler** og **Advarsler → Regler → Vagtregler** tilføjer politikkerne fra hver regel, der matcher | [Vagtregler for hændelser](/docs/incidents/settings#vagtregler-for-hændelser) |
-| Grupperingsregler | En grupperingsregel kører sine politikker, når den åbner en episode | [Advarselsepisoder og grupperingsregler](/docs/alerts/episodes) |
+| Grupperingsregler | En grupperingsregel kører sine politikker, når den åbner eller genåbner en episode | [Advarselsepisoder og grupperingsregler](/docs/alerts/episodes) |
 | Manuelt | **Udfør vagtpolitik**, i menuen **Handlinger** i et feed, eller på en besked i Slack eller Microsoft Teams | [Hændelsens feed](/docs/incidents/notes-owners-and-feed#hændelsens-feed) |
 | Chat og arbejdsgange | `/oneuptime page` i Slack eller Microsoft Teams, og en arbejdsgangs trin **Page an On-Call Policy** | [Paging](/docs/workflows/components#paging) |
 
@@ -55,7 +55,7 @@ En politik, som flere regler tilføjer, kører én gang. En alvorlighed kører a
 
 **Grundlæggende** er åben; de andre sektioner starter foldet sammen, indtil du klikker på dem.
 
-- **Oversigt** viser **Detaljer om vagtpolitik** og derefter **Politikken i overblik**: hvor mange niveauer og modtagere politikken har, hvor lang tid der går til dens sidste niveau, og hvor ofte den gentages. **Modtagernes parathed** siger, om alle, den kan tilkalde, kan nås nu, og **Vagtpolitikkens feed** viser, hvad der er ændret: personer, teams og vagtplaner, der er tilføjet eller fjernet, tilsidesættelser og overdragelser samt en vagtregel, der tilkalder den på andre tidspunkter, siden en opgradering af OneUptime flyttede reglens arbejdstid over på de dage, den nævner. Dens regler for Slack, Microsoft Teams og Mattermost slår dem op i dine kanaler, et vagtskifte i én linje: se [Vagtbeskeder](/docs/workspace-connections/slack#vagtbeskeder).
+- **Oversigt** viser **Detaljer om vagtpolitik** og derefter **Politikken i overblik**: hvor mange niveauer og modtagere politikken har, hvor lang tid der går til dens sidste niveau, og hvor ofte den gentages. **Modtagernes parathed** siger, om alle, den kan tilkalde, kan nås nu, og **Vagtpolitikkens feed** viser, hvad der er ændret: personer, teams og vagtplaner, der er tilføjet eller fjernet, tilsidesættelser og overdragelser samt en vagtregel, der tilkalder den på andre tidspunkter, siden en opgradering af OneUptime flyttede reglens arbejdstid over på de dage, den nævner. Dens regler for Slack, Microsoft Teams, Mattermost og Matrix slår dem op i dine kanaler, et vagtskifte i én linje: se [Vagtbeskeder](/docs/workspace-connections/slack#vagtbeskeder).
 - **Ejere** er de personer og teams, der er ansvarlige for politikken. Når et tilkald fra den ikke finder en regel for nogen eller ikke kan leveres, får de en e-mail; en politik uden ejere sender i stedet en e-mail til Projektejere.
 - **Notifikationslogs** viser hver besked, politikken har sendt, med en fane pr. kanal.
 - **Brugertilsidesættelser** dækker kun for folk i denne politik. Se [Brugertilsidesættelser](/docs/on-call/user-overrides).
@@ -93,7 +93,7 @@ En hændelses **Hændelsesroller** viser, hvem der arbejder på den. En politik 
 
 Alle, som politikken derefter tilkalder om en hændelse eller en hændelsesepisode, får den rolle i den, på hvert niveau og hver gang den tilkalder igen, så længe de er medlem af projektet. Den, den tilkalder som observatør, får den ikke. Den, der allerede har rollen, beholder den uændret, og en rolle til kun én person, såsom **Hændelsesleder**, går til den første, der tilkaldes, så længe ingen har den. Hændelsens feed nævner den politik, der tilføjede dem, og de får ingen særskilt besked om rollen: deres tilkald har allerede fortalt dem om hændelsen.
 
-Sådan vises den, der har vagt i det team, der ejer en tjeneste, på tjenestens hændelser. Opret en rolle som "Tjenesteejer" under **Hændelser → Indstillinger → Hændelsesroller**, vælg den i den politik, der tilkalder betalingsteamet, og lad betalingsmonitorerne køre den politik, fra deres kriterier eller en vagtregel. Den, der har vagt for betalinger, står så som hændelsens "Tjenesteejer", og den, der først ændrer dens status ved at bekræfte den, bliver stadig dens **Hændelsesleder**, også når en politik gav vedkommende en anden rolle, da den tilkaldte.
+Sådan vises den, der har vagt i det team, der ejer en tjeneste, på tjenestens hændelser. Opret en rolle som "Tjenesteejer" under **Hændelser → Indstillinger → Felter og arbejdsgang → Hændelsesroller**, vælg den i den politik, der tilkalder betalingsteamet, og lad betalingsmonitorerne køre den politik, fra deres kriterier eller en vagtregel. Den, der har vagt for betalinger, står så som hændelsens "Tjenesteejer", og den, der først ændrer dens status ved at bekræfte den, bliver stadig dens **Hændelsesleder**, også når en politik gav vedkommende en anden rolle, da den tilkaldte.
 
 Kortets række **Rolle for dem, den tilkalder** viser, hvilken rolle politikken giver, og **Yderligere indstillinger** nævner den, mens den er foldet sammen. Arkivering af rollen forhindrer ikke politikken i at give den, og rollens arkiveringsdialog tæller politikken med blandt det, der bruger den: vælg **Ingen rolle** for at stoppe. Sletning af rollen sætter politikken tilbage til **Ingen rolle**.
 
@@ -113,7 +113,7 @@ En politik, der er startet manuelt, er en, der er startet med **Udfør vagtpolit
 
 ## Test en politik
 
-**Test denne politik**, i en politiks eskaleringsregler, kalder dens første niveau som en test, uden en hændelse bag: der står TEST i hver besked, og ingen statusside, abonnent eller kanal får besked. Slå **Gå gennem hvert eskaleringsniveau** til for at kalde hvert niveau efter tur, højst 2 minutter fra hinanden, indtil nogen kvitterer. Før noget sendes, viser dialogen, hvem testen kalder og hvordan, og hvad den koster på OneUptime Cloud.
+**Test denne politik**, i en politiks eskaleringsregler, kalder dens første niveau som en test, uden en hændelse bag: der står TEST i hver besked, og ingen statusside, abonnent eller kanal får besked. Slå **Gå gennem hvert eskaleringsniveau** til for at kalde hvert niveau efter tur, højst 2 minutter fra hinanden, indtil nogen kvitterer. Under **Alvorlighed** vælger du, hvad testen står for: en hændelse, en hændelsesepisode, en advarsel eller en advarselsepisode med en af dens alvorsgrader. Den når hver person, som deres **Sådan når man mig** siger for det. Før noget sendes, viser dialogen, hvem testen kalder og hvordan, og hvad den koster på OneUptime Cloud.
 
 **Send testkald** forbliver slået fra, så længe testen ikke ville nå nogen: alle, den kalder, har fravalgt alvorligheden, har ingen regel for den og intet at falde tilbage på, eller har kun metoder, der ikke er bekræftet eller er slået fra i projektet. En linje under listen siger hvorfor. Kan kun et senere niveau nås, tilbyder linjen **Gå gennem hvert eskaleringsniveau** med ét klik.
 
@@ -121,7 +121,7 @@ Den, der kaldes, kvitterer for testen fra enhver af dens beskeder: linket i en e
 
 ### Hold en beredskabsøvelse for en monitor
 
-**Hold en beredskabsøvelse**, på kortet **Når den går ned** for en monitor, øver en af dens fejl: en hændelse eller advarsel, som et af dens kriterier åbner, eller den hændelse, som en hændelsesregel for advarsler opretter ud fra sådan en advarsel. Den tester hver vagtpolitik, som den fejl ville kalde, hver som **Test denne politik** tester den, og intet offentligt sker: der oprettes ingen hændelse eller advarsel, og ingen statusside, abonnent eller kanal får besked. Før noget sendes, nævner dialogen fejlen, hver politik og hvem den politik kalder nu. For en oprettet hændelse nævner den også reglen, og hvor længe advarslen først står åben: øvelsen tester hændelsens politikker med det samme, uden den ventetid.
+**Hold en beredskabsøvelse**, på kortet **Når den går ned** for en monitor, øver en af dens fejl: en hændelse eller advarsel, som et af dens kriterier åbner, eller den hændelse, som en hændelsesregel for advarsler opretter ud fra sådan en advarsel. Den tester hver vagtpolitik, som den fejl ville kalde, hver som **Test denne politik** tester den, og intet offentligt sker: der oprettes ingen hændelse eller advarsel, og ingen statusside, abonnent eller kanal får besked. Når en grupperingsregel åbner en episode for den hændelse eller advarsel, testes episodens politikker også. En politik, som kun episoden kalder, følger det, hver persons **Sådan når man mig** siger for episoder, og det siger dialogen. Før noget sendes, nævner dialogen fejlen, hver politik og hvem den politik kalder nu. For en oprettet hændelse nævner den også reglen, og hvor længe advarslen først står åben: øvelsen tester hændelsens politikker med det samme, uden den ventetid.
 
 En øvelse kalder hver politiks første niveau. Under **Flere felter** kan du slå **Gå gennem hvert eskaleringsniveau** til for at kalde hver politiks niveauer efter tur, højst 2 minutter fra hinanden, indtil nogen kvitterer: dialogen viser så hvert niveau, hver politik når, og hvad gennemgangen højst koster. Når ingen på de første niveauer kan nås, men et senere niveau kan, tilbyder linjen under listen **Gå gennem hvert eskaleringsniveau** med ét klik.
 
@@ -147,12 +147,12 @@ flowchart TB
 
 | Status | Hvad den betyder |
 | --- | --- |
-| **Venter** | En vagtregel sat til **Kun i arbejdstiden** lader kørslen vente, til arbejdstiden begynder: den siger, hvornår tilkaldelsen starter, og tilkalder ingen indtil da. Den slutter uden at tilkalde, hvis hændelsen eller advarslen bliver bekræftet eller løst først. Den begynder at tilkalde straks, hvis hændelsen eller advarslen ændrer sig og nu matcher en vagtregel, der tilkalder med det samme. |
+| **Venter** | En vagtregel sat til **Kun i arbejdstiden** lader kørslen vente, til arbejdstiden begynder: den siger, hvornår tilkaldelsen starter, og tilkalder ingen indtil da. Den slutter uden at tilkalde, hvis hændelsen eller advarslen bliver bekræftet eller løst først. Den begynder at tilkalde straks, hvis hændelsen eller advarslen ændrer sig og nu matcher en vagtregel, der tilkalder med det samme. En kørsel, der er gået gennem alle eskaleringsregler uden at nå nogen, mens en vagtplan, den tilkalder via, var uden for vagttid, venter også, til vagtplanens [vagttider](/docs/on-call/schedules#vagttider) begynder, og tilkalder så igen fra den første regel. |
 | **Planlagt**, **Startet** | Kørslen sættes op. En, der stadig står her efter 5 minutter, blev ikke færdig med at starte: den går videre til **Udføres** og tilkalder derfra, hvor starten stoppede. Et direkte tilkald eller et testtilkald, der stadig står her, stoppes som **Fejl**. |
 | **Udføres** | Kørslen tilkalder. OneUptime fører den et skridt videre hvert minut. Et skridt, der fejler et øjeblik, for eksempel fordi databasen ikke kunne nås, prøves igen et minut senere, så 2 og 4 minutter senere, og derefter hvert 5. minut. |
 | **Udførelse fuldført** | Nogen kvitterede, hændelsen eller advarslen blev løst, alle regler og gentagelser blev brugt, eller politikken blev arkiveret. |
 | **Udførelse fuldført - ingen underrettet** | Kørslen gik gennem alle regler og tilkaldte ingen: som regel en vagtplan, hvor ingen har vagt, eller et niveau uden modtagere. |
-| **Fejl** | Kørslen mislykkedes: et skridt fejlede på en måde, som et nyt forsøg ikke kan rette, for eksempel en slettet eskaleringsregel, eller fejlede 10 forsøg i træk over omkring 37 minutter. **Vis statusbesked** siger hvorfor. |
+| **Fejl** | Kørslen mislykkedes: et skridt fejlede 10 forsøg i træk over omkring 37 minutter, uanset årsagen. **Vis statusbesked** siger hvorfor. En slettet eskaleringsregel afslutter ikke kørslen: den næste regel tilkalder. |
 
 Du finder udførelseslogs tre steder:
 
@@ -160,13 +160,15 @@ Du finder udførelseslogs tre steder:
 - under **Vagt → Avanceret → Udførelseslogs**, for alle politikker, hvor direkte tilkald fra arbejdsgange og chat står som **Direkte tilkald**;
 - på en hændelses eller en advarsels side **Vagtudførelser**.
 
-Hver række viser, hvad der startede kørslen, hvornår, dens **Status** og hvem der kvitterede. **Vis tidslinje** åbner dens **Tidslinje for udførelsen**: hver eskaleringsregel, hvem den tilkaldte, via hvilken vagtplan, og hvordan hvert tilkald endte. **Notificeret via** viser, hvordan hvert tilkald nåede frem til personen: telefonopkald, SMS, e-mail, push-notifikation og så videre. En vagtplan, hvor ingen har vagt, viser **Ingen havde vagt** i stedet for en person. Et niveau, der ikke tilkaldte nogen, siger hvorfor, med **Gik videre med det samme** nedenunder: politikken ventede ikke på det. En person, som en anden politik eller et direkte tilkald allerede tilkaldte, viser **Allerede kaldt**: se [Når flere politikker tilkalder](#når-flere-politikker-tilkalder). I OneUptime Cloud kræver udførelseslogs abonnementet **Growth**.
+Hver række viser, hvad der startede kørslen, hvornår, dens **Status** og hvem der kvitterede. **Vis tidslinje** åbner dens **Tidslinje for udførelsen**: hver eskaleringsregel, hvem den tilkaldte, via hvilken vagtplan, og hvordan hvert tilkald endte. **Notificeret via** viser, hvordan hvert tilkald nåede frem til personen: telefonopkald, SMS, e-mail, push-notifikation og så videre. En vagtplan, hvor ingen har vagt, viser **Ingen havde vagt** i stedet for en person. Et niveau, der ikke tilkaldte nogen, siger hvorfor, med **Gik videre med det samme** nedenunder: politikken ventede ikke på det. Det samme gør et niveau, hvor ingen af tilkaldene blev leveret, og som viser **Intet tilkald på dette niveau blev leveret**. En person, som en anden politik eller et direkte tilkald allerede tilkaldte, viser **Allerede kaldt**: se [Når flere politikker tilkalder](#når-flere-politikker-tilkalder). I OneUptime Cloud kræver udførelseslogs abonnementet **Growth**.
 
 ## Arkiver eller slet en politik
 
 Arkivering tager en politik ud af drift og beholder alt: åbn politikkens **Indstillinger**, og klik på **Arkiver** på dens arkiveringskort, eller vælg politikker i listen, og vælg **Arkiver**.
 
 - En arkiveret politik tilkalder ingen. Hændelser og advarsler, der bruger den, springer den over, og en kørsel, der stadig eskalerer, stopper ved sit næste skridt.
+- Ingen har vagt for den. De personer, den tilkaldte, får ingen beskeder om deres vagter for den, **Vagt → Parathed** udelader alle, som ingen anden politik tilkalder, og deres [vagttid](/docs/on-call/readiness#brugerens-vagttid) for den slutter. Det hele begynder igen, når den fjernes fra arkivet.
+- Regler, skabeloner, budgetter og monitorkriterier, der har den, beholder den. Den kan ikke føjes til andre, før den er fjernet fra arkivet.
 - Den forlader listen **Vagtpolitikker** og flytter til **Vagt → Avanceret → Arkiverede politikker**, hvor **Fjern fra arkivet** sætter den i drift igen. Den beholder sit navn: den, der opretter en ny politik med det navn, bliver bedt om i stedet at fjerne denne fra arkivet.
 
 **Slet politik**, under **Avanceret**, sletter politikken med dens eskaleringsregler og brugertilsidesættelser. Sletning fra listen spørger først og foreslår at arkivere i stedet.
@@ -209,6 +211,8 @@ OneUptime fører kørende politikker et skridt videre én gang i minuttet, så e
 
 :::details Det næste niveau blev tilkaldt med det samme uden at vente
 Niveauet før havde ingen at tilkalde: ingen modtagere, ingen med vagt i dets vagtplaner eller ingen, der kunne nås. Et niveau, der ikke tilkalder nogen, har ingen ventetid, så næste niveau tilkaldes, så snart politikken når det. **Vis tidslinje** viser, hvorfor det niveau ikke tilkaldte nogen.
+
+Eller hvert tilkald, niveauet før sendte, blev meldt ikke leveret, f.eks. en SMS, operatøren ikke kunne levere, og dets personer havde ikke mere at sende: ingen kunne se tilkaldet for at bekræfte det. Hændelsens eller advarslens feed siger det efter en linje for hvert tilkald, der fejlede, og **Hvem fik besked** på hændelsen eller advarslen siger, hvorfor hvert af dem fejlede. Se [Sådan tilkalder niveauerne folk](/docs/on-call/escalation-rules#sådan-tilkalder-niveauerne-folk).
 :::
 
 :::details En hændelse viser en politik, der ikke tilkaldte nogen

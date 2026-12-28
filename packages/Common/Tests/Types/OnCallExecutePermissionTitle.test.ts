@@ -1,8 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../Types/Permission";
+import Permission, { PermissionProps } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
+import PermissionDescriptions from "../../Types/PermissionDescriptions";
 import PermissionGate from "../../UI/Utils/PermissionGate";
 import { createTranslator } from "../../UI/Utils/TranslateTemplate";
 
@@ -34,7 +33,7 @@ describe("the permission to page an on-call policy", () => {
       ),
     ).toBe("Execute On-Call Policies");
     expect(
-      PermissionHelper.getDescription(
+      PermissionDescriptions.getDescription(
         Permission.CreateProjectOnCallDutyPolicyExecutionLog,
       ),
     ).toBe(

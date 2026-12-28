@@ -162,6 +162,7 @@ Hvert element i `monitor_steps` er én ting som skal sjekkes:
 | `monitor_destination` | string | Nettsted, API, Ping, IP, Port, SSL-sertifikat, NTP | URL-en, vertsnavnet eller IP-adressen som skal sjekkes. Krever `monitor_destination_type`. |
 | `monitor_destination_type` | string | de samme | `URL`, `Hostname` eller `IP`, etter hva monitortypen tar: en URL for nettsted-, API- og SSL-sertifikatmonitorer; et vertsnavn eller en IP-adresse for Ping-, IP-, Port- og NTP-monitorer. |
 | `port` | number | Port, NTP | TCP-porten som skal sjekkes, som `443`. For NTP UDP-porten tidsserveren svarer på: `123` når den ikke er angitt. |
+| `require_ldap_answer` | bool | Port | Krev et [LDAP-svar](/docs/monitor/port-monitor#katalogtjenere) når porten har godtatt tilkoblingen. |
 | `request_type` | string | Nettsted, API | HTTP-metoden: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` eller `PATCH`. Serveren bruker `GET` når den ikke er angitt. |
 | `request_headers` | map(string) | Nettsted, API | Headere som skal sendes: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | Forespørselens body, som tekst. |
@@ -380,7 +381,7 @@ criteria = [
 | Nettsted / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | Port | `Is Online`, `Response Time (in ms)` (dashbordets totale tilkoblingstid), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL-sertifikat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL-sertifikat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Supports Post-Quantum Key Exchange`, `Expires In Days`, `Expires In Hours` |
 | Innkommende forespørsel | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | Innkommende e-post | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | Server | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (med `disk_path`), `Server Process Name` |

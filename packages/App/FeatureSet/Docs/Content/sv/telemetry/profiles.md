@@ -241,11 +241,12 @@ Pyroscopes Java-agent laddar upp profiler i JFR-format, som OneUptime inte tar i
 
 ## Profiltyper som stöds
 
-En pprof kan deklarera flera sampeltyper; varje uppladdad profil lagras under en av dem: CPU-tid (`cpu` i nanosekunder) om den har det, annars faktisk tid, annars byte som används och därefter allokerade byte, annars den första typen den deklarerar. Alla typer lagras och kan visas; typerna nedan får egen gruppering, enheter och etiketter i OneUptime:
+En pprof kan deklarera flera sampeltyper; varje uppladdad profil lagras under en av dem: CPU-tid (`cpu` i nanosekunder) om den har det, annars faktisk tid, annars byte som används och därefter allokerade byte, annars den typ den anger som standard, annars den sista typen den deklarerar. Alla typer lagras och kan visas; typerna nedan får egen gruppering, enheter och etiketter i OneUptime:
 
 | Profiltyp | Visas som | Enhet |
 | --- | --- | --- |
-| `cpu`, `samples` | CPU-tid | nanosekunder |
+| `cpu` | CPU-tid | nanosekunder |
+| `samples` | CPU-tid | antal |
 | `wall` | Faktisk tid | nanosekunder |
 | `inuse_space`, `alloc_space`, `heap` | Minne (byte) | byte |
 | `inuse_objects`, `alloc_objects` | Minne (antal objekt) | antal |
@@ -312,7 +313,7 @@ Nativ kod som byggts utan symboler når profileraren bara som adresser, till exe
 
 Klicka på en funktion för att öppna dess panel: dess andel som **Egen**, **Totalt** och **Din kod**, **Vem anropar den** och **Vad den anropar**, en länk till dess fil och rad i ditt repository när ett är anslutet, och **Markera i flamdiagrammet**. För en funktion från ett bibliotek eller körtiden nämner panelen den funktion i din egen kod som anropar den, där en ändring kan göra den billigare. En länk under andelarna skapar ett larm för funktionens andel, över det den tar i dag: se [Profilövervakning](/docs/monitor/profiles-monitor).
 
-När en funktion i din egen kod tar minst 5 % av profilens tid eller minne, eller dess andel har vuxit med 3 enheter eller mer sedan tidsfönstret den jämförs med, erbjuder panelen **Åtgärda med AI**: OneUptime AI startar en uppgift i det repository som innehåller funktionen, med profilen som underlag, och öppnar en pull request som du granskar (se [Code](/docs/ai/ai-agent)). OneUptime AI läser också profiler i sina svar och undersökningar, så du kan fråga vilka funktioner som använder mest CPU-tid.
+När en funktion i din egen kod tar minst 5 % av profilens tid eller minne, eller dess andel har vuxit med 3 enheter eller mer sedan tidsfönstret den jämförs med, erbjuder panelen **Åtgärda med AI**: OneUptime AI startar en uppgift i det repository som innehåller funktionen, med profilen som underlag, och öppnar en pull request som du granskar (se [Code](/docs/ai/ai-agent)). Det kräver minst 100 samples i tidsfönstret, varav 20 av funktionen. OneUptime AI läser också profiler i sina svar och undersökningar, så du kan fråga vilka funktioner som använder mest CPU-tid.
 
 ### En enskild profil
 
@@ -336,22 +337,24 @@ Ett spårs sida länkar också till profileraren för spårets tjänst under de 
 
 ## Hitta och åtgärda långsam kod med AI
 
-Varje timme går OneUptime igenom varje tjänsts profiler efter din egen kod som tar en stor eller växande del av tjänstens tid, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som gör koden lättare. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Varje timme går OneUptime igenom varje tjänsts profiler efter din egen kod som tar en stor eller växande del av tjänstens tid, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd som håller i sig och öppnar en pull request som gör koden lättare när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 En funktion i din egen kod registreras när dess tjänst har skickat minst 500 samples den senaste timmen, funktionen minst 50 av dem, och:
 
 - den tar minst 10 % av tjänstens CPU-tid eller väggklocktid den senaste timmen, eller
 - dess andel har växt med 5 punkter eller mer sedan samma timme dagen före, till minst 5 %.
 
+Varje timme läser OneUptime upp till tio tjänster noggrant och registrerar högst två funktioner från varje. Har fler tjänster skickat tillräckligt många samples fortsätter de följande timmarna med dem som lästes för längst sedan, och en tjänst som ännu inte har lästs kommer först.
+
 ### Slå på det
 
-**Produkter → Profiler → AI → Inställningar** har reglaget **Hitta och åtgärda långsam kod**, som är på för nya projekt. När **Aktivera AI** är av hittas långsam kod fortfarande, men OneUptime AI gör ingenting med den. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
+**Produkter → Profiler → AI → Inställningar** har två reglage: **Hitta långsam kod**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Åtgärda långsam kod med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas långsam kod fortfarande, men OneUptime AI gör ingenting med den. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
-OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
+OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telemetri den åtgärdar tillsammans, en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt all långsam kod den hittar och öppnar en pull request för var och en. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI all långsam kod den hittar och öppnar en pull request för varje medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |
@@ -359,7 +362,7 @@ Utan regler undersöker OneUptime AI direkt all långsam kod den hittar och öpp
 | **Utreda** | **Direkt**, eller **Bara om fortfarande hittad efter en väntetid**: långsam kod som försvinner under väntetiden undersöks inte. |
 | **Åtgärd** | **Åtgärda inte**, **Fråga innan något åtgärdas** eller **Åtgärda utan att fråga**. Att fråga först lämnar pull requesten till en person: fyndet erbjuder **Åtgärda med AI**. |
 
-Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör.
+Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör. Regelns **AI-kontext** är [anteckningar om det den matchar](/docs/ai/ai-context#en-ai-regels-egna-anteckningar), som OneUptime AI läser efter projektets.
 
 ### Se vad den gjorde
 

@@ -69,6 +69,9 @@ Jamais retardé, et jamais décompté :
 | Santé de l'instance | Avertissements Postgres, Valkey et ClickHouse envoyés aux administrateurs de l'instance |
 | Abonnés des pages de statut | Chaque e-mail que votre page de statut envoie à vos propres abonnés |
 | Violations de SLA | Un incident dont vous êtes propriétaire qui dépasse son délai SLA de réponse ou de résolution |
+| Dossiers de sécurité | Un dossier Critique, une étape en attente de votre approbation, un objectif de réponse sur le point d'être manqué, ou manqué |
+| Approbation des notes publiques | Une note publique en attente de votre approbation |
+| Rapports de coûts cloud | Chaque rapport envoyé à vous ou à une équipe dont vous faites partie, avec son fichier |
 
 Seul l'e-mail est concerné. Les SMS, appels téléphoniques, notifications push, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost et webhooks sont distribués immédiatement, exactement comme avant — y compris pour les notifications dont l'e-mail a été retenu.
 
@@ -82,6 +85,8 @@ Seul l'e-mail est concerné. Les SMS, appels téléphoniques, notifications push
 | Délai ajouté à une notification retenue | Environ six minutes, au pire. |
 
 Le plafond horaire est appliqué par la base de données, pas par un minuteur, il tient donc même pendant une tempête qui dure des heures.
+
+Quand le serveur de messagerie n'accepte pas un e-mail de regroupement, rien n'est perdu : ses notifications restent en file et partent dans le regroupement suivant, cinq minutes plus tard, avec tout ce qui a été retenu depuis. OneUptime réessaie pendant une journée, ou pendant une heure quand le serveur de messagerie refuse l'e-mail lui-même.
 
 ## Désactiver le regroupement pour vous-même
 

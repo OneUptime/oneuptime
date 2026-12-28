@@ -230,6 +230,26 @@ export function parseEventTime(value: JSONValue): Date | null {
 }
 
 /*
+ * An event's time: the record's own, or - when the source gave none, or
+ * only one it moves as the record changes (`moves`: an UpdatedAt read
+ * because no CreatedAt was) - one a copy of the record stored before need
+ * not share: when OneUptime read it, for one it gave none. Its
+ * storedTimeRange says so (null: the copy can have any time), and the
+ * duplicate check looks for that record across everything the project
+ * keeps, rather than around a time no earlier read had.
+ */
+export function sourceTimeOrNow(
+  time: Date | null | undefined,
+  options?: { moves?: boolean | undefined } | undefined,
+): Pick<NormalizedSecurityEvent, "time" | "storedTimeRange"> {
+  if (!time || Number.isNaN(time.getTime())) {
+    return { time: new Date(), storedTimeRange: null };
+  }
+
+  return options?.moves ? { time, storedTimeRange: null } : { time };
+}
+
+/*
  * Build the deduplicated observables array from the entity fields a
  * normalizer extracted. Order is stable (users, hosts, ips, then extras)
  * so tests and content hashing are deterministic.

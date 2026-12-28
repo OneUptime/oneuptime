@@ -49,7 +49,6 @@ import {
   fetchInventoryPlacementOptions,
   parseInventoryPlacementOptions,
 } from "../../FeatureSet/Dashboard/src/Components/Inventory/InventoryPlacementApi";
-import { INVENTORY_PLACEMENT_OPTIONS_ROUTE } from "../../FeatureSet/BaseAPI/API/InventoryPlacementOptions";
 
 const postMock: jest.Mock = API.post as unknown as jest.Mock;
 const getCommonHeadersMock: jest.Mock =
@@ -84,7 +83,7 @@ describe("fetchInventoryPlacementOptions", () => {
     ).toEqual([{ value: "cluster-alpha", count: 10552 }]);
 
     expect(INVENTORY_PLACEMENT_OPTIONS_PATH).toBe(
-      INVENTORY_PLACEMENT_OPTIONS_ROUTE,
+      "/inventory-item/placement-options",
     );
     expect(postMock).toHaveBeenCalledTimes(1);
     const call: { url: URL; data: JSONObject; headers: Dictionary<string> } =

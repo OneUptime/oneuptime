@@ -1,0 +1,22 @@
+[package]
+name = "ou-delivery-ledger"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+futures.workspace = true
+ou-cache.workspace = true
+ou-runtime.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+fred.workspace = true
+ou-cache = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+uuid.workspace = true

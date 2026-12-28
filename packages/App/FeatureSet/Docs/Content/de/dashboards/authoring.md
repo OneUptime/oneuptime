@@ -37,13 +37,13 @@ Die Vorlagen, nach der Kategorie, unter der die Auswahl sie aufführt:
 
 | Kategorie | Vorlagen |
 | --- | --- |
-| Überwachung & APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Überwachung & APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Reaktion auf Vorfälle | Incident Dashboard, Alert Dashboard |
-| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Empfohlen** enthält Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard und Metrics Dashboard. Eine Vorlage ist ein Ausgangspunkt, keine Verknüpfung: Sobald das Dashboard erstellt ist, ändern Sie es nach Belieben. Später aktualisiert die Vorlage es nicht mehr.
 
-Jede Infrastrukturvorlage zeigt nur ihre eigene Art von Ressource, über den [Ressourcentyp](/docs/dashboards/variables#telemetry-attribute) ihrer Variablen: Ein Docker Swarm Dashboard in einem Projekt ohne Swarm bleibt leer und sagt das, statt die Container und Logs von allem anderen zu zeigen.
+Jede Infrastrukturvorlage zeigt nur ihre eigene Art von Ressource, über den [Ressourcentyp](/docs/dashboards/variables#telemetry-attribute) ihrer Variablen: Ein Docker Swarm Dashboard in einem Projekt ohne Swarm bleibt leer und sagt das, statt die Container und Logs von allem anderen zu zeigen. Die Ausnahme ist auf dem Active Directory Dashboard die Liste der Änderungen an Konten, Gruppen und Richtlinien: Sie zeigt die Sicherheitsereignisse Ihres ganzen Projekts.
 
 ## Bearbeiten und speichern
 
@@ -108,7 +108,7 @@ In der Ansicht legt die Zeitbereichsauswahl der Werkzeugleiste das Fenster fest,
 
 Listen von Vorfällen, Warnungen, Monitoren und Ressourcen zeigen ihren aktuellen Zustand, unabhängig vom Zeitbereich.
 
-Neben dem Zeitbereich liest das Menü der automatischen Aktualisierung jedes Widget alle 5 Sekunden, 10 Sekunden, 30 Sekunden, 1 Minute, 5 Minuten oder 15 Minuten neu, mit einem Countdown bis zur nächsten Aktualisierung. Lassen Sie sie aus, während Sie untersuchen, damit die Ansicht stillhält. Das Dashboard öffnet sich mit seiner standardmäßigen automatischen Aktualisierung: aus, es sei denn, jemand legt beim Bearbeiten eine andere fest.
+Neben dem Zeitbereich liest das Menü der automatischen Aktualisierung jedes Widget alle 5 Sekunden, 10 Sekunden, 30 Sekunden, 1 Minute, 5 Minuten oder 15 Minuten neu, mit einem Countdown bis zur nächsten Aktualisierung. Ein Widget, das aus dem sichtbaren Bereich gescrollt ist, wird neu gelesen, sobald Sie zu ihm zurückscrollen. Sind die Abfragen der letzten Aktualisierung bei der nächsten noch nicht alle zurück, etwa weil der Server langsam ist, überspringt das Dashboard diese Aktualisierung, statt alles zweimal abzufragen. Lassen Sie sie aus, während Sie untersuchen, damit die Ansicht stillhält. Das Dashboard öffnet sich mit seiner standardmäßigen automatischen Aktualisierung: aus, es sei denn, jemand legt beim Bearbeiten eine andere fest.
 
 Die Zeitbereichsauswahl, die Variablen und die automatische Aktualisierung erscheinen, sobald das Dashboard ein Widget hat.
 

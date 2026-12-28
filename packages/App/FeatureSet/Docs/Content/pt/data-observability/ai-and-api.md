@@ -41,11 +41,24 @@ Elas funcionam com um login somente leitura e respondem como a pessoa ou a chave
 | `POST /api/data-observability/pipelines/<pipeline ID>/circuit-breaker` | Como está o disjuntor de um pipeline, como a página **Disjuntor** dele mostra: quando ele foi consultado pela última vez, e desde quando e por que ele parou o pipeline | Uma chave de API |
 | `POST /api/data-observability/alerts/<alert ID>/lineage` | A linhagem de um alerta de dados, como a página dele a desenha, com o caminho até o alerta que o causou e até os alertas que ele causou, e para um alerta de uma verificação sobre uma única coluna, a `column` dele e as colunas que cada seta leva | Uma chave de API |
 | `POST /api/data-observability/lineage/expand` | As próximas tabelas que um cartão de um diagrama de linhagem não desenha, como selecionar o número dele as desenha: o cartão como `nodeId` com o seu `side`, e o que está desenhado como `focusNodeId`, `tables` e `dataDashboardIds` | Uma chave de API |
-| `POST /api/data-observability/lineage/map` | O mapa de linhagem do projeto, como a página **Mapa de linhagem** o desenha: os serviços, tabelas, pipelines e painéis que escrevem e leem os seus dados, e as setas entre eles, os vistos mais recentemente primeiro; envie `{ "dataStoreId": "<database ID>" }` ou `{ "search": "orders" }` para começar de um banco de dados ou de uma pesquisa em todo o projeto | Uma chave de API |
+| `POST /api/data-observability/lineage/map` | O mapa de linhagem do projeto, como a página **Mapa de linhagem** o desenha: os serviços, tabelas, pipelines e painéis que escrevem e leem os seus dados, os conjuntos de dados e fontes de dados do Power BI por trás de um relatório que não se baseia em nenhuma tabela observada, e as setas entre eles, os vistos mais recentemente primeiro; envie `{ "dataStoreId": "<database ID>" }` ou `{ "search": "orders" }` para começar de um banco de dados ou de uma pesquisa em todo o projeto; e cada ferramenta de BI cujos painéis não se baseiam em nenhuma tabela observada, com o motivo (`biToolsOffTables`) | Uma chave de API |
 | `POST /api/data-observability/checks/apply` | Faz as verificações do projeto corresponderem a um arquivo, como faz `oneuptime data-checks apply`, com `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | Uma chave de API |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | O selo "data as of" de um produto de dados | O próprio token do selo |
 
-Tabelas, verificações, reconciliações, pipelines, produtos de dados, conexões de BI e jobs de warehouse também são recursos comuns da [API](/docs/api-reference/api-reference), lidos e alterados com uma chave de API que tenha as permissões correspondentes, e do servidor MCP e dos workflows.
+Tabelas, verificações, reconciliações, pipelines, produtos de dados, conexões de BI e jobs de warehouse também são recursos comuns da [API](/docs/api-reference/api-reference), lidos e alterados com uma chave de API que tenha as permissões correspondentes, e do servidor MCP e dos workflows. Salvar ali uma verificação, uma reconciliação ou um produto de dados cria também o que faz parte dele, como ao salvar no painel: um monitor, as duas verificações de uma reconciliação, o SLO de um produto de dados, com as permissões de quem salva. Uma conexão do Power BI com **Alert on Failed Refreshes** ativado recebe o seu monitor da mesma forma. Se algo não puder ser criado, o registro é salvo mesmo assim: a resposta traz o motivo no cabeçalho `X-OneUptime-Write-Warning`, e um workflow o escreve no log.
+
+## Fluxos de trabalho
+
+**Verificação de dados**, **Pipeline**, **Produto de dados** e **Reconciliação** são gatilhos de fluxo de trabalho, cada um com **Ao criar**, **Ao atualizar**, **Ao criar ou atualizar** e **Ao excluir**. Escolha-os no painel **Adicionar gatilho**, em **Recursos do OneUptime**.
+
+- **Verificação de dados → Ao atualizar**, com **Integridade** em **Campos a observar**, roda quando uma verificação começa a falhar, não consegue mais ser executada ou volta a passar.
+- **Pipeline → Ao atualizar**, com **Estado da última execução** em **Campos a observar**, roda quando uma execução começa e quando termina. Observe **Disjuntor parado em** para saber que o disjuntor parou o pipeline, ou que o deixa rodar de novo.
+- **Produto de dados → Ao atualizar**, com **Status** em **Campos a observar**, roda quando um produto de dados está atrasado, ou volta a estar no prazo.
+- **Reconciliação → Ao atualizar**, com **Status** em **Campos a observar**, roda quando duas tabelas divergem, ou voltam a bater.
+
+O OneUptime examina os seus dados repetidamente. O que muda a cada execução inicia apenas um fluxo de trabalho que observa exatamente aquele campo: quando uma verificação rodou pela última vez, o que ela leu e como foi, o estado, o número, os horários e a duração das execuções de um pipeline, a idade dos dados de um produto de dados e quando isso foi verificado pela última vez, e os valores que uma reconciliação comparou. Um fluxo de trabalho sem **Campos a observar** roda para qualquer outra alteração, e quando uma execução de um pipeline falha depois de uma concluída, ou é concluída depois de uma que falhou.
+
+Veja [Gatilhos de fluxo de trabalho](/docs/workflows/triggers) para os campos que cada gatilho repassa.
 
 ## Métricas
 

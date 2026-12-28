@@ -45,6 +45,7 @@ docker run -d \
   --name oneuptime-docker-agent \
   --user 0:0 \
   --restart unless-stopped \
+  --memory 640m \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
@@ -66,7 +67,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 @tab Docker Compose
 将以下内容保存为主机上某个文件夹中的 `docker-compose.yml`。第二个服务是 [AI 代理](#ai-代理)：去掉它即可在不启用 AI 调查的情况下运行 Collector。
@@ -77,21 +78,31 @@ services:
     image: oneuptime/docker-agent:release
     container_name: oneuptime-docker-agent
     user: "0:0"
+    mem_limit: 640m
     restart: unless-stopped
+    depends_on:
+      oneuptime-docker-agent-config-check:
+        condition: service_completed_successfully
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
-    environment:
+    environment: &collector-environment
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
+      # Log operators of your own. Their values go into .env.
+      - ONEUPTIME_LOG_OPERATOR_1
+      - ONEUPTIME_LOG_OPERATOR_2
+      - ONEUPTIME_LOG_OPERATOR_3
+      - ONEUPTIME_LOG_OPERATOR_4
+      - ONEUPTIME_LOG_OPERATOR_5
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
   oneuptime-docker-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
     container_name: oneuptime-docker-ai-agent
     user: "0:0"
     restart: unless-stopped
@@ -105,6 +116,13 @@ services:
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
+  # Checks the configuration, with your log operators, before the agent starts.
+  oneuptime-docker-agent-config-check:
+    image: oneuptime/docker-agent:release
+    container_name: oneuptime-docker-agent-config-check
+    command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    environment: *collector-environment
+    restart: "no"
 ```
 
 在该文件夹中启动它：
@@ -216,7 +234,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 Collector 遇到无法构建的 operator 时不会启动，因此请在代理运行它们之前先检查：
 
 - 带着这些变量运行 `install.sh` 时，它会先用 Collector 自己的 `validate` 检查它们，然后才改动你现有的代理。如果 Collector 拒绝它们，脚本会停止并给出 Collector 的消息，你的代理继续运行。
-- 使用 Docker Compose 时，把它们写入 `docker-compose.yml` 旁边的 `.env`，每个值都用单引号括起来，然后运行 `docker compose up -d`。`oneuptime-docker-agent-config-check` 服务会先运行同样的检查，只有检查通过，代理才会启动。
+- 使用 Docker Compose 时，把它们写入 `docker-compose.yml` 旁边的 `.env`，每个值都用单引号括起来，然后运行 `docker compose up -d`。`oneuptime-docker-agent-config-check` 服务会先运行同样的检查，只有检查通过，代理才会启动。没有该服务的 `docker-compose.yml` 不会把它们传给代理：请改用 [启动代理](#启动代理) 中的文件，并填入你自己的值。
 - 使用 Docker CLI 时，请自己运行检查，带上代理的其他变量，然后用同样的 `-e` 参数启动代理：
 
 ```bash
@@ -238,7 +256,7 @@ docker run --rm \
 @tab Docker CLI
 ```bash
 docker pull oneuptime/docker-agent:release
-docker pull oneuptime/resource-ai-agent:release
+docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 docker stop oneuptime-docker-agent oneuptime-docker-ai-agent
 docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 ```
@@ -246,6 +264,7 @@ docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 然后再次运行 [启动代理](#启动代理) 中的两条 `docker run` 命令。
 @tab Docker Compose
 ```bash
+sed -i.bak 's|oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*|oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}|g' docker-compose.yml && rm -f docker-compose.yml.bak
 docker compose pull
 docker compose up -d
 ```
@@ -271,12 +290,12 @@ docker compose down
 
 ## AI 代理
 
-上面的命令和 Compose 文件、Docker 代理的 [`install.sh`](https://oneuptime.com/install/docker-agent)，以及其 [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml)，都会运行 **Docker AI 代理**：第二个容器 `oneuptime-docker-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），它在 OneUptime AI 调查此主机上的事件或警报时，运行 OneUptime AI 要求的只读 `docker` 命令——`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`、`docker stats --no-stream`——并且只有在你允许时才会应用修复，例如重启指定的容器。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY` 和 `DOCKER_HOST_NAME`，因此它服务的正是这台主机，并会出现在 OneUptime 中该主机的 **AI 代理** 页面上。
+上面的命令和 Compose 文件、Docker 代理的 [`install.sh`](https://oneuptime.com/install/docker-agent)，以及其 [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml)，都会运行 **Docker AI 代理**：第二个容器 `oneuptime-docker-ai-agent`（镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`），它在 OneUptime AI 调查此主机上的事件或警报时，运行 OneUptime AI 要求的只读 `docker` 命令——`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`、`docker stats --no-stream`——并且只有在你允许时才会应用修复，例如重启指定的容器。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY` 和 `DOCKER_HOST_NAME`，因此它服务的正是这台主机，并会出现在 OneUptime 中该主机的 **AI 代理** 页面上。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查该主机上的事件和警报，主机的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - 除非你以 `ONEUPTIME_AI_ALLOW_WRITES=true` 启动它，否则它是只读的；`ONEUPTIME_AI_WRITE_TARGETS`（例如 `web-*,api-*`）限制修复可以触及哪些容器。启动时还要带上 `ONEUPTIME_AI_FIXES`，以指定修复的运行方式——`ask-for-approval`（由人逐一批准）、`automatic` 或 `bypass-approval`——AI 代理页面会以只读方式显示它（[由代理设置的 AI 可以执行的操作](/docs/ai/infrastructure-ai-agents#ai-可以做什么由代理设置)）。
 - 它以 root 身份运行并挂载 Docker 套接字，因为该套接字归 root 所有——而无论是否为 `:ro`，能够使用该套接字的人就相当于这台主机上的 root。代理的命令策略就是边界：它从不运行 `exec`、`run`、`rm` 或 `prune`，也从不更改它自己、Collector 或 `ONEUPTIME_AI_PROTECTED_TARGETS`（容器名称通配符）中的任何内容。`docker inspect` 输出中的环境变量值会在任何内容离开主机之前被遮蔽。
-- `install.sh --no-ai-agent` 会跳过它；`docker rm -f oneuptime-docker-ai-agent` 会移除它。升级方式与 Collector 相同：`docker pull oneuptime/resource-ai-agent:release`，移除它，然后再次启动。
+- `install.sh --no-ai-agent` 会跳过它；`docker rm -f oneuptime-docker-ai-agent` 会移除它。升级方式与 Collector 相同：`docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`，移除它，然后再次启动。
 
 它可以运行什么、修复如何工作以及如何排查问题，请参阅 [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#docker-和-podman-主机)。
 

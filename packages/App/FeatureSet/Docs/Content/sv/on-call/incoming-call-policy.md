@@ -29,9 +29,9 @@ flowchart TB
 | --- | --- |
 | Ett Twilio-konto, med dess Account SID och Auth Token | Policyns nummer och samtal går via det, och Twilio fakturerar dem till det. |
 | Planen **Growth**, på OneUptime Cloud | Ett projekt behöver den för en egen Twilio-konfiguration. |
-| En OneUptime-server som Twilio kan nå, om du kör den själv | Twilio skickar varje samtal till `https://<your host>/notification/incoming-call/voice`, och hur varje uppringning slutade till `https://<your host>/notification/incoming-call/dial-status/...`. |
+| En OneUptime-server som Twilio kan nå, om du kör den själv | Twilio skickar varje samtal till `https://<your host>/notification/incoming-call/voice`, hur varje uppringning slutade till `https://<your host>/notification/incoming-call/dial-status/...`, och att ett samtal är över till `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** påslaget i projektet | Varje teknikers nummer verifieras med en kod som skickas via SMS. |
-| Ett verifierat nummer för varje tekniker | En regel ringer bara personer som har lagt till och verifierat ett nummer för inkommande samtal i projektet. |
+| Ett verifierat nummer för varje tekniker | En regel ringer en person på det nummer som personen har verifierat för inkommande samtal i projektet, eller annars på det som personen har verifierat för joursamtal. Den hoppar över alla som inte har något av dem. |
 
 ## Ställ in en policy
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Kopplar fram<br/>uppringaren
 ```
 
-En regel hoppas över, utan att någon ringes upp, när ingen kan ringas för den just nu: dess schema har ingen med jour, personen har inget verifierat nummer för inkommande samtal i det här projektet, eller personen är inte längre medlem i projektet. När ingen regel har någon att ringa hör uppringaren **Meddelande om att ingen är tillgänglig**. Med **Besvara samtal** avstängt besvarar en policy varje samtal med "Sorry, this service is currently disabled." och lägger på.
+En regel hoppas över, utan att någon ringes upp, när ingen kan ringas för den just nu: dess schema har ingen med jour, personen har inget verifierat nummer i det här projektet, varken för inkommande samtal eller för joursamtal, eller personen är inte längre medlem i projektet. När ingen regel har någon att ringa hör uppringaren **Meddelande om att ingen är tillgänglig**. Med **Besvara samtal** avstängt besvarar en policy varje samtal med "Sorry, this service is currently disabled." och lägger på.
 
 OneUptime kontrollerar Twilios signatur på varje förfrågan med Twilio-konfigurationens Auth Token och avvisar en förfrågan som den inte kan verifiera.
 
@@ -142,7 +142,7 @@ Ett nummer som redan skickar sina samtal någon annanstans säger "Currently has
 3. Klicka på **Reservera** bredvid ett nummer och bekräfta med **Reservera**. Twilio debiterar numret på ditt Twilio-konto.
 :::
 
-OneUptime ställer in numrets röst-webhook på `https://<your host>/notification/incoming-call/voice`, byggd från `HOST` och `HTTP_PROTOCOL` i en egen installation. För att flytta en policy till ett annat Twilio-konto frigör du först dess nummer: kontot kan bara ändras medan policyn inte har några.
+OneUptime ställer in numrets röst-webhook på `https://<your host>/notification/incoming-call/voice` och dess webhook för ändrad samtalsstatus på `https://<your host>/notification/incoming-call/ended`, båda byggda från `HOST` och `HTTP_PROTOCOL` i en egen installation. För att flytta en policy till ett annat Twilio-konto frigör du först dess nummer: kontot kan bara ändras medan policyn inte har några.
 
 För att frigöra ett nummer klickar du på **Frigör nummer** bredvid det och bekräftar med **Frigör nummer**.
 
@@ -151,12 +151,12 @@ För att frigöra ett nummer klickar du på **Frigör nummer** bredvid det och b
 
 ## Teknikernas telefonnummer
 
-En regel ringer en person på det nummer som personen har verifierat för inkommande samtal i det här projektet, och hoppar över alla som inte har något. Varje person lägger till sitt eget:
+En regel ringer en person på det nummer som personen har verifierat för inkommande samtal i det här projektet. Den som inte har något rings upp på det nummer som personen har verifierat för joursamtal, under **Telefonnummer för samtalsaviseringar**. Den som inte har något av dem hoppas över. Varje person lägger till sitt eget:
 
 :::steps
 1. Öppna **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer**. **Jourlarm och samtal** är ett avsnitt i sidomenyn som börjar hopfällt.
-2. Klicka på **Lägg till Telefonnummer för inkommande samtalsroutning** i kortet **Telefonnummer för inkommande samtalsroutning** och ange numret med landsnummer, till exempel `+15551234567`.
-3. Ange den 6-siffriga kod som OneUptime skickar till numret via SMS, på det språk du använder OneUptime på, under **Verifieringskod** och klicka på **Verifiera**. **Skicka en ny kod** skickar en ny.
+2. Kortet **Telefonnummer för inkommande samtal** säger vilken av dina telefoner som ringer. Klicka på **Lägg till telefonnummer**, eller på **Använd ett annat nummer** om det nu är ditt nummer för joursamtal som ringer, och ange numret med landsnummer, till exempel `+15551234567`.
+3. Ange den 6-siffriga kod som OneUptime skickar till numret via SMS, på det språk du använder OneUptime på, under **Verifieringskod** och klicka på **Verifiera**. **Skicka en ny kod** skickar en ny. Ett nummer som du redan har verifierat för joursamtal behöver ingen kod.
 :::
 
 Varje person kan ha ett verifierat nummer per projekt. För att byta det tar du först bort det gamla numret. De här numren är skilda från telefonnumren under **Aviseringsmetoder**, som jourlarm använder. Se [Aviseringsmetoder](/docs/notifications/notification-methods).
@@ -197,8 +197,8 @@ Varje samtal visas på policyns sida **Samtalsloggar**, under **Grundläggande**
 | **Startad**, **Eskalerad** | Samtalet pågår fortfarande: det kom in och en telefon ringer, eller det gick vidare till en senare regel. |
 | **Slutförd** | Någon svarade, och uppringaren kopplades fram. |
 | **Inget svar** | Alla eskaleringsregler provades och ingen svarade. Uppringaren hörde ditt **Meddelande vid inget svar**. |
-| **Den som ringde lade på** | Uppringaren lade på medan en teknikers telefon ringde. |
-| **Misslyckades** | Ingen kunde ringas upp: ingen eskaleringsregel hade en användare med jour och ett verifierat nummer för inkommande samtal (uppringaren hörde ditt **Meddelande om att ingen är tillgänglig**), eller så är **Besvara samtal** avstängt. |
+| **Den som ringde lade på** | Uppringaren lade på innan någon svarade. |
+| **Misslyckades** | Ingen kunde ringas upp: ingen eskaleringsregel hade en användare med jour och ett verifierat nummer för inkommande samtal eller joursamtal (uppringaren hörde ditt **Meddelande om att ingen är tillgänglig**), eller så är **Besvara samtal** avstängt. |
 
 ## Missade samtal
 
@@ -269,7 +269,11 @@ En policys meddelanden är dess `greetingMessage`, `noAnswerMessage` och `noOneA
 :::
 
 :::details Samtalet besvaras, men ingen ringes upp
-Samtalsloggen säger **Misslyckades**. Kontrollera att **Besvara samtal** är påslaget under policyns **Inställningar**, att varje regels jourschema har någon med jour just nu, och att de personer som reglerna ringer har ett verifierat nummer under **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer**, i det här projektet. Regler ringer bara medlemmar i projektet.
+Samtalsloggen säger **Misslyckades**. Kontrollera att **Besvara samtal** är påslaget under policyns **Inställningar**, att varje regels jourschema har någon med jour just nu, och att de personer som reglerna ringer har ett verifierat nummer under **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer** eller, för joursamtal, under **Användarinställningar** > **Aviseringsmetoder**, i det här projektet. Regler ringer bara medlemmar i projektet.
+:::
+
+:::details En uppringare lade på, och samtalsloggen säger det först en dag senare
+Numret lades till innan OneUptime bad Twilio att meddela när ett samtal är över. Öppna numret i Twilio Console och ställ in **Call status changes** på `https://<your host>/notification/incoming-call/ended`, med HTTP POST. Utan den står ett samtal där uppringaren lägger på medan ett meddelande läses upp kvar som **Startad** eller **Eskalerad** i 26 timmar. Sedan avslutar OneUptime det i samtalsloggen och meddelar policyns ägare.
 :::
 
 :::details Samtal hamnar i röstbrevlådan

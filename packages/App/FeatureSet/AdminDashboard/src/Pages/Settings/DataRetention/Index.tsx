@@ -1,6 +1,10 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
+import AIHistoryRetentionCard from "./AIHistoryRetentionCard";
+import FullCheckRetentionCard from "./FullCheckRetentionCard";
+import LogRetentionCard from "./LogRetentionCard";
+import MonitorStatusHistoryRetentionCard from "./MonitorStatusHistoryRetentionCard";
 import ResolvedRecordRetentionLimitsCard from "./ResolvedRecordRetentionLimitsCard";
 import {
   ALERT_RETENTION_LIMITS_COPY,
@@ -64,6 +68,37 @@ const Settings: FunctionComponent = (): ReactElement => {
         copy={INCIDENT_RETENTION_LIMITS_COPY}
       />
       <ResolvedRecordRetentionLimitsCard copy={ALERT_RETENTION_LIMITS_COPY} />
+
+      {/*
+       * How long this server keeps its notification and run logs (issue
+       * #12202), the busiest tables of its database: beside the resolved
+       * records, as the other half of what grows it. Not on OneUptime Cloud.
+       */}
+      <LogRetentionCard />
+
+      {/*
+       * How long incidents, alerts and monitor status changes keep the
+       * check behind them in full (issue #12203): beside the logs, as the
+       * bulk of what a resolved record keeps. Not on OneUptime Cloud.
+       */}
+      <FullCheckRetentionCard />
+
+      {/*
+       * How long this server keeps OneUptime AI's tasks, investigations and
+       * chats (issue #12205): after the logs and the checks, as the last of
+       * what its projects' work leaves in its database. Not on OneUptime
+       * Cloud.
+       */}
+      <AIHistoryRetentionCard />
+
+      {/*
+       * How long this server keeps every monitor's status changes and feed
+       * (issue #12211): after the projects' own work, as the history uptime
+       * and SLOs are worked out from. Kept in full until a length is picked,
+       * and drawn on OneUptime Cloud too: the length applies wherever it is
+       * set.
+       */}
+      <MonitorStatusHistoryRetentionCard />
 
       <CardModelDetail<GlobalConfig>
         name="Telemetry Data Retention Limits"

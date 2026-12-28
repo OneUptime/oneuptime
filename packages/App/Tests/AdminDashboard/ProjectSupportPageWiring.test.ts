@@ -256,7 +256,7 @@ describe("Project > Support route", () => {
 describe("Project > Support page registration", () => {
   test("App.tsx imports the page", () => {
     expect(appSource).toContain(
-      'import ProjectSupport from "./Pages/Projects/View/Support"',
+      'const ProjectSupport: LazyPage = lazy(() => {\n  return import("./Pages/Projects/View/Support");\n});',
     );
   });
 

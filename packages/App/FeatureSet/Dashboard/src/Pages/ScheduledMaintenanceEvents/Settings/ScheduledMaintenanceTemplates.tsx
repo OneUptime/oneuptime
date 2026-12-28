@@ -1,6 +1,8 @@
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ProjectUtil from "Common/UI/Utils/Project";
-import { RouteUtil } from "../../../Utils/RouteMap";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
 import PageComponentProps from "../../PageComponentProps";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -57,7 +59,11 @@ import { MaintenanceReachRecord } from "../../../Components/ScheduledMaintenance
 import { SCHEDULED_NOTIFICATION_DESCRIPTION } from "../../../Components/ScheduledMaintenance/ScheduledMaintenancePublishing";
 import { getMaintenanceStatusPagesFormField } from "../../../Components/ScheduledMaintenance/MaintenanceStatusPagesFormField";
 import ObjectID from "Common/Types/ObjectID";
-import { getTemplateNextEventAt } from "../../../Utils/ScheduledMaintenanceTemplateSchedule";
+import {
+  LATE_TEMPLATE_EVENT,
+  getTemplateNextEventAt,
+  isTemplateEventLate,
+} from "../../../Utils/ScheduledMaintenanceTemplateSchedule";
 import MaintenanceTemplateSchedule from "Common/Types/ScheduledMaintenance/MaintenanceTemplateSchedule";
 import TimezoneUtil from "Common/UI/Utils/Timezone";
 
@@ -806,9 +812,9 @@ export const getFormSteps: GetFormStepsFunction = (data: {
   ];
 };
 
-const ScheduledMaintenanceTemplates: FunctionComponent<PageComponentProps> = (
-  props: PageComponentProps,
-): ReactElement => {
+const ScheduledMaintenanceTemplates: FunctionComponent<
+  PageComponentProps
+> = (): ReactElement => {
   const translator: Translator = useTranslator();
 
   /*
@@ -877,7 +883,16 @@ const ScheduledMaintenanceTemplates: FunctionComponent<PageComponentProps> = (
           isViewPage: false,
         })}
         showRefreshButton={true}
-        viewPageRoute={RouteUtil.populateRouteParams(props.pageRoute)}
+        /*
+         * The list's own route, never the page's: this list is also a tab of
+         * a settings page with a route of its own, where View would build
+         * "<that page>/<id>", a URL no route matches, and open a blank page.
+         */
+        viewPageRoute={RouteUtil.populateRouteParams(
+          RouteMap[
+            PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_TEMPLATES
+          ] as Route,
+        )}
         filters={[
           {
             field: {
@@ -921,15 +936,21 @@ const ScheduledMaintenanceTemplates: FunctionComponent<PageComponentProps> = (
              */
             getElement: (item: ScheduledMaintenanceTemplate) => {
               const nextEventAt: Date | null = getTemplateNextEventAt(item);
+              const isLate: boolean = isTemplateEventLate(item);
 
               return !nextEventAt ? (
                 <span data-testid="template-recurring-event">
                   {translator.translateText("No")}
                 </span>
               ) : (
-                <span data-testid="template-recurring-event">
+                <span
+                  data-testid="template-recurring-event"
+                  className={isLate ? "text-amber-700" : ""}
+                >
                   {translator.translateTemplate(
-                    "Next event will be scheduled at {{date}}",
+                    isLate
+                      ? LATE_TEMPLATE_EVENT
+                      : "Next event will be scheduled at {{date}}",
                     {
                       date: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                         nextEventAt,

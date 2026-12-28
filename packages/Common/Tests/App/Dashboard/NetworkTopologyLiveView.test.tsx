@@ -29,6 +29,12 @@ import {
   serializePersistedOverrides,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Topology/TopologyPositionOverrides";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 const postMock: MockFunction = getJestMockFunction();
 
@@ -286,6 +292,8 @@ describe("network topology live view integration", () => {
   afterEach(() => {
     cleanup();
     jest.useRealTimers();
+    jest.restoreAllMocks();
+    resetTabVisibility();
   });
 
   test("fetches only the requested site and preserves its initial layout", async () => {
@@ -387,6 +395,7 @@ describe("network topology live view integration", () => {
 
   test("an automatic refresh failure is visible and recovers on the next successful poll", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     await renderMap();
     postMock.mockRejectedValueOnce(new Error("Polling unavailable"));
     await act(async () => {
@@ -403,7 +412,69 @@ describe("network topology live view integration", () => {
       screen.queryByTestId("network-topology-refresh-error"),
     ).not.toBeInTheDocument();
   });
+
+  /*
+   * #12441: each read builds the site's whole graph on the server, and the
+   * minute's read ran on a setInterval of its own, on and on in a tab left
+   * hidden. It now reads only while the tab is shown.
+   */
+  test("hidden for an hour the map reads nothing; shown again, once at once, and again a minute later", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    await renderMap();
+    const readsWhenOpened: number = topologyReads();
+
+    await setTabVisibility("hidden");
+    await advance(60 * 60000);
+    expect(topologyReads()).toBe(readsWhenOpened);
+
+    await setTabVisibility("visible");
+    expect(topologyReads()).toBe(readsWhenOpened + 1);
+    expect(screen.getByTestId("live-network-graph")).toBeVisible();
+
+    await advance(60000 - 1000);
+    expect(topologyReads()).toBe(readsWhenOpened + 1);
+    await advance(1000);
+    expect(topologyReads()).toBe(readsWhenOpened + 2);
+  });
+
+  test("a read that outlasts the minute is left to land: no read starts on top of it", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    await renderMap();
+    const readsWhenOpened: number = topologyReads();
+
+    let releaseSlow: () => void = () => {};
+    postMock.mockImplementationOnce(() => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        releaseSlow = () => {
+          resolve(PAYLOAD);
+        };
+      });
+    });
+    await advance(60000);
+    expect(topologyReads()).toBe(readsWhenOpened + 1);
+
+    // Three minutes go by while it runs: not a read among them.
+    await advance(3 * 60000);
+    expect(topologyReads()).toBe(readsWhenOpened + 1);
+
+    await act(async () => {
+      releaseSlow();
+    });
+    await advance(60000);
+    expect(topologyReads()).toBe(readsWhenOpened + 2);
+  });
 });
+
+// How many times the map has asked for its topology.
+function topologyReads(): number {
+  return postMock.mock.calls.filter((call: Array<unknown>): boolean => {
+    return String((call[0] as { url?: unknown }).url).includes(
+      "/network-device/topology",
+    );
+  }).length;
+}
 
 /*
  * Issue #4616: one Export PDF action on the map, handed the map exactly as
@@ -796,6 +867,7 @@ describe("network topology live view: the project's default layout", () => {
   afterEach(() => {
     cleanup();
     jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
   test("a site's map opens on the project's default, not on its own", async () => {
@@ -869,6 +941,7 @@ describe("network topology live view: the project's default layout", () => {
 
   test("the default is read once, when the map opens - not on every refresh", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     await renderSite();
     expect(fetchDefaultLayoutMock).toHaveBeenCalledTimes(1);
     await act(async () => {

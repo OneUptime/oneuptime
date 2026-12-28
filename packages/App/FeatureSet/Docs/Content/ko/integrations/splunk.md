@@ -150,7 +150,7 @@ Splunk의 오류로 실행이 완전히 실패하면, 커서와 구간 길이는
 
 ## Splunk로 보안 이벤트 보내기
 
-OneUptime은 찾은 것을 Splunk의 HTTP Event Collector(HEC)를 통해 Splunk로 보낼 수도 있어, 검색과 대시보드에서 OneUptime의 탐지를 여러분의 탐지와 나란히 볼 수 있습니다. 각 보안 이벤트는 sourcetype이 `oneuptime:security` 인 HEC 이벤트 하나이며, 필드 이름은 Splunk의 Common Information Model이 부르는 이름을 따릅니다: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature`, `severity`.
+OneUptime은 찾은 것을 Splunk의 HTTP Event Collector(HEC)를 통해 Splunk로 보낼 수도 있어, 검색과 대시보드에서 OneUptime의 탐지를 여러분의 탐지와 나란히 볼 수 있습니다. 각 보안 이벤트는 sourcetype이 `oneuptime:security` 인 HEC 이벤트 하나이며, 필드 이름은 Splunk의 Common Information Model이 부르는 이름을 따릅니다: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature`, `severity`. 로그인의 `action` 은 `success` 또는 `failure` 이고, 그 밖의 모든 이벤트의 `action` 은 `allowed` 또는 `blocked` 입니다.
 
 :::steps
 ### HEC 토큰 만들기
@@ -159,7 +159,7 @@ Splunk Web에서 **Settings → Data inputs → HTTP Event Collector** 를 열�
 
 ### 대상 추가하기
 
-**제품 → 보안 이벤트 → 연결**을 엽니다. **SIEM으로 보내기**에서 **대상 추가**를 클릭하고, **SIEM** 에서 Splunk를 고른 뒤 **다음** 을 클릭합니다. **HEC URL** 을 입력하고 토큰을 **HEC 토큰** 에 붙여 넣습니다. **인덱스** 와 **소스 유형** 은 선택 사항입니다. 비워 두면 이벤트는 토큰의 기본 인덱스로 sourcetype `oneuptime:security` 와 함께 갑니다.
+**제품 → 보안 이벤트 → 연결**을 엽니다. **SIEM으로 보내기**에서 **대상 추가**를 클릭하고, **SIEM** 에서 Splunk를 고른 뒤 **다음** 을 클릭합니다. **HEC URL** 을 입력하고 토큰을 **HEC 토큰** 에 붙여 넣습니다. **인덱스** 와 **소스 유형** 은 선택 사항입니다. 비워 두면 이벤트는 토큰의 기본 인덱스로 sourcetype `oneuptime:security` 와 함께 갑니다. 저장된 자격 증명은 입력할 때 지정한 주소로만 전송됩니다. 주소를 변경하면 다시 입력해야 합니다.
 
 ### 테스트 이벤트를 보내고 전송 시작하기
 
@@ -167,7 +167,11 @@ Splunk Web에서 **Settings → Data inputs → HTTP Event Collector** 를 열�
 :::
 
 - **HEC URL** 은 `https` 를 써야 하며, OneUptime이 신뢰하는 인증서가 있어야 합니다. 인증서 검사는 절대 건너뛰지 않습니다.
-- 이벤트는 최대 500개씩 배치로 갑니다. Splunk가 거부한 이벤트는 빠지고 **오류 보기** 에 이름이 나오며, 바쁜 수집기(`503`)는 다시 시도하고, 토큰이나 인덱스가 거부되면 고칠 때까지 전송이 멈춥니다.
+- 이벤트는 최대 500개씩 배치로 가며, 바쁜 수집기(`503`)는 다시 시도합니다.
+- Splunk가 거부한 이벤트는 **오류 보기**에 이름이 나오고, **상태**는 **일부 이벤트 전송 안 됨**으로 표시됩니다. OneUptime은 5분 뒤에 다시 보내고, 그다음에는 간격을 늘려 가며 최대 7일 동안 다시 보냅니다. 한 번에 최대 200개의 이벤트가 기다립니다.
+- Splunk가 응답하지 않거나 설정 또는 모든 이벤트를 거부하면 대상은 위치를 유지한 채 다음 실행에서 다시 시도합니다. **상태**는 **실패 중**으로 표시되고, **오류 보기**에서 Splunk의 응답을 확인할 수 있습니다. 한 시간이 지나면 보안 관리자(없으면 프로젝트 소유자)에게 이메일이 전송됩니다.
+- 들어온 지 하루가 넘도록 보내지 못한 것은 더 이상 보내지 않습니다. **오류 보기**에 그런 이벤트가 몇 개이고 언제 들어왔는지 나옵니다.
+- 일어나고 하루가 넘게 지나서 들어온 이벤트(예: 오프라인이던 노트북에서 온 이벤트)는 보내지 않습니다. **오류 보기**에 그런 이벤트가 몇 개이고 언제 들어왔는지 나옵니다.
 - OneUptime이 Splunk에서 가져온 notable event는 절대 Splunk로 다시 보내지 않습니다.
 
 ## 문제 해결

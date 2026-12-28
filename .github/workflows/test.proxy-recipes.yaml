@@ -1,0 +1,57 @@
+name: Proxy Recipes Test
+
+# Runs each reverse proxy of the Docker Compose guide as the page shows it, in
+# front of the real ingress. Tests/Ops/ProxyRecipes.test.js says what each has
+# to carry, and how.
+#
+# Path-filtered, so it must not be a required check: a pull request that
+# touches neither the page nor the ingress never runs it.
+on:
+  pull_request:
+    paths:
+      - "packages/App/FeatureSet/Docs/Content/en/installation/docker-compose.md"
+      - "packages/Nginx/**"
+      - "Tests/Ops/ProxyRecipes.test.js"
+      - "Tests/Ops/Fixtures/ProxyRecipes/**"
+      - "Tests/Ops/Utils/GuideCode.js"
+      - "Tests/Ops/Utils/IngressInDocker.js"
+      - ".github/workflows/test.proxy-recipes.yaml"
+  # Each proxy's image is its newest release, which can refuse what the page
+  # shows: find that out before whoever updates their proxy does.
+  schedule:
+    - cron: "49 2 * * *"
+  workflow_dispatch:
+
+# Supersede in-flight runs for the same branch/PR: only the newest commit needs CI.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Read-only: this job checks out and tests the code, nothing more.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI_PIPELINE_ID: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/docker-hub-mirror
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+      - name: Warm the stand-ins' image
+        run: bash ./Scripts/GHA/warm_base_images.sh --image public.ecr.aws/docker/library/node:26-alpine3.24
+      - name: Run each recipe of the guide
+        env:
+          RUN_PROXY_RECIPE_TESTS: "1"
+        run: cd Tests/Ops && npm run test -- ProxyRecipes

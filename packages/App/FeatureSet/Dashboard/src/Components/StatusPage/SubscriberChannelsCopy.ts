@@ -1,3 +1,5 @@
+import StatusPage from "Common/Models/DatabaseModels/StatusPage";
+import Select from "Common/Types/BaseDatabase/Select";
 import StatusPageSubscriberNotificationMethod from "Common/Types/StatusPage/StatusPageSubscriberNotificationMethod";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
@@ -213,6 +215,49 @@ export const getSubscriberChannel: (
   }
 
   return channel;
+};
+
+/*
+ * Read-only subscription selectors for the Status Page Live Preview so every
+ * subscription column remains owned here (SubscriberChannelsOnePlace).
+ */
+export const getSubscriptionSwitchSelect: () => Select<StatusPage> =
+  (): Select<StatusPage> => {
+    const select: Select<StatusPage> = {};
+
+    for (const column of SUBSCRIPTION_SWITCH_COLUMNS) {
+      select[column] = true;
+    }
+
+    return select;
+  };
+
+export const hasPublicSubscribeControl: (
+  statusPage: StatusPage | null,
+) => boolean = (statusPage: StatusPage | null): boolean => {
+  if (!statusPage) {
+    return true;
+  }
+
+  if (statusPage.showSubscriberPageOnStatusPage === false) {
+    return false;
+  }
+
+  const hasAnyExplicitChannel: boolean = SUBSCRIBER_CHANNELS.some(
+    (channel: SubscriberChannelDefinition): boolean => {
+      return statusPage[channel.column] !== undefined;
+    },
+  );
+
+  if (!hasAnyExplicitChannel) {
+    return true;
+  }
+
+  return SUBSCRIBER_CHANNELS.some(
+    (channel: SubscriberChannelDefinition): boolean => {
+      return Boolean(statusPage[channel.column]);
+    },
+  );
 };
 
 export default SubscriberChannelsCopy;

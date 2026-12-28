@@ -63,7 +63,7 @@ Chaque ligne porte `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneu
 
 ## Tables inutilisées
 
-Chaque moteur qui compte les lectures indique quand chaque table a été lue pour la dernière fois : les parcours de PostgreSQL, le performance_schema de MySQL, les recherches, parcours et lookups de SQL Server, et l'historique des requêtes de Redshift, ClickHouse et Databricks. Une lecture vue dans les spans de base de données de vos services compte aussi.
+Chaque moteur qui compte les lectures indique quand chaque table a été lue pour la dernière fois : les parcours de PostgreSQL, le performance_schema de MySQL, les recherches, parcours et lookups de SQL Server, et l'historique des requêtes de Redshift, ClickHouse et Databricks. Une lecture vue dans les spans de base de données de vos services compte aussi. Les échantillons que Sécurité des données prélève dans une table ne comptent pas.
 
 **Tables inutilisées** liste les tables que personne n'a lues depuis 90 jours, les plus volumineuses en premier, avec le moment où chacune a été écrite pour la dernière fois : une table toujours écrite mais jamais lue coûte ses écritures et son stockage. Un compteur à 0 lors de la première collecte d'une table signifie qu'elle n'a pas été lue depuis le démarrage des statistiques du moteur : une table inutilisée apparaît donc comme inutilisée dès le départ.
 
@@ -87,7 +87,7 @@ L'onglet **Propriétaires** d'une table nomme les personnes et les équipes auxq
 
 Vous ne devriez pas avoir à le faire des centaines de fois. Les **Règles de propriétaire** et les **Règles d'étiquettes** s'appliquent à chaque table dès son apparition, selon ses étiquettes, ou selon une expression régulière sur son nom, son schéma ou sa base de données : tout ce qui est dans `finance` va à l'équipe finance, et tout ce qui s'appelle `*_pii` reçoit une étiquette.
 
-Une autorisation limitée à `Owned` n'atteint que les tables dont son titulaire ou ses équipes sont propriétaires, ainsi que leurs contrôles, leur activité et les problèmes signalés. Être propriétaire d'une base de données ne rend pas propriétaire de ses tables : utilisez une règle de propriétaires pour confier toute une base de données à une équipe. La **Vue d'ensemble**, **Problèmes** et le nombre à côté de **Vue d'ensemble** comptent et listent seulement les tables qu'une telle autorisation atteint, comme le font **Tables** et **Vérifications**.
+Une autorisation limitée à `Owned` n'atteint que les tables dont son titulaire ou ses équipes sont propriétaires, ainsi que leurs contrôles, leur activité et les problèmes signalés. Être propriétaire d'une base de données ne rend pas propriétaire de ses tables : utilisez une règle de propriétaires pour confier toute une base de données à une équipe. Une autorisation limitée à `Owned` ou à des étiquettes atteint les bases de données qui contiennent une table qu'elle atteint : ce sont celles qu'elle liste, ouvre, collecte, cesse de surveiller et modifie, et toute autre répond comme une base de données que le projet n'a pas. Retirer ou supprimer une base de données emporte toutes ses tables, il faut donc une autorisation qui les atteigne toutes. La **Vue d'ensemble**, **Problèmes** et le nombre à côté de **Vue d'ensemble** comptent et listent seulement les tables qu'une telle autorisation atteint, comme le font **Tables** et **Vérifications**.
 
 ## Quand une alerte s'ouvre
 

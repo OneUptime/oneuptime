@@ -14,7 +14,8 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { getCloudMonitoringServiceName } from "Common/Types/Monitor/CloudAlertTemplates";
 import { ActiveMonitorLimitStatus } from "Common/Types/Monitor/ActiveMonitorLimit";
 import MonitorRecommendationUtil from "Common/Types/Monitor/Recommendation/MonitorRecommendationUtil";
-import MonitorRecommendationCatalog from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+// What the catalog offers a cloud resource, and no other type's templates (#12734).
+import cloudResourceRecommendations from "Common/Types/Monitor/Recommendation/Catalog/CloudResourceRecommendations";
 import FleetAlertPolicyBuilder, {
   MonitorRecommendationScope,
 } from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
@@ -23,7 +24,6 @@ import MonitorType from "Common/Types/Monitor/MonitorType";
 import {
   MonitorRecommendation,
   MonitorRecommendationNotificationSettings,
-  MonitorRecommendationResourceType,
 } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import Button, {
@@ -80,7 +80,7 @@ import {
 } from "./CloudAccountRecommendationData";
 import MonitorRecommendationCoverageApi from "./MonitorRecommendationCoverageApi";
 import MonitorRecommendationCreateSideOver from "./MonitorRecommendationCreateSideOver";
-import { describeCloudReadIntervalCost } from "./RecommendationResourceRegistry";
+import { describeCloudReadIntervalCost } from "./ResourceTypes/CloudResourceRecommendationResource";
 import {
   CREATE_MONITORS_LOCKED_SENTENCE,
   loadMonitorRecommendationProjectSetup,
@@ -287,10 +287,7 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
 
     for (const resource of accountResources) {
       const recs: Array<MonitorRecommendation> =
-        MonitorRecommendationCatalog.getRecommendations(
-          MonitorRecommendationResourceType.CloudResource,
-          resource.context,
-        );
+        cloudResourceRecommendations.getRecommendations(resource.context);
       for (const rec of recs) {
         if (!uniqueFleetRecommendations.has(rec.recommendationId)) {
           uniqueFleetRecommendations.set(rec.recommendationId, rec);

@@ -424,7 +424,7 @@ export function listViewRoots(repositoryRoot: string): Array<string> {
 
   candidates.push(
     ...childDirectoriesNamed(
-      path.join(repositoryRoot, "packages", "Common", "Server"),
+      path.join(repositoryRoot, "packages", "Common"),
       "views",
     ),
     ...childDirectoriesNamed(

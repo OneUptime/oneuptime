@@ -21,6 +21,7 @@ import Route from "Common/Types/API/Route";
 import NotificationSettingEventType from "Common/Types/NotificationSetting/NotificationSettingEventType";
 import { isNotificationChannelOfferedForEvent } from "Common/Types/WhatsApp/WhatsAppEventTemplates";
 import Card from "Common/UI/Components/Card/Card";
+import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
@@ -42,6 +43,7 @@ import React, {
   FunctionComponent,
   MutableRefObject,
   ReactElement,
+  useEffect,
   useRef,
   useState,
 } from "react";
@@ -258,6 +260,12 @@ export interface NotificationMatrixProps {
   channels: ReadonlyArray<OfferedChannel>;
   rowsByEvent: RowsByEvent;
   setChannel: (request: SetChannelRequest) => Promise<void>;
+  /*
+   * Events highlighted by a deep-link anchor (e.g. `#shift-reminders` from
+   * Calendar Feed's "Choose how reminders reach you"). The first matching row
+   * in this card scrolls into view once, and matching rows get a calm highlight.
+   */
+  highlightedEventTypes?: ReadonlySet<NotificationSettingEventType> | undefined;
   // More of an event's own, under its description (New security case's priority).
   renderEventDetail?:
     | ((
@@ -325,6 +333,7 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
   props: NotificationMatrixProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const ruledBodyClassName: string = useCardRuledBodyClassName();
   const [error, setError] = useState<string>("");
   const [saveState, setSaveState] = useState<SaveState>(SaveState.Idle);
   // Writes of this card still on their way.
@@ -393,6 +402,45 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
     width: matrixBoxWidth.boxWidth ?? matrixBoxWidth.windowWidth,
     channelCount: shownChannels.length,
   });
+
+  const firstHighlightedEventType: NotificationSettingEventType | undefined =
+    props.highlightedEventTypes && props.highlightedEventTypes.size > 0
+      ? props.section.events.find((event: NotificationMatrixEvent): boolean => {
+          return Boolean(props.highlightedEventTypes?.has(event.type));
+        })?.type
+      : undefined;
+
+  const firstHighlightedRowRef: MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
+  const lastScrolledHighlightRef: MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+
+  useEffect(() => {
+    if (!firstHighlightedEventType) {
+      lastScrolledHighlightRef.current = null;
+      return;
+    }
+
+    if (lastScrolledHighlightRef.current === firstHighlightedEventType) {
+      return;
+    }
+
+    const rowElement: HTMLElement | null = firstHighlightedRowRef.current;
+
+    if (rowElement && typeof rowElement.scrollIntoView === "function") {
+      lastScrolledHighlightRef.current = firstHighlightedEventType;
+      const prefersReducedMotion: boolean =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      rowElement.scrollIntoView({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "center",
+      });
+    }
+  }, [firstHighlightedEventType, isTableShown]);
 
   /*
    * Every write of the card goes through here, so the card says "Saving…"
@@ -593,19 +641,52 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
     );
   };
 
-  const renderEventText: (event: NotificationMatrixEvent) => ReactElement = (
+  const isEventReachingUser: (event: NotificationMatrixEvent) => boolean = (
     event: NotificationMatrixEvent,
-  ): ReactElement => {
+  ): boolean => {
     const row: UserNotificationSetting | undefined = props.rowsByEvent.get(
       event.type,
     );
 
+    return shownChannels.some((channel: OfferedChannel): boolean => {
+      return (
+        canChannelReach(channel.reach) &&
+        canChannelSendEvent(channel, event) &&
+        isChannelOn(row, channel.definition.key)
+      );
+    });
+  };
+
+  const renderEventText: (
+    event: NotificationMatrixEvent,
+    isActive: boolean,
+  ) => ReactElement = (
+    event: NotificationMatrixEvent,
+    isActive: boolean,
+  ): ReactElement => {
+    const row: UserNotificationSetting | undefined = props.rowsByEvent.get(
+      event.type,
+    );
+    const detail: ReactElement | null = props.renderEventDetail
+      ? props.renderEventDetail(event, row, trackSave)
+      : null;
+
     return (
       <Fragment>
-        <div className="text-sm font-medium text-gray-900">
-          {translator.translateText(event.label) || event.label}
+        <div
+          className={`flex items-center gap-2 text-sm font-medium ${
+            isActive ? "text-gray-900" : "text-gray-700"
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors ${
+              isActive ? "bg-indigo-500" : "bg-gray-300"
+            }`}
+          />
+          <span>{translator.translateText(event.label) || event.label}</span>
         </div>
-        <div className="mt-0.5 max-w-md text-xs text-gray-500">
+        <div className="mt-0.5 max-w-xl pl-3.5 text-xs leading-relaxed text-gray-500">
           {translator.translateText(event.description) || event.description}
         </div>
         {shownChannels
@@ -616,7 +697,7 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
             return (
               <div
                 key={channel.definition.key}
-                className="mt-1 max-w-md text-xs text-gray-500"
+                className="mt-1 max-w-xl pl-3.5 text-xs text-gray-500"
                 data-testid={NOTIFICATION_CHANNEL_NOT_AVAILABLE_TEST_ID}
               >
                 {describeNotAvailable(
@@ -626,23 +707,19 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
               </div>
             );
           })}
-        {props.renderEventDetail ? (
-          props.renderEventDetail(event, row, trackSave)
-        ) : (
-          <></>
-        )}
+        {detail ? <div className="pl-3.5">{detail}</div> : <></>}
       </Fragment>
     );
   };
 
   const table: ReactElement = (
     <div className="overflow-x-auto">
-      <table className="min-w-full">
+      <table className="w-full border-collapse">
         <thead>
-          <tr className="border-b border-gray-200">
+          <tr className="border-b border-gray-200 bg-gray-50">
             <th
               scope="col"
-              className="sticky left-0 z-0 bg-white py-3 pr-4 text-left text-[11px] font-semibold uppercase tracking-wider text-gray-500"
+              className="sticky left-0 z-10 bg-gray-50 py-3 pl-5 pr-4 text-left align-middle text-[11px] font-semibold uppercase tracking-wider text-gray-500 md:pl-6"
             >
               {translator.translateText("Event")}
             </th>
@@ -653,24 +730,35 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
                * translation such as "Correo electronico"), or a column says
                * why it sends nothing under its name.
                */
+              const isReachable: boolean = canChannelReach(channel.reach);
+
               return (
                 <th
                   key={channel.definition.key}
                   scope="col"
-                  className="px-2 py-3 text-center align-top"
+                  className="w-[88px] min-w-[76px] px-2.5 py-3 text-center align-top last:pr-5 md:last:pr-6"
                   data-reach={channel.reach}
                 >
-                  <div className="flex flex-col items-center gap-1">
-                    <Icon
-                      icon={channel.definition.icon}
-                      className={`h-4 w-4 ${
-                        canChannelReach(channel.reach)
-                          ? "text-gray-500"
-                          : "text-gray-300"
+                  <div className="flex flex-col items-center gap-1.5">
+                    <div
+                      aria-hidden="true"
+                      className={`flex h-7 w-7 items-center justify-center rounded-md ring-1 ${
+                        isReachable
+                          ? "bg-white text-gray-600 ring-gray-200/80"
+                          : "bg-gray-100 text-gray-400 ring-gray-200/60"
                       }`}
-                      size={SizeProp.Regular}
-                    />
-                    <span className="text-xs font-medium text-gray-600">
+                    >
+                      <Icon
+                        icon={channel.definition.icon}
+                        className="h-3.5 w-3.5"
+                        size={SizeProp.Regular}
+                      />
+                    </div>
+                    <span
+                      className={`text-xs font-medium leading-tight ${
+                        isReachable ? "text-gray-700" : "text-gray-500"
+                      }`}
+                    >
                       {translator.translateText(
                         getChannelWord(channel.definition),
                       )}
@@ -682,15 +770,15 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
             })}
           </tr>
         </thead>
-        <tbody className="divide-y divide-gray-100">
+        <tbody>
           {hasAllEventsRow ? (
             <tr
-              className="bg-gray-50"
+              className="border-b border-gray-200 bg-gray-50"
               data-testid={NOTIFICATION_MATRIX_ALL_EVENTS_TEST_ID}
             >
               <th
                 scope="row"
-                className="sticky left-0 z-0 bg-gray-50 py-3 pr-4 text-left align-middle text-sm font-medium text-gray-700"
+                className="sticky left-0 z-10 bg-gray-50 py-3 pl-5 pr-4 text-left align-middle text-sm font-semibold text-gray-800 md:pl-6"
               >
                 {translator.translateText(NotificationSettingsWords.allEvents)}
               </th>
@@ -698,7 +786,7 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
                 return (
                   <td
                     key={channel.definition.key}
-                    className="px-2 py-3 text-center align-middle"
+                    className="px-2.5 py-3 text-center align-middle last:pr-5 md:last:pr-6"
                   >
                     <div className="flex justify-center">
                       {renderAllEventsSwitch({
@@ -714,22 +802,47 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
             <></>
           )}
           {props.section.events.map((event: NotificationMatrixEvent) => {
+            const isHighlighted: boolean = Boolean(
+              props.highlightedEventTypes?.has(event.type),
+            );
+            const isFirstHighlighted: boolean =
+              event.type === firstHighlightedEventType;
+            const isActive: boolean = isEventReachingUser(event);
+
             return (
               <tr
                 key={event.type}
-                className="group transition-colors hover:bg-gray-50/60"
+                ref={
+                  isFirstHighlighted
+                    ? (element: HTMLTableRowElement | null): void => {
+                        firstHighlightedRowRef.current = element;
+                      }
+                    : undefined
+                }
+                data-event-type={event.type}
+                data-highlighted={isHighlighted ? "true" : undefined}
+                data-active={isActive ? "true" : "false"}
+                className="group border-b border-gray-100 transition-colors last:border-b-0"
               >
                 <th
                   scope="row"
-                  className="sticky left-0 z-0 bg-white py-4 pr-4 text-left align-top font-normal transition-colors group-hover:bg-gray-50/60"
+                  className={
+                    isHighlighted
+                      ? "sticky left-0 z-10 border-l-2 border-indigo-500 bg-indigo-50 py-3.5 pl-[18px] pr-4 text-left align-top font-normal transition-colors md:pl-[22px]"
+                      : "sticky left-0 z-10 bg-white py-3.5 pl-5 pr-4 text-left align-top font-normal transition-colors group-hover:bg-gray-50/70 md:pl-6"
+                  }
                 >
-                  {renderEventText(event)}
+                  {renderEventText(event, isActive)}
                 </th>
                 {shownChannels.map((channel: OfferedChannel) => {
                   return (
                     <td
                       key={channel.definition.key}
-                      className="px-2 py-4 text-center align-middle"
+                      className={
+                        isHighlighted
+                          ? "bg-indigo-50 px-2.5 py-3.5 text-center align-middle transition-colors last:pr-5 md:last:pr-6"
+                          : "px-2.5 py-3.5 text-center align-middle transition-colors group-hover:bg-gray-50/70 last:pr-5 md:last:pr-6"
+                      }
                     >
                       <div className="flex justify-center">
                         {renderCellSwitch({
@@ -755,19 +868,19 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
    * line up from one event to the next.
    */
   const channelGridClassName: string =
-    "mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3";
+    "mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-3";
 
   const list: ReactElement = (
     <ul
-      className="divide-y divide-gray-100"
+      className="divide-y divide-gray-100 bg-white"
       data-testid={NOTIFICATION_MATRIX_LIST_TEST_ID}
     >
       {hasAllEventsRow ? (
         <li
-          className="-mx-2 rounded-md bg-gray-50 px-2 py-3"
+          className="border-b border-gray-200 bg-gray-50 px-5 py-3.5 md:px-6"
           data-testid={NOTIFICATION_MATRIX_ALL_EVENTS_TEST_ID}
         >
-          <div className="text-sm font-medium text-gray-700">
+          <div className="text-sm font-semibold text-gray-800">
             {translator.translateText(NotificationSettingsWords.allEvents)}
           </div>
           <div
@@ -799,14 +912,34 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
       {props.section.events.map((event: NotificationMatrixEvent) => {
         const eventName: string =
           translator.translateText(event.label) || event.label;
+        const isHighlighted: boolean = Boolean(
+          props.highlightedEventTypes?.has(event.type),
+        );
+        const isFirstHighlighted: boolean =
+          event.type === firstHighlightedEventType;
+        const isActive: boolean = isEventReachingUser(event);
 
         return (
           <li
             key={event.type}
-            className="py-4 last:pb-0"
+            ref={
+              isFirstHighlighted
+                ? (element: HTMLLIElement | null): void => {
+                    firstHighlightedRowRef.current = element;
+                  }
+                : undefined
+            }
+            data-event-type={event.type}
+            data-highlighted={isHighlighted ? "true" : undefined}
+            data-active={isActive ? "true" : "false"}
+            className={
+              isHighlighted
+                ? "border-l-2 border-indigo-500 bg-indigo-50 py-4 pl-[18px] pr-5 md:pl-[22px] md:pr-6"
+                : "px-5 py-4 md:px-6"
+            }
             data-testid={NOTIFICATION_MATRIX_EVENT_TEST_ID}
           >
-            {renderEventText(event)}
+            {renderEventText(event, isActive)}
             <div
               role="group"
               aria-label={eventName}
@@ -846,7 +979,7 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
           dataTestId={NOTIFICATION_MATRIX_SAVE_STATUS_TEST_ID}
         />
       }
-      bodyClassName="mt-5"
+      bodyClassName="mt-4"
     >
       <div ref={matrixBoxRef} data-testid={NOTIFICATION_MATRIX_TEST_ID}>
         {error ? (
@@ -856,28 +989,38 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
         ) : (
           <></>
         )}
-        {isTableShown ? table : list}
-        {notAvailableChannels.map((channel: OfferedChannel) => {
-          /*
-           * A channel that can send none of the card's events is no column
-           * of it: said once, under the matrix, rather than left missing
-           * (#9715).
-           */
-          return (
-            <p
-              key={channel.definition.key}
-              className="mt-4 text-xs text-gray-500"
-              data-testid={NOTIFICATION_CHANNEL_NOT_AVAILABLE_ON_CARD_TEST_ID}
-            >
-              {describeNotAvailable(
-                channel,
-                props.section.events.length > 1
-                  ? NotificationSettingsWords.notAvailableForEvents
-                  : NotificationSettingsWords.notAvailableForEvent,
-              )}
-            </p>
-          );
-        })}
+        <div className={`${ruledBodyClassName} overflow-hidden rounded-b-xl`}>
+          {isTableShown ? table : list}
+          {notAvailableChannels.length > 0 ? (
+            <div className="space-y-1 border-t border-gray-100 bg-gray-50/50 px-5 py-3 md:px-6">
+              {notAvailableChannels.map((channel: OfferedChannel) => {
+                /*
+                 * A channel that can send none of the card's events is no column
+                 * of it: said once, under the matrix, rather than left missing
+                 * (#9715).
+                 */
+                return (
+                  <p
+                    key={channel.definition.key}
+                    className="text-xs text-gray-500"
+                    data-testid={
+                      NOTIFICATION_CHANNEL_NOT_AVAILABLE_ON_CARD_TEST_ID
+                    }
+                  >
+                    {describeNotAvailable(
+                      channel,
+                      props.section.events.length > 1
+                        ? NotificationSettingsWords.notAvailableForEvents
+                        : NotificationSettingsWords.notAvailableForEvent,
+                    )}
+                  </p>
+                );
+              })}
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
       </div>
     </Card>
   );

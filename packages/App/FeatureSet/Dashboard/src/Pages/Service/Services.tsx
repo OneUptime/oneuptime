@@ -9,6 +9,8 @@ import { ARCHIVE_INSTEAD_OF_DELETE } from "../../Components/Archive/ResourceArch
 import ServiceElement from "../../Components/Service/ServiceElement";
 import PageComponentProps from "../PageComponentProps";
 import IconProp from "Common/Types/Icon/IconProp";
+import Includes from "Common/Types/BaseDatabase/Includes";
+import Query from "Common/Types/BaseDatabase/Query";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import {
@@ -19,6 +21,7 @@ import {
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
+import EmptyStateOptions from "Common/UI/Components/ModelTable/EmptyStateOptions";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceAddedModal from "../../Components/Service/ServiceAddedModal";
 import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelActions";
@@ -37,6 +40,10 @@ import {
   SERVICES_EMPTY_DESCRIPTION,
   SET_UP_TELEMETRY_ACTION,
 } from "../../Components/Service/ServiceListCopy";
+import {
+  ServiceOperationalStatus,
+  fetchServiceOperationalStatuses,
+} from "../../Components/Topology/OperationalOverlay";
 import Service from "Common/Models/DatabaseModels/Service";
 import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
 import ServiceOwnerTeam from "Common/Models/DatabaseModels/ServiceOwnerTeam";
@@ -46,6 +53,8 @@ import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
+  useCallback,
+  useRef,
   useState,
 } from "react";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
@@ -57,10 +66,32 @@ import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase"
 import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { PluralTemplate, Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+
+const ACTIVE_INCIDENTS: PluralTemplate = {
+  one: "{{count}} active incident",
+  other: "{{count}} active incidents",
+};
+
+const ACTIVE_ALERTS: PluralTemplate = {
+  one: "{{count}} active alert",
+  other: "{{count}} active alerts",
+};
+
+function getServiceIdString(service: Service): string | null {
+  const fromGetter: string | undefined = service.id?.toString();
+  if (fromGetter) {
+    return fromGetter;
+  }
+  const fromRaw: string | undefined = service._id?.toString();
+  return fromRaw || null;
+}
 
 const ServicesPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
   // Until the first one, the page explains the product under the empty table.
   const firstRun: ProductFirstRun = useProductFirstRun<Service>({
     modelType: Service,
@@ -124,9 +155,170 @@ const ServicesPage: FunctionComponent<
     areFacetsLoading: areCustomFieldFacetsLoading,
   });
 
+  const [healthByServiceName, setHealthByServiceName] = useState<
+    Map<string, ServiceOperationalStatus>
+  >(new Map<string, ServiceOperationalStatus>());
+  const [hasLoadedHealth, setHasLoadedHealth] = useState<boolean>(false);
+  const [impactedServiceIds, setImpactedServiceIds] = useState<Array<string>>(
+    [],
+  );
+  const [needsAttentionOnly, setNeedsAttentionOnly] = useState<boolean>(false);
+  const healthFetchIdRef: React.MutableRefObject<number> = useRef<number>(0);
+  const needsAttentionOnlyRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(needsAttentionOnly);
+  needsAttentionOnlyRef.current = needsAttentionOnly;
+
+  const loadOperationalHealth: (data: Array<Service>) => void = useCallback(
+    (data: Array<Service>): void => {
+      healthFetchIdRef.current += 1;
+      const fetchId: number = healthFetchIdRef.current;
+
+      const names: Array<string> = Array.from(
+        new Set(
+          data
+            .map((service: Service): string => {
+              return service.name?.trim() || "";
+            })
+            .filter((name: string): boolean => {
+              return name.length > 0;
+            }),
+        ),
+      );
+
+      if (names.length === 0) {
+        if (!needsAttentionOnlyRef.current) {
+          setHealthByServiceName(new Map<string, ServiceOperationalStatus>());
+          setImpactedServiceIds([]);
+          setHasLoadedHealth(true);
+        }
+        return;
+      }
+
+      fetchServiceOperationalStatuses(names)
+        .then((statuses: Map<string, ServiceOperationalStatus>): void => {
+          if (fetchId !== healthFetchIdRef.current) {
+            return;
+          }
+          setHealthByServiceName(
+            (
+              previous: Map<string, ServiceOperationalStatus>,
+            ): Map<string, ServiceOperationalStatus> => {
+              if (!needsAttentionOnlyRef.current) {
+                return statuses;
+              }
+              const merged: Map<string, ServiceOperationalStatus> = new Map(
+                previous,
+              );
+              for (const [key, value] of statuses.entries()) {
+                merged.set(key, value);
+              }
+              return merged;
+            },
+          );
+          setHasLoadedHealth(true);
+
+          if (!needsAttentionOnlyRef.current) {
+            const nextImpactedIds: Array<string> = [];
+            for (const service of data) {
+              const serviceKey: string = (service.name || "")
+                .trim()
+                .toLowerCase();
+              const status: ServiceOperationalStatus | undefined = serviceKey
+                ? statuses.get(serviceKey)
+                : undefined;
+              if (
+                status &&
+                (status.activeIncidentCount > 0 || status.activeAlertCount > 0)
+              ) {
+                const serviceId: string | null =
+                  status.serviceId || getServiceIdString(service);
+                if (serviceId && !nextImpactedIds.includes(serviceId)) {
+                  nextImpactedIds.push(serviceId);
+                }
+              }
+            }
+            setImpactedServiceIds(nextImpactedIds);
+          }
+        })
+        .catch((err: unknown): void => {
+          // Best-effort overlay: leave the Health column quiet if the lookup fails.
+          // eslint-disable-next-line no-console
+          console.error(
+            "Services list operational health failed to load:",
+            err,
+          );
+        });
+    },
+    [],
+  );
+
   // Description and labels fold together under one Advanced section.
   const moreFields: FormFieldCollapsibleSection<Service> =
     getAdvancedFormSection<Service>();
+
+  const needsAttentionCount: number = impactedServiceIds.length;
+  const tableTopContent: ReactElement = (
+    <div className="flex flex-wrap items-center gap-2">
+      {filterBar}
+      <button
+        type="button"
+        aria-pressed={needsAttentionOnly}
+        data-testid="services-needs-attention-filter"
+        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+          needsAttentionOnly
+            ? "border-amber-300 bg-amber-50 text-amber-800"
+            : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+        }`}
+        onClick={() => {
+          setNeedsAttentionOnly((current: boolean): boolean => {
+            return !current;
+          });
+        }}
+      >
+        <span
+          className={`h-2 w-2 rounded-full ${
+            needsAttentionCount > 0 || needsAttentionOnly
+              ? "bg-amber-500"
+              : "bg-gray-400"
+          }`}
+          aria-hidden="true"
+        />
+        <span>{translator.translateText("Needs attention")}</span>
+        {hasLoadedHealth && (
+          <span
+            data-testid="services-needs-attention-count"
+            className="tabular-nums text-gray-600"
+          >
+            {translator.formatNumber(needsAttentionCount)}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+
+  const tableEmptyState: EmptyStateOptions = needsAttentionOnly
+    ? {
+        ...facetEmptyState,
+        isFiltered: true,
+        onClearFilters: (): void => {
+          setNeedsAttentionOnly(false);
+          facetEmptyState.onClearFilters?.();
+        },
+      }
+    : facetEmptyState;
+
+  const tableQuery: Query<Service> = needsAttentionOnly
+    ? mergeFiltersIntoQuery({
+        isArchived: false,
+        _id: new Includes(
+          impactedServiceIds.length > 0
+            ? impactedServiceIds.map((id: string): ObjectID => {
+                return new ObjectID(id);
+              })
+            : [ObjectID.getZeroObjectID()],
+        ),
+      })
+    : mergeFiltersIntoQuery({ isArchived: false });
 
   return (
     <Fragment>
@@ -139,14 +331,14 @@ const ServicesPage: FunctionComponent<
         actionButtons={[...archiveRowActions]}
         id="service-table"
         userPreferencesKey="service-table"
-        topContent={firstRun.getTopContent(filterBar)}
+        topContent={firstRun.getTopContent(tableTopContent)}
         /*
          * A service appears by itself when telemetry with a new service.name
          * arrives, so an empty list says so, with the setup guide beside the
          * Create button for a service made by hand.
          */
         emptyState={firstRun.getEmptyState({
-          ...facetEmptyState,
+          ...tableEmptyState,
           description: SERVICES_EMPTY_DESCRIPTION,
           actions: [
             {
@@ -165,9 +357,10 @@ const ServicesPage: FunctionComponent<
         })}
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
-        query={mergeFiltersIntoQuery({ isArchived: false })}
+        query={tableQuery}
         onFetchSuccess={(data: Array<Service>) => {
           onResourcesFetched(data);
+          loadOperationalHealth(data);
         }}
         saveFilterProps={{
           tableId: "service-table",
@@ -287,6 +480,90 @@ const ServicesPage: FunctionComponent<
                     serviceNameClassName="min-w-0 truncate"
                   />
                 </Fragment>
+              );
+            },
+          },
+          {
+            id: "service-health",
+            field: {
+              _id: true,
+            },
+            title: "Health",
+            type: FieldType.Element,
+            disableSort: true,
+            getExportValue: (item: Service): string => {
+              if (!hasLoadedHealth) {
+                return "";
+              }
+              const serviceKey: string = (item.name || "").trim().toLowerCase();
+              const status: ServiceOperationalStatus | undefined = serviceKey
+                ? healthByServiceName.get(serviceKey)
+                : undefined;
+              const incidentCount: number = status?.activeIncidentCount || 0;
+              const alertCount: number = status?.activeAlertCount || 0;
+              if (incidentCount === 0 && alertCount === 0) {
+                return translator.translateText("Healthy") || "Healthy";
+              }
+              const parts: Array<string> = [];
+              if (incidentCount > 0) {
+                parts.push(
+                  translator.translatePlural(ACTIVE_INCIDENTS, incidentCount),
+                );
+              }
+              if (alertCount > 0) {
+                parts.push(
+                  translator.translatePlural(ACTIVE_ALERTS, alertCount),
+                );
+              }
+              return parts.join(", ");
+            },
+            getElement: (item: Service): ReactElement => {
+              if (!hasLoadedHealth) {
+                return <TableEmptyValue />;
+              }
+              const serviceKey: string = (item.name || "").trim().toLowerCase();
+              const status: ServiceOperationalStatus | undefined = serviceKey
+                ? healthByServiceName.get(serviceKey)
+                : undefined;
+              const incidentCount: number = status?.activeIncidentCount || 0;
+              const alertCount: number = status?.activeAlertCount || 0;
+              if (incidentCount === 0 && alertCount === 0) {
+                return (
+                  <Pill
+                    text="Healthy"
+                    tone={PillTone.Success}
+                    dataTestId="service-health-healthy"
+                  />
+                );
+              }
+              return (
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="service-health-impacted"
+                >
+                  {incidentCount > 0 && (
+                    <Pill
+                      text={translator.translatePlural(
+                        ACTIVE_INCIDENTS,
+                        incidentCount,
+                      )}
+                      isUserContent={true}
+                      tone={PillTone.Danger}
+                      dataTestId="service-health-incidents"
+                    />
+                  )}
+                  {alertCount > 0 && (
+                    <Pill
+                      text={translator.translatePlural(
+                        ACTIVE_ALERTS,
+                        alertCount,
+                      )}
+                      isUserContent={true}
+                      tone={PillTone.Warning}
+                      dataTestId="service-health-alerts"
+                    />
+                  )}
+                </div>
               );
             },
           },

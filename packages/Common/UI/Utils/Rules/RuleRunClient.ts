@@ -24,8 +24,15 @@ import { errorInSentence } from "../ErrorInSentence";
  * The server answers one bounded pass per request. This client chains the
  * passes, so one press of "Run Rule" covers a project of any ordinary size
  * while each request stays small - and stops, and says so, after
- * MAX_RULE_RUN_PASSES rather than looping without end.
+ * MAX_RULE_RUN_PASSES rather than looping without end. A run that stopped
+ * there goes on from where it stopped (goOnFrom).
  */
+
+// A run that stopped at its bound: where it goes on, and what each pass did until then.
+export interface StoppedRuleRun {
+  cursor: string;
+  passes: Array<RuleRunPassResult>;
+}
 
 export interface RuleRunOutcome {
   isSuccess: boolean;
@@ -36,6 +43,8 @@ export interface RuleRunOutcome {
   message: string;
   // What the run did, including a run that failed part-way. Null when no pass completed.
   result: RuleRunResult | null;
+  // Set when the run stopped at its bound with resources left to evaluate.
+  stopped?: StoppedRuleRun | undefined;
 }
 
 export interface RunRuleData {
@@ -48,6 +57,8 @@ export interface RunRuleData {
   // Called after every pass that is not the last, with the totals so far.
   onProgress?: ((result: RuleRunResult) => void) | undefined;
   maxPasses?: number | undefined;
+  // The run that stopped, to go on with it. The report then covers both parts.
+  goOnFrom?: StoppedRuleRun | undefined;
   // What the report calls the records, when the page calls them otherwise.
   nouns?: RuleRunResourceNouns | undefined;
 }
@@ -79,9 +90,11 @@ export default class RuleRunClient {
       data.maxPasses || MAX_RULE_RUN_PASSES,
       1,
     );
-    const passes: Array<RuleRunPassResult> = [];
-    let cursor: string | null = null;
+    const passesBefore: Array<RuleRunPassResult> = data.goOnFrom?.passes || [];
+    const passes: Array<RuleRunPassResult> = [...passesBefore];
+    let cursor: string | null = data.goOnFrom?.cursor || null;
     let isTruncated: boolean = false;
+    let stopped: StoppedRuleRun | undefined;
 
     const failure: (message: string) => RuleRunOutcome = (
       message: string,
@@ -156,8 +169,14 @@ export default class RuleRunClient {
          * A cursor that does not move would repeat the same pass forever.
          * Stop and report it as unfinished rather than trust it.
          */
-        if (pass.nextCursor === cursor || passes.length >= maxPasses) {
+        if (pass.nextCursor === cursor) {
           isTruncated = true;
+          break;
+        }
+
+        if (passes.length - passesBefore.length >= maxPasses) {
+          isTruncated = true;
+          stopped = { cursor: pass.nextCursor, passes: passes };
           break;
         }
 
@@ -187,8 +206,10 @@ export default class RuleRunClient {
         ruleType: data.ruleType,
         result: result,
         nouns: data.nouns,
+        canContinue: Boolean(stopped),
       }),
       result: result,
+      stopped: stopped,
     };
   }
 }

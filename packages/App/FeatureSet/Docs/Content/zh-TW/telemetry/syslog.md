@@ -74,7 +74,7 @@ POST https://oneuptime.com/syslog/v1/logs
 | 包含一個 `message` 的 JSON 物件 | `Content-Type: application/json`。多行的值會被讀取為多則訊息。 |
 | 以換行分隔的訊息 | 以 gzip 壓縮，並以 `Content-Encoding: gzip` 傳送。 |
 
-沒有以 gzip 壓縮的純文字內文不會被讀取，要求會以 `400` 被拒絕。以 gzip 壓縮的內文一律會被讀取為以換行分隔的訊息，所以不要壓縮 JSON 內文。請讓每個要求小於 1 MB：OneUptime 的輸入端並未針對這個端點調高 nginx 預設的要求內文大小上限。
+沒有以 gzip 壓縮的純文字內文不會被讀取，要求會以 `400` 被拒絕。以 gzip 壓縮的內文一律會被讀取為以換行分隔的訊息，所以不要壓縮 JSON 內文。請讓每個要求小於 50 MB，這是 OneUptime 在這個端點上接受的上限。
 
 ## 傳送測試訊息
 
@@ -86,7 +86,7 @@ curl \
   -H "x-oneuptime-service-name: production-web" \
   -d '{
     "messages": [
-      "<34>1 2025-03-02T14:48:05.003Z web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
+      "<34>1 - web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
     ]
   }'
 ```
@@ -197,6 +197,7 @@ OneUptime 會自動為每筆日誌加上下列屬性：
 | `syslog.structured.raw` | 依原樣保存的 RFC 5424 結構化資料 | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | 結構化資料的每個參數，展開後保存 | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | 原始訊息，方便追溯 | 整行 |
+| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
 
 這些屬性可以在 **產品 → 日誌** 瀏覽器中搜尋，例如 `@syslog.severity.name:error` 或 `@syslog.hostname:web-01`。請參閱[搜尋語法](/docs/telemetry/search-syntax)。
 
@@ -214,6 +215,8 @@ OneUptime 會自動為每筆日誌加上下列屬性：
 | 訊息中沒有優先順序 | — | `Unspecified` |
 
 沒有時間戳記的訊息會以 OneUptime 收到它的時間儲存。
+
+An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
 
 ### 服務
 

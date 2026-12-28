@@ -32,7 +32,7 @@ flowchart LR
 | Carga de trabalho | Tipo | O que faz | Ativo por padrão |
 | --- | --- | --- | --- |
 | Coletor do cluster | Deployment | Métricas do cluster, eventos do Kubernetes e as especificações completas de pods, nós e cargas de trabalho, a partir da API do Kubernetes. | Sim |
-| Coletor de nó | DaemonSet | Logs de pods de `/var/log/pods`, métricas do kubelet e do cAdvisor, e as métricas de sistema operacional do nó. | Sim |
+| Coletor de nó | DaemonSet | Logs de pods de `/var/log/pods`, métricas do kubelet e, quando ativadas, as métricas do cAdvisor e de sistema operacional do nó. | Sim |
 | Instrumentação eBPF (OBI) | DaemonSet | Traces HTTP, gRPC, SQL e Redis e métricas de requisições de cada pod, e o mapa de serviços. | Não |
 | Agente de IA do Kubernetes | Deployment | Permite que o OneUptime AI execute `kubectl` somente leitura enquanto investiga um incidente ou alerta deste cluster. | Não |
 | Motor de custos e coletor de custos | Deployments | Quanto custa cada namespace e carga de trabalho: o OpenCost, o pequeno Prometheus de que ele precisa e o agente de custos, que envia o que eles calculam. | Sim, exceto com os presets `gke-autopilot` e `eks-fargate` |
@@ -64,7 +64,7 @@ helm repo update
 Substitua a URL pela sua URL do OneUptime, e os dois marcadores pela sua chave de ingestão e pelo nome do cluster:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -93,11 +93,11 @@ Algumas plataformas Kubernetes não permitem que uma carga de trabalho monte um 
 
 | Preset | Usar para | Logs de pods | Em cada nó |
 | --- | --- | --- | --- |
-| `standard` (padrão) | Autogerenciado, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | O coletor de nó lê `/var/log/pods` | Métricas do kubelet, do cAdvisor e do sistema operacional |
-| `gke-autopilot` | **GKE Autopilot** | O leitor de logs os lê pela API do Kubernetes | Métricas do kubelet e do cAdvisor, sem `hostPath` |
+| `standard` (padrão) | Autogerenciado, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | O coletor de nó lê `/var/log/pods` | Métricas do kubelet, e do cAdvisor e do sistema operacional quando ativadas |
+| `gke-autopilot` | **GKE Autopilot** | O leitor de logs os lê pela API do Kubernetes | Métricas do kubelet, e do cAdvisor quando ativadas, sem `hostPath` |
 | `eks-fargate` | **EKS Fargate** | O leitor de logs os lê pela API do Kubernetes | Nada: o Fargate não executa DaemonSets |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | O coletor de nó lê `/var/log/pods` | Métricas do kubelet, do cAdvisor e do sistema operacional |
-| `openshift-restricted` | **OpenShift**, quando um administrador não quiser adicionar uma SCC | O leitor de logs os lê pela API do Kubernetes | Métricas do kubelet e do cAdvisor, sem `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | O coletor de nó lê `/var/log/pods` | Métricas do kubelet, e do cAdvisor e do sistema operacional quando ativadas |
+| `openshift-restricted` | **OpenShift**, quando um administrador não quiser adicionar uma SCC | O leitor de logs os lê pela API do Kubernetes | Métricas do kubelet, e do cAdvisor quando ativadas, sem `hostPath` |
 
 Se não tiver certeza, deixe `preset` sem definir para obter `standard`. Se a instalação falhar com um erro de Pod Security que cita `hostPath`, instale de novo com `gke-autopilot`, ou com `eks-fargate` no EKS Fargate.
 
@@ -108,7 +108,7 @@ No OpenShift, a restrição de contexto de segurança (SCC) padrão, `restricted
 :::tabs
 @tab Standard
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -116,7 +116,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -125,7 +125,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -134,7 +134,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -150,7 +150,7 @@ Quando um administrador não quiser adicionar uma SCC, instale com `--set preset
 Os rótulos que você passa na instalação são associados ao cluster, e aos serviços e hosts que este agente informa. `--set oneuptime.labels.<key>=<value>` vira um rótulo de projeto chamado `<key>:<value>`:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -175,7 +175,7 @@ clusterName: prod
 ```
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f values.yaml
 ```
@@ -201,27 +201,27 @@ Nós Windows nunca executam um pod do agente. Os dados de nível de cluster sobr
 Para coletar também os logs dos pods em nós Windows, ative o modo híbrido:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.windowsPods.enabled=true
 ```
 
 O leitor de logs passa então a rodar ao lado dos coletores de nó, só para os pods em nós Windows. Os pods Linux mantêm a leitura de arquivos, mais barata, e os dois dividem os pods pelo sistema operacional do nó, então nenhuma linha de log é enviada duas vezes.
 
-- **Versão da imagem do leitor.** A divisão só para Windows está embutida na imagem `kubernetes-log-tailer`. Uma imagem mais antiga a ignora e acompanha *todos* os pods, enviando duas vezes os logs de cada pod Linux. Não fixe `logs.api.image.tag` em uma versão mais antiga que o lançamento do chart e, se um nó puder ter em cache uma imagem `release` antiga, adicione `--set logs.api.image.pullPolicy=Always` à atualização.
+- **Versão da imagem do leitor.** A divisão só para Windows está embutida no leitor de logs, que roda a partir da imagem `oneuptime/agent`. O chart recusa valores que ainda nomeiam a imagem `kubernetes-log-tailer`, que ela substituiu: defina `logs.api.image.repository` como `oneuptime/agent` ou como o seu espelho dela. Não fixe `logs.api.image.tag` em uma versão mais antiga que o lançamento do chart e, se um nó puder ter em cache uma imagem `release` antiga, adicione `--set logs.api.image.pullPolicy=Always` à atualização.
 - **Filtragem por severidade.** Com `filters.logs.minSeverity` definido, uma linha sem severidade reconhecível é descartada no caminho do coletor de nó, mas mantida no do leitor de logs - veja [Filtragem por severidade de log](/docs/telemetry/kubernetes-agent#filtragem-por-severidade-de-log). Os pods Windows podem então enviar mais linhas sem nível do que os pods Linux.
 
 ## Traces de aplicações com eBPF
 
-O chart executa o [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) em cada nó. O OBI carrega programas eBPF no kernel Linux e observa o tráfego de rede de cada pod, para conseguir reconstruir chamadas HTTP e HTTPS, gRPC, e SQL e Redis sem nenhuma mudança nas suas aplicações: sem SDK, sem sidecar. Ele as envia ao OneUptime como traces e métricas de requisições.
+Com `--set ebpf.enabled=true` (ou `--set profile=full`), o chart executa o [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) em cada nó. O OBI carrega programas eBPF no kernel Linux e observa o tráfego de rede de cada pod, para conseguir reconstruir chamadas HTTP e HTTPS, gRPC, e SQL e Redis sem nenhuma mudança nas suas aplicações: sem SDK, sem sidecar. Ele as envia ao OneUptime como traces e métricas de requisições.
 
 Os seus serviços aparecem em **Produtos → Traços** e no mapa de serviços em um ou dois minutos, com `k8s.cluster.name` definido como o nome do cluster, para que você possa filtrar por cluster.
 
-### Quando desativar o eBPF
+### Ativar o eBPF
 
-O eBPF vem ativado por padrão. Desative-o com `--set ebpf.enabled=false` quando:
+O eBPF vem desativado por padrão. Ative-o com `--set ebpf.enabled=true`, exceto quando:
 
-- O cluster for **GKE Autopilot** ou **EKS Fargate**. Os presets deles fazem isso por você: essas plataformas recusam pods privilegiados, e o OBI precisa ser privilegiado para carregar os seus programas.
+- O cluster for **GKE Autopilot** ou **EKS Fargate**. Os presets deles deixam o eBPF desativado, seja o que for que `ebpf.enabled` diga: essas plataformas recusam pods privilegiados, e o OBI precisa ser privilegiado para carregar os seus programas.
 - Os nós rodarem um kernel anterior ao **Linux 5.8** sem BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 e posteriores servem.
 - As suas aplicações já enviarem traces com um SDK do OpenTelemetry, e você não os quiser em dobro.
 
@@ -259,7 +259,7 @@ O OBI também leva o trace através de uma chamada: quando o pod A chama o pod B
 - **Qualquer outra linha de log** é coletada sem alterações, sem a ligação, a menos que você também defina `ebpf.logEnricher.plainText=true`. O OBI então acrescenta ` trace_id=… span_id=…` a ela, e o coletor de nó move os ids para o registro de log e os remove da linha, então o OneUptime a mostra como a sua aplicação a escreveu. A linha no arquivo de log do contêiner, que o `kubectl logs` imprime, mantém a anotação.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.logToTraceCorrelation=true
 ```
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.logToTraceCorrelation` | `false` | Ativa o enriquecedor de logs do OBI e o deslocamento do `trace_id` no coletor de nó. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Quais processos o enriquecedor toca. Cada entrada é um seletor [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) do OBI, com campos como `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` e `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Liga também as linhas de log em texto simples (não JSON). Altera a linha que o arquivo de log do contêiner mantém. |
+
+> [!NOTE]
+> Cada linha que um processo selecionado escreve aparece então duas vezes no arquivo de log do contêiner no nó, uma delas como bytes nulos: o OBI não consegue impedir uma escrita, então sobrescreve a linha e a escreve de novo ele mesmo, seja JSON ou não e haja ou não um trace para ligar. O coletor de nó descarta os bytes nulos. Ainda assim, o arquivo enche e rotaciona cerca de duas vezes mais rápido, o `grep` o toma por um arquivo binário, e outro coletor de logs no nó também precisa descartar as linhas que correspondem a `^[\x00\s]*$`. Nenhuma versão do OBI até a 1.0.1 tem uma opção contra isso, então aponte `ebpf.logEnricher.services` para os serviços cujos logs você liga.
 
 #### Agentes APM que travam com ele
 
@@ -339,7 +342,7 @@ O [OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-
 
 **O profiling vem desativado por padrão:** ele custa mais CPU e memória por nó do que a instrumentação eBPF. Ative com `--set profiling.enabled=true`.
 
-Com a instrumentação eBPF também ativada (o padrão), cada amostra carrega o trace ao qual pertence, então um span tem o seu próprio flame graph. Para isso, o chart pede ao OBI que mantenha disponível o contexto de trace em curso (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), o que custa um pouco às aplicações instrumentadas a cada troca de contexto assíncrona. Defina `profiling.obiProcessContext=false` para ter flame graphs sem a ligação com os spans.
+Com a instrumentação eBPF também ativada (desativada por padrão), cada amostra carrega o trace ao qual pertence, então um span tem o seu próprio flame graph. Para isso, o chart pede ao OBI que mantenha disponível o contexto de trace em curso (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), o que custa um pouco às aplicações instrumentadas a cada troca de contexto assíncrona. Defina `profiling.obiProcessContext=false` para ter flame graphs sem a ligação com os spans.
 
 O profiling precisa do **Linux 5.10** ou posterior, e de um pod privilegiado com os IDs de processo do nó: ele não pode rodar no GKE Autopilot nem no EKS Fargate, e os presets deles o deixam desativado. Em nós que são eles próprios contêineres, como kind ou k3d, ele não consegue distinguir os processos, e quase nenhuma amostra se liga a um span.
 
@@ -356,10 +359,10 @@ O profiling precisa do **Linux 5.10** ou posterior, e de um pod privilegiado com
 
 | Opção | Padrão | O que adiciona |
 | --- | --- | --- |
-| `hostMetrics.enabled` | ativado | As métricas de sistema operacional de cada nó a partir de `/proc` e `/sys`: filas de E/S de disco, inodes dos sistemas de arquivos, erros das interfaces de rede, paginação e carga média. Roda no coletor de nó, sem pods extras. |
+| `hostMetrics.enabled` | desativado | As métricas de sistema operacional de cada nó a partir de `/proc` e `/sys`: filas de E/S de disco, inodes dos sistemas de arquivos, erros das interfaces de rede, paginação e carga média. Roda no coletor de nó, sem pods extras. Nenhuma página nem modelo de monitor do OneUptime as lê, e o coletor de nó monta o sistema de arquivos raiz do nó para lê-las: ative-as para seus próprios gráficos e monitores. |
 | `kubeletstats.utilizationMetrics.enabled` | ativado | CPU e memória de contêineres e pods como porcentagem da sua requisição e do seu limite, que os modelos Pod CPU Saturating Container Limit e Pod Memory Saturating Container Limit leem. Um contêiner sem limite (ou requisição) não tem nenhuma dessas séries, e um pod só quando todos os contêineres dele têm um. |
 | `kubeletstats.volumeMetrics.enabled` | ativado | O espaço livre e total de cada PVC (`k8s.volume.available`, `k8s.volume.capacity`), nomeado pela sua reivindicação: o uso, o espaço livre e a capacidade nas páginas de reivindicações de volume persistente, e o que o modelo PVC Almost Full lê. Uma reivindicação com 80% ou mais de ocupação aparece em Requer atenção do cluster. Algumas séries por volume e pod, para os volumes que guardam dados (reivindicações, emptyDirs, hostPaths): os volumes configMap, secret, downwardAPI e de token de conta de serviço de um pod são descartados no nó. |
-| `cadvisor.enabled` | ativado | Estrangulamento de CPU e encerramentos por OOM a partir do `/metrics/cadvisor` de cada kubelet: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` e `container_oom_events_total`, e nada mais. |
+| `cadvisor.enabled` | desativado | Estrangulamento de CPU e encerramentos por OOM a partir do `/metrics/cadvisor` de cada kubelet: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` e `container_oom_events_total`, e nada mais. Nenhuma página nem modelo de monitor do OneUptime os lê, e cada scrape faz o kubelet gerar as métricas do cAdvisor de todos os seus contêineres: ative-o para seus próprios gráficos e monitores. |
 | `kubeStateMetrics.enabled` | desativado | Fases dos pods (Pending, Terminating), pods que não podem ser agendados, motivos de espera dos contêineres (CrashLoopBackOff, ImagePullBackOff) e uso das cotas de recursos, a partir do kube-state-metrics. `kubeStateMetrics.mode: bundled` (o padrão) executa um pequeno kube-state-metrics para você; `external` lê um que você já executa, em `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | desativado | O log de auditoria do Kubernetes, `/var/log/kubernetes/audit.log`: cada requisição à API, de quem, sobre o quê. Só clusters autogerenciados: os gerenciados (EKS, GKE, AKS, DOKS) o enviam ao provedor de nuvem. |
 | `csi.enabled` | desativado | As métricas dos drivers de armazenamento CSI, de pods com o rótulo `app=csi-driver` ou `app.kubernetes.io/component=csi-driver`: tempos de anexar e desanexar volumes, falhas de provisionamento, IOPS. |
@@ -390,13 +393,13 @@ O profiling precisa do **Linux 5.10** ou posterior, e de um pod privilegiado com
 | `kubeStateMetrics.enabled` | `false` | O estado do cluster a partir do kube-state-metrics. |
 | `aiAgent.enabled` | `false` | O agente de IA do Kubernetes. Veja [Agente de IA do Kubernetes](/docs/telemetry/kubernetes-agent#agente-de-ia-do-kubernetes) para o que ele pode fazer. |
 
-O [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) do chart lista e explica cada opção, e [Agente Kubernetes](/docs/telemetry/kubernetes-agent) trata de filtragem, amostragem e de como manter baixo o volume de dados.
+O [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/kubernetes-agent/values.yaml) do chart lista e explica cada opção, e [Agente Kubernetes](/docs/telemetry/kubernetes-agent) trata de filtragem, amostragem e de como manter baixo o volume de dados.
 
 ## Atualização
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -406,7 +409,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -442,7 +445,7 @@ O cluster bloqueia `hostPath`. Mude para um preset que lê os logs pela API do K
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot
@@ -487,16 +490,15 @@ Um agente APM carregado via `LD_PRELOAD` está nos mesmos pods: veja [Agentes AP
 :::
 
 :::details Um único leitor de logs não basta para o cluster (modo api)
-Divida os namespaces entre vários releases, cada um instalado com as suas próprias regras de namespace:
+Aumente o número de leitores de logs. Eles dividem os pods entre si, então os logs de cada pod são lidos, e enviados, por um só deles:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Aumentar `logs.api.replicas` adiciona leitores, mas cada um lê todos os namespaces permitidos, então você ainda precisa dividir os namespaces para evitar duplicatas.
+Um leitor de logs lê alguns milhares de contêineres. Altere o número com esta configuração, não com `kubectl scale`: cada leitor é um Deployment próprio, e todos os pods de um mesmo Deployment leem a mesma coisa.
 :::
 
 ## Próximos passos

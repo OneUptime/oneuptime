@@ -26,10 +26,16 @@ const {
   ingressListenEnvironment,
   primaryHttp2Environment,
   primaryServerNameEnvironment,
+  sslTlsEnvironment,
+  resolverValidEnvironment,
   readTemplate,
   readNginxConf,
+  withoutOtlpGrpcPort,
+  withoutProxyProtocol,
+  withoutTrustedEdgeOnly,
 } = require("./NginxConfigParser");
 const { readDemoAddresses } = require("./HomeShortAddresses");
+const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 const {
   exampleOf,
@@ -154,6 +160,18 @@ function render(environment) {
     );
   }
 
+  if (env.NGINX_OTLP_GRPC !== "true") {
+    source = withoutOtlpGrpcPort(source);
+  }
+
+  if (env.NGINX_PROXY_PROTOCOL !== "true") {
+    source = withoutProxyProtocol(source);
+  }
+
+  if (env.NGINX_TRUSTED_EDGE_ONLY !== "true") {
+    source = withoutTrustedEdgeOnly(source);
+  }
+
   const shellFormat = Object.keys(env)
     .map((name) => {
       return `\${${name}}`;
@@ -177,7 +195,9 @@ function render(environment) {
  * envsubst-on-templates.sh exports for the NGINX_LISTEN_ADDRESS it ends up
  * with, on a kernel with IPv6, and the primary server's name the one it
  * exports for HOST; an override names them to differ. NGINX_HTTP2 is what the
- * script exports for the setting (on unless an override says off).
+ * script exports for the setting (on unless an override says off), and
+ * NGINX_RESOLVER_VALID what it exports for that one (30s unless an override
+ * says otherwise).
  */
 function baseEnvironment(overrides = {}) {
   const environment = {};
@@ -188,18 +208,25 @@ function baseEnvironment(overrides = {}) {
 
   Object.assign(environment, {
     APP_PORT: "3002",
+    INGEST_PORT: "3002",
     HOME_PORT: "1444",
     HOST: "oneuptime.example.com",
     BILLING_ENABLED: "false",
     NGINX_LISTEN_ADDRESS: "",
     NGINX_LISTEN_OPTIONS: "",
     BACKEND_APP_TARGET: "$backend_app",
+    BACKEND_APP_REALTIME_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
+    BACKEND_INGEST_TARGET: "$backend_ingest",
+    BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
     NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
+    NGINX_RESOLVER_VALID: "30s",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
+    SERVER_APP_REALTIME_HOSTNAME: "app",
+    SERVER_INGEST_HOSTNAME: "app",
     SERVER_HOME_HOSTNAME: "home",
   });
 
@@ -220,6 +247,11 @@ function baseEnvironment(overrides = {}) {
     ...primaryServerNameEnvironment(host),
     ...overrides,
     ...primaryHttp2Environment(overrides.NGINX_HTTP2),
+    ...sslTlsEnvironment({
+      protocols: overrides.NGINX_SSL_PROTOCOLS,
+      ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
+    }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
   };
 }
 
@@ -288,6 +320,32 @@ test(
     const leftovers = [...templateVariables(rendered)];
 
     assert.deepEqual(leftovers, ["NGINX_INGEST_ACCESS_LOG"]);
+  },
+);
+
+test(
+  "the modelled container environment leaves no placeholder value in the render",
+  { skip: hasEnvsubst ? false : "envsubst not on PATH" },
+  () => {
+    /*
+     * baseEnvironment gives every template variable a placeholder, then the
+     * value a container has for each one that the container or
+     * envsubst-on-templates.sh supplies. A variable the script starts to
+     * export keeps its placeholder until NginxConfigParser models it, and the
+     * render holds a value no container has: NGINX_RESOLVER_VALID (#13783)
+     * rendered `valid=dummy-nginx_resolver_valid`, which nginx refuses, and
+     * every test here that starts nginx failed on it (#13808). This names
+     * the variable, and needs no nginx to.
+     */
+    const placeholders = [
+      ...new Set(render(baseEnvironment()).match(/dummy-[a-z0-9_]+/g)),
+    ];
+
+    assert.deepEqual(
+      placeholders,
+      [],
+      "model what envsubst-on-templates.sh exports for these in NginxConfigParser.js, and use it in baseEnvironment",
+    );
   },
 );
 
@@ -364,16 +422,17 @@ test(
 
     // One per operator-controllable ingest location: /telemetry, /otlp,
     // /opamp/, /kubernetes-cost, /security-events, /session-replay,
-    // /pyroscope, /source-maps, /dsyms and /services/collector (Splunk HEC's root
+    // /pyroscope, /source-maps, /dsyms, ^~ /opentelemetry.proto.collector.,
+    // /fluentd/logs, /syslog/v1/logs and /services/collector (Splunk HEC's root
     // paths) in the primary ingress, plus /otlp and /telemetry in each of the
-    // two status-page servers (GH#3978).
+    // two status-page servers (GH#3978, #12032).
     assert.equal(
       (
         rendered.match(
           /access_log \/var\/log\/nginx\/access\.log main buffer=64k flush=10s if=\$ingest_access_log;/g,
         ) || []
       ).length,
-      14,
+      17,
     );
 
     // The {8,} repetition quantifier in the immutable location's regex must not
@@ -382,7 +441,7 @@ test(
     // location block.
     assert.ok(
       rendered.includes(
-        'location ~ "^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\\.(js|css)$" {',
+        'location ~ "^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$" {',
       ),
       "the immutable asset location did not survive rendering",
     );
@@ -453,11 +512,8 @@ test(
     fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConf);
     fs.writeFileSync(
       path.join(prefix, "conf.d", "default.conf"),
-      // The template's own access_log lines name the image's log folder too.
-      render(baseEnvironment()).replace(
-        /\/var\/log\/nginx\//g,
-        `${prefix}/logs/`,
-      ),
+      // The template's own access_log and cache lines name the image's folders too.
+      defaultConfInPrefix(render(baseEnvironment()), prefix),
     );
 
     const result = spawnSync(
@@ -490,7 +546,7 @@ test(
     const rendered = render(baseEnvironment());
 
     const locationHeader =
-      "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {";
+      "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {";
 
     assert.equal(rendered.split(locationHeader).length - 1, 3);
     assert.equal((rendered.match(/^\s*access_log off;/gm) || []).length, 3);
@@ -546,18 +602,19 @@ test(
   () => {
     const rendered = render(baseEnvironment());
 
-    // AI /api regex (300s), custom-domain /api regex (300s), /mqtt (300s), and /mcp (120s).
+    // AI /api regex (300s), custom-domain /api regex (300s), /realtime (300s),
+    // /mqtt (300s), and /mcp (120s).
     assert.equal(
       (rendered.match(/proxy_read_timeout\s+\S+;/g) || []).length,
-      4,
+      5,
     );
     assert.equal(
       (rendered.match(/proxy_send_timeout\s+\S+;/g) || []).length,
-      4,
+      5,
     );
 
     const aiMarker =
-      'location ~ "^/api/(ai-chat/|ai-insight/|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)" {';
+      'location ~ "^/api/(ai-chat/|ai-insight/|external-mcp-server/test$|llm-provider/test$|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)" {';
     const aiBlockStart = rendered.indexOf(aiMarker);
 
     assert.ok(
@@ -617,7 +674,10 @@ test(
     );
 
     const mcpBlockStart = rendered.indexOf("location /mcp {");
-    assert.ok(mcpBlockStart >= 0, "the /mcp location did not survive rendering");
+    assert.ok(
+      mcpBlockStart >= 0,
+      "the /mcp location did not survive rendering",
+    );
     const mcpBlock = rendered.slice(
       mcpBlockStart,
       rendered.indexOf("\n    }", mcpBlockStart),
@@ -753,7 +813,7 @@ test(
  * ships (the base stage of packages/Nginx/Dockerfile.tpl):
  *
  *   docker run --rm -v <repo>:/repo -w /repo/packages/Nginx \
- *     nginx:1.30.7-alpine3.24 sh -c \
+ *     nginx:1.30.9-alpine3.24 sh -c \
  *     'rm -f /var/log/nginx/*; apk add -q nodejs openssl; node --test Tests/*.test.js'
  */
 
@@ -953,23 +1013,27 @@ async function withRunningIngress(billingEnabled, callback) {
      * config is rendered (as OtlpIngestBodySize.test.js does for its own live
      * runs).
      */
-    const serverConf = render(
-      baseEnvironment({
-        BILLING_ENABLED: billingEnabled ? "true" : "false",
-        NGINX_LISTEN_ADDRESS: "127.0.0.1:",
-        NGINX_RESOLVER: "127.0.0.1",
-        SERVER_APP_HOSTNAME: "127.0.0.1",
-        APP_PORT: String(app.port),
-        SERVER_HOME_HOSTNAME: "127.0.0.1",
-        HOME_PORT: String(home.port),
-      }),
-    )
-      .split("127.0.0.1:7849")
-      .join(`127.0.0.1:${httpPort}`)
-      .split("127.0.0.1:7850")
-      .join(`127.0.0.1:${tlsPort}`)
-      // The template's own access_log lines name the image's log folder too.
-      .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`);
+    const serverConf = defaultConfInPrefix(
+      render(
+        baseEnvironment({
+          BILLING_ENABLED: billingEnabled ? "true" : "false",
+          NGINX_LISTEN_ADDRESS: "127.0.0.1:",
+          NGINX_RESOLVER: "127.0.0.1",
+          SERVER_APP_HOSTNAME: "127.0.0.1",
+          APP_PORT: String(app.port),
+          SERVER_INGEST_HOSTNAME: "127.0.0.1",
+          INGEST_PORT: String(app.port),
+          SERVER_HOME_HOSTNAME: "127.0.0.1",
+          HOME_PORT: String(home.port),
+        }),
+      )
+        .split("127.0.0.1:7849")
+        .join(`127.0.0.1:${httpPort}`)
+        .split("127.0.0.1:7850")
+        .join(`127.0.0.1:${tlsPort}`),
+      // The template's own access_log and cache lines name the image's folders too.
+      prefix,
+    );
 
     assert.ok(
       serverConf.includes(`listen 127.0.0.1:${httpPort}`),
@@ -1569,7 +1633,6 @@ test(
 
     assert.ok(forwardedProtoLines.length > 60);
     assert.deepEqual([...new Set(forwardedProtoLines)].sort(), [
-      "proxy_set_header X-Forwarded-Proto $forwarded_proto;",
       "proxy_set_header X-Forwarded-Proto $visitor_scheme;",
     ]);
   },

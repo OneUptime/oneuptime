@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 A self-hosted install has its own host in place of `oneuptime.com`.
 :::
 
-Each alert of a notification opens its own incident, up to **Max incidents per request** of them (`100` unless you change it), and each alert's own `status` decides when its incident is resolved. Grafana's `fingerprint` identifies an alert by its labels, so it is the value to group by. See [Receiving alerts from another system](/docs/monitor/incoming-request-monitor#receiving-alerts-from-another-system) for what each setting does.
+Each alert of a notification opens its own incident, and each alert's own `status` decides when its incident is resolved. Up to **Max incidents per request** alerts of one notification are read (`100` unless you change it). When more than 50 of them need a new incident at once, the first 50 get their own, and one more incident opens for the rest: its description names them, and it resolves with the last of them. Grafana's `fingerprint` identifies an alert by its labels, so it is the value to group by. See [Receiving alerts from another system](/docs/monitor/incoming-request-monitor#receiving-alerts-from-another-system) for what each setting does.
 
 > [!WARNING]
 > Do not group by a label every alert of a notification shares. Grafana's default notification policy groups alerts by `grafana_folder` and `alertname`, so every alert of one notification has the same `alertname`: grouping by `requestBody.alerts[*].labels.alertname` folds the whole notification into one incident.

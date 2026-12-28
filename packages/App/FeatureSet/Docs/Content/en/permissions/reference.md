@@ -10,8 +10,8 @@ Each role and permission has a row with these columns:
 
 - **Role** or **Permission**: the name the dashboard shows.
 - **Permission Key**: the value to use with the [API](/docs/api-reference/api-reference), the [CLI](/docs/cli/index) and the [Terraform provider](/docs/terraform/index).
-- **Scope** (roles only): `All, Owned or Labels` means you choose how far the role reaches when you grant it. `Project-wide only` means the role always applies across the whole project.
-- **Restrict by labels** (permissions only): `Yes` means a grant of this permission can be limited to resources carrying particular labels.
+- **Scope** (roles only): "All, Owned or Labels" means you choose how far the role reaches when you grant it. "Project-wide only" means the role always applies across the whole project.
+- **Restrict by labels** (permissions only): "Yes" means a grant of this permission can be limited to resources carrying particular labels.
 - **Description**: what the role or permission allows.
 
 > [!TIP]

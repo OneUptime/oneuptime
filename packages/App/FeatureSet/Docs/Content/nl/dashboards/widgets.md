@@ -60,7 +60,7 @@ Gebruik hem als de vorm van de lijn het verhaal vertelt: latentie, fouten, doorv
 
 ### Waarde
 
-Eén groot getal met een sparkline: de waarde van de query over het hele tijdsbereik, opgeteld voor een som of een telling, de hoogste voor een maximum, de laagste voor een minimum, en anders het gemiddelde. Een pijl vergelijkt de tweede helft van het bereik met de eerste, elke helft op dezelfde manier berekend, gekleurd volgens **Trendrichting**: of een hogere waarde beter of slechter is, of afgeleid uit de naam van de metric. Wijs de pijl aan om de waarde van beide helften te zien, en de sparkline om de waarde en het tijdstip van elk punt af te lezen. **Waarschuwingsdrempel** maakt de achtergrond geel en **Kritieke drempel** rood zodra de waarde ze bereikt.
+Eén groot getal met een sparkline: de waarde van de query over het hele tijdsbereik, opgeteld voor een som of een telling, de hoogste voor een maximum, de laagste voor een minimum, en anders het gemiddelde. Een pijl vergelijkt de tweede helft van het bereik met de eerste, elke helft op dezelfde manier berekend, gekleurd volgens **Trendrichting**: of een hogere waarde beter of slechter is, of afgeleid uit de naam van de metric. Wijs de pijl aan om de waarde van beide helften te zien, en de sparkline om de waarde en het tijdstip van elk punt af te lezen. **Waarschuwingsdrempel** maakt de achtergrond geel en **Kritieke drempel** rood zodra de waarde ze bereikt. In de **Weergave-instellingen** van de query maakt **Omzetten naar snelheid per seconde** er een snelheid van, zoals verzoeken per seconde bij een telling van verzoeken, en **Eenheid** bepaalt in welke eenheid die wordt getoond.
 
 Gebruik hem als één getal de vraag beantwoordt: het foutpercentage, de P95-latentie, of het aantal verzoeken dat vandaag is afgehandeld.
 
@@ -228,7 +228,7 @@ Wat uw clouds kosten, naast de services die het uitgeven, voor de periode van he
 - **Uitsplitsen naar**: services, regio's, accounts of resources. De uitsplitsing van een kostenweergave toont haar groepen, en wat geen groep opneemt.
 - **Kostenbasis**: gefactureerd, geamortiseerd of netto. Leeg is het die van het project, waarmee Kosten opent.
 
-De cijfers staan in de valuta waarin de meeste van uw accounts worden gefactureerd. Om de widget te zien is nodig wat nodig is om Kosten te zien: ieder ziet wat hij mag lezen. Een openbaar dashboard toont alleen de titel. Zie [Cloudkosten en besparingen](/docs/telemetry/cloud-costs#rapporten-en-exports) voor rapporten en exports van dezelfde cijfers.
+De cijfers staan in de valuta waarin Kosten ze toont: die waarin de meeste van uw accounts worden gefactureerd, of Amerikaanse dollars waar hun clouds er genoeg van omrekenen. Om de widget te zien is nodig wat nodig is om Kosten te zien: ieder ziet wat hij mag lezen. Een openbaar dashboard toont alleen de titel. Zie [Cloudkosten en besparingen](/docs/telemetry/cloud-costs#rapporten-en-exports) voor rapporten en exports van dezelfde cijfers.
 
 ## Externe gegevensbronnen
 

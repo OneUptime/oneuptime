@@ -84,7 +84,7 @@ Mit der Annahme ist die Person sofort im Projekt, mit den Berechtigungen ihres T
 | --- | --- |
 | **Benutzer** | Name und E-Mail-Adresse. Bis die Person annimmt, der Name, den Sie für sie eingegeben haben, falls vorhanden. |
 | **Teams** | Jedes Team des Projekts, in dem die Person ist oder zu dem sie eingeladen ist. |
-| **Status** | **Mitglied**, sobald sie beigetreten ist, mit der Zahl der noch nicht angenommenen Einladungen in andere Teams. **Einladung gesendet** bis dahin, oder **E-Mail nicht gesendet**, wenn der Mail-Dienst die letzte Einladungs-E-Mail abgelehnt hat. Auf einem selbst gehosteten Server, der noch keine E-Mails senden kann, stattdessen **Eingeladen**: Die Einladung wird erstellt, aber keine E-Mail verschickt. |
+| **Status** | **Mitglied**, sobald sie beigetreten ist, mit der Zahl der noch nicht angenommenen Einladungen in andere Teams. **Einladung gesendet** bis dahin, **E-Mail nicht gesendet**, wenn der Mail-Dienst die letzte Einladungs-E-Mail abgelehnt hat, oder **E-Mail unzustellbar**, wenn der eigene Mailserver der Person sie abgelehnt hat. Auf einem selbst gehosteten Server, der noch keine E-Mails senden kann, stattdessen **Eingeladen**: Die Einladung wird erstellt, aber keine E-Mail verschickt. |
 
 Filtern Sie die Liste nach **Benutzer**, **Status** oder **Team**. Klicken Sie auf eine Zeile, um die Seite der Person zu öffnen:
 
@@ -162,6 +162,10 @@ Auf einem selbst gehosteten Server, der noch keine E-Mails senden kann, kann auc
 
 :::details Bei einer Person steht E-Mail nicht gesendet
 Der Mail-Dienst hat die letzte Einladungs-E-Mail abgelehnt, also hat die Person nichts erhalten. Zeigen Sie auf **E-Mail nicht gesendet** oder tippen Sie darauf, um den Grund zu sehen, so wie ihn der Tab **E-Mail** der **Benachrichtigungsprotokolle** des Projekts nennt. Prüfen Sie die eingeladene Adresse, öffnen Sie dann, sobald E-Mail funktioniert, unter **Benutzer** das Zeilenmenü der Person, **⋯**, und klicken Sie auf **Einladung erneut senden**: Sobald die E-Mail versendet ist, erscheint die Person wieder als **Einladung gesendet**. Auf einem selbst gehosteten Server kann der Admin des Servers ihr stattdessen ihren Einladungslink senden: Ein Master-Admin klickt im selben Menü auf **Einladungslink abrufen**.
+:::
+
+:::details Bei einer Person steht E-Mail unzustellbar
+Der Mail-Dienst hat die letzte Einladungs-E-Mail versendet, und der eigene Mailserver der Person hat sie endgültig abgelehnt, wie er es bei einer Adresse tut, die es nicht gibt, oder bei einem geschlossenen Postfach. Zeigen Sie auf **E-Mail unzustellbar** oder tippen Sie darauf, um die Antwort dieses Servers zu sehen, so wie sie der Tab **E-Mail** der **Benachrichtigungsprotokolle** des Projekts nennt. Prüfen Sie die eingeladene Adresse, öffnen Sie dann unter **Benutzer** das Zeilenmenü der Person, **⋯**, und klicken Sie auf **Einladung erneut senden**: Sobald die E-Mail versendet ist, erscheint die Person wieder als **Einladung gesendet**. Ist die Adresse falsch, klicken Sie im selben Menü auf **Aus Projekt entfernen**, und laden Sie die richtige Adresse ein.
 :::
 
 :::details Benutzer einladen meldet, dass Benutzer über SCIM Push Groups verwaltet werden

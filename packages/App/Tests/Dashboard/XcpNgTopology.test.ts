@@ -420,6 +420,27 @@ describe("a pool that is not reporting", () => {
     );
   });
 
+  test("read by a probe: reporting between two readings, until the server calls it disconnected", () => {
+    const statusOf: (status: string) => string | undefined = (
+      status: string,
+    ): string | undefined => {
+      const pool: ResourceTopologyGraph = buildXcpNgTopology({
+        pool: {
+          id: "pool-row",
+          name: "Lab",
+          lastSeenAt: new Date(NOW.getTime() - HOUR),
+          collectionMethod: "Probe",
+          otelCollectorStatus: status,
+        },
+        rows: [],
+        now: NOW,
+      });
+      return node(pool, XCP_NG_ROOT_ID).status?.text;
+    };
+    expect(statusOf("connected")).toBe("Reporting");
+    expect(statusOf("disconnected")).toBe("Not reporting");
+  });
+
   test("never seen: unknown, and named XCP-ng when it has no name yet", () => {
     const fresh: ResourceTopologyGraph = buildXcpNgTopology({
       pool: { id: "pool-row", name: "", lastSeenAt: null },

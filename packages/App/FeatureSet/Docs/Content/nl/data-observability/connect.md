@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-De verbindingsreeks: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime leest `pg_class`, `pg_stat_user_tables` en `pg_attribute`: een tabel is gewijzigd wanneer haar insert-, update- of delete-tellers bewogen, en gelezen wanneer haar scantellers dat deden.
+Vereist PostgreSQL 10 of nieuwer. De verbindingsreeks: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime leest `pg_class`, `pg_stat_user_tables` en `pg_attribute`: een tabel is gewijzigd wanneer haar insert-, update- of delete-tellers bewogen, en gelezen wanneer haar scantellers dat deden.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-Met `performance_schema` ziet OneUptime schrijf- en leesacties tussen twee verzamelrondes; zonder dat zegt `information_schema.TABLES` nog steeds wanneer elke tabel voor het laatst is gewijzigd. Geef een database op om alleen die te volgen, of laat hem weg (en geef rechten op `*.*` in plaats van `orders.*`) om elke database te volgen die de login kan lezen, behalve die van de server zelf.
+Vereist MySQL 5.7 of nieuwer, of MariaDB 10.1 of nieuwer. Met `performance_schema` ziet OneUptime schrijf- en leesacties tussen twee verzamelrondes; zonder dat zegt `information_schema.TABLES` nog steeds wanneer elke tabel voor het laatst is gewijzigd. Geef een database op om alleen die te volgen, of laat hem weg (en geef rechten op `*.*` in plaats van `orders.*`) om elke database te volgen die de login kan lezen, behalve die van de server zelf.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle wordt gelezen via het eigen protocol, zonder een Oracle-client te installeren: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. De login ziet de tabellen die hij mag lezen: geef `READ` op elke tabel die bewaakt moet worden, zodat hij ze kan opvragen maar nooit vergrendelen of wijzigen. `SELECT_CATALOG_ROLE` laat OneUptime de grootte van elke tabel lezen, en `ALL_TAB_MODIFICATIONS` geeft de inserts, updates en deletes van elke tabel sinds de laatste statistieken, en wanneer hij voor het laatst wijzigde.
+Vereist Oracle Database 12.1 of nieuwer. Oracle wordt gelezen via het eigen protocol, zonder een Oracle-client te installeren: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. De login ziet de tabellen die hij mag lezen: geef `READ` op elke tabel die bewaakt moet worden, zodat hij ze kan opvragen maar nooit vergrendelen of wijzigen. `SELECT_CATALOG_ROLE` laat OneUptime de grootte van elke tabel lezen, en `ALL_TAB_MODIFICATIONS` geeft de inserts, updates en deletes van elke tabel sinds de laatste statistieken, en wanneer hij voor het laatst wijzigde.
 @tab Amazon Athena
 Eén Glue-database is één database. De tabellen en views, hun kolommen en statistieken en de laatste commit van elke Iceberg-tabel komen uit de API van de Glue Data Catalog, die geen gegevens leest en niets kost. Controles draaien als Athena-query's in de workgroup die je opgeeft. Maak verbinding met de sleutels van een IAM-gebruiker of -rol die `glue:GetDatabase` en `glue:GetTables` mag aanroepen en voor controles Athena-query's in de workgroup mag uitvoeren met leestoegang tot de gegevens van de tabellen:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB wordt gelezen met de eigen driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, of `mongodb://` met de hosts van een replica set. Een database in het pad is de enige die bewaakt wordt; zonder pad wordt elke database bewaakt die de login mag lezen, en `{ role: "read", db: "orders" }` in plaats van `readAnyDatabase` beperkt hem tot één. De documenten, grootte en schrijfacties van elke collectie komen uit `$collStats`, en wanneer er voor het laatst een document bij kwam uit de nieuwste `_id`. De velden komen uit het JSON-schema van de validator, of anders uit de namen en typen van de velden van de 100 nieuwste documenten, in de database bepaald zodat geen waarde haar verlaat. Documenten worden gelezen op een secondary als die er is, en een aangepaste controle is een aggregatiepijplijn, als JSON.
+Vereist MongoDB 4.4 of nieuwer. MongoDB wordt gelezen met de eigen driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, of `mongodb://` met de hosts van een replica set. Een database in het pad is de enige die bewaakt wordt; zonder pad wordt elke database bewaakt die de login mag lezen, en `{ role: "read", db: "orders" }` in plaats van `readAnyDatabase` beperkt hem tot één. De documenten, grootte en schrijfacties van elke collectie komen uit `$collStats`, en wanneer er voor het laatst een document bij kwam uit de nieuwste `_id`. De velden komen uit het JSON-schema van de validator, of anders uit de namen en typen van de velden van de 100 nieuwste documenten, in de database bepaald zodat geen waarde haar verlaat. Documenten worden gelezen op een secondary als die er is, en een aangepaste controle is een aggregatiepijplijn, als JSON.
 @tab Microsoft Dataverse
 OneUptime meldt zich als app aan bij de omgeving. Registreer er een in Microsoft Entra ID en geef die een clientgeheim. Voeg de app daarna als toepassingsgebruiker toe aan de omgeving: open in het Power Platform admin center de omgeving en daarna **Settings** > **Users + permissions** > **Application users** > **New app user**. Geef hem een beveiligingsrol die de bewaakte tabellen mag lezen.
 
@@ -161,6 +161,20 @@ Elke vijf minuten geeft de Web API van elke tabel de definitie, de rijen en de n
 Controles draaien als alleen-lezen SQL op het TDS-endpoint van de omgeving, op poort 1433 of 5558, aangemeld als dezelfde app. Het staat aan, tenzij een beheerder het heeft uitgezet. Waar toegangsbeheer op gebruikersniveau ervoor aan staat, heeft de rol van de app de bevoegdheid **Allow user to access TDS endpoint** nodig. De SQL ervan kent geen reguliere expressies, geen `WITH` en geen steekproef, dus een controle daar leest elke rij.
 :::
 
+## TLS naar PostgreSQL, Redshift en MySQL
+
+De verbindingsreeks zegt of OneUptime TLS gebruikt, en wat het controleert. Overal waar een PostgreSQL- of Redshift-reeks om TLS vraagt, controleert OneUptime het certificaat en de host die het noemt, dus `sslmode=require` is even streng als `sslmode=verify-full`, anders dan in `psql`.
+
+| PostgreSQL en Redshift | MySQL en MariaDB | Wat het doet |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` of `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Maakt verbinding via TLS, en alleen met een database waarvan het certificaat vertrouwd is en de host uit de verbindingsreeks noemt. |
+| | `ssl-mode=VERIFY_CA` met `ssl-ca` | Maakt verbinding via TLS, en alleen met een database waarvan het certificaat is ondertekend door de instantie in `ssl-ca`, welke host het ook noemt. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Maakt verbinding via TLS en accepteert elk certificaat. Iemand tussen OneUptime en de database zou het wachtwoord en de gegevens kunnen lezen, dus gebruik het alleen op een netwerk dat je vertrouwt. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Maakt verbinding zonder TLS. |
+| Geen van deze | Geen van deze | Gebruikt TLS waar de database het aanbiedt, met elk certificaat, en maakt anders verbinding zonder TLS. |
+
+Een certificaat is vertrouwd wanneer een openbare certificeringsinstantie het heeft ondertekend. Voor een certificaat dat je eigen instantie heeft ondertekend, maak je verbinding via een sonde en noem je het bestand met het certificaat van die instantie, met het pad op de sonde: voeg `sslrootcert=/path/to/ca.pem` toe aan een PostgreSQL- of Redshift-reeks, of `ssl-ca=/path/to/ca.pem` aan een MySQL-reeks. Als je OneUptime zelf host, kun je in plaats daarvan voor elke verbinding tegelijk [je eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#uw-eigen-certificeringsinstantie-vertrouwen).
+
 ## Wat wordt gelezen, en hoe vaak
 
 | Wat | Wanneer |
@@ -177,7 +191,7 @@ Elke database heeft een pagina **Instellingen**: kies **Instellingen** in de rij
 
 - **Details bewerken** geeft hem een andere naam. Gegevensbeveiliging toont dezelfde naam.
 - **Verbinding wijzigen** geeft hem een nieuwe login, een andere sonde of een Database Agent. Een opgeslagen verbindingsreeks wordt nooit meer getoond: laat het veld leeg om hem te behouden. Wanneer je een database naar een Database Agent overzet, wordt de opgeslagen verbindingsreeks gewist, tenzij Gegevensbeveiliging er steekproeven van de inhoud van de database mee neemt.
-- **Stoppen met bewaken**, op het **Overzicht** ervan, stopt een tijd met lezen en behoudt de tabellen en hun geschiedenis. **Opnieuw bewaken** begint weer.
+- **Stoppen met bewaken**, op het **Overzicht** ervan, stopt een tijd met lezen en behoudt de tabellen en hun geschiedenis. **Opnieuw bewaken** begint weer. Tot die weer is gelezen, tonen de tabellen **Niet bewaakt** in plaats van hoe vers ze zijn: geen ervan heet te laat, en een dataproduct wordt beoordeeld op de andere tabellen ervan.
 - **Verwijderen uit Data Observability** stopt met lezen en vergeet de tabellen, hun controles en hun geschiedenis. Gegevensbeveiliging behoudt de database, de verbinding ervan en wat de scans hebben gevonden, en hij wordt opnieuw aangeboden onder **Databases die u kunt koppelen**.
 - **Database verwijderen** verwijdert hem uit OneUptime, samen met wat Data Observability en Gegevensbeveiliging ervan bewaren. De bevestiging somt eerst op wat er verdwijnt.
 

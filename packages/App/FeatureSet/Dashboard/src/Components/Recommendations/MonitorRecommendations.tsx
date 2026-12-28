@@ -36,9 +36,10 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
 import RecommendationType from "Common/Types/Recommendation/RecommendationType";
-import MonitorRecommendationCatalog, {
+import {
   MonitorRecommendationResourceTypeDefinition,
-} from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+  getRecommendationCategories,
+} from "Common/Types/Monitor/Recommendation/Catalog/CatalogShared";
 import FleetAlertPolicyBuilder, {
   FleetScopeDefinition,
   MonitorRecommendationScope,
@@ -106,6 +107,13 @@ import { orderAlertTemplateCategories } from "../Form/Monitor/AlertTemplatePicke
 
 export interface ComponentProps {
   resourceType: MonitorRecommendationResourceType;
+  /*
+   * What the catalog offers a resource of the type: the type's entry
+   * (MonitorRecommendationCatalogLoader), loaded with the type's alert
+   * templates and no other type's (#12734). Undefined for a type the
+   * catalog does not define.
+   */
+  catalogDefinition: MonitorRecommendationResourceTypeDefinition | undefined;
   /*
    * The value the monitor's step is scoped to — a cluster identifier, host
    * identifier or fleet identifier depending on the resource type. Must be the
@@ -275,7 +283,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
   const [isDismissing, setIsDismissing] = useState<boolean>(false);
 
   const definition: MonitorRecommendationResourceTypeDefinition | undefined =
-    MonitorRecommendationCatalog.getResourceTypeDefinition(props.resourceType);
+    props.catalogDefinition;
 
   const supportsFleetScope: boolean =
     FleetAlertPolicyBuilder.supportsFleetScope(props.resourceType);
@@ -284,11 +292,10 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
   const isFleetScope: boolean =
     supportsFleetScope && scope === MonitorRecommendationScope.Fleet;
 
-  const recommendations: Array<MonitorRecommendation> =
-    MonitorRecommendationCatalog.getRecommendations(
-      props.resourceType,
-      props.resourceContext,
-    );
+  // What the catalog offers this resource (MonitorRecommendationCatalog.getRecommendations).
+  const recommendations: Array<MonitorRecommendation> = definition
+    ? definition.getRecommendations(props.resourceContext)
+    : [];
 
   /*
    * Categories come from the same call so the section headings and the cards
@@ -301,10 +308,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
    */
   const categories: Array<string> = orderAlertTemplateCategories(
     props.resourceType,
-    MonitorRecommendationCatalog.getCategories(
-      props.resourceType,
-      props.resourceContext,
-    ),
+    getRecommendationCategories(recommendations),
   );
 
   type BuildArgsFunction = (

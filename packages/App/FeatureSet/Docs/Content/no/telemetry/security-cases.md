@@ -56,6 +56,8 @@ Hver av disse rettighetene kan også gis for seg, fra å opprette en sak til å 
 
 Alle kilder åpner saker som standard, unntatt entitetsrisiko i prosjekter som ble opprettet før det fantes: slå først på **Risikosaker** der ([Entitetsrisiko](/docs/telemetry/security-entity-risk)). En tilkobling åpner saker for **Høy og høyere** med mindre du velger et annet nivå; varslene under det nivået importeres fortsatt som hendelser. **Loggene dine** gjør det samme for truslene i loggene dine.
 
+Når det kommer flere trusler på én gang enn det straks kan åpnes saker for, åpner de mest alvorlige sine først, og de andre venter. OneUptime går gjennom dem minutt for minutt, og **Tilkoblinger** viser hvor mange som fortsatt venter og siden når, under **Helse** for et produkt eller på **Loggene dine**. Høyst 10 000 venter for én tilkobling eller for **Loggene dine**: de minst alvorlige utover det åpner ingen sak og beholdes bare som hendelser. Av varslene et produkt allerede hadde da du koblet det til, åpner bare de 200 mest alvorlige saker. For en aktivert tilkobling åpner **Importer dette tidsrommet** saker for varslene som ingen poll har lest ennå; eldre beholdes bare som hendelser.
+
 ### Slik grupperes deteksjoner
 
 En deteksjon gjelder en entitet: verdien regelen grupperer etter, for eksempel IP-adressen i en brute force-regel, eller indikatoren som et treff fra trusseletterretning nevner. En deteksjon uten entitet står alene.
@@ -225,7 +227,7 @@ Kortene vises for sakens lesere som også kan lese datalageret og funnene i det.
 
 ## Saksprioriteter og saksstatuser
 
-Hvert prosjekt har sine egne saksprioriteter og saksstatuser, under **Produkter → Sikkerhetshendelser → Innstillinger → Saksprioriteter** og **Saksstatuser**. Gi dem nye navn og farger, dra dem i en annen rekkefølge, og legg til dine egne, for eksempel en status «Triage» eller en prioritet «Nødsituasjon» over **Kritisk**. Et nytt navn vises overalt med én gang: i køen, på sakssidene og oversikten, i varslinger, i Slack, Microsoft Teams og Mattermost og i playbook-meldinger.
+Hvert prosjekt har sine egne saksprioriteter og saksstatuser, under **Produkter → Sikkerhetshendelser → Innstillinger → Saksprioriteter** og **Saksstatuser**. Gi dem nye navn og farger, dra dem i en annen rekkefølge, og legg til dine egne, for eksempel en status «Triage» eller en prioritet «Nødsituasjon» over **Kritisk**. Et nytt navn vises overalt med én gang: i køen, på sakssidene og oversikten, i varslinger, i Slack, Microsoft Teams, Mattermost og Matrix og i playbook-meldinger.
 
 Noen er innebygde, fordi OneUptime leser hva de betyr. De kan få nytt navn og ny farge, men ikke slettes eller arkiveres, og de beholder rekkefølgen sin:
 
@@ -238,7 +240,7 @@ Noen er innebygde, fordi OneUptime leser hva de betyr. De kan få nytt navn og n
 | Prioritetene Kritisk, High, Medium, Low og Til orientering | En deteksjon åpner saken sin med prioriteten for alvorlighetsgraden sin, og en sak som noen åpner, starter på Medium |
 
 - Hvor en status står, avgjør hva en sak i den teller som, slik kolonnen **Teller som** viser: fra den kvitterte statusen og ned som kvittert, fra den begrensede statusen og ned som begrenset, fra den lukkede statusen og ned som lukket. En status du legger til, havner rett over den lukkede statusen, og når du flytter en sak til en status som lukker den, blir du først bedt om en konklusjon.
-- Plassen til en prioritet sier hvor mye den haster, den som haster mest først: **For saker med minst**, valgene for varslinger og reglene for Slack, Microsoft Teams og Mattermost leser denne rekkefølgen. En prioritet du legger til, havner sist, og kolonnen **Deteksjonens alvorlighetsgrad** viser hvilke deteksjoner som åpner sakene sine med hver innebygde prioritet.
+- Plassen til en prioritet sier hvor mye den haster, den som haster mest først: **For saker med minst**, valgene for varslinger og reglene for Slack, Microsoft Teams, Mattermost og Matrix leser denne rekkefølgen. En prioritet du legger til, havner sist, og kolonnen **Deteksjonens alvorlighetsgrad** viser hvilke deteksjoner som åpner sakene sine med hver innebygde prioritet.
 
 For å slutte å bruke en egen status eller prioritet bruker du **Arkiver** i raden dens. Ingen kan velge den igjen, og API-et, Terraform og MCP avviser den, men sakene som har den, beholder den, og du kan fortsatt filtrere på den. Arkiverte verdier står i den sammenslåtte delen **Arkiverte saksstatuser** eller **Arkiverte saksprioriteter** under tabellen, der **Fjern fra arkivet** henter en tilbake. **Slett** avvises så lenge saker har verdien eller en playbook kjører fra prioriteten.
 
@@ -287,10 +289,10 @@ OneUptime gir folk beskjed om sju ting på en sak. Ingen trenger å sette opp no
 | Ny sikkerhetssak | Alle som kan se prosjektets saker, når en sak åpnes eller stiger, på prioriteten de har valgt eller høyere | E-post og push, for saker med High og Kritisk |
 | Sikkerhetssak tildelt meg | Personen saken er tildelt, og medlemmene av teamet den er tildelt | E-post og push |
 | Playbook-trinn venter på min godkjenning | Personene på saken som kan godkjenne steget: personen den er tildelt, og medlemmene av teamet dens. Kan ingen av dem godkjenne, alle i prosjektet som kan | E-post og push |
-| Responsmål for sikkerhetssak | De som er på saken: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
+| Responsmål for sikkerhetssak | De som er på saken: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, eller kan ingen på den se den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
 | Oppgave i sikkerhetssak tildelt meg | Personen som får en oppgave i saken, med mindre vedkommende tok den selv | E-post og push |
-| Trinn i sikkerhetssak holder ikke lenger | De som er på saken, når et trinn OneUptime så utført, ikke lenger holder: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
-| OneUptime AI overleverte en sikkerhetssak til personer | De som er på saken, når OneUptime AI slutter å arbeide med den og sier hvorfor: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
+| Trinn i sikkerhetssak holder ikke lenger | De som er på saken, når et trinn OneUptime så utført, ikke lenger holder: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, eller kan ingen på den se den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
+| OneUptime AI overleverte en sikkerhetssak til personer | De som er på saken, når OneUptime AI slutter å arbeide med den og sier hvorfor: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, eller kan ingen på den se den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
 
 - Bare personer som kan se saken, får beskjed om den: Prosjekteiere, Prosjektadministratorer og rollene Sikkerhetsadministrator, Sikkerhetsmedlem og Sikkerhetsleser. En rolle som er begrenset til noen etiketter, får bare beskjed om sakene med de etikettene.
 - Ingen får beskjed om det de selv gjorde: den som åpner en sak manuelt, tildeler den eller starter en kjøring, blir ikke varslet om det.
@@ -319,9 +321,9 @@ Det sendes ikke WhatsApp-meldinger for sikkerhetssaker. En push-varsling åpner 
 
 Et steg som venter på godkjenningen din, når deg i Slack eller Microsoft Teams som en melding du kan godkjenne fra, og e-posten om det sier hva steget vil gjøre og hvorfor: se [Godkjenn fra Slack og Microsoft Teams](#godkjenn-fra-slack-og-microsoft-teams).
 
-### Legg ut i Slack-, Microsoft Teams- og Mattermost-kanaler
+### Legg ut i Slack-, Microsoft Teams-, Mattermost- og Matrix-kanaler
 
-For å legge ut i en kanal legger du til en regel under **Produkter → Sikkerhetshendelser → Arbeidsområde → Slack** (eller **Microsoft Teams** eller **Mattermost**). Er ingen av dem koblet til, er seksjonens eneste oppføring **Koble til et arbeidsområde**. En regel angir kanalene den legger ut i (og i Microsoft Teams chattene) og, om du vil, sakene den gjelder for:
+For å legge ut i en kanal legger du til en regel under **Produkter → Sikkerhetshendelser → Arbeidsområde → Slack** (eller **Microsoft Teams**, **Mattermost** eller **Matrix**). Er ingen av dem koblet til, er seksjonens eneste oppføring **Koble til et arbeidsområde**. En regel angir kanalene den legger ut i (og i Microsoft Teams chattene) og, om du vil, sakene den gjelder for:
 
 | Betingelse | Treffer på |
 | --- | --- |
@@ -355,6 +357,8 @@ Enhver aktivert playbook kan også kjøres manuelt, med **Kjør playbook** på e
 - **Bare for disse deteksjonsreglene**: bare når den kom fra en av disse reglene.
 
 En deaktivert playbook kjører verken av seg selv eller manuelt.
+
+OneUptime tar vare på det en sak skal starte, sammen med saken. Hvis databasen ikke svarer eller serveren starter på nytt akkurat da, prøver den igjen i omtrent 40 minutter, og hver playbook starter fortsatt bare én gang. En playbook som ikke kunne startes, står på **Tidslinje** for saken: start den med **Kjør playbook**.
 
 ### Steg
 
@@ -428,6 +432,8 @@ Et steg kan vente på opptil fem resultater: Velg hvert av dem i **Kjør dette t
 ### Send en webhook
 
 **Send en webhook** sender saken som JSON til stegets **Webhook-URL**, signert så mottakeren kan kontrollere at den kom fra OneUptime. En mottaker med et sertifikat den har signert selv, eller som din egen CA har signert, avvises til steget stoler på den: ingenting sendes, og steget mislykkes og sier hva du må endre. Under **Flere felt** limer du inn sertifikatet som signerte det, i **CA-sertifikat**: CA-ens, eller mottakerens eget når det er selvsignert. Steget kontrollerer da mottakerens sertifikat mot det, vertsnavn og gyldighetsdatoer inkludert, så en server som bare utgir seg for å være mottakeren, fortsatt avvises. Slå på **Tillat selvsignerte sertifikater** bare når du ikke kan lime inn et: steget kontrollerer da ikke noe sertifikat i det hele tatt, så alle på nettverksstien kan lese saken og endre svaret. Begge er av som standard, og begge gjelder bare forespørselen til dette steget, aldri et annet steg, en annen forespørsel fra OneUptime eller tilkoblingen til en utgående proxy. En mottaker med et slikt sertifikat står som regel i ditt eget nettverk, og en playbook når det bare hvis en administrator av en selvhostet installasjon tillater private nettverksadresser for webhooks: se [Webhooks og arbeidsflyter](/docs/self-hosted/private-network-access#webhooks-og-arbeidsflyter).
+
+Hver forespørsel har `X-OneUptime-Signature`: `sha256=` etterfulgt av HMAC-SHA256 av den rå bodyen, i heks, laget med stegets egen hemmelighet. Du ser hemmeligheten én gang: når du lagrer et nytt steg, eller første gang du åpner **Signeringshemmelighet** i stegets meny. Gi den til mottakeren, og la mottakeren sjekke headeren før den stoler på en forespørsel: [Webhooks](/docs/notifications/notification-methods#webhooks) viser sjekken i kode. Etterpå sier **Signeringshemmelighet** hva hemmeligheten slutter på, og **Roter hemmelighet** lager en ny, som signerer alle forespørsler fra da av. Bare de som kan redigere playbooken, kan åpne eller rotere den.
 
 ### Svar gjennom OneUptime
 
@@ -546,7 +552,7 @@ Over dem viser en stripe hvordan sikkerhet er satt opp: kildene, deteksjonene, s
 
 - **Entitetsrisiko** rangerer brukerne, vertene og adressene etter risikoscore, de mest risikable først, og **Mest risikable entiteter** på oversikten viser toppen av den samme listen. Velg en entitet for å se hvorfor den er risikabel. Under listen slår **Slå opp en entitet** opp hvilken som helst verdi på tvers av 30 dager med hendelser, også et domene eller en fil-hash, og åpner den i **Korreler**.
 - **Regelbibliotek** har ferdige deteksjonsregler for trusler mot identitet, endepunkter, sky, nettverk, web og Kubernetes. Hver av dem er en Sigma-regel skrevet for feltene som alle tilkoblede kilder normaliseres til. Raden dens viser hva den finner, MITRE ATT&CK-taktikkene og -teknikkene den er merket med, hendelsene den leser og om noen har kommet inn de siste 7 dagene (**Mottas** eller **Mottas ikke**), og alvorlighetsgraden. Avgrens listen etter kategori, etter dataene reglene leser og etter om du har lagt dem til, eller søk i den etter navn, ATT&CK-teknikk eller alvorlighetsgrad; adressen til siden tar vare på filtrene. Velg en regel for å se detaljene: hvordan du begynner å sende hendelsene den leser, hvordan den kjører, og Sigma-regelen. **Legg til** oppretter den som din egen deteksjonsregel, slått på og med saker i stedet for varsler; endre den under **Deteksjonsregler** som alle andre. Reglene merket **Anbefalt** finner trusler i data OneUptime allerede har, og én knapp legger til dem du ikke har ennå.
-- **ATT&CK-dekning** viser taktikkene i MITRE ATT&CK, hver med hvor mange av teknikkene dens de aktiverte reglene dine dekker, og hvor mange flere **Regelbibliotek** har regler for. Åpne en taktikk for teknikkene dens, eller bytt til **Matrise** for hele matrisen. Velg en teknikk for å se reglene fra biblioteket som dekker den, og åpne **Regelbibliotek** på dem.
+- **ATT&CK-dekning** viser taktikkene i MITRE ATT&CK, hver med hvor mange av teknikkene dens de aktiverte reglene dine dekker, og hvor mange flere **Regelbibliotek** har regler for. Åpne en taktikk for teknikkene dens, eller bytt til **ATT&CK-matrise** for hele matrisen. Velg en teknikk for å se reglene fra biblioteket som dekker den, og åpne **Regelbibliotek** på dem.
 
 ## Automatiser
 
@@ -574,7 +580,7 @@ Trinnet sier hvorfor, rett ved siden av. Oftest sender appen din ikke OneUptime 
 :::
 
 :::details En playbook kjørte ikke
-Sjekk at den er aktivert, at innstillingen **Utløser** passer (Case Opened kjører én gang, når en sak åpnes), og at saken oppfyller innstillingene **For saker med minst**, **Bare for deteksjoner fra** og **Bare for disse deteksjonsreglene**. En sak som er åpnet manuelt, har ingen deteksjon, så en playbook som er begrenset til en kilde eller til regler, kjører ikke på den.
+Se først på **Tidslinje** for saken: en playbook som OneUptime ikke klarte å starte, står der, og du starter den med **Kjør playbook**. Sjekk at den er aktivert, at innstillingen **Utløser** passer (Case Opened kjører én gang, når en sak åpnes), og at saken oppfyller innstillingene **For saker med minst**, **Bare for deteksjoner fra** og **Bare for disse deteksjonsreglene**. En sak som er åpnet manuelt, har ingen deteksjon, så en playbook som er begrenset til en kilde eller til regler, kjører ikke på den.
 :::
 
 :::details Et Contain-steg mislyktes

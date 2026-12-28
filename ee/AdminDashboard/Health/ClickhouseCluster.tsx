@@ -10,6 +10,8 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
@@ -34,6 +36,7 @@ import React, {
   useState,
 } from "react";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 
 // How many distributed-DDL / replica / table rows to list before truncating.
 const MAX_ROWS_TO_SHOW: number = 10;
@@ -99,7 +102,8 @@ type MetricInfoKey =
   | "distributedDdlQueue"
   | "shards"
   | "keeperCoordination"
-  | "unhealthyReplicas";
+  | "unhealthyReplicas"
+  | "tieredStorage";
 
 const METRIC_INFO: Record<MetricInfoKey, MetricInfo> = {
   overallStatus: {
@@ -130,6 +134,12 @@ const METRIC_INFO: Record<MetricInfoKey, MetricInfo> = {
     title: "Unhealthy replicas",
     body: translationKey(
       "Replicated tables that are read-only, have an expired session, are missing active replicas, or are lagging behind (absolute delay). Any of these blocks writes or leaves replicas out of sync.",
+    ),
+  },
+  tieredStorage: {
+    title: "Storage tiers (hot / cold object storage)",
+    body: translationKey(
+      "Hot and cold storage distribution across ClickHouse disks and storage policies. Only shown when object-storage cold tiering (S3, Ceph RGW, MinIO, GCS, or Azure) is configured; credentials are never read or displayed.",
     ),
   },
 };
@@ -332,6 +342,261 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
     );
   };
 
+  const renderTieredStorage: (
+    tieredStorage: JSONObject,
+  ) => ReactElement | null = (
+    tieredStorage: JSONObject,
+  ): ReactElement | null => {
+    if (tieredStorage["hasObjectStorage"] !== true) {
+      return null;
+    }
+
+    const hotBytes: number = toNum(tieredStorage["hotBytesInBytes"]);
+    const coldBytes: number = toNum(tieredStorage["coldBytesInBytes"]);
+    const totalTieredBytes: number = hotBytes + coldBytes;
+    const coldSharePercent: number | null =
+      totalTieredBytes > 0
+        ? Math.round((coldBytes / totalTieredBytes) * 100)
+        : null;
+    const cacheUsed: number | null = toNumOrNull(
+      tieredStorage["cacheUsedInBytes"],
+    );
+    const cacheTotal: number | null = toNumOrNull(
+      tieredStorage["cacheTotalInBytes"],
+    );
+    const disks: JSONArray = asArray(tieredStorage["disks"]);
+    const policies: JSONArray = asArray(tieredStorage["policies"]);
+    const warnings: JSONArray = asArray(tieredStorage["warnings"]);
+
+    const tierLabelOf: (tier: string) => string = (tier: string): string => {
+      if (tier === "cold") {
+        return translationKey("Cold tier");
+      }
+      if (tier === "cache") {
+        return translationKey("Cache tier");
+      }
+      return translationKey("Hot tier");
+    };
+
+    const tierToneOf: (tier: string) => PillTone = (tier: string): PillTone => {
+      if (tier === "cold") {
+        return PillTone.Success;
+      }
+      if (tier === "cache") {
+        return PillTone.Neutral;
+      }
+      return PillTone.Info;
+    };
+
+    return (
+      <div data-testid="clickhouse-tiered-storage">
+        <MetricSectionHeading
+          text="Storage tiers (hot / cold object storage)"
+          info={METRIC_INFO.tieredStorage}
+        />
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
+          <div className="rounded-md border border-gray-200 px-3 py-2">
+            <div className="text-xs text-gray-500">
+              {translator.translateText("Hot storage")}
+            </div>
+            <div
+              className="text-sm font-semibold text-gray-900 tabular-nums mt-0.5"
+              data-testid="clickhouse-hot-bytes"
+            >
+              {getFigure(bytesToReadable(hotBytes))}
+            </div>
+          </div>
+          <div className="rounded-md border border-gray-200 px-3 py-2">
+            <div className="text-xs text-gray-500">
+              {translator.translateText("Cold object storage")}
+            </div>
+            <div
+              className="text-sm font-semibold text-gray-900 tabular-nums mt-0.5"
+              data-testid="clickhouse-cold-bytes"
+            >
+              {getFigure(bytesToReadable(coldBytes))}
+            </div>
+          </div>
+          <div className="rounded-md border border-gray-200 px-3 py-2">
+            <div className="text-xs text-gray-500">
+              {translator.translateText("Cold share")}
+            </div>
+            <div
+              className="text-sm font-semibold text-gray-900 tabular-nums mt-0.5"
+              data-testid="clickhouse-cold-share"
+            >
+              {getFigure(
+                coldSharePercent !== null
+                  ? `${translator.formatNumber(coldSharePercent)}%`
+                  : null,
+              )}
+            </div>
+          </div>
+          {cacheTotal !== null ? (
+            <div className="rounded-md border border-gray-200 px-3 py-2">
+              <div className="text-xs text-gray-500">
+                {translator.translateText("Read cache")}
+              </div>
+              <div
+                className="text-sm font-semibold text-gray-900 tabular-nums mt-0.5"
+                data-testid="clickhouse-cache-usage"
+              >
+                {`${bytesToReadable(cacheUsed)} / ${bytesToReadable(cacheTotal)}`}
+              </div>
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
+
+        {warnings.length > 0 ? (
+          <div
+            className="rounded-md border border-amber-200 bg-amber-50 p-3 space-y-1 mb-3"
+            data-testid="clickhouse-tiered-storage-warnings"
+          >
+            {warnings.map((value: unknown, index: number): ReactElement => {
+              const warning: JSONObject = asObject(value);
+              return (
+                <div key={index} className="text-xs text-amber-800">
+                  {String(warning["message"] || "")}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <></>
+        )}
+
+        <div className="space-y-2">
+          {disks.map((value: unknown, index: number): ReactElement => {
+            const disk: JSONObject = asObject(value);
+            const tier: string = String(disk["tier"] || "hot");
+            const diskBytes: number = toNum(disk["bytesOnDisk"]);
+            const activeParts: number = toNum(disk["activeParts"]);
+            const diskTotal: number | null = toNumOrNull(disk["totalInBytes"]);
+            const diskFree: number | null = toNumOrNull(disk["freeInBytes"]);
+            const diskUsed: number | null =
+              diskTotal !== null && diskFree !== null
+                ? Math.max(0, diskTotal - diskFree)
+                : null;
+            const cachePath: string = String(disk["cachePath"] || "");
+
+            const detailParts: Array<string> = [
+              translator.translateTemplate("{{stored}} stored", {
+                stored: bytesToReadable(diskBytes),
+              }),
+              translator.translatePlural(
+                {
+                  one: "{{count}} active part",
+                  other: "{{count}} active parts",
+                },
+                activeParts,
+              ),
+            ];
+
+            if (diskTotal !== null && diskUsed !== null) {
+              detailParts.push(
+                translator.translateTemplate("{{used}} / {{total}} local", {
+                  used: bytesToReadable(diskUsed),
+                  total: bytesToReadable(diskTotal),
+                }),
+              );
+            }
+
+            if (cachePath) {
+              detailParts.push(
+                translator.translateTemplate("Cache path: {{path}}", {
+                  path: cachePath,
+                }),
+              );
+            }
+
+            return (
+              <div
+                key={index}
+                className="flex items-center justify-between gap-3 rounded-md border border-gray-200 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium font-mono text-gray-900 truncate">
+                      {String(disk["name"] || "") || (
+                        <TableEmptyValue isSmall={true} />
+                      )}
+                    </span>
+                    <Pill
+                      text={tierLabelOf(tier)}
+                      tone={tierToneOf(tier)}
+                      isDotHidden={true}
+                    />
+                    <span className="text-xs font-mono text-gray-500">
+                      {String(disk["type"] || "")}
+                    </span>
+                  </div>
+                  <div className="text-xs text-gray-500 font-mono truncate mt-0.5">
+                    {String(disk["host"] || "")}
+                  </div>
+                  <div className="text-xs text-gray-600 mt-0.5 tabular-nums">
+                    {formatInline(detailParts, translator)}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {policies.length > 0 ? (
+          <div className="mt-3">
+            <div className="text-xs font-medium text-gray-500 mb-1">
+              {translator.translateText("Storage policies")}
+            </div>
+            <div className="space-y-1">
+              {policies.map((value: unknown, index: number): ReactElement => {
+                const policy: JSONObject = asObject(value);
+                const policyDisks: Array<string> = asArray(policy["disks"]).map(
+                  (d: unknown): string => {
+                    return String(d);
+                  },
+                );
+                const moveFactor: number | null = toNumOrNull(
+                  policy["moveFactor"],
+                );
+                const movePercent: number | null =
+                  moveFactor !== null && moveFactor > 0 && moveFactor < 1
+                    ? Math.round(moveFactor * 100)
+                    : null;
+
+                return (
+                  <div
+                    key={index}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600"
+                  >
+                    <span className="font-mono text-gray-900">
+                      {`${String(policy["policyName"] || "")} · ${String(policy["volumeName"] || "")}`}
+                    </span>
+                    <span className="font-mono text-gray-600">
+                      {policyDisks.join(", ")}
+                      {movePercent !== null
+                        ? ` (${translator.translateTemplate(
+                            "move at {{percent}}% free",
+                            {
+                              percent: translator.formatNumber(movePercent),
+                            },
+                          )})`
+                        : ""}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <></>
+        )}
+      </div>
+    );
+  };
+
   const renderContent: () => ReactElement = (): ReactElement => {
     if (isInitialLoading && !data) {
       return <DetailListSkeleton fields={4} />;
@@ -354,6 +619,7 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
     const ddlUnfinished: number = toNum(ddl["unfinished"]);
     const ddlItems: JSONArray = asArray(ddl["items"]);
     const unhealthyReplicas: JSONArray = asArray(data?.["unhealthyReplicas"]);
+    const tieredStorage: JSONObject = asObject(data?.["tieredStorage"]);
 
     const shardsRecovering: number = shards.filter(
       (value: unknown): boolean => {
@@ -491,6 +757,9 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
           />
           {renderKeeper(keeper)}
         </div>
+
+        {/* Hot / cold tiered object storage — shown only when object-storage disks exist. */}
+        {renderTieredStorage(tieredStorage)}
 
         {/* Unhealthy replicas (read-only / lagging / missing peers). */}
         {unhealthyReplicas.length > 0 ? (

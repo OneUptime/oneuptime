@@ -171,7 +171,7 @@ Quindi l'ordine che segue la maggior parte dei team è: il livello della configu
 
 Una scansione legge un po' di un archivio, entro i limiti del progetto, e si ferma dopo 8 minuti, qualunque cosa resti. La successiva riprende da lì: salta un oggetto che non è cambiato da quando è stato letto, a meno che ciò non sia avvenuto 7 o più giorni fa.
 
-- **I bucket e i container** vengono campionati per tipo, non per numero. Prima vengono elencati i nomi degli oggetti, al massimo dieci volte quanti la scansione può leggerne e mai più di 200.000. Ogni nome diventa il suo pattern, con date, UUID, lunghe sequenze esadecimali e numeri trasformati in `*`, così `exports/2026-10-27/users-0001.csv` diventa `exports/*/users-*.csv`. Vengono letti gli oggetti più recenti di ogni pattern, uno per ciascuno prima di un secondo di qualsiasi, e al massimo 5 di uno stesso pattern. Ogni oggetto viene letto dall'inizio: al massimo **Byte per oggetto** di ciascuno, e **Byte per scansione** in tutto. Una scansione campiona al massimo 10 container di un account di archiviazione Azure.
+- **I bucket e i container** vengono campionati per tipo, non per numero. Prima vengono elencati i nomi degli oggetti, al massimo dieci volte quanti la scansione può leggerne e mai più di 200.000. Ogni nome diventa il suo pattern, con date, UUID, lunghe sequenze esadecimali e numeri trasformati in `*`, così `exports/2026-10-27/users-0001.csv` diventa `exports/*/users-*.csv`. Vengono letti gli oggetti più recenti di ogni pattern, uno per ciascuno prima di un secondo di qualsiasi, e al massimo 5 di uno stesso pattern. La scansione successiva comincia dai pattern a cui questa non è arrivata. Un bucket o un container con più oggetti di quanti ne elenca una scansione richiede più scansioni, ciascuna delle quali riprende dopo l'ultimo nome della precedente: con i limiti predefiniti 1.000.000 di oggetti richiedono al massimo 70 scansioni, e di più solo dove una scansione non può leggere un oggetto di ogni pattern. Una scansione di questo tipo guarda anche nelle cartelle, con un quarto delle sue richieste di elenco, così una cartella aspetta di rado che siano elencati tutti i nomi che la precedono. Tra le cartelle che si distinguono solo per una data, un numero o un ID, guarda nell'ultima in ordine di nome. Ogni oggetto viene letto dall'inizio: al massimo **Byte per oggetto** di ciascuno, e **Byte per scansione** in tutto. Una scansione campiona al massimo 10 container di un account di archiviazione Azure, tutti insieme entro gli stessi limiti, e la successiva comincia da quelli che questa ha lasciato. Per escludere un container, aggiungi il suo nome con una barra, come `backups/`, alle **Esclusioni dalla scansione** dell'archivio.
 - **I file vengono letti per quello che sono.** CSV e TSV per colonna, JSON e JSON lines per percorso, `.env`, `.ini`, `.properties`, TOML e YAML per chiave, XML e HTML come testo, i file Word, Excel e PowerPoint per il loro testo e le loro celle, e qualsiasi altra cosa come testo libero. Un file gzip viene prima decompresso. Immagini, Parquet, Avro, PDF e altri formati binari non vengono letti, e la scansione lo segnala.
 - **I dataset e i database** vengono letti tabella per tabella: al massimo **Tabelle per scansione** tabelle, e **Righe per tabella** righe di ciascuna.
 - **I cluster di ricerca** vengono letti indice per indice, come un database tabella per tabella: al massimo **Tabelle per scansione** indici, e **Righe per tabella** documenti di ciascuno, i più recenti per primi quando l'indice ha un `@timestamp`. Un data stream viene letto come un solo indice, e gli indici i cui nomi differiscono solo per date o numeri, come `logs-2026.11.26` e `logs-2026.11.27`, come uno solo, al più recente che contiene documenti. Gli indici propri del cluster, il cui nome inizia con un punto, non vengono letti. Ogni richiesta è un GET, quindi la scansione non può scrivere nel cluster, qualunque cosa possa fare il suo utente.
@@ -186,6 +186,8 @@ Sicurezza dei dati campiona i database PostgreSQL, MySQL e SQL Server, e i clust
 
 - **Dai worker di OneUptime.** Nelle **Impostazioni** dell'archivio, imposta **Stringa di connessione** su una che possa solo leggere, come `postgresql://reader:password@db.internal:5432/app`, o `https://reader:password@search.internal:9200` per un cluster di ricerca. Viene cifrata a riposo e mai restituita dall'API. Assegnale un utente che possa leggere e nient'altro. Su OneUptime Cloud, i worker raggiungono solo indirizzi su Internet.
 - **Da una sonda nella tua rete.** Scegli la sonda in **Scansiona dalla sonda**, e inserisci in **Variabile di connessione della sonda** il nome della variabile d'ambiente su quella sonda che contiene la stringa di connessione. La sonda legge l'archivio dall'interno della tua rete e rimanda solo ciò che ha trovato: la stringa di connessione non raggiunge mai OneUptime. Vedi [Sonde personalizzate](/docs/probe/custom-probe) per eseguire una sonda. A una sonda di una versione precedente vengono affidati solo database: aggiornala perché scansioni un cluster di ricerca.
+
+Una stringa di connessione PostgreSQL o MySQL chiede TLS e dice che cosa viene controllato, come per Osservabilità dei dati: vedi [TLS verso PostgreSQL, Redshift e MySQL](/docs/data-observability/connect#tls-verso-postgresql-redshift-e-mysql).
 
 ### La stringa di connessione di un cluster di ricerca
 
@@ -266,11 +268,11 @@ Non conserva mai un valore grezzo. Ogni tipo di valore viene mascherato in modo 
 | Una dicitura di classificazione di un documento | La dicitura così come è scritta, come «Confidential»: dice cos'è il documento |
 | Qualsiasi altra cosa | Gli ultimi due-quattro caratteri, mantenendo i separatori, come `***-**-6789` |
 
-Disattiva **Conserva campioni mascherati** nelle impostazioni del progetto per conservare solo i conteggi: dalla scansione successiva di ogni archivio, i risultati che scrive non conservano campioni.
+Disattiva **Conserva campioni mascherati** nelle impostazioni del progetto per conservare solo i conteggi. I campioni di tutti i risultati del progetto vengono allora eliminati, anche negli archivi che non vengono più scansionati, e una scansione in corso non ne conserva nessuno. Se lo riattivi, un risultato riceve campioni dalla scansione successiva del suo archivio.
 
 Le copie di dati tra archivi si trovano tramite impronte, non valori: 128 numeri a 16 bit per ogni tipo di dati, sottoposti a hash con una chiave propria del progetto (vedi [Come le impronte restano private](/docs/data-security/flows-access-residency#come-le-impronte-restano-private)).
 
-Un risultato conta per il suo archivio per 30 giorni dopo l'ultima volta che una scansione lo ha visto, perché un campione può non cogliere ciò che c'è ancora. Uno non visto per 90 giorni viene eliminato. Un archivio conserva al massimo 2.000 risultati.
+Un risultato conta per il suo archivio per 30 giorni dopo l'ultima volta che una scansione lo ha visto, perché un campione può non cogliere ciò che c'è ancora. Se un archivio viene scansionato meno spesso di ogni 15 giorni, conta anche ciò che hanno visto le sue ultime due scansioni. Un archivio che richiede più scansioni per essere letto per intero conserva i suoi risultati finché non è stato letto per intero altre due volte senza di essi. Uno non visto per 90 giorni viene eliminato non appena non conta più. Un archivio conserva al massimo 2.000 risultati.
 
 ## Impostazioni
 
@@ -284,10 +286,10 @@ Le impostazioni di Sicurezza dei dati sono un unico insieme per progetto, nella 
 | **Individua nomi e indirizzi stradali** | Attivo | Cerca nel testo libero nomi di persone e indirizzi stradali con un piccolo modello all'interno dello scanner. Non è OneUptime AI, e il testo non lascia mai lo scanner. Vedi [Nomi e indirizzi stradali nel testo libero](/docs/data-security/data-types#nomi-e-indirizzi-stradali-nel-testo-libero). |
 | **Individua nomi e indirizzi stradali nella telemetria** | Disattivato | La scansione oraria della telemetria legge con il modello anche i corpi dei log, i messaggi di eccezione e le conversazioni IA, fino a un minuto ogni ora. Solo finché l'impostazione precedente è attiva. |
 | **Conserva campioni mascherati** | Attivo | Conserva fino a tre campioni mascherati con ogni risultato. Se è disattivata, conserva solo i conteggi. |
-| **Apri casi di sicurezza** | Attivo | Apre un caso di sicurezza, raggruppato per archivio, quando si apre un problema Critico. |
-| **Genera avvisi** | Disattivato | Genera un avviso, che chiama chi è di reperibilità, quando si apre un problema Critico. |
+| **Apri casi di sicurezza** | Attivo | Apre un caso di sicurezza, raggruppato per archivio, quando un problema si apre come Critico o lo diventa. |
+| **Genera avvisi** | Disattivato | Genera un avviso, che chiama chi è di reperibilità, quando un problema si apre come Critico o lo diventa. |
 | **Gravità avviso** | Vuoto | La gravità di quegli avvisi. Se è vuota, è la più grave del progetto. |
-| **Dichiara incidenti** | Disattivato | Dichiara un incidente, preso in carico dal tuo processo di gestione degli incidenti, quando si apre un problema Critico. |
+| **Dichiara incidenti** | Disattivato | Dichiara un incidente, preso in carico dal tuo processo di gestione degli incidenti, quando un problema si apre come Critico o lo diventa. |
 | **Gravità incidente** | Vuoto | La gravità di quegli incidenti. Se è vuota, è la più grave del progetto. |
 | **Notifica ai proprietari** | Attivo | Invia un'email ai proprietari di un archivio quando si apre un problema su di esso. |
 | **Oggetti per scansione** | 2.000 | Il numero massimo di oggetti che legge una scansione di un bucket, da 10 a 50.000. |
@@ -307,7 +309,7 @@ La scansione dice perché: «La scansione del contenuto richiede il permesso sul
 :::
 
 :::details Un controllo dice che non può stabilirlo
-Un dato che il lettore non ha potuto leggere - un permesso che il ruolo non ha, un'API non attivata - è sconosciuto, mai ipotizzato. Il suo controllo segnala che non può stabilirlo, e un problema che ha aperto resta aperto: nessuno può concludere che un problema sia risolto perché OneUptime non ha potuto guardare. Le avvertenze della lettura della configurazione dicono cosa non ha potuto leggere. Esegui di nuovo il comando della connessione per concedere ciò che manca.
+Un dato che il lettore non ha potuto leggere - un permesso che il ruolo non ha, un'API non attivata - è sconosciuto, mai ipotizzato. Il suo controllo segnala che non può stabilirlo, e un problema che ha aperto resta aperto: nessuno può concludere che un problema sia risolto perché OneUptime non ha potuto guardare. Le avvertenze della lettura della configurazione dicono cosa non ha potuto leggere, e così la **Cronologia** del problema. Esegui di nuovo il comando della connessione per concedere ciò che manca.
 :::
 
 :::details L'esposizione di un archivio indica Non verificabile

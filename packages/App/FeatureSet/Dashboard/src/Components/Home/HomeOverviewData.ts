@@ -1,61 +1,84 @@
-import { SLO_STATUSES_AT_RISK } from "../Slo/SloStatusSummaryTiles";
-import DataObservabilityApi from "../DataObservability/DataObservabilityApi";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import URL from "Common/Types/API/URL";
+import OwnedBy, { OWNED_BY_QUERY_KEY } from "Common/Types/BaseDatabase/OwnedBy";
+import Query from "Common/Types/BaseDatabase/Query";
 import {
-  getSecurityCaseValues,
-  SecurityCaseValueLists,
-} from "../SecurityCase/SecurityCaseValues";
-import AlertStateUtil from "../../Utils/AlertState";
-import IncidentStateUtil from "../../Utils/IncidentState";
-import ScheduledMaintenanceStateUtil from "../../Utils/ScheduledMaintenanceState";
-import Includes from "Common/Types/BaseDatabase/Includes";
-import IsNull from "Common/Types/BaseDatabase/IsNull";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+  DASHBOARD_HOME_OVERVIEW_ROUTE,
+  getHomeOverviewSignalsOf,
+  HOME_ATTENTION_LIST_LIMIT,
+  HOME_OVERVIEW_PARTS,
+  HOME_OVERVIEW_TOTALS,
+  HomeOverviewPart,
+  HomeOverviewSignal,
+  HomeOverviewTotal,
+} from "Common/Types/Dashboard/DashboardHomeOverview";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { APP_API_URL } from "Common/UI/Config";
+import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PermissionGate from "Common/UI/Utils/PermissionGate";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import Alert from "Common/Models/DatabaseModels/Alert";
-import AlertState from "Common/Models/DatabaseModels/AlertState";
 import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
 import Incident from "Common/Models/DatabaseModels/Incident";
-import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
-import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
 import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
-import NotOperationalMonitorQuery from "Common/Utils/Monitor/NotOperationalMonitorQuery";
-import SecurityCaseStatuses from "Common/Utils/SecurityCase/SecurityCaseStatuses";
-import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
-import { DataObservabilityIssuesResponse } from "Common/Types/DataObservability/DataObservabilityApiTypes";
 import { DataAttentionItem } from "Common/Types/DataObservability/DataObservabilityAttention";
-import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
 import ProductKey from "Common/Types/Product/ProductKey";
-import SecurityPlaybookRunStatus from "Common/Types/SecurityPlaybook/SecurityPlaybookRunStatus";
 
 /*
  * Everything Home's health card, stat strip and "Needs attention" list show,
- * read in ONE parallel batch.
+ * read in ONE request (#12710).
  *
- * Each open-work list is a getList with a small limit: the API answers a list
- * with the rows AND the total that matches its query, so one request gives
- * the stat strip its number and the attention list its rows. Counting and
- * listing separately would ask the database the same question twice on every
- * Home visit.
+ * The five parts - open incidents and alerts, monitors that are not
+ * operational, maintenance in progress, SLOs at risk - and the two totals
+ * are read on the server, in one POST that names what it wants
+ * (DashboardHomeOverviewAPI). Each part answers its first rows AND how many
+ * match, so the stat strip has its number and the attention list its rows;
+ * the server resolves the states a part is scoped to and reads every part
+ * in parallel, with the reader's own permissions.
  *
- * Only the incident, alert and maintenance lists need a state list before
- * their query can be scoped, so each of those fetches its own states (through
- * the ModelListCache the side menu and header share) and chains its list off
- * them. Nothing in fetchHomeOverview awaits a state list itself: the monitor
- * and SLO reads go out at once, next to those three chains, not behind them.
+ * They were 7 to 10 requests: a list per part, a count per total, and the
+ * incident, alert and maintenance state lists whenever ModelListCache had
+ * let them go - every time someone opened Home, pressed Refresh or looked at
+ * a Home tab again after a minute. A part read after a change is one request
+ * now too, with its total when it needs it, and no state list.
+ *
+ * The open work of the products the project uses - its signals: security
+ * cases and the playbook runs waiting for approval, data security issues,
+ * Data Observability's issues, unresolved exceptions, AI insights - is read
+ * in the same request (#12726), for those products alone. They were up to
+ * seven more requests on every load, Security Events' case list waiting on
+ * the status list read before it. Each is kept apart on the server - one its
+ * reader may not read, or that fails, is none - and none holds Home back:
+ * one still being read when the parts are comes back late, and is read again
+ * on its own while Home shows the rest.
+ *
+ * Data Observability's issues joined last (#12739): they were worked out
+ * from every table the project watches - half a second and more for twenty
+ * thousand tables - and were read beside the request. Their late tables are
+ * read by an index now, some 70 milliseconds for twenty thousand tables, two
+ * thousand of them late, and a few for most projects.
+ *
+ * Filtered by owner (#12701), the request carries the Owner chip's filter,
+ * and the server narrows each part to it inside the part's own query, as the
+ * list the part opens is narrowed (OwnedBy): held to every permission the
+ * unfiltered read is held to, and to a read of the owner tables. The filter
+ * only ever narrows a part; it never shows a record the reader could not see
+ * without it. The totals stay the project's, and the products' open work -
+ * the signals, Data Observability's issues among them - is not read at all:
+ * none of it has owners.
  */
 
-// How many rows of each kind the attention list shows before "View all".
-export const HOME_ATTENTION_LIST_LIMIT: number = 5;
+// How many rows of each part the attention list shows before "View all".
+export { HOME_ATTENTION_LIST_LIMIT };
 
 export interface HomeList<TModel> {
   // The first HOME_ATTENTION_LIST_LIMIT rows, most relevant first.
@@ -129,620 +152,526 @@ export interface HomeCounts {
   totalSlos: number;
 }
 
+/*
+ * The Owner chip's filter as a list's query adds it: under "owners", or
+ * nothing when Home is not filtered. The same key every list's chip writes
+ * (OwnerFacetQuery), so a card that reads its own list beside the batch
+ * (Upcoming maintenance) counts what the list it opens shows.
+ */
+export const getOwnedByQuery: <TModel extends BaseModel>(
+  ownedBy: OwnedBy | null | undefined,
+) => Query<TModel> = <TModel extends BaseModel>(
+  ownedBy: OwnedBy | null | undefined,
+): Query<TModel> => {
+  if (!ownedBy) {
+    return {} as Query<TModel>;
+  }
+
+  return { [OWNED_BY_QUERY_KEY]: ownedBy } as unknown as Query<TModel>;
+};
+
 type EmptyListFunction = <TModel>() => HomeList<TModel>;
 
 const emptyList: EmptyListFunction = <TModel>(): HomeList<TModel> => {
   return { items: [], count: 0 };
 };
 
-type ToHomeListFunction = <TModel extends BaseModel>(
-  result: ListResult<TModel>,
-) => HomeList<TModel>;
+// The five parts and the two totals: what the server reads in one request.
+export type HomeOverviewCore = Pick<
+  HomeOverviewData,
+  | "activeIncidents"
+  | "activeAlerts"
+  | "notOperationalMonitors"
+  | "ongoingMaintenance"
+  | "slosNeedingAttention"
+  | "totalMonitors"
+  | "totalSlos"
+>;
 
-const toHomeList: ToHomeListFunction = <TModel extends BaseModel>(
-  result: ListResult<TModel>,
-): HomeList<TModel> => {
-  return {
-    items: result.data,
-    // A list without its total still says how many rows it holds.
-    count: typeof result.count === "number" ? result.count : result.data.length,
-  };
-};
+/*
+ * The signals the same request reads for the products in use (#12726),
+ * named as the server names them.
+ */
+export interface HomeOverviewSignals {
+  openSecurityCases: HomeList<SecurityCase>;
+  pendingSecurityApprovals: HomeList<SecurityPlaybookRun>;
+  openDataSecurityIssues: HomeList<DataSecurityIssue>;
+  openDataObservabilityIssues: HomeList<DataAttentionItem>;
+  unresolvedExceptions: HomeList<TelemetryException>;
+  newAiInsights: HomeList<AIInsight>;
+}
 
-type IdsOfStatesFunction = (
-  states: Array<{ id?: ObjectID | null | undefined }>,
-) => Array<ObjectID>;
+// The signals whose rows are records, read back as models.
+type HomeOverviewModelSignal = Exclude<
+  HomeOverviewSignal,
+  HomeOverviewSignal.OpenDataObservabilityIssues
+>;
 
-const idsOfStates: IdsOfStatesFunction = (
-  states: Array<{ id?: ObjectID | null | undefined }>,
-): Array<ObjectID> => {
-  return states
-    .map((state: { id?: ObjectID | null | undefined }) => {
-      return state.id;
-    })
-    .filter((id: ObjectID | null | undefined): id is ObjectID => {
-      return Boolean(id);
-    });
+// What each of those signals' rows are read back as.
+const SIGNAL_MODEL_TYPES: Record<
+  HomeOverviewModelSignal,
+  { new (): BaseModel }
+> = {
+  [HomeOverviewSignal.OpenSecurityCases]: SecurityCase,
+  [HomeOverviewSignal.PendingSecurityApprovals]: SecurityPlaybookRun,
+  [HomeOverviewSignal.OpenDataSecurityIssues]: DataSecurityIssue,
+  [HomeOverviewSignal.UnresolvedExceptions]: TelemetryException,
+  [HomeOverviewSignal.NewAiInsights]: AIInsight,
 };
 
 /*
- * Open incidents: in a state above the project's resolved state. Newest
- * first, as the Active Incidents list sorts them.
+ * A Data Observability issue as it travels: an item of what needs someone
+ * (DataAttentionItem), no record of its own. One that is not an item -
+ * without a kind or a name - makes the signal one Home cannot read.
  */
-export const fetchActiveIncidents: (
-  projectId: ObjectID,
-) => Promise<HomeList<Incident>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<Incident>> => {
-  const unresolvedIncidentStates: Array<IncidentState> =
-    await IncidentStateUtil.getUnresolvedIncidentStates(projectId);
-
-  // No open state, nothing open: no request.
-  if (unresolvedIncidentStates.length === 0) {
-    return emptyList<Incident>();
-  }
-
-  return toHomeList<Incident>(
-    await ModelAPI.getList<Incident>({
-      modelType: Incident,
-      query: {
-        projectId: projectId,
-        currentIncidentStateId: new Includes(
-          idsOfStates(unresolvedIncidentStates),
-        ),
-      },
-      select: {
-        _id: true,
-        title: true,
-        incidentNumber: true,
-        incidentNumberWithPrefix: true,
-        isPrivate: true,
-        declaredAt: true,
-        createdAt: true,
-        currentIncidentState: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-        incidentSeverity: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-      },
-      sort: {
-        createdAt: SortOrder.Descending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
+const isDataAttentionItem: (row: unknown) => row is DataAttentionItem = (
+  row: unknown,
+): row is DataAttentionItem => {
+  return (
+    Boolean(row) &&
+    typeof row === "object" &&
+    !Array.isArray(row) &&
+    typeof (row as JSONObject)["kind"] === "string" &&
+    typeof (row as JSONObject)["name"] === "string"
   );
 };
 
-// Open alerts, the same way: above the resolved state, newest first.
-export const fetchActiveAlerts: (
-  projectId: ObjectID,
-) => Promise<HomeList<Alert>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<Alert>> => {
-  const unresolvedAlertStates: Array<AlertState> =
-    await AlertStateUtil.getUnresolvedAlertStates(projectId);
-
-  if (unresolvedAlertStates.length === 0) {
-    return emptyList<Alert>();
-  }
-
-  return toHomeList<Alert>(
-    await ModelAPI.getList<Alert>({
-      modelType: Alert,
-      query: {
-        projectId: projectId,
-        currentAlertStateId: new Includes(idsOfStates(unresolvedAlertStates)),
-      },
-      select: {
-        _id: true,
-        title: true,
-        alertNumber: true,
-        alertNumberWithPrefix: true,
-        createdAt: true,
-        currentAlertState: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-        alertSeverity: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-      },
-      sort: {
-        createdAt: SortOrder.Descending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
-  );
-};
-
-/*
- * Monitors whose current status is not operational, such as Degraded or
- * Offline. Archived monitors and monitors with monitoring turned off are
- * left out of this list and of the total: they are not checked, so a frozen
- * "Offline" is not a problem, and the Not Operational list these numbers
- * open leaves them out too (NotOperationalMonitorQuery).
- */
-export const fetchNotOperationalMonitors: (
-  projectId: ObjectID,
-) => Promise<HomeList<Monitor>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<Monitor>> => {
-  return toHomeList<Monitor>(
-    await ModelAPI.getList<Monitor>({
-      modelType: Monitor,
-      query: {
-        projectId: projectId,
-        ...NotOperationalMonitorQuery.getQuery(projectId),
-      },
-      select: {
-        _id: true,
-        name: true,
-        monitorType: true,
-        currentMonitorStatus: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-      },
-      sort: {
-        name: SortOrder.Ascending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
-  );
-};
-
-/*
- * In progress: in the project's ongoing state, or in a state of its own
- * placed between Ongoing and Ended, such as "Verifying"
- * (Common/Utils/ScheduledMaintenanceStart) - the events the Ongoing list
- * shows. The state list comes through ModelListCache, the same read the
- * Scheduled Maintenance menu's Ongoing Events badge and that list make.
- */
-export const fetchOngoingMaintenance: (
-  projectId: ObjectID,
-) => Promise<HomeList<ScheduledMaintenance>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<ScheduledMaintenance>> => {
-  const inProgressStates: Array<ScheduledMaintenanceState> =
-    await ScheduledMaintenanceStateUtil.getInProgressScheduledMaintenanceStates(
-      projectId,
-    );
-
-  if (inProgressStates.length === 0) {
-    return emptyList<ScheduledMaintenance>();
-  }
-
-  return toHomeList<ScheduledMaintenance>(
-    await ModelAPI.getList<ScheduledMaintenance>({
-      modelType: ScheduledMaintenance,
-      query: {
-        projectId: projectId,
-        currentScheduledMaintenanceStateId: new Includes(
-          idsOfStates(inProgressStates),
-        ),
-      },
-      select: {
-        _id: true,
-        title: true,
-        startsAt: true,
-        endsAt: true,
-        currentScheduledMaintenanceState: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-      },
-      sort: {
-        startsAt: SortOrder.Ascending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
-  );
-};
-
-/*
- * At Risk and Budget Exhausted are the two statuses that mean a reliability
- * target is in trouble (SLO_STATUSES_AT_RISK). Misconfigured and Paused are
- * deliberately excluded: they are a setup problem, not a burning budget, and
- * mixing them in would make the number impossible to act on.
- *
- * Disabled and archived SLOs are left out: the worker no longer evaluates
- * them, so their status is frozen at the moment they were switched off, and
- * the SLOs list does not show archived ones either. The least budget left
- * comes first. The number opens the SLOs list with the chips that show these
- * same SLOs (SloListFacetRoute), so the two read one set of statuses.
- */
-export const fetchSlosNeedingAttention: (
-  projectId: ObjectID,
-) => Promise<HomeList<ServiceLevelObjective>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<ServiceLevelObjective>> => {
-  return toHomeList<ServiceLevelObjective>(
-    await ModelAPI.getList<ServiceLevelObjective>({
-      modelType: ServiceLevelObjective,
-      query: {
-        projectId: projectId,
-        isEnabled: true,
-        isArchived: false,
-        sloStatus: new Includes([...SLO_STATUSES_AT_RISK]),
-      },
-      select: {
-        _id: true,
-        name: true,
-        sloStatus: true,
-        targetPercentage: true,
-        currentSliPercentage: true,
-        errorBudgetRemainingPercentage: true,
-      },
-      sort: {
-        errorBudgetRemainingPercentage: SortOrder.Ascending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
-  );
-};
-
-export const fetchOpenSecurityCases: (
-  projectId: ObjectID,
-) => Promise<HomeList<SecurityCase>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<SecurityCase>> => {
-  try {
-    const values: SecurityCaseValueLists =
-      await getSecurityCaseValues(projectId);
-    const openStatusIds: Array<ObjectID> =
-      SecurityCaseStatuses.getOpenStatusIds(values.statuses).map(
-        (id: string): ObjectID => {
-          return new ObjectID(id);
-        },
+// A signal's rows as Home shows them: models, or Data Observability's items.
+const readSignalRows: (
+  signal: HomeOverviewSignal,
+  items: JSONArray,
+) => Array<BaseModel | DataAttentionItem> = (
+  signal: HomeOverviewSignal,
+  items: JSONArray,
+): Array<BaseModel | DataAttentionItem> => {
+  if (signal === HomeOverviewSignal.OpenDataObservabilityIssues) {
+    if (!items.every(isDataAttentionItem)) {
+      throw new BadDataException(
+        "Home could not read Data Observability's issues from the server's answer.",
       );
-
-    if (openStatusIds.length === 0) {
-      return emptyList<SecurityCase>();
     }
 
-    return toHomeList<SecurityCase>(
-      await ModelAPI.getList<SecurityCase>({
-        modelType: SecurityCase,
-        query: {
-          projectId: projectId,
-          securityCaseStatusId: new Includes(openStatusIds),
-        },
-        select: {
-          _id: true,
-          title: true,
-          caseNumber: true,
-          caseNumberWithPrefix: true,
-          lastDetectedAt: true,
-          createdAt: true,
-          securityCaseStatus: {
-            _id: true,
-            name: true,
-            color: true,
-          },
-          securityCasePriority: {
-            _id: true,
-            name: true,
-            color: true,
-          },
-        },
-        sort: {
-          lastDetectedAt: SortOrder.Descending,
-        },
-        limit: HOME_ATTENTION_LIST_LIMIT,
-        skip: 0,
-      }),
-    );
-  } catch {
-    return emptyList<SecurityCase>();
+    return items as unknown as Array<DataAttentionItem>;
   }
+
+  return BaseModel.fromJSONArray(items, SIGNAL_MODEL_TYPES[signal]);
 };
 
-export const fetchPendingSecurityApprovals: (
-  projectId: ObjectID,
-) => Promise<HomeList<SecurityPlaybookRun>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<SecurityPlaybookRun>> => {
-  try {
-    return toHomeList<SecurityPlaybookRun>(
-      await ModelAPI.getList<SecurityPlaybookRun>({
-        modelType: SecurityPlaybookRun,
-        query: {
-          projectId: projectId,
-          status: SecurityPlaybookRunStatus.WaitingForApproval,
-        },
-        select: PermissionGate.getSelectReadableThroughRelations(
-          SecurityPlaybookRun,
-          {
-            _id: true,
-            playbookName: true,
-            securityCaseId: true,
-            createdAt: true,
-            securityCase: {
-              _id: true,
-              title: true,
-              caseNumber: true,
-              caseNumberWithPrefix: true,
-            },
-          },
-        ),
-        sort: {
-          createdAt: SortOrder.Descending,
-        },
-        limit: HOME_ATTENTION_LIST_LIMIT,
-        skip: 0,
-      }),
-    );
-  } catch {
-    return emptyList<SecurityPlaybookRun>();
-  }
+// What one read of the server asks for: some parts, totals and signals.
+export interface HomeOverviewRead {
+  parts: ReadonlyArray<HomeOverviewPart>;
+  totals: ReadonlyArray<HomeOverviewTotal>;
+  signals?: ReadonlyArray<HomeOverviewSignal> | undefined;
+}
+
+/*
+ * The answer to one read: the parts and totals asked for, the signals read
+ * in time, and the signals still being read when it went.
+ */
+export interface HomeOverviewAnswer {
+  core: Partial<HomeOverviewCore>;
+  signals: Partial<HomeOverviewSignals>;
+  late: Array<HomeOverviewSignal>;
+}
+
+// Everything: Home's first load, Refresh, a tab looked at again.
+export const WHOLE_HOME_OVERVIEW: HomeOverviewRead = {
+  parts: HOME_OVERVIEW_PARTS,
+  totals: HOME_OVERVIEW_TOTALS,
 };
 
-export const fetchOpenDataSecurityIssues: (
-  projectId: ObjectID,
-) => Promise<HomeList<DataSecurityIssue>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<DataSecurityIssue>> => {
-  try {
-    return toHomeList<DataSecurityIssue>(
-      await ModelAPI.getList<DataSecurityIssue>({
-        modelType: DataSecurityIssue,
-        query: {
-          projectId: projectId,
-          status: DataSecurityIssueStatus.Open,
-        },
-        select: {
-          _id: true,
-          title: true,
-          severity: true,
-          riskScore: true,
-          lastDetectedAt: true,
-          createdAt: true,
-        },
-        sort: {
-          riskScore: SortOrder.Descending,
-        },
-        limit: HOME_ATTENTION_LIST_LIMIT,
-        skip: 0,
-      }),
+/*
+ * A part of the answer, its rows read back as models. An answer without a
+ * part that was asked for, or with one that will not read, is an answer
+ * Home cannot read: never "nothing open".
+ */
+const readPartAnswer: <TModel extends BaseModel>(
+  answer: JSONObject,
+  part: HomeOverviewPart,
+  modelType: { new (): TModel },
+) => HomeList<TModel> = <TModel extends BaseModel>(
+  answer: JSONObject,
+  part: HomeOverviewPart,
+  modelType: { new (): TModel },
+): HomeList<TModel> => {
+  const value: unknown = answer[part];
+  const items: unknown =
+    value && typeof value === "object"
+      ? (value as JSONObject)["items"]
+      : undefined;
+  const count: unknown =
+    value && typeof value === "object"
+      ? (value as JSONObject)["count"]
+      : undefined;
+
+  if (!Array.isArray(items) || typeof count !== "number") {
+    throw new BadDataException(
+      `Home could not read its ${part} from the server's answer. Refresh the page and try again.`,
     );
-  } catch {
-    return emptyList<DataSecurityIssue>();
   }
+
+  return {
+    items: BaseModel.fromJSONArray(items as JSONArray, modelType),
+    count: count,
+  };
 };
 
-export const fetchOpenDataObservabilityIssues: () => Promise<
-  HomeList<DataAttentionItem>
-> = async (): Promise<HomeList<DataAttentionItem>> => {
-  try {
-    const response: DataObservabilityIssuesResponse =
-      await DataObservabilityApi.getIssues({
-        skip: 0,
-        limit: HOME_ATTENTION_LIST_LIMIT,
-      });
+const readTotalAnswer: (
+  answer: JSONObject,
+  total: HomeOverviewTotal,
+) => number = (answer: JSONObject, total: HomeOverviewTotal): number => {
+  const value: unknown = answer[total];
 
+  if (typeof value !== "number") {
+    throw new BadDataException(
+      `Home could not read its ${total} from the server's answer. Refresh the page and try again.`,
+    );
+  }
+
+  return value;
+};
+
+/*
+ * A signal of the answer: its rows read back as models - Data
+ * Observability's as its items - or null when it was still being read as
+ * the answer went (late). A signal the answer has none of that reads - a
+ * server of another version that read none - is none: signals are kept
+ * apart, never a Home that cannot be read.
+ */
+const readSignalAnswer: (
+  answer: JSONObject,
+  signal: HomeOverviewSignal,
+) => HomeList<BaseModel | DataAttentionItem> | null = (
+  answer: JSONObject,
+  signal: HomeOverviewSignal,
+): HomeList<BaseModel | DataAttentionItem> | null => {
+  const value: unknown = answer[signal];
+
+  if (!value || typeof value !== "object") {
+    return emptyList<BaseModel>();
+  }
+
+  if ((value as JSONObject)["isLate"] === true) {
+    return null;
+  }
+
+  const items: unknown = (value as JSONObject)["items"];
+  const count: unknown = (value as JSONObject)["count"];
+
+  if (!Array.isArray(items) || typeof count !== "number") {
+    return emptyList<BaseModel>();
+  }
+
+  try {
     return {
-      items: response.items.slice(0, HOME_ATTENTION_LIST_LIMIT),
-      count: response.totalCount,
+      items: readSignalRows(signal, items as JSONArray),
+      count: count,
     };
   } catch {
-    return emptyList<DataAttentionItem>();
-  }
-};
-
-export const fetchUnresolvedExceptions: (
-  projectId: ObjectID,
-) => Promise<HomeList<TelemetryException>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<TelemetryException>> => {
-  try {
-    return toHomeList<TelemetryException>(
-      await ModelAPI.getList<TelemetryException>({
-        modelType: TelemetryException,
-        query: {
-          projectId: projectId,
-          isResolved: false,
-          isArchived: false,
-          mergedIntoTelemetryExceptionId: new IsNull(),
-        },
-        select: {
-          _id: true,
-          exceptionType: true,
-          message: true,
-          occuranceCount: true,
-          lastSeenAt: true,
-          unhandled: true,
-        },
-        sort: {
-          lastSeenAt: SortOrder.Descending,
-        },
-        limit: HOME_ATTENTION_LIST_LIMIT,
-        skip: 0,
-      }),
-    );
-  } catch {
-    return emptyList<TelemetryException>();
-  }
-};
-
-export const fetchNewAiInsights: (
-  projectId: ObjectID,
-) => Promise<HomeList<AIInsight>> = async (
-  projectId: ObjectID,
-): Promise<HomeList<AIInsight>> => {
-  try {
-    return toHomeList<AIInsight>(
-      await ModelAPI.getList<AIInsight>({
-        modelType: AIInsight,
-        query: {
-          projectId: projectId,
-          status: new Includes([
-            AIInsightStatus.ActionRequired,
-            AIInsightStatus.Detected,
-          ]),
-        },
-        select: {
-          _id: true,
-          title: true,
-          severity: true,
-          status: true,
-          createdAt: true,
-        },
-        sort: {
-          createdAt: SortOrder.Descending,
-        },
-        limit: HOME_ATTENTION_LIST_LIMIT,
-        skip: 0,
-      }),
-    );
-  } catch {
-    return emptyList<AIInsight>();
+    return emptyList<BaseModel>();
   }
 };
 
 /*
- * Fetches product-gated attention signals in parallel for only the products in
- * `activeProducts`. Returns empty lists with zero network requests when none
- * of the signal products are active.
+ * Reads the parts, totals and signals asked for, in one request, for the
+ * project given: the server reads each as Home's own read of it read it,
+ * with the reader's own permissions (DashboardHomeOverviewAPI). Only what
+ * was asked for comes back. A request that fails throws, as a list read
+ * that failed did; a project that needs SSO the session has not signed in
+ * with opens its SSO page, as every read does (ModelAPI.checkStatusCode).
+ * With `ownedBy`, the parts are what the Owner chip matches (#12701); the
+ * totals and signals never are.
  */
-export const fetchProductAttentionSignals: (
+export const fetchHomeOverviewRead: (
   projectId: ObjectID,
-  activeProducts: ReadonlyArray<ProductKey>,
-) => Promise<HomeProductAttentionSignals> = async (
+  read: HomeOverviewRead,
+  ownedBy?: OwnedBy | null,
+) => Promise<HomeOverviewAnswer> = async (
   projectId: ObjectID,
-  activeProducts: ReadonlyArray<ProductKey>,
-): Promise<HomeProductAttentionSignals> => {
-  const has: (product: ProductKey) => boolean = (
-    product: ProductKey,
+  read: HomeOverviewRead,
+  ownedBy: OwnedBy | null = null,
+): Promise<HomeOverviewAnswer> => {
+  const signals: ReadonlyArray<HomeOverviewSignal> = read.signals || [];
+  const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+    await API.post<JSONObject>({
+      url: URL.fromString(APP_API_URL.toString()).addRoute(
+        DASHBOARD_HOME_OVERVIEW_ROUTE,
+      ),
+      data: {
+        parts: [...read.parts],
+        totals: [...read.totals],
+        // Named only when there are any: a part read after a change sends none.
+        ...(signals.length > 0 ? { signals: [...signals] } : {}),
+        // As a list's query sends it, words such as Me included.
+        ...(ownedBy ? { owners: ownedBy.toJSON() } : {}),
+      },
+      headers: {
+        // The project this read is for, whichever project is open now.
+        tenantid: projectId.toString(),
+      },
+    });
+
+  if (response instanceof HTTPErrorResponse || !response.isSuccess()) {
+    ModelAPI.checkStatusCode(response);
+    throw response;
+  }
+
+  const answer: JSONObject = (response.data || {}) as JSONObject;
+  const asks: (part: HomeOverviewPart) => boolean = (
+    part: HomeOverviewPart,
   ): boolean => {
-    return activeProducts.includes(product);
+    return read.parts.includes(part);
   };
+  const result: Partial<HomeOverviewCore> = {};
 
-  const [
-    openSecurityCases,
-    pendingSecurityApprovals,
-    openDataSecurityIssues,
-    openDataObservabilityIssues,
-    unresolvedExceptions,
-    newAiInsights,
-  ]: [
-    HomeList<SecurityCase>,
-    HomeList<SecurityPlaybookRun>,
-    HomeList<DataSecurityIssue>,
-    HomeList<DataAttentionItem>,
-    HomeList<TelemetryException>,
-    HomeList<AIInsight>,
-  ] = await Promise.all([
-    has(ProductKey.SecurityEvents)
-      ? fetchOpenSecurityCases(projectId)
-      : Promise.resolve(emptyList<SecurityCase>()),
-    has(ProductKey.SecurityEvents)
-      ? fetchPendingSecurityApprovals(projectId)
-      : Promise.resolve(emptyList<SecurityPlaybookRun>()),
-    has(ProductKey.DataSecurity)
-      ? fetchOpenDataSecurityIssues(projectId)
-      : Promise.resolve(emptyList<DataSecurityIssue>()),
-    has(ProductKey.DataObservability)
-      ? fetchOpenDataObservabilityIssues()
-      : Promise.resolve(emptyList<DataAttentionItem>()),
-    has(ProductKey.Exceptions)
-      ? fetchUnresolvedExceptions(projectId)
-      : Promise.resolve(emptyList<TelemetryException>()),
-    has(ProductKey.AIInsights)
-      ? fetchNewAiInsights(projectId)
-      : Promise.resolve(emptyList<AIInsight>()),
-  ]);
+  if (asks(HomeOverviewPart.ActiveIncidents)) {
+    result.activeIncidents = readPartAnswer<Incident>(
+      answer,
+      HomeOverviewPart.ActiveIncidents,
+      Incident,
+    );
+  }
 
+  if (asks(HomeOverviewPart.ActiveAlerts)) {
+    result.activeAlerts = readPartAnswer<Alert>(
+      answer,
+      HomeOverviewPart.ActiveAlerts,
+      Alert,
+    );
+  }
+
+  if (asks(HomeOverviewPart.NotOperationalMonitors)) {
+    result.notOperationalMonitors = readPartAnswer<Monitor>(
+      answer,
+      HomeOverviewPart.NotOperationalMonitors,
+      Monitor,
+    );
+  }
+
+  if (asks(HomeOverviewPart.OngoingMaintenance)) {
+    result.ongoingMaintenance = readPartAnswer<ScheduledMaintenance>(
+      answer,
+      HomeOverviewPart.OngoingMaintenance,
+      ScheduledMaintenance,
+    );
+  }
+
+  if (asks(HomeOverviewPart.SlosNeedingAttention)) {
+    result.slosNeedingAttention = readPartAnswer<ServiceLevelObjective>(
+      answer,
+      HomeOverviewPart.SlosNeedingAttention,
+      ServiceLevelObjective,
+    );
+  }
+
+  if (read.totals.includes(HomeOverviewTotal.TotalMonitors)) {
+    result.totalMonitors = readTotalAnswer(
+      answer,
+      HomeOverviewTotal.TotalMonitors,
+    );
+  }
+
+  if (read.totals.includes(HomeOverviewTotal.TotalSlos)) {
+    result.totalSlos = readTotalAnswer(answer, HomeOverviewTotal.TotalSlos);
+  }
+
+  const signalResult: Partial<HomeOverviewSignals> = {};
+  const late: Array<HomeOverviewSignal> = [];
+
+  for (const signal of signals) {
+    const list: HomeList<BaseModel | DataAttentionItem> | null =
+      readSignalAnswer(answer, signal);
+
+    if (list) {
+      (signalResult as Record<string, HomeList<BaseModel | DataAttentionItem>>)[
+        signal
+      ] = list;
+    } else {
+      late.push(signal);
+    }
+  }
+
+  return { core: result, signals: signalResult, late: late };
+};
+
+/*
+ * The parts and totals asked for, in one request (fetchHomeOverviewRead) -
+ * the parts narrowed to `ownedBy`, if any.
+ */
+export const fetchHomeOverviewParts: (
+  projectId: ObjectID,
+  read: HomeOverviewRead,
+  ownedBy?: OwnedBy | null,
+) => Promise<Partial<HomeOverviewCore>> = async (
+  projectId: ObjectID,
+  read: HomeOverviewRead,
+  ownedBy: OwnedBy | null = null,
+): Promise<Partial<HomeOverviewCore>> => {
+  return (
+    await fetchHomeOverviewRead(
+      projectId,
+      {
+        parts: read.parts,
+        totals: read.totals,
+      },
+      ownedBy,
+    )
+  ).core;
+};
+
+/*
+ * Every part and both totals, in one request: what the first load, Refresh
+ * and a tab looked at again read - the parts narrowed to `ownedBy`, if any.
+ */
+export const fetchWholeHomeOverview: (
+  projectId: ObjectID,
+  ownedBy?: OwnedBy | null,
+) => Promise<HomeOverviewCore> = async (
+  projectId: ObjectID,
+  ownedBy: OwnedBy | null = null,
+): Promise<HomeOverviewCore> => {
+  const read: Partial<HomeOverviewCore> = await fetchHomeOverviewParts(
+    projectId,
+    WHOLE_HOME_OVERVIEW,
+    ownedBy,
+  );
+
+  // fetchHomeOverviewParts read every one of them, or threw.
+  return read as HomeOverviewCore;
+};
+
+/*
+ * Signals read on their own, in one request naming them alone - which the
+ * server answers once every one is read. A request that fails reads none of
+ * them, as each of the Dashboard's own reads answered a failure; and so does
+ * an answer that comes back with one still late.
+ */
+export const fetchHomeOverviewSignals: (
+  projectId: ObjectID,
+  signals: ReadonlyArray<HomeOverviewSignal>,
+) => Promise<Partial<HomeOverviewSignals>> = async (
+  projectId: ObjectID,
+  signals: ReadonlyArray<HomeOverviewSignal>,
+): Promise<Partial<HomeOverviewSignals>> => {
+  const none: Partial<HomeOverviewSignals> = {};
+
+  for (const signal of signals) {
+    (none as Record<string, HomeList<BaseModel>>)[signal] =
+      emptyList<BaseModel>();
+  }
+
+  try {
+    const answer: HomeOverviewAnswer = await fetchHomeOverviewRead(projectId, {
+      parts: [],
+      totals: [],
+      signals: signals,
+    });
+
+    return { ...none, ...answer.signals };
+  } catch {
+    return none;
+  }
+};
+
+// Home's name for each signal that can land after the rest: a signal still being read.
+export type HomeLaterField = HomeOverviewSignal;
+
+/*
+ * What lands after Home shows the rest, each on its own: what it brings,
+ * and the read bringing it. A read that fails brings none of them - it
+ * never fails.
+ */
+export interface HomeOverviewLater {
+  fields: Array<HomeLaterField>;
+  read: Promise<Partial<HomeOverviewData>>;
+}
+
+const readSignalsLater: (
+  projectId: ObjectID,
+  signals: ReadonlyArray<HomeOverviewSignal>,
+) => HomeOverviewLater = (
+  projectId: ObjectID,
+  signals: ReadonlyArray<HomeOverviewSignal>,
+): HomeOverviewLater => {
   return {
-    openSecurityCases,
-    pendingSecurityApprovals,
-    openDataSecurityIssues,
-    openDataObservabilityIssues,
-    unresolvedExceptions,
-    newAiInsights,
+    fields: [...signals],
+    read: fetchHomeOverviewSignals(projectId, signals),
   };
 };
 
+/*
+ * The signals of products found in use after Home's load - their list came
+ * later than Home - read without the parts, in one request. Nothing, and no
+ * request, for none of them.
+ */
+export const readProductSignals: (
+  projectId: ObjectID,
+  products: ReadonlyArray<ProductKey>,
+) => Array<HomeOverviewLater> = (
+  projectId: ObjectID,
+  products: ReadonlyArray<ProductKey>,
+): Array<HomeOverviewLater> => {
+  const signals: Array<HomeOverviewSignal> = getHomeOverviewSignalsOf(products);
+
+  return signals.length > 0 ? [readSignalsLater(projectId, signals)] : [];
+};
+
+/*
+ * A load of Home: what it shows at once, and what lands after it - never
+ * holding it back.
+ */
+export interface HomeOverviewLoad {
+  // The parts, the totals, and the signals read in time.
+  data: HomeOverviewData;
+  // The signals still being read when it was answered, read again together.
+  later: Array<HomeOverviewLater>;
+}
+
+/*
+ * Home's whole batch: every part, both totals and the signals of the
+ * products the project uses - Data Observability's issues among them
+ * (#12739) - in ONE request.
+ *
+ * Filtered by owner - `ownedBy` (#12701) - the five parts are what the Owner
+ * chip matches, and the products' own open work is not read at all: a
+ * security case, a playbook run, a data issue, an exception and an AI
+ * insight have no owners, so none of them is anyone's in particular. The two
+ * totals stay the project's: they say whether it has monitors and SLOs.
+ */
 export const fetchHomeOverview: (
   projectId: ObjectID,
   activeProducts?: ReadonlyArray<ProductKey>,
-) => Promise<HomeOverviewData> = async (
+  ownedBy?: OwnedBy | null,
+) => Promise<HomeOverviewLoad> = async (
   projectId: ObjectID,
   activeProducts: ReadonlyArray<ProductKey> = [],
-): Promise<HomeOverviewData> => {
-  const [
-    activeIncidents,
-    activeAlerts,
-    notOperationalMonitors,
-    ongoingMaintenance,
-    slosNeedingAttention,
-    totalMonitors,
-    totalSlos,
-    productSignals,
-  ]: [
-    HomeList<Incident>,
-    HomeList<Alert>,
-    HomeList<Monitor>,
-    HomeList<ScheduledMaintenance>,
-    HomeList<ServiceLevelObjective>,
-    number,
-    number,
-    HomeProductAttentionSignals,
-  ] = await Promise.all([
-    fetchActiveIncidents(projectId),
-    fetchActiveAlerts(projectId),
-    fetchNotOperationalMonitors(projectId),
-    fetchOngoingMaintenance(projectId),
-    fetchSlosNeedingAttention(projectId),
-    /*
-     * The two totals tell "nothing is wrong" apart from "nothing is set up".
-     * They ride in the same batch, so a new project pays for them in
-     * parallel, not in a second round trip.
-     */
-    ModelAPI.count<Monitor>({
-      modelType: Monitor,
-      query: {
-        projectId: projectId,
-        isArchived: false,
-      },
-    }),
-    /*
-     * Disabled SLOs still count as set up (they are paused by someone);
-     * archived ones are gone from the SLOs list, so they do not.
-     */
-    ModelAPI.count<ServiceLevelObjective>({
-      modelType: ServiceLevelObjective,
-      query: {
-        projectId: projectId,
-        isArchived: false,
-      },
-    }),
-    fetchProductAttentionSignals(projectId, activeProducts),
-  ]);
+  ownedBy: OwnedBy | null = null,
+): Promise<HomeOverviewLoad> => {
+  // Filtered by owner, no product's open work is asked for: it has no owners.
+  const products: ReadonlyArray<ProductKey> = ownedBy ? [] : activeProducts;
+
+  const answer: HomeOverviewAnswer = await fetchHomeOverviewRead(
+    projectId,
+    {
+      ...WHOLE_HOME_OVERVIEW,
+      signals: getHomeOverviewSignalsOf(products),
+    },
+    ownedBy,
+  );
+
+  const later: Array<HomeOverviewLater> = [];
+
+  if (answer.late.length > 0) {
+    later.push(readSignalsLater(projectId, answer.late));
+  }
 
   return {
-    activeIncidents,
-    activeAlerts,
-    notOperationalMonitors,
-    ongoingMaintenance,
-    slosNeedingAttention,
-    ...productSignals,
-    totalMonitors,
-    totalSlos,
+    // fetchHomeOverviewRead read every part and total, or threw.
+    data: {
+      ...(answer.core as HomeOverviewCore),
+      ...answer.signals,
+    },
+    later: later,
   };
 };
 

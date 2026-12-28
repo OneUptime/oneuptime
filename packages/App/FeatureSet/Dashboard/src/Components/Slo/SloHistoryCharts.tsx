@@ -73,8 +73,10 @@ import React, {
   ReactElement,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 
 export interface ComponentProps {
   sloId: ObjectID;
@@ -272,19 +274,23 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
   /*
    * The worker writes a new bucket every few minutes, so a chart left open
    * during an incident should grow rather than freeze. Bumping the tick
-   * slides the window, which re-runs the load effect below.
+   * slides the window, which re-runs the load effect below: every minute
+   * while the tab is shown (#12441), none while it is hidden, one on coming
+   * back, and none while the last load is still running - a tick then would
+   * drop its six reads and ask them all again.
    */
-  useEffect(() => {
-    const intervalId: ReturnType<typeof setInterval> = setInterval(() => {
-      setRefreshTick((tick: number) => {
-        return tick + 1;
-      });
-    }, AUTO_REFRESH_MS);
+  const isLoadingRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(isLoading);
+  isLoadingRef.current = isLoading;
 
-    return () => {
-      clearInterval(intervalId);
-    };
-  }, []);
+  useVisibilityAwareInterval((): void => {
+    if (isLoadingRef.current) {
+      return;
+    }
+    setRefreshTick((tick: number) => {
+      return tick + 1;
+    });
+  }, AUTO_REFRESH_MS);
 
   /*
    * Keyed on the SAME inputs the window memo is keyed on, never on the

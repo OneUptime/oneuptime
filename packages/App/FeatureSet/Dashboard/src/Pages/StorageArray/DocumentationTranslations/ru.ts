@@ -87,8 +87,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Каждое задание помечает свои ряды меткой `scrape_endpoint: <endpoint>`**, чтобы OneUptime знал, полным списком каких объектов является пакет: так удалённый объект исчезает из инвентаря. Оставьте метки как есть.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **Задержка по томам и хостам сохраняет три измерения** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); правило `metric_relabel_configs` отбрасывает разбивку по QoS, очереди, SAN и времени обслуживания, которая многократно увеличивает число рядов у большой системы хранения. Разбивка по системе хранения в целом сохраняется.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **Без `send_batch_max_size`.** OneUptime перестраивает инвентарь по одному полному опросу, поэтому процессор `batch` никогда его не делит.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **Без ограничения размера пакета (`max_size: 0`).** OneUptime перестраивает инвентарь по одному полному опросу, поэтому `sending_queue.batch` экспортёра никогда его не делит.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "Это полный `otel-collector-config.yaml`, который запускает агент; значения `${env:...}` берутся из файла `.env`:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

@@ -17,6 +17,7 @@ flowchart TB
 - **Etikettregler** og **Eierregler**, for hver ressurs som har dem: monitorer, hendelser, hendelsesepisoder, varsler, varselepisoder, vedlikeholdshendelser, statussider, tjenester, verter, Kubernetes-klynger, Docker-verter, Docker Swarm-klynger, Podman-verter, Proxmox-klynger, OpenStack-skyer, VMware vCentre, XCP-ng-pooler, Ceph-klynger, lagringsmatriser, databaser, datalagre, tabeller, pipelines, køer, IoT-flåter, serverløse funksjoner, skyressurser, RUM-applikasjoner, dashbord, vaktpolicyer, vaktplaner, policyer for innkommende anrop, arbeidsflyter, runbooks, nettverksenheter og SLO-er.
 - **Personvernregler**, for hendelser, varsler, hendelsesepisoder og varselepisoder.
 - **Monitorregler** på en statusside. De synkroniserer allerede siden på nytt hver gang en regel lagres; å kjøre en synkroniserer den med en gang.
+- **Monitorgrupperegler** på en statusside, der prosjektet har monitorgrupper slått på. Som monitorregler synkroniserer de allerede siden på nytt hver gang en regel lagres; å kjøre en synkroniserer den med en gang.
 - **Monitorregler** på en SLO. De synkroniserer allerede SLO-en på nytt hver gang en regel lagres; å kjøre en synkroniserer SLO-ens monitorer med en gang. Se [Monitorer og monitorregler](/docs/slo/monitor-rules).
 
 Regler som utfører en handling i stedet for å beskrive en ressurs (**Vaktregler**, **Runbook-regler**, **AI-regler** og **Grupperingsregler**), kan ikke kjøres på eksisterende poster. Å kjøre dem ville tilkalle folk, kjøre runbooks, starte rettinger eller omorganisere episoder for hendelser som allerede er over.
@@ -70,7 +71,7 @@ Velg regler i tabellen, åpne menyen med massehandlinger og velg **Kjør nå**. 
 - **Regelen brukes på samme måte som ved opprettelse**, inkludert etiketter og eiere som arves fra en hendelses monitorer, verter og tjenester. Der ressursen har en aktivitetsfeed, registrerer feeden hvilken regel som endret den.
 - **Deaktiverte regler kjører ikke.** Aktiver regelen først.
 - **Monitorregler for statussider** legger til monitorene de treffer, og fjerner monitorene de la til tidligere, men ikke lenger treffer. Monitorer som er lagt til siden manuelt, røres aldri.
-- **Én kjøring omfatter opptil 100 000 ressurser.** I et større prosjekt stopper kjøringen og sier fra; kjør regelen på nytt for å fortsette.
+- **Én kjøring omfatter opptil 100 000 ressurser.** I et større prosjekt stopper kjøringen der og sier fra: velg **Fortsett** i dialogen for å fortsette med resten. Regler du kjører fra menyen med massehandlinger, går gjennom hele prosjektet.
 
 ## Neste steg
 

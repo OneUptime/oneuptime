@@ -1,6 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
 import { FastestRun, fastestRun } from "../../../Helpers/FastestRun";
-import { getAwsInventoryType } from "../../../../Server/Utils/CloudConnection/Aws/AwsInventoryCatalog";
 import { FaasCloudPlatform } from "../../../../Types/Cloud/CloudPlatform";
 import { JSONObject } from "../../../../Types/JSON";
 import {
@@ -420,32 +419,38 @@ describe("the ARNs built are the ones the resources' rows keep", () => {
     }
   });
 
-  test("a security group's, a VPC's and a subnet's ARN are the inventory's own", () => {
-    for (const [type, id] of [
-      ["AWS::EC2::SecurityGroup", "sg-0123456789abcdef0"],
-      ["AWS::EC2::VPC", "vpc-0123456789abcdef0"],
-      ["AWS::EC2::Subnet", "subnet-0123456789abcdef0"],
-    ] as Array<[string, string]>) {
+  test("a security group's, a VPC's and a subnet's ARN follow AWS EC2 ARN format", () => {
+    for (const [type, id, expected] of [
+      [
+        "AWS::EC2::SecurityGroup",
+        "sg-0123456789abcdef0",
+        `arn:aws:ec2:eu-west-1:${ACCOUNT}:security-group/sg-0123456789abcdef0`,
+      ],
+      [
+        "AWS::EC2::VPC",
+        "vpc-0123456789abcdef0",
+        `arn:aws:ec2:eu-west-1:${ACCOUNT}:vpc/vpc-0123456789abcdef0`,
+      ],
+      [
+        "AWS::EC2::Subnet",
+        "subnet-0123456789abcdef0",
+        `arn:aws:ec2:eu-west-1:${ACCOUNT}:subnet/subnet-0123456789abcdef0`,
+      ],
+    ] as Array<[string, string, string]>) {
       const kind: (typeof EC2_RESOURCE_ID_KINDS)[number] | undefined =
         EC2_RESOURCE_ID_KINDS.find((each: { type: string }): boolean => {
           return each.type === type;
         });
 
       expect(kind!.arn(id, { accountId: ACCOUNT, region: "eu-west-1" })).toBe(
-        getAwsInventoryType(type)!.inventoryId!.arn(id, {
-          accountId: ACCOUNT,
-          region: "eu-west-1",
-        }),
+        expected,
       );
     }
   });
 
-  test("an EKS cluster's ARN is the inventory's own", () => {
+  test("an EKS cluster's ARN matches AWS EKS ARN format", () => {
     expect(readCloudTrailResourceIds(EKS_UPDATE_CLUSTER_CONFIG)).toEqual([
-      getAwsInventoryType("AWS::EKS::Cluster")!.inventoryId!.arn("prod-eks", {
-        accountId: ACCOUNT,
-        region: "us-east-1",
-      }),
+      `arn:aws:eks:us-east-1:${ACCOUNT}:cluster/prod-eks`,
     ]);
   });
 });

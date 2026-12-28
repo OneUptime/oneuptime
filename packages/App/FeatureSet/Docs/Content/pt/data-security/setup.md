@@ -171,7 +171,7 @@ Então a ordem que a maioria das equipes segue é: o nível de configuração em
 
 Uma varredura lê um pouco de um repositório, dentro dos limites do projeto, e para depois de 8 minutos, seja o que for que falte. A próxima continua dali: ela pula um objeto que não mudou desde que foi lido, a menos que isso tenha sido há 7 dias ou mais.
 
-- **Buckets e contêineres** são amostrados por tipo, não por quantidade. Os nomes dos objetos são listados primeiro, no máximo dez vezes mais do que a varredura pode ler e nunca mais de 200.000. Cada nome vira o seu padrão, com datas, UUIDs, sequências hexadecimais longas e números transformados em `*`, então `exports/2026-10-27/users-0001.csv` vira `exports/*/users-*.csv`. Os objetos mais recentes de cada padrão são lidos, um de cada antes de um segundo de qualquer um, e no máximo 5 de um mesmo padrão. Cada objeto é lido desde o início: no máximo **Bytes por objeto** dele, e **Bytes por varredura** no total. Uma varredura amostra no máximo 10 contêineres de uma conta de armazenamento do Azure.
+- **Buckets e contêineres** são amostrados por tipo, não por quantidade. Os nomes dos objetos são listados primeiro, no máximo dez vezes mais do que a varredura pode ler e nunca mais de 200.000. Cada nome vira o seu padrão, com datas, UUIDs, sequências hexadecimais longas e números transformados em `*`, então `exports/2026-10-27/users-0001.csv` vira `exports/*/users-*.csv`. Os objetos mais recentes de cada padrão são lidos, um de cada antes de um segundo de qualquer um, e no máximo 5 de um mesmo padrão. A próxima varredura começa pelos padrões a que esta não chegou. Um bucket ou contêiner com mais objetos do que uma varredura lista precisa de várias, e cada uma continua depois do último nome da anterior: com os limites padrão, 1.000.000 de objetos precisam de no máximo 70 varreduras, e de mais apenas onde uma varredura não consegue ler um objeto de cada padrão. Uma varredura assim também olha dentro das pastas, com um quarto das suas solicitações de listagem, para que uma pasta raramente espere até que todos os nomes antes dela sejam listados. Das pastas que diferem apenas por uma data, um número ou um ID, ela olha na última por nome. Cada objeto é lido desde o início: no máximo **Bytes por objeto** dele, e **Bytes por varredura** no total. Uma varredura amostra no máximo 10 contêineres de uma conta de armazenamento do Azure, todos juntos dentro dos mesmos limites, e a próxima começa pelos que ela deixou. Para deixar um contêiner de fora, adicione o nome dele com uma barra, como `backups/`, às **Exclusões da varredura** do repositório.
 - **Os arquivos são lidos pelo que são.** CSV e TSV por coluna, JSON e JSON lines por caminho, `.env`, `.ini`, `.properties`, TOML e YAML por chave, XML e HTML pelo texto, arquivos do Word, Excel e PowerPoint pelo texto e pelas células, e qualquer outra coisa como texto livre. Um arquivo gzip é descompactado primeiro. Imagens, Parquet, Avro, PDF e outros formatos binários não são lidos, e a varredura diz isso.
 - **Datasets e bancos de dados** são lidos tabela por tabela: no máximo **Tabelas por varredura** tabelas, e **Linhas por tabela** linhas de cada uma.
 - **Os clusters de busca** são lidos índice por índice, como um banco de dados é lido tabela por tabela: no máximo **Tabelas por varredura** índices, e **Linhas por tabela** documentos de cada um, os mais recentes primeiro quando o índice tem um `@timestamp`. Um fluxo de dados é lido como um só índice, e índices cujos nomes só diferem por datas ou números, como `logs-2026.11.26` e `logs-2026.11.27`, como um só, no mais recente que tem documentos. Os índices do próprio cluster, cujo nome começa com um ponto, não são lidos. Toda solicitação é um GET, então a varredura não consegue gravar no cluster, seja lá o que o usuário dele possa fazer.
@@ -186,6 +186,8 @@ A Segurança de dados amostra bancos de dados PostgreSQL, MySQL e SQL Server, e 
 
 - **A partir dos workers do OneUptime.** Nas **Configurações** do repositório, defina **String de conexão** como uma que só possa ler, como `postgresql://reader:password@db.internal:5432/app`, ou `https://reader:password@search.internal:9200` para um cluster de busca. Ela é criptografada em repouso e nunca é retornada pela API. Use para ela um usuário que possa ler e não faça mais nada. No OneUptime Cloud, os workers só alcançam endereços na internet.
 - **A partir de uma sonda na sua rede.** Escolha a sonda em **Varrer a partir da sonda**, e informe em **Variável de conexão da sonda** o nome da variável de ambiente, nessa sonda, que contém a string de conexão. A sonda lê o repositório de dentro da sua rede e envia de volta só o que encontrou: a string de conexão nunca chega ao OneUptime. Veja [Sondas personalizadas](/docs/probe/custom-probe) para executar uma sonda. Uma sonda de uma versão anterior só recebe bancos de dados: atualize-a para que ela varra um cluster de busca.
+
+Uma string de conexão do PostgreSQL ou do MySQL pede TLS e diz o que é verificado, como faz para a Observabilidade de dados: veja [TLS para PostgreSQL, Redshift e MySQL](/docs/data-observability/connect#tls-para-postgresql-redshift-e-mysql).
 
 ### A string de conexão de um cluster de busca
 
@@ -266,11 +268,11 @@ Ela nunca guarda um valor bruto. Cada tipo de valor é mascarado para que uma pe
 | Uma marcação de documento | A marcação como está escrita, como "Confidential": ela diz o que o documento é |
 | Qualquer outra coisa | Os dois a quatro últimos caracteres, com os separadores mantidos, como `***-**-6789` |
 
-Desative **Manter amostras mascaradas** nas configurações do projeto para guardar só contagens: a partir da próxima varredura de cada repositório, as descobertas que ela grava não guardam amostras.
+Desative **Manter amostras mascaradas** nas configurações do projeto para guardar só contagens. As amostras de todas as descobertas do projeto são então excluídas, também nos repositórios que não são mais varridos, e uma varredura em andamento não guarda nenhuma. Se você ativar de novo, uma descoberta recebe amostras a partir da próxima varredura do seu repositório.
 
 As cópias de dados entre repositórios são encontradas por impressões digitais, não por valores: 128 números de 16 bits para cada tipo de dados, com hash feito com uma chave do próprio projeto (veja [Como as impressões digitais permanecem privadas](/docs/data-security/flows-access-residency#como-as-impressões-digitais-continuam-privadas)).
 
-Uma descoberta conta para o seu repositório por 30 dias depois que uma varredura a viu pela última vez, já que uma amostra pode deixar passar o que ainda está lá. Uma descoberta não vista por 90 dias é excluída. Um repositório guarda no máximo 2.000 descobertas.
+Uma descoberta conta para o seu repositório por 30 dias depois que uma varredura a viu pela última vez, já que uma amostra pode deixar passar o que ainda está lá. Se um repositório é verificado com menos frequência do que a cada 15 dias, o que suas duas últimas varreduras viram também conta. Um repositório que precisa de várias varreduras para ser lido por inteiro mantém suas descobertas até ser lido por inteiro mais duas vezes sem elas. Uma descoberta não vista por 90 dias é excluída assim que deixa de contar. Um repositório guarda no máximo 2.000 descobertas.
 
 ## Configurações
 
@@ -284,10 +286,10 @@ As configurações da Segurança de dados são um único conjunto por projeto, n
 | **Encontrar nomes e endereços** | Ativado | Lê texto livre em busca de nomes de pessoas e endereços com um pequeno modelo dentro do scanner. Não é o OneUptime AI, e o texto nunca sai do scanner. Veja [Nomes e endereços em texto livre](/docs/data-security/data-types#nomes-e-endereços-em-texto-livre). |
 | **Encontrar nomes e endereços na telemetria** | Desativado | A varredura de telemetria de hora em hora também lê corpos de logs, mensagens de exceção e conversas de IA com o modelo, até um minuto por hora. Só enquanto a configuração acima estiver ativada. |
 | **Manter amostras mascaradas** | Ativado | Guarda até três amostras mascaradas com cada descoberta. Desativada, guarda só contagens. |
-| **Abrir casos de segurança** | Ativado | Abre um caso de segurança, agrupado por repositório, quando um problema Crítico abre. |
-| **Gerar alertas** | Desativado | Gera um alerta, que aciona quem estiver de plantão, quando um problema Crítico abre. |
+| **Abrir casos de segurança** | Ativado | Abre um caso de segurança, agrupado por repositório, quando um problema abre como Crítico ou se torna Crítico. |
+| **Gerar alertas** | Desativado | Gera um alerta, que aciona quem estiver de plantão, quando um problema abre como Crítico ou se torna Crítico. |
 | **Severidade do alerta** | Vazio | A severidade desses alertas. Vazio é a mais grave do projeto. |
-| **Declarar incidentes** | Desativado | Declara um incidente, que o seu processo de incidentes conduz, quando um problema Crítico abre. |
+| **Declarar incidentes** | Desativado | Declara um incidente, que o seu processo de incidentes conduz, quando um problema abre como Crítico ou se torna Crítico. |
 | **Severidade do incidente** | Vazio | A severidade desses incidentes. Vazio é a mais grave do projeto. |
 | **Notificar proprietários** | Ativado | Envia e-mail aos proprietários de um repositório quando um problema abre nele. |
 | **Objetos por varredura** | 2.000 | O máximo de objetos que uma varredura de um bucket lê, de 10 a 50.000. |
@@ -307,7 +309,7 @@ A varredura diz por quê: "A varredura de conteúdo precisa da permissão de con
 :::
 
 :::details Uma verificação diz que não consegue determinar
-Um fato que o leitor não conseguiu ler - uma permissão que a função não tem, uma API que não está ativada - é desconhecido, nunca presumido. A verificação dele informa que não consegue determinar, e um problema que ela abriu continua aberto: ninguém pode concluir que um problema foi corrigido porque o OneUptime não conseguiu olhar. Os avisos da leitura da configuração dizem o que ela não conseguiu ler. Execute o comando da conexão de novo para conceder o que falta.
+Um fato que o leitor não conseguiu ler - uma permissão que a função não tem, uma API que não está ativada - é desconhecido, nunca presumido. A verificação dele informa que não consegue determinar, e um problema que ela abriu continua aberto: ninguém pode concluir que um problema foi corrigido porque o OneUptime não conseguiu olhar. Os avisos da leitura da configuração dizem o que ela não conseguiu ler, e a **Linha do tempo** do problema também. Execute o comando da conexão de novo para conceder o que falta.
 :::
 
 :::details A exposição de um repositório indica Não verificável

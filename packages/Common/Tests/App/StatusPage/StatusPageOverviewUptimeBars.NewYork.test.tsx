@@ -106,9 +106,9 @@ const STATUSES: Record<string, StatusDefinition> = {
   },
 };
 
-let mockRespondToPost: () => HTTPResponse<JSONObject> =
+let mockRespondToRead: () => HTTPResponse<JSONObject> =
   (): HTTPResponse<JSONObject> => {
-    throw new Error("mockRespondToPost was not set by the test");
+    throw new Error("mockRespondToRead was not set by the test");
   };
 
 jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/User", () => {
@@ -129,8 +129,8 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: () => {
-        return Promise.resolve(mockRespondToPost());
+      get: () => {
+        return Promise.resolve(mockRespondToRead());
       },
       getDefaultHeaders: () => {
         return {};
@@ -695,7 +695,7 @@ function serveTheOverviewAt(scenario: Scenario): void {
     Navigation.navigate = (): void => {};
     jest.useFakeTimers();
     jest.setSystemTime(scenario.now);
-    mockRespondToPost = (): HTTPResponse<JSONObject> => {
+    mockRespondToRead = (): HTTPResponse<JSONObject> => {
       return new HTTPResponse<JSONObject>(200, overviewPayload(scenario), {});
     };
   });
@@ -965,7 +965,7 @@ describe("Status page overview in New York - the strip is drawn over the server'
       jest.useFakeTimers();
       // the visitor's clock is eight seconds past the payload's "now".
       jest.setSystemTime(new Date("2026-09-23T00:00:03.000Z"));
-      mockRespondToPost = (): HTTPResponse<JSONObject> => {
+      mockRespondToRead = (): HTTPResponse<JSONObject> => {
         return new HTTPResponse<JSONObject>(
           200,
           overviewPayload(JUST_BEFORE_UTC_MIDNIGHT),

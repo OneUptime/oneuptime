@@ -27,6 +27,7 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { refreshSideMenuCounts } from "Common/UI/Components/SideMenu/SideMenuCountRefresh";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import API from "Common/UI/Utils/API/API";
 import Toast from "Common/UI/Utils/Toast";
@@ -87,7 +88,7 @@ export const APPLY_OWNERS_APPROVE: string = translationKey(
   "Its owners approve it: {{owners}}.",
 );
 export const APPLY_ADMINS_APPROVE: string = translationKey(
-  "Nobody owns this resource, so a Project Owner or Project Admin approves it.",
+  "Nobody owns this resource, so a Project Owner, Project Admin or Cloud Admin approves it.",
 );
 export const APPLY_YOU_APPROVE: string = translationKey(
   "You can approve it, so it runs as soon as you apply it.",
@@ -283,6 +284,8 @@ const CloudSavingsApplyModal: FunctionComponent<ComponentProps> = (
               ? translator.translateText(APPLY_UNDER_WAY) || APPLY_UNDER_WAY
               : translator.translateText(APPLY_DONE) || APPLY_DONE,
       );
+      // A change that waits for an owner counts beside Savings in the side menu.
+      refreshSideMenuCounts();
       props.onDone();
       props.onClose();
     } catch (err) {

@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Omkostningerne kommer fra din clouds egen fakturering.** AWS Cost Explorer, Azure Cost Management og Google Clouds faktureringseksport til BigQuery, i den valuta, kontoen faktureres i, hver gemt faktureret, amortiseret og netto: se [Faktureret, amortiseret og netto](#faktureret-amortiseret-og-netto). Hvert beløb er en dags, i UTC-dage, som din cloud fakturerer dem.
+- **Omkostningerne kommer fra din clouds egen fakturering.** AWS Cost Explorer, Azure Cost Management og Google Clouds faktureringseksport til BigQuery, i den valuta, kontoen faktureres i, hver gemt faktureret, amortiseret og netto: se [Faktureret, amortiseret og netto](#faktureret-amortiseret-og-netto). Hvor din cloud også oplyser, hvad en omkostning løb op i i amerikanske dollars, gemmes det også: se [Konti i flere valutaer](#konti-i-flere-valutaer). Hvert beløb er en dags, i UTC-dage, som din cloud fakturerer dem.
 - **En cloud rapporterer den sidste dag eller to for sent.** Hver læsning tager den sidste uge igen og hele sidste måned i en måneds første dage, så en dags omkostning falder på plads, efterhånden som din cloud afslutter den. En forbindelses første læsning går tilbage til starten af måneden før sidste måned.
 - **Månedens fremskrivning følger tempoet i den sidste uge.** Den er, hvad måneden har kostet indtil nu, med hver dag, der er tilbage, til gennemsnittet af de sidste syv hele dage.
 - **Besparelserne kommer fra din clouds egen anbefalingstjeneste.** AWS Cost Optimization Hub, Azure Advisor og Google Clouds Recommender: en mindre størrelse, en ressource, der står ubrugt, en forpligtelse, der kan betale sig, hver med det, den ville spare om måneden. En anbefaling, du udfører eller afviser i din clouds konsol, forsvinder ved den næste læsning.
@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management svarer for hvert abonnement, med den ressource, hver omkostning gælder, og det koster intet at læse. Når den ikke kan svare for et abonnement, siger kontoens **Omkostninger** hvorfor.
 
-Cost Management begrænser, hvor hurtigt en tenants omkostninger læses, ens for alle, der læser dem: hver forespørgsel koster en forespørgselsbehandlingsenhed (QPU) for hver måned data, den læser, og en tenant har 12 QPU hvert 10. sekund, 60 i minuttet og 600 i timen. OneUptime læser en tenants abonnementer et ad gangen inden for to tredjedele af hver kvote, venter så længe, Cost Management beder om, når den afviser en forespørgsel, og fortsætter ved næste læsning, hvor den slap. Et abonnement, der ikke er læst endnu, siger **I kø** og hvornår det læses; et, der har beløb, beholder dem imens. Dets amortiserede omkostninger læses ved hver læsning og dets faktiske omkostninger én gang om dagen, så et abonnements første læsning spørger Cost Management to gange og bruger dobbelt så mange forespørgselsenheder: en stor tenants første beløb tager nogle få læsninger mere.
+Cost Management begrænser, hvor hurtigt en tenants omkostninger læses, ens for alle, der læser dem: hver forespørgsel koster en forespørgselsbehandlingsenhed (QPU) for hver måned data, den læser, og en tenant har 12 QPU hvert 10. sekund, 60 i minuttet og 600 i timen. OneUptime læser en tenants abonnementer et ad gangen inden for to tredjedele af hver kvote, venter så længe, Cost Management beder om, når den afviser en forespørgsel, og fortsætter ved næste læsning, hvor den slap. Et abonnement, der ikke er læst endnu, siger **I kø** og hvornår det læses; et, der har beløb, beholder dem imens. Et abonnement, der er for stort til én læsning, læses nogle få dage ad gangen, de nyeste først, og hver læsning fortsætter, hvor den forrige slap, indtil alle dage er læst. Dets amortiserede omkostninger læses ved hver læsning og dets faktiske omkostninger én gang om dagen, så et abonnements første læsning spørger Cost Management to gange og bruger dobbelt så mange forespørgselsenheder: en stor tenants første beløb tager nogle få læsninger mere.
 
 Tenantens reservationer og besparelsesplaner læses med **Reservations Reader** og **Savings plan Reader**, som Azure giver på tenantens eget niveau, hvor kun en global administrator med forhøjet adgang må tildele dem. Opsætningskommandoen forsøger og siger det, når den ikke må. For at tildele dem senere, som global administrator med forhøjet adgang:
 
@@ -118,6 +118,20 @@ Hver omkostning gemmes på tre måder, og **Cloud → Forbrug → Omkostninger**
 Kontakten over beløbene skifter grundlaget på siden, og OneUptime husker dit valg for dette projekt i din browser. Projektets eget grundlag, det siderne åbner med, og som budgetter overvåger, findes under **Cloud → Indstillinger → Omkostningsindstillinger**. Et budget kan overvåge sit eget grundlag: rediger det, og angiv **Omkostningsgrundlag**.
 
 Omkostninger, der blev læst, før de tre blev gemt, viser deres fakturerede beløb på hvert grundlag. Hver forbindelse læser sine omkostninger igen én gang, så langt tilbage som en første læsning, så hvert grundlag bliver udfyldt.
+
+## Konti i flere valutaer
+
+OneUptime omregner aldrig selv en omkostning. Hver omkostning gemmes i den valuta, din cloud fakturerer den i, og, hvor din cloud oplyser, hvad den løb op i i amerikanske dollars, også i dem:
+
+- AWS Cost Explorer giver omkostninger i amerikanske dollars, uanset hvilken valuta fakturaen betales i. En konto i AWS-regionerne i Kina faktureres i kinesiske yuan, uden amerikanske dollars.
+- Azure Cost Management giver amerikanske dollars ved siden af faktureringsvalutaen under en Microsoft Customer Agreement. Et abonnement under en Enterprise Agreement eller med betaling efter forbrug giver måske kun sin faktureringsvaluta.
+- Google Clouds faktureringseksport giver hver omkostnings vekselkurs, som regner den tilbage til amerikanske dollars.
+
+Beløb over flere konti er i den valuta, der tæller flest af dem. Hver konto tæller i den valuta, den faktureres i, og også i amerikanske dollars, når dens cloud giver dem: konti, der alle faktureres i euro, lægges sammen i euro, som deres fakturaer, og konti i flere valutaer lægges sammen i amerikanske dollars, når deres clouds giver nok af dem. En note siger så, at omkostninger faktureret i en anden valuta vises i amerikanske dollars, som deres cloud omregnede dem: til din clouds kurser, som kan afvige lidt fra din fakturas. En kontos egen side viser dens omkostninger som faktureret.
+
+En konto, der ikke kan tælles med i beløbenes valuta, vises nedenunder med sin valuta. Besparelser og forpligtelser lægges sammen i den valuta, de fleste konti faktureres i, da ingen cloud omregner dem. Et budget tæller de konti, der faktureres i dets valuta, og et budget i amerikanske dollars også dem, hvis cloud omregnede deres omkostninger. En rapport svarer i samme valuta som siderne og nævner de konti, den tæller i amerikanske dollars.
+
+Omkostninger, der blev læst, før deres amerikanske dollars blev gemt, læses igen én gang, så langt tilbage som en første læsning, så de amerikanske dollars udfyldes.
 
 ## Måder at bruge mindre på
 
@@ -178,7 +192,7 @@ Forpligtelser opretter advarsler, der tilkalder via vagtpolitikker som enhver ad
 - **Advar ved udnyttelse under**: til at starte med 80 %, af en forpligtelses seneste 7 dage, når den har kørt en uge. Advarslen løses, når brugen er tilbage.
 - **Advar ved dækning under**: til at starte med 60 %, af det forbrug, en kontos forpligtelser af én slags kunne dække, efter at de har dækket mere. Den løses, når dækningen er tilbage. Tom opretter dækning ingen advarsel.
 
-**Advar om forpligtelser** slår dem alle fra, og **Advarselsalvor**, **Vagtpolitikker** og **Ejere** siger, hvor alvorlige de er, hvem der tilkaldes, og hvem der ejer dem. Hver advarsel siger, hvad forpligtelsen dækker, og hvad den betalte, og peger på dens fornyelsesplan. En advarsel løses af sig selv, når dens forpligtelse udløber, fornyes eller ikke længere vises.
+**Advar om forpligtelser** slår dem alle fra, og **Advarselsalvor**, **Vagtpolitikker** og **Ejere** siger, hvor alvorlige de er, hvem der tilkaldes, og hvem der ejer dem. Hver advarsel siger, hvad forpligtelsen dækker, og hvad den betalte, og peger på dens fornyelsesplan. En advarsel løses af sig selv, når dens forpligtelse udløber, fornyes eller ikke længere vises. At slette en cloudkonto løser også advarslerne om dens forpligtelser og dens dækning inden for en time. Når de slås til igen, advarer en forpligtelse, der har nået en af de dage, på ny, og det samme gør en konto, hvis dækning stadig er for lav.
 
 ## Gennemfør besparelser
 
@@ -191,7 +205,7 @@ Under **Cloud → Forbrug → Besparelser** vælger du **Anvend** ved en bespare
 
 ### En ejer godkender den
 
-En person, der er angivet som ejer af ressourcen, eller et medlem af et team, der ejer den, og som også må redigere den, godkender ændringen. En ressource uden ejer godkendes af en Projektejer eller Projektadministrator. Når du selv må godkende den, gennemfører **Anvend** den med det samme, som dig. Ellers venter den under **Venter på godkendelse**, til en ejer vælger **Godkend**, eller **Skjul** med en årsag.
+En person, der er angivet som ejer af ressourcen, eller et medlem af et team, der ejer den, og som også må redigere den, godkender ændringen. En ressource uden ejer godkendes af en Projektejer, Projektadministrator eller Cloudadministrator. Når du selv må godkende den, gennemfører **Anvend** den med det samme, som dig. Ellers venter den under **Venter på godkendelse**, til en ejer vælger **Godkend**, eller **Skjul** med en årsag. Mens den venter, tæller sidemenuen den ved siden af **Besparelser**, sammen med alle andre ændringer, der venter på godkendelse.
 
 ### OneUptime gennemfører den
 
@@ -222,12 +236,14 @@ Vælg arbejdsdagene, tidspunktet de starter, og tidspunktet de stopper, i 24-tim
 
 Når arbejdstiden slutter, stopper en tidsplan gennem sin kontos forbindelse hver kørende ressource, som dens mærke vælger, og som vides ikke at være produktion, og når den begynder, starter den kun det igen, den selv stoppede: En ressource, som nogen stoppede manuelt, forbliver stoppet. **Se ressourcer** viser, hvad en tidsplan vælger nu, og hvorfor den lader nogle køre. Den stopper EC2-instanser og RDS-databaser på AWS, virtuelle maskiner på Azure og Compute Engine-instanser på Google Cloud. AWS starter selv en database igen, der har været stoppet i syv dage.
 
+En start kan mislykkes: Skyen kan mangle plads til instansen lige da, eller den svarer måske ikke. Mens arbejdstiden løber, prøver tidsplanen igen hvert femte minut, og **Cloud → Forbrug → Tidsplaner** siger, hvor mange der ikke startede. Ressourcens ejere får en e-mail med den seneste årsag, når den stadig ikke kører efter tre forsøg, og med det samme, når kun et menneske kan rette det, for eksempel fordi forbindelsens rolle mangler tilladelsen. De får en til, når den kører igen. En ressource, der er væk, prøves ikke igen. Det, der først er startet, forbliver, som du efterlader det: Stop det manuelt i arbejdstiden, og det forbliver stoppet.
+
 En tidsplan stopper aldrig produktion eller en ressource, hvis miljø intet siger. En ressource vides ikke at være produktion, når:
 
 - et af dens mærker siger det, under en nøgle som `environment`, `env`, `stage`, `tier` eller `deployment.environment`, med et ord som `dev`, `test`, `qa`, `staging` eller `sandbox`;
 - eller dens konto er markeret som **Ikke-produktion** under **Miljø** i kontoens **Indstillinger**.
 
-En OneUptime-etiket gør aldrig en ressource til ikke-produktion for en tidsplan. Omdøbes en etiket, ændres hver ressource, der bærer den, på én gang, så en etiket som `Staging` eller `env: dev` læses kun dér, hvor en person godkender ændringen, som ved **Anvend**. Produktion vinder: Et mærke, der siger `prod`, `production` eller `live`, en konto markeret som **Produktion**, eller en etiket som `Production` eller `env: prod` holder en ressource kørende, uanset hvad andet siger. En ressources navn læses aldrig til det. Hvert stop læser ressourcen igen lige før det foretages. Slår du en tidsplan fra, stopper den intet mere og starter det, den stoppede, når dens arbejdstid begynder; sletter du den, startes det, den stoppede, med det samme.
+En OneUptime-etiket gør aldrig en ressource til ikke-produktion for en tidsplan. Omdøbes en etiket, ændres hver ressource, der bærer den, på én gang, så en etiket som `Staging` eller `env: dev` læses kun dér, hvor en person godkender ændringen, som ved **Anvend**. Produktion vinder: Et mærke, der siger `prod`, `production` eller `live`, en konto markeret som **Produktion**, eller en etiket som `Production` eller `env: prod` holder en ressource kørende, uanset hvad andet siger. En ressources navn læses aldrig til det. Hvert stop læser ressourcen igen lige før det foretages. Slår du en tidsplan fra, stopper den intet mere og starter det, den stoppede, når dens arbejdstid begynder; sletter du den, startes det, den stoppede, med det samme. Slår du den til igen uden for arbejdstid, eller giver du den et andet mærke, en anden konto eller en anden slags ressource at stoppe, stopper den inden for fem minutter det, den vælger, som en ny tidsplan gør. Ellers kører en ressource, som nogen starter manuelt uden for arbejdstid, til næste gang arbejdstiden slutter.
 
 ## AI-regler for besparelser
 
@@ -255,7 +271,7 @@ Dets **Periode** er en måned, et kvartal eller et år, og dets **Beløb** er, h
 Personerne og teamene under **Underret** får besked via e-mail og chat, når forbruget passerer en andel under 100 %, uden advarsel, så ingen tilkaldes for forbrug inden for budgettet. **Giv omkostningsgruppens team besked** giver også det team besked, som omkostningsgruppen hører til. Fra 100 % oprettes en advarsel, de ejer den, og **Vagtpolitikker** tilkaldes. Et budget uden nogen at give besked opretter en advarsel ved hver andel.
 :::
 
-Et budget kontrolleres efter hver læsning af omkostningerne og hver time. Når periodens forbrug passerer en andel, får de personer, der skal underrettes, besked, eller fra 100 % oprettes en advarsel, én for den højeste, når en læsning passerer flere på én gang, og en ny periode løser den forrige periodes advarsler. Et år fordelt på måneder kontrolleres én måned ad gangen, mod den måneds andel. Et budget tæller kun de konti, der faktureres i dets valuta, på dets grundlag: et amortiseret budget udløses ikke af en forpligtelse købt på forhånd, som et faktureret budget tæller den dag, den blev købt.
+Et budget kontrolleres efter hver læsning af omkostningerne og hver time. Når periodens forbrug passerer en andel, får de personer, der skal underrettes, besked, eller fra 100 % oprettes en advarsel, én for den højeste, når en læsning passerer flere på én gang, og en ny periode løser den forrige periodes advarsler. At slå et budget fra eller slette det løser også dets advarsler, og det samme gør det at slette den omkostningsgruppe, det tæller. Et budget, der ændres i løbet af sin periode, til et andet beløb eller andre omkostninger, går efter det, det er nu: en advarsel, der ikke længere gælder, løses, og der gives besked på ny, når forbruget passerer hver andel af det nye beløb. Et år fordelt på måneder kontrolleres én måned ad gangen, mod den måneds andel. Et budget tæller de konti, der faktureres i dets valuta, og et budget i amerikanske dollars også dem, hvis cloud omregnede deres omkostninger, på dets grundlag: et amortiseret budget udløses ikke af en forpligtelse købt på forhånd, som et faktureret budget tæller den dag, den blev købt.
 
 En periode er på vej til at blive overskredet, når det, den har kostet indtil nu, resten af denne måned i den seneste hele uges tempo og et kvartals eller et års senere måneder ifølge [prognosen](#prognoser) tilsammen er mere end budgettet.
 
@@ -321,7 +337,7 @@ Forbrug er kun så godt fordelt som de tags, det har. Under **Cloud → Forbrug 
 :::steps
 ### Kræv et tag
 
-Vælg **Kræv et tag**, og angiv dets **Tag-nøgle**. Under **Tilladte værdier** angiver du de værdier, det må have, adskilt med kommaer, eller lader feltet stå tomt for at tillade enhver værdi. Vælg en **Konto** for kun at kræve tagget i den konto. En **Beskrivelse** under **Flere felter** fortæller i e-mailene, hvad tagget er til.
+Vælg **Kræv et tag**, og angiv dets **Tag-nøgle**. Under **Tilladte værdier** angiver du op til 100 værdier, det må have, adskilt med kommaer, eller lader feltet stå tomt for at tillade enhver værdi. Vælg en **Konto** for kun at kræve tagget i den konto. En **Beskrivelse** under **Flere felter** fortæller i e-mailene, hvad tagget er til.
 
 ### Læs dækningen
 
@@ -373,17 +389,19 @@ Kommandoen sætter tagget i ét trin fra din clouds egen shell: `aws resourcegro
 - **Omkostningsgrundlag**: faktureret, amortiseret eller netto. Tomt er det projektets, som Omkostninger åbner med. Rapporten siger altid, hvilket grundlag den bruger.
 - **Tidsplan**: hver uge eller hver måned, på en dag og et tidspunkt i en tidszone, efter de samme regler som opsummeringerne i Slack og Microsoft Teams. En ny ugentlig rapport sendes næste mandag kl. 09:00 i din tidszone, en månedlig den 1., og senere rapporter beholder den dag og det tidspunkt hele året.
 
-E-mailen siger, hvad perioden kostede i forhold til perioden før, de budgetter, den tæller med i (hver måned til dato, på budgettets eget grundlag), de tjenester, der steg og faldt mest, en omkostningsvisnings grupper og det, ingen gruppe tager, de usædvanlige dage, de største ventende besparelser og hvor meget af forbruget forpligtelser dækker. Tallene er vedhæftet som CSV. **Åbn Omkostninger** åbner **Omkostninger** på præcis rapportens dage, grundlag og visning, så rapportens tal og sidens er de samme. Konti, der faktureres i en anden valuta, holdes uden for tallene, og rapporten nævner dem.
+E-mailen siger, hvad perioden kostede i forhold til perioden før, budgetterne for det, rapporten dækker (hvert over sin egen periode til dato), de tjenester, der steg og faldt mest, en omkostningsvisnings grupper og det, ingen gruppe tager, de usædvanlige dage, de største ventende besparelser og hvor meget af forbruget forpligtelser dækker. Tallene er vedhæftet som CSV. **Åbn Omkostninger** åbner **Omkostninger** på præcis rapportens dage, grundlag og visning, så rapportens tal og sidens er de samme. Tallene er i samme valuta som siderne: den nævner de konti, den tæller i amerikanske dollars, som deres cloud omregnede dem, og dem, den udelader.
+
+En rapport over alle konti nævner budgetterne for alle konti, en rapport over én konto eller en omkostningsgruppe nævner sine egne, og en rapport over en omkostningsvisning nævner dem for alle konti og dem for dens grupper. Hvert budget står, som dets egen side viser det på rapportens sidste dag: dets måned, kvartal eller år til dato eller, for et år fordelt på måneder, den måned mod sin andel, på budgettets eget grundlag. Et filters budget står ikke i nogen rapport.
 
 En Slack- eller Microsoft Teams-kanal får en kort besked: totalen og dens ændring, budgettet, de første linjer af rapportens lister og **Åbn Omkostninger**.
 
 ### Hvem der får en rapport
 
 - Projektets personer og teams får den pr. e-mail via deres notifikationsindstillinger, hvor hver person kan slå cloudomkostningsrapporter fra. Hver person får de tal, de må læse: den, hvis adgang er begrænset af etiketter, får kun sine konti, og den, der ikke længere må læse projektets cloudomkostninger, udelades.
-- **E-mailadresser** uden for projektet, f.eks. din revisors, og Slack- og Microsoft Teams-kanaler kræver tilladelsen Cloudadministrator, eller Projektadministrator eller Projektejer, fordi OneUptime ikke kan vide, hvem der læser dem. De får rapporten, som den person, der tilføjede dem, må læse den, og holder op med at få den, hvis personen mister tilladelsen. En API-nøgle kan ikke angive dem.
+- **E-mailadresser** uden for projektet, f.eks. din revisors, og Slack- og Microsoft Teams-kanaler kræver tilladelsen Cloudadministrator, eller Projektadministrator eller Projektejer, fordi OneUptime ikke kan vide, hvem der læser dem. De får rapporten, som den person, der tilføjede dem, må læse den, og holder op med at få den, hvis personen mister tilladelsen. En API-nøgle kan ikke angive dem. Uden tilladelsen kan du stadig ændre resten af rapporten og fjerne adresser og kanaler. Mister den person, der tilføjede dem, tilladelsen, kan en, der har den, gemme dem igen.
 - Den, der må oprette de andre Cloud-poster, fra Cloudmedlem og op, kan oprette, ændre og slette rapporter. Den, der har Cloud på niveauet Seer, kan læse dem.
 
-En rapport går til højst 200 personer, 25 adresser og 10 kanaler af hver slags. **Seneste udsendelse** viser, hvornår den sidst blev sendt, og hvem den udelod og hvorfor.
+En rapport går til højst 200 personer, 25 adresser og 10 kanaler af hver slags. **Seneste udsendelse** viser, hvornår den sidst blev sendt, og hvem den udelod og hvorfor. En rapport, der ikke kan læses, når den skal sendes, eller som ikke er nået ud til alle, prøves igen hvert minut, indtil den næste skal sendes, og ingen får den to gange. **Seneste udsendelse** viser **Ikke sendt**, så længe den ikke har nået nogen, og **Forhåndsvisning** viser, hvad der gik galt.
 
 ### Et afsnit til hvert team
 
@@ -453,7 +471,7 @@ Dens cloud har endnu ingen omkostninger at give. På AWS skal du slå Cost Explo
 :::
 
 :::details En konto siger I kø
-Dens omkostninger venter på deres tur: Azure Cost Management begrænser, hvor hurtigt en tenants omkostninger læses. Kontoen siger, hvornår de læses, ved forbindelsens første læsning fra da af, og der er intet at gøre. En konto, der allerede har beløb, beholder dem imens.
+Dens omkostninger venter på deres tur: Azure Cost Management begrænser, hvor hurtigt en tenants omkostninger læses. Kontoen siger, hvornår de læses, ved forbindelsens første læsning fra da af, og der er intet at gøre. En konto, der allerede har beløb, beholder dem imens. Et stort abonnement læses nogle få dage ad gangen over nogle få læsninger, der hver fortsætter, hvor den forrige slap.
 :::
 
 :::details Omkostninger pr. ressource siger Ikke sat op
@@ -473,7 +491,11 @@ En forpligtelse, der fornyer sig selv, eller hvis fornyelse står i kø til at s
 :::
 
 :::details Beløbene udelader en konto
-Beløbene er i den valuta, de fleste af dine konti faktureres i. En konto, der faktureres i en anden, vises nedenunder med sin valuta, og et budget tæller kun de konti, der faktureres i dets egen.
+Beløbene er i den valuta, der tæller flest af dine konti: se [Konti i flere valutaer](#konti-i-flere-valutaer). En konto, der ikke kan tælles med i den, vises nedenunder med sin valuta: for beløb i amerikanske dollars en konto faktureret i en anden valuta, hvis cloud ikke giver amerikanske dollars ved siden af.
+:::
+
+:::details Omkostninger i amerikanske dollars afviger fra fakturaen
+De er din clouds egen omregning af hver omkostning, til dens kurser, ikke din fakturas vekselkurs. En kontos egen side viser dens omkostninger som faktureret.
 :::
 
 :::details En besparelse har ingen Anvend

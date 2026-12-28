@@ -37,6 +37,7 @@ import {
   FORM_MY_REQUESTS_ROUTE,
   FormFollowUpAuthor,
   formatFormFollowUpCredential,
+  PublicFormRequestHeading,
 } from "../../../Types/Form/FormFollowUp";
 import { JSONObject } from "../../../Types/JSON";
 import { StateListType } from "../../../Utils/StateListType";
@@ -98,6 +99,7 @@ const MINE_URL: string = `${BASE_URL}${FORM_MY_REQUESTS_ROUTE}`;
 const mockedAxios: FakeTransport = axios as unknown as FakeTransport;
 let server: FakeAxiosServer;
 let onOpenView: Mock<(view: FollowUpView) => void>;
+let onHeadingLoaded: Mock<(heading: PublicFormRequestHeading) => void>;
 let onBackToForm: Mock<() => void>;
 
 const JANE: JSONObject = {
@@ -167,6 +169,7 @@ async function renderView(
           view={view}
           isSignInForm={isSignInForm}
           onOpenView={onOpenView}
+          onHeadingLoaded={onHeadingLoaded}
           onBackToForm={onBackToForm}
         />
       </MemoryRouter>,
@@ -204,6 +207,7 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
   server = new FakeAxiosServer(mockedAxios);
   onOpenView = jest.fn<(view: FollowUpView) => void>();
+  onHeadingLoaded = jest.fn<(heading: PublicFormRequestHeading) => void>();
   onBackToForm = jest.fn<() => void>();
 });
 
@@ -219,6 +223,9 @@ describe("a request", () => {
     expect(bodiesSentTo(REQUEST_URL)).toEqual([
       { access: { credential: CREDENTIAL } },
     ]);
+    // The page is told what the form is called.
+    expect(onHeadingLoaded).toHaveBeenCalledTimes(1);
+    expect(onHeadingLoaded.mock.calls[0]?.[0].formName).toBe("Support");
   });
 
   test("shows its title, number and state", async () => {
@@ -565,6 +572,41 @@ describe("My requests", () => {
     });
   });
 
+  test("says that older requests are left out, and only then", async () => {
+    for (const hasOlderRequests of [true, undefined]) {
+      server.on(HTTPMethod.GET, MINE_URL, [
+        {
+          status: 200,
+          data: {
+            formName: "Support",
+            signedInAs: "jane@example.com",
+            requests: [
+              {
+                submissionId: SUBMISSION_ID,
+                title: "Checkout fails",
+                submittedAt: "2026-11-20T10:00:00.000Z",
+              },
+            ],
+            hasOlderRequests: hasOlderRequests,
+          },
+        },
+      ]);
+
+      await renderView({ kind: "mine" }, true);
+      await screen.findByTestId(`form-my-request-${SUBMISSION_ID}`);
+
+      if (hasOlderRequests) {
+        expect(screen.getByTestId("form-my-requests-older")).toHaveTextContent(
+          "Only the newest requests are listed and counted here. An older one opens with the link in its emails.",
+        );
+      } else {
+        expect(screen.queryByTestId("form-my-requests-older")).toBeNull();
+      }
+
+      cleanup();
+    }
+  });
+
   test("says when there are none yet, and New request goes back to the form", async () => {
     server.on(HTTPMethod.GET, MINE_URL, [
       {
@@ -598,5 +640,172 @@ describe("My requests", () => {
     ).toHaveTextContent(
       "This request could not be loaded. Please try again in a few minutes.",
     );
+  });
+});
+
+describe("the record's moves in the conversation", () => {
+  const MOVES: Array<JSONObject> = [
+    {
+      id: "s1",
+      changedAt: "2026-11-20T10:06:00.000Z",
+      name: "Acknowledged",
+      list: StateListType.IncidentState,
+      color: "#d97706",
+    },
+    {
+      id: "s2",
+      changedAt: "2026-11-20T11:30:00.000Z",
+      name: "Resolved",
+      list: StateListType.IncidentState,
+      color: "#16a34a",
+    },
+  ];
+
+  // The conversation's entries, by their test ids, top to bottom.
+  function conversationOrder(): Array<string> {
+    return Array.from(screen.getByTestId("form-request-messages").children).map(
+      (entry: Element): string => {
+        return entry.getAttribute("data-testid") || "";
+      },
+    );
+  }
+
+  test("shows each move where it happened, between the messages", async () => {
+    await openRequest(aRequest({ stateChanges: MOVES }));
+
+    expect(conversationOrder()).toEqual([
+      "form-request-message-m1",
+      "form-request-state-change-s1",
+      "form-request-message-m2",
+      "form-request-state-change-s2",
+    ]);
+
+    expect(
+      screen.getByTestId("form-request-state-change-s1"),
+    ).toHaveTextContent("Status changed to Acknowledged");
+    expect(
+      screen.getByTestId("form-request-state-change-s2"),
+    ).toHaveTextContent("Status changed to Resolved");
+  });
+
+  test("dots each move in its state's colour, and a move with none in grey", async () => {
+    await openRequest(
+      aRequest({
+        stateChanges: [
+          MOVES[0]!,
+          {
+            id: "s3",
+            changedAt: "2026-11-20T12:00:00.000Z",
+            name: "Waiting for the vendor",
+          },
+        ],
+      }),
+    );
+
+    // The dot: drawn for the eye only, the words say the state.
+    const dotOf: (id: string) => Element = (id: string): Element => {
+      return screen
+        .getByTestId(`form-request-state-change-${id}`)
+        .querySelector('[aria-hidden="true"]')!;
+    };
+
+    expect(dotOf("s1")).toHaveStyle({ backgroundColor: "#d97706" });
+    expect(dotOf("s3")).not.toHaveAttribute("style");
+    expect(dotOf("s3")).toHaveClass("bg-gray-400");
+  });
+
+  test("names OneUptime's own state in the reader's language, and the project's own as written", async () => {
+    await i18n.changeLanguage("de");
+
+    await openRequest(
+      aRequest({
+        stateChanges: [
+          MOVES[1]!,
+          {
+            id: "s3",
+            changedAt: "2026-11-20T12:00:00.000Z",
+            name: "Waiting for the vendor",
+            list: StateListType.IncidentState,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      screen.getByTestId("form-request-state-change-s2"),
+    ).toHaveTextContent("Status auf Behoben geändert");
+    expect(
+      screen.getByTestId("form-request-state-change-s3"),
+    ).toHaveTextContent("Status auf Waiting for the vendor geändert");
+  });
+
+  test("a request that has only moved shows its moves, not the note that nobody has written", async () => {
+    await openRequest(aRequest({ messages: [], stateChanges: [MOVES[0]!] }));
+
+    expect(screen.queryByTestId("form-request-no-messages")).toBeNull();
+    expect(conversationOrder()).toEqual(["form-request-state-change-s1"]);
+  });
+
+  test("a request that has neither moved nor been written to says nobody has written yet", async () => {
+    await openRequest(aRequest({ messages: [], stateChanges: [] }));
+
+    expect(screen.getByTestId("form-request-no-messages")).toHaveTextContent(
+      "No messages yet.",
+    );
+  });
+
+  test("a move the page cannot read is left out, and the others are drawn", async () => {
+    await openRequest(
+      aRequest({
+        stateChanges: [{ id: "broken", name: "Resolved" }, MOVES[0]!],
+      }),
+    );
+
+    expect(screen.queryByTestId("form-request-state-change-broken")).toBeNull();
+    expect(
+      screen.getByTestId("form-request-state-change-s1"),
+    ).toBeInTheDocument();
+  });
+
+  test("tells the people following that they are emailed when the status changes too", async () => {
+    await openRequest();
+
+    expect(screen.getByText(/or its status changes\./)).toBeInTheDocument();
+  });
+
+  test("a reply keeps the moves the server answers with", async () => {
+    await openRequest(aRequest({ stateChanges: [MOVES[0]!] }));
+
+    server.on(HTTPMethod.POST, REPLY_URL, [
+      {
+        status: 200,
+        data: aRequest({
+          stateChanges: MOVES,
+          messages: [
+            {
+              id: "m3",
+              createdAt: "2026-11-20T12:00:00.000Z",
+              author: FormFollowUpAuthor.Requester,
+              authorName: "Jane",
+              isYou: true,
+              text: "It is back.",
+              files: [],
+            },
+          ],
+        }),
+      },
+    ]);
+
+    fireEvent.change(screen.getByTestId("form-request-reply-message"), {
+      target: { value: "It is back." },
+    });
+
+    await click(screen.getByRole("button", { name: "Send" }));
+
+    expect(conversationOrder()).toEqual([
+      "form-request-state-change-s1",
+      "form-request-state-change-s2",
+      "form-request-message-m3",
+    ]);
   });
 });

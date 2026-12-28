@@ -363,12 +363,8 @@ test.describe("a case's tasks", () => {
      */
     const columns: Locator = page.getByTestId("security-case-task-assignee");
     await expect(columns).toHaveCount(3);
-    const columnBoxes: Array<{ x: number; width: number }> = [];
-    for (const column of await columns.all()) {
-      const box: { x: number; width: number } | null =
-        await column.boundingBox();
-      columnBoxes.push(box!);
-    }
+    const columnBoxes: Array<{ x: number; width: number }> =
+      await boxesInOneFrame(await columns.all());
     for (const box of columnBoxes) {
       expect(Math.abs(box.x - columnBoxes[0]!.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(box.width - columnBoxes[0]!.width)).toBeLessThanOrEqual(
@@ -1302,15 +1298,16 @@ test.describe("response targets", () => {
       .click({ timeout: 30000 });
     const dialog: Locator = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    const dialogBox: { x: number; width: number } | null =
-      await dialog.boundingBox();
-    for (const field of await dialog
+    const fields: Array<Locator> = await dialog
       .getByTestId("response-target-duration")
-      .all()) {
-      const box: { x: number; width: number } | null =
-        await field.boundingBox();
-      expect(box!.x).toBeGreaterThanOrEqual(dialogBox!.x);
-      expect(box!.x + box!.width).toBeLessThanOrEqual(
+      .all();
+    const [dialogBox, ...fieldBoxes] = await boxesInOneFrame([
+      dialog,
+      ...fields,
+    ]);
+    for (const box of fieldBoxes) {
+      expect(box.x).toBeGreaterThanOrEqual(dialogBox!.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(
         dialogBox!.x + dialogBox!.width + 1,
       );
     }

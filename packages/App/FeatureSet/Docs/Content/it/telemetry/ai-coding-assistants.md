@@ -91,6 +91,7 @@ Come vengono lette queste chiavi:
 
 - **Ogni chiave viene letta anche con il prefisso `resource.`.** L'acquisizione OTLP salva gli attributi di risorsa sotto quel prefisso, quindi `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` arriva come `resource.team.id`. Le chiavi senza prefisso vengono provate per prime, così un valore sullo span batte uno sull'intero processo.
 - **La scheda Utilizzo mostra l'email di una persona quando la chiamata ne ha una, altrimenti l'id.** Le righe che mostrano la stessa email vengono sommate, così un ingegnere su due macchine è una sola riga.
+- **Una chiamata che non nomina nessuno viene contata per la persona nominata dalle metriche di utilizzo della sua sessione.** Gemini CLI mette `user.email` nelle sue metriche e non nelle sue chiamate, e l'id della sessione in entrambe. Se il tuo ruolo può leggere le tracce ma non le metriche, la scheda Utilizzo conta queste chiamate in **Non attribuito**.
 - **A una persona o a un team nascosti da una regola di pulizia non viene mai attribuita una spesa.** Una chiamata la cui email è stata nascosta da una regola compare con il suo id quando la regola ha lasciato intatto l'id. Altrimenti la scheda Utilizzo la conta in un'unica riga della spesa nascosta da una regola di pulizia, che la regola abbia oscurato, mascherato o sottoposto a hash il valore.
 - **L'identità viene letta solo dalle chiamate di IA.** `user.id`, `user.email` e `team.id` sono chiavi generiche che portano anche gli span del browser e del backend; solo gli span già riconosciuti come chiamate di IA ricevono le colonne.
 - **I record di log non vengono letti per l'identità.** Conta per Codex, che mette `user.email` solo nei suoi log.
@@ -185,14 +186,13 @@ Prompt e risposte sono i dati più rischiosi di questa pipeline: contengono abit
 | GitHub Copilot | Disattivato: `captureContent`, che le impostazioni gestite possono bloccare con `lockCaptureContent` |
 | LiteLLM | Attivato con il callback `otel` predefinito (disattivalo con `turn_off_message_logging`); disattivato in modalità OpenTelemetry v2 |
 
-Codex invia anche le sue metriche a OpenAI per impostazione predefinita: vedi [OpenAI Codex](/docs/telemetry/openai-codex). Dove catturi il contenuto di proposito, le **Regole di mascheramento** e i **Filtri di scarto** delle tracce si applicano come a qualsiasi altra telemetria.
+Codex invia anche le sue metriche a OpenAI per impostazione predefinita: vedi [OpenAI Codex](/docs/telemetry/openai-codex). Dove catturi il contenuto di proposito, mascheralo o scartalo prima che venga salvato con le regole del posto in cui arriva. Claude Code, Cursor, Codex e Gemini CLI lo inviano in eventi di log, quindi si applicano le **Regole di mascheramento** e i **Filtri di scarto** dei log, in **Log → Impostazioni**. A ciò che uno strumento o un gateway mette sugli span si applicano quelli delle tracce, in **Tracce → Impostazioni**. Una regola su uno non tocca l'altro: vedi [Mascherare i dati sensibili](/docs/telemetry/drop-filters-and-scrub-rules#mascherare-i-dati-sensibili).
 
 ## Cosa OneUptime non fa ancora
 
 - **Nessun connettore di amministrazione per gli strumenti di programmazione, tranne quello di Cursor.** OneUptime legge gli account OpenAI, Anthropic, Azure, Bedrock e Vertex AI dietro gli strumenti, e l'Admin API di un team Cursor ([Account dei provider di IA](/docs/telemetry/ai-provider-accounts)), ma non la fatturazione di Copilot di GitHub, né le API di Windsurf o di JetBrains.
 - **Il costo è una stima, a meno che uno strumento non lo riporti.** Un costo riportato viene usato così com'è; altrimenti OneUptime calcola il prezzo dei token con i prezzi di listino. Lo stesso `cursor.cost.usage` di Cursor è una stima.
 - **L'identità sui record di log non viene letta.** Lo `user.email` di Codex, che invia solo nei log, non viene collegato alla spesa.
-- **Il `cursor.user.email` di Cursor non viene ancora letto**, quindi gli utenti di Cursor compaiono con il loro intero `cursor.user.id`.
 - **Gli span di Codex non nominano alcun modello**, quindi OneUptime non può dar loro un prezzo: Codex mostra i token per persona, e il suo costo solo nei totali.
 - **Gli strumenti cambiano in fretta.** Se questa pagina dice che uno strumento non ha un'esportazione, controlla la sua documentazione attuale prima di costruire attorno a un gateway.
 

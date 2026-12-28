@@ -108,6 +108,8 @@ Mattermost 沒有可供 OneUptime 將您導向過去的登入頁面，因此 One
 
 規則建立的頻道以其紀錄命名：事件 INC-42 得到 `inc-42`。Mattermost 只接受小寫字母、數字、`-` 和 `_`，最多 64 個字元，而且必須以字母或數字開頭和結尾；規則表單會在您輸入時顯示名稱。如果已有同名頻道（例如已封存的頻道），OneUptime 會加上 `-2`、`-3` 等。私人事件、警示或片段會獲得私人頻道。
 
+規則為事件、警示、片段或維護事件建立的頻道，會在標頭中寫明紀錄的進展，就像 Slack 頻道在主題中寫明一樣：參見 [頻道主題](/docs/workspace-connections/slack#頻道主題)。Mattermost 會在頻道中記下標頭的每次更改。要把標頭交給人來管理，請在規則的 **目標** 步驟中，於 **更多欄位** 下關閉 **保持頻道標頭為最新**。
+
 若要發布到現有頻道，請輸入其網址中顯示的名稱，例如 `chat.example.com/team/channels/incidents` 中的 `incidents`，或輸入其顯示名稱。OneUptime 第一次在公開頻道發布時會自行加入。在規則向私人頻道發布之前，請先在 Mattermost 中將機器人新增到該頻道。當機器人屬於多個團隊時，規則還會選擇其頻道所在的團隊：請參閱 [多個團隊](#多個團隊)。
 
 人員會透過其已連接的 Mattermost 帳戶加入規則的頻道；否則，當您的伺服器向機器人顯示電子郵件地址時（ **System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address** ），會透過使用其電子郵件地址的 Mattermost 帳戶加入。OneUptime 會在頻道中用一則訊息列出它無法加入的所有人，並附上連接其帳戶的連結。
@@ -169,6 +171,8 @@ OneUptime 發布的每個按鈕都附有一個簽章，對應其發布所在的 
 | 您看到的內容 | 處理方式 |
 | --- | --- |
 | **Mattermost did not accept the access token** | 重新複製機器人的權杖。Mattermost 只會顯示一次權杖：如有需要，請在 **Integrations** > **Bot Accounts** 下建立新的權杖。 |
+| 專案的 Mattermost 卡片顯示 **異常** | Mattermost 拒絕 OneUptime 為該專案發佈的每則訊息：機器人的存取權杖已被撤銷，或機器人帳號已停用（`401`）。卡片會顯示從何時開始，以及 Mattermost 的回應；每次發生時，專案擁有者和專案管理員都會收到一封電子郵件，**設定健康狀況** 也會列出它。請在 **Integrations** > **Bot Accounts** 下為機器人建立新的存取權杖，然後按下卡片上的 **重新連線** 並貼上：通知規則會保留，Mattermost 連接後就會再次發佈。 |
+| 規則顯示 **異常** | Mattermost 拒絕該規則發佈到其頻道的訊息：頻道已被封存或刪除、頻道是私人頻道且機器人不在其中，或機器人已被移出頻道所屬的團隊。規則的卡片上和 **通知規則** 中會顯示此狀態，並附上 Mattermost 的回應。請將頻道解除封存、將機器人新增到該頻道或其團隊，或為規則選擇另一個頻道。下一則成功發佈到那裡的訊息會清除此狀態，編輯規則也會。Mattermost 忙碌（`429`、`503`）時不會標記任何狀態。 |
 | **The bot account is not a member of any team** | 在 Mattermost 中將機器人新增到您的團隊，然後重新連接。 |
 | 您新增了機器人的某個團隊不在 **Mattermost 團隊清單** 卡片上 | 按一下卡片上的 **重新整理**。 |
 | **OneUptime's bot is not a member of this Mattermost team** | 您選擇的團隊中已沒有該機器人。在 Mattermost 中將機器人新增到該團隊，然後按一下 **重新整理**。 |

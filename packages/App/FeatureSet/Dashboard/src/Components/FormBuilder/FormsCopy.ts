@@ -87,6 +87,10 @@ export const FormsCopy: {
   duplicate: string;
   deleteQuestion: string;
   done: string;
+  questionRemoved: string;
+  conditionCheckedYes: string;
+  conditionUncheckedNo: string;
+  conditionSelectValuePlaceholder: string;
   questionLabel: string;
   questionLabelPlaceholder: string;
   helpText: string;
@@ -129,6 +133,7 @@ export const FormsCopy: {
   previewSubmitted: string;
   previewAgain: string;
   previewSkipped: string;
+  previewViewport: string;
 
   // Templates.
   templatesDescription: string;
@@ -228,6 +233,9 @@ export const FormsCopy: {
   followUpsToggle: string;
   followUpsOn: string;
   followUpsOff: string;
+  followUpsShowAllRequestsToggle: string;
+  followUpsShowAllRequestsOn: string;
+  followUpsShowAllRequestsOff: string;
 
   // A record's page: its follow-up.
   followUpRecordTitle: string;
@@ -288,6 +296,14 @@ export const FormsCopy: {
    */
   moreSettingsSummaryOpen: string;
   moreSettingsSummaryConfigured: string;
+  embedAndQrTitle: string;
+  embedSnippetTitle: string;
+  embedSnippetDescription: string;
+  embedHeightLabel: string;
+  copyEmbedCode: string;
+  qrCodeTitle: string;
+  qrCodeDescription: string;
+  downloadSvg: string;
 
   // Submissions.
   submissionsTitle: string;
@@ -309,6 +325,8 @@ export const FormsCopy: {
   viewAnswers: string;
   answersTitle: string;
   noAnswers: string;
+  copyAnswers: string;
+  exportAnswersCsv: string;
   deleteSubmissionTitle: string;
   deleteSubmissionDescription: string;
 
@@ -398,6 +416,10 @@ export const FormsCopy: {
   duplicate: "Duplicate",
   deleteQuestion: "Delete Question",
   done: "Done",
+  questionRemoved: "Question removed",
+  conditionCheckedYes: "Checked (Yes)",
+  conditionUncheckedNo: "Unchecked (No)",
+  conditionSelectValuePlaceholder: "Choose expected answer",
   questionLabel: "Question",
   questionLabelPlaceholder: "What would you like to ask?",
   helpText: "Help Text",
@@ -451,6 +473,7 @@ export const FormsCopy: {
   previewAgain: "Fill It In Again",
   previewSkipped:
     "Some questions are not shown, because they cannot be answered yet. Their cards say why.",
+  previewViewport: "Preview viewport",
 
   templatesDescription:
     "Named sets of answers people can start the form from, so one form covers each case your team reports often. Choosing a template fills the form in, and every answer can still be changed before submitting.",
@@ -589,13 +612,18 @@ export const FormsCopy: {
     "Let the people who submit the form follow what they sent, write to your team and add others.",
   followUpsToggle: "Follow-Ups",
   followUpsOn:
-    "Submitters are emailed a private link to what they sent. Your team replies from the record's page.",
+    "Submitters are emailed a private link to what they sent, and are told whenever its state changes. Your team replies from the record's page.",
   followUpsOff:
     "Nothing is sent to the people who submit the form, and nobody can follow what they sent.",
+  followUpsShowAllRequestsToggle: "Let signed-in visitors see all requests",
+  followUpsShowAllRequestsOn:
+    "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all of its requests, not only the ones they follow.",
+  followUpsShowAllRequestsOff:
+    "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal to avoid duplicate requests.",
 
   followUpRecordTitle: "Follow-Ups",
   followUpRecordDescription:
-    "The people following this form request are emailed every reply. What they write arrives here and as a private note.",
+    "The people following this form request are emailed every reply, and whenever its state changes. What they write arrives here and as a private note.",
   followUpRecordOff:
     "Follow-ups are off for this form, so nobody is emailed and nobody can write. Turn them on in the form's On Submit page.",
   followUpSubmittedThrough: "Submitted Through",
@@ -666,6 +694,16 @@ export const FormsCopy: {
   moreSettingsSummaryOpen: "Every IP address can open this form.",
   moreSettingsSummaryConfigured:
     "Only the IP addresses on the allowlist can open this form.",
+  embedAndQrTitle: "Embed & QR Code",
+  embedSnippetTitle: "Embed on your site",
+  embedSnippetDescription:
+    "Paste this snippet into an HTML page to embed this form directly.",
+  embedHeightLabel: "Height (px)",
+  copyEmbedCode: "Copy embed code",
+  qrCodeTitle: "QR Code",
+  qrCodeDescription:
+    "Scan with a phone camera to open the form, or download the vector graphic.",
+  downloadSvg: "Download SVG",
 
   submissionsTitle: "Submissions",
   submissionsDescription:
@@ -686,17 +724,15 @@ export const FormsCopy: {
   viewAnswers: "View Answers",
   answersTitle: "Answers",
   noAnswers: "This submission has no answers.",
+  copyAnswers: "Copy answers",
+  exportAnswersCsv: "Export Answers (CSV)",
   deleteSubmissionTitle: "Delete Submission",
   deleteSubmissionDescription:
     "Its answers and the submitter's name and email are removed. What it created, and its private note, are kept.",
 
-  /*
-   * A custom domain shows one form, so the copy gets none of this form's:
-   * "everything this form has" promised them. At most 150 characters, as
-   * every dialog description (ShortDescriptionsGuard).
-   */
+  // Said on the Duplicate card and in its dialog (FormDuplicatePlan).
   duplicateFormNote:
-    "The copy has everything but this form's custom domains, and a link of its own. It starts turned off: turn it on from its Share page when ready.",
+    "The copy has this form's questions and settings, with a new link, and starts off. Domains, SSO, private users and submissions stay with the original.",
 
   // The picture of a file question on its card.
   inputFile: "Drop a file here or choose one",

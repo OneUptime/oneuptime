@@ -273,6 +273,20 @@ export function hasCloudCosts(totals: CloudCostTotals): boolean {
 }
 
 /*
+ * Figures in US dollars that count an account billed in another currency
+ * (#12585) say so once, quietly: its costs are its cloud's own conversion
+ * of them, never OneUptime's, so they can differ from its invoice.
+ */
+export const COSTS_CONVERTED_NOTE: string = translationKey(
+  "Costs billed in another currency are shown in US dollars, as their cloud converted them.",
+);
+
+// Whether the figures count an account billed in another currency, as its cloud converted it.
+export function hasConvertedCloudCosts(totals: CloudCostTotals): boolean {
+  return totals.accountsConverted > 0;
+}
+
+/*
  * The accounts whose costs are not read, with why: what the Costs pages
  * list under their figures, so a missing account is never read as costing
  * nothing.

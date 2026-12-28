@@ -1,0 +1,13 @@
+# CodeQL JavaScript/TypeScript shard: packages/Common/Tests/UI.
+#
+# Split out of packages/Common/Tests so no single JS/TS shard holds more than
+# 35% of JS/TS files or lines of code.
+#
+# Sets only paths and paths-ignore so the default query suite, threat model
+# and overlay analysis stay unchanged.
+
+paths:
+  - packages/Common/Tests/UI
+
+paths-ignore:
+  - packages/Common/Static/Vendor

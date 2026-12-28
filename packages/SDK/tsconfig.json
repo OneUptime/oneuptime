@@ -1,0 +1,43 @@
+{
+  /*
+   * The SDK as it is published: src/, compiled on its own by its own tsc
+   * (no decorators, no reflect-metadata, nothing of Common), for Node 22 and
+   * the browsers OneUptime's own bundles target (ES2020). `npm run build`
+   * writes build/dist with declarations; `npm run compile` checks it, the
+   * generated models included, against the descriptor types
+   * (src/runtime/Descriptor.ts), which tie each descriptor to its interface.
+   */
+  "compilerOptions": {
+    "target": "es2020",
+    "lib": ["es2020"],
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "types": [],
+    "rootDir": "./src",
+    "outDir": "./build/dist",
+    "sourceMap": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "strictFunctionTypes": true,
+    "strictBindCallApply": true,
+    "strictPropertyInitialization": true,
+    "noImplicitThis": true,
+    "useUnknownInCatchVariables": true,
+    "alwaysStrict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["Tests", "build", "node_modules", "coverage"]
+}

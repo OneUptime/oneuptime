@@ -1,0 +1,205 @@
+{
+  "about": "Names in the order that OneUptime lists them in, and the key each is sorted by. Read by packages/Common/Tests/Utils/NaturalOrder.test.ts and by natural_order.rs.",
+  "names": [
+    {
+      "name": "0. Zero",
+      "key": "0010. zero\u00010. Zero"
+    },
+    {
+      "name": "00. Zeros",
+      "key": "0010. zeros\u000100. Zeros"
+    },
+    {
+      "name": "\u2460 First",
+      "key": "0011 first\u0001\u2460 First"
+    },
+    {
+      "name": "1. Category",
+      "key": "0011. category\u00011. Category"
+    },
+    {
+      "name": "  2.\t SubCategory ",
+      "key": "0012. subcategory\u00012. SubCategory"
+    },
+    {
+      "name": "007 Bond",
+      "key": "0017 bond\u0001007 Bond"
+    },
+    {
+      "name": "7 Bond",
+      "key": "0017 bond\u00017 Bond"
+    },
+    {
+      "name": "9. Region",
+      "key": "0019. region\u00019. Region"
+    },
+    {
+      "name": "\uff11\uff10. Owner",
+      "key": "00210. owner\u0001\uff11\uff10. Owner"
+    },
+    {
+      "name": "999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 years",
+      "key": "099999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 years\u0001999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 years"
+    },
+    {
+      "name": "",
+      "key": "1\u0001"
+    },
+    {
+      "name": "#infra",
+      "key": "1#infra\u0001#infra"
+    },
+    {
+      "name": "(legacy)",
+      "key": "1(legacy)\u0001(legacy)"
+    },
+    {
+      "name": "_internal",
+      "key": "1_internal\u0001_internal"
+    },
+    {
+      "name": "a \u0001 b",
+      "key": "1a  b\u0001a \u0001 b"
+    },
+    {
+      "name": "a\u0085b",
+      "key": "1ab\u0001a\u0085b"
+    },
+    {
+      "name": "\u00c6on",
+      "key": "1aeon\u0001\u00c6on"
+    },
+    {
+      "name": "\u0110\u00e0 N\u1eb5ng",
+      "key": "1da nang\u0001\u0110\u00e0 N\u1eb5ng"
+    },
+    {
+      "name": "Eagle",
+      "key": "1eagle\u0001Eagle"
+    },
+    {
+      "name": "E\u0301cole",
+      "key": "1ecole\u0001E\u0301cole"
+    },
+    {
+      "name": "\u00a0Edge\ufeff",
+      "key": "1edge\u0001Edge"
+    },
+    {
+      "name": "\u00c9glise",
+      "key": "1eglise\u0001\u00c9glise"
+    },
+    {
+      "name": "eu-west-2",
+      "key": "1eu-west-012\u0001eu-west-2"
+    },
+    {
+      "name": "eu-west-12",
+      "key": "1eu-west-0212\u0001eu-west-12"
+    },
+    {
+      "name": "Ezra",
+      "key": "1ezra\u0001Ezra"
+    },
+    {
+      "name": "\ufb01ne",
+      "key": "1fine\u0001\ufb01ne"
+    },
+    {
+      "name": "\u0126al",
+      "key": "1hal\u0001\u0126al"
+    },
+    {
+      "name": "\u00cd\u00f0ir",
+      "key": "1idir\u0001\u00cd\u00f0ir"
+    },
+    {
+      "name": "\u0131l\u0131k",
+      "key": "1ilik\u0001\u0131l\u0131k"
+    },
+    {
+      "name": "\u0130zmir",
+      "key": "1izmir\u0001\u0130zmir"
+    },
+    {
+      "name": "\u0138a",
+      "key": "1ka\u0001\u0138a"
+    },
+    {
+      "name": "\u0141\u00f3d\u017a",
+      "key": "1lodz\u0001\u0141\u00f3d\u017a"
+    },
+    {
+      "name": "\u014agoko",
+      "key": "1nggoko\u0001\u014agoko"
+    },
+    {
+      "name": "\u0152uvre",
+      "key": "1oeuvre\u0001\u0152uvre"
+    },
+    {
+      "name": "\u00d8resund",
+      "key": "1oresund\u0001\u00d8resund"
+    },
+    {
+      "name": "Production",
+      "key": "1production\u0001Production"
+    },
+    {
+      "name": "production",
+      "key": "1production\u0001production"
+    },
+    {
+      "name": "\u1e9eauna",
+      "key": "1ssauna\u0001\u1e9eauna"
+    },
+    {
+      "name": "STRASSE",
+      "key": "1strasse\u0001STRASSE"
+    },
+    {
+      "name": "Stra\u00dfe",
+      "key": "1strasse\u0001Stra\u00dfe"
+    },
+    {
+      "name": "\u00de\u00f3r",
+      "key": "1thor\u0001\u00de\u00f3r"
+    },
+    {
+      "name": "Tier 2",
+      "key": "1tier 012\u0001Tier 2"
+    },
+    {
+      "name": "Tier 10",
+      "key": "1tier 0210\u0001Tier 10"
+    },
+    {
+      "name": "\u0166orne",
+      "key": "1torne\u0001\u0166orne"
+    },
+    {
+      "name": "v1.9",
+      "key": "1v011.019\u0001v1.9"
+    },
+    {
+      "name": "v1.10",
+      "key": "1v011.0210\u0001v1.10"
+    },
+    {
+      "name": "\u03a3\u038a\u03a3\u03a5\u03a6\u039f\u03a3",
+      "key": "1\u03c3\u03b9\u03c3\u03c5\u03c6\u03bf\u03c2\u0001\u03a3\u038a\u03a3\u03a5\u03a6\u039f\u03a3"
+    },
+    {
+      "name": "\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa\ufdfa",
+      "key": "1\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647 \u0648\u0633\u0644\u0645\u0635\u0644\u0649 \u0627\u0644\u0644\u0647 \u0639\u0644\u064a\u0647"
+    },
+    {
+      "name": "\uf8ff fruit",
+      "key": "1\uf8ff fruit\u0001\uf8ff fruit"
+    },
+    {
+      "name": "\ud83d\ude00 party",
+      "key": "1\ud83d\ude00 party\u0001\ud83d\ude00 party"
+    }
+  ]
+}

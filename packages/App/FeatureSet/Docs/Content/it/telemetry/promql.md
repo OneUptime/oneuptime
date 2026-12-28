@@ -73,7 +73,7 @@ OneUptime memorizza le metriche alla maniera di OpenTelemetry. PromQL le legge c
 | Un attributo di risorsa `service.name` | L'etichetta `resource_service_name`, e `job` |
 | Un attributo di risorsa `service.instance.id` | L'etichetta `resource_service_instance_id`, e `instance` |
 
-- **Punti e trattini diventano trattini bassi** nei nomi di metriche ed etichette. Per indicare una metrica o un'etichetta esattamente come è memorizzata, metti il suo nome tra virgolette, come fa Prometheus 3: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punti e trattini diventano trattini bassi** nei nomi di metriche ed etichette. Per indicare una metrica o un'etichetta esattamente come è memorizzata, metti il suo nome tra virgolette, come fa Prometheus 3: `{"http.requests", "http.route"="/checkout"}`.
 - **L'unità fa parte del nome**, come la scrivono Prometheus 3 e l'OpenTelemetry Collector: `s` aggiunge `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` e `%` `_percent`; un gauge in `1` termina con `_ratio` e un contatore con `_total`, e un'unità tra parentesi graffe, come `{request}`, non aggiunge nulla. Anche il nome senza la sua unità trova la metrica, e **Aggiungi il nome di una metrica** elenca ogni metrica con l'unità.
 - **I contatori delta vengono sommati** a partire dall'inizio dell'intervallo di tempo della query, così `rate()` e `increase()` li leggono come qualsiasi altro contatore.
 - **Gli istogrammi esponenziali** hanno `_count` e `_sum`, ma nessun bucket.
@@ -125,6 +125,8 @@ L'API risponde ai percorsi dell'API HTTP di Prometheus, con `GET` o `POST`, sott
 
 Gli istanti sono in secondi Unix o in RFC 3339, le durate in secondi o come una durata del tipo `15s`, e le risposte sono nel formato di Prometheus. `/api/v1/status/buildinfo` risponde come un server Prometheus 3; regole e avvisi sono vuoti, perché OneUptime invia gli avvisi tramite i [monitor](/docs/monitor/metrics-monitor).
 
+Le risposte vengono conservate per qualche secondo. Una query il cui istante è adesso, o il cui intervallo finisce adesso, viene calcolata al massimo una volta ogni 15 secondi e condivisa da tutti quelli che la inviano e possono leggere gli stessi servizi; un intervallo di più di un'ora viene calcolato al massimo ogni 30 secondi, di più di un giorno ogni 45, e di una settimana o più ogni 60. Così chi guarda una dashboard condivide una sola risposta, e il suo punto più recente può essere vecchio di altrettanti secondi. Una query su un istante o un intervallo precedente risponde esattamente per l'istante che chiede. Una query servita da una risposta conservata conta per le 12.000 richieste al minuto, ma non per le 1.200.
+
 ## Cosa copre PromQL
 
 - **Selettori** con ogni matcher (`=`, `!=`, `=~`, `!~`), intervalli, `offset`, `@` (con `start()` e `end()`) e subquery.
@@ -143,11 +145,14 @@ Ogni query ha dei limiti, così che una dashboard con molti pannelli non possa s
 | Punti in una serie di una query di intervallo | 11.000 |
 | Campioni che una query può leggere e tenere in memoria | 5.000.000 |
 | Punti di metrica che un selettore può leggere | 1.000.000 |
+| Metriche, etichette o valori che un elenco può contenere | 10.000 |
+| Punti di metrica da cui è ricavato un elenco di etichette o valori, a partire dai più recenti | 10.000.000 o 2 GB |
 | Tempo che può richiedere una lettura | 30 secondi |
 | Tempo che può richiedere la valutazione | 30 secondi |
 | Quanto indietro guarda un selettore per trovare l'ultimo campione di una serie | 5 minuti |
 | Il passo di una subquery, quando la query lo omette | 1 minuto |
-| Query che un progetto può inviare ogni minuto | 1.200 |
+| Richieste che un progetto può inviare ogni minuto | 12.000 |
+| Richieste al minuto non servite da una risposta conservata | 1.200 |
 
 ## Risoluzione dei problemi
 
@@ -164,7 +169,7 @@ La query chiede più di quanto una lettura possa contenere. Aggiungi matcher sul
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Le dashboard, Grafana e gli script del progetto hanno inviato insieme più di 1.200 query all'API in questo minuto. I pannelli si caricano di nuovo nel minuto successivo; aggiorna le dashboard meno spesso per restare sotto il limite.
+Le dashboard, Grafana e gli script del progetto hanno inviato insieme in questo minuto più di 1.200 richieste non servite da una risposta conservata, o più di 12.000 in tutto. I pannelli si caricano di nuovo nel minuto successivo; aggiorna le dashboard meno spesso per restare sotto il limite.
 :::
 
 ## Passaggi successivi

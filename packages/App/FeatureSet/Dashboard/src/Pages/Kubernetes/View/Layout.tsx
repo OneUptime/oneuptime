@@ -64,14 +64,10 @@ const KubernetesClusterViewLayout: FunctionComponent<
           return typeof v === "number" ? v : 0;
         };
 
-        const nodeCount: number = readNum("nodeCount");
-        const podCount: number = readNum("podCount");
-        const namespaceCount: number = readNum("namespaceCount");
-
         setResourceCounts({
-          nodes: nodeCount,
-          pods: podCount,
-          namespaces: namespaceCount,
+          nodes: readNum("nodeCount"),
+          pods: readNum("podCount"),
+          namespaces: readNum("namespaceCount"),
           deployments: readNum("deploymentCount"),
           statefulSets: readNum("statefulSetCount"),
           daemonSets: readNum("daemonSetCount"),
@@ -86,21 +82,6 @@ const KubernetesClusterViewLayout: FunctionComponent<
           routes: readNum("routeCount"),
           services: readNum("serviceCount"),
         });
-
-        // Update cached counts on the cluster model for the clusters list table
-        try {
-          await ModelAPI.updateById({
-            modelType: KubernetesCluster,
-            id: modelId,
-            data: {
-              nodeCount,
-              podCount,
-              namespaceCount,
-            },
-          });
-        } catch {
-          // Updating cached counts is best-effort
-        }
       } catch {
         // Counts are supplementary, don't fail the layout
       }

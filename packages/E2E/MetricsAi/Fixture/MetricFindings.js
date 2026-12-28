@@ -22,7 +22,8 @@
  *                connect: no repository connected in Code
  *                credits: Code's gate says the project has no AI credits
  *                running: a fix is already on its way
- *   ?lane=       on (default) | off - "Improve metrics and add missing ones"
+ *   ?lane=       on (default) | off - "Find metric problems and missing metrics"
+ *   ?fix=        off (default) | on - "Improve metrics and add missing ones with pull requests"
  *   ?ai=         on (default) | off - Enable AI
  *   ?fail=       fix - the fix route refuses
  *   ?names=      short (default) | long - the names a real estate has:
@@ -31,6 +32,7 @@
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import AutoRemediationRule from "Common/Models/DatabaseModels/AutoRemediationRule";
 import Project from "Common/Models/DatabaseModels/Project";
+import AIInsightSeverity from "Common/Types/AI/AIInsightSeverity";
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import AIInsightType from "Common/Types/AI/AIInsightType";
 import { CodeTaskBlockerType } from "Common/Types/AI/CodeTask";
@@ -40,7 +42,6 @@ import ObjectID from "Common/Types/ObjectID";
 import {
   OTEL_DEFAULT_HISTOGRAM_BOUNDS,
   buildMetricInsightDetail,
-  getMetricInsightSeverity,
   getMetricInsightTitle,
 } from "Common/Utils/Metrics/MetricInsight";
 import {
@@ -54,7 +55,8 @@ const rulesMode = params.get("aiRules") || "none";
 const readinessMode = params.get("readiness") || "ready";
 const logsMode = params.get("aiLogs") || "full";
 const offerMode = params.get("offer") || "found";
-const isLaneOn = params.get("lane") !== "off";
+const isInsightsOn = params.get("lane") !== "off";
+const isFixOn = params.get("fix") === "on";
 const isAiOn = params.get("ai") !== "off";
 const isLongNames = params.get("names") === "long";
 
@@ -123,7 +125,8 @@ const RULE_IDS = {
  */
 const projectSwitches = {
   enableAi: isAiOn,
-  enableAutomaticMetricRemediation: isLaneOn,
+  enableMetricInsights: isInsightsOn,
+  enableAutomaticMetricRemediation: isFixOn,
 };
 
 export function aiProject(projectId) {
@@ -282,7 +285,8 @@ function finding(data) {
     _id: data.id,
     title: getMetricInsightTitle({ evidence: data.evidence, serviceName }),
     insightType: data.insightType,
-    severity: getMetricInsightSeverity(data.evidence),
+    // Every one of them can wait: noted, unless its fix is on its way.
+    severity: AIInsightSeverity.Low,
     status: data.status,
     serviceName,
     telemetryServiceId: new ObjectID(data.evidence.serviceId),
@@ -310,7 +314,7 @@ export function aiInsights(now) {
     finding({
       id: AI_INSIGHT_IDS.cardinality,
       insightType: AIInsightType.MetricHighCardinality,
-      status: AIInsightStatus.ActionRequired,
+      status: AIInsightStatus.Detected,
       evidence: cardinalityEvidence(now),
       occurrenceCount: 5,
       firstSeenAt: new Date(now - 5 * HOUR),
@@ -329,7 +333,7 @@ export function aiInsights(now) {
     finding({
       id: AI_INSIGHT_IDS.names,
       insightType: AIInsightType.MetricHighCardinality,
-      status: AIInsightStatus.ActionRequired,
+      status: AIInsightStatus.Detected,
       evidence: namesEvidence(now),
       occurrenceCount: 2,
       firstSeenAt: new Date(now - 2 * HOUR),
@@ -406,7 +410,8 @@ export function aiReadiness() {
   return {
     lane: "Metric",
     isAiEnabled: projectSwitches.enableAi,
-    isLaneOn: projectSwitches.enableAutomaticMetricRemediation,
+    isInsightsOn: projectSwitches.enableMetricInsights,
+    isFixOn: projectSwitches.enableAutomaticMetricRemediation,
     connectedRepositoryCount: readinessMode === "connect" ? 0 : 2,
     blocker:
       readinessMode === "credits"

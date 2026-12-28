@@ -30,6 +30,7 @@ export interface ComponentProps {
   showAnnouncementsOnStatusPage: boolean;
   showScheduledMaintenanceEventsOnStatusPage: boolean;
   showSubscriberPageOnStatusPage: boolean;
+  hasForms?: boolean | undefined;
 }
 
 interface NavItem {
@@ -141,6 +142,16 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
           PageMap.SCHEDULED_EVENT_LIST,
           PageMap.PREVIEW_SCHEDULED_EVENT_LIST,
         ),
+        matchPrefix: true,
+      });
+    }
+
+    if (props.hasForms) {
+      addNavItem({
+        id: "requests-nav-bar-item",
+        title: t("nav.requests"),
+        icon: IconProp.ClipboardDocumentCheck,
+        route: getRoute(PageMap.REQUESTS, PageMap.PREVIEW_REQUESTS),
         matchPrefix: true,
       });
     }
@@ -263,7 +274,7 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
       <NavBarOfItems
         ariaLabel={t("a11y.navigation")}
         isAriaLabelTranslated={true}
-        className="status-page-nav-strip -mx-4 flex items-center gap-1 overflow-x-auto px-4 sm:mx-0 sm:gap-2 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="status-page-nav-strip -mx-4 flex items-center gap-0.5 overflow-x-auto px-4 sm:-mx-3 sm:gap-1 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {navItems.map((item: NavItem) => {
           return (

@@ -29,11 +29,11 @@ Fai clic su **Crea: Runbook**, inserisci un **Nome** e, se vuoi, una **Descrizio
 
 ### Aggiungi i passaggi
 
-In **Inizia il tuo runbook**, scegli il tipo del primo passaggio; sotto l'ultimo passaggio, **Aggiungi un altro passaggio** offre gli stessi sette tipi. Ogni passaggio si apre con il suo **Titolo** e ciò che serve al suo tipo; il resto, come la sua **Descrizione** e i timeout, è raccolto in **Altri campi**. Quando il runbook ha almeno un passaggio, **Aggiungi passaggio**, in alto nella scheda, aggiunge un passaggio Manual.
+In **Inizia il tuo runbook**, scegli il tipo del primo passaggio. Quando il runbook ha almeno un passaggio, **Aggiungi passaggio**, sotto l'ultimo, apre gli stessi sette tipi, ciascuno con ciò che fa: scegline uno per aggiungerlo alla fine. Ogni passaggio si apre con il suo **Titolo** e ciò che serve al suo tipo; il resto, come la sua **Descrizione** e i timeout, è raccolto in **Altri campi**.
 
 ### Metti in ordine i passaggi
 
-I passaggi vengono eseguiti **in ordine**. Per cambiare l'ordine, trascina un passaggio dalla maniglia a sinistra della sua intestazione; da tastiera, porta il focus sulla maniglia, premi Spazio, sposta il passaggio con le frecce e premi di nuovo Spazio.
+I passaggi vengono eseguiti **in ordine**. Per cambiare l'ordine, usa i pulsanti **Sposta su** e **Sposta giù** nell'intestazione di un passaggio, oppure trascina un passaggio dalla maniglia a sinistra della sua intestazione; da tastiera, porta il focus sulla maniglia, premi Spazio, sposta il passaggio con le frecce e premi di nuovo Spazio.
 
 ### Salva i passaggi
 
@@ -74,7 +74,7 @@ Usalo per ciò che solo una persona può verificare o fare: «Conferma nella das
 
 ### JavaScript
 
-Un frammento di JavaScript, eseguito in una sandbox `isolated-vm` su un [agente di runbook](/docs/runbooks/agents), non sul Worker di OneUptime: su uno dei tuoi, oppure su un [Runner globale](/docs/runbooks/agents#runner-globali) quando il passaggio non ne sceglie nessuno.
+Un frammento di JavaScript, eseguito nella sandbox JavaScript di un [agente di runbook](/docs/runbooks/agents), non sul Worker di OneUptime: su uno dei tuoi, oppure su un [Runner globale](/docs/runbooks/agents#runner-globali) quando il passaggio non ne sceglie nessuno.
 
 | Campo | Cosa fa | Predefinito |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ Un server il cui certificato è autofirmato, o firmato dalla tua CA, viene rifiu
 Quando molti passaggi chiamano servizi firmati dalla tua CA, tieni il suo certificato in una [variabile di runbook](/docs/runbooks/variables) e scrivi solo `{{global.variables.INTERNAL_CA}}` in **Certificato della CA**. Il passaggio legge la variabile a ogni esecuzione, quindi quando la CA cambia, cambi la variabile una volta sola. Basta una variabile normale, perché un certificato non è un segreto; anche una segreta funziona, ed è nascosta in ciò che il passaggio registra. Una variabile che non esiste, o che non contiene alcun certificato, fa fallire il passaggio prima che venga inviato qualcosa, e l'errore nomina la variabile. Finché **Consenti certificati autofirmati** è attivo, il passaggio non legge la variabile.
 
 > [!TIP]
-> Per fidarti invece della tua CA per tutte le richieste in una volta, monitor compresi, un'installazione self-hosted imposta `NODE_EXTRA_CA_CERTS` sui suoi container.
+> Per fidarti invece della tua CA per tutte le richieste in una volta, monitor compresi, un'installazione self-hosted imposta `TRUSTED_CA_CERTIFICATES_FILE` su Docker Compose, o `ssl.trustedCaBundle` su Kubernetes. Vedi [Fidarsi della tua autorità di certificazione](/docs/self-hosted/private-network-access#fidarsi-della-tua-autorità-di-certificazione).
 
 Tramite l'API e Terraform, l'interruttore è il `allowSelfSignedCertificates` della configurazione del passaggio, `true` o `false`, e il certificato della CA è il suo `caCertificate`: il PEM come testo, oppure un solo riferimento a una variabile. Un salvataggio viene rifiutato quando `caCertificate` non è né l'uno né l'altro, o contiene una chiave privata.
 
@@ -144,7 +144,7 @@ Uno script bash, eseguito con `bash -c <script>` su un [agente di runbook](/docs
 | **Timeout di esecuzione** | Quanto tempo il Runner lascia girare lo script prima di terminarlo con `SIGKILL`. Aumentalo per i passaggi che richiedono legittimamente minuti. | 30 secondi |
 | **Timeout di presa in carico** | Quanto tempo il Worker attende che il Runner prenda in carico il lavoro. | 2 minuti |
 
-Lo script viene eseguito nel container del Runner, con gli strumenti forniti dalla sua immagine, come `curl`, `wget` e il client `ssh`, e con l'accesso di rete dell'host su cui gira. Ad esempio, per controllare un servizio raggiungibile solo dalla tua rete:
+Lo script viene eseguito nel container del Runner, con l'accesso di rete dell'host su cui gira. Ad esempio, per controllare un servizio raggiungibile solo dalla tua rete:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Un passaggio viene eseguito come l'utente `node` (UID 1000) dell'immagine, la cui cartella home è `/home/node`: monta le chiavi e il kubeconfig usati dai tuoi passaggi in `/home/node/.ssh` e `/home/node/.kube`, leggibili da quell'utente. L'immagine ha i comandi di base di Debian, oltre a `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` e `xz`.
 
 Se il Runner scelto è offline quando l'esecuzione raggiunge questo passaggio, il passaggio attende fino al **claim timeout** (2 minuti per impostazione predefinita) e poi fallisce per timeout. Aggiungi un agente in **Runbook → Agenti di runbook** prima di contare su un passaggio Bash.
 
@@ -220,6 +222,8 @@ Chiedi all'IA di analizzare, riassumere o decidere qualcosa durante l'esecuzione
 | **Includi il contesto del trigger** | Se attivo, l'IA vede cosa ha avviato l'esecuzione: l'incidente, l'avviso o l'evento di manutenzione collegato (descrizione, gravità, stato attuale, monitor coinvolti, causa principale, cronologia degli stati e note pubbliche), oppure chi ha avviato il runbook a mano. |
 
 Per tenere una persona nel processo, attiva **Richiedi approvazione** sul passaggio che segue un passaggio IA: l'IA analizza, qualcuno legge la risposta, e il passaggio di rimedio viene eseguito solo dopo che quella persona lo ha approvato.
+
+Quando il progetto ha [Server MCP esterni](/docs/ai/external-mcp-servers) abilitati, un passaggio IA può elencare e chiamare i loro strumenti di sola lettura — sia quelli indicati dal server come di sola lettura sia quelli contrassegnati come di sola lettura da un Amministratore del progetto — durante l'esecuzione. Gli strumenti che possono modificare qualcosa non vengono mai chiamati in un passaggio IA perché non c'è una scheda di approvazione per ogni chiamata; metti le modifiche in un passaggio successivo con **Richiedi approvazione** attivo, oppure approvale in Chiedi all'IA.
 
 **Cosa l'IA non vede mai.** La risposta di un passaggio IA viene salvata come output del passaggio sull'esecuzione, e le esecuzioni sono leggibili da chiunque abbia il permesso di leggere i runbook, un pubblico più ampio di quello dell'incidente. Per questo il contesto del trigger esclude le **note interne private** e i **messaggi dei canali Slack e Microsoft Teams**. L'output dei passaggi precedenti viene analizzato alla ricerca di segreti (token, chiavi, credenziali), che vengono oscurati prima dell'invio al modello. Anche le immagini incorporate e i dati codificati lunghi, come uno screenshot incollato nella descrizione di un incidente, vengono esclusi, con una breve nota al loro posto.
 

@@ -1,6 +1,12 @@
 import { defineConfig, devices } from "@playwright/test";
 import path from "path";
 
+/*
+ * ALERTS_FIXTURE_PORT moves the fixture off 4211: the server and this
+ * config alike (Tests/Ops/E2EConfigsReadTheirFixturePorts.test.js).
+ */
+const port: string = process.env["ALERTS_FIXTURE_PORT"] || "4211";
+
 export default defineConfig({
   testDir: "./Alerts",
   testMatch: "**/*.spec.ts",
@@ -16,7 +22,7 @@ export default defineConfig({
     { name: "firefox", use: { ...devices["Desktop Firefox"] } },
   ],
   use: {
-    baseURL: "http://127.0.0.1:4211",
+    baseURL: `http://127.0.0.1:${port}`,
     viewport: { width: 1440, height: 1000 },
     timezoneId: "UTC",
     locale: "en-GB",
@@ -26,7 +32,7 @@ export default defineConfig({
   webServer: {
     command: "node Alerts/server.js",
     cwd: path.resolve(__dirname),
-    url: "http://127.0.0.1:4211",
+    url: `http://127.0.0.1:${port}`,
     timeout: 300000,
     reuseExistingServer: false,
   },

@@ -1,6 +1,6 @@
 # Microsoft Teams-integration
 
-Forbind din selvhostede OneUptime med Microsoft Teams. Du registrerer en app i Microsoft Entra ID, opretter en Azure Bot til den, giver OneUptime appens loginoplysninger og installerer den Teams-app-pakke, din server genererer. Derefter poster OneUptime alarmer og hændelser i dine kanaler og chats, og dit team handler på dem direkte fra Teams.
+Forbind din selvhostede OneUptime med Microsoft Teams. Du registrerer en app i Microsoft Entra ID, opretter en Azure Bot til den, giver OneUptime appens loginoplysninger og installerer den Teams-app-pakke, din server genererer. Derefter poster OneUptime advarsler og hændelser i dine kanaler og chats, og dit team handler på dem direkte fra Teams.
 
 Denne side er til den, der driver OneUptime-serveren. Når Teams er forbundet, sættes notifikationsregler op pr. projekt: se [Microsoft Teams](/docs/workspace-connections/microsoft-teams).
 
@@ -69,7 +69,7 @@ Vælg **Register**, og tilføj derefter en anden Web-omdirigerings-URI, `https:/
 - **User.Read** - Kræves for at hente den godkendte brugers profiloplysninger (visningsnavn, e-mail) under OAuth-flowet
 - **Team.ReadBasic.All** - Kræves for at liste de teams, brugeren er medlem af, når brugeren vælger, hvilket team der skal forbindes
 - **Channel.ReadBasic.All** - Kræves for at læse kanaloplysninger og liste kanaler i teams til levering af notifikationer
-- **ChannelMessage.Send** - Kræves for at sende notifikationer om alarmer og hændelser til Teams-kanaler
+- **ChannelMessage.Send** - Kræves for at sende notifikationer om advarsler og hændelser til Teams-kanaler
 
 **Tilføj programtilladelser** (når appen handler som sig selv, uden en logget ind bruger):
 
@@ -101,6 +101,8 @@ Hvis du uploadede appmanifestet, før disse tilladelser fandtes, så download de
 
 > [!IMPORTANT]
 > Kopiér hemmelighedens **Value**, ikke dens **Secret ID**. Værdien er den længste streng.
+
+Notér, hvornår hemmeligheden udløber, og opret den næste inden da: en udløbet hemmelighed får botten til at holde op med at slå op i alle projekter. OneUptime-tilstand siger det inden for et døgn, se [Når OneUptime-tilstand siger, at Microsoft Teams-appen ikke virker](#når-oneuptime-tilstand-siger-at-microsoft-teams-appen-ikke-virker).
 
 ### Trin 4: Opret en Bot Service
 
@@ -229,7 +231,7 @@ Microsoft kræver et [offentligt tilgængeligt HTTPS-endpoint til en selvhostet 
 | Fra Microsoft til OneUptime | `POST /api/microsoft-bot/messages` | Botbeskeder, installationshændelser i samtaler og korthandlinger |
 | Fra brugerens browser til OneUptime | `/api/microsoft-teams/auth` og `/api/microsoft-teams/admin-consent/callback` | Omdirigeringer for login og administratorsamtykke |
 
-App-registreringens omdirigeringer til `/api/microsoft-teams/auth` og `/api/microsoft-teams/admin-consent/callback` vender tilbage gennem brugerens browser. Den browser skal kunne nå OneUptime, for eksempel via virksomhedens netværk eller VPN. Botbeskeder og korthandlinger kommer fra Microsofts servere og kræver deres egen tilgængelige ingress. Udgående levering af alarmer alene bekræfter ikke indgående forbindelse.
+App-registreringens omdirigeringer til `/api/microsoft-teams/auth` og `/api/microsoft-teams/admin-consent/callback` vender tilbage gennem brugerens browser. Den browser skal kunne nå OneUptime, for eksempel via virksomhedens netværk eller VPN. Botbeskeder og korthandlinger kommer fra Microsofts servere og kræver deres egen tilgængelige ingress. Udgående levering af advarsler alene bekræfter ikke indgående forbindelse.
 
 ### Udgiv bot-endpointet fra en privat udrulning
 
@@ -280,16 +282,16 @@ Start med disse kontroller:
 
 Disse symptomer betyder som regel, at **Azure Bot Service ikke kan levere godkendte aktiviteter til dit beskedendpoint**. Kontrollér routing, botgodkendelse og projektkonfiguration.
 
-Det forvirrende er, at alarmkort stadig når Teams, hvilket får integrationen til at se næsten sund ud. Det er den ikke: de to retninger er uafhængige, og kun den ene virker:
+Det forvirrende er, at advarselskort stadig når Teams, hvilket får integrationen til at se næsten sund ud. Det er den ikke: de to retninger er uafhængige, og kun den ene virker:
 
 | Retning | Hvordan den rejser | Skal Azure kunne nå dig? |
 | --- | --- | --- |
-| OneUptime poster et alarmkort i en kanal | OneUptime kalder Microsoft og godkender sig med din klienthemmelighed | **Nej** |
+| OneUptime poster et advarselskort i en kanal | OneUptime kalder Microsoft og godkender sig med din klienthemmelighed | **Nej** |
 | Du trykker på en knap på det kort | Azure Bot Service sender en POST til `/api/microsoft-bot/messages` | **Ja** |
 | Du skriver `help` til botten | Azure Bot Service sender en POST til `/api/microsoft-bot/messages` | **Ja** |
 | En chat registreres i **Microsoft Teams Chats** | Azure Bot Service sender en botaktivitet med POST til `/api/microsoft-bot/messages` | **Ja** |
 
-En alarm, der kommer frem, bekræfter altså den udgående afsendelse; den bekræfter ikke hver Graph-tilladelse eller det indgående bot-endpoint. Interaktive funktioner kræver, at indgående botaktiviteter behandles korrekt.
+En advarsel, der kommer frem, bekræfter altså den udgående afsendelse; den bekræfter ikke hver Graph-tilladelse eller det indgående bot-endpoint. Interaktive funktioner kræver, at indgående botaktiviteter behandles korrekt.
 
 OneUptime registrerer chats ud fra botaktiviteter, såsom installation af appen, tilføjelse af botten til samtalen eller en besked til botten i den chat. De kommer alle ind gennem det samme indgående endpoint. En tom **Microsoft Teams Chats**-liste, efter at du har tilføjet appen og skrevet til den, betyder, at der ikke er registreret nogen chat for det projekt; kontrollér indgående forespørgsler, godkendelsesfejl og koblingen mellem tenant og projekt. Et klik på **Refresh Chats** genindlæser de chats, OneUptime har gemt, og genindlæser navnet på hver gemt gruppechat fra Microsoft.
 
@@ -390,6 +392,26 @@ To eller flere OneUptime-projekter er forbundet til den samme Microsoft 365-orga
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 **Download app-manifest-zip** nægter at bygge en pakke, når `MICROSOFT_TEAMS_APP_CLIENT_ID` ikke er et GUID, fordi Teams kræver et til app- og bot-id'et. Kopiér **Application (client) ID** igen fra app-registreringens oversigtsside, sæt den, og anvend konfigurationen.
+
+### Når OneUptime-tilstand siger, at Microsoft Teams-appen ikke virker
+
+Før den slår op for et projekt, logger botten ind i Microsoft Entra ID med `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` og `MICROSOFT_TEAMS_APP_TENANT_ID`. Når Entra afviser det login, fejler alle projekters Teams-opslag på én gang. OneUptime opdager det ved det første opslag, der fejler, og tjekker selv appen én gang i døgnet og én gang i timen, mens den fejler, så **OneUptime-tilstand** og **Serveropsætning** i Admin Dashboard siger det inden for et døgn, også når intet bliver slået op. `npm run doctor` udskriver det samme fund med Entras kode.
+
+| Entras kode | Hvad den betyder | Hvad du skal gøre |
+| --- | --- | --- |
+| `AADSTS7000222` | Klienthemmeligheden er udløbet. | Åbn **Certificates & secrets** i app-registreringen, og opret en ny klienthemmelighed som i [Trin 3](#trin-3-opret-en-klienthemmelighed). Sæt `MICROSOFT_TEAMS_APP_CLIENT_SECRET` til dens **Value**, og anvend konfigurationen som i [Trin 6](#trin-6-konfigurer-oneuptimes-miljøvariabler). |
+| `AADSTS7000215` | Hemmeligheden er ikke en af appens: ofte blev dens **Secret ID** kopieret i stedet for dens **Value**. | Sæt `MICROSOFT_TEAMS_APP_CLIENT_SECRET` til hemmelighedens **Value**. |
+| `AADSTS700016` | Tenanten har ingen app med dette klient-ID. | Sæt `MICROSOFT_TEAMS_APP_CLIENT_ID` til **Application (client) ID** og `MICROSOFT_TEAMS_APP_TENANT_ID` til **Directory (tenant) ID**, begge fra appens **Overview**. |
+| `AADSTS90002` eller `AADSTS900023` | Entra kender ingen tenant med det ID. | Sæt `MICROSOFT_TEAMS_APP_TENANT_ID` til **Directory (tenant) ID** på appens **Overview**. |
+| `AADSTS7000112` | Appen er deaktiveret. | Åbn appens **Properties** under **Enterprise applications**, og sæt **Enabled for users to sign-in?** til Yes. |
+
+Enhver anden kode vises med Entras egen første sætning. Fundet forsvinder ved det næste login, der virker: det næste opslag eller det næste tjek hver time.
+
+Når OneUptime-tilstand siger, at Bot Framework har afvist Microsoft Teams-botten, har Entra logget botten ind, men Bot Framework har afvist dens opslag med `401` eller `BotNotRegistered`: Azure Bot'en tager ikke imod den app, som disse indstillinger angiver. Åbn Azure Bot'en i Azure Portal: Dens **Configuration** skal vise `MICROSOFT_TEAMS_APP_CLIENT_ID` som **Microsoft App ID** og `MICROSOFT_TEAMS_APP_TENANT_ID` som **App Tenant ID**, og dens apptype skal være **Single Tenant**, som i [Trin 4](#trin-4-opret-en-bot-service); dens **Channels** skal omfatte **Microsoft Teams**, som i [Trin 5](#trin-5-føj-microsoft-teams-kanalen-til-botten). Alle projekter poster som denne ene bot, så intet projekts Microsoft Teams-kort bliver markeret for det: At forbinde igen ville ikke hjælpe. Fundet forsvinder ved det næste opslag, der går igennem.
+
+Når OneUptime-tilstand siger, at Microsoft Teams har sendt denne server beskeder til et andet app-ID eller fra Bot Framework i en anden Azure-cloud, afviser botten alt, hvad Teams sender den, med `401`: et tryk på en knap på et kort, en besked til botten, botten føjet til en chat. Entra logger stadig botten ind, så kontrollen af appen alene viser det ikke. OneUptime tæller kun beskeder, som Bot Framework har signeret, fra en Microsoft 365-organisation, som et projekt her er forbundet til, og siger det, når tre er afvist, uden at nogen er accepteret siden. Ved et andet app-ID skal du åbne den Azure Bot, hvis **Messaging endpoint** er denne server: Dens **Configuration** viser det **Microsoft App ID**, beskederne er til, og som fundet nævner. Sæt `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` og `MICROSOFT_TEAMS_APP_TENANT_ID` til den apps registrering, og anvend konfigurationen som i [Trin 6](#trin-6-konfigurer-oneuptimes-miljøvariabler). Ved en anden cloud skal du sætte `MICROSOFT_TEAMS_CLOUD` til den cloud, din Azure Bot ligger i, som i [US Government-clouds](#us-government-clouds). Fundet forsvinder ved den næste besked fra Teams, som botten accepterer: Send botten en.
+
+Når Serveropsætning siger, at OneUptime ikke kunne tjekke Microsoft Teams-appen, kom der intet svar fra Entra: den udgående proxy eller netværket afviste anmodningen, eller Entra var utilgængelig. Det siger intet om loginoplysningerne. Tjek, at serveren kan nå `login.microsoftonline.com` (`login.microsoftonline.us` i en US Government-cloud), gennem den udgående proxy, når den har en: botten beder om sine tokens ad proxyens rute.
 
 ### Forbindelsen blev ikke fuldført
 

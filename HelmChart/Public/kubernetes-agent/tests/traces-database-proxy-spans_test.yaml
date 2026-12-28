@@ -112,7 +112,7 @@ tests:
           pattern: "\\n  filter/ebpf-unlinked-db:\\n    error_mode: ignore\\n    traces:\\n      span:\\n        - '[^\\n]* and \\(\\(resource\\.attributes\\[\"k8s\\.container\\.name\"\\][^\\n]*'\\n(?:\\n|  [#a-z])"
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n        - batch\\n"
+          pattern: "\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n      exporters:\\n"
 
   - it: never touches spans applications push from their own SDKs
     asserts:

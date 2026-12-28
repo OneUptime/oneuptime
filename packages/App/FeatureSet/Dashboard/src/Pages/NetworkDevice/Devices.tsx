@@ -94,6 +94,7 @@ import useBulkCreateDeviceMonitors from "../../Components/NetworkDevice/DeviceMo
 import useBulkSwitchToProbePolling from "../../Components/NetworkDevice/useBulkSwitchToProbePolling";
 import useBulkSnmpCredentialProfileActions from "../../Components/NetworkDevice/useBulkSnmpCredentialProfileActions";
 import useBulkShortenDeviceNames from "../../Components/NetworkDevice/useBulkShortenDeviceNames";
+import { RoleNameWithIcon } from "../../Components/NetworkDevice/RoleIcon";
 import useBulkApplyNamingRules from "../../Components/NetworkDevice/Naming/useBulkApplyNamingRules";
 import useBulkSiteActions from "../../Components/NetworkDevice/useBulkSiteActions";
 import useBulkDeviceRoleActions from "../../Components/NetworkDevice/useBulkDeviceRoleActions";
@@ -123,28 +124,28 @@ import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
+import DeviceInterfaceCounts from "../../Components/NetworkDevice/DeviceInterfaceCounts";
 import DeviceSummaryCards from "../../Components/NetworkDevice/DeviceSummaryCards";
 import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../../Components/MetricDescriptions/NetworkDeviceMetricDescriptions";
 import DeviceStatusUtil, {
   BOUND_MONITOR_PENDING_TOOLTIP,
   DEVICE_BOUND_MONITOR_SELECT,
+  DEVICE_PROBE_WAIT_SELECT,
   DEVICE_STATUS_SELECT,
   DeviceReachabilityResult,
   NEVER_POLLED_PENDING_TOOLTIP,
   NO_MONITOR_QUALIFIER,
-  NO_PROBE_QUALIFIER,
-  NO_SNMP_INTERFACES_LABEL,
   NetworkDeviceStatus,
+  NotCheckedQualifier,
   PROBE_POLLED_DOWN_TOOLTIP,
   PROBE_POLLED_UP_TOOLTIP,
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
   getBoundMonitorNotCheckedQualifier,
-  getStaleTooltip,
-  hasNoSnmpInventory,
+  getNotPolledQualifier,
+  getStaleQualifierTooltip,
   isSnmpFailing,
   isUnboundMonitorBackedDevice,
-  isUnpolledProbeDevice,
 } from "../../Components/NetworkDevice/DeviceStatusUtil";
 import {
   DEVICE_FACET_QUERY_FIELDS,
@@ -1574,11 +1575,8 @@ const NetworkDevices: FunctionComponent<
                    * why it will not change until the monitor is checked
                    * again.
                    */
-                  const notCheckedQualifier: {
-                    text: string;
-                    tooltip: string;
-                    pendingTooltip: string;
-                  } | null = getBoundMonitorNotCheckedQualifier(item);
+                  const notCheckedQualifier: NotCheckedQualifier | null =
+                    getBoundMonitorNotCheckedQualifier(item);
 
                   if (notCheckedQualifier) {
                     return (
@@ -1629,24 +1627,26 @@ const NetworkDevices: FunctionComponent<
               /*
                * The qualifiers ride along as second pills beside the
                * verdict rather than replacing it — see the qualifier notes
-               * in DeviceStatusUtil. "No probe" is the Pending that never
-               * resolves on its own for a probe-polled device; "SNMP
-               * failing" qualifies an Up whose walk is not keeping up (the
-               * device answers ping, its interfaces and inventory are
-               * frozen); "Stale" says nothing has polled the device lately.
-               * The row still says what the last poll found; the second
-               * pill says what to do about it.
+               * in DeviceStatusUtil. "Polling off" and "No probe" are the
+               * Pendings that never resolve on their own for a probe-polled
+               * device; "SNMP failing" qualifies an Up whose walk is not
+               * keeping up (the device answers ping, its interfaces and
+               * inventory are frozen); "Stale" says nothing has polled the
+               * device lately. The row still says what the last poll found;
+               * the second pill says what to do about it.
                */
               const qualifierPills: Array<ReactElement> = [];
+              const notPolledQualifier: NotCheckedQualifier | null =
+                getNotPolledQualifier(item);
 
-              if (isUnpolledProbeDevice(item)) {
+              if (notPolledQualifier) {
                 qualifierPills.push(
                   <Pill
-                    key="no-probe"
-                    text={NO_PROBE_QUALIFIER.text}
+                    key="not-polled"
+                    text={notPolledQualifier.text}
                     color={Gray500}
                     size={PillSize.Small}
-                    tooltip={NO_PROBE_QUALIFIER.tooltip}
+                    tooltip={notPolledQualifier.tooltip}
                   />,
                 );
               }
@@ -1670,7 +1670,10 @@ const NetworkDevices: FunctionComponent<
                     text="Stale"
                     color={Yellow500}
                     size={PillSize.Small}
-                    tooltip={getStaleTooltip(reachability.staleWindowInMinutes)}
+                    tooltip={getStaleQualifierTooltip(
+                      item,
+                      reachability.staleWindowInMinutes,
+                    )}
                   />,
                 );
               }
@@ -1701,7 +1704,11 @@ const NetworkDevices: FunctionComponent<
                     text="Pending"
                     color={Gray500}
                     size={PillSize.Small}
-                    tooltip={NEVER_POLLED_PENDING_TOOLTIP}
+                    tooltip={
+                      notPolledQualifier
+                        ? notPolledQualifier.pendingTooltip
+                        : NEVER_POLLED_PENDING_TOOLTIP
+                    }
                   />
                 );
               }
@@ -1844,6 +1851,7 @@ const NetworkDevices: FunctionComponent<
             field: {
               networkDeviceRole: {
                 name: true,
+                topologyIcon: true,
               },
             },
             title: "Role",
@@ -1876,10 +1884,12 @@ const NetworkDevices: FunctionComponent<
                 );
               }
 
+              // With the icon the map draws the role with (#12555).
               return (
-                <span className="text-sm text-gray-900">
-                  {item.networkDeviceRole.name}
-                </span>
+                <RoleNameWithIcon
+                  name={item.networkDeviceRole.name}
+                  icon={item.networkDeviceRole.topologyIcon}
+                />
               );
             },
           },
@@ -1969,66 +1979,7 @@ const NetworkDevices: FunctionComponent<
               NETWORK_DEVICE_METRIC_DESCRIPTIONS.deviceInterfacesUpDown,
             type: FieldType.Element,
             getElement: (item: NetworkDevice): ReactElement => {
-              /*
-               * Interface counts are written by the SNMP walk and by nothing
-               * else, so on a monitor-backed device they are not "zero
-               * interfaces" — they are "never collected". "0 / 0" states the
-               * device has no working ports, which is a different and wrong
-               * claim (#3447).
-               */
-              if (
-                NetworkDeviceMonitoringMethodUtil.isMonitorBacked(
-                  item.monitoringMethod,
-                )
-              ) {
-                return (
-                  <TableEmptyValue
-                    title={translator.translateText(
-                      "Interface inventory comes from an SNMP walk, which does not run on a monitor-backed device.",
-                    )}
-                  />
-                );
-              }
-
-              /*
-               * The same claim on a probe-polled device that is pinged and
-               * never walked: it has no credentials, so nothing has ever
-               * collected its interfaces. "No SNMP" says what is missing;
-               * a device that has not been polled at all gets "—", because
-               * before the first poll nothing is known either way.
-               */
-              if (hasNoSnmpInventory(item)) {
-                return (
-                  <span
-                    className="text-sm text-gray-500"
-                    title={NO_SNMP_INTERFACES_LABEL.tooltip}
-                  >
-                    {NO_SNMP_INTERFACES_LABEL.text}
-                  </span>
-                );
-              }
-
-              if (!item.lastPolledAt) {
-                return (
-                  <TableEmptyValue
-                    title={translator.translateText(
-                      "Interfaces are collected by the first successful SNMP walk. This device has not been polled yet.",
-                    )}
-                  />
-                );
-              }
-
-              const up: number = (item.interfacesUp as number) || 0;
-              const down: number = (item.interfacesDown as number) || 0;
-              return (
-                <span className="text-sm font-medium">
-                  <span className="text-emerald-700">{up}</span>
-                  <span className="text-gray-400"> / </span>
-                  <span className={down > 0 ? "text-red-700" : "text-gray-500"}>
-                    {down}
-                  </span>
-                </span>
-              );
+              return <DeviceInterfaceCounts device={item} />;
             },
           },
           {
@@ -2136,6 +2087,12 @@ const NetworkDevices: FunctionComponent<
           monitorId: true,
           // For the "Monitoring off" and "Monitor archived" qualifiers.
           ...DEVICE_BOUND_MONITOR_SELECT,
+          /*
+           * For the Stale pill: whether the device waits its turn on a
+           * probe that is behind, and which (#12619). Added to what the
+           * Probe column reads of the probe, not in place of it.
+           */
+          ...DEVICE_PROBE_WAIT_SELECT,
           interfacesDown: true,
           sysName: true,
           /*

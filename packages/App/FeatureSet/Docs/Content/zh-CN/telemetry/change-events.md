@@ -36,9 +36,10 @@ flowchart LR
 | 云变更 | 已连接云账户的活动日志记录了一项变更：AWS CloudTrail、Azure 活动日志或 Google Cloud 的 Admin Activity 审核日志 | `cloud` |
 | 提供商事件 | 云提供商发布了关于该账户的健康事件：AWS Health、Azure Service Health 或 Resource Health，或 Google Cloud Service Health | `cloud-health` |
 | OpenStack 变更 | OpenStack 云自身的通知说明了其某个部分发生了什么，或者探测器对 Nova 的读取说明了：参见[生命周期事件](/docs/telemetry/openstack#生命周期事件) | `openstack` |
+| GitHub 部署或发布 | 通过 GitHub App 连接的仓库报告某次部署成功、失败或被停用，或某个版本已发布 | `github` |
 
 - **服务上报的第一个版本是它的基线，而不是一次部署。** 一个已经运行了数月的服务，并不是在 OneUptime 开始接收其遥测数据的那一刻才部署的。
-- **回滚到过去 30 天内出现过的版本不会被记录，** 因为那个版本并不新。OneUptime AI 执行的回滚会作为修复被记录。
+- **回到过去 30 天内出现过的版本或 ReplicaSet 会被记录为回滚，** 条件是较新的版本 5 分钟没有发送任何数据，而较早的版本在上报。OneUptime AI 执行的回滚会作为修复被记录。
 - **一小时内超过 6 个新版本或 ReplicaSet 时，在这一小时结束之前不再记录。** 否则，像构建时间戳这样随每个 Pod 变化的“版本”，会为每个 Pod 都记录一次部署。
 
 只有上报 `service.version` 的服务才会记录部署。请在你的 OpenTelemetry SDK 或 Collector 的资源属性中设置它，同时设置环境和提交：
@@ -148,7 +149,7 @@ OneUptime AI 打开的修复拉取请求也会以同样的方式检查：一旦�
 
 名称以 `oneuptime.` 开头的属性是 OneUptime 自己的属性，会从流水线发送的内容中丢弃。流水线记录的每个变更都会在 `oneuptime.change.source` 中注明这一点，其值为 `api`。
 
-从云账户读取的变更会用 OpenTelemetry 的名称 `cloud.provider`、`cloud.account.id`、`cloud.region` 和 `cloud.resource_id` 标明账户和资源，并把操作记在 `oneuptime.cloud.operation`，执行者记在 `oneuptime.cloud.actor`，是否失败记在 `oneuptime.change.status`，资源在 OneUptime 中的名称记在 `oneuptime.cloud.resource_name`，所属云账户记在 `oneuptime.cloud_account.id`。调用涉及的每个资源（最多 20 个）都记在 `oneuptime.cloud.resource_ids`，因此一次启动三个实例的调用会把三个都列出。其标题以英文保存，供 API 和 OneUptime AI 读取；各页面根据这些属性，以读者的语言显示标题。OneUptime AI 通过云 AI 代理所做的更改会在 `oneuptime.change.made_by` 中注明（值为 `oneuptime-ai`），并在 `oneuptime.runner_job.id` 中记录代理的作业，在 `oneuptime.auto_remediation_suggestion.id` 中记录其修复，在 `oneuptime.ai_run.id` 中记录规划它的 AI 运行，在 `oneuptime.ai.step` 中记录它是修复还是其回滚（`fix` 或 `rollback`），并在 `oneuptime.incident.id` 或 `oneuptime.alert.id` 中记录它修复的事件或警报。OneUptime 在登录账户角色的会话中自己做出的更改（数据安全的一项修复）会在 `oneuptime.change.made_by` 中以 `oneuptime-cloud-connection` 注明。对谁可以还原数据库快照的更改会在 `oneuptime.cloud.grants_access` 中注明它是否添加了任何人，`true` 或 `false`，但从不注明是哪些账户。
+从云账户读取的变更会用 OpenTelemetry 的名称 `cloud.provider`、`cloud.account.id`、`cloud.region` 和 `cloud.resource_id` 标明账户和资源，并把操作记在 `oneuptime.cloud.operation`，执行者记在 `oneuptime.cloud.actor`，是否失败记在 `oneuptime.change.status`，资源在 OneUptime 中的名称记在 `oneuptime.cloud.resource_name`，所属云账户记在 `oneuptime.cloud_account.id`。调用涉及的每个资源（最多 20 个）都记在 `oneuptime.cloud.resource_ids`，因此一次启动三个实例的调用会把三个都列出。其标题以英文保存，供 API 和 OneUptime AI 读取；各页面根据这些属性，以读者的语言显示标题。OneUptime AI 通过云 AI 代理所做的更改会在 `oneuptime.change.made_by` 中注明（值为 `oneuptime-ai`），并在 `oneuptime.runner_job.id` 中记录代理的作业，在 `oneuptime.auto_remediation_suggestion.id` 中记录其修复，在 `oneuptime.ai_run.id` 中记录规划它的 AI 运行，在 `oneuptime.ai.step` 中记录它是修复还是其回滚（`fix` 或 `rollback`），并在 `oneuptime.incident.id` 或 `oneuptime.alert.id` 中记录它修复的事件或警报。OneUptime 在登录账户角色的会话中自己做出的更改（数据安全的一项修复）会在 `oneuptime.change.made_by` 中以 `oneuptime-cloud-connection` 注明。对谁可以还原数据库快照的更改会在 `oneuptime.cloud.grants_access` 中注明它是否添加了任何人，`true` 或 `false`，但从不注明是哪些账户。`dynamodb:UpdateTable` 更改会在 `oneuptime.cloud.changes_posture` 中注明它是否更改了表的加密密钥、删除保护、副本或流，`true` 或 `false`；只有确实更改了这些时，数据安全才会再次读取该账户。`s3:PutBucketVersioning` 或 `s3:PutBucketLogging` 更改会在 `oneuptime.cloud.removes_protection` 中注明它是关闭了存储桶的版本控制或访问日志（`true`），还是将其开启（`false`）。
 
 ### 限制
 

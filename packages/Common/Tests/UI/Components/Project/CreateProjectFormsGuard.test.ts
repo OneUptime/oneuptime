@@ -222,8 +222,62 @@ const PROJECT_FORMS: Array<ProjectForm> = SOURCES.flatMap(
 );
 
 /*
+ * Table columns and filters also write `field: { <column>: true }`, with
+ * `type: FieldType.*` inside a `columns` or `filters` prop (never a form
+ * field asking the user for a value).
+ */
+function isReadOnlyTableOrFilterEntry(
+  fieldProp: ts.PropertyAssignment,
+): boolean {
+  const entry: ts.Node = fieldProp.parent;
+
+  if (ts.isObjectLiteralExpression(entry)) {
+    const hasTableOrFilterType: boolean = entry.properties.some(
+      (property: ts.ObjectLiteralElementLike): boolean => {
+        if (
+          !ts.isPropertyAssignment(property) ||
+          property.name.getText() !== "type"
+        ) {
+          return false;
+        }
+
+        return property.initializer.getText().startsWith("FieldType.");
+      },
+    );
+
+    if (hasTableOrFilterType) {
+      return true;
+    }
+  }
+
+  let cursor: ts.Node | undefined = entry.parent;
+
+  while (cursor) {
+    if (ts.isJsxAttribute(cursor)) {
+      const attrName: string = cursor.name.getText();
+
+      if (attrName === "columns" || attrName === "filters") {
+        return true;
+      }
+
+      if (
+        attrName === "formFields" ||
+        attrName === "formProps" ||
+        attrName === "fields"
+      ) {
+        return false;
+      }
+    }
+
+    cursor = cursor.parent;
+  }
+
+  return false;
+}
+
+/*
  * Every `field: { <column>: true }` - a form field naming the column it
- * writes - for the given column.
+ * writes - for the given column (excluding read-only table columns/filters).
  */
 function filesWithFormFieldFor(column: string): Array<string> {
   return SOURCES.filter((source: SourceFile): boolean => {
@@ -238,7 +292,8 @@ function filesWithFormFieldFor(column: string): Array<string> {
           (property: ts.ObjectLiteralElementLike): boolean => {
             return property.name?.getText() === column;
           },
-        )
+        ) &&
+        !isReadOnlyTableOrFilterEntry(node)
       ) {
         found = true;
       }

@@ -1,0 +1,21 @@
+[package]
+name = "oneuptime-sip-voice-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OneUptime's SIP voice gateway (the oneuptime/sip-voice-gateway image)"
+
+[lints]
+workspace = true
+
+[dependencies]
+ou-config.workspace = true
+ou-http-kit.workspace = true
+ou-runtime.workspace = true
+ou-sip-gateway.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+ou-runtime = { workspace = true, features = ["testing"] }
+serde_json.workspace = true

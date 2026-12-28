@@ -70,7 +70,7 @@ Klik på **Registrer enhed**, behold det foreslåede **Enhedsnavn**, for eksempe
 Klik på **Send testnotifikation** i dialogen **Browser registreret**. Vises der intet, så se på Mac'ens notifikationsindstillinger: se [Fejlfinding](#fejlfinding).
 :::
 
-En browser kan ikke ringe igennem et Fokus som Forstyr ikke. Brug mobilappen med kritiske advarsler til alarmer, der skal vække dig: se [iOS-installation](/docs/mobile-desktop-apps/ios-installation#ring-igennem-lydløs).
+En browser kan ikke ringe igennem et Fokus som Forstyr ikke. Brug mobilappen med kritiske advarsler til advarsler, der skal vække dig: se [iOS-installation](/docs/mobile-desktop-apps/ios-installation#ring-igennem-lydløs).
 
 På et selv-hostet OneUptime kræver browsernotifikationer serverens VAPID-nøgler: se [Push-notifikationer](/docs/self-hosted/push-notifications#selvhostet-opsætning).
 

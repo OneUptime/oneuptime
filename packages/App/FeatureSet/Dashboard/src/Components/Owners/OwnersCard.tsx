@@ -52,12 +52,17 @@ import {
 } from "../../Utils/ProjectMembershipLoader";
 import { getAddOwnersGate, OwnersTarget } from "./AddOwners";
 import AddOwnersPopup, { useAddOwnersPopup } from "./AddOwnersPopup";
+import useOwnersFollowChanges, {
+  toOwnerRowKey,
+} from "./UseOwnersFollowChanges";
 import React, {
   FunctionComponent,
+  MutableRefObject,
   ReactElement,
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
@@ -324,8 +329,27 @@ function OwnersCard<TOwnerUser extends BaseModel, TOwnerTeam extends BaseModel>(
     ),
   );
 
-  const loadOwners: () => Promise<void> =
-    useCallback(async (): Promise<void> => {
+  /*
+   * Which read is the latest: an answer overtaken by a newer read - the
+   * reader's own after a change, or one after someone else's - is dropped.
+   */
+  const latestReadRef: MutableRefObject<number> = useRef<number>(0);
+  // How many reads are on their way, and whether one has been shown.
+  const readsOutRef: MutableRefObject<number> = useRef<number>(0);
+  const hasShownOwnersRef: MutableRefObject<boolean> = useRef<boolean>(false);
+  // The owners on show, for a change to ask whether it is one of them.
+  const itemsRef: MutableRefObject<Array<OwnerCircle>> = useRef<
+    Array<OwnerCircle>
+  >([]);
+  itemsRef.current = items;
+
+  /*
+   * Reads the record's owners. A read nobody asked for - after an owner
+   * someone else added or took off - is quiet: one that fails keeps the
+   * owners on show and says nothing, once some have been shown.
+   */
+  const readOwners: (isBackground: boolean) => Promise<void> = useCallback(
+    async (isBackground: boolean): Promise<void> => {
       if (!projectIdString) {
         setIsLoading(false);
         return;
@@ -334,7 +358,13 @@ function OwnersCard<TOwnerUser extends BaseModel, TOwnerTeam extends BaseModel>(
       const projectId: ObjectID = new ObjectID(projectIdString);
       const resourceId: ObjectID = new ObjectID(resourceIdString);
 
-      setLoadError("");
+      latestReadRef.current += 1;
+      const readNumber: number = latestReadRef.current;
+      readsOutRef.current += 1;
+
+      if (!isBackground) {
+        setLoadError("");
+      }
 
       try {
         const ownerQuery: Record<string, unknown> = {
@@ -428,24 +458,72 @@ function OwnersCard<TOwnerUser extends BaseModel, TOwnerTeam extends BaseModel>(
           });
         }
 
+        if (readNumber !== latestReadRef.current) {
+          return;
+        }
+
+        hasShownOwnersRef.current = true;
         setItems(next);
+        setLoadError("");
       } catch (err) {
-        setLoadError(API.getFriendlyMessage(err));
+        if (
+          readNumber === latestReadRef.current &&
+          (!isBackground || !hasShownOwnersRef.current)
+        ) {
+          setLoadError(API.getFriendlyMessage(err));
+        }
       } finally {
-        setIsLoading(false);
+        readsOutRef.current -= 1;
+
+        if (readNumber === latestReadRef.current) {
+          setIsLoading(false);
+        }
       }
-    }, [
+    },
+    [
       resourceIdString,
       projectIdString,
       resourceIdField,
       props.ownerUserModelType,
       props.ownerTeamModelType,
-    ]);
+    ],
+  );
+
+  // The card's own reads: as it loads, and after the reader's own changes.
+  const loadOwners: () => Promise<void> =
+    useCallback(async (): Promise<void> => {
+      await readOwners(false);
+    }, [readOwners]);
 
   useEffect(() => {
+    hasShownOwnersRef.current = false;
     setIsLoading(true);
     void loadOwners();
   }, [loadOwners]);
+
+  /*
+   * An owner someone else adds or takes off shows without a reload (#12715):
+   * the owner tables that announce their changes - an incident's and an
+   * alert's - are heard for the project, and the record's owners read again.
+   */
+  useOwnersFollowChanges({
+    ownerUserModelType: props.ownerUserModelType,
+    ownerTeamModelType: props.ownerTeamModelType,
+    isEnabled: Boolean(projectIdString),
+    getOwnerRowIdsOnShow: (): ReadonlySet<string> => {
+      return new Set(
+        itemsRef.current.map((item: OwnerCircle): string => {
+          return toOwnerRowKey(item.rowId);
+        }),
+      );
+    },
+    isReadInFlight: (): boolean => {
+      return readsOutRef.current > 0;
+    },
+    refresh: (): Promise<void> => {
+      return readOwners(true);
+    },
+  });
 
   const takenKeys: Set<string> = useMemo(() => {
     return new Set(

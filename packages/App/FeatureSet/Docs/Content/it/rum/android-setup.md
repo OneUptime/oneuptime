@@ -26,7 +26,7 @@ flowchart TB
 ## Prima di iniziare
 
 - Un'app Android il cui `minSdk` è 23 o superiore, compilata con `compileSdk` 34 o superiore. Con un `minSdk` inferiore a 26, attiva il [desugaring delle librerie core](https://developer.android.com/studio/write/java8-support#library-desugaring), con Android Gradle Plugin 8.3.0 o successivo e `android.useFullClasspathForDexingTransform=true` in `gradle.properties`.
-- Una chiave di acquisizione **Mobile**, creata in **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione** con **Crea chiave di acquisizione**, con il `service.name` della tua app come **Nome del servizio fissato**. Una chiave **Browser** viene rifiutata da un'app: è verificata rispetto all'intestazione `Origin`, che un'app non invia.
+- Una chiave di acquisizione **Mobile**, creata in **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione** con **Crea chiave di acquisizione**, con il `service.name` della tua app come **Nome del servizio fissato**. Una chiave **Browser** viene rifiutata da un'app: è verificata rispetto all'intestazione `Origin`, che un'app non invia. Per un'app su dispositivi di tua proprietà che vuoi vedere in **Inventario**, crea invece una chiave **Server**: vedi [Dare un nome a ogni dispositivo](#dare-un-nome-a-ogni-dispositivo).
 - Queste impostazioni OTLP. Se ospiti OneUptime in proprio, sostituisci `https://oneuptime.com` con il tuo host.
 
 | Impostazione | Valore |
@@ -105,7 +105,7 @@ OpenTelemetry Android registra tutto questo da solo. Gli attributi del dispositi
 | Sessioni | `session.id` su ogni span e log, e gli eventi `session.start` e `session.end` | **Tracce** e **Log**, cercati con `@session.id:` |
 | Cambi di rete | Un evento `network.change`, e `network.connection.type` su ogni span e log | **Log** |
 
-Crash e ANR arrivano in **Eccezioni** come non gestiti, raggruppati per stack trace, con la sessione in cui sono avvenuti. L'agente salva un crash su disco mentre l'app muore e lo invia da lì, quindi un crash avvenuto offline arriva comunque quando l'app torna a girare con una rete.
+Crash e ANR arrivano in **Eccezioni** come non gestiti, raggruppati per stack trace, con la sessione in cui sono avvenuti. L'agente salva un crash su disco mentre l'app muore e lo invia da lì, quindi un crash avvenuto offline arriva comunque quando l'app torna a girare con una rete. Un [monitor eccezioni](/docs/monitor/exceptions-monitor) conta un crash o un ANR quando arriva, a meno che non sia avvenuto più di un giorno prima, e l'avviso dice quando è avvenuto.
 
 La **Panoramica** dell'applicazione li riassume per te: **Sessioni**, **Sessioni senza crash**, **Crash**, **ANR**, **Avvii dell'app**, **Avvio a freddo (p95)** e **Frame bloccati**, e ognuno apre le eccezioni, gli span o gli eventi che conta. Finché l'app non invia avvii o frame, i loro grafici dicono cosa li attiva. Le sue **Raccomandazioni** offrono monitor per crash, ANR, avvii a freddo lenti, frame bloccati, e un'app o uno dei suoi dispositivi che smette di inviare dati.
 
@@ -211,7 +211,7 @@ In **Tracce**, filtra per il nome di una fase per vedere quanto dura e quanto sp
 
 ### Dare un nome a ogni dispositivo
 
-OneUptime archivia un'app mobile per applicazione, mai per dispositivo, quindi un'app su migliaia di telefoni non elenca mai i telefoni dei suoi utenti. Per i dispositivi di tua proprietà, dai un nome a ciascuno in `host.name`. Ogni dispositivo compare allora in **Inventario** come host, accanto alle tue altre macchine, con la marca, il modello e la versione del sistema operativo che l'agente segnala, ciò che aggiungi qui sotto e quando è stato visto l'ultima volta:
+OneUptime archivia un'app mobile per applicazione, mai per dispositivo, quindi un'app su migliaia di telefoni non elenca mai i telefoni dei suoi utenti. Per i dispositivi di tua proprietà, dai un nome a ciascuno in `host.name`. Una chiave **Mobile** è pubblica, quindi OneUptime non conserva alcun `host.name` inviato con essa. Invia con una chiave **Server** che l'app legge dal tuo MDM, come in [Configurare la flotta dal tuo MDM](#configurare-la-flotta-dal-tuo-mdm). Ogni dispositivo compare allora in **Inventario** come host, accanto alle tue altre macchine, con la marca, il modello e la versione del sistema operativo che l'agente segnala, ciò che aggiungi qui sotto e quando è stato visto l'ultima volta:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -227,7 +227,7 @@ La telemetria dell'app resta con la sua applicazione RUM, e il dispositivo non d
 
 ### Essere avvisati quando un dispositivo tace
 
-Le **Raccomandazioni** dell'applicazione offrono **Device Stopped Reporting**: un avviso per ogni dispositivo che non invia span per un'ora dopo averne inviati nell'ultima settimana, distinti dall'`app.installation.id` che l'agente imposta. L'avviso di ogni dispositivo lo nomina con l'`host.name` dei suoi ultimi span, come in [Dare un nome a ogni dispositivo](#dare-un-nome-a-ogni-dispositivo), e con il suo modello, con la sua installazione accanto; un dispositivo che non invia alcun `host.name` viene nominato solo con la sua installazione. Rinominare un dispositivo cambia solo ciò che dice il suo avviso: resta un solo dispositivo, con un solo avviso, che si risolve quando il dispositivo torna a inviare dati. Quando tutti i dispositivi tacciono insieme, ad esempio quando cade la rete di un negozio, nessun dispositivo avvisa: **App Stopped Reporting** lo segnala una sola volta per tutta l'app.
+Le **Raccomandazioni** dell'applicazione offrono **Device Stopped Reporting**: un avviso per ogni dispositivo che non invia span per un'ora dopo averne inviati nell'ultima settimana, distinti dall'`app.installation.id` che l'agente imposta. L'avviso di ogni dispositivo lo nomina con l'`host.name` dei suoi ultimi span, come in [Dare un nome a ogni dispositivo](#dare-un-nome-a-ogni-dispositivo), e con il suo modello, con la sua installazione accanto; un dispositivo che non invia alcun `host.name` viene nominato con il suo modello, se lo invia, e con la sua installazione. Rinominare un dispositivo cambia solo ciò che dice il suo avviso: resta un solo dispositivo, con un solo avviso, che si risolve quando il dispositivo torna a inviare dati. Quando tutti i dispositivi tacciono insieme, ad esempio quando cade la rete di un negozio, nessun dispositivo avvisa: **App Stopped Reporting** lo segnala una sola volta per tutta l'app.
 
 Un chiosco lasciato su una schermata non invia nulla finché qualcuno non lo usa. Invia uno span ogni pochi minuti mentre l'app è in esecuzione, così che un chiosco inattivo non venga scambiato per uno che tace:
 
@@ -311,7 +311,7 @@ Un crash viene salvato mentre l'app muore, e un ANR quando il thread principale 
 :::
 
 :::details Manca un dispositivo in Inventario
-Viene elencato solo un dispositivo la cui app imposta `host.name`. Controlla il valore negli attributi di risorsa di uno span: un valore vuoto non dà il nome ad alcun dispositivo, e due dispositivi con lo stesso nome sono una sola riga.
+Viene elencato solo un dispositivo la cui app imposta `host.name` e invia con una chiave **Server**. Controlla il valore negli attributi di risorsa di uno span: un valore vuoto non dà il nome ad alcun dispositivo, e due dispositivi con lo stesso nome sono una sola riga.
 :::
 
 ## Passaggi successivi

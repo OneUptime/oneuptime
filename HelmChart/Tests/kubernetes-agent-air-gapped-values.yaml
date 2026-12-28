@@ -15,7 +15,7 @@ ebpf:
     repository: registry.example.com/otel/ebpf-instrument
 aiAgent:
   image:
-    repository: registry.example.com/oneuptime/kubernetes-ai-agent
+    repository: registry.example.com/oneuptime/agent
 cost:
   opencost:
     image:
@@ -25,4 +25,4 @@ cost:
       repository: registry.example.com/prometheus/prometheus
   agent:
     image:
-      repository: registry.example.com/oneuptime/kubernetes-cost-agent
+      repository: registry.example.com/oneuptime/agent

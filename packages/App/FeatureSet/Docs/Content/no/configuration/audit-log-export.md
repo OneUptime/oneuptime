@@ -53,7 +53,7 @@ Klikk på **Skriv en testfil** eller **Send en testoppføring**. Lagring får fi
 Klikk på **Neste**, gi eksporten et navn, og klikk på **Start eksport**. De første oppføringene kommer i løpet av noen minutter.
 :::
 
-Eksportens rad viser hvordan det går: **Eksporterer**, **Feiler**, **Pauset**, **Venter på oppføringer** eller **Starter**. **Send en test** sender en test med de lagrede innstillingene, og **Rediger** endrer dem: Påloggingsinformasjon du lar stå tom, beholder den lagrede.
+Eksportens rad viser hvordan det går: **Eksporterer**, **Feiler**, **Pauset**, **Venter på oppføringer** eller **Starter**. **Send en test** sender en test med de lagrede innstillingene, og **Rediger** endrer dem: Påloggingsinformasjon du lar stå tom, beholder den lagrede. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ## Mål
 
@@ -90,6 +90,8 @@ Nøkkelen trenger bare `s3:PutObject` på mappen:
   ]
 }
 ```
+
+En bucket med Object Lock og en standard oppbevaringstid fungerer også: Med bare tillatelsen ovenfor kan nøkkelen til OneUptime ikke endre eller fjerne en fil før den tiden er ute. OneUptime sletter aldri det den har eksportert, så hvor lenge filene blir liggende, avgjøres av oppbevaringstiden og livssyklusreglene til bucketen selv.
 
 ### S3-kompatibel lagring
 

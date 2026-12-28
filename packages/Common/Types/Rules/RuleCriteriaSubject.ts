@@ -193,6 +193,7 @@ export const RULE_CRITERIA_SUBJECT_BY_MODEL: Readonly<
   ServiceLevelObjectiveOwnerRule: RuleCriteriaSubject.ServiceLevelObjectives,
   ServiceOwnerRule: RuleCriteriaSubject.Services,
   StatusPageLabelRule: RuleCriteriaSubject.StatusPages,
+  StatusPageMonitorGroupRule: null,
   StatusPageMonitorRule: null,
   StatusPageOwnerRule: RuleCriteriaSubject.StatusPages,
   StorageArrayLabelRule: RuleCriteriaSubject.StorageArrays,

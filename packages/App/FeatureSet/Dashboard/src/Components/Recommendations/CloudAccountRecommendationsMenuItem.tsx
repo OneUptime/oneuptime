@@ -1,20 +1,10 @@
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import useAsyncEffect from "use-async-effect";
-import CloudAccount from "Common/Models/DatabaseModels/CloudAccount";
 import IconProp from "Common/Types/Icon/IconProp";
 import Link from "Common/Types/Link";
 import ObjectID from "Common/Types/ObjectID";
 import { BadgeType } from "Common/UI/Components/Badge/Badge";
 import SideMenuItem from "Common/UI/Components/SideMenu/SideMenuItem";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ProjectUtil from "Common/UI/Utils/Project";
-import CloudAccountRecommendationPlan from "./CloudAccountRecommendationPlan";
-import {
-  CloudAccountRecommendationCoverage,
-  CloudAccountRecommendationResources,
-  loadCloudAccountRecommendationCoverage,
-  loadCloudAccountRecommendationResources,
-} from "./CloudAccountRecommendationData";
 import { useRecommendationsChangedCount } from "./RecommendationsChanged";
 
 export interface ComponentProps {
@@ -43,45 +33,20 @@ const CloudAccountRecommendationsMenuItem: FunctionComponent<ComponentProps> = (
   const changes: number = useRecommendationsChangedCount();
 
   useAsyncEffect(async () => {
+    /*
+     * Its module comes with the first count, not with the page (#12704):
+     * the count is built from the cloud alert templates (#12734).
+     */
     try {
-      const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-
-      if (!projectId) {
-        return;
-      }
-
-      const account: CloudAccount | null = await ModelAPI.getItem<CloudAccount>(
-        {
-          modelType: CloudAccount,
-          id: props.accountId,
-          select: { provider: true, accountId: true },
-        },
+      const { countAvailableCloudAccountRecommendations } = await import(
+        "./CloudAccountRecommendationsMenuCount"
       );
+      const available: number | undefined =
+        await countAvailableCloudAccountRecommendations(props.accountId);
 
-      if (!account?.provider || !account.accountId) {
-        return;
+      if (available !== undefined) {
+        setCount(available);
       }
-
-      const read: CloudAccountRecommendationResources =
-        await loadCloudAccountRecommendationResources({
-          projectId: projectId,
-          provider: account.provider as string,
-          cloudAccountId: account.accountId as string,
-        });
-
-      // Asked of the server about these resources' recommendations (#11074).
-      const coverage: CloudAccountRecommendationCoverage =
-        await loadCloudAccountRecommendationCoverage(read.resources);
-
-      setCount(
-        CloudAccountRecommendationPlan.getCounts(
-          CloudAccountRecommendationPlan.buildGroups({
-            resources: read.resources,
-            coveredMonitorIds: coverage.coveredMonitorIds,
-            dismissals: coverage.dismissals,
-          }),
-        ).available,
-      );
     } catch {
       // Badge simply won't show a count. The page behind it still works.
     }

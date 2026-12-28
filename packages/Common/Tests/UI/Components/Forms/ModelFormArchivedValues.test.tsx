@@ -119,9 +119,20 @@ jest.mock("../../../../UI/Utils/ModelAPI/ModelAPI", () => {
           setTimeout(resolve, 0);
         });
 
-        // A read of the values a record already has, by their ids.
+        /*
+         * A read of the values a record already has, by their ids: the live
+         * ones only, when the read asks for those (isArchived: false), as
+         * the server answers it.
+         */
         const rows: Array<unknown> =
-          data.query && "_id" in data.query ? rowsById : liveRows;
+          data.query && "_id" in data.query
+            ? rowsById.filter((row: unknown): boolean => {
+                return (
+                  data.query["isArchived"] !== false ||
+                  (row as { isArchived?: boolean }).isArchived !== true
+                );
+              })
+            : liveRows;
 
         return { data: rows, count: rows.length, skip: 0, limit: data.limit };
       },
@@ -276,10 +287,23 @@ describe("a value's dropdown in a ModelForm", () => {
 
     expect(screen.getByText("Monitoring fix")).toBeInTheDocument();
 
-    // Read by its id, with its archive switch: archived or not.
+    /*
+     * The form names a value past its first page by id, among the values
+     * it offers (#12413): an archived one is not among them, so it is not
+     * offered as a pick.
+     */
+    const formById: ListRequest | undefined = stateListRequests().find(
+      (request: ListRequest): boolean => {
+        return "_id" in request.query && request.query["isArchived"] === false;
+      },
+    );
+
+    expect(formById).toBeDefined();
+
+    // The dropdown reads it by its id, with its archive switch: archived or not.
     const byId: ListRequest | undefined = stateListRequests().find(
       (request: ListRequest): boolean => {
-        return "_id" in request.query;
+        return "_id" in request.query && !("isArchived" in request.query);
       },
     );
 

@@ -8,5 +8,8 @@ dependencies:
 - name: altinity-clickhouse-operator
   repository: https://helm.altinity.com/
   version: 0.27.1
-digest: sha256:519806c4a5ac6283eac81c018f5b5851bd0f332fe030d3d615aa48ffbac5eb3d
-generated: "2026-06-12T11:50:12.056584+03:00"
+- name: oneuptime-partials
+  repository: ""
+  version: 0.1.0
+digest: sha256:ba6cea8c3ad5c5caec0830fcd138e1d76200de45b19bc18424cec9d20710def9
+generated: "2026-12-09T08:48:06.259420405Z"

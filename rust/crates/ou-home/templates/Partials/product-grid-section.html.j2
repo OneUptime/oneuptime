@@ -1,0 +1,37 @@
+<!-- Product Grid Section - Reusable partial -->
+<!-- Parameters: title (optional), subtitle (optional), description (optional), label (optional) -->
+<section class="relative py-24 lg:py-32 bg-white overflow-hidden">
+  <div class="mx-auto max-w-6xl px-6 lg:px-8">
+    <!-- Header -->
+    <div class="text-center mb-12">
+      <p class="text-sm font-medium text-violet-600 tracking-wide uppercase mb-4">{% if (((label is defined and label is not none)) and (label)) %}{{ label }}{% else %}Complete Platform{% endif %}</p>
+      <h2 class="text-4xl sm:text-5xl font-semibold tracking-tight text-gray-900 mb-6">
+        {% if (((title is defined and title is not none)) and (title)) %}
+          {{ title }}<br class="max-sm:hidden sm:block" />
+        {% else %}
+          Everything you need<br class="max-sm:hidden sm:block" />
+        {% endif %}
+        <span class="text-gray-700">
+          {% if (((subtitle is defined and subtitle is not none)) and (subtitle)) %}
+            {{ subtitle }}
+          {% else %}
+            in one place
+          {% endif %}
+        </span>
+      </h2>
+      <p class="max-w-2xl mx-auto text-lg text-gray-600 leading-relaxed">
+        {% if (((description is defined and description is not none)) and (description)) %}
+          {{ description }}
+        {% else %}
+          Stop paying for 7+ tools. Get everything in one open-source platform.
+        {% endif %}
+      </p>
+    </div>
+
+    <!-- Product Grid -->
+    <div class="grid grid-cols-2 sm:grid-cols-5 gap-4 auto-rows-fr">
+      {{ include_partial("Partials/hero-cards/monitoring.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/status-page.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/incidents.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/on-call.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/logs.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/metrics.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/traces.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/exceptions.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/workflows.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/dashboards.html.j2", {}) | safe }}    </div>
+
+    <!-- AI Agent Featured Card -->
+    {{ include_partial("Partials/hero-cards/ai-agent.html.j2", {}) | safe }}  </div>
+</section>

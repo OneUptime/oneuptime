@@ -71,7 +71,7 @@ const SignalTile: FunctionComponent<{
           aria-hidden="true"
         />
         <div className="text-xs font-medium uppercase tracking-wide text-gray-500">
-          {props.telemetryType}
+          {translator.translateText(props.telemetryType) || props.telemetryType}
         </div>
       </div>
       <div className="mt-1 text-xl font-semibold tabular-nums text-gray-900">
@@ -194,7 +194,8 @@ const TelemetryIngestionBySignal: FunctionComponent = (): ReactElement => {
                 aria-hidden="true"
               />
             )}
-            {data.label}
+            {/* "Total", and each signal's name, in the reader's language (#12803). */}
+            {translator.translateText(data.label) || data.label}
           </span>
         </td>
         <td className="px-4 py-2 text-right text-sm tabular-nums">

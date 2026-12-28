@@ -50,7 +50,7 @@ Chaque nouveau projet démarre avec quatre états de maintenance, dans cet ordre
 | **Terminé**   | `3`     | `isEndedState`     | `#4a4a4a` | La fenêtre est passée, et les vérifications reprennent.       |
 | **Achevé**    | `4`     | `isResolvedState`  | `#2ab57d` | Quelqu'un a validé les travaux, et les rappels aux propriétaires s'arrêtent. |
 
-Les quatre états marqués portent l'étiquette **Intégré** sur la page des paramètres. Vous pouvez les renommer, les recolorer et les déplacer, mais ils gardent leur ordre et ne peuvent pas être supprimés : leur **Supprimer** reste verrouillé, et dit pourquoi.
+Les quatre états marqués portent l'étiquette **Intégré** sur la page des paramètres. Vous pouvez les renommer, les recolorer et les déplacer, mais ils gardent leur ordre et ne peuvent pas être supprimés : leur **Supprimer** reste verrouillé, et dit pourquoi. Ils gardent aussi leurs indicateurs : un changement envoyé par l'API, Terraform ou un flux de travail qui retirerait un indicateur, ou le donnerait à un second état, est refusé, avec la raison.
 
 **Terminé** et **Achevé** sont tous deux passés. La différence est qui fait avancer l'événement : OneUptime le passe à **Terminé** à son **Se termine le**, et une personne, un bouton de chat ou l'API le passe à **Achevé** une fois les travaux vérifiés.
 
@@ -144,7 +144,7 @@ Archivez un état créé par vous que votre équipe ne doit plus utiliser, au li
 
 La page **Chronologie d'état** de l'événement est l'historique de chaque état dans lequel il a été. Sa carte les dessine sous forme de chronologie : une bande où chaque état dure ce qu'il a duré, et en dessous chaque changement, le plus récent en premier. **Tableau**, dans l'en-tête de la carte, les liste plutôt en lignes, avec **Statut de la maintenance planifiée**, **Commence le**, **Se termine le**, **Durée**, si les abonnés devaient être prévenus et comment s'est passée leur notification.
 
-Dans le tableau de bord, les lignes peuvent être ajoutées et supprimées, mais pas modifiées, et un événement en garde toujours au moins une. Via l'API, le `startsAt` d'une ligne peut être corrigé, et chaque mesure calculée à partir de la chronologie le suit. Supprimer la ligne la plus récente remet l'événement dans l'état de la ligne précédente.
+Dans le tableau de bord, les lignes peuvent être ajoutées et supprimées, mais pas modifiées, et un événement en garde toujours au moins une. Via l'API, le `startsAt` d'une ligne peut être corrigé, et chaque mesure calculée à partir de la chronologie le suit. La ligne précédente se termine alors à la nouvelle heure, qui doit se situer entre les débuts des lignes précédente et suivante. Supprimer la ligne la plus récente remet l'événement dans l'état de la ligne précédente.
 
 > [!WARNING]
 > Supprimer une ligne réécrit l'historique de l'événement et chaque mesure qui en est calculée. Servez-vous-en pour corriger une erreur, pas pour faire du rangement.

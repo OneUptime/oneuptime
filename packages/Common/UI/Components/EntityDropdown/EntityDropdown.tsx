@@ -46,7 +46,11 @@ import {
   withLabels,
   withSearchIn,
 } from "./EntityDropdownQuery";
-import { getEntityDropdownEmptyListText } from "./EntityDropdownEmptyList";
+import {
+  ENTITY_DROPDOWN_EMPTY_LIST_COPY,
+  getEntityDropdownEmptyListText,
+} from "./EntityDropdownEmptyList";
+import { ENTITY_DROPDOWN_PAGE_SIZE } from "./EntityDropdownPage";
 import { ENTITY_DROPDOWN_NOT_FOUND_LABEL } from "./EntityDropdownNotFound";
 import useLabelSearch, { LabelSearch } from "./LabelSearch";
 import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
@@ -189,6 +193,15 @@ export interface EntityDropdownProps {
    */
   query?: Record<string, unknown> | undefined;
   /*
+   * The order of the list the dropdown opens on, before anything is typed,
+   * by columns of modelType: a form field's (dropdownModal.sort), so its
+   * states and severities open in their order (#12413). A model form reads
+   * its first page in this order too, and the two lists are one. Empty
+   * ({}), the server's own order: the one a model form reads a field that
+   * names none in. What a search finds is listed by name. Unset, by name.
+   */
+  sort?: { [columnName: string]: SortOrder } | undefined;
+  /*
    * Override the auto-detection — explicitly hide the Labels tab even on a
    * labeled entity, or force-show it.
    */
@@ -261,6 +274,13 @@ export interface EntityDropdownProps {
    */
   marksArchivedRecords?: boolean | undefined;
   /*
+   * Extra columns to include in every server SELECT alongside _id and
+   * labelField — e.g. `incidentNumberWithPrefix` or `exceptionType` so
+   * `formatOption` can render human-readable numbered or typed labels
+   * instead of falling back to a bare title or raw UUID. Unset, none.
+   */
+  extraSelect?: Record<string, unknown> | undefined;
+  /*
    * How a record reads as an option, past the one built from labelField,
    * colorField and descriptionField: a network device named by its hostname
    * when it has no name, and without its hostname beside a name that is the
@@ -285,7 +305,7 @@ export interface EntityDropdownProps {
 }
 
 const SEARCH_DEBOUNCE_MS: number = 250;
-const SEARCH_PAGE_SIZE: number = 50;
+const SEARCH_PAGE_SIZE: number = ENTITY_DROPDOWN_PAGE_SIZE;
 const LABEL_PREVIEW_LIMIT: number = 50;
 const MENU_GAP_PX: number = 4;
 const MENU_MAX_HEIGHT_PX: number = 384;
@@ -573,11 +593,23 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     useRef<Array<string>>(searchFields);
   searchFieldsRef.current = searchFields;
   const searchFieldsKey: string = searchFields.join("|");
+  // The order the list opens in (sort), read from a ref as the query is.
+  const sortRef: React.MutableRefObject<EntityDropdownProps["sort"]> = useRef<
+    EntityDropdownProps["sort"]
+  >(props.sort);
+  sortRef.current = props.sort;
+  const sortKey: string = JSON.stringify(props.sort || {});
   const heldValueQueryRef: React.MutableRefObject<
     Record<string, unknown> | undefined
   > = useRef<Record<string, unknown> | undefined>(props.heldValueQuery);
   heldValueQueryRef.current = props.heldValueQuery;
   const descriptionField: string | undefined = props.descriptionField;
+  // Extra columns requested for formatOption, read from a ref like query/sort.
+  const extraSelectRef: React.MutableRefObject<
+    Record<string, unknown> | undefined
+  > = useRef<Record<string, unknown> | undefined>(props.extraSelect);
+  extraSelectRef.current = props.extraSelect;
+  const extraSelectKey: string = JSON.stringify(props.extraSelect || {});
   // Read from a ref, so a caller's inline function never searches again.
   const formatOptionRef: React.MutableRefObject<
     EntityDropdownProps["formatOption"]
@@ -1057,14 +1089,15 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       if (valueRaw === undefined || valueRaw === null) {
         return null;
       }
-      const label: string =
+      const label: string = (
         typeof labelRaw === "string"
           ? labelRaw
           : labelRaw &&
               typeof (labelRaw as { toString?: () => string }).toString ===
                 "function"
             ? (labelRaw as { toString: () => string }).toString()
-            : "";
+            : ""
+      ).trim();
       const valueStr: string =
         typeof valueRaw === "string"
           ? valueRaw
@@ -1156,15 +1189,26 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
             searchFieldsRef.current,
             trimmed,
           ) as Query<BaseModel>;
-          const baseSelect: Record<string, true> = {
+          const baseSelect: Record<string, unknown> = {
             _id: true,
             [labelField]: true,
             ...valueSelect,
             ...sharedNameSelect,
             ...archivedSelect,
-          } as Record<string, true>;
+            ...(extraSelectRef.current || {}),
+          };
           if (colorField) {
             baseSelect[colorField] = true;
+          }
+          /*
+           * The list it opens on is in the field's order (sort), as the
+           * form's first page is, and holds the columns it is ordered by;
+           * what a search finds is listed by name.
+           */
+          const openingSort: { [columnName: string]: SortOrder } | null =
+            trimmed === "" && sortRef.current ? sortRef.current : null;
+          for (const sortColumn of Object.keys(openingSort || {})) {
+            baseSelect[sortColumn] = true;
           }
           const result: ListResult<BaseModel> =
             await modelAPI.getList<BaseModel>({
@@ -1173,7 +1217,9 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
               limit: SEARCH_PAGE_SIZE,
               skip: 0,
               select: baseSelect as never,
-              sort: { [labelField]: SortOrder.Ascending } as never,
+              sort: (openingSort || {
+                [labelField]: SortOrder.Ascending,
+              }) as never,
             });
           if (mySeq !== searchSeqRef.current) {
             return; // stale
@@ -1213,6 +1259,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     modelToOption,
     baseQueryKey,
     searchFieldsKey,
+    sortKey,
+    extraSelectKey,
   ]);
 
   /*
@@ -1237,7 +1285,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     let cancelled: boolean = false;
     const resolve: () => Promise<void> = async (): Promise<void> => {
       try {
-        const baseSelect: Record<string, true> = {
+        const baseSelect: Record<string, unknown> = {
           _id: true,
           [labelField]: true,
           ...valueSelect,
@@ -1245,7 +1293,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
           // An archived value a record still has is marked as one.
           ...ArchivedValuePicker.getSelectedValueSelect(modelType),
           ...recordArchiveSelect,
-        } as Record<string, true>;
+          ...(extraSelectRef.current || {}),
+        };
         if (colorField) {
           baseSelect[colorField] = true;
         }
@@ -1427,6 +1476,16 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     });
   }, [optionsList, selectedKeys, isMulti]);
 
+  /*
+   * Whether the server's answer to what is typed - nothing, for the list the
+   * dropdown opens on - filled a page: it holds more than the list shows,
+   * and a search finds them (#12413).
+   */
+  const isListCutShort: boolean =
+    Boolean(modelType) &&
+    searchResultsQuery === searchQuery.trim().toLowerCase() &&
+    searchResults.length >= SEARCH_PAGE_SIZE;
+
   // Clamp the keyboard cursor when the visible list shrinks.
   useEffect(() => {
     const len: number =
@@ -1591,11 +1650,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     setIsApplyingLabels(true);
     setLabelError("");
     try {
-      const baseSelect: Record<string, true> = {
+      const baseSelect: Record<string, unknown> = {
         _id: true,
         [labelField]: true,
         ...sharedNameSelect,
-      } as Record<string, true>;
+        ...(extraSelectRef.current || {}),
+      };
       if (colorField) {
         baseSelect[colorField] = true;
       }
@@ -1690,11 +1750,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       },
     );
     try {
-      const baseSelect: Record<string, true> = {
+      const baseSelect: Record<string, unknown> = {
         _id: true,
         [labelField]: true,
         ...sharedNameSelect,
-      } as Record<string, true>;
+        ...(extraSelectRef.current || {}),
+      };
       if (colorField) {
         baseSelect[colorField] = true;
       }
@@ -2610,6 +2671,20 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                     );
                   },
                 )}
+              {/*
+               * A list cut short at a page (#12413): the server holds more
+               * than it shows, and typing finds them.
+               */}
+              {!isLoading && isListCutShort && availableOptions.length > 0 && (
+                <div
+                  className="px-3 py-2 text-xs text-gray-500"
+                  data-testid="entity-dropdown-more-hint"
+                >
+                  {translator.translateText(
+                    ENTITY_DROPDOWN_EMPTY_LIST_COPY.searchForMore,
+                  )}
+                </div>
+              )}
             </div>
           )}
 

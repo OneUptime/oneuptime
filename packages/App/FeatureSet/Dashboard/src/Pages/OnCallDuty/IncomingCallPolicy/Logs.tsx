@@ -80,6 +80,9 @@ const IncomingCallPolicyLogsPage: FunctionComponent<
           incomingCallPolicyId: modelId,
           projectId: ProjectUtil.getCurrentProjectId()!,
         }}
+        selectMoreFields={{
+          endedAt: true,
+        }}
         sortBy="startedAt"
         sortOrder={SortOrder.Descending}
         cardProps={{
@@ -166,7 +169,8 @@ const IncomingCallPolicyLogsPage: FunctionComponent<
             title: "Duration",
             type: FieldType.Number,
             getElement: (item: IncomingCallLog): ReactElement => {
-              if (item.callDurationInSeconds !== undefined) {
+              // A call that is still going has no duration yet.
+              if (item.endedAt && item.callDurationInSeconds !== undefined) {
                 const minutes: number = Math.floor(
                   item.callDurationInSeconds / 60,
                 );

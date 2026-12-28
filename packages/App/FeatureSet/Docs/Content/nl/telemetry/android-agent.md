@@ -30,7 +30,7 @@ flowchart TB
 | Waar het verschijnt | **Real User Monitoring**, **Traces** en **Uitzonderingen** | **Hosts**, **Inventaris**, **Logboeken** en **Uitzonderingen** |
 | Hoe je het installeert | In de code van je app | Als app, via je MDM |
 
-Gebruik op apparaten die je bezit allebei, en geef het apparaat in beide dezelfde naam: de instelling `device_name` van de agent en de `host.name` die je app instelt. Het apparaat is dan één item in **Inventaris**, met de telemetrie van de app en die van het apparaat bij elkaar.
+Gebruik op apparaten die je bezit allebei, en geef het apparaat in beide dezelfde naam: de instelling `device_name` van de agent en de `host.name` die je app instelt. Het apparaat is dan één item in **Inventaris**, met de telemetrie van de app en die van het apparaat bij elkaar. Daarvoor verstuurt de app met een **Server**-sleutel: zie [Elk apparaat een naam geven](/docs/rum/android-setup#elk-apparaat-een-naam-geven).
 
 ## Voordat je begint
 

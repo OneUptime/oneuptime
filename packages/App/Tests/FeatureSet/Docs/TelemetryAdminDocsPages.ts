@@ -100,6 +100,26 @@ export const ADMIN_DASHBOARD_LABELS: Readonly<
     "Telemetry Usage Retention (Days)",
     // The limit on resolved incidents and alerts for every project (#6941).
     "Keep for at most",
+    /*
+     * How long the server keeps its run logs (#12202). Its Notification Logs
+     * field is named as the Dashboard's Notification Logs page, worded alike
+     * in every language (AdminLogRetentionCard), so it is a Dashboard label.
+     */
+    "Run Logs",
+    /*
+     * How long the server's incidents, alerts and monitor status changes
+     * keep the check behind them whole (#12203).
+     */
+    "Full Checks",
+    // How long the server keeps OneUptime AI's tasks, investigations and chats (#12205).
+    "Tasks, Investigations and Chats",
+    /*
+     * How long the server keeps its monitors' status changes and feed
+     * (#12211). Its Status Changes field is named as the Dashboard names a
+     * monitor's status changes, worded alike in every language, so it is a
+     * Dashboard label.
+     */
+    "Monitor Status History",
   ],
 };
 

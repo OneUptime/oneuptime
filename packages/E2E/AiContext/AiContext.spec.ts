@@ -1,5 +1,6 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
@@ -366,8 +367,11 @@ test.describe("the AI context card on Project Settings -> AI -> AI Features", ()
 
     // The first heading starts flush with the card's body: no gap above it.
     await atRest(page);
-    const frameTop: number = (await frame.boundingBox())!.y;
-    expect((await firstHeading.boundingBox())!.y - frameTop).toBeLessThan(4);
+    const [frameBox, headingBox] = (await boxesInOneFrame([
+      frame,
+      firstHeading,
+    ])) as [FrameBox, FrameBox];
+    expect(headingBox.y - frameBox.y).toBeLessThan(4);
 
     await shoot(page, "card-set");
 
@@ -647,10 +651,13 @@ test.describe("what a run read, in its details", () => {
     const noteHeading: Locator = parts
       .first()
       .getByRole("heading", { name: "How our systems fit together" });
-    const box: { y: number } = (await noteHeading
-      .locator("xpath=ancestor::div[contains(@class,'rounded-lg')][1]")
-      .boundingBox())!;
-    expect((await noteHeading.boundingBox())!.y - box.y).toBeLessThan(20);
+    const [box, headingBox] = (await boxesInOneFrame([
+      noteHeading.locator(
+        "xpath=ancestor::div[contains(@class,'rounded-lg')][1]",
+      ),
+      noteHeading,
+    ])) as [FrameBox, FrameBox];
+    expect(headingBox.y - box.y).toBeLessThan(20);
 
     await shoot(page, "run-dialog");
 

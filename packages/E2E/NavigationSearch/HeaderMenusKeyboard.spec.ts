@@ -54,6 +54,7 @@ interface MenuWords {
   learn: Array<string>;
   profileRow: string;
   userSettingsRow: string;
+  language: string;
   signOut: string;
   theme: string;
   light: string;
@@ -96,6 +97,7 @@ function wordsOf(language: Language): MenuWords {
     ],
     profileRow: nested("userProfile.profile"),
     userSettingsRow: nested("userProfile.userSettings"),
+    language: nested("language.label"),
     signOut: nested("userProfile.signOut"),
     theme: flat("Theme"),
     light: flat("Light"),
@@ -354,7 +356,7 @@ for (const theme of ["light", "dark"] as Array<Theme>) {
 
     const walked: Array<string> = [];
 
-    for (let step: number = 0; step < 5; step++) {
+    for (let step: number = 0; step < 6; step++) {
       await page.keyboard.press("ArrowDown");
       walked.push(await focusedName(page));
     }
@@ -364,6 +366,7 @@ for (const theme of ["light", "dark"] as Array<Theme>) {
       words.light,
       words.dark,
       words.system,
+      `${words.language} English`,
       words.signOut,
     ]);
 
@@ -373,7 +376,8 @@ for (const theme of ["light", "dark"] as Array<Theme>) {
     await expectInsideTheWindow(page, profileMenu);
     await screenshot(page, `profile-keyboard-${PHONE}-${theme}`);
 
-    // Back to Light, Right to Dark, Enter: the page turns dark, the menu stays.
+    // Back to Light (past Language, System and Dark), Right to Dark, Enter: the page turns dark, the menu stays.
+    await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");

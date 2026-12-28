@@ -3,7 +3,8 @@ import IsNull from "Common/Types/BaseDatabase/IsNull";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PermissionScopeNarrowing from "Common/Types/Database/AccessControl/PermissionScopeNarrowing";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { CardButtonSchema } from "Common/UI/Components/Card/Card";
@@ -234,6 +235,7 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
         return (
           PermissionScopeNarrowing.isNarrowedByLabels(
             values["permission"] as Permission,
+            { isBlockPermission: isBlock },
           ) || holdsPermissionLabels(values)
         );
       },
@@ -345,7 +347,9 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
             extraRow.isBlockPermission = isBlock;
 
             if (
-              PermissionScopeNarrowing.isNarrowedByLabels(extraPermission) &&
+              PermissionScopeNarrowing.isNarrowedByLabels(extraPermission, {
+                isBlockPermission: isBlock,
+              }) &&
               createdItem.labels &&
               createdItem.labels.length > 0
             ) {
@@ -470,6 +474,8 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
           getElement: (item: ApiKeyPermission): ReactElement => {
             return (
               <PermissionScopeCell
+                permission={item["permission"]}
+                isBlock={isBlock}
                 labels={(item["labels"] || []) as Array<Label>}
               />
             );

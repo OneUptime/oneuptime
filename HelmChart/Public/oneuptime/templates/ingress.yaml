@@ -1,9 +1,19 @@
-{{- if and (.Values.ingress).enabled (not .Values.deployment.disableDeployments) }}
+{{- /*
+  An Ingress to OneUptime's gateway (or the app, with nginx.enabled false), for
+  an ingress controller of yours. Its annotations add what the controller of
+  its class needs to serve OneUptime (oneuptime.ingress.annotations, in
+  _edge.tpl); GKE reads its class from the kubernetes.io/ingress.class
+  annotation alone, so gce and gce-internal go there rather than in
+  spec.ingressClassName. Without ingress.hosts, its one rule is for host
+  without its port, or for every name when host is an IP address: Kubernetes
+  takes neither a port nor an IP address in a rule's host.
+*/}}
+{{- if eq (include "oneuptime.ingress.rendered" .) "true" }}
 {{- $ingress := .Values.ingress }}
-{{- $defaultServiceName := ternary (printf "%s-nginx" .Release.Name) (printf "%s-app" .Release.Name) .Values.nginx.enabled }}
-{{- $defaultServicePort := ternary (int .Values.nginx.ports.http) (int .Values.app.ports.http) .Values.nginx.enabled }}
-{{- $serviceName := $ingress.serviceName | default $defaultServiceName }}
-{{- $servicePort := $ingress.servicePort | default $defaultServicePort | int }}
+{{- $backend := include "oneuptime.ingress.backend" . | fromYaml }}
+{{- $serviceName := $backend.name }}
+{{- $servicePort := $backend.port | int }}
+{{- $hostName := include "oneuptime.edge.hostName" . }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -14,12 +24,12 @@ metadata:
     app.kubernetes.io/part-of: oneuptime
     app.kubernetes.io/managed-by: Helm
     appname: oneuptime
-  {{- with $ingress.annotations }}
+  {{- with (include "oneuptime.ingress.annotations" . | fromYaml) }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  {{- if $ingress.className }}
+  {{- if and $ingress.className (not (has $ingress.className (list "gce" "gce-internal"))) }}
   ingressClassName: {{ $ingress.className | quote }}
   {{- end }}
   {{- with $ingress.tls }}
@@ -45,8 +55,8 @@ spec:
           {{- end }}
     {{- end }}
     {{- else }}
-    - {{- if .Values.host }}
-      host: {{ .Values.host | quote }}
+    - {{- if $hostName }}
+      host: {{ $hostName | quote }}
       {{- end }}
       http:
         paths:

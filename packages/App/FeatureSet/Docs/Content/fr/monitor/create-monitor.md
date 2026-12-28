@@ -91,7 +91,7 @@ Gardez les **Sondes** sélectionnées ou choisissez-en d'autres. Un moniteur san
 
 ### Choisir la fréquence des vérifications
 
-Choisissez un **Intervalle de surveillance**, de **Chaque minute** à **Chaque semaine**. Les moniteurs Moniteur synthétique, Code JavaScript personnalisé et Certificat SSL se voient proposer des intervalles de 5 minutes ou plus.
+Choisissez un **Intervalle de surveillance**, de **Chaque minute** à **Chaque semaine**. Les moniteurs Moniteur synthétique, Code JavaScript personnalisé et Certificat SSL se voient proposer des intervalles de 5 minutes ou plus. Une sonde accorde à chaque vérification 90 % de l'intervalle : une tentative échouée n'est relancée que s'il reste le temps d'en faire une aussi longue, et une tentative d'une vérification Site web, API, Ping, IP, Port ou Certificat SSL ne reçoit que le temps restant quand son délai est plus long. Une sonde ne vérifie jamais un moniteur deux fois en même temps : quand une vérification dépasse l'intervalle, la suivante commence dès qu'elle se termine.
 
 ### Créer le moniteur
 
@@ -103,6 +103,8 @@ Tous les autres types, sauf Manuel, sont créés depuis l'étape **Critères**.
 ## Partir d'un modèle ou d'un lien
 
 Un modèle de moniteur, et les liens qui créent un moniteur ailleurs dans OneUptime (sur un graphique de métriques, un équipement réseau ou une règle de détection), ouvrent **Créer un moniteur** avec le type choisi et le reste rempli. Cliquez sur **Modifier** pour choisir un autre type. Le formulaire d'un modèle utilise le même sélecteur de type : voir [Modèles de moniteur](/docs/monitor/monitor-templates).
+
+Pour créer un autre moniteur semblable à l'un des vôtres, cliquez sur **Dupliquer** dans le menu de sa ligne sous **Moniteurs**, ou sur **Dupliquer : Moniteur** sur sa page **Paramètres**. La copie a les paramètres, les dépendances et les sondes de l'original, chacune activée ou désactivée comme là-bas. Elle démarre avec la surveillance désactivée, pour ne pas alerter deux fois pour le même problème. Les propriétaires et le lien avec un modèle restent sur l'original, tout comme son accès aux [secrets de moniteur](/docs/monitor/monitor-secrets) : choisissez aussi la copie sur chaque secret que ses vérifications utilisent.
 
 Chaque type de moniteur a sa propre page, avec ses réglages, ses critères par défaut et des exemples. De bons points de départ :
 

@@ -7,8 +7,23 @@
  */
 import path from "path";
 import fs from "fs";
-import Logger from "Common/Server/Utils/Logger";
 import { CrossplaneProviderGenerator } from "./Core/CrossplaneProviderGenerator";
+
+interface ConsoleLogger {
+  info: (message: string) => void;
+  error: (message: string) => void;
+}
+
+const Logger: ConsoleLogger = {
+  info: (message: string): void => {
+    // eslint-disable-next-line no-console
+    console.log(message);
+  },
+  error: (message: string): void => {
+    // eslint-disable-next-line no-console
+    console.error(message);
+  },
+};
 
 async function main(): Promise<void> {
   const repoRoot: string = path.resolve(__dirname, "..", "..");

@@ -150,7 +150,7 @@ Chaque requête d'un test a un délai de 20 secondes. Un test n'importe jamais r
 
 ## Envoyer des événements de sécurité à Splunk
 
-OneUptime peut aussi envoyer ce qu'il trouve à Splunk, par son HTTP Event Collector (HEC), pour que vos recherches et vos tableaux de bord voient les détections de OneUptime à côté des vôtres. Chaque événement de sécurité est un événement HEC de sourcetype `oneuptime:security`, ses champs nommés comme le Common Information Model de Splunk les nomme : `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` et `severity`.
+OneUptime peut aussi envoyer ce qu'il trouve à Splunk, par son HTTP Event Collector (HEC), pour que vos recherches et vos tableaux de bord voient les détections de OneUptime à côté des vôtres. Chaque événement de sécurité est un événement HEC de sourcetype `oneuptime:security`, ses champs nommés comme le Common Information Model de Splunk les nomme : `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` et `severity`. Pour la connexion d'un utilisateur, `action` vaut `success` ou `failure` ; pour tout autre événement, `allowed` ou `blocked`.
 
 :::steps
 ### Créer un jeton HEC
@@ -159,7 +159,7 @@ Dans Splunk Web, ouvrez **Settings → Data inputs → HTTP Event Collector** et
 
 ### Ajouter la destination
 
-Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Splunk sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**URL HEC** et collez le jeton dans **Jeton HEC**. **Index** et **Type de source** sont facultatifs : vides, les événements vont dans l'index par défaut du jeton avec le sourcetype `oneuptime:security`.
+Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Splunk sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**URL HEC** et collez le jeton dans **Jeton HEC**. **Index** et **Type de source** sont facultatifs : vides, les événements vont dans l'index par défaut du jeton avec le sourcetype `oneuptime:security`. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Envoyer un événement de test et commencer l'envoi
 
@@ -167,7 +167,11 @@ Cliquez sur **Envoyer un événement de test** : un événement informatif part 
 :::
 
 - L'**URL HEC** doit utiliser `https`, avec un certificat auquel OneUptime fait confiance : les vérifications de certificat ne sont jamais ignorées.
-- Les événements partent par lots de 500 au plus. Un événement que Splunk refuse est laissé de côté et nommé dans **Voir l'erreur**, un collecteur occupé (`503`) est réessayé, et un jeton ou un index refusé arrête l'envoi jusqu'à ce que vous le corrigiez.
+- Les événements partent par lots de 500 au plus, et un collecteur occupé (`503`) est réessayé.
+- Un événement que Splunk refuse est nommé dans **Voir l'erreur**, et le **Statut** indique **Certains événements non envoyés**. OneUptime le renvoie au bout de cinq minutes, puis moins souvent, pendant 7 jours au plus ; jusqu'à 200 événements attendent à la fois.
+- Quand Splunk ne répond pas, ou refuse les paramètres ou tous les événements, la destination garde sa place et réessaie à l'exécution suivante. Son **Statut** indique alors **En échec**, et **Voir l'erreur** montre ce qu'a répondu Splunk. Au bout d'une heure, vos Administrateurs de la sécurité, ou vos Propriétaires du projet s'il n'y en a aucun, reçoivent un e-mail.
+- Ce qui est arrivé il y a plus d'un jour et n'a pas encore pu être envoyé ne l'est plus. **Voir l'erreur** indique combien d'événements c'était et quand ils sont arrivés.
+- Un événement qui arrive plus d'un jour après s'être produit, par exemple depuis un ordinateur portable resté hors ligne, n'est pas envoyé. **Voir l'erreur** indique combien il y en a eu et quand ils sont arrivés.
 - Les notable events que OneUptime a importés de Splunk ne lui sont jamais renvoyés.
 
 ## Dépannage

@@ -138,6 +138,7 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
       }
       selectMoreFields={{
         updateIntervalInSeconds: true,
+        lastCollectedAt: true,
         assetKind: true,
         dataStoreName: true,
       }}
@@ -257,6 +258,7 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
             return (
               <FreshnessPill
                 kind={asset.assetKind}
+                lastCollectedAt={asset.lastCollectedAt}
                 lastChangedAt={asset.lastChangedAt}
                 updateIntervalInSeconds={asset.updateIntervalInSeconds}
               />

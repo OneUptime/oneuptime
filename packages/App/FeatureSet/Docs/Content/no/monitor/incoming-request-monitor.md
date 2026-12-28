@@ -89,7 +89,7 @@ Send **GET**- eller **POST**-forespørsler til denne URL-en. HEAD godtas og beha
 
 ### Send en forespørselstekst
 
-Hvis du vil bruke felt inne i forespørselsteksten — `{{requestBody.status}}` i en hendelsestittel, en JSON-sti i gruppering av hendelser eller et kriterium med et JavaScript-uttrykk — sender du `Content-Type: application/json`. Det er formatet denne dokumentasjonen går ut fra overalt. Teksten må være et JSON-objekt eller en JSON-matrise: ugyldig JSON, eller en enkeltstående verdi som `"error"`, avvises med en `500`.
+Hvis du vil bruke felt inne i forespørselsteksten — `{{requestBody.status}}` i en hendelsestittel, en JSON-sti i gruppering av hendelser eller et kriterium med et JavaScript-uttrykk — sender du `Content-Type: application/json`. Det er formatet denne dokumentasjonen går ut fra overalt. Teksten må være et JSON-objekt eller en JSON-matrise: ugyldig JSON, eller en enkeltstående verdi som `"error"`, avvises med en `400`.
 
 | Innholdstype | Hva kriterier og maler ser |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Verdi som betyr gjenopprettet | `resolved` | Den nøyaktige verdien som markerer at problemet er over |
 | Maks. hendelser per forespørsel | `100` (standard) | Sikkerhetstak slik at et felt med mange verdier ikke kan åpne et ubegrenset antall hendelser |
 
+**Maks. hendelser per forespørsel** begrenser hvor mange verdier i én forespørsel som leses. Når mer enn 50 av dem trenger en ny hendelse samtidig, får de første 50 sin egen, og én hendelse til åpnes for resten: tittelen sier hvor mange verdier den står for, beskrivelsen nevner dem, og den løses når den siste av dem er gjenopprettet. Varsler fungerer på samme måte.
+
 Grupperingen hører til kriteriet den er slått på i. Monitorens andre kriterier grupperer ikke: når ett av dem samsvarer med en forespørsel, åpner det hendelsen og varselet sitt slik det ville gjort på en monitor der ingen kriterier grupperer.
 
 ### Syntaks for stier
 
 Stier må starte med det bokstavelige prefikset `requestBody.`. En sti uten det — `alerts[*].labels.alertname` — finner ingen verdi i noen forespørsel. Innpakningen `{{ }}` er valgfri: `requestBody.status` og `{{requestBody.status}}` oppfører seg likt.
 
-- `[*]` brer seg ut over en matrise — én hendelse per **særskilt** verdi. To elementer som gir samme verdi, slås sammen til én hendelse, og den hendelsens tilstand (aktiv/løst) hentes fra det **første** samsvarende elementet. **Bare den første `[*]` i en sti er et jokertegn**; `requestBody.groups[*].alerts[*].name` samsvarer ikke med noe.
+- `[*]` brer seg ut over en matrise — én hendelse per **særskilt** verdi. Elementer med samme verdi deler én hendelse: den åpnes og forblir åpen så lenge **ett** av dem fortsatt er aktivt, og løses først når **alle** i nyttelasten er gjenopprettet. **Bare den første `[*]` i en sti er et jokertegn**; `requestBody.groups[*].alerts[*].name` samsvarer ikke med noe.
 - `[0]` og `[last]` velger ett enkelt element og kan komme etter en `[*]`.
 - Objekt- og matriseverdier, tomme strenger og null-verdier hoppes over. `0` og `false` er gyldige nøkler.
 - Teksten må være et JSON-objekt; en nyttelast der øverste nivå er en matrise, grupperes ikke.
@@ -391,7 +393,7 @@ Et varsel du selv legger til i et kriterium, starter også med **Løs varsel aut
 
 En gjenoppretting løser bare hendelsene og varslene til kriteriet som leser den: det der **Felt som signaliserer gjenoppretting** og **Verdi som betyr gjenopprettet** samsvarer med nyttelasten. Hendelsene og varslene til et annet kriterium for samme verdi forblir åpne, og de til et kriterium som lar feltene stå tomme, løses manuelt.
 
-**Maks. hendelser per forespørsel** begrenser uthentingen, ikke bare opprettelsen. Nøkler forbi taket er også usynlige for løsningen, så i en nyttelast med flere særskilte nøkler enn taket lukker ikke et varsel som melder `resolved` forbi taket, hendelsen sin.
+**Maks. hendelser per forespørsel** begrenser hvor mange verdier i én nyttelast som kan åpne en hendelse: de første som er aktive, i nyttelastens rekkefølge. En verdi teller én gang, uansett hvor mange elementer som har den. Verdier som er gjenopprettet, teller ikke, og hendelsene deres løses uansett hvor de står i nyttelasten. Er flere verdier aktive, åpnes ingenting nytt for resten, og kortet **Monitor-sammendrag** sier hvor mange de er.
 
 > [!NOTE]
 > En monitor med et kriterium som grupperer etter et felt i innholdet, evaluerer hver forespørsel den mottar, én om gangen og i den rekkefølgen de kom, så en bølge av varsler og gjenopprettinger åpner og løser hendelsen og varselet for hver verdi. Opptil 1 000 forespørsler, eller 16 MB av dem, venter på å bli evaluert; utover det hoppes de eldste ventende over, og kortet **Monitor-sammendrag** sier hvor mange. Det nevner også grensen som ble nådd, og en installasjon med egen hosting kan endre begge: se [Merknader om egen hosting](#merknader-om-egen-hosting). En monitor uten gruppering evaluerer bare den nyeste av forespørslene som venter på den.
@@ -431,7 +433,7 @@ For en monitor som andre systemer sender varslene sine til, bør ikke en hendels
 
 ## Publiser i Slack uten å tilkalle noen
 
-Et staging-miljø, eller et produkt der problemene kan vente, vil kanskje ha en forespørsel publisert i en chattekanal uten å tilkalle noen. Et varsel som ikke nevner noen vaktpolicy, gjør nettopp det: det publiseres i Slack, Microsoft Teams eller Mattermost via prosjektets arbeidsområderegler og starter ingen eskalering.
+Et staging-miljø, eller et produkt der problemene kan vente, vil kanskje ha en forespørsel publisert i en chattekanal uten å tilkalle noen. Et varsel som ikke nevner noen vaktpolicy, gjør nettopp det: det publiseres i Slack, Microsoft Teams, Mattermost eller Matrix via prosjektets arbeidsområderegler og starter ingen eskalering.
 
 :::steps
 1. Åpne kriteriet, og slå på **Når filtre samsvarer, opprett et varsel.** under **Handlinger**. La **Vaktpolicyer** for varselet stå tomt.
@@ -556,13 +558,13 @@ Headernavn og -verdier sammenlignes i sin helhet. Oppgi hele verdien, som `appli
 Klikk på **Bekreft abonnement** i kortet **Monitor-sammendrag** på monitorens **Oversikt**. Har det kommet nyere forespørsler, åpner du **Overvåkingslogger** og klikker på **Vis sammendrag** på raden til bekreftelsen. Med **Behold forespørselsinnhold** slått av beholder monitoren ingen forespørselstekst, og dermed heller ingen lenke: slå det på i monitorens **Innstillinger**, så vises den siste forespørselen igjen med lenken sin.
 :::
 
-:::details Avsenderen får en 500
+:::details Avsenderen får en 400
 Forespørselen sier `Content-Type: application/json`, men teksten er ikke et JSON-objekt eller en JSON-matrise. Send gyldig JSON, eller en annen innholdstype.
 :::
 
 ## Merknader om egen hosting
 
-En monitor som grupperer etter et felt i innholdet, holder hver forespørsel i Valkey til det er dens tur. På en installasjon med egen hosting begrenser tre innstillinger det. Med Docker Compose setter du dem i `config.env`; med Helm under `incomingRequests` i chartets verdier, som gir app- og worker-podene de samme:
+En monitor som grupperer etter et felt i innholdet, holder hver forespørsel i PostgreSQL til det er dens tur. På en installasjon med egen hosting begrenser tre innstillinger det. Med Docker Compose setter du dem i `config.env`; med Helm under `incomingRequests` i chartets verdier, som gir app- og worker-podene de samme:
 
 | Innstilling | Helm-verdi | Standard | Område | Hva den begrenser |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ En monitor som grupperer etter et felt i innholdet, holder hver forespørsel i V
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` til `512` | Megabytene med forespørsler én monitor lar vente. Utover det hoppes de eldste ventende over. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` til `1000` | Forespørslene én jobb evaluerer før monitorens jobb settes i kø igjen, bak hver jobb som allerede venter. |
 
-Øk de to første for avsendere som sender i kraftigere bølger, som en kjernesvitsj som går ned og utløser tusenvis av varsler på én gang, og senk den andre for en liten Valkey. Når forespørsler hoppes over, sier kortet **Monitor-sammendrag** hvilken grense som ble nådd. En verdi som ikke er et heltall innenfor området, brukes ikke: standarden brukes, og appen logger en melding som nevner innstillingen.
+Øk de to første for avsendere som sender i kraftigere bølger, som en kjernesvitsj som går ned og utløser tusenvis av varsler på én gang, og senk den andre for en liten database. Når forespørsler hoppes over, sier kortet **Monitor-sammendrag** hvilken grense som ble nådd. En verdi som ikke er et heltall innenfor området, brukes ikke: standarden brukes, og appen logger en melding som nevner innstillingen.
 
 ## Neste trinn
 

@@ -8,10 +8,14 @@ import {
   getSignInAttributionCookieValue,
   rememberAttributionForSignIn,
 } from "../../../../App/FeatureSet/Accounts/src/Utils/SignInAttribution";
-import Attribution, {
-  SignUpAttribution,
-} from "../../../Server/Utils/Attribution";
 import { SignInAttributionCookiePath } from "../../../Types/Marketing/Attribution";
+import { JSONObject } from "../../../Types/JSON";
+
+interface SignUpAttribution {
+  utm?: Record<string, string>;
+  clickIds?: Record<string, string>;
+  firstTouch?: Record<string, string>;
+}
 
 /*
  * Signing up with Google or Microsoft posts no form, so what the visitor
@@ -28,9 +32,21 @@ const readBack: () => SignUpAttribution | undefined = ():
   | undefined => {
   const value: string | null = getSignInAttributionCookieValue();
 
-  return Attribution.fromSignInCookie(
-    value ? decodeURIComponent(value) : undefined,
-  );
+  if (!value) {
+    return undefined;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(value));
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return undefined;
+    }
+
+    return parsed as JSONObject as SignUpAttribution;
+  } catch {
+    return undefined;
+  }
 };
 
 const cookieWrites: () => Array<string> = (): Array<string> => {

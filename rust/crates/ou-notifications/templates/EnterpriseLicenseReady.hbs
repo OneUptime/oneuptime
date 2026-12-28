@@ -1,0 +1,36 @@
+{{> Start this}}
+
+{{> Logo this}}
+
+{{!--
+  A new OneUptime Enterprise license, to each of its contacts at the
+  customer (ee/Server/LicenseServer/CustomerAccess, #13779): what it is,
+  and a link to their license page - the key, and how to apply it. Each
+  contact's link is their own, works for linkValidDays days, and is never
+  logged; the key itself is not in the email.
+--}}
+
+{{> EmailTitle title="Your OneUptime Enterprise license is ready" }}
+
+{{> InfoBlock plainInfo=(concat "Your OneUptime Enterprise license for " companyName " is ready. Open your license page to see your license key and how to apply it to your OneUptime installation.")}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Company:" plainText=companyName }}
+{{> DetailBoxField title="License:" plainText=licenseType }}
+{{> DetailBoxField title="Users:" plainText=userLimit }}
+{{> DetailBoxField title="Valid until:" plainText=expiresAt }}
+{{> DetailBoxEnd this }}
+
+{{> ButtonBlock buttonUrl=licensePageUrl buttonText="View Your License"}}
+
+{{> LinkBlock linkUrl=licensePageUrl linkLabel="Or copy and paste this link into your browser:"}}
+
+{{> InfoBlock plainInfo=(concat "The page has step-by-step instructions for Kubernetes, Docker Compose and installations without internet access. This link is yours alone and works for " linkValidDays " days: whoever has it can see your license key, so please do not forward it. For a new link, enter your email address at " requestLinkUrl ".")}}
+
+{{> InfoBlock plainInfo="Questions about your license? Reply to this email or write to sales@oneuptime.com."}}
+
+{{> InfoBlock plainInfo=recipientReason}}
+
+{{> Footer this }}
+
+{{> End this}}

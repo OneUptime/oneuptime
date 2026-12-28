@@ -1,0 +1,30 @@
+{{> Start this}}
+
+{{> Logo this}}
+{{> EmailTitle title=(concat "Announcement: " announcementTitle) }}
+
+{{#if showAnnouncementAt}}
+{{> InfoBlock plainInfo=(concat "A new announcement has been scheduled for: " statusPageName) }}
+{{else}}
+{{> InfoBlock plainInfo=(concat "A new announcement has been posted on: " statusPageName) }}
+{{/if}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title=announcementTitle text=announcementDescription }}
+{{#if showAnnouncementAt}}
+{{> DetailBoxField title="Shows From" text=showAnnouncementAt }}
+{{/if}}
+{{> DetailBoxEnd this }}
+
+{{#if announcementViewLink}}
+{{> ButtonBlock buttonUrl=announcementViewLink buttonText="View Announcement"}}
+
+{{> LinkBlock linkUrl=announcementViewLink linkLabel="You can also copy and paste this link:"}}
+{{/if}}
+
+{{> OwnerInfo this }}
+{{> UnsubscribeOwnerEmail this }}
+
+{{> Footer this }}
+
+{{> End this}}

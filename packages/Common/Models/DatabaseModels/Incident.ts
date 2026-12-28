@@ -1,3 +1,4 @@
+import AlertIncidentRule from "./AlertIncidentRule";
 import CephCluster from "./CephCluster";
 import StorageArray from "./StorageArray";
 import CloudResource from "./CloudResource";
@@ -38,8 +39,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -58,15 +57,6 @@ import ObjectID from "../../Types/ObjectID";
 import InvestigationNotStartedReason from "../../Types/AI/InvestigationNotStartedReason";
 import Permission from "../../Types/Permission";
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import { TelemetryQuery } from "../../Types/Telemetry/TelemetryQuery";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 
@@ -114,9 +104,12 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 })
 @CrudApiEndpoint(new Route("/incident"))
 @SlugifyColumn("title", "slug")
-@Entity({
-  name: "Incident",
-})
+/*
+ * The incidents whose owners are not yet told of their creation, by when
+ * they were created, as findCreatedNotificationsDue reads them: only those
+ * - the index stays a few pages however many incidents were told of before
+ * (#12215).
+ */
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -136,7 +129,35 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
     delete: true,
   },
 })
-@Index(["projectId", "currentIncidentStateId"]) // Active-incident counters on dashboard
+/*
+ * Partial covering index for active/state-filtered Incident COUNT(*) queries
+ * (SideMenu active badge, Home overview, Active Incidents single- and
+ * cross-project counts, Header bell counts, #11923), owned by
+ * OptimizeAlertAndIncidentCountIndexes1809351000000:
+ *   ("currentIncidentStateId", "projectId") INCLUDE ("isPrivate", "_id")
+ *   WHERE "deletedAt" IS NULL
+ * Leading with currentIncidentStateId lets both single-project IN (...) and
+ * multi-project OR / LEFT JOIN IncidentState counts seek strictly over the
+ * queried states instead of scanning historical resolved rows, while
+ * INCLUDE ("isPrivate", "_id") and WHERE "deletedAt" IS NULL enable
+ * index-only scans with zero heap fetches for both admins and non-admin
+ * members subject to IncidentPrivacyFilter. Replaces the non-partial
+ * ("projectId", "currentIncidentStateId") index. TypeORM's @Index decorator
+ * cannot express INCLUDE (...), so UNSYNCHRONIZED_INDEX keeps the schema
+ * builder from dropping it.
+ */
+/*
+ * Partial covering index for project-wide Incident COUNT(*) queries (All
+ * Incidents list capped and uncapped counts, /incident/count, #11923),
+ * owned by OptimizeAlertAndIncidentCountIndexes1809351000000:
+ *   ("projectId", "isPrivate") INCLUDE ("_id")
+ *   WHERE "deletedAt" IS NULL
+ * Enables index-only scans with zero heap fetches for both admins and
+ * non-admin members without indexing currentIncidentStateId (keeping state
+ * transitions HOT-update friendly), createdAt (preserving the
+ * ("projectId", "createdAt") list-page index plan), or _id as a key column
+ * (keeping primary-key lookups for PagedFind row hydration on Incident_pkey).
+ */
 /*
  * The Incidents list, newest first - the order every read of incidents takes
  * when it asks for none (DatabaseService.getReadSort): the page's ids are
@@ -145,26 +166,23 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * the ON DELETE CASCADE of a project, which is why the column has no bare
  * index of its own.
  */
-@Index(["projectId", "createdAt"])
 // The Postmortems list: its status chips and the count of each status.
-@Index(["projectId", "postmortemStatusId"])
+/*
+ * Alert incident rule coalescing: find an open incident previously declared
+ * by the same rule with the same grouping key so related alerts attach to it
+ * instead of opening duplicate incidents.
+ */
 /*
  * The incidents an investigation rule makes OneUptime AI wait on: a handful
  * at any moment, so the index holds only them, and the rule-wait job's
  * "wait ended" read (aiInvestigationWaitUntil <= now) implies its predicate.
  */
-@Index(["aiInvestigationWaitUntil"], {
-  where: '"aiInvestigationWaitUntil" IS NOT NULL AND "deletedAt" IS NULL',
-})
 /*
  * The incidents a grouping rule holds back until enough matching incidents
  * are ongoing to open an episode (issue #5374), newest first by group: what
  * the grouping engine reads when the next incident of the group arrives.
  * Only incidents that waited are in it.
  */
-@Index(["groupingWaitKey", "createdAt"], {
-  where: '"groupingWaitKey" IS NOT NULL AND "deletedAt" IS NULL',
-})
 /*
  * The incidents whose owners' "Incident Created" notification is held for
  * their owners (CreatedNotificationHold): the few being created at any
@@ -172,9 +190,6 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * hold nobody let go (createdNotificationHeldAt <= then) implies its
  * predicate.
  */
-@Index(["createdNotificationHeldAt"], {
-  where: '"createdNotificationHeldAt" IS NOT NULL AND "deletedAt" IS NULL',
-})
 export default class Incident extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -204,18 +219,6 @@ export default class Incident extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -253,11 +256,6 @@ export default class Incident extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -288,7 +286,6 @@ export default class Incident extends BaseModel {
       Permission.EditProjectIncident,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.LongText,
@@ -296,11 +293,6 @@ export default class Incident extends BaseModel {
     title: "Title",
     description: "Title of this incident",
     example: "Database connection failure in production",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public title?: string = undefined;
 
@@ -341,10 +333,6 @@ export default class Incident extends BaseModel {
     example:
       "Our engineering team is investigating database connectivity issues affecting the main production cluster.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -375,7 +363,6 @@ export default class Incident extends BaseModel {
       Permission.EditProjectIncident,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Date,
@@ -383,13 +370,6 @@ export default class Incident extends BaseModel {
     description: "Date and time when this incident was declared.",
     isDefaultValueColumn: true,
     example: "2024-01-15T09:30:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-    default: () => {
-      return "now()";
-    },
   })
   public declaredAt?: Date = undefined;
 
@@ -421,17 +401,12 @@ export default class Incident extends BaseModel {
       Permission.EditProjectIncident,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Date,
     title: "Impact Started At",
     description:
       "When customer impact actually began. Left blank until someone records it - never inferred, because a guessed value is worse than no value.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public impactStartedAt?: Date = undefined;
 
@@ -462,13 +437,8 @@ export default class Incident extends BaseModel {
       "When an on-call policy or a direct page first notified someone about this incident. Empty until someone is paged. Set by OneUptime.",
     example: "2024-01-15T09:32:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstPagedAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -491,12 +461,6 @@ export default class Incident extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     example: "database-connection-failure-in-production",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -529,18 +493,6 @@ export default class Incident extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -569,11 +521,6 @@ export default class Incident extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -612,23 +559,6 @@ export default class Incident extends BaseModel {
     title: "Monitors",
     description: "List of monitors affected by this incident",
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitors?: Array<Monitor> = undefined; // monitors affected by this incident.
 
   @ColumnAccessControl({
@@ -665,23 +595,6 @@ export default class Incident extends BaseModel {
     modelType: Host,
     title: "Hosts",
     description: "List of hosts affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return Host;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentHost",
-    inverseJoinColumn: {
-      name: "hostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public hosts?: Array<Host> = undefined; // hosts affected by this incident.
 
@@ -729,23 +642,6 @@ export default class Incident extends BaseModel {
     title: "Network Devices",
     description: "List of network devices affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return NetworkDevice;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentNetworkDevice",
-    inverseJoinColumn: {
-      name: "networkDeviceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public networkDevices?: Array<NetworkDevice> = undefined;
 
   @ColumnAccessControl({
@@ -782,23 +678,6 @@ export default class Incident extends BaseModel {
     modelType: KubernetesCluster,
     title: "Kubernetes Clusters",
     description: "List of Kubernetes clusters affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return KubernetesCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentKubernetesCluster",
-    inverseJoinColumn: {
-      name: "kubernetesClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public kubernetesClusters?: Array<KubernetesCluster> = undefined;
 
@@ -838,23 +717,6 @@ export default class Incident extends BaseModel {
     description:
       "List of Kubernetes resources (pods, deployments, nodes, etc.) affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return KubernetesResource;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentKubernetesResource",
-    inverseJoinColumn: {
-      name: "kubernetesResourceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public kubernetesResources?: Array<KubernetesResource> = undefined;
 
   @ColumnAccessControl({
@@ -891,23 +753,6 @@ export default class Incident extends BaseModel {
     modelType: KubernetesContainer,
     title: "Kubernetes Containers",
     description: "List of Kubernetes containers affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return KubernetesContainer;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentKubernetesContainer",
-    inverseJoinColumn: {
-      name: "kubernetesContainerId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public kubernetesContainers?: Array<KubernetesContainer> = undefined;
 
@@ -946,23 +791,6 @@ export default class Incident extends BaseModel {
     title: "Docker Hosts",
     description: "List of Docker hosts affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return DockerHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentDockerHost",
-    inverseJoinColumn: {
-      name: "dockerHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public dockerHosts?: Array<DockerHost> = undefined;
 
   @ColumnAccessControl({
@@ -999,23 +827,6 @@ export default class Incident extends BaseModel {
     modelType: PodmanHost,
     title: "Podman Hosts",
     description: "List of Podman hosts affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return PodmanHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentPodmanHost",
-    inverseJoinColumn: {
-      name: "podmanHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public podmanHosts?: Array<PodmanHost> = undefined;
 
@@ -1054,23 +865,6 @@ export default class Incident extends BaseModel {
     title: "Proxmox Clusters",
     description: "List of Proxmox clusters affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return ProxmoxCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentProxmoxCluster",
-    inverseJoinColumn: {
-      name: "proxmoxClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public proxmoxClusters?: Array<ProxmoxCluster> = undefined;
 
   @ColumnAccessControl({
@@ -1107,23 +901,6 @@ export default class Incident extends BaseModel {
     modelType: XcpNgPool,
     title: "XCP-ng Pools",
     description: "List of XCP-ng pools affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return XcpNgPool;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentXcpNgPool",
-    inverseJoinColumn: {
-      name: "xcpNgPoolId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public xcpNgPools?: Array<XcpNgPool> = undefined;
 
@@ -1162,23 +939,6 @@ export default class Incident extends BaseModel {
     title: "OpenStack Clouds",
     description: "List of OpenStack clouds affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return OpenStackCloud;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOpenStackCloud",
-    inverseJoinColumn: {
-      name: "openStackCloudId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public openStackClouds?: Array<OpenStackCloud> = undefined;
 
   @ColumnAccessControl({
@@ -1215,23 +975,6 @@ export default class Incident extends BaseModel {
     modelType: VMwareVCenter,
     title: "vCenters",
     description: "List of vCenters affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return VMwareVCenter;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentVMwareVCenter",
-    inverseJoinColumn: {
-      name: "vmwareVCenterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public vmwareVCenters?: Array<VMwareVCenter> = undefined;
 
@@ -1270,23 +1013,6 @@ export default class Incident extends BaseModel {
     title: "IoT Fleets",
     description: "List of IoT fleets affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return IoTFleet;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentIoTFleet",
-    inverseJoinColumn: {
-      name: "iotFleetId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public iotFleets?: Array<IoTFleet> = undefined;
 
   @ColumnAccessControl({
@@ -1323,23 +1049,6 @@ export default class Incident extends BaseModel {
     modelType: DockerSwarmCluster,
     title: "Docker Swarm Clusters",
     description: "List of Docker Swarm clusters affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return DockerSwarmCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentDockerSwarmCluster",
-    inverseJoinColumn: {
-      name: "dockerSwarmClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public dockerSwarmClusters?: Array<DockerSwarmCluster> = undefined;
 
@@ -1378,23 +1087,6 @@ export default class Incident extends BaseModel {
     title: "Ceph Clusters",
     description: "List of Ceph clusters affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return CephCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentCephCluster",
-    inverseJoinColumn: {
-      name: "cephClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public cephClusters?: Array<CephCluster> = undefined;
 
   @ColumnAccessControl({
@@ -1431,23 +1123,6 @@ export default class Incident extends BaseModel {
     modelType: StorageArray,
     title: "Storage Arrays",
     description: "List of storage arrays affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return StorageArray;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentStorageArray",
-    inverseJoinColumn: {
-      name: "storageArrayId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public storageArrays?: Array<StorageArray> = undefined;
 
@@ -1486,23 +1161,6 @@ export default class Incident extends BaseModel {
     title: "Cloud Resources",
     description: "List of cloud resources affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return CloudResource;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentCloudResource",
-    inverseJoinColumn: {
-      name: "cloudResourceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public cloudResources?: Array<CloudResource> = undefined;
 
   @ColumnAccessControl({
@@ -1539,23 +1197,6 @@ export default class Incident extends BaseModel {
     modelType: DatabaseServer,
     title: "Databases",
     description: "List of databases affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return DatabaseServer;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentDatabaseServer",
-    inverseJoinColumn: {
-      name: "databaseServerId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public databaseServers?: Array<DatabaseServer> = undefined;
 
@@ -1595,23 +1236,6 @@ export default class Incident extends BaseModel {
     description:
       "List of Docker resources (containers, images, networks, volumes) affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return DockerResource;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentDockerResource",
-    inverseJoinColumn: {
-      name: "dockerResourceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public dockerResources?: Array<DockerResource> = undefined;
 
   @ColumnAccessControl({
@@ -1650,23 +1274,6 @@ export default class Incident extends BaseModel {
     description:
       "List of Podman resources (containers, images, networks, volumes) affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return PodmanResource;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentPodmanResource",
-    inverseJoinColumn: {
-      name: "podmanResourceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public podmanResources?: Array<PodmanResource> = undefined;
 
   @ColumnAccessControl({
@@ -1703,23 +1310,6 @@ export default class Incident extends BaseModel {
     modelType: Service,
     title: "Services",
     description: "List of services affected by this incident.",
-  })
-  @ManyToMany(
-    () => {
-      return Service;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentService",
-    inverseJoinColumn: {
-      name: "serviceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public services?: Array<Service> = undefined;
 
@@ -1769,23 +1359,6 @@ export default class Incident extends BaseModel {
     description:
       "List of Service Level Objectives (SLOs) affected by this incident.",
   })
-  @ManyToMany(
-    () => {
-      return ServiceLevelObjective;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentServiceLevelObjective",
-    inverseJoinColumn: {
-      name: "serviceLevelObjectiveId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public serviceLevelObjectives?: Array<ServiceLevelObjective> = undefined;
 
   @ColumnAccessControl({
@@ -1824,23 +1397,6 @@ export default class Incident extends BaseModel {
     description: "List of on-call policies affected by this incident.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-  })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined; // on-call duty policies affected by this incident.
 
   @ColumnAccessControl({
@@ -1878,23 +1434,6 @@ export default class Incident extends BaseModel {
     title: "Labels",
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 
@@ -1944,17 +1483,6 @@ export default class Incident extends BaseModel {
     description:
       "Current state of this incident. Is the incident acknowledged? or resolved?. This is related to Incident State",
   })
-  @ManyToOne(
-    () => {
-      return IncidentState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "currentIncidentStateId" })
   public currentIncidentState?: IncidentState = undefined;
 
   @ColumnAccessControl({
@@ -1985,7 +1513,6 @@ export default class Incident extends BaseModel {
       Permission.EditProjectIncident,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     isDefaultValueColumn: true,
@@ -1995,11 +1522,6 @@ export default class Incident extends BaseModel {
     description: "Current Incident State ID",
     example: "d4e5f6a7-b8c9-0123-defg-456789012345",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public currentIncidentStateId?: ObjectID = undefined;
 
@@ -2039,17 +1561,6 @@ export default class Incident extends BaseModel {
     description:
       "How severe is this incident. Is it critical? or a minor incident?. This is related to Incident Severity.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentSeverityId" })
   public incidentSeverity?: IncidentSeverity = undefined;
 
   @ColumnAccessControl({
@@ -2080,18 +1591,12 @@ export default class Incident extends BaseModel {
       Permission.EditProjectIncident,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Incident Severity ID",
     description: "Incident Severity ID",
     example: "e5f6a7b8-c9d0-1234-efgh-567890123456",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentSeverityId?: ObjectID = undefined;
 
@@ -2131,17 +1636,6 @@ export default class Incident extends BaseModel {
     description:
       "Relation to Monitor Status Object. All monitors connected to this incident will be changed to this status when the incident is created.",
   })
-  @ManyToOne(
-    () => {
-      return MonitorStatus;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "changeMonitorStatusToId" })
   public changeMonitorStatusTo?: MonitorStatus = undefined;
 
   @ColumnAccessControl({
@@ -2172,18 +1666,12 @@ export default class Incident extends BaseModel {
       Permission.EditProjectIncident,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Change Monitor Status To ID",
     description:
       "Relation to Monitor Status Object ID. All monitors connected to this incident will be changed to this status when the incident is created.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public changeMonitorStatusToId?: ObjectID = undefined;
 
@@ -2236,11 +1724,6 @@ export default class Incident extends BaseModel {
     defaultValue: true,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public pauseMonitoring?: boolean = undefined;
 
   /*
@@ -2285,11 +1768,6 @@ export default class Incident extends BaseModel {
       "Status of notification sent to subscribers about this incident",
     defaultValue: StatusPageSubscriberNotificationStatus.Pending,
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    default: StatusPageSubscriberNotificationStatus.Pending,
-  })
   public subscriberNotificationStatusOnIncidentCreated?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -2322,10 +1800,6 @@ export default class Incident extends BaseModel {
       "Status message for subscriber notifications - includes success messages, failure reasons, or skip reasons",
     required: false,
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public subscriberNotificationStatusMessage?: string = undefined;
 
   /*
@@ -2352,10 +1826,6 @@ export default class Incident extends BaseModel {
     title: "Subscriber Notification Claimed At on Incident Created",
     description:
       "When a subscriber notification job last started sending the notification that this incident was created.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public subscriberNotificationClaimedAtOnIncidentCreated?: Date = undefined;
 
@@ -2398,11 +1868,6 @@ export default class Incident extends BaseModel {
       "Status of notification sent to subscribers about this incident postmortem",
     defaultValue: StatusPageSubscriberNotificationStatus.Pending,
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    default: StatusPageSubscriberNotificationStatus.Pending,
-  })
   public subscriberNotificationStatusOnPostmortemPublished?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -2435,10 +1900,6 @@ export default class Incident extends BaseModel {
       "Status message for subscriber notifications on postmortem published - includes success messages, failure reasons, or skip reasons",
     required: false,
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public subscriberNotificationStatusMessageOnPostmortemPublished?: string =
     undefined;
 
@@ -2466,10 +1927,6 @@ export default class Incident extends BaseModel {
     title: "Subscriber Notification Claimed At on Postmortem Published",
     description:
       "When a subscriber notification job last started sending the notification about this incident's postmortem.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public subscriberNotificationClaimedAtOnPostmortemPublished?: Date =
     undefined;
@@ -2501,10 +1958,6 @@ export default class Incident extends BaseModel {
     title: "Should subscribers be notified?",
     description: "Should subscribers be notified about this incident?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public shouldStatusPageSubscribersBeNotifiedOnIncidentCreated?: boolean =
     undefined;
@@ -2546,10 +1999,6 @@ export default class Incident extends BaseModel {
       "The incident's custom field values, keyed by each incident custom field's name. When a user or an API key creates or updates an incident, each value it sets or changes must fit its field - a number for a Number field, true or false for a Boolean, one of the options for a Dropdown, and so on - or the request is refused. Values left as they were, keys that are not the name of a field and empty values are not checked. Required on Create is not enforced here: it applies to the dashboard's Declare Incident form only.",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public customFields?: JSONObject = undefined;
 
   @ColumnAccessControl({ create: [], read: [], update: [] })
@@ -2560,7 +2009,6 @@ export default class Incident extends BaseModel {
     description:
       "Internal: the reason automatic AI investigation did not start when this record was created.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public aiInvestigationDecision?: InvestigationNotStartedReason = undefined;
 
   /*
@@ -2579,7 +2027,6 @@ export default class Incident extends BaseModel {
     description:
       "Internal: while an investigation rule makes OneUptime AI wait before it investigates this record, when the wait ends.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public aiInvestigationWaitUntil?: Date = undefined;
 
   /*
@@ -2597,11 +2044,6 @@ export default class Incident extends BaseModel {
     description:
       "Internal: while a grouping rule waits for more matching incidents before it opens an episode, the rule and group this incident waits in.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public groupingWaitKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -2618,7 +2060,6 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -2628,11 +2069,6 @@ export default class Incident extends BaseModel {
     title: "Are Owners Notified Of Resource Creation?",
     description: "Are owners notified of when this resource is created?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotifiedOfResourceCreation?: boolean = undefined;
 
@@ -2656,8 +2092,30 @@ export default class Incident extends BaseModel {
     description:
       "Internal: while the owners' Incident Created notification waits for every owner the incident's create adds, when it started waiting.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public createdNotificationHeldAt?: Date = undefined;
+
+  /*
+   * When the incident's create started its on-call policies (#12323): set
+   * once, by the step that pages them, in the write that claims them, before
+   * any of them runs. A later run of its create's steps - the follow-up job
+   * taking over from a server that stopped part-way (RecordCreatedFollowUp)
+   * - finds it set, and pages only the policies no execution log for the
+   * incident names yet: none runs twice for it. Null until then, for incidents
+   * with no on-call policy to run, and for every incident from before it.
+   * Written by that step and nobody else - computed: no caller's create is
+   * refused for it.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "On-Call Policies Started At",
+    description:
+      "Internal: when the incident's create started its on-call policies, so that no later run of its create's steps runs one of them again.",
+  })
+  public onCallPoliciesStartedAt?: Date = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -2693,10 +2151,6 @@ export default class Incident extends BaseModel {
     isDefaultValueColumn: false,
     title: "Root Cause",
     description: "What is the root cause of this incident?",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public rootCause?: string = undefined;
 
@@ -2736,10 +2190,6 @@ export default class Incident extends BaseModel {
     description: "Document the postmortem summary for this incident.",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-  })
   public postmortemNote?: string = undefined;
 
   @ColumnAccessControl({
@@ -2777,10 +2227,6 @@ export default class Incident extends BaseModel {
       "Should the postmortem note and attachments be visible on the status page once published?",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public showPostmortemOnStatusPage?: boolean = undefined;
 
@@ -2820,10 +2266,6 @@ export default class Incident extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public notifySubscribersOnPostmortemPublished?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2860,10 +2302,6 @@ export default class Incident extends BaseModel {
     description:
       "Timestamp that will be shown alongside the published postmortem on the status page.",
     required: false,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public postmortemPostedAt?: Date = undefined;
 
@@ -2902,20 +2340,6 @@ export default class Incident extends BaseModel {
     description:
       "Files that accompany the postmortem note and can be shared publicly when enabled.",
     required: false,
-  })
-  @ManyToMany(() => {
-    return File;
-  })
-  @JoinTable({
-    name: "IncidentPostmortemAttachmentFile",
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
-    inverseJoinColumn: {
-      name: "fileId",
-      referencedColumnName: "_id",
-    },
   })
   public postmortemAttachments?: Array<File> = undefined;
 
@@ -2964,17 +2388,6 @@ export default class Incident extends BaseModel {
     description:
       "How far the incident's postmortem has come: Not Started, Draft, Completed or another of the project's postmortem statuses.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentPostmortemStatus;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "postmortemStatusId" })
   public postmortemStatus?: IncidentPostmortemStatus = undefined;
 
   @ColumnAccessControl({
@@ -3005,7 +2418,6 @@ export default class Incident extends BaseModel {
       Permission.EditProjectIncident,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -3015,11 +2427,6 @@ export default class Incident extends BaseModel {
       "ID of the incident's postmortem status. Left out on create, the postmortem starts in the project's not started status - or its draft status when the incident is created with a postmortem note, its completed status when that note is published on a status page.",
     example: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public postmortemStatusId?: ObjectID = undefined;
 
@@ -3043,11 +2450,6 @@ export default class Incident extends BaseModel {
     type: TableColumnType.JSON,
     computed: true,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
-  })
   public createdStateLog?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -3064,7 +2466,6 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.LongText,
     required: false,
@@ -3072,10 +2473,6 @@ export default class Incident extends BaseModel {
     title: "Created Criteria ID",
     description:
       "If this incident was created by a Probe, this is the ID of the criteria that created it.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public createdCriteriaId?: string = undefined;
 
@@ -3093,7 +2490,6 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.LongText,
     required: false,
@@ -3101,10 +2497,6 @@ export default class Incident extends BaseModel {
     title: "Created Incident Template ID",
     description:
       "If this incident was created by a Probe, this is the ID of the incident template that was used for creation.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public createdIncidentTemplateId?: string = undefined;
 
@@ -3122,7 +2514,6 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.LongText,
     required: false,
@@ -3130,10 +2521,6 @@ export default class Incident extends BaseModel {
     title: "Series Fingerprint",
     description:
       "For metric monitors with per-series alerting (e.g. grouped by host.name), this is a stable hash of the series label values so one incident is created per affected series.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public seriesFingerprint?: string = undefined;
 
@@ -3159,11 +2546,38 @@ export default class Incident extends BaseModel {
     description:
       "Attribute key/value pairs that identify the affected series (e.g. {host.name: prod-db-01}) when this incident was created from a per-series metric breach.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public seriesLabels?: JSONObject = undefined;
+
+  /*
+   * The series this incident stands for, when it stands for many: those an
+   * evaluation found breaching past the incidents it opens for a criteria at
+   * once (MonitorSeriesRollup, #12327). Each of them counts as having this
+   * incident open, and the incident resolves once none of them breaches.
+   * Written by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    isDefaultValueColumn: false,
+    title: "Rolled Up Series Fingerprints",
+    description:
+      "When this incident stands for many series of a grouped monitor - those an evaluation found breaching past the incidents it opens for a criteria at once - the fingerprints of those series. It resolves once none of them breaches.",
+  })
+  public rolledUpSeriesFingerprints?: Array<string> = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -3187,10 +2601,6 @@ export default class Incident extends BaseModel {
     title: "Monitor Summary",
     description:
       "The monitor summary captured at the moment this incident was created - the same card the monitor page shows, frozen so it survives the monitor log being aged out.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public monitorSummary?: JSONObject = undefined;
 
@@ -3224,10 +2634,6 @@ export default class Incident extends BaseModel {
     description:
       "Why the monitor opened this incident: the criteria and filters that matched, what the check found, and a redacted excerpt of the response.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public evaluationDetails?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -3252,18 +2658,6 @@ export default class Incident extends BaseModel {
     description:
       "If this incident was created by a Probe, this is the probe that created it.",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByProbeId" })
   public createdByProbe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -3280,7 +2674,6 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -3288,11 +2681,6 @@ export default class Incident extends BaseModel {
     title: "Created By Probe ID",
     description:
       "If this incident was created by a Probe, this is the ID of the probe that created it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByProbeId?: ObjectID = undefined;
 
@@ -3317,10 +2705,6 @@ export default class Incident extends BaseModel {
     description:
       "Is this incident created by OneUptime Probe or Workers automatically (and not created manually by a user)?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isCreatedAutomatically?: boolean = undefined;
 
@@ -3357,10 +2741,6 @@ export default class Incident extends BaseModel {
     description:
       "Whether this incident is holding its monitors - keeping them in its monitor status, or their monitoring paused - so that resolving it gives them back: their monitoring resumes and their status returns to operational. True from when the incident is declared open, or from when an edit while it is open puts its monitors in its monitor status. False for an incident declared already resolved, which never held them, and once a resolve has given them back. Empty for incidents from before it was recorded, which give their monitors back when they are resolved. Set by OneUptime; it cannot be written.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-  })
   public holdsMonitors?: boolean = undefined;
 
   /*
@@ -3385,7 +2765,6 @@ export default class Incident extends BaseModel {
     update: [],
   })
   // The Workers job finds the drafts that wait by it.
-  @Index()
   @TableColumn({
     isDefaultValueColumn: false,
     required: false,
@@ -3394,10 +2773,6 @@ export default class Incident extends BaseModel {
     title: "Postmortem Draft Waiting Since",
     description:
       "When the automatic postmortem draft started waiting for the transcript of the incident's call, so that the draft reads what was said on it: set when the incident resolves while a call's transcript is still on its way, and cleared once the draft is written. Empty the rest of the time. Set by OneUptime; it cannot be written.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public postmortemDraftWaitingSince?: Date = undefined;
 
@@ -3436,10 +2811,6 @@ export default class Incident extends BaseModel {
     description:
       "Notes on how to remediate this incident. This is in markdown.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public remediationNotes?: string = undefined;
 
   @ColumnAccessControl({
@@ -3477,10 +2848,6 @@ export default class Incident extends BaseModel {
     title: "Telemetry Query",
     description: "Telemetry query for this incident",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public telemetryQuery?: TelemetryQuery = undefined;
 
   @ColumnAccessControl({
@@ -3497,7 +2864,6 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: false,
     required: false,
@@ -3506,10 +2872,6 @@ export default class Incident extends BaseModel {
     description: "Incident Number",
     computed: true,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public incidentNumber?: number = undefined;
 
@@ -3536,11 +2898,6 @@ export default class Incident extends BaseModel {
     computed: true,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public incidentNumberWithPrefix?: string = undefined;
 
   @ColumnAccessControl({
@@ -3554,10 +2911,6 @@ export default class Incident extends BaseModel {
     type: TableColumnType.JSON,
     title: "Post Updates To Workspace Channel Name",
     description: "Post Updates To Workspace Channel Name",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public postUpdatesToWorkspaceChannels?: Array<NotificationRuleWorkspaceChannel> =
     undefined;
@@ -3596,11 +2949,6 @@ export default class Incident extends BaseModel {
     title: "Should be visible on status page?",
     description: "Should this incident be visible on the status page?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: true,
   })
   public isVisibleOnStatusPage?: boolean = undefined;
 
@@ -3660,23 +3008,6 @@ export default class Incident extends BaseModel {
     title: "Status Pages",
     description:
       "Limit this incident to these status pages. When set, the incident is shown on, and notifies the subscribers of, only these pages among the status pages that list its monitors. Leave empty to reach every status page that lists its monitors.",
-  })
-  @ManyToMany(
-    () => {
-      return StatusPage;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentStatusPage",
-    inverseJoinColumn: {
-      name: "statusPageId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentId",
-      referencedColumnName: "_id",
-    },
   })
   public statusPages?: Array<StatusPage> = undefined;
 
@@ -3739,11 +3070,6 @@ export default class Incident extends BaseModel {
       "Whether this incident is limited to the status pages in Status Pages. Derived from Status Pages; any value sent for it is ignored.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isScopedToStatusPages?: boolean = undefined;
 
   /*
@@ -3795,10 +3121,6 @@ export default class Incident extends BaseModel {
     description:
       "IDs of the status pages whose subscribers were sent the notification that this incident was created.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public statusPagesNotifiedOnCreation?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -3829,7 +3151,6 @@ export default class Incident extends BaseModel {
       Permission.EditProjectIncident,
     ],
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: true,
     type: TableColumnType.Boolean,
@@ -3838,11 +3159,6 @@ export default class Incident extends BaseModel {
       "If true, this incident is only visible to its owners (users in 'owner users' and members of 'owner teams'), Project Admins, and Project Owners. Private incidents are hidden from status pages.",
     defaultValue: false,
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-    nullable: true,
   })
   public isPrivate?: boolean = undefined;
 
@@ -3882,11 +3198,6 @@ export default class Incident extends BaseModel {
       "Should reminder notifications be sent to owners while this incident is still open? Reminders are sent based on the reminder rules configured for this project.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: true,
-  })
   public enableReminders?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -3903,18 +3214,14 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
     title: "Next Reminder Notification At",
     description:
       "When will the next reminder notification be sent to owners of this incident? This is set automatically based on the reminder rules configured for this project.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextReminderNotificationAt?: Date = undefined;
 
@@ -3933,16 +3240,13 @@ export default class Incident extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     isDefaultValueColumn: false,
     title: "Reminder Notifications Sent Count",
     description:
       "How many reminder notifications have been sent to owners of this incident so far.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public reminderNotificationSentCount?: number = undefined;
 
@@ -3981,18 +3285,6 @@ export default class Incident extends BaseModel {
     description:
       "The latest Incident Episode this incident is a member of. Read-only: set by OneUptime when the incident is added to or removed from an episode's members (Incident Episode Member).",
   })
-  @ManyToOne(
-    () => {
-      return IncidentEpisode;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentEpisodeId" })
   public incidentEpisode?: IncidentEpisode = undefined;
 
   // Read-only, like the relation above: see there.
@@ -4010,7 +3302,6 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -4018,10 +3309,143 @@ export default class Incident extends BaseModel {
     description:
       "ID of the latest Incident Episode this incident is a member of. Read-only: set by OneUptime when the incident is added to or removed from an episode's members (Incident Episode Member).",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public incidentEpisodeId?: ObjectID = undefined;
+
+  /*
+   * Denormalized count of alerts currently linked to this incident via
+   * IncidentAlert rows. Maintained by IncidentAlertService whenever a link
+   * is created or removed (or when a linked alert is deleted).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    type: TableColumnType.Number,
+    required: true,
+    isDefaultValueColumn: true,
+    computed: true,
+    /*
+     * Read on the incident itself (its page, the incidents list), as its
+     * other counts are: no relation's label (RelationReadsNoWiderThanTheColumn).
+     */
+    title: "Linked Alert Count",
+    description: "Number of alerts currently linked to this incident.",
+    defaultValue: 0,
+  })
+  public linkedAlertCount?: number = undefined;
+
+  /*
+   * The alert incident rule that automatically declared this incident, when
+   * declared by AlertIncidentRuleEngineService. Used to coalesce subsequent
+   * matching alerts into this open incident when grouping is enabled on the
+   * rule. Read-only: set by OneUptime alone.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "alertIncidentRuleId",
+    type: TableColumnType.Entity,
+    modelType: AlertIncidentRule,
+    title: "Alert Incident Rule",
+    description:
+      "The alert incident rule that automatically declared this incident, if any. Read-only.",
+  })
+  public alertIncidentRule?: AlertIncidentRule = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    computed: true,
+    title: "Alert Incident Rule ID",
+    description:
+      "ID of the alert incident rule that automatically declared this incident, if any. Read-only.",
+  })
+  public alertIncidentRuleId?: ObjectID = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.LongText,
+    required: false,
+    computed: true,
+    title: "Alert Incident Grouping Key",
+    description:
+      "Grouping key computed by the alert incident rule when this incident was declared, used to attach subsequent related alerts to this open incident. Read-only.",
+  })
+  public alertIncidentGroupingKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    title: "Last Alert Linked At",
+    description:
+      "When an alert was most recently linked to this incident. Used for grouping time windows on alert incident rules. Read-only.",
+  })
+  public lastAlertLinkedAt?: Date = undefined;
 }

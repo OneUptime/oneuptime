@@ -31,6 +31,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import NetworkLinkDetailPanel from "./NetworkLinkDetailPanel";
 import { edgeKeyForEdge } from "./NetworkTopologyMeta";
@@ -74,16 +75,20 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
-import { JSONArray, JSONObject } from "Common/Types/JSON";
+import { JSONObject } from "Common/Types/JSON";
 import {
   TopologyLinkRuleWarning,
   TopologyLinkRuleWarningSite,
   describeSiteListToggle,
   describeWarningSite,
   hiddenSiteCount,
-  parseLinkRuleWarnings,
 } from "./LinkRuleWarningUtil";
-import NetworkTopology, {
+import {
+  EMPTY_TOPOLOGY,
+  TopologyViewData,
+  parseTopologyResponse,
+} from "./TopologyResponse";
+import {
   NetworkTopologyEdge,
   NetworkTopologyNode,
 } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
@@ -118,10 +123,10 @@ import ErrorSentence, {
  * + graph + node/link detail panels. Rendered from two entry points — the
  * Network Devices section (the network engineer's home) and the Topology
  * page's Network tab (the unified maps hub) — so the fetch/render logic
- * lives here once. The topology endpoint is polled every 60 seconds;
- * background refreshes swap data in place without a loader, and the
- * graph's internal pan/zoom state keeps the viewport where the user left
- * it.
+ * lives here once. The topology endpoint is polled every 60 seconds while
+ * the tab is shown; background refreshes swap data in place without a
+ * loader, and the graph's internal pan/zoom state keeps the viewport where
+ * the user left it.
  */
 
 export interface ComponentProps {
@@ -152,91 +157,10 @@ export interface ComponentProps {
   onNodeCountChange?: ((nodeCount: number) => void) | undefined;
 }
 
-/*
- * NetworkTopology plus the endpoint-loss indicators the topology endpoint
- * reports alongside the graph.
- */
-interface TopologyViewData extends NetworkTopology {
-  endpointsTruncated?: boolean | undefined;
-  droppedEndpointCount?: number | undefined;
-  // Nodes the project has hidden; drives the "N hidden — show them" note.
-  suppressedNodeCount?: number | undefined;
-  /*
-   * Link rules with something to explain, at most one line each: a rule that
-   * drew nothing at all, or a site-scoped one that drew in some sites and
-   * could not in others. Not "rules that resolved to nothing" — a site-scoped
-   * rule can draw thirteen sites' uplinks and still owe an account of the
-   * fourteenth.
-   */
-  linkRuleWarnings?: Array<TopologyLinkRuleWarning> | undefined;
-}
-
-const EMPTY_TOPOLOGY: TopologyViewData = { nodes: [], edges: [] };
-
 const REFRESH_INTERVAL_MS: number = 60 * 1000;
 
 // Sentinel for the VLAN filter's default "show everything" option.
 const ALL_VLANS: string = "all";
-
-// Narrow an untyped API payload into a NetworkTopology, dropping malformed rows.
-const parseTopologyResponse: (
-  data: JSONObject | undefined,
-) => TopologyViewData = (data: JSONObject | undefined): TopologyViewData => {
-  const rawNodes: JSONArray = Array.isArray(data?.["nodes"])
-    ? (data!["nodes"] as JSONArray)
-    : [];
-  const rawEdges: JSONArray = Array.isArray(data?.["edges"])
-    ? (data!["edges"] as JSONArray)
-    : [];
-
-  const nodes: Array<NetworkTopologyNode> = rawNodes
-    .map((row: unknown): NetworkTopologyNode | null => {
-      const node: JSONObject = (row || {}) as JSONObject;
-      if (!node["id"]) {
-        return null;
-      }
-      return node as unknown as NetworkTopologyNode;
-    })
-    .filter((n: NetworkTopologyNode | null): n is NetworkTopologyNode => {
-      return n !== null;
-    });
-
-  const edges: Array<NetworkTopologyEdge> = rawEdges
-    .map((row: unknown): NetworkTopologyEdge | null => {
-      const edge: JSONObject = (row || {}) as JSONObject;
-      if (!edge["fromNodeId"] || !edge["toNodeId"]) {
-        return null;
-      }
-      return edge as unknown as NetworkTopologyEdge;
-    })
-    .filter((e: NetworkTopologyEdge | null): e is NetworkTopologyEdge => {
-      return e !== null;
-    });
-
-  const droppedEndpointCountRaw: unknown = data?.["droppedEndpointCount"];
-  const suppressedNodeCountRaw: unknown = data?.["suppressedNodeCount"];
-
-  const linkRuleWarnings: Array<TopologyLinkRuleWarning> =
-    parseLinkRuleWarnings(data?.["linkRuleWarnings"]);
-
-  return {
-    nodes,
-    edges,
-    isTruncated: Boolean(data?.["isTruncated"]),
-    endpointsTruncated: Boolean(data?.["endpointsTruncated"]),
-    droppedEndpointCount:
-      typeof droppedEndpointCountRaw === "number" &&
-      Number.isFinite(droppedEndpointCountRaw)
-        ? droppedEndpointCountRaw
-        : undefined,
-    suppressedNodeCount:
-      typeof suppressedNodeCountRaw === "number" &&
-      Number.isFinite(suppressedNodeCountRaw)
-        ? suppressedNodeCountRaw
-        : undefined,
-    linkRuleWarnings: linkRuleWarnings,
-  };
-};
 
 const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -455,18 +379,19 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
     fetchTopology(false).catch((err: Error) => {
       setError(API.getFriendlyMessage(err));
     });
-
-    // Auto-refresh: the graph preserves its viewport across data swaps.
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      fetchTopology(true).catch(() => {
-        // Background refresh failures are non-fatal; keep the last graph.
-      });
-    }, REFRESH_INTERVAL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
   }, [fetchTopology]);
+
+  /*
+   * Auto-refresh: the graph preserves its viewport across data swaps. Each
+   * read builds the site's whole graph on the server, so it runs only while
+   * the tab is shown (#12441): none while it is hidden, one on coming back,
+   * and never on top of a read still running.
+   */
+  useVisibilityAwareInterval((): Promise<void> => {
+    return fetchTopology(true).catch(() => {
+      // Background refresh failures are non-fatal; keep the last graph.
+    });
+  }, REFRESH_INTERVAL_MS);
 
   /*
    * Hiding and restoring nodes. Both refetch rather than mutating local

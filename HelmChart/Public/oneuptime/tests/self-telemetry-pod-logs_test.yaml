@@ -14,10 +14,13 @@
 # Only while the pod really exports its logs: the endpoint set and a header to
 # send - openTelemetryExporter.headers, or OTEL_EXPORTER_OTLP_HEADERS or
 # OTEL_EXPORTER_OTLP_LOGS_HEADERS in its extraEnv, as Telemetry.init reads them
-# (with none, it exports nothing) - the service's disableTelemetryCollection
-# not true, and skipAgentPodLogs not false.
+# (without one, it exports nothing; headers set to none export without one,
+# #12834) - the service's disableTelemetryCollection not true, and
+# skipAgentPodLogs not false.
 # Otherwise the annotation would hide logs that go nowhere else. The ingress
-# (nginx) never exports, so it never carries it.
+# never carries it: it exports what its certificate sidecar logs, and nginx's
+# own lines, its access log included, are in the pod's log alone (#18649). Nor
+# does the test server, which runs none of OneUptime's telemetry code (#14400).
 suite: OneUptime's own pods skip the agent's pod logs while they export
 release:
   name: oneuptime
@@ -64,6 +67,32 @@ tests:
           path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
           value: "false"
 
+  - it: annotates the ingest tier's pods
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: leaves the ingest tier to the agent when its telemetry is turned off
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+      ingest.disableTelemetryCollection: true
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
   - it: annotates the home pods
     templates:
       - templates/home.yaml
@@ -101,7 +130,7 @@ tests:
           path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
           value: "false"
 
-  - it: annotates the test server's pods
+  - it: never annotates the test server, which exports nothing
     templates:
       - templates/test-server.yaml
     documentSelector:
@@ -110,11 +139,10 @@ tests:
     set:
       testServer.enabled: true
     asserts:
-      - equal:
-          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
-          value: "false"
+      - notExists:
+          path: spec.template.metadata.annotations
 
-  - it: never annotates the ingress, which exports nothing
+  - it: never annotates the ingress, as nginx's own lines are in the pod's log alone
     templates:
       - templates/nginx.yaml
     documentSelector:
@@ -150,6 +178,44 @@ tests:
     asserts:
       - notExists:
           path: spec.template.metadata.annotations
+
+  # Issue #12834: none sends the pods' telemetry, logs included, to a
+  # collector that asks for no header, and the pods read it as written.
+  # Since #12865 the chart keeps the headers in the Secret
+  # <release>-integrations and the pods read them from there, so the value
+  # written is checked in that Secret, and the pods' reference to it.
+  - it: annotates the app's pods with headers set to none, which exports without a header
+    templates:
+      - templates/app.yaml
+      - templates/integrations-secret.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter:
+        endpoint: http://otel-collector.observability:4318
+        headers: none
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+        template: templates/app.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: none
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: annotates nothing with headers but no endpoint, which exports nothing
     templates:
@@ -248,7 +314,8 @@ tests:
           path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
           value: "false"
 
-  - it: leaves the test server to the agent when its telemetry is turned off
+  # disableTelemetryCollection and enableProfiling are retired: the schema still takes them (#14400).
+  - it: gives the test server no telemetry switch, even from a values file that still sets one
     templates:
       - templates/test-server.yaml
     documentSelector:
@@ -257,9 +324,20 @@ tests:
     set:
       testServer.enabled: true
       testServer.disableTelemetryCollection: true
+      testServer.enableProfiling: true
     asserts:
       - notExists:
           path: spec.template.metadata.annotations
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DISABLE_TELEMETRY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENABLE_PROFILING
+          any: true
 
   - it: counts a header the pods read from a Secret through extraEnv
     templates:
@@ -331,7 +409,7 @@ tests:
       - notExists:
           path: spec.template.metadata.annotations
 
-  - it: counts an extraEnv header on the test server too
+  - it: leaves the test server to the agent even with an extraEnv header
     templates:
       - templates/test-server.yaml
     documentSelector:
@@ -345,6 +423,5 @@ tests:
         - name: OTEL_EXPORTER_OTLP_HEADERS
           value: x-oneuptime-token=telemetry-key
     asserts:
-      - equal:
-          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
-          value: "false"
+      - notExists:
+          path: spec.template.metadata.annotations

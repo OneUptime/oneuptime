@@ -69,10 +69,11 @@ Three states are created with the project, in this order. The seeding is idempot
 | `isAcknowledgedState` | Marks the project's acknowledged state: the one **Acknowledge** moves an incident to and the acknowledged stat tile is named after. An incident in it, in any state after it, or resolved, is acknowledged — **Acknowledge** is no longer offered for it, on-call stops paging for it, and its SLA is marked responded. |
 | `isResolvedState`     | Marks the project's resolved state: the one **Resolve** moves an incident to and the resolved stat tile shows. An incident in it, or in any state after it, is resolved — it leaves **Active Incidents** and a status page's active section, and its SLA is marked resolved. |
 
-Only one state per project is expected to hold each flag — the lookups fetch the first one in the order. The three flagged states carry a **Built-in** tag on the settings page; hover it (or tab to it) to read what OneUptime does with the state. They can be renamed, recolored and dragged, but:
+A project has one state with each flag. The three flagged states carry a **Built-in** tag on the settings page; hover it (or tab to it) to read what OneUptime does with the state. They can be renamed, recolored and dragged, but:
 
 - **They keep their order.** Created comes before acknowledged, and acknowledged before resolved. A drag that would break that — **Resolved** above **Acknowledged**, say — is refused, the rows go back, and the page says why.
 - **They cannot be deleted.** Their **Delete** stays in the row's menu, locked, with the reason. A bulk delete skips them and lists them as not deleted. The API refuses to delete a project's last created, acknowledged or resolved state too.
+- **They keep their flag, and no other state gets it.** A change sent through the API, Terraform or a workflow that would take the flag off, or give it to another state too, is refused, and says why: rename the flagged state instead. In a project that has two states with one flag from before, the first in the order counts. Both can still be renamed, recolored and moved, and the flag can be taken off one of them.
 
 Because the UI reads state names dynamically, renaming a state changes what you see everywhere — the stat tiles (**Acknowledged in** and **Resolved in** with the seeded names), the **Mark Incident as …** confirmation of a custom state, and the pill on the incidents list all follow the name you gave the row.
 
@@ -81,7 +82,7 @@ Because the UI reads state names dynamically, renaming a state changes what you 
 Every new incident starts in your created state and waits there to be acknowledged. When you declare one yourself, you are usually the one responding: you become its Incident Commander as you declare it, and acknowledging it is one more click. A project can start those incidents acknowledged instead.
 
 :::steps
-1. Open **Incidents → Settings → Incident State** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Open **Incidents → Settings → States & Severities → Incident State** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Under the list of states, turn on **Start incidents declared by hand acknowledged**. It saves as soon as you flip it.
 :::
 
@@ -105,7 +106,7 @@ A state you add is a step in your response that the seeded three do not name: "I
 :::steps
 ### Open the state list
 
-Go to **Incidents → Settings → Incident State**. The **Incident States** card lists your states in their order, one row each: a grip to drag it by, its color and name, what an incident in it **Counts as**, and its description. The sentence under the title says it plainly: incidents only ever move down this list.
+Go to **Incidents → Settings → States & Severities → Incident State**. The **Incident States** card lists your states in their order, one row each: a grip to drag it by, its color and name, what an incident in it **Counts as**, and its description. The sentence under the title says it plainly: incidents only ever move down this list.
 
 ### Create the state
 
@@ -135,22 +136,25 @@ You cannot set the three flags from this form — they belong to the seeded rows
 > [!TIP]
 > A common shape is a mitigation step between the acknowledged and resolved states — create "Mitigated" and it lands just above **Resolved**, after **Acknowledged**, counting as acknowledged. For a triage step before anyone has acknowledged the incident, drag it above **Acknowledged**.
 
+> [!NOTE]
+> On OneUptime Cloud, adding or changing incident states and severities takes the **Growth** plan or above. Every plan can read them, use them and delete those you added.
+
 ## Order is a real constraint, not a display preference
 
 The order is enforced when a state change is written, not just when the list is drawn. One rule holds every state change of an incident, an alert, an incident or alert episode and a maintenance event, whoever makes it — the dashboard, Slack, Microsoft Teams, the API, Terraform, a workflow or OneUptime itself — and whether it is sent as a row of the record's state timeline or as an update of its current state:
 
 - **Backwards transitions are rejected.** Moving an incident to a state that sits earlier in the order than its current state fails with an error naming both states: "Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states." An episode is held to it exactly as the incidents it groups are, in its own name ("Episode cannot transition to …"), so a resolved episode is not moved back to an earlier state — nor, through it, are its incidents. An update that would move a record back is refused before anything is saved.
 - **Re-selecting the current state is rejected.** Setting an incident to the state it is already in fails with "Incident state cannot be same as previous state."
-- **A backdated row cannot duplicate its neighbor.** Inserting a timeline row whose state matches the row that follows it is refused too.
+- **A backdated row has to fit between its neighbors.** Inserting a timeline row is refused too when the row that follows it has the same state, or one that sits earlier in the order. A state that was over already when you add it is part of the history only: owners and status page subscribers are not told of it, and the feed and the channels say that it was added to the history, and from when to when it held.
 - **The header buttons follow the flagged states' position in the order.** **Acknowledge** and **Resolve** are offered based on where the current state sits in the order-sorted list. A custom state placed *after* the resolved state never shows a **Resolve** button, because an incident in it already counts as resolved. The header's state menu, and the change-state form in Slack and Microsoft Teams, offer only the states after the current one; for a record in the last state of the list, Slack and Teams say "There is no later state to move this incident to." instead of opening an empty form.
 
 So when you add a state, put it where an incident would genuinely pass through it. Ordering it wrong does not just look odd — it makes transitions impossible. Moving a state later changes how the incidents already in it count, the moment you drop it.
 
-An episode moves its incidents only where they can go. When an episode changes state, each of its incidents is moved with it only if the incident's own order allows the move: an incident already in that state, or past it — resolved on its own, or in a state of yours after the resolved state — is left where it is.
+An episode moves its incidents only where they can go. When an episode changes state, each of its incidents is moved with it only if the incident's own order allows the move: an incident already in that state, or past it — resolved on its own, or in a state of yours after the resolved state — is left where it is. Each incident's move is recorded in its own timeline and feed. In Slack and Microsoft Teams, the episode's own state change says how many of its incidents moved with it: one message, not one per incident. An incident with a channel of its own is also told of its move there, as when it moves on its own. A channel your incident rules post to that does not hear of the episode is told once of the incidents it moved, in one message that names them.
 
 One move goes back up the list: a grouping rule's reopen. A rule set to reopen recently resolved episodes reopens a resolved episode when a matching incident arrives within its window, moving the episode back to your created state. That is OneUptime's own move — nothing you send can ask for it — and it does not reopen the episode's incidents.
 
-To put right a state set by mistake, delete its row on the record's state timeline page (see [The state timeline](#the-state-timeline)). The record goes back to the state of its latest remaining row; an episode whose resolving row you delete is open again, and its resolved time is cleared.
+To put right a state set by mistake, delete its row on the record's state timeline page (see [The state timeline](#the-state-timeline)). The record goes back to the state of its latest remaining row; an episode whose resolving row you delete is open again, and its resolved time is cleared. If the record is then no longer acknowledged, paging goes on from where it stopped: each on-call policy pages its next level, and people whose rules still have something to send get it.
 
 Through the API and Terraform the order is the `order` column: lower numbers come first. A state created without one goes just above the resolved state. A number you write is kept as written and moves no other state, so a Terraform-managed state reads back the number it was given; of two states at one number, the older is shown first. The built-in states still keep their order: a write that would put two of them at one number, or out of order, is refused.
 
@@ -168,18 +172,18 @@ Severity is required when you declare an incident, and it is required on each in
 
 ## Editing severities
 
-Go to **Incidents → Settings → Incident Severity**. Same shape as the state page — one row per severity, most severe first, drag a row to change its rank, **Create Incident Severity** adds one at the end (the least severe), with **Name**, **Description** and **Color** on the form, the color already picked as on the state form.
+Go to **Incidents → Settings → States & Severities → Incident Severity**. Same shape as the state page — one row per severity, most severe first, drag a row to change its rank, **Create Incident Severity** adds one at the end (the least severe), with **Name**, **Description** and **Color** on the form, the color already picked as on the state form.
 
 The rank matters wherever OneUptime compares severities: an episode takes the severity of its most severe incident, and a monitor recommendation's Critical and Warning map onto your first and second severity.
 
 Two differences from states:
 
-- **There is no delete guard.** Any severity can be deleted, including the three seeded ones.
+- **None is built in.** Any severity can be deleted, the three seeded ones included, once no incident or episode has it: see [Archiving a state or severity](#archiving-a-state-or-severity).
 - **There are no flags to inherit, and no "Counts as".** A new severity behaves exactly like the seeded ones — it is a label with a color and a rank.
 
 Where severity does more than describe: on **Incidents → Rules → On-Call Rules**, a rule's **Incident Severities** field is a match criterion. Listing **Critical Incident** there is how "page the database team for anything critical" gets expressed — the on-call policy lives on the rule, not on the severity.
 
-**Changing an incident's severity** — under **Edit** on the incident's **Incident Details** card, through the API or Terraform (`incidentSeverityId`), with a workflow or with the AI tools — does the same four things whichever way it is sent: the incident feed gets an **Incident updated** entry that names the new severity, the incident's SLA deadlines are worked out again, its reminder rule is matched again, and the incident metrics count one severity change. Saving the severity the incident already has does none of them, so editing only the title of an incident leaves its SLA deadlines, reminders and severity-change count as they were. An alert's severity works the same way for its feed entry and its reminders.
+**Changing an incident's severity** — under **Edit** on the incident's **Incident Details** card, through the API or Terraform (`incidentSeverityId`), with a workflow or with the AI tools — does the same four things whichever way it is sent: the incident feed gets an **Incident updated** entry that names the new severity, the incident's SLA deadlines and status are worked out again, its reminder rule is matched again, and the incident metrics count one severity change. Saving the severity the incident already has does none of them, so editing only the title of an incident leaves its SLA deadlines, reminders and severity-change count as they were. An alert's severity works the same way for its feed entry and its reminders.
 
 ## Archiving a state or severity
 
@@ -214,7 +218,7 @@ Every one of these writes a timeline row. A state change also does a few things 
 
 An incident is acknowledged from the moment it moves into your acknowledged state, into any state after it — a **Mitigated** or **Investigating** state you placed below **Acknowledged** — or into a resolved state, whichever of the five ways above moves it. The **Counts as** column on the state settings page shows which states those are. Once it is acknowledged:
 
-- **Acknowledge is no longer offered.** Not in the incident header, not in the mobile app (its button and its swipe), not in Slack or Microsoft Teams, and not through the OneUptime MCP server's `acknowledge_incident`. Acknowledging it anyway — from an on-call page, Slack or Teams — is refused with "Incident is already acknowledged." (or "Incident is already resolved."), rather than moving it back up its list.
+- **Acknowledge is no longer offered.** Not in the incident header, not in the mobile app (its button and its swipe), not in Slack or Microsoft Teams, and not through the OneUptime MCP server's `acknowledge_incident`. Acknowledging it anyway — from an on-call page, Slack or Teams — does not move it back up its list: the answer says who was quicker, and when, such as "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **On-call stops paging for it.** A responder who acknowledges their page after a colleague acknowledged the incident, or moved it on, has their page acknowledged and the incident is left where it is.
 - **The SLA is marked responded**, at the first such move; moving on through later states keeps that time.
 - **Time to acknowledge runs to that first move** — the incident **Overview**'s stat tile, the **Time to Acknowledge** metric, a measurement that ends when **The incident is acknowledged**, and the MTTA in Slack and Microsoft Teams summaries. An incident moved straight from **Identified** into **Investigating** was acknowledged then; one resolved straight away was acknowledged when it resolved.
@@ -243,16 +247,16 @@ The incident's **State Timeline** page in the incident side menu is the audit tr
 
 - **The band** shows each state as a stretch of its color, as long as the incident was in it, so how the incident went reads at a glance. While the incident is open, the band runs on to **Now**; once it is resolved, the band ends a little after its last change. Point at a stretch to see when it began and how long it lasted, and click it to find its change in the list. Changes too close together to tell apart are drawn as one striped stretch: click it, or drag across the band, to zoom in, and **Reset zoom** goes back.
 - **Above the band**, each state is listed with the time the incident spent in it.
-- **Under the band**, every change is listed newest first, grouped by day and in your time zone: when it began and ended, how long it lasted, who made it and, under it, **Status page subscribers:** whether the status page notification for the change was sent, skipped or is still pending, with a **more details** link and — when the send failed — a **Retry** action. **Retry** sends the state change again to every status page the incident reaches now, including the subscribers who already got it.
+- **Under the band**, every change is listed newest first, grouped by day and in your time zone: when it began and ended, how long it lasted, who made it and, under it, **Status page subscribers:** whether the status page notification for the change was sent, skipped or is still pending, with a **more details** link and — when the send failed — a **Retry** action. **Retry** sends the state change only to the subscribers who were not sent it yet, unless you ask for every subscriber again.
 
 Each change has two actions:
 
 - **View Cause** — opens a **Root Cause** modal rendering the markdown recorded with that state change.
-- **View Logs** — opens a modal explaining why the status changed, with an **Incident State Log** viewer.
+- **View Logs** — opens a modal explaining why the status changed, with an **Incident State Log** viewer. Once the change is more than 90 days old, the viewer shows only the summary of the check behind it, unless a self-hosted server keeps checks whole longer: see [Data Retention](/docs/telemetry/data-retention).
 
 **Timeline** and **Table**, in the card's header, switch between the timeline and the table the page used to be: a row per change with **Starts At**, **Ends At** and **Duration**, filters, saved views and bulk actions. Your choice is kept in your browser, for every status timeline. Alerts, episodes and maintenance events draw their state timelines the same way. A monitor's and a network site's **Status Timeline** open on the past month instead, picked as any other time range is, with the period before and after it a click away.
 
-In the dashboard, timeline rows can be added and deleted, but not edited; an incident always keeps at least one row. Through the API, a row's `startsAt` can be corrected, and every measurement worked out from the timeline follows it.
+In the dashboard, timeline rows can be added and deleted, but not edited; an incident always keeps at least one row. Through the API, a row's `startsAt` can be corrected, and every measurement worked out from the timeline follows it. The row before it then ends at the new time, which has to lie between the starts of the rows before and after it. A row's state can be corrected too, to one that fits between the states of the rows before and after it. The latest row keeps its state, because the incident is in it: delete that row instead.
 
 > [!WARNING]
 > Deleting the wrong row rewrites the incident's history, so treat it as a correction tool rather than a cleanup habit.
@@ -264,6 +268,8 @@ In the dashboard, timeline rows can be added and deleted, but not edited; an inc
 The side-menu item carries a red count badge using the same query, so the badge and the list always agree. When there is nothing to see, the page says so.
 
 The practical consequence: a custom state you add above the resolved state keeps incidents in this list — "Mitigated" is not "done" — and one you place after it takes them off, as the resolved state does. Alerts and episodes follow the same rule with their own states, and the side-menu counts, reminders, status pages and the mobile app all read it.
+
+**All Projects**, at the top of this list when you belong to more than one project, opens it for every project you belong to at once, with each incident's project beside it. The notification bell, and **Active Incidents** in the command palette, open it too. Each project's incidents follow its own states, each incident opens in its own project, and you see what you could see in that project: nothing from a project where your role cannot read incidents, or that requires single sign-on until you sign in with it, and a private incident only if you, or a team you are on, own it. **Not acknowledged** narrows the list to the incidents still in their project's created state. The bell counts those, and opens the list on them.
 
 ## Telling status page subscribers about a state change
 
@@ -286,6 +292,7 @@ Notification is requested per timeline row by **Notify Status Page Subscribers**
 **The queued row is then skipped when any of these hold:**
 
 - **The new state is the created state.** Subscribers were already told when the incident was declared, so the first timeline row deliberately does not send a second message.
+- **The state was over already when it was added.** A backdated row with a later one after it only puts the history right: the incident is in another state.
 - **The incident has no monitors attached.** With no resources, there is no status page to map the incident onto.
 - **The incident is not visible on the status page** (`isVisibleOnStatusPage` is off).
 - **The status page has incidents turned off** (`showIncidentsOnStatusPage` is off). This one is per status page — other pages showing the same monitor still get notified.

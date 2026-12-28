@@ -200,6 +200,19 @@ describe("the shared kinds", () => {
     expect(SHARED_FEED_ENTRY_KINDS.Linked.icon).toBe(IconProp.Link);
     expect(SHARED_FEED_ENTRY_KINDS.Unlinked.icon).toBe(IconProp.LinkSlash);
   });
+
+  /*
+   * A grouping rule that matched the record but could not open its episode
+   * (#12125): the episode's own mark, as joining one has, in red - something
+   * went wrong that somebody has to look at - and never folded into the
+   * other rules' burst, where it would be missed.
+   */
+  test("an episode a rule could not open reads as an episode gone wrong", () => {
+    expect(SHARED_FEED_ENTRY_KINDS.EpisodeNotOpened).toEqual({
+      icon: SHARED_FEED_ENTRY_KINDS.MemberAdded.icon,
+      tone: FeedTone.Danger,
+    });
+  });
 });
 
 describe("the burst toggle's words", () => {

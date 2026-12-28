@@ -274,6 +274,8 @@
   "website-down-summary": {
     "text": [
       "acme-commerce.example 已设置完成",
+      "设置完成",
+      "你在下方配置的所有内容均已生效并可立即使用。",
       "检查时间",
       "每 5 分钟，来自 2 个位置。",
       "宕机时",
@@ -291,6 +293,7 @@
     ],
     "outline": [
       "heading: acme-commerce.example 已设置完成",
+      "button: 隐藏",
       "heading: 下一步",
       "link: 在状态页上显示",
       "link: 通过 SMS 或电话接收呼叫",
@@ -299,7 +302,7 @@
       "link: 返回设置"
     ],
     "width": 784,
-    "height": 546
+    "height": 634
   },
   "paging-reach-you": {
     "text": [
@@ -437,6 +440,8 @@
   "paging-summary": {
     "text": [
       "呼叫已设置",
+      "设置完成",
+      "你在下方配置的所有内容均已生效并可立即使用。",
       "呼叫对象",
       "每个新事件或警报都会运行“默认值班策略”，它会呼叫 Ada Lovelace (立即通过电子邮件、SMS 和 电话)。",
       "如果无人响应",
@@ -454,6 +459,7 @@
     ],
     "outline": [
       "heading: 呼叫已设置",
+      "button: 隐藏",
       "heading: 下一步",
       "link: 使用值班排班轮流值班",
       "link: 连接 Slack 或 Microsoft Teams",
@@ -464,7 +470,7 @@
       "link: 返回设置"
     ],
     "width": 784,
-    "height": 531
+    "height": 619
   },
   "status-page-pick": {
     "text": [
@@ -519,6 +525,8 @@
   "status-page-summary": {
     "text": [
       "“Acme Commerce 状态”已上线",
+      "设置完成",
+      "你在下方配置的所有内容均已生效并可立即使用。",
       "地址",
       "https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-000000000020",
       "显示内容",
@@ -542,6 +550,7 @@
     ],
     "outline": [
       "heading: “Acme Commerce 状态”已上线",
+      "button: 隐藏",
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "heading: 打造专属风格（可选）",
       "link: 您自己的域名",
@@ -557,7 +566,7 @@
       "link: 返回设置"
     ],
     "width": 784,
-    "height": 704
+    "height": 792
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -771,6 +780,7 @@
       "Orders DB connection pool"
     ],
     "outline": [
+      "button: 更改严重级别：SEV-2",
       "heading: Checkout API p95 latency above 2s",
       "button: 解决",
       "button: 发布更新",

@@ -540,7 +540,8 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
                   : "text-gray-500 hover:text-gray-700"
               }`}
             >
-              {engineConfig.label}
+              {translator.translateText(engineConfig.label) ||
+                engineConfig.label}
             </button>
           );
         })}

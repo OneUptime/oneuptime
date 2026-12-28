@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **I costi vengono dalla fatturazione del tuo cloud.** AWS Cost Explorer, Azure Cost Management e l'esportazione della fatturazione di Google Cloud verso BigQuery, nella valuta in cui l'account viene fatturato, ognuno conservato fatturato, ammortizzato e netto: vedi [Fatturato, ammortizzato e netto](#fatturato-ammortizzato-e-netto). Ogni cifra è quella di un giorno, in giorni UTC, come li fattura il tuo cloud.
+- **I costi vengono dalla fatturazione del tuo cloud.** AWS Cost Explorer, Azure Cost Management e l'esportazione della fatturazione di Google Cloud verso BigQuery, nella valuta in cui l'account viene fatturato, ognuno conservato fatturato, ammortizzato e netto: vedi [Fatturato, ammortizzato e netto](#fatturato-ammortizzato-e-netto). Quando il tuo cloud dice anche a quanto è arrivato un costo in dollari statunitensi, viene conservato anche questo: vedi [Account in più valute](#account-in-più-valute). Ogni cifra è quella di un giorno, in giorni UTC, come li fattura il tuo cloud.
 - **Un cloud segnala l'ultimo giorno o due in ritardo.** Ogni lettura riprende l'ultima settimana, e tutto il mese scorso nei primi giorni di un mese, così il costo di un giorno si assesta man mano che il tuo cloud lo chiude. La prima lettura di una connessione risale all'inizio del penultimo mese.
 - **La proiezione del mese segue il ritmo dell'ultima settimana.** È quanto il mese è costato finora, con ogni giorno ancora da venire alla media degli ultimi sette giorni completi.
 - **I risparmi vengono dal motore di raccomandazione del tuo cloud.** AWS Cost Optimization Hub, Azure Advisor e il Recommender di Google Cloud: una dimensione più piccola, una risorsa inattiva, un impegno che conviene, ciascuno con quanto farebbe risparmiare al mese. Una raccomandazione che applichi o scarti nella console del tuo cloud sparisce alla lettura successiva.
@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management risponde per ogni sottoscrizione, con la risorsa a cui si riferisce ogni costo, e leggerlo non costa nulla. Quando non può rispondere per una sottoscrizione, i **Costi** dell'account dicono perché.
 
-Cost Management limita la velocità con cui si leggono i costi di un tenant, uguale per chiunque li legga: ogni query costa un'unità di elaborazione delle query (QPU) per ogni mese di dati che legge, e un tenant ha 12 QPU ogni 10 secondi, 60 al minuto e 600 all'ora. OneUptime legge le sottoscrizioni di un tenant una dopo l'altra entro i due terzi di ciascuna quota, attende quanto Cost Management chiede quando rifiuta una query e riprende alla lettura successiva da dove si era fermato. Una sottoscrizione non ancora letta dice **In coda**, con quando viene letta; una che ha già delle cifre le conserva nel frattempo. Il suo costo ammortizzato si legge a ogni lettura e il suo costo effettivo una volta al giorno, quindi la prima lettura di una sottoscrizione interroga Cost Management due volte e consuma il doppio delle unità di query: le prime cifre di un tenant grande richiedono qualche lettura in più.
+Cost Management limita la velocità con cui si leggono i costi di un tenant, uguale per chiunque li legga: ogni query costa un'unità di elaborazione delle query (QPU) per ogni mese di dati che legge, e un tenant ha 12 QPU ogni 10 secondi, 60 al minuto e 600 all'ora. OneUptime legge le sottoscrizioni di un tenant una dopo l'altra entro i due terzi di ciascuna quota, attende quanto Cost Management chiede quando rifiuta una query e riprende alla lettura successiva da dove si era fermato. Una sottoscrizione non ancora letta dice **In coda**, con quando viene letta; una che ha già delle cifre le conserva nel frattempo. Una sottoscrizione troppo grande per una sola lettura viene letta pochi giorni alla volta, i più recenti per primi, e ogni lettura riprende da dove si era fermata la precedente finché ogni giorno è letto. Il suo costo ammortizzato si legge a ogni lettura e il suo costo effettivo una volta al giorno, quindi la prima lettura di una sottoscrizione interroga Cost Management due volte e consuma il doppio delle unità di query: le prime cifre di un tenant grande richiedono qualche lettura in più.
 
 Le prenotazioni e i piani di risparmio del tenant si leggono con **Reservations Reader** e **Savings plan Reader**, che Azure concede all'ambito del tenant stesso, dove solo un amministratore globale con accesso con privilegi elevati può assegnarli. Il comando di configurazione ci prova, e lo dice quando non può. Per assegnarli in seguito, come amministratore globale con accesso con privilegi elevati:
 
@@ -118,6 +118,20 @@ Ogni costo viene conservato in tre modi, e **Cloud → Spesa → Costi**, i **Co
 Il selettore sopra le cifre cambia la base nella pagina, e OneUptime ricorda la tua scelta per questo progetto, nel tuo browser. La base del progetto, quella con cui si aprono le pagine e che i budget osservano, si trova in **Cloud → Impostazioni → Impostazioni dei costi**. Un budget può osservare una base propria: modificalo e imposta **Base di costo**.
 
 I costi letti prima che i tre venissero conservati mostrano la loro cifra fatturata su ogni base. Ogni connessione rilegge i suoi costi una volta, fino a quanto risale una prima lettura, perché ogni base si riempia.
+
+## Account in più valute
+
+OneUptime non converte mai un costo da sé. Ogni costo è conservato nella valuta in cui il tuo cloud lo fattura e, quando il tuo cloud dice a quanto è arrivato in dollari statunitensi, anche in questi:
+
+- AWS Cost Explorer dà i costi in dollari statunitensi, qualunque sia la valuta in cui si paga la fattura. Un account nelle regioni AWS in Cina è fatturato in yuan cinesi, senza dollari statunitensi.
+- Azure Cost Management dà dollari statunitensi accanto alla valuta di fatturazione con un Microsoft Customer Agreement. Una sottoscrizione con Enterprise Agreement o a consumo può dare solo la sua valuta di fatturazione.
+- L'esportazione della fatturazione di Google Cloud dà il tasso di cambio di ogni costo, che lo riporta in dollari statunitensi.
+
+Le cifre su più account sono nella valuta che ne conta di più. Ogni account si conta nella valuta in cui è fatturato, e anche in dollari statunitensi quando il suo cloud li dà: account fatturati tutti in euro si sommano in euro, come le loro fatture, e account fatturati in più valute si sommano in dollari statunitensi quando i loro cloud ne danno abbastanza. Una nota dice allora che i costi fatturati in un'altra valuta sono mostrati in dollari statunitensi, come li ha convertiti il loro cloud: ai tassi del tuo cloud, che possono differire un po' da quelli della tua fattura. La pagina propria di un account mostra i suoi costi come fatturati.
+
+Un account che non si può contare nella valuta delle cifre è elencato sotto, con la sua valuta. Risparmi e impegni si sommano nella valuta in cui è fatturata la maggior parte degli account, perché nessun cloud li converte. Un budget conta gli account fatturati nella sua valuta, e un budget in dollari statunitensi anche quelli il cui cloud ne ha convertito i costi. Un report risponde nella stessa valuta delle pagine, e nomina gli account che conta in dollari statunitensi.
+
+I costi letti prima che se ne conservassero i dollari statunitensi vengono riletti una volta, fin dove arriva una prima lettura, così i dollari statunitensi si completano.
 
 ## Modi per spendere meno
 
@@ -178,7 +192,7 @@ Gli impegni generano avvisi, che chiamano tramite le policy di reperibilità com
 - **Avvisa quando l'utilizzo è inferiore a**: per cominciare 80%, degli ultimi 7 giorni di un impegno, una volta che è stato attivo una settimana. L'avviso si risolve quando il suo utilizzo torna.
 - **Avvisa quando la copertura scende sotto**: per cominciare 60%, della spesa che gli impegni di un tipo di un account potrebbero coprire, dopo averne coperta di più. Si risolve quando la copertura torna. Se è vuoto, la copertura non genera avvisi.
 
-**Avvisa sugli impegni** li disattiva tutti, e **Gravità avviso**, **Policy di reperibilità** e **Proprietari** dicono quanto sono gravi, chi viene chiamato e a chi appartengono. Ogni avviso dice cosa copre l'impegno e cosa ha pagato, e rimanda al suo piano di rinnovo. Un avviso si risolve da solo quando il suo impegno termina, si rinnova o non è più elencato.
+**Avvisa sugli impegni** li disattiva tutti, e **Gravità avviso**, **Policy di reperibilità** e **Proprietari** dicono quanto sono gravi, chi viene chiamato e a chi appartengono. Ogni avviso dice cosa copre l'impegno e cosa ha pagato, e rimanda al suo piano di rinnovo. Un avviso si risolve da solo quando il suo impegno termina, si rinnova o non è più elencato. Anche eliminare un account cloud risolve, entro un'ora, gli avvisi dei suoi impegni e della sua copertura. Una volta riattivati, un impegno che ha raggiunto uno di quei giorni avvisa di nuovo, e così un account la cui copertura è ancora sotto.
 
 ## Realizzare i risparmi
 
@@ -191,7 +205,7 @@ In **Cloud → Spesa → Risparmi**, scegli **Applica** su un risparmio. La fine
 
 ### Un proprietario la approva
 
-Approva la modifica una persona indicata come proprietaria della risorsa, o un membro di un team che la possiede, che possa anche modificarla. Una risorsa senza proprietario viene approvata da un Proprietario del progetto o un Amministratore del progetto. Se puoi approvarla tu, **Applica** la effettua subito, a tuo nome. Altrimenti attende in **In attesa di approvazione** che un proprietario scelga **Approva**, oppure **Nascondi** con un motivo.
+Approva la modifica una persona indicata come proprietaria della risorsa, o un membro di un team che la possiede, che possa anche modificarla. Una risorsa senza proprietario viene approvata da un Proprietario del progetto, un Amministratore del progetto o un Amministratore del cloud. Se puoi approvarla tu, **Applica** la effettua subito, a tuo nome. Altrimenti attende in **In attesa di approvazione** che un proprietario scelga **Approva**, oppure **Nascondi** con un motivo. Finché attende, il menu laterale la conta accanto a **Risparmi**, insieme a ogni altra modifica in attesa di approvazione.
 
 ### OneUptime la effettua
 
@@ -222,12 +236,14 @@ Scegli i giorni lavorativi, l'ora in cui si avviano e quella in cui si fermano, 
 
 Quando finisce l'orario di lavoro, una pianificazione ferma, tramite la connessione del suo account, ogni risorsa in esecuzione che il suo tag sceglie e che è nota per non essere di produzione, e quando inizia riavvia solo ciò che ha fermato: una risorsa che qualcuno ha fermato a mano resta ferma. **Vedi le risorse** elenca cosa sceglie ora una pianificazione e perché ne lascia qualcuna in esecuzione. Ferma le istanze EC2 e i database RDS su AWS, le macchine virtuali su Azure e le istanze Compute Engine su Google Cloud. AWS riavvia da solo un database fermo da sette giorni.
 
+Un avvio può fallire: in quel momento il cloud può non avere posto per l'istanza, o non rispondere. Finché dura l'orario di lavoro, la pianificazione riprova ogni cinque minuti, e **Cloud → Spesa → Pianificazioni** dice quante non sono ripartite. I proprietari della risorsa ricevono un'e-mail con l'ultimo motivo quando dopo tre tentativi non è ancora in esecuzione, e subito quando solo una persona può rimediare, per esempio perché al ruolo della connessione manca l'autorizzazione. Ne ricevono un'altra quando torna in esecuzione. Una risorsa che non esiste più non viene ritentata. Ciò che è stato avviato una volta resta come lo lasci: fermalo a mano durante l'orario di lavoro, e resta fermo.
+
 Una pianificazione non ferma mai la produzione, né una risorsa il cui ambiente nulla indica. Una risorsa è nota per non essere di produzione quando:
 
 - uno dei suoi tag lo dice, con una chiave come `environment`, `env`, `stage`, `tier` o `deployment.environment` e una parola come `dev`, `test`, `qa`, `staging` o `sandbox`;
 - oppure il suo account è segnato come **Non di produzione** in **Ambiente** nelle **Impostazioni** dell'account.
 
-Un'etichetta OneUptime non rende mai una risorsa non di produzione per una pianificazione. Rinominare un'etichetta cambia in un colpo solo ogni risorsa che la porta, quindi un'etichetta come `Staging` o `env: dev` viene letta solo dove una persona approva la modifica, come con **Applica**. Vince la produzione: un tag che dice `prod`, `production` o `live`, un account segnato come **Produzione**, o un'etichetta come `Production` o `env: prod` mantiene una risorsa in esecuzione, qualunque cosa dica il resto. Il nome di una risorsa non viene mai letto per questo. Ogni arresto rilegge la risorsa subito prima di essere effettuato. Disattiva una pianificazione e non ferma più nulla, e riavvia ciò che ha fermato quando inizia il suo orario di lavoro; eliminala e ciò che ha fermato viene riavviato subito.
+Un'etichetta OneUptime non rende mai una risorsa non di produzione per una pianificazione. Rinominare un'etichetta cambia in un colpo solo ogni risorsa che la porta, quindi un'etichetta come `Staging` o `env: dev` viene letta solo dove una persona approva la modifica, come con **Applica**. Vince la produzione: un tag che dice `prod`, `production` o `live`, un account segnato come **Produzione**, o un'etichetta come `Production` o `env: prod` mantiene una risorsa in esecuzione, qualunque cosa dica il resto. Il nome di una risorsa non viene mai letto per questo. Ogni arresto rilegge la risorsa subito prima di essere effettuato. Disattiva una pianificazione e non ferma più nulla, e riavvia ciò che ha fermato quando inizia il suo orario di lavoro; eliminala e ciò che ha fermato viene riavviato subito. Riattivala fuori dall'orario di lavoro, oppure dalle un altro tag, un altro account o un altro tipo di risorsa da fermare, e nel giro di cinque minuti ferma ciò che sceglie, come fa una pianificazione nuova. Altrimenti una risorsa che qualcuno avvia a mano fuori dall'orario di lavoro resta in esecuzione finché l'orario di lavoro non finisce di nuovo.
 
 ## Regole IA per i risparmi
 
@@ -255,7 +271,7 @@ Il suo **Periodo** è un mese, un trimestre o un anno, e il suo **Importo** è q
 Le persone e i team in **Notifica** vengono informati via e-mail e chat quando la spesa supera una quota sotto il 100%, senza avviso, così nessuno viene chiamato per una spesa entro il budget. **Informa il team del gruppo di costi** informa anche il team a cui appartiene il gruppo di costi. Dal 100% viene creato un avviso, ne sono proprietari, e le **Policy di reperibilità** vengono chiamate. Un budget senza nessuno da informare crea un avviso a ogni quota.
 :::
 
-Un budget viene verificato dopo ogni lettura dei costi e ogni ora. Quando la spesa del periodo supera una quota, le persone da notificare vengono informate, o dal 100% viene creato un avviso, una volta per la più alta quando una lettura ne supera più d'una insieme, e un nuovo periodo risolve gli avvisi del periodo precedente. Un anno diviso per mese viene verificato un mese alla volta, rispetto alla quota di quel mese. Un budget conta solo gli account fatturati nella sua valuta, sulla sua base: un budget ammortizzato non scatta per un impegno acquistato in anticipo, che un budget fatturato conta il giorno dell'acquisto.
+Un budget viene verificato dopo ogni lettura dei costi e ogni ora. Quando la spesa del periodo supera una quota, le persone da notificare vengono informate, o dal 100% viene creato un avviso, una volta per la più alta quando una lettura ne supera più d'una insieme, e un nuovo periodo risolve gli avvisi del periodo precedente. Anche disattivare o eliminare un budget risolve i suoi avvisi, e lo stesso vale per l'eliminazione del gruppo di costi che conta. Un budget modificato durante il suo periodo, con un altro importo o altri costi, segue ciò che è ora: un avviso che non vale più viene risolto, e le persone vengono informate di nuovo quando la spesa supera ogni quota del nuovo importo. Un anno diviso per mese viene verificato un mese alla volta, rispetto alla quota di quel mese. Un budget conta gli account fatturati nella sua valuta, e un budget in dollari statunitensi anche quelli il cui cloud ne ha convertito i costi, sulla sua base: un budget ammortizzato non scatta per un impegno acquistato in anticipo, che un budget fatturato conta il giorno dell'acquisto.
 
 Un periodo è in rotta per superare il budget quando quanto è costato finora, il resto di questo mese al ritmo dell'ultima settimana intera e i mesi successivi di un trimestre o di un anno secondo la [previsione](#previsioni) superano insieme il budget.
 
@@ -321,7 +337,7 @@ La spesa è ripartita bene solo quanto i tag che porta. In **Cloud → Spesa →
 :::steps
 ### Richiedere un tag
 
-Seleziona **Richiedi un tag** e inserisci la sua **Chiave del tag**. In **Valori consentiti**, elenca i valori che può assumere, separati da virgole, oppure lascia vuoto per accettare qualsiasi valore. Scegli un **Account** per richiedere il tag solo in quell'account. Una **Descrizione**, in **Altri campi**, dice nelle email a cosa serve il tag.
+Seleziona **Richiedi un tag** e inserisci la sua **Chiave del tag**. In **Valori consentiti**, elenca fino a 100 valori che può assumere, separati da virgole, oppure lascia vuoto per accettare qualsiasi valore. Scegli un **Account** per richiedere il tag solo in quell'account. Una **Descrizione**, in **Altri campi**, dice nelle email a cosa serve il tag.
 
 ### Leggere la copertura
 
@@ -373,17 +389,19 @@ Il comando imposta il tag in un solo passaggio, dalla shell del tuo cloud: `aws 
 - **Base di costo**: fatturato, ammortizzato o netto. Se vuota, è quella del progetto, con cui si apre Costi. Il report dice sempre su quale base si trova.
 - **Pianificazione**: ogni settimana o ogni mese, in un giorno e a un'ora di un fuso orario, con le stesse regole dei riepiloghi di Slack e Microsoft Teams. Un nuovo report settimanale parte lunedì prossimo alle 09:00 nel tuo fuso orario, uno mensile il 1°, e i report successivi mantengono quel giorno e quell'ora tutto l'anno.
 
-L'email dice quanto è costato il periodo rispetto al periodo precedente, i budget su cui pesa (ogni mese corrente, sulla base propria del budget), i servizi cresciuti e calati di più, i gruppi di una vista dei costi e ciò che nessun gruppo prende, i giorni insoliti, i maggiori risparmi in attesa e quanta parte della spesa coprono gli impegni. Le sue cifre sono allegate in CSV. **Apri Costi** apre **Costi** esattamente sui giorni, la base e la vista del report, così le cifre del report e quelle della pagina sono le stesse. Gli account fatturati in un'altra valuta restano fuori dalle cifre, e il report li nomina.
+L'email dice quanto è costato il periodo rispetto al periodo precedente, i budget di ciò che il report copre (ciascuno sul proprio periodo fino a quel momento), i servizi cresciuti e calati di più, i gruppi di una vista dei costi e ciò che nessun gruppo prende, i giorni insoliti, i maggiori risparmi in attesa e quanta parte della spesa coprono gli impegni. Le sue cifre sono allegate in CSV. **Apri Costi** apre **Costi** esattamente sui giorni, la base e la vista del report, così le cifre del report e quelle della pagina sono le stesse. Le sue cifre sono nella stessa valuta delle pagine: nomina gli account che conta in dollari statunitensi, come li ha convertiti il loro cloud, e quelli che lascia fuori.
+
+Un report di tutti gli account nomina i budget per tutti gli account, uno di un account o di un gruppo di costi nomina i propri, e uno di una vista dei costi nomina quelli per tutti gli account e quelli dei suoi gruppi. Ogni budget è come lo mostra la sua pagina nell'ultimo giorno del report: il suo mese, trimestre o anno fino a quel giorno oppure, per un anno diviso per mese, quel mese rispetto alla sua quota, sulla base propria del budget. Il budget di un filtro non compare in nessun report.
 
 Un canale Slack o Microsoft Teams riceve un breve messaggio: il totale e la sua variazione, il budget, le prime righe degli elenchi del report e **Apri Costi**.
 
 ### Chi riceve un report
 
 - Le persone e i team del progetto lo ricevono via email, secondo le loro impostazioni di notifica, dove ognuno può disattivare i report dei costi cloud. Ogni persona riceve le cifre che può leggere: chi ha un accesso limitato dalle etichette riceve solo i propri account, e chi non può più leggere i costi cloud del progetto viene escluso.
-- Gli **Indirizzi email** fuori dal progetto, come quello del tuo commercialista, e i canali Slack e Microsoft Teams richiedono il permesso Amministratore del cloud, oppure Amministratore del progetto o Proprietario del progetto, perché OneUptime non può sapere chi li legge. Ricevono il report come può leggerlo la persona che li ha aggiunti, e smettono di riceverlo se quella persona perde il permesso. Una chiave API non può impostarli.
+- Gli **Indirizzi email** fuori dal progetto, come quello del tuo commercialista, e i canali Slack e Microsoft Teams richiedono il permesso Amministratore del cloud, oppure Amministratore del progetto o Proprietario del progetto, perché OneUptime non può sapere chi li legge. Ricevono il report come può leggerlo la persona che li ha aggiunti, e smettono di riceverlo se quella persona perde il permesso. Una chiave API non può impostarli. Senza il permesso puoi comunque modificare il resto del report e togliere indirizzi e canali. Se la persona che li ha aggiunti perde il permesso, chi ce l'ha può salvarli di nuovo.
 - Chi può creare gli altri record Cloud, da Membro del cloud in su, può creare, modificare ed eliminare i report. Un Visualizzatore del cloud può leggerli.
 
-Un report arriva al massimo a 200 persone, 25 indirizzi e 10 canali di ogni tipo. **Ultimo invio** dice quando è partito l'ultima volta, chi ha escluso e perché.
+Un report arriva al massimo a 200 persone, 25 indirizzi e 10 canali di ogni tipo. **Ultimo invio** dice quando è partito l'ultima volta, chi ha escluso e perché. Un report che non può essere letto quando è previsto, o che non è arrivato a tutti, viene ritentato ogni minuto finché non è il momento del successivo, e nessuno lo riceve due volte. **Ultimo invio** dice **Non inviato** finché non ha raggiunto nessuno, e **Anteprima** elenca che cosa non ha funzionato.
 
 ### Una sezione per ogni team
 
@@ -453,7 +471,7 @@ Il suo cloud non ha ancora costi da fornire. Su AWS, attiva Cost Explorer; su Go
 :::
 
 :::details Un account dice In coda
-I suoi costi aspettano il loro turno: Azure Cost Management limita la velocità con cui si leggono i costi di un tenant. L'account dice quando vengono letti, alla prima lettura della connessione da quel momento, e non c'è nulla da fare. Un account che ha già delle cifre le conserva nel frattempo.
+I suoi costi aspettano il loro turno: Azure Cost Management limita la velocità con cui si leggono i costi di un tenant. L'account dice quando vengono letti, alla prima lettura della connessione da quel momento, e non c'è nulla da fare. Un account che ha già delle cifre le conserva nel frattempo. Una sottoscrizione grande viene letta pochi giorni alla volta, nel corso di qualche lettura, e ognuna riprende da dove si era fermata la precedente.
 :::
 
 :::details Costi per risorsa dice Non configurato
@@ -473,7 +491,11 @@ Un impegno che si rinnova da solo, o il cui rinnovo è in coda per iniziare alla
 :::
 
 :::details Le cifre lasciano fuori un account
-Le cifre sono nella valuta in cui viene fatturata la maggior parte dei tuoi account. Un account fatturato in un'altra è elencato sotto con la sua valuta, e un budget conta solo gli account fatturati nella sua.
+Le cifre sono nella valuta che conta la maggior parte dei tuoi account: vedi [Account in più valute](#account-in-più-valute). Un account che non si può contare in essa è elencato sotto con la sua valuta: per cifre in dollari statunitensi, un account fatturato in un'altra valuta il cui cloud non dà dollari statunitensi accanto.
+:::
+
+:::details I costi in dollari statunitensi differiscono dalla fattura
+Sono la conversione di ogni costo fatta dal tuo cloud, ai suoi tassi, non il tasso di cambio della tua fattura. La pagina propria di un account mostra i suoi costi come fatturati.
 :::
 
 :::details Un risparmio non ha Applica

@@ -5,6 +5,7 @@ import { loadEntityDropdown } from "../../EntityDropdown/LazyEntityDropdown";
 import { loadFilePicker } from "../../FilePicker/LazyFilePicker";
 import { loadMarkdownEditor } from "../../Markdown.tsx/LazyMarkdownEditor";
 import { loadPeoplePicker } from "../../PeoplePicker/LazyPeoplePicker";
+import { loadTemplateVariables } from "../../TemplateVariables/LazyTemplateVariables";
 import { loadColorPicker } from "./LazyColorPicker";
 import { loadIconPicker } from "./LazyIconPicker";
 import FormFieldSchemaType from "../Types/FormFieldSchemaType";
@@ -52,6 +53,8 @@ export interface FieldWithControl {
   fieldType?: FormFieldSchemaType | undefined;
   // Set on a dropdown that picks records rather than from a fixed list.
   dropdownModal?: { type?: unknown } | undefined;
+  // Set on a template field that offers {{variable}} insertion.
+  templateVariables?: unknown;
 }
 
 /*
@@ -98,6 +101,14 @@ export const loadFormFieldControls: (
         // Said by the field, when it is drawn.
       });
     }
+
+    if (field.templateVariables && !asked.has(loadTemplateVariables)) {
+      asked.add(loadTemplateVariables);
+
+      loadTemplateVariables().catch((): void => {
+        // Said by the field, when it is drawn.
+      });
+    }
   }
 };
 
@@ -108,10 +119,12 @@ export const loadFormFieldControls: (
 export const loadAllFormFieldControls: () => Promise<void> =
   async (): Promise<void> => {
     await Promise.all(
-      [...Object.values(LOAD_CONTROL), loadEntityDropdown].map(
-        (loadControl: LoadControlFunction): Promise<unknown> => {
-          return loadControl();
-        },
-      ),
+      [
+        ...Object.values(LOAD_CONTROL),
+        loadEntityDropdown,
+        loadTemplateVariables,
+      ].map((loadControl: LoadControlFunction): Promise<unknown> => {
+        return loadControl();
+      }),
     );
   };

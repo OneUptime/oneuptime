@@ -1,3 +1,4 @@
+import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import Icon, { ThickProp } from "../Icon/Icon";
 import Pill, { PillSize } from "../Pill/Pill";
 import { PillTone } from "../Pill/PillTone";
@@ -22,6 +23,10 @@ import {
   WORKFLOW_NO_TRIGGER_TEXT,
   WorkflowViewOnlyContext,
 } from "./WorkflowViewOnly";
+import {
+  WorkflowCanvasActions,
+  WorkflowCanvasActionsContext,
+} from "./WorkflowCanvasActions";
 import IconProp from "../../../Types/Icon/IconProp";
 import {
   ComponentType,
@@ -60,6 +65,15 @@ export interface ComponentProps {
 /** Said on a step whose required settings are still empty. */
 export const WORKFLOW_NODE_SETUP_TEXT: string =
   translationKey("Click to set up");
+
+export const WORKFLOW_NODE_ACTIONS_LABEL: string =
+  translationKey("Step actions");
+export const WORKFLOW_NODE_ACTION_CONFIGURE: string =
+  translationKey("Configure");
+export const WORKFLOW_NODE_ACTION_DUPLICATE: string =
+  translationKey("Duplicate");
+export const WORKFLOW_NODE_ACTION_RUN_STEP: string = translationKey("Run step");
+export const WORKFLOW_NODE_ACTION_DELETE: string = translationKey("Delete");
 
 /*
  * The most lines a step's name takes on its card: enough for nearly every
@@ -359,11 +373,16 @@ const getPortPosition: GetPortPositionFunction = (
 const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const translator: Translator = useTranslator();
   const [isHovering, setIsHovering] = useState<boolean>(false);
+  const [isQuickActionsFocused, setIsQuickActionsFocused] =
+    useState<boolean>(false);
   /*
    * The canvas is a view for someone who may not change the workflow
    * (WorkflowViewOnly): its cards say what is there, never what to click.
    */
   const isViewOnly: boolean = useContext(WorkflowViewOnlyContext);
+  const canvasActions: WorkflowCanvasActions | null = useContext(
+    WorkflowCanvasActionsContext,
+  );
   const updateNodeInternals: UpdateNodeInternals = useUpdateNodeInternals();
   // The card's react-flow id, which react-flow tells every card it draws.
   const nodeId: string | null = useNodeId();
@@ -570,13 +589,24 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     translator.translateText(props.data.metadata.description) ||
     props.data.metadata.description;
 
+  const isTriggerNode: boolean =
+    props.data.metadata.componentType === ComponentType.Trigger;
+  const showQuickActions: boolean =
+    !props.data.isPreview &&
+    !isViewOnly &&
+    Boolean(canvasActions) &&
+    (isHovering || props.selected || isQuickActionsFocused);
+  const canDuplicateNode: boolean = !isTriggerNode;
+  const canShowRunStepAction: boolean =
+    !isTriggerNode && Boolean(canvasActions?.onRunStep);
+
   return (
     <div
       className="cursor-pointer"
-      onMouseOver={() => {
+      onMouseEnter={() => {
         setIsHovering(true);
       }}
-      onMouseOut={() => {
+      onMouseLeave={() => {
         setIsHovering(false);
       }}
       style={{
@@ -605,6 +635,151 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
         position: "relative",
       }}
     >
+      {/* Floating hover/selection quick-action bar */}
+      {showQuickActions && canvasActions && (
+        <div
+          className="nodrag nopan"
+          style={{
+            position: "absolute",
+            bottom: "100%",
+            left: "50%",
+            transform: "translateX(-50%)",
+            paddingBottom: "8px",
+            zIndex: 20,
+          }}
+        >
+          <div
+            role="toolbar"
+            aria-label={translator.translateText(WORKFLOW_NODE_ACTIONS_LABEL)}
+            data-testid="workflow-node-quick-actions"
+            onFocus={() => {
+              setIsQuickActionsFocused(true);
+            }}
+            onBlur={(event: React.FocusEvent<HTMLDivElement>) => {
+              if (
+                !event.currentTarget.contains(
+                  event.relatedTarget as globalThis.Node | null,
+                )
+              ) {
+                setIsQuickActionsFocused(false);
+              }
+            }}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "2px",
+              padding: "3px",
+              borderRadius: "8px",
+              border: "1px solid var(--ou-border-default, #e2e8f0)",
+              backgroundColor: "var(--ou-surface-primary, #ffffff)",
+              boxShadow:
+                "var(--ou-card-shadow-hover, 0 4px 12px -2px rgba(0, 0, 0, 0.12))",
+            }}
+          >
+            <Tooltip text={WORKFLOW_NODE_ACTION_CONFIGURE}>
+              <button
+                type="button"
+                aria-label={translator.translateText(
+                  WORKFLOW_NODE_ACTION_CONFIGURE,
+                )}
+                data-testid="workflow-node-action-configure"
+                className="nodrag nopan inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => {
+                  event.stopPropagation();
+                }}
+                onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+                  event.stopPropagation();
+                  canvasActions.onConfigureNode(props.data);
+                }}
+              >
+                <Icon icon={IconProp.Settings} className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+
+            {canDuplicateNode && (
+              <Tooltip text={WORKFLOW_NODE_ACTION_DUPLICATE}>
+                <button
+                  type="button"
+                  aria-label={translator.translateText(
+                    WORKFLOW_NODE_ACTION_DUPLICATE,
+                  )}
+                  data-testid="workflow-node-action-duplicate"
+                  className="nodrag nopan inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => {
+                    event.stopPropagation();
+                  }}
+                  onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+                    event.stopPropagation();
+                    canvasActions.onDuplicateNode(props.data.id);
+                  }}
+                >
+                  <Icon icon={IconProp.Copy} className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            )}
+
+            {canShowRunStepAction && (
+              <Tooltip
+                text={
+                  canvasActions.runStepDisabledReason ||
+                  WORKFLOW_NODE_ACTION_RUN_STEP
+                }
+                isTextTranslated={Boolean(canvasActions.runStepDisabledReason)}
+              >
+                <button
+                  type="button"
+                  aria-label={translator.translateText(
+                    WORKFLOW_NODE_ACTION_RUN_STEP,
+                  )}
+                  data-testid="workflow-node-action-run-step"
+                  disabled={Boolean(canvasActions.runStepDisabledReason)}
+                  className={`nodrag nopan inline-flex h-7 w-7 items-center justify-center rounded-md text-gray-600 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+                    {
+                      isLocked: Boolean(canvasActions.runStepDisabledReason),
+                      hoverClassName:
+                        "cursor-pointer hover:bg-gray-100 hover:text-gray-900",
+                    },
+                  )}`}
+                  onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => {
+                    event.stopPropagation();
+                  }}
+                  onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+                    event.stopPropagation();
+
+                    if (canvasActions.runStepDisabledReason) {
+                      return;
+                    }
+
+                    canvasActions.onRunStep?.(props.data);
+                  }}
+                >
+                  <Icon icon={IconProp.Play} className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            )}
+
+            <Tooltip text={WORKFLOW_NODE_ACTION_DELETE}>
+              <button
+                type="button"
+                aria-label={translator.translateText(
+                  WORKFLOW_NODE_ACTION_DELETE,
+                )}
+                data-testid="workflow-node-action-delete"
+                className="nodrag nopan inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-gray-600 transition-colors hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => {
+                  event.stopPropagation();
+                }}
+                onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+                  event.stopPropagation();
+                  canvasActions.onDeleteNode(props.data.id);
+                }}
+              >
+                <Icon icon={IconProp.Trash} className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+      )}
       {/* In Ports (top handles) */}
       {!props.data.isPreview &&
         props.data.metadata.componentType !== ComponentType.Trigger && (

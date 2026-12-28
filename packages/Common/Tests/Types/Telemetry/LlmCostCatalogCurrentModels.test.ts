@@ -20,7 +20,8 @@ import path from "path";
  *
  * What this suite holds:
  *
- *  - every price of Anthropic's official table, as it was copied;
+ *  - every price of Anthropic's and Google's official tables, as they were
+ *    copied;
  *  - every shape a Claude id comes in (dated, Bedrock, cross-region, Google
  *    Cloud, OpenRouter, LiteLLM, Foundry) reaching its own model's price;
  *  - a later version never taking an older entry's price, for any provider,
@@ -49,12 +50,28 @@ interface OfficialClaudePrice {
 }
 
 /*
- * The "Model pricing" table of the page above, copied on 2026-10-12, row by
+ * The "Model pricing" table of the page above, copied on 2026-12-26, row by
  * row. Claude Haiku 5.5's second row (prompts over 100,000 tokens) is held
  * by the long-prompt tests below. When Anthropic reprices, change the
  * catalog AND this table from the page - never one from the other.
  */
 const ANTHROPIC_MODEL_PRICING: Array<OfficialClaudePrice> = [
+  {
+    model: "Claude Fable 5.2",
+    id: "claude-fable-5-2",
+    input: 8,
+    cacheWrite: 10,
+    cacheRead: 0.2,
+    output: 40,
+  },
+  {
+    model: "Claude Mythos 5.2",
+    id: "claude-mythos-5-2",
+    input: 8,
+    cacheWrite: 10,
+    cacheRead: 0.2,
+    output: 40,
+  },
   {
     model: "Claude Fable 5.1",
     id: "claude-fable-5-1",
@@ -86,6 +103,14 @@ const ANTHROPIC_MODEL_PRICING: Array<OfficialClaudePrice> = [
     cacheWrite: 12.5,
     cacheRead: 1,
     output: 50,
+  },
+  {
+    model: "Claude Opus 5.6",
+    id: "claude-opus-5-6",
+    input: 4,
+    cacheWrite: 5,
+    cacheRead: 0.2,
+    output: 20,
   },
   {
     model: "Claude Opus 5.5",
@@ -155,6 +180,14 @@ const ANTHROPIC_MODEL_PRICING: Array<OfficialClaudePrice> = [
     output: 75,
   },
   {
+    model: "Claude Sonnet 5.6",
+    id: "claude-sonnet-5-6",
+    input: 2,
+    cacheWrite: 2.5,
+    cacheRead: 0.1,
+    output: 10,
+  },
+  {
     model: "Claude Sonnet 5.5",
     id: "claude-sonnet-5-5",
     input: 2,
@@ -213,6 +246,68 @@ const ANTHROPIC_MODEL_PRICING: Array<OfficialClaudePrice> = [
     cacheRead: 0.1,
     output: 5,
   },
+];
+
+const GOOGLE_PRICING_PAGE: string =
+  "https://ai.google.dev/gemini-api/docs/pricing";
+
+/*
+ * A model's id at Google's API, and what a million tokens of the prompt, of
+ * the prompt's cached part and of the answer cost.
+ */
+type OfficialGeminiPrice = [string, number, number | null, number];
+
+/*
+ * The "Standard" tables of the page above (paid tier, text input), copied on
+ * 2026-12-26 in the page's order. 3.1 Pro's price for prompts over 200,000
+ * tokens is held by the long-prompt tests below. When Google reprices, change
+ * the catalog AND this table from the page - never one from the other.
+ */
+const GOOGLE_MODEL_PRICING: Array<OfficialGeminiPrice> = [
+  ["gemini-4-carbon", 4, 0.2, 20],
+  ["gemini-4-neon", 3, 0.15, 15],
+  ["gemini-helium", 1.5, 0.075, 7.5],
+  ["gemini-4-hydrogen", 1.5, 0.075, 7.5],
+  ["gemini-3.8-flash", 0.75, 0.075, 3.75],
+  ["gemini-3.6-flash", 0.75, 0.075, 3.75],
+  ["gemini-3.5-flash-lite", 0.3, 0.03, 2.5],
+  ["gemini-3.1-flash-lite", 0.25, 0.025, 1.5],
+  ["gemini-3.1-pro-preview", 2, 0.2, 12],
+  // Pictures.
+  ["gemini-3.1-flash-lite-image", 0.25, null, 30],
+  // Speech.
+  ["gemini-3.8-flash-tts", 0.5, null, 9],
+  ["gemini-3.8-flash-lite-tts", 0.5, null, 6],
+  ["gemini-3.1-flash-tts-preview", 1, null, 20],
+  ["gemini-3-flash-preview", 0.5, 0.05, 3],
+  ["gemini-2.5-flash-lite", 0.1, 0.01, 0.4],
+  ["gemini-2.5-flash-image", 0.3, null, 30],
+  ["gemini-2.5-flash-preview-tts", 0.5, null, 10],
+  ["gemini-2.5-pro-preview-tts", 1, null, 20],
+  // They answer with a decision or a vector, which costs nothing.
+  ["gemini-decision-2", 0.1, null, 0],
+  ["gemini-decision-1", 0.1, null, 0],
+  ["gemini-embedding-2", 0.2, null, 0],
+  ["gemini-embedding-001", 0.15, null, 0],
+  ["gemini-robotics-er-2-preview", 1, 0.1, 5],
+];
+
+/*
+ * Models that left the page, at the last price it had for them: 3.5 Flash's
+ * and 3 Pro Preview's from the page of 2026-06-02 and of 2026-02-15, 4
+ * Argon's and 3.7 Flash's as Google Cloud's page has them on 2026-12-26.
+ */
+const GEMINI_NO_LONGER_ON_THE_PAGE: Array<OfficialGeminiPrice> = [
+  ["gemini-4-argon", 4, 0.2, 20],
+  ["gemini-3.7-flash", 0.75, 0.075, 3.75],
+  ["gemini-3.5-flash", 1.5, 0.15, 9],
+  ["gemini-3-pro-preview", 2, 0.2, 12],
+  ["gemini-2.5-pro", 1.25, 0.125, 10],
+  ["gemini-2.5-flash", 0.3, 0.03, 2.5],
+  ["gemini-2.0-flash-lite", 0.075, null, 0.3],
+  ["gemini-2.0-flash", 0.1, null, 0.4],
+  ["gemini-1.5-pro", 1.25, null, 5],
+  ["gemini-1.5-flash", 0.075, null, 0.3],
 ];
 
 // Claude Haiku 3.5 is retired except on Google Cloud, which dates it with "@".
@@ -409,6 +504,125 @@ describe("the Anthropic prices are the official table's", () => {
   });
 });
 
+describe("the Google prices are the official table's", () => {
+  test.each([...GOOGLE_MODEL_PRICING, ...GEMINI_NO_LONGER_ON_THE_PAGE])(
+    "%s: input %p, cached input %p, output %p",
+    (id: string, input: number, cached: number | null, output: number) => {
+      const entry: LlmModelPrice = catalogEntry(id);
+
+      expect([
+        entry.inputPricePerMillionTokensInUSD,
+        entry.cacheReadPricePerMillionTokensInUSD ?? null,
+        entry.outputPricePerMillionTokensInUSD,
+        entry.cacheWritePricePerMillionTokensInUSD ?? null,
+      ]).toEqual([input, cached, output, null]);
+    },
+  );
+
+  test("the catalog prices no Gemini model that neither table has", () => {
+    const official: Array<string> = [
+      ...GOOGLE_MODEL_PRICING,
+      ...GEMINI_NO_LONGER_ON_THE_PAGE,
+    ].map((row: OfficialGeminiPrice): string => {
+      return row[0];
+    });
+    const priced: Array<string> = LlmModelPricingCatalog.map(
+      (entry: LlmModelPrice): string => {
+        return entry.modelPrefix;
+      },
+    ).filter((prefix: string): boolean => {
+      return prefix.startsWith("gemini");
+    });
+
+    expect([...priced].sort()).toEqual([...official].sort());
+  });
+
+  test("the page this table was copied from is the one the catalog cites", () => {
+    const source: string = fs.readFileSync(
+      path.join(__dirname, "../../../Types/Telemetry/LlmCostCatalog.ts"),
+      "utf8",
+    );
+
+    expect(citedSources(source)["Google Gemini"]).toEqual([
+      GOOGLE_PRICING_PAGE,
+    ]);
+  });
+});
+
+describe("a call to a Gemini model costs what the page says, under every name it has", () => {
+  // 100,000 tokens of the prompt, 40,000 of them cached, and 10,000 of the answer.
+  test.each([
+    ["gemini-4-carbon", 0.448],
+    ["gemini-4-neon", 0.336],
+    ["gemini-4-hydrogen", 0.168],
+    ["gemini-helium", 0.168],
+    ["gemini-3.8-flash", 0.0855],
+    ["gemini-3.6-flash", 0.0855],
+    ["gemini-3.5-flash-lite", 0.0442],
+    ["gemini-3.1-flash-lite", 0.031],
+    ["gemini-3.1-pro-preview", 0.248],
+    ["gemini-3-flash-preview", 0.062],
+    ["gemini-2.5-flash-lite", 0.0104],
+    // What Gemini CLI asks for beside them.
+    ["gemini-3.1-pro-preview-customtools", 0.248],
+    ["gemini-3-pro-preview", 0.248],
+    ["gemini-3.5-flash", 0.186],
+    ["gemini-2.5-pro", 0.18],
+    // As the SDKs, Google Cloud and gateways write them.
+    ["models/gemini-3.8-flash", 0.0855],
+    ["publishers/google/models/gemini-4-neon", 0.336],
+    ["vertex_ai/gemini-helium", 0.168],
+    ["google/gemini-3.1-pro-preview", 0.248],
+    ["gemini-3.1-flash-lite-preview", 0.031],
+  ])("%s", (modelName: string, cost: number) => {
+    expect(
+      costOf({
+        model: modelName,
+        inputTokens: 100_000,
+        cacheReadTokens: 40_000,
+        outputTokens: 10_000,
+      }),
+    ).toBe(cost);
+  });
+
+  test("speech and pictures are not priced as a text model's answer", () => {
+    // A picture of 1,120 tokens, and one of 1,290 (the page rounds to $0.039).
+    expect(
+      costOf({
+        model: "gemini-3.1-flash-lite-image",
+        inputTokens: 0,
+        outputTokens: 1_120,
+      }),
+    ).toBe(0.0336);
+    expect(
+      costOf({
+        model: "gemini-2.5-flash-image",
+        inputTokens: 0,
+        outputTokens: 1_290,
+      }),
+    ).toBe(0.0387);
+    // Ten seconds of speech are 250 tokens.
+    expect(
+      costOf({
+        model: "gemini-3.8-flash-tts",
+        inputTokens: 0,
+        outputTokens: 250,
+      }),
+    ).toBe(0.00225);
+    expect(
+      costOf({
+        model: "gemini-3.8-flash-lite-tts",
+        inputTokens: 0,
+        outputTokens: 250,
+      }),
+    ).toBe(0.0015);
+    // Priced per kind of token, and named as no text model: not in the catalog.
+    expect(prefixOf("gemini-3.1-flash-image")).toBeNull();
+    expect(prefixOf("gemini-3.1-flash-live-preview")).toBeNull();
+    expect(prefixOf("gemini-4-live")).toBeNull();
+  });
+});
+
 describe("every shape of a Claude id finds its own model's price", () => {
   for (const model of [...ANTHROPIC_MODEL_PRICING, CLAUDE_HAIKU_3_5]) {
     const ids: Array<string> =
@@ -525,12 +739,12 @@ describe("a model nobody has priced yet gets no price, never an older model's", 
     "claude-opus-4-9",
     "claude-opus-4-10",
     "claude-opus-6",
-    "claude-opus-5-6",
-    "claude-sonnet-5-6",
+    "claude-opus-5-7",
+    "claude-sonnet-5-7",
     "claude-sonnet-6",
     "claude-haiku-6",
     "claude-haiku-4-6",
-    "claude-fable-5-2",
+    "claude-fable-5-3",
     "claude-fable-6",
     "anthropic/claude-opus-4.9",
     "us.anthropic.claude-opus-4-9-v1",
@@ -547,7 +761,10 @@ describe("a model nobody has priced yet gets no price, never an older model's", 
     "grok-4-1-fast-reasoning",
     "grok-5",
     "gemini-2.6-pro",
-    "gemini-3.8-flash",
+    "gemini-3.9-flash",
+    "gemini-3.1-pro",
+    "gemini-5-carbon",
+    "gemini-flash-latest",
   ])("%p", (modelName: string) => {
     expect(prefixOf(modelName)).toBeNull();
     expect(
@@ -615,7 +832,11 @@ describe("a later version never falls into an older entry, for any provider", ()
     ["gpt-5.6-sol", "gpt-5.6-sol"],
     ["gpt-5.3-codex", "gpt-5.3-codex"],
     ["gpt-6.1-sol", "gpt-6.1-sol"],
+    ["gpt-6.2-sol", "gpt-6.2-sol"],
+    ["gpt-6.1-terra", "gpt-6.1-terra"],
     ["gpt-6-sol", "gpt-6-sol"],
+    ["gpt-6.3-astra-law", "gpt-6.3-astra"],
+    ["gpt-6.2-astra-healthcare", "gpt-6.2-astra"],
     // A variant priced apart from its base model.
     ["gpt-5-pro", "gpt-5-pro"],
     ["gpt-5-pro-2025-10-06", "gpt-5-pro"],
@@ -893,6 +1114,50 @@ describe("a long prompt pays the long-prompt price, from the first token past th
     );
   });
 
+  test("Gemini 3.1 Pro Preview's long-prompt prices are the official table's", () => {
+    expect(catalogEntry("gemini-3.1-pro-preview").longPrompt).toEqual({
+      fromPromptTokens: 200_001,
+      inputPricePerMillionTokensInUSD: 4,
+      cacheReadPricePerMillionTokensInUSD: 0.4,
+      outputPricePerMillionTokensInUSD: 18,
+    });
+    expect(
+      costOf({
+        model: "gemini-3.1-pro-preview-customtools",
+        inputTokens: 200_000,
+        cacheReadTokens: 100_000,
+        outputTokens: 10_000,
+      }),
+    ).toBe(0.34);
+    expect(
+      costOf({
+        model: "gemini-3.1-pro-preview-customtools",
+        inputTokens: 200_001,
+        cacheReadTokens: 100_000,
+        outputTokens: 10_000,
+      }),
+    ).toBe(0.620004);
+  });
+
+  test("only the Gemini Pro models have a long-prompt price among Google's", () => {
+    const withLongPrompt: Array<string> = LlmModelPricingCatalog.filter(
+      (entry: LlmModelPrice): boolean => {
+        return (
+          entry.modelPrefix.startsWith("gemini-") &&
+          entry.longPrompt !== undefined
+        );
+      },
+    ).map((entry: LlmModelPrice): string => {
+      return entry.modelPrefix;
+    });
+
+    expect(withLongPrompt).toEqual([
+      "gemini-3.1-pro-preview",
+      "gemini-3-pro-preview",
+      "gemini-2.5-pro",
+    ]);
+  });
+
   test("a long tier with no cache price charges cached tokens its own input price", () => {
     // gpt-5.5-pro takes no cache discount: over 272K every input token is $60.
     expect(
@@ -924,21 +1189,26 @@ describe("LlmCostCatalogUtil.callPrices", () => {
     const entry: LlmModelPrice = catalogEntry("gpt-5.6-sol");
 
     expect(LlmCostCatalogUtil.callPrices(entry, 272_000)).toEqual({
-      inputPricePerMillionTokensInUSD: 4,
-      outputPricePerMillionTokensInUSD: 20,
-      cacheReadPricePerMillionTokensInUSD: 0.4,
-      cacheWritePricePerMillionTokensInUSD: 5,
+      inputPricePerMillionTokensInUSD: 5,
+      outputPricePerMillionTokensInUSD: 30,
+      cacheReadPricePerMillionTokensInUSD: 0.5,
+      cacheWritePricePerMillionTokensInUSD: 6.25,
     });
     expect(LlmCostCatalogUtil.callPrices(entry, 272_001)).toEqual({
-      inputPricePerMillionTokensInUSD: 8,
-      outputPricePerMillionTokensInUSD: 30,
-      cacheReadPricePerMillionTokensInUSD: 0.8,
-      cacheWritePricePerMillionTokensInUSD: 10,
+      inputPricePerMillionTokensInUSD: 10,
+      outputPricePerMillionTokensInUSD: 45,
+      cacheReadPricePerMillionTokensInUSD: 1,
+      cacheWritePricePerMillionTokensInUSD: 12.5,
     });
   });
 });
 
 describe("a project's own prices still win", () => {
+  const opus45: OfficialClaudePrice = ANTHROPIC_MODEL_PRICING.find(
+    (model: OfficialClaudePrice): boolean => {
+      return model.id === "claude-opus-4-5";
+    },
+  ) as OfficialClaudePrice;
   const negotiatedOpus: Array<LlmModelPrice> = [
     {
       modelPrefix: "claude-opus-4-5",
@@ -947,7 +1217,7 @@ describe("a project's own prices still win", () => {
     },
   ];
 
-  test.each(everyIdOf(ANTHROPIC_MODEL_PRICING[9] as OfficialClaudePrice))(
+  test.each(everyIdOf(opus45))(
     "a negotiated Claude Opus 4.5 price wins the tie for %p",
     (modelName: string) => {
       expect(

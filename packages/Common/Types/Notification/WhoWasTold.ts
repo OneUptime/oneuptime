@@ -80,10 +80,50 @@ export const WHO_WAS_TOLD_ROWS_PER_KIND: number = 500;
 
 /*
  * How often an open incident's or alert's answer is read again while its
- * page is looked at: a page, its SMS's delivery and a call's answer come in
- * over the first minutes.
+ * page is looked at, for its first minutes: a page, its SMS's delivery and
+ * a call's answer come in then, and none of them announces itself.
  */
 export const WHO_WAS_TOLD_REFRESH_INTERVAL_IN_MS: number = 15 * 1000;
+
+// How long a record's first minutes are: most of its pages go out in them.
+export const WHO_WAS_TOLD_FIRST_MINUTES_IN_MS: number = 5 * 60 * 1000;
+
+/*
+ * How often it is read again after them, for as long as it is open (#12435).
+ * A later escalation level or a repeat page still adds notifications that
+ * announce nothing, so it is still read; but seldom, and a minute is soon
+ * enough for them. Each read is some twenty queries of the notification
+ * logs, and every open page of the record makes its own.
+ */
+export const WHO_WAS_TOLD_LATER_REFRESH_INTERVAL_IN_MS: number = 60 * 1000;
+
+/*
+ * How long until an open record's answer is read again on its own: often in
+ * its first minutes, once a minute after them. A record whose creation is
+ * not known yet is taken to be new. A change of the record itself - an
+ * acknowledgement, say - is read at once whatever this says (the
+ * Dashboard's card hears the record's own live updates).
+ */
+export function getWhoWasToldRefreshInterval(data: {
+  createdAt?: Date | undefined;
+  now: Date;
+  // For tests: the two paces, in place of the ones above.
+  intervalInMs?: number | undefined;
+  laterIntervalInMs?: number | undefined;
+}): number {
+  const interval: number =
+    data.intervalInMs || WHO_WAS_TOLD_REFRESH_INTERVAL_IN_MS;
+
+  if (!data.createdAt) {
+    return interval;
+  }
+
+  const ageInMs: number = data.now.getTime() - data.createdAt.getTime();
+
+  return ageInMs < WHO_WAS_TOLD_FIRST_MINUTES_IN_MS
+    ? interval
+    : data.laterIntervalInMs || WHO_WAS_TOLD_LATER_REFRESH_INTERVAL_IN_MS;
+}
 
 // Where a person, a channel or the subscribers stand.
 export enum WhoWasToldStatus {

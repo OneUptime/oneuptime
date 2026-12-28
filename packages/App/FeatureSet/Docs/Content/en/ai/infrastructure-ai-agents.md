@@ -26,7 +26,7 @@ The agent never waits for a connection from OneUptime: it calls out to OneUptime
 ```mermaid title="How a command reaches your resource"
 flowchart TB
     A["OneUptime AI needs<br/>a command"] --> Q["OneUptime checks it<br/>and queues it"]
-    Q --> G["The agent asks for<br/>work every 3 seconds"]
+    Q --> G["The agent, waiting<br/>for work, takes it"]
     G --> C{"Does the agent's<br/>own policy allow it?"}
     C -->|"yes"| R["It runs the program<br/>with its own<br/>credentials"]
     C -->|"no"| X["Refused before<br/>anything runs"]
@@ -93,7 +93,7 @@ On a cloud account, `cloud whoami` shows the account the Cloud AI agent acts in 
 
 ## Installing an AI agent
 
-Every resource AI agent is the same image, `oneuptime/resource-ai-agent:release`. Beside a collector or on a host, it needs nothing in the dashboard: once it runs, it registers with OneUptime and shows up on the resource's AI agent page within a minute. A cloud account's runs in the account, from one command the account's page writes for it (see [In a cloud account](#in-a-cloud-account)).
+Every resource AI agent is the same image, `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`. Beside a collector or on a host, it needs nothing in the dashboard: once it runs, it registers with OneUptime and shows up on the resource's AI agent page within a minute. A cloud account's runs in the account, from one command the account's page writes for it (see [In a cloud account](#in-a-cloud-account)).
 
 ### Next to a collector
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` must be the name the Docker Agent reports. The Docker and Podman installers take `--no-ai-agent` (or `ONEUPTIME_INSTALL_AI_AGENT=false`) to leave the AI agent out, and so does the Docker Swarm installer. To run a collector without it later, delete its AI agent service from `docker-compose.yml`, or `docker rm -f` its container.
@@ -180,7 +180,7 @@ The agent registers with the **same identity the collector reports** — `DOCKER
 
 If the collector still uses its default name (`docker-host`, `podman-host`, `docker-swarm`, `proxmox-cluster`, `vmware-vcenter`, `ceph`, `openstack`), every resource installed with that default reports into the same resource in OneUptime, and commands for it could reach any of them. The agent warns about this in its log; give each resource a unique name, on the collector and the agent alike.
 
-It authenticates with the first one set of `ONEUPTIME_AI_AGENT_KEY`, `ONEUPTIME_INGESTION_KEY`, `ONEUPTIME_API_KEY`, `ONEUPTIME_TELEMETRY_INGESTION_KEY` and `ONEUPTIME_SERVICE_TOKEN` — a Cloud AI agent's own key, which its setup command sets, or else the project's telemetry ingestion key, which the collectors already set — and receives a key of its own. All of its calls are HTTPS `POST`s to `<ONEUPTIME_URL>/resource-ai-agent-ingest/…`: it registers once at start, heartbeats every 30 seconds (it counts as online for 5 minutes after the last one), asks for work every 3 seconds, and signs off when it stops. A second agent with the same identity is refused while the first one is online: a container that stops cleanly signs off, so its replacement is admitted at once, and after a crash or a kill the replacement takes over once the old one has sent nothing for 40 seconds after the first refusal. If it is still refused after 10 minutes, another live agent uses the same identity: the agent logs an error saying so and asks only every 5 minutes until you give each resource its own name or stop the other agent. A project holds at most 250 resource AI agents, and at most 30 new ones register per hour. Once the 250 are reached, agents not heard from in 7 days are removed to make room for a new one (the resource keeps its AI settings, and such an agent that comes back simply registers again).
+It authenticates with the first one set of `ONEUPTIME_AI_AGENT_KEY`, `ONEUPTIME_INGESTION_KEY`, `ONEUPTIME_API_KEY`, `ONEUPTIME_TELEMETRY_INGESTION_KEY` and `ONEUPTIME_SERVICE_TOKEN` — a Cloud AI agent's own key, which its setup command sets, or else the project's telemetry ingestion key, which the collectors already set — and receives a key of its own. All of its calls are HTTPS `POST`s to `<ONEUPTIME_URL>/resource-ai-agent-ingest/…`: it registers once at start, heartbeats every 30 seconds (it counts as online for 5 minutes after the last one), asks for work and waits for it (OneUptime holds each request up to 25 seconds and answers the moment a command is queued for the agent, so an idle agent asks about twice a minute; behind a proxy that closes requests sooner, the agent waits less, or asks every 3 seconds), and signs off when it stops. A second agent with the same identity is refused while the first one is online: a container that stops cleanly signs off, so its replacement is admitted at once, and after a crash or a kill the replacement takes over once the old one has sent nothing for 40 seconds after the first refusal. If it is still refused after 10 minutes, another live agent uses the same identity: the agent logs an error saying so and asks only every 5 minutes until you give each resource its own name or stop the other agent. A project holds at most 250 resource AI agents, and at most 30 new ones register per hour. Once the 250 are reached, agents not heard from in 7 days are removed to make room for a new one (the resource keeps its AI settings, and such an agent that comes back simply registers again).
 
 **Investigation** is on for every resource from the start, so OneUptime AI investigates with the agent as soon as it connects. Beyond that, what AI may do on the resource is the agent's own setting (see [What AI may do, set by the agent](#what-ai-may-do-set-by-the-agent)). An agent that names neither setting uses its defaults: it turns **investigation** on for its resource and, if it allows writes (`ONEUPTIME_AI_ALLOW_WRITES=true`), sets **Fixes** to **Ask for approval**, else **Off**. Its defaults apply only to a resource whose AI settings nobody has chosen on the AI agent page: settings someone saved there stay as they are until the agent's configuration names them, so a resource whose **Investigate** switch someone turned off stays off. An agent older than these settings reports neither, and the AI agent page sets them, as before.
 
@@ -466,6 +466,8 @@ Units are named by their full name: `systemctl restart nginx` restarts `nginx.se
 
 ### Fixes on cloud accounts
 
+The **Environment** on an account's **Settings** does not decide how fixes run: it holds back only [off-hours schedules](/docs/telemetry/cloud-costs#off-hours-schedules) and [AI rules for savings](/docs/telemetry/cloud-costs#ai-rules-for-savings). An account marked **Production** gets its fixes as its **AI agent** page says. For a person to approve each of them, choose **Ask for approval** there.
+
 A change names one resource by its id, as a read does, and runs only on a resource the account's inventory lists, so OneUptime AI never changes what OneUptime does not know is there. Before it makes a change, the agent reads the value the change replaces, such as the count before a scale or the version before a roll back, and OneUptime writes the change's undo from that value, so a fix that did not help is put back exactly. A resource whose tags say code declares it (a CloudFormation stack, Terraform, Pulumi and the like) only ever gets its fix proposed for approval, in every mode, because the next apply would put the old value back; the plan names the code that owns it. A change's tier depends on the kind of resource it changes:
 
 | Change               | AWS                                                                           | Azure                                                                       | Google Cloud                                                           |
@@ -643,7 +645,7 @@ A missing setting does not crash the agent: it stays up and healthy, says what i
 | A fix refused as `outside the targets` or because the agent `protects` a target       | Adjust `ONEUPTIME_AI_WRITE_TARGETS` or `ONEUPTIME_AI_PROTECTED_TARGETS`, or leave that change to a person.                                                                  |
 | `OneUptime sent … as …, but this agent's policy reads it as …`                        | The agent and OneUptime run different versions: run the agent image version that matches your server.                                                                       |
 | `pipes and redirects are not supported; run one command`                              | Expected: commands never run through a shell. The refusal tells OneUptime AI to run one command at a time.                                                                  |
-| `Killed (timeout …)`                                                                  | The resource did not answer in time; with no output at all, the agent cannot reach it — check the network between them.                                                     |
+| `Killed (timeout …)`                                                                  | The resource did not answer in time; with no output at all, the agent cannot reach it — check the network between them. A change may still be carried out: the message says how to check. |
 | A Proxmox, vCenter, Ceph or database error saying a privilege, role or cap is missing | The credential is the hard limit: grant what the message names (see [Credentials and least privilege](#credentials-and-least-privilege)), or leave that change to a person. |
 | An XCP-ng pool's agent that runs nothing because its read token `belongs to a Xen Orchestra administrator` or to a user whose roles allow changes | Give the token's user a copy of the built-in **Read only** role and nothing else. Fixes use `ONEUPTIME_AI_XO_WRITE_TOKEN`, a token of another user. |
 | An XCP-ng pool's agent that cannot reach Xen Orchestra because `the certificate names no address` | Xen Orchestra uses the certificate it made for itself, which no TLS client can check, pinned or not: give it one that names its address ([Xen Orchestra's certificate](/docs/telemetry/xcp-ng#xen-orchestras-certificate)) and run the XCP-ng Agent's `install.sh` again. |

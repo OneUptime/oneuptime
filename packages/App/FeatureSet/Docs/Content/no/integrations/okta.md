@@ -1,11 +1,11 @@
 # Okta-systemlogg
 
-Importer [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) til sikkerhetshendelsene i OneUptime: pålogginger, MFA-utfordringer, konto- og gruppeendringer og Oktas egne trusseldeteksjoner. Der søker du i dem ved siden av logger, sporinger og målinger, korrelerer dem med alle andre kilder og varsler vakten om dem som betyr noe. OneUptime leser dem med et API-token du selv oppretter, og endrer ingenting i Okta.
+Importer [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) til sikkerhetshendelsene i OneUptime: pålogginger, MFA-utfordringer, konto- og gruppeendringer og Oktas egne trusseldeteksjoner. Der søker du i dem ved siden av logger, sporinger og målinger, korrelerer dem med alle andre kilder og varsler vakten om dem som betyr noe. OneUptime leser dem med et API-token du selv oppretter, og endrer ingenting i Okta, med mindre du lar [playbooks](/docs/telemetry/security-cases#inndemming) suspendere brukere og logge dem ut der.
 
 :::cards
 - [Sett opp tilkoblingen](#sett-opp-tilkoblingen): Et API-token og skjemaet for tilkoblingen.
 - [Hva som importeres](#hva-som-importeres): Hvilke hendelser, og hvordan hver blir en sikkerhetshendelse.
-- [Slik fungerer polling](#slik-fungerer-polling): Vinduet hver poll leser, og hvorfor det overlapper det forrige med 15 minutter.
+- [Slik fungerer polling](#slik-fungerer-polling): Vinduet hver poll leser, og hvorfor det overlapper det forrige med 5 minutter.
 - [Feilsøking](#feilsøking): Hva hver feil betyr, og hva du skal endre.
 :::
 
@@ -24,7 +24,7 @@ Hvert minutt poller OneUptime hver aktiverte tilkobling der pollintervallet er g
 ## Før du begynner
 
 - I OneUptime rollen Prosjekteier, Prosjektadministrator eller Sikkerhetsadministrator. Sikkerhetsmedlem og Sikkerhetsleser kan se tilkoblinger og kjøringshistorikken deres, men ikke endre dem.
-- En Okta-administrator som kan se System Log, for å opprette tokenet. Et token kan det administratoren kan, så bruk en Read-only Administrator: den leser System Log og endrer ingenting. En skrivebeskyttet administrator ser også brukere, grupper, apper og innstillinger, så ta like godt vare på tokenet som på et passord.
+- En Okta-administrator som kan se System Log, for å opprette tokenet. Et token kan det administratoren kan, så bruk en Read-only Administrator: den leser System Log og endrer ingenting. En skrivebeskyttet administrator ser også brukere, grupper, apper og innstillinger, så ta like godt vare på tokenet som på et passord. For å la playbooks suspendere, oppheve suspensjonen av og logge ut brukere (se [Inndemming](/docs/telemetry/security-cases#inndemming)), bruker du en administrator som administrerer de brukerne.
 - Helst en tjenestekonto for den administratoren. Okta deaktiverer et token når administratoren deaktiveres, og når det står ubrukt i 30 dager. Pollingen bruker det med noen få minutters mellomrom, så det forblir i bruk så lenge tilkoblingen er aktivert.
 - Hvis organisasjonen din bare tar imot API-kall fra en nettverkssone, en sone som inneholder adressene OneUptime kaller fra: på OneUptime Cloud de utgående adressene, og på en selvdriftet installasjon den offentlige adressen til app- og workervertene dine.
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **Publiseringstidspunktet er markøren.** En System Log-hendelse er selve aktiviteten, så `published` er både når den skjedde og det pollingen leser.
 - **Den første pollen ser 24 timer tilbake**, slik at en ny tilkobling viser de nylige hendelsene sine med en gang.
-- **Hver senere poll starter 15 minutter før den lagrede markøren.** Okta advarer om at en forespørsel med et sluttidspunkt kan utelate forsinkede hendelser, noe Okta kaller sjeldent. Overlappingen leser dem ved neste poll. En hendelse som er forsinket mer enn 15 minutter, kan havne bak markøren: importer tidsrommet for å hente den.
+- **Hver senere poll starter 5 minutter før den lagrede markøren.** Okta advarer om at en forespørsel med et sluttidspunkt kan utelate forsinkede hendelser, noe Okta kaller sjeldent. Overlappingen leser dem ved neste poll. En hendelse som er forsinket mer enn 5 minutter, kan havne bak markøren: importer tidsrommet for å hente den.
 - **En poll leser høyst 24 timer forbi markøren.** En tilkobling der markøren har kommet på etterskudd, tar igjen i en rekke vinduer på 24 timer, og **Helse** viser **Tar igjen etterslep**.
 - **Duplikater fjernes etter `uuid`** i prosjektet, slik at overlappingen, et gjentatt vindu og en import aldri lagrer en hendelse to ganger.
 
@@ -129,9 +129,9 @@ En poll leser høyst 10 000 hendelser, i høyst 20 forespørsler. Når et vindu 
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Hendelser leses de eldste først, så OneUptime flytter markøren til publiseringstidspunktet for den sist leste hendelsen, og den neste pollen starter der, uten overlappingen på 15 minutter, med samme vinduslengde. En travel organisasjon tar igjen 10 000 hendelser per poll i stedet for å lese de samme på nytt. Overlappingen kommer tilbake når markøren har flyttet seg 15 minutter forbi det punktet.
+Hendelser leses de eldste først, så OneUptime flytter markøren til publiseringstidspunktet for den sist leste hendelsen, og den neste pollen starter der, uten overlappingen på 5 minutter, med samme vinduslengde. En travel organisasjon tar igjen 10 000 hendelser per poll i stedet for å lese de samme på nytt. Overlappingen kommer tilbake når markøren har flyttet seg 5 minutter forbi det punktet.
 
-Når en kjøring ikke kommer forbi den lagrede markøren i det hele tatt, for eksempel fordi de 15 minuttene med overlapping alene inneholder mer enn 10 000 hendelser, gjør OneUptime i stedet vinduet kortere:
+Når en kjøring ikke kommer forbi den lagrede markøren i det hele tatt, for eksempel fordi de 5 minuttene med overlapping alene inneholder mer enn 10 000 hendelser, gjør OneUptime i stedet vinduet kortere:
 
 1. **Snevre inn.** Den neste pollen leser et vindu som er halvparten så langt, fra det samme startpunktet, og fortsetter å halvere til et vindu leses helt, ned til ett minutt. Kjøringens advarsel sier det: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Vokse igjen.** Når et vindu er lest helt, er det neste igjen dobbelt så langt, opptil 24 timer.

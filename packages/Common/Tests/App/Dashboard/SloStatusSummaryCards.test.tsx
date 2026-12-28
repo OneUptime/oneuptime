@@ -30,15 +30,22 @@ import {
   SloStatusSummaryTile,
   SloStatusSummaryTileKey,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloStatusSummaryTiles";
+import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import {
+  CountByGroupResult,
+  CountByGroupRow,
+} from "../../../Types/Database/CountByGroup";
 import ObjectID from "../../../Types/ObjectID";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 
 /*
  * The strip above the SLO list. Its counting rules are pinned without a
- * renderer in App/Tests/Dashboard/SloStatusSummaryTiles.test.ts; what is left
- * here is behaviour only a render shows: one COUNT per tile scoped to the
- * project, inert tiles until the numbers land, the pressed state following the
- * chips, hiding on failure, and a slow old count never overwriting a fresh one.
+ * renderer in App/Tests/Dashboard/SloStatusSummaryTiles.test.ts, and how its
+ * one grouped count adds up to each tile's old count, and how often it reads,
+ * in SloStatusSummaryGroupedCount; what is left here is behaviour only a
+ * render shows: one grouped count scoped to the project, inert tiles until
+ * the numbers land, the pressed state following the chips, hiding on
+ * failure, and a slow old count never overwriting a fresh one.
  *
  * And no skeletons where there is nothing to count: while the counts load,
  * the strip holds its place with skeleton tiles only on a project this
@@ -46,9 +53,10 @@ import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
  * over the empty list for the moment the counts took, then vanished.
  */
 
-interface CountArgs {
+interface CountByGroupArgs {
   modelType: unknown;
   query: Record<string, unknown>;
+  groupBy: Array<string>;
 }
 
 interface Deferred<T> {
@@ -56,15 +64,22 @@ interface Deferred<T> {
   resolve: (value: T) => void;
 }
 
-const countMock: Mock<(args: CountArgs) => Promise<number>> =
-  jest.fn<(args: CountArgs) => Promise<number>>();
+const countByGroupMock: Mock<
+  (args: CountByGroupArgs) => Promise<CountByGroupResult>
+> = jest.fn<(args: CountByGroupArgs) => Promise<CountByGroupResult>>();
+
+// The strip asks no count of its own: one would be a tile's old request.
+const countMock: Mock<() => Promise<number>> = jest.fn<() => Promise<number>>();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
     default: {
-      count: (args: CountArgs): Promise<number> => {
-        return countMock(args);
+      countByGroup: (args: CountByGroupArgs): Promise<CountByGroupResult> => {
+        return countByGroupMock(args);
+      },
+      count: (): Promise<number> => {
+        return countMock();
       },
     },
   };
@@ -112,6 +127,16 @@ function zeroCounts(): Record<SloStatusSummaryTileKey, number> {
   };
 }
 
+function everyTile(count: number): Record<SloStatusSummaryTileKey, number> {
+  const counts: Record<SloStatusSummaryTileKey, number> = zeroCounts();
+
+  for (const key of Object.values(SloStatusSummaryTileKey)) {
+    counts[key] = count;
+  }
+
+  return counts;
+}
+
 function deferred<T>(): Deferred<T> {
   let resolvePromise: (value: T) => void = (): void => {};
   const promise: Promise<T> = new Promise<T>((resolve: (value: T) => void) => {
@@ -121,32 +146,38 @@ function deferred<T>(): Deferred<T> {
   return { promise: promise, resolve: resolvePromise };
 }
 
-// Which tile a count query belongs to, read off the query itself.
-function tileKeyForQuery(
-  query: Record<string, unknown>,
-): SloStatusSummaryTileKey {
-  if (query["isEnabled"] === false) {
-    return SloStatusSummaryTileKey.Disabled;
+/*
+ * The grouped count the server answers for SLOs that many in each tile: a
+ * turned-on group per status tile, and the Disabled tile's SLOs turned off,
+ * in a status of their own (any status counts there).
+ */
+function groupsFor(
+  table: Record<SloStatusSummaryTileKey, number>,
+): CountByGroupResult {
+  const groups: Array<CountByGroupRow> = [];
+
+  for (const tile of SLO_STATUS_SUMMARY_TILES) {
+    if (table[tile.key] <= 0) {
+      continue;
+    }
+
+    groups.push({
+      values: {
+        isEnabled: tile.isEnabled,
+        sloStatus: tile.sloStatus || SloStatus.BudgetExhausted,
+      },
+      count: table[tile.key],
+    });
   }
 
-  const tile: SloStatusSummaryTile | undefined = SLO_STATUS_SUMMARY_TILES.find(
-    (candidate: SloStatusSummaryTile): boolean => {
-      return candidate.sloStatus === query["sloStatus"];
-    },
-  );
-
-  if (!tile) {
-    throw new Error(`Unexpected count query ${JSON.stringify(query)}`);
-  }
-
-  return tile.key;
+  return { groups: groups, hasMore: false };
 }
 
-function countsFrom(
+function answersWith(
   table: Record<SloStatusSummaryTileKey, number>,
-): (args: CountArgs) => Promise<number> {
-  return (args: CountArgs): Promise<number> => {
-    return Promise.resolve(table[tileKeyForQuery(args.query)]);
+): () => Promise<CountByGroupResult> {
+  return (): Promise<CountByGroupResult> => {
+    return Promise.resolve(groupsFor(table));
   };
 }
 
@@ -181,12 +212,13 @@ function tileButton(label: string, count: number): HTMLElement {
   });
 }
 
-// One count per tile, each answering only when the test says so.
-function holdCounts(): Array<Deferred<number>> {
-  const held: Array<Deferred<number>> = [];
+// Each grouped count answering only when the test says so.
+function holdCounts(): Array<Deferred<CountByGroupResult>> {
+  const held: Array<Deferred<CountByGroupResult>> = [];
 
-  countMock.mockImplementation((): Promise<number> => {
-    const pending: Deferred<number> = deferred<number>();
+  countByGroupMock.mockImplementation((): Promise<CountByGroupResult> => {
+    const pending: Deferred<CountByGroupResult> =
+      deferred<CountByGroupResult>();
     held.push(pending);
     return pending.promise;
   });
@@ -194,16 +226,17 @@ function holdCounts(): Array<Deferred<number>> {
   return held;
 }
 
+// Answers what is held with that many SLOs in every tile.
 async function answer(
-  held: Array<Deferred<number>>,
-  value: number,
+  held: Array<Deferred<CountByGroupResult>>,
+  count: number,
 ): Promise<void> {
   await act(async () => {
     for (const pending of held) {
-      pending.resolve(value);
+      pending.resolve(groupsFor(everyTile(count)));
     }
     await Promise.all(
-      held.map((pending: Deferred<number>) => {
+      held.map((pending: Deferred<CountByGroupResult>) => {
         return pending.promise;
       }),
     );
@@ -221,7 +254,8 @@ function isShowingSkeletons(): boolean {
 }
 
 beforeEach(() => {
-  countMock.mockReset().mockImplementation(countsFrom(COUNTS));
+  countByGroupMock.mockReset().mockImplementation(answersWith(COUNTS));
+  countMock.mockReset().mockRejectedValue(new Error("no count is asked"));
   window.localStorage.clear();
   // The memory of every project the tests use starts empty.
   rememberProjectHasSlos(PROJECT_ID.toString(), false);
@@ -233,32 +267,18 @@ afterEach(() => {
 });
 
 describe("SloStatusSummaryCards", () => {
-  test("counts each tile once, scoped to the project and to live SLOs", async () => {
+  test("counts every tile in one grouped read, scoped to the project and to live SLOs", async () => {
     renderStrip({ onTileClick: jest.fn() });
     await waitForCounts();
 
-    expect(countMock).toHaveBeenCalledTimes(SLO_STATUS_SUMMARY_TILES.length);
+    expect(countByGroupMock).toHaveBeenCalledTimes(1);
+    expect(countMock).not.toHaveBeenCalled();
 
-    const queries: Array<Record<string, unknown>> = countMock.mock.calls.map(
-      (args: [CountArgs]): Record<string, unknown> => {
-        return args[0].query;
-      },
-    );
+    const args: CountByGroupArgs = countByGroupMock.mock.calls[0]![0];
 
-    for (const query of queries) {
-      expect((query["projectId"] as ObjectID).toString()).toBe(
-        PROJECT_ID.toString(),
-      );
-      expect(query["isArchived"]).toBe(false);
-    }
-
-    expect(
-      queries
-        .map((query: Record<string, unknown>): string => {
-          return tileKeyForQuery(query);
-        })
-        .sort(),
-    ).toEqual(Object.values(SloStatusSummaryTileKey).sort());
+    expect(args.modelType).toBe(ServiceLevelObjective);
+    expect(args.groupBy).toEqual(["isEnabled", "sloStatus"]);
+    expect(args.query).toEqual({ isArchived: false, projectId: PROJECT_ID });
   });
 
   test("renders every tile's count, with non-zero counts coloured and zeros quiet", async () => {
@@ -288,8 +308,9 @@ describe("SloStatusSummaryCards", () => {
   test("keeps the tiles inert until the counts land", async () => {
     // Skeleton tiles are drawn only for a project seen with an SLO before.
     rememberProjectHasSlos(PROJECT_ID.toString(), true);
-    const pending: Deferred<number> = deferred<number>();
-    countMock.mockReturnValue(pending.promise);
+    const pending: Deferred<CountByGroupResult> =
+      deferred<CountByGroupResult>();
+    countByGroupMock.mockReturnValue(pending.promise);
     const onTileClick: Mock<(tile: SloStatusSummaryTile) => void> =
       jest.fn<(tile: SloStatusSummaryTile) => void>();
 
@@ -302,7 +323,7 @@ describe("SloStatusSummaryCards", () => {
     expect(onTileClick).not.toHaveBeenCalled();
 
     await act(async () => {
-      pending.resolve(5);
+      pending.resolve(groupsFor(everyTile(5)));
       await pending.promise;
     });
 
@@ -369,7 +390,7 @@ describe("SloStatusSummaryCards", () => {
   });
 
   test("a failed count hides the strip rather than showing numbers nobody can trust", async () => {
-    countMock.mockRejectedValue(new Error("count failed"));
+    countByGroupMock.mockRejectedValue(new Error("count failed"));
 
     renderStrip();
 
@@ -387,12 +408,12 @@ describe("SloStatusSummaryCards", () => {
    * not.
    */
   test("a project without a live SLO shows no strip: nothing to count yet", async () => {
-    countMock.mockImplementation(countsFrom(zeroCounts()));
+    countByGroupMock.mockImplementation(answersWith(zeroCounts()));
 
     renderStrip({ onTileClick: jest.fn() });
 
     await waitFor(() => {
-      expect(countMock).toHaveBeenCalledTimes(SLO_STATUS_SUMMARY_TILES.length);
+      expect(countByGroupMock).toHaveBeenCalledTimes(1);
     });
     await waitFor(() => {
       expect(
@@ -405,7 +426,7 @@ describe("SloStatusSummaryCards", () => {
   test("one SLO in any tile brings the whole strip, zeros and all", async () => {
     const counts: Record<SloStatusSummaryTileKey, number> = zeroCounts();
     counts[SloStatusSummaryTileKey.Paused] = 1;
-    countMock.mockImplementation(countsFrom(counts));
+    countByGroupMock.mockImplementation(answersWith(counts));
 
     renderStrip();
     await waitForCounts();
@@ -419,12 +440,37 @@ describe("SloStatusSummaryCards", () => {
     ).toHaveTextContent("0");
   });
 
+  test("an SLO turned on with no status yet is in no tile, as no tile's count counted it", async () => {
+    countByGroupMock.mockResolvedValue({
+      groups: [
+        { values: { isEnabled: true, sloStatus: null }, count: 6 },
+        { values: { isEnabled: true, sloStatus: SloStatus.Healthy }, count: 2 },
+      ],
+      hasMore: false,
+    });
+
+    renderStrip();
+    await waitForCounts();
+
+    expect(
+      screen.getByTestId(`slo-status-count-${SloStatusSummaryTileKey.Healthy}`),
+    ).toHaveTextContent("2");
+
+    for (const tile of SLO_STATUS_SUMMARY_TILES) {
+      if (tile.key !== SloStatusSummaryTileKey.Healthy) {
+        expect(
+          screen.getByTestId(`slo-status-count-${tile.key}`),
+        ).toHaveTextContent("0");
+      }
+    }
+  });
+
   test("a new project draws nothing while it counts: no skeletons flash over the empty list", async () => {
-    const held: Array<Deferred<number>> = holdCounts();
+    const held: Array<Deferred<CountByGroupResult>> = holdCounts();
 
     renderStrip({ onTileClick: jest.fn() });
 
-    expect(held).toHaveLength(SLO_STATUS_SUMMARY_TILES.length);
+    expect(held).toHaveLength(1);
     expect(screen.queryByTestId("slo-status-summary-cards")).toBeNull();
     expect(screen.queryByText("Healthy")).toBeNull();
     expect(screen.queryByText("Budget Exhausted")).toBeNull();
@@ -437,7 +483,7 @@ describe("SloStatusSummaryCards", () => {
 
   test("a project this browser saw with an SLO holds the strip's place with skeletons while it counts", async () => {
     rememberProjectHasSlos(PROJECT_ID.toString(), true);
-    const held: Array<Deferred<number>> = holdCounts();
+    const held: Array<Deferred<CountByGroupResult>> = holdCounts();
 
     renderStrip({ onTileClick: jest.fn() });
 
@@ -455,7 +501,7 @@ describe("SloStatusSummaryCards", () => {
   });
 
   test("a project with SLOs this browser has not seen yet shows its tiles once the counts land", async () => {
-    const held: Array<Deferred<number>> = holdCounts();
+    const held: Array<Deferred<CountByGroupResult>> = holdCounts();
 
     renderStrip();
 
@@ -484,7 +530,7 @@ describe("SloStatusSummaryCards", () => {
     cleanup();
 
     // Every SLO archived since: the memory goes with them.
-    countMock.mockImplementation(countsFrom(zeroCounts()));
+    countByGroupMock.mockImplementation(answersWith(zeroCounts()));
     renderStrip();
     expect(isShowingSkeletons()).toBe(true);
     await waitFor(() => {
@@ -500,7 +546,7 @@ describe("SloStatusSummaryCards", () => {
 
   test("a failed count keeps what the strip remembered", async () => {
     rememberProjectHasSlos(PROJECT_ID.toString(), true);
-    countMock.mockRejectedValue(new Error("count failed"));
+    countByGroupMock.mockRejectedValue(new Error("count failed"));
 
     renderStrip();
 
@@ -525,7 +571,7 @@ describe("SloStatusSummaryCards", () => {
       refreshToken: "0",
     });
     await waitForCounts();
-    expect(countMock).toHaveBeenCalledTimes(SLO_STATUS_SUMMARY_TILES.length);
+    expect(countByGroupMock).toHaveBeenCalledTimes(1);
 
     view.rerender(
       <SloStatusSummaryCards
@@ -535,10 +581,10 @@ describe("SloStatusSummaryCards", () => {
         refreshToken="0"
       />,
     );
-    expect(countMock).toHaveBeenCalledTimes(SLO_STATUS_SUMMARY_TILES.length);
+    expect(countByGroupMock).toHaveBeenCalledTimes(1);
 
-    countMock.mockImplementation(
-      countsFrom({ ...COUNTS, [SloStatusSummaryTileKey.Healthy]: 11 }),
+    countByGroupMock.mockImplementation(
+      answersWith({ ...COUNTS, [SloStatusSummaryTileKey.Healthy]: 11 }),
     );
 
     view.rerender(
@@ -557,28 +603,21 @@ describe("SloStatusSummaryCards", () => {
         ),
       ).toHaveTextContent("11");
     });
-    expect(countMock).toHaveBeenCalledTimes(
-      SLO_STATUS_SUMMARY_TILES.length * 2,
-    );
+    expect(countByGroupMock).toHaveBeenCalledTimes(2);
+    expect(countMock).not.toHaveBeenCalled();
   });
 
   test("a slow earlier count never overwrites a newer one", async () => {
-    const slowFirstRound: Array<Deferred<number>> = [];
-
-    countMock.mockImplementation((): Promise<number> => {
-      const pending: Deferred<number> = deferred<number>();
-      slowFirstRound.push(pending);
-      return pending.promise;
-    });
+    const slowFirstRound: Array<Deferred<CountByGroupResult>> = holdCounts();
 
     const view: ReturnType<typeof render> = renderStrip({
       refreshToken: "0",
     });
 
-    expect(slowFirstRound).toHaveLength(SLO_STATUS_SUMMARY_TILES.length);
+    expect(slowFirstRound).toHaveLength(1);
 
-    countMock.mockImplementation(
-      countsFrom({ ...COUNTS, [SloStatusSummaryTileKey.Healthy]: 7 }),
+    countByGroupMock.mockImplementation(
+      answersWith({ ...COUNTS, [SloStatusSummaryTileKey.Healthy]: 7 }),
     );
 
     view.rerender(
@@ -598,16 +637,7 @@ describe("SloStatusSummaryCards", () => {
       ).toHaveTextContent("7");
     });
 
-    await act(async () => {
-      for (const pending of slowFirstRound) {
-        pending.resolve(99);
-      }
-      await Promise.all(
-        slowFirstRound.map((pending: Deferred<number>) => {
-          return pending.promise;
-        }),
-      );
-    });
+    await answer(slowFirstRound, 99);
 
     expect(
       screen.getByTestId(`slo-status-count-${SloStatusSummaryTileKey.Healthy}`),

@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Le forfait | Un prix par utilisateur et par mois, facturé mensuellement ou annuellement. Chaque personne du projet est un siège. |
 | Télémétrie | $0.10 par GB ingéré, avec 15 jours de rétention. Une rétention plus longue coûte plus, et une rétention de moins de 7 jours est facturée comme 7 jours : voir [Ce que coûte la rétention](/docs/telemetry/data-retention#ce-que-coûte-la-rétention). |
-| Session replays | $2 par GB, avec 15 jours de rétention. |
+| Session replays | $2 par GB, avec 15 jours de rétention. Seulement à partir du forfait Growth : avec un forfait inférieur, rien n'est enregistré et rien n'est facturé. |
 | Moniteurs actifs | $1 par moniteur et par mois. Tout moniteur sauf un moniteur manuel est actif, même quand il est désactivé. |
 | SMS, appels, WhatsApp et Telegram | Payés sur le solde du projet à l'envoi de chaque message. |
 | OneUptime AI | Payée sur les crédits IA du projet, sauf si elle tourne sur votre propre fournisseur LLM. |
@@ -65,6 +65,8 @@ Cliquez sur **Enregistrer les modifications**. Un forfait payant est facturé d�
 
 Les clés API ne fonctionnent qu'à partir du forfait Growth, et sous le forfait Scale, les connexions SCIM ne font plus que retirer des personnes. Un forfait qui les arrête indique combien sont concernées avant que vous le choisissiez, et la page **Facturation** affiche **Non inclus dans ce forfait** tant qu'elles sont arrêtées. Rien n'est supprimé : elles fonctionnent de nouveau avec un forfait qui les inclut.
 
+Les surcharges de rétention encore définies continuent de s'appliquer sous le forfait Scale, et la télémétrie est facturée pour les jours qu'elles fixent. Vous pouvez [les supprimer](/docs/telemetry/data-retention#quand-le-plan-ou-la-licence-ninclut-plus-les-remplacements) avec tous les forfaits.
+
 > [!NOTE]
 > Vous avez acheté OneUptime via un revendeur ou une marketplace cloud (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace ou Vercel Marketplace) ? La page **Facturation** l'indique. Un revendeur change votre forfait pour vous, et une marketplace facture le forfait et l'utilisation du projet sur votre facture cloud.
 
@@ -92,7 +94,7 @@ La carte **Détails de l'entreprise / Adresse de facturation** contient ce que v
 | Étape | Champs |
 | --- | --- |
 | **Adresse de facturation** | **Détails de l'entreprise / Adresse de facturation** : la raison sociale de votre entreprise, son adresse et son numéro fiscal ou de TVA. **Pays** : votre pays de facturation. |
-| **Factures** | **E-mail finance / comptabilité** : où vont les factures, les reçus et les avis de facturation, plusieurs adresses séparées par des virgules. **Envoyer les factures par e-mail** : envoyer chaque facture à cette adresse dès son émission. |
+| **Factures** | **E-mail finance / comptabilité** : où vont les factures, les reçus et les avis de facturation, plusieurs adresses séparées par des virgules. **Envoyer les factures par e-mail** : envoyer chaque facture à cette adresse dès son émission, et celle d'une recharge une fois payée. |
 
 ## Factures
 
@@ -113,7 +115,7 @@ Quand votre banque traite encore un paiement, OneUptime l'indique : certaines ba
 | **Jour** | Le jour de l'envoi. |
 | **Service** | Le service, ou l'hôte, le cluster ou l'autre ressource, qui l'a envoyée. |
 | **Données ingérées (en GB)** | La quantité arrivée. |
-| **Conservation des données (en jours)** | La durée de conservation. |
+| **Conservation des données (en jours)** | La durée de conservation : la moyenne, quand une partie est conservée plus longtemps que le reste. Chaque enregistrement est facturé pour les jours où il est conservé. |
 | **Coût total** | Ce qu'elle a coûté, en dollars américains. |
 
 L'utilisation d'un jour apparaît une fois la journée terminée, au plus tard vers 08:00 UTC le lendemain. Filtrez par **Produit**, **Jour** ou **Service** pour trouver ce qui a augmenté.
@@ -171,6 +173,8 @@ Sur OneUptime Cloud, ces paramètres d'administration demandent un forfait. Une 
 | Surcharges de rétention | Scale |
 | Journaux d'audit | Enterprise |
 
+La [Relecture de session](/docs/telemetry/session-replay) et l'[Analyse produit](/docs/rum/product-analytics) demandent aussi le forfait Growth.
+
 ## Résilier le forfait
 
 Pour ne plus payer de sièges, passez le projet au forfait gratuit. Sur la carte **Résilier le forfait**, cliquez sur **Passer au forfait gratuit** : OneUptime indique ce que le forfait gratuit arrête, et change le projet de forfait quand vous cliquez à nouveau sur **Passer au forfait gratuit**. Comme tout changement de forfait, il faut un Propriétaire du projet ou **Manage Billing**, et un moyen de paiement.
@@ -179,7 +183,7 @@ Pour ne plus payer de sièges, passez le projet au forfait gratuit. Sur la carte
 - **L'utilisation reste facturée.** Le paiement à l'usage continue sur le forfait gratuit : la télémétrie qu'envoient vos services, et chaque moniteur qui n'est pas un moniteur manuel. Arrêtez d'envoyer de la télémétrie et supprimez les moniteurs dont vous n'avez plus besoin pour arrêter aussi ces frais.
 - **Des questions sur votre facture ?** Cliquez sur **Contacter le support** sur la même carte pour écrire à support@oneuptime.com.
 
-Supprimer le projet arrête toute facturation, et efface définitivement tout ce qu'il contient : voir [Supprimer le projet](/docs/configuration/project-settings#supprimer-le-projet). Un projet acheté via un revendeur se résilie auprès du revendeur, et un projet acheté via une marketplace cloud sur la marketplace.
+Supprimer le projet arrête toute facturation, et efface définitivement tout ce qu'il contient, sa télémétrie sous 24 heures : voir [Supprimer le projet](/docs/configuration/project-settings#supprimer-le-projet). Un projet acheté via un revendeur se résilie auprès du revendeur, et un projet acheté via une marketplace cloud sur la marketplace.
 
 ## Dépannage
 
@@ -189,6 +193,13 @@ Un projet au forfait Free a besoin d'un moyen de paiement avant de créer des mo
 
 :::details Une bannière rouge indique que des factures sont impayées
 Un projet avec des factures impayées devient inactif, et il est supprimé si elles restent impayées. Ouvrez **Factures** et cliquez sur **Payer la facture** sur chacune qui reste due.
+:::
+
+:::details Une bannière rouge indique que l'achat sur une marketplace a pris fin
+L'achat sur AWS Marketplace, Microsoft Marketplace ou Google Cloud Marketplace qui payait le projet a été annulé. Le projet est inactif : rien n'y est surveillé, et tout ce qu'il contient est conservé. Un Propriétaire du projet ou une personne ayant **Manage Billing** peut continuer de deux façons. Le projet fonctionne à nouveau aussitôt, et ce qu'il a utilisé auparavant n'est pas facturé une seconde fois.
+
+- **Payer par carte.** Sur la page **Facturation**, ajoutez un moyen de paiement, cliquez sur **Payer par carte** sur la carte **Forfait actuel**, choisissez un forfait et cliquez sur **Enregistrer les modifications**. Le forfait est dès lors facturé sur la carte.
+- **Acheter de nouveau OneUptime** sur l'une de ces marketplaces, et choisir ce projet en configurant l'achat.
 :::
 
 :::details Changer de forfait ouvre Ajouter un moyen de paiement

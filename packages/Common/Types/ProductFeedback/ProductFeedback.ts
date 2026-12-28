@@ -166,6 +166,8 @@ export const PRODUCT_FEEDBACK_DETAILS_MAX_LENGTH: number = 2000;
 export const PRODUCT_FEEDBACK_TOPIC_MAX_LENGTH: number = 100;
 export const PRODUCT_FEEDBACK_PAGE_MAX_LENGTH: number = 200;
 export const PRODUCT_FEEDBACK_VERSION_MAX_LENGTH: number = 40;
+// Max search query length for Admin Dashboard > Feedback list filtering.
+export const PRODUCT_FEEDBACK_SEARCH_MAX_LENGTH: number = 200;
 
 // "How easy was that?": 1 is very hard, 5 is very easy.
 export const PRODUCT_FEEDBACK_LOWEST_SCORE: number = 1;
@@ -1412,4 +1414,48 @@ export const getProductFeedbackTopicTitle: (data: {
   }
 
   return data.topic;
+};
+
+/*
+ * Give feedback categories that signal friction or a broken workflow:
+ * surfaced by the "Needs attention" summary count and list filter.
+ */
+export const NEEDS_ATTENTION_GIVE_FEEDBACK_CATEGORIES: ReadonlyArray<GiveFeedbackCategory> =
+  [GiveFeedbackCategory.Broken, GiveFeedbackCategory.Confusing];
+
+/*
+ * Whether an answer signals friction that a master admin should look at first:
+ * a hard setup score (<= PRODUCT_FEEDBACK_HARD_SCORE), any negative rating
+ * (Not clear, Not yet, Not helpful), or a Give feedback report about
+ * something broken or confusing.
+ */
+export const isProductFeedbackNeedsAttention: (item: {
+  kind: ProductFeedbackKind;
+  topic: string;
+  score: number | null;
+  isPositive: boolean | null;
+}) => boolean = (item: {
+  kind: ProductFeedbackKind;
+  topic: string;
+  score: number | null;
+  isPositive: boolean | null;
+}): boolean => {
+  if (item.score !== null && item.score <= PRODUCT_FEEDBACK_HARD_SCORE) {
+    return true;
+  }
+
+  if (item.isPositive === false) {
+    return true;
+  }
+
+  if (
+    item.kind === ProductFeedbackKind.General &&
+    (
+      NEEDS_ATTENTION_GIVE_FEEDBACK_CATEGORIES as ReadonlyArray<string>
+    ).includes(item.topic)
+  ) {
+    return true;
+  }
+
+  return false;
 };

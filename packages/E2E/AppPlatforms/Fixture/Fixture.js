@@ -35,6 +35,7 @@ import { initReactI18next } from "react-i18next";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import AppPlatformsRoutes from "../../../App/FeatureSet/Dashboard/src/Routes/AppPlatformsRoutes";
 import CloudResourceViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Cloud/View/Layout";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
@@ -51,7 +52,20 @@ import IncludesNoneOrNull from "Common/Types/BaseDatabase/IncludesNoneOrNull";
 import { Amber500, Indigo500 } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
+import NotEqualOrNull from "Common/Types/BaseDatabase/NotEqualOrNull";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
+import {
+  APP_PLATFORMS_SUMMARY_ROUTE,
+  appPlatformsSummaryToJSON,
+  countAppPlatformsEnvironmentGroups,
+  readAppPlatformsSummaryWindows,
+  summarizeAppPlatformsEnvironments,
+} from "Common/Types/Cloud/AppPlatformsSummary";
+import {
+  CloudEnvironmentStatus,
+  buildCloudEnvironmentStatusQuery,
+} from "Common/Types/Cloud/CloudEnvironmentStatus";
+import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import API from "Common/UI/Utils/API/API";
@@ -710,6 +724,8 @@ function serialize(query) {
       plain[field] = { includesNone: value.values.map(String) };
     } else if (value instanceof IncludesNoneOrNull) {
       plain[field] = { includesNoneOrNull: value.values.map(String) };
+    } else if (isRelationQuery(field, value)) {
+      plain[field] = serialize(value);
     } else if (value && typeof value === "object" && value._type) {
       plain[field] = { [value._type]: String(value.value ?? "") };
     } else if (value instanceof ObjectID) {
@@ -730,10 +746,82 @@ function idsOf(value) {
   return value === undefined || value === null ? [] : [String(value)];
 }
 
+/*
+ * The relations the pages read through, as the database joins them: the
+ * environment an app or a deploy runs in, by the id the row holds. All Apps
+ * asks for its apps through it, and reads each row's platform, account and
+ * Region on it (#12685); Recent deploys asks for its deploys through it
+ * (#12437).
+ */
+const RELATIONS = {
+  cloudResource: { table: "CloudResource", idField: "cloudResourceId" },
+};
+
+// A filter on a relation's own columns: a plain object, not an operator.
+function isRelationQuery(field, wanted) {
+  return (
+    Boolean(RELATIONS[field]) &&
+    wanted !== null &&
+    typeof wanted === "object" &&
+    Object.getPrototypeOf(wanted) === Object.prototype
+  );
+}
+
+// The row a relation of `row` points at, or null where it points at none.
+function relatedRowOf(row, relation) {
+  const { table, idField } = RELATIONS[relation];
+  if (row[idField] === undefined || row[idField] === null) {
+    return null;
+  }
+  return (
+    (TABLES[table] || []).find((related) => {
+      return related._id === String(row[idField]);
+    }) || null
+  );
+}
+
+/*
+ * A row as a read that selects relations gets it: each relation it selects
+ * joined, with the columns asked for - and nothing where it points at none.
+ */
+function withSelectedRelations(row, select) {
+  const joined = { ...row };
+  for (const [field, wanted] of Object.entries(select || {})) {
+    if (!isRelationQuery(field, wanted)) {
+      continue;
+    }
+    const related = relatedRowOf(row, field);
+    if (!related) {
+      delete joined[field];
+      continue;
+    }
+    const picked = { _id: related._id };
+    for (const [column, isSelected] of Object.entries(wanted)) {
+      if (isSelected === true && related[column] !== undefined) {
+        picked[column] = related[column];
+      }
+    }
+    joined[field] = picked;
+  }
+  return joined;
+}
+
 // A query, matched as the server would, for the columns these pages read.
 function rowMatches(row, query) {
   for (const [field, wanted] of Object.entries(query || {})) {
     if (field === "projectId") {
+      continue;
+    }
+    /*
+     * A filter through a relation - `cloudResource: { isArchived: false,
+     * ... }` - holds of the row it points at, as the database joins them; a
+     * row that points at none is not kept.
+     */
+    if (isRelationQuery(field, wanted)) {
+      const related = relatedRowOf(row, field);
+      if (!related || !rowMatches(related, wanted)) {
+        return false;
+      }
       continue;
     }
     if (wanted instanceof EqualToOrNull) {
@@ -810,6 +898,20 @@ function rowMatches(row, query) {
       }
       continue;
     }
+    /*
+     * ...and not connected: anything but the value, a column that holds
+     * nothing included - the server's (<> value OR IS NULL).
+     */
+    if (wanted instanceof NotEqualOrNull) {
+      if (
+        row[field] !== undefined &&
+        row[field] !== null &&
+        String(row[field]) === String(wanted.value)
+      ) {
+        return false;
+      }
+      continue;
+    }
     if (wanted instanceof InBetween) {
       const time = new Date(row[field] || 0).getTime();
       if (
@@ -842,7 +944,12 @@ function rowMatches(row, query) {
 }
 
 function rowsOf(modelType, query) {
-  return (TABLES[tableName(modelType)] || []).filter((row) => {
+  return rowsNamed(tableName(modelType), query);
+}
+
+// A table's rows the query keeps, the table by its name.
+function rowsNamed(name, query) {
+  return (TABLES[name] || []).filter((row) => {
     return rowMatches(row, query);
   });
 }
@@ -930,7 +1037,10 @@ ModelAPI.getList = async (options) => {
 
   return {
     data: rows.slice(skip, skip + limit).map((row) => {
-      return Object.assign(new options.modelType(), row);
+      return Object.assign(
+        new options.modelType(),
+        withSelectedRelations(row, options.select),
+      );
     }),
     count: rows.length,
     skip: skip,
@@ -950,6 +1060,30 @@ ModelAPI.count = async (options) => {
   }
 
   return rowsOf(options.modelType, options.query).length;
+};
+
+/*
+ * A grouped count (count-by-group, #12436): the Cloud Account chips of All
+ * Environments and All Apps offer the accounts of the environments, by
+ * cloud and account, from one (#12685) - the rows the query keeps,
+ * grouped and counted, the largest first, as the server answers.
+ */
+ModelAPI.countByGroup = async (options) => {
+  const name = tableName(options.modelType);
+  fixture.countRequests.push({
+    modelName: name,
+    query: serialize(options.query),
+    groupBy: [...(options.groupBy || [])],
+  });
+
+  if (!isModelled(options.modelType)) {
+    fixture.unhandled.push({ kind: "countByGroup", modelName: name });
+  }
+
+  return countByGroupOf({
+    records: rowsOf(options.modelType, options.query),
+    groupBy: options.groupBy,
+  });
 };
 
 ModelAPI.getItem = async (options) => {
@@ -1087,9 +1221,95 @@ function ok(data) {
   return new HTTPResponse(200, data, {});
 }
 
+// A grouped value as the text the column holds, or null for none.
+function textOf(value) {
+  return value === null || value === undefined ? null : String(value);
+}
+
+/*
+ * App Platforms at a glance, as the server counts it for the Overview's
+ * strip (AppPlatformsSummaryReader, #12437): the environments by cloud and
+ * by whether they report, in one grouped count, and those never heard
+ * from; the instances heard from in the live window; the environments'
+ * apps, those heard from in the live window, and their deploys in the
+ * deploys' window - an app and a deploy through the environment it runs
+ * in, archived ones left out.
+ */
+function appPlatformsSummaryOf(windows) {
+  const now = Date.now();
+  const liveSince = new Date(now - windows.liveWindowMinutes * MINUTE);
+  const deploysSince = new Date(now - windows.deploysWindowHours * HOUR);
+  const environments = {
+    isArchived: false,
+    cloudResourceKind: "environment",
+  };
+
+  const counted = countAppPlatformsEnvironmentGroups({
+    groups: countByGroupOf({
+      records: rowsNamed("CloudResource", environments),
+      groupBy: ["cloudProvider", "otelCollectorStatus"],
+    }).groups.map((group) => {
+      return {
+        cloudProvider: textOf(group.values["cloudProvider"]),
+        otelCollectorStatus: textOf(group.values["otelCollectorStatus"]),
+        count: group.count,
+      };
+    }),
+    providers: Object.values(CloudProvider),
+  });
+  const waiting = rowsNamed("CloudResource", {
+    ...environments,
+    ...buildCloudEnvironmentStatusQuery(CloudEnvironmentStatus.Waiting),
+  }).length;
+  const apps = rowsNamed("CloudApp", { cloudResource: environments }).length;
+  const runningApps = rowsNamed("CloudApp", {
+    cloudResource: environments,
+    lastSeenAt: new GreaterThan(liveSince),
+  }).length;
+
+  return {
+    liveWindowMinutes: windows.liveWindowMinutes,
+    deploysWindowHours: windows.deploysWindowHours,
+    ...summarizeAppPlatformsEnvironments({
+      total: counted.total,
+      connected: counted.connected,
+      waiting,
+      byProvider: counted.byProvider,
+    }),
+    liveInstances: rowsNamed("CloudResourceInstance", {
+      lastSeenAt: new GreaterThan(liveSince),
+    }).length,
+    apps,
+    runningApps: Math.min(apps, runningApps),
+    // A deploy names the revision it replaced; an app's first does not.
+    deploys: rowsNamed("CloudAppRevision", {
+      cloudResource: environments,
+      firstSeenAt: new GreaterThan(deploysSince),
+      previousRevision: new NotNull(),
+    }).length,
+  };
+}
+
 async function handleApi(method, options) {
   const url = new URL(options.url.toString(), window.location.origin);
   fixture.apiRequests.push({ method, url: url.pathname });
+
+  /*
+   * The Overview's strip, in one request (#12437): its numbers in the
+   * windows it names, and a window the server refuses refused the same way.
+   */
+  if (
+    method === "POST" &&
+    url.pathname.endsWith(`/cloud-resource${APP_PLATFORMS_SUMMARY_ROUTE}`)
+  ) {
+    let windows;
+    try {
+      windows = readAppPlatformsSummaryWindows(options.data);
+    } catch (error) {
+      return new HTTPErrorResponse(400, { message: error.message }, {});
+    }
+    return ok(appPlatformsSummaryToJSON(appPlatformsSummaryOf(windows)));
+  }
 
   /*
    * The grouped trace read: every app of an environment by the attributes

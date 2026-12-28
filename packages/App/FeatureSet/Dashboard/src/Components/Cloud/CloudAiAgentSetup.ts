@@ -11,6 +11,7 @@ import {
 import AiResourceType, {
   CLOUD_AI_RESOURCE_TYPES,
 } from "Common/Types/ResourceAiAgent/AiResourceType";
+import { getResourceAiAgentImageTag } from "Common/Types/AI/ResourceAiAgentImage";
 import {
   AWS_CLOUD_AI_AGENT_LOG_GROUP_NAME,
   AWS_CLOUD_AI_AGENT_TASK_ROLE_NAME,
@@ -408,6 +409,8 @@ export function getCloudAiAgentSetupOptions(data: {
   agentKey: string;
   cloudAccountId: string;
   accountId: string;
+  // The release this OneUptime runs (APP_VERSION): the agent's image (#13276).
+  serverVersion?: unknown;
 }): CloudAiAgentSetupOptions {
   const everyChange: Array<string> = getCloudAiAgentChangeOperations(
     data.provider,
@@ -425,6 +428,8 @@ export function getCloudAiAgentSetupOptions(data: {
     cloudAccountId: data.cloudAccountId,
     accountId: data.accountId,
     fixesMode: getCloudAiAgentFixesMode(data.choices),
+    // The agent of the release this OneUptime runs, never ahead of it (#13276).
+    imageTag: getResourceAiAgentImageTag(data.serverVersion),
     // Every change is the default; the list is written only when it differs.
     ...(enabled.length === everyChange.length
       ? {}
@@ -606,8 +611,12 @@ export const CLOUD_AI_AGENT_ELSEWHERE_IDENTITIES_TEXT: string = translationKey(
  */
 export function getCloudAiAgentElsewhereValues(
   provider: CloudProvider,
+  // The release this OneUptime runs (APP_VERSION): the agent's image (#13276).
+  serverVersion?: unknown,
 ): Record<string, string> {
-  const image: string = getCloudAiAgentImage();
+  const image: string = getCloudAiAgentImage(
+    getResourceAiAgentImageTag(serverVersion),
+  );
 
   switch (provider) {
     case CloudProvider.AWS:

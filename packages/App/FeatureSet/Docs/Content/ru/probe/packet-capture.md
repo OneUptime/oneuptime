@@ -51,22 +51,24 @@ sequenceDiagram
 | Сеть хоста | Позволяет зонду видеть собственные интерфейсы хоста и зеркальный порт. Без неё зонд видит только сеть своего контейнера. |
 | Возможность `NET_RAW` | Позволяет tcpdump захватывать пакеты. Docker выдаёт её по умолчанию. Стандарт Pod Security «restricted» в Kubernetes её убирает, поэтому добавьте её. |
 
+Официальный образ зонда работает не от имени root, а от имени другого пользователя (`65532`), и передаёт `NET_RAW` программе `tcpdump`, поэтому контейнеру root не нужен. С выпуском Docker до 26 уберите `no-new-privileges`: этот параметр не даёт возможность никому, кроме root.
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ spec:
 
 ### Проверьте лимиты
 
-**Дополнительные поля** содержат **Длительность**, **Лимит пакетов** и **Лимит размера файла (МБ)**. Их сводка говорит, когда захват остановится: `Останавливается через 1 мин., после 10 МБ или по достижении лимита пакетов (100 000), смотря что наступит раньше.`
+**Дополнительные поля** содержат **Длительность**, **Лимит пакетов** и **Лимит размера файла (МБ)**. Их сводка говорит, когда захват остановится: «Останавливается через 1 мин., после 10 МБ или по достижении лимита пакетов (100 000), смотря что наступит раньше.»
 
 ### Нажмите «Начать захват»
 
@@ -188,10 +190,10 @@ spec:
 
 | Право | Позволяет | У кого есть по умолчанию |
 | --- | --- | --- |
-| **Start Packet Capture** | Запускать захваты и останавливать их | Владелец проекта, Администратор проекта |
-| **Download Packet Capture** | Скачивать файлы захватов | Владелец проекта, Администратор проекта |
-| **Delete Packet Capture** | Удалять захваты и их файлы | Владелец проекта, Администратор проекта |
-| **Read Packet Capture** | Видеть захваты: когда они выполнялись, на каком зонде и с каким фильтром | Владелец проекта, Администратор проекта, Участник проекта, Зритель |
+| **Start Packet Capture** | Запускать захваты и останавливать их | Владелец проекта, Администратор проекта, Администратор сети |
+| **Download Packet Capture** | Скачивать файлы захватов | Владелец проекта, Администратор проекта, Администратор сети |
+| **Delete Packet Capture** | Удалять захваты и их файлы | Владелец проекта, Администратор проекта, Администратор сети |
+| **Read Packet Capture** | Видеть захваты: когда они выполнялись, на каком зонде и с каким фильтром | Владелец проекта, Администратор проекта, Участник проекта, Зритель, Администратор сети, Участник сети, Зритель сети |
 
 Чтобы дать команде **Start Packet Capture** или **Download Packet Capture**, откройте её в разделе **Настройки → Команды** и добавьте право на её странице **Права доступа**. См. [Права доступа](/docs/permissions/index).
 
@@ -209,6 +211,8 @@ spec:
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump не смог открыть интерфейс. Дайте контейнеру зонда возможность `NET_RAW`: `--cap-add NET_RAW` в Docker, `cap_add` в Docker Compose, `securityContext.capabilities.add` в Kubernetes.
+
+Если у контейнера есть эта возможность, а захват всё равно не удаётся, значит, она не доходит до зонда: его образ старше выпуска 18.8 или с выпуском Docker до 26 её не пропускает `no-new-privileges`. Обновите образ и уберите `no-new-privileges` либо запустите и контейнер от имени root (`--user root` в Docker, `user: root` в Docker Compose, `securityContext.runAsUser: 0` в Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

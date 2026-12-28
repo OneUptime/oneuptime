@@ -8,8 +8,8 @@ import { ReflectionMetadataType } from "../Reflection";
 import RelationReaders from "./RelationReaders";
 import ServerOwned from "./ServerOwned";
 import TableColumnType from "./TableColumnType";
+import { MetadataStore, defineMetadata } from "./MetadataStore";
 import UserAttribution from "./UserAttribution";
-import "reflect-metadata";
 
 const tableColumn: symbol = Symbol("TableColumn");
 
@@ -145,7 +145,9 @@ export interface TableColumnMetadata {
    * them, MCP's tool schemas offer them, and the Terraform and OpenTofu
    * provider refuses any other value at plan time and lists them where the
    * attribute is documented. An example with no value of its own shows the
-   * first of them. Saying them changes nothing the server accepts.
+   * first of them. The server refuses any other word that a create or an
+   * update gives the field (rust/crates/ou-db-pg/src/unknown_choices.rs), so
+   * a value missing here is one nobody can save.
    * Tests/Models/ColumnAllowedValues holds every text column typed with a
    * string enum to saying them.
    */
@@ -174,9 +176,10 @@ export interface TableColumnMetadata {
    * first value, and OneUptime moves it on from there: a monitor's current
    * status, an incident's current state; Shared - people set it and
    * OneUptime changes it too: the labels a label rule adds, an exception
-   * OneUptime resolves (#10052). The OpenAPI spec says which
-   * (x-oneuptime-server-owned: ModelSchema) and leaves an Always column out
-   * of the create and update schemas, so the Terraform and Crossplane
+   * OneUptime resolves (#10052); OnceTrue - a yes people may ask for that
+   * nobody takes back: a domain is verified (#18787). The OpenAPI spec says
+   * which (x-oneuptime-server-owned: ModelSchema) and leaves an Always column
+   * out of the create and update schemas, so the Terraform and Crossplane
    * providers never fight OneUptime over it (#9985).
    * Tests/Types/Database/ServerOwnedColumns holds each declaration to its
    * column's permissions, holds the Shared ones to a list with why (and the
@@ -185,6 +188,22 @@ export interface TableColumnMetadata {
    * next...At) that declares nothing.
    */
   serverOwned?: ServerOwned;
+  /*
+   * OneUptime rewrites the column's value as the record runs, all day, with
+   * nobody changing the record: when a check or a heartbeat last came, the
+   * latest request an Incoming Request monitor received, a count or a
+   * status an agent reports, when a poll runs next. Only for a column no
+   * write sets (no create or update permission, or ServerOwned.Always).
+   *
+   * The OpenAPI spec says so (x-oneuptime-volatile: ModelSchema), and the
+   * Terraform and OpenTofu provider leaves the column out of its resources,
+   * so a plan or a drift check never reports OneUptime's own activity as a
+   * change to the configuration (#12470); its data sources read it still.
+   * Tests/Types/Database/VolatileColumns holds each declaration to its
+   * column's permissions, and catches a new column named like a heartbeat
+   * (last...At, next...At, ...LastSeenAt) that declares nothing.
+   */
+  volatile?: boolean;
 }
 
 /*
@@ -222,7 +241,7 @@ export function getColumnTitleKey(
  */
 export default (props: TableColumnMetadata): ReflectionMetadataType => {
   return ((target: GenericObject, propertyKey?: string | symbol): void => {
-    Reflect.defineMetadata(
+    defineMetadata(
       tableColumn,
       UserAttribution.getColumnMetadata(propertyKey, withTitleAsItsWord(props)),
       target,
@@ -261,7 +280,7 @@ export const getTableColumn: GetTableColumnFunction = <T extends BaseModel>(
   propertyKey: string,
 ): TableColumnMetadata => {
   return resolveModelType(
-    Reflect.getMetadata(
+    MetadataStore.getMetadata(
       tableColumn,
       target,
       propertyKey,
@@ -328,7 +347,7 @@ function readTableColumns<T extends BaseModel>(
   const keys: Array<string> = Object.keys(metadataSource);
 
   for (const key of keys) {
-    const metadata: TableColumnMetadata | undefined = Reflect.getMetadata(
+    const metadata: TableColumnMetadata | undefined = MetadataStore.getMetadata(
       tableColumn,
       metadataSource,
       key,

@@ -178,7 +178,7 @@ OneUptime lit les métadonnées des pods, les étiquettes, les images, les ports
 
 Toutes les 5 minutes, les conteneurs de chaque hôte Docker ou Podman connecté sont classés par image de la même façon, puis regroupés et filtrés selon leurs noms et leurs étiquettes Compose, Swarm et Testcontainers — jamais selon la commande qu'ils exécutent (voir ci-dessous). Les conteneurs d'un même service Compose (selon les étiquettes de projet et de service Compose) ou d'un même service Swarm forment une base de données à plusieurs membres, et sa charge de travail est ce service (`Compose service/<project>-<service>`, `Swarm service/<service>`). Tout autre conteneur est sa propre base de données sous son nom exact (`Container/<name>`), de sorte que `redis-6379` et `redis-6380` restent deux. Les Testcontainers, les exécutions ponctuelles `docker compose run`, les conteneurs que le kubelet exécute sur un nœud Docker (la découverte Kubernetes les trouve en tant que pods) et les conteneurs qui tournent moins de 10 minutes ne deviennent jamais des bases de données. L'âge d'un conteneur est sa durée de fonctionnement ; un conteneur qui tourne déjà depuis aussi longtemps devient donc une base de données dès la première exécution après l'installation de l'agent. **Instances** compte les conteneurs en cours d'exécution, et la page de chaque conteneur renvoie à sa base de données (**Open database**). Un hôte enregistré deux fois sous le même nom est lu une seule fois, via l'enregistrement vu le plus récemment.
 
-L'agent envoie ces étiquettes avec les métriques de chaque conteneur, dès que son `otel-collector-config.yaml` les copie (`container_labels_to_metric_labels`). Un agent Docker ou Podman plus ancien ne le fait pas : mettez-le à jour, sinon chaque conteneur est une base de données à part entière, exécutions Testcontainers et ponctuelles comprises.
+L'agent envoie ces étiquettes avec les métriques de chaque conteneur, dès que son `otel-collector-config.yaml` les copie (`container_labels_to_resource_attributes`). Un agent Docker ou Podman plus ancien ne le fait pas : mettez-le à jour, sinon chaque conteneur est une base de données à part entière, exécutions Testcontainers et ponctuelles comprises.
 
 Contrairement à Kubernetes, la ligne de commande d'un conteneur n'est jamais lue — les agents ne l'envoient pas, car elle peut contenir des secrets —, donc un conteneur client ou de débogage de longue durée issu d'une image de base de données (`sleep infinity`, une boucle `psql` ou `redis-cli`) devient une base de données après 10 minutes de fonctionnement. Archivez-le pour l'écarter : une base de données qu'une personne a archivée reste archivée. Laissée telle quelle, elle est [archivée automatiquement](#cycle-de-vie-archivage-et-rétention) 7 jours après l'arrêt du conteneur.
 
@@ -431,7 +431,7 @@ L'agent indique comme **Version de l'agent** la version de ses fichiers : la ver
 
 ## Agent IA
 
-Le `docker-compose.yml` du Database Agent exécute aussi l'**Agent IA de base de données**, le service `oneuptime-database-ai-agent` (image `oneuptime/resource-ai-agent:release`). Pendant que OneUptime AI enquête sur un incident ou une alerte de cette base de données, il demande à l'agent des diagnostics — `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` — et, seulement si vous l'autorisez, applique une correction : annuler une requête en cours ou mettre fin à une session. `db` n'est pas du SQL : chaque commande est une opération d'un catalogue fixe que l'agent exécute par le pilote propre au moteur, dans une session en lecture seule avec une limite de temps sur chaque instruction. OneUptime AI n'écrit jamais de SQL, de commande Redis ni de code shell MongoDB, et le texte des requêtes revient avec chaque littéral remplacé par `?`.
+Le `docker-compose.yml` du Database Agent exécute aussi l'**Agent IA de base de données**, le service `oneuptime-database-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Pendant que OneUptime AI enquête sur un incident ou une alerte de cette base de données, il demande à l'agent des diagnostics — `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` — et, seulement si vous l'autorisez, applique une correction : annuler une requête en cours ou mettre fin à une session. `db` n'est pas du SQL : chaque commande est une opération d'un catalogue fixe que l'agent exécute par le pilote propre au moteur, dans une session en lecture seule avec une limite de temps sur chaque instruction. OneUptime AI n'écrit jamais de SQL, de commande Redis ni de code shell MongoDB, et le texte des requêtes revient avec chaque littéral remplacé par `?`.
 
 - **Les enquêtes IA sont activées par défaut.** Dès que l'agent se connecte, OneUptime AI s'en sert pour enquêter sur les incidents et les alertes de cette base de données, et la **Vue d'ensemble** de la base affiche l'état de l'agent. Pour arrêter, définissez `ONEUPTIME_AI_INVESTIGATION=false` là où s'exécute l'agent (**Modifier** sous **Ce que l'IA peut faire** sur la page de l'agent IA montre comment), ou n'installez pas l'agent.
 - Il prend en charge PostgreSQL, MySQL (ainsi que MariaDB et Percona Server), Redis (ainsi que Valkey, KeyDB et Dragonfly) et MongoDB. Pour SQL Server, Oracle, Elasticsearch / OpenSearch et Memcached, il n'exécute rien et le dit sur la page **IA → Agent IA** de la base de données.
@@ -451,7 +451,7 @@ Ses propres variables, dans le même `.env` (le fichier compose ne les transmet 
 | `ONEUPTIME_AI_DATABASE_USERNAME` | le login de supervision | Un login propre à l'agent IA, utilisé à la place de `DATABASE_USERNAME` / `DATABASE_PASSWORD` quand l'une de ces deux variables est définie. Écrit tel quel : contrairement au login du collecteur, ses `$` ne sont pas doublés |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | Le mot de passe de ce login ; mettez-le entre guillemets simples |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL : la base de données à laquelle l'agent se connecte. MongoDB : la base d'authentification du login |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Un bundle d'AC au format PEM, monté dans le conteneur (voir les `volumes` en commentaire de `oneuptime-database-ai-agent`), contre lequel vérifier le certificat du serveur quand `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Un bundle d'AC au format PEM, monté dans le conteneur (voir les `volumes` en commentaire de `oneuptime-database-ai-agent`), contre lequel vérifier le certificat du serveur quand `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | l'identité du collecteur | Enregistre l'agent IA comme une autre base de données que celle du collecteur : son identifiant dans OneUptime, ou `<engine>\|<address>:<port>`. Laissez-le vide |
 | `LOG_LEVEL` | `info` | Le niveau de journalisation de l'agent IA : `debug`, `info`, `warn` ou `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` permet à l'agent de lire les bases de données de ce serveur pour Observabilité des données ; toute autre valeur laisse cette lecture désactivée |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Ajoutez-le au pipeline `logs`, avant `batch`.
+Ajoutez-le au pipeline `logs`.
 
 ## Les points de terminaison et la règle du propriétaire unique
 
@@ -651,7 +651,7 @@ La **Vue d'ensemble** d'une base de données dit la même chose : sa santé dans
 
 ## Alertes sur une base de données
 
-Les onglets **Alertes** et **Incidents** d'une base de données montrent ce qu'ont ouvert les moniteurs qui la nomment. Tant que la base est dans une fenêtre de maintenance planifiée en cours, ces moniteurs n'ouvrent aucun nouvel incident ni aucune nouvelle alerte, sauf s'ils nomment aussi une ressource située hors de la fenêtre. Leur état continue d'être mis à jour, et ce qu'ils ont ouvert avant la fenêtre se résout toujours. Les bases de données peuvent aussi être rattachées à la main à des incidents, alertes et maintenances planifiées, comme toute autre ressource : en créer un depuis l'onglet **Incidents**, **Alertes** ou **Maintenance planifiée** de la base de données elle-même démarre avec la base déjà sélectionnée.
+Les onglets **Alertes** et **Incidents** d'une base de données montrent ce qu'ont ouvert les moniteurs qui la nomment. Tant que la base est dans une fenêtre de maintenance planifiée en cours, ces moniteurs n'ouvrent aucun nouvel incident ni aucune nouvelle alerte, sauf s'ils surveillent aussi quelque chose qui est hors de la fenêtre. Leur état continue d'être mis à jour, et ce qu'ils ont ouvert avant la fenêtre se résout toujours. Les bases de données peuvent aussi être rattachées à la main à des incidents, alertes et maintenances planifiées, comme toute autre ressource : en créer un depuis l'onglet **Incidents**, **Alertes** ou **Maintenance planifiée** de la base de données elle-même démarre avec la base déjà sélectionnée.
 
 ### Moniteurs recommandés
 
@@ -672,7 +672,7 @@ Regrouper par `server.address` ne rattache rien : regroupez par `oneuptime.datab
 
 ### Sur quoi alerter
 
-Des jauges à seuil — connexions par rapport à leur limite, mémoire, retard de réplication, taux de succès du cache, sessions bloquées — ou un rapport entre deux jauges de la même collecte. Un compteur cumulatif (requêtes lentes, interblocages, connexions refusées, évictions) ne fait que croître et les moniteurs n'ont pas de fonction de taux ; un seuil sur sa valeur brute se déclenche donc une fois et ne retombe jamais ; l'onglet **Métriques** le trace quand même sous forme de taux. Pour alerter sur l'un d'eux, transformez-le en deltas dans le collecteur avec un processeur `cumulativetodelta` — chaque point est alors l'augmentation depuis le précédent, et une somme sur la fenêtre du moniteur lui applique le seuil. Dans le `otel-collector-config.yaml` de l'agent, ajoutez le processeur et placez-le dans le pipeline `metrics` avant `batch` :
+Des jauges à seuil — connexions par rapport à leur limite, mémoire, retard de réplication, taux de succès du cache, sessions bloquées — ou un rapport entre deux jauges de la même collecte. Un compteur cumulatif (requêtes lentes, interblocages, connexions refusées, évictions) ne fait que croître et les moniteurs n'ont pas de fonction de taux ; un seuil sur sa valeur brute se déclenche donc une fois et ne retombe jamais ; l'onglet **Métriques** le trace quand même sous forme de taux. Pour alerter sur l'un d'eux, transformez-le en deltas dans le collecteur avec un processeur `cumulativetodelta` — chaque point est alors l'augmentation depuis le précédent, et une somme sur la fenêtre du moniteur lui applique le seuil. Dans le `otel-collector-config.yaml` de l'agent, ajoutez le processeur et placez-le dans le pipeline `metrics` :
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Ne listez que les compteurs sur lesquels vous alertez : dès lors, les graphiques de la base montrent ces métriques par intervalle. Une mise à jour remplace la configuration et conserve votre copie modifiée à côté (voir [Mettre à jour et désinstaller](#mettre-à-jour-et-désinstaller)) ; réappliquez donc la modification ensuite.
@@ -711,7 +711,6 @@ Les installations auto-hébergées peuvent régler la découverte avec ces varia
 
 | Variable | Défaut | Ce qu'elle contrôle |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Les requêtes dont un point de terminaison a besoin dans la fenêtre de 15 minutes qu'examine chaque exécution de 10 minutes avant que les traces créent une base de données pour lui (les spans de connexion comme `pg.connect` ne comptent pas) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Les bases découvertes actives et non archivées qu'un projet peut avoir avant que les traces, Kubernetes, Docker, Podman et les collecteurs cessent d'en créer de nouvelles. Seules les bases créées à la main en sont exemptées ; `0` désactive la création automatique |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Les jours sans observation avant qu'une base découverte intacte soit archivée (minimum 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Les minutes de silence du collecteur avant que les métriques du moteur indiquent Déconnecté (minimum 10) — au moins cette durée après les dernières données, et jusqu'à environ 12 minutes de plus (voir [Cycle de vie](#cycle-de-vie-archivage-et-rétention)) |

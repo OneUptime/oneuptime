@@ -413,7 +413,8 @@ describe("TelemetryTimeRangePicker", () => {
       /*
        * Regression: the custom editor used to render two `datetime-local`
        * fields inside the 288px panel. It now lives in a modal, so the panel
-       * itself stays a plain list of options.
+       * holds no date/time inputs — only the single quick-shorthand / preset
+       * filter text box (#12066) above the preset options.
        */
       renderPicker({
         range: TimeRange.CUSTOM,
@@ -426,7 +427,19 @@ describe("TelemetryTimeRangePicker", () => {
       const dropdown: HTMLElement = openDropdown();
 
       expect(isAligned(dropdown, "left")).toBe(true);
-      expect(dropdown.querySelectorAll("input").length).toBe(0);
+      expect(
+        dropdown.querySelectorAll(
+          'input[type="datetime-local"], input[type="date"], input[type="time"]',
+        ).length,
+      ).toBe(0);
+      const inputs: NodeListOf<HTMLInputElement> =
+        dropdown.querySelectorAll("input");
+      expect(inputs.length).toBe(1);
+      expect(inputs[0]).toHaveAttribute(
+        "data-testid",
+        "telemetry-time-range-picker-quick-input",
+      );
+      expect(inputs[0]).toHaveAttribute("type", "text");
     });
 
     test("marks the custom entry as selected while a custom range is active", () => {

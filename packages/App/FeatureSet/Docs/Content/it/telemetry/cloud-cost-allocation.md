@@ -41,7 +41,9 @@ Apri **Cloud → Spesa → Gruppi di costi**. A un progetto senza viste vengono 
 | **Per tag** | Un gruppo per ogni valore di un tag dei tuoi costi, come `team` o `cost-center`. |
 | **I tuoi gruppi** | Una vista vuota. Scrivi tu le regole di ogni gruppo. |
 
-OneUptime crea i gruppi di una vista per tag o per team proprietario quando la salvi, poi ogni ora man mano che compaiono nuovi valori di tag e proprietari. Puoi rinominare questi gruppi, collegarli a un team o condividerli. Le loro regole restano di OneUptime. Per creare subito i gruppi mancanti, apri la vista e premi **Crea gruppi ora**.
+OneUptime crea i gruppi di una vista per tag o per team proprietario quando la salvi, poi ogni ora man mano che compaiono nuovi valori di tag e proprietari. Puoi rinominare questi gruppi, collegarli a un team o condividerli. Le loro regole restano di OneUptime. Per creare subito i gruppi mancanti, apri la vista e premi **Crea gruppi ora**. Così vengono creati anche quelli che hai eliminato, che OneUptime non ricrea da solo.
+
+Per ordinare in base a un altro tag, cambia la **Chiave del tag** della vista, oppure i suoi **Gruppi** tra un tag e i team proprietari. OneUptime mette i gruppi del nuovo tag, o dei team, al posto di quelli che aveva creato prima. I gruppi creati da te mantengono il loro posto e le loro regole. OneUptime non toglie nessun gruppo modificato dopo la creazione, né uno nominato da un budget, una voce, un report, una dashboard o dalle percentuali di un gruppo condiviso. Finché la vista ne ha uno, la modifica viene rifiutata: crea invece una nuova vista. Se cambi **Gruppi** in **Gruppi che scrivi tu**, i gruppi creati da OneUptime restano e puoi modificarne le regole.
 
 ## Scrivere le regole di un gruppo
 
@@ -159,7 +161,7 @@ OneUptime crea i gruppi mancanti ogni ora: uno per ogni valore di tag dei costi 
 :::
 
 :::details Le cifre escludono un account
-Le cifre di una vista sono nella valuta in cui è fatturata la maggior parte dei tuoi account. Un account fatturato in un'altra ne resta escluso, così come una voce in un'altra valuta.
+Le cifre di una vista sono nella valuta in cui è fatturata la maggior parte dei tuoi account, o in dollari statunitensi quando i loro cloud ne convertono abbastanza. Un account che non si può contare in essa ne resta escluso, così come una voce in un'altra valuta.
 :::
 
 ## Prossimi passi

@@ -83,7 +83,7 @@ A **Linha do tempo** de um repositório diz o que aconteceu com ele, e quem fez:
 | O quê | Quando |
 | --- | --- |
 | Encontrar novos repositórios | A cada 15 minutos |
-| Ler a configuração de uma conexão de nuvem | Uma vez por dia, e em até uma hora depois que o CloudTrail registra uma mudança no acesso, na criptografia, nos backups ou no compartilhamento de um repositório da AWS |
+| Ler a configuração de uma conexão de nuvem | Uma vez por dia, e em até uma hora depois que o CloudTrail registra uma mudança no acesso, na criptografia, nos backups ou no compartilhamento de um repositório de uma das suas contas da AWS, mas no mínimo 3 horas depois da última leitura dessa conta. Em uma organização da AWS, essa leitura abrange só as contas com uma mudança assim |
 | Amostrar o conteúdo de um repositório | A cada 24 horas, ou com a frequência que **Varrer a cada (horas)** indicar |
 | Amostrar a telemetria de cada serviço | A cada hora, a última hora dela |
 | Perguntar a um cluster de busca que você executa se ele responde sem credenciais | A cada varredura de conteúdo dele |

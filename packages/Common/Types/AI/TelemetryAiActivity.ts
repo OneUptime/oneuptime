@@ -50,7 +50,10 @@ export interface TelemetryAiReadinessBlockerJSON {
 export interface TelemetryAiReadinessJSON {
   lane: TelemetryAiLane;
   isAiEnabled: boolean;
-  isLaneOn: boolean;
+  // Whether OneUptime is looking for this lane's findings (on by default).
+  isInsightsOn: boolean;
+  // Whether OneUptime AI opens pull requests automatically (opt-in, off by default).
+  isFixOn: boolean;
   // Repositories OneUptime reaches, which a fix can open in.
   connectedRepositoryCount: number;
   /*
@@ -110,7 +113,8 @@ export function parseTelemetryAiReadiness(
   if (
     !isTelemetryAiLane(record["lane"]) ||
     typeof record["isAiEnabled"] !== "boolean" ||
-    typeof record["isLaneOn"] !== "boolean" ||
+    typeof record["isInsightsOn"] !== "boolean" ||
+    typeof record["isFixOn"] !== "boolean" ||
     !isFiniteCount(record["connectedRepositoryCount"]) ||
     !isFiniteCount(record["automaticFixesToday"])
   ) {
@@ -151,7 +155,8 @@ export function parseTelemetryAiReadiness(
   return {
     lane: record["lane"] as TelemetryAiLane,
     isAiEnabled: record["isAiEnabled"] as boolean,
-    isLaneOn: record["isLaneOn"] as boolean,
+    isInsightsOn: record["isInsightsOn"] as boolean,
+    isFixOn: record["isFixOn"] as boolean,
     connectedRepositoryCount: Math.floor(
       record["connectedRepositoryCount"] as number,
     ),

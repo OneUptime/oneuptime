@@ -60,7 +60,7 @@ Usalo quando è la forma della linea a raccontare la storia: latenza, errori, th
 
 ### Valore
 
-Un grande numero con uno sparkline: il valore della query sull'intero intervallo di tempo, sommato per una somma o un conteggio, il più alto per un massimo, il più basso per un minimo, e la media negli altri casi. Una freccia confronta la seconda metà dell'intervallo con la prima, ciascuna metà calcolata allo stesso modo, colorata in base a **Direzione dell'andamento**: se un valore più alto è meglio o peggio, oppure dedotto dal nome della metrica. Punta il cursore sulla freccia per vedere il valore di ciascuna metà, e sullo sparkline per leggere valore e ora di qualsiasi punto. **Soglia di avviso** rende lo sfondo giallo e **Soglia critica** rosso quando il valore li raggiunge.
+Un grande numero con uno sparkline: il valore della query sull'intero intervallo di tempo, sommato per una somma o un conteggio, il più alto per un massimo, il più basso per un minimo, e la media negli altri casi. Una freccia confronta la seconda metà dell'intervallo con la prima, ciascuna metà calcolata allo stesso modo, colorata in base a **Direzione dell'andamento**: se un valore più alto è meglio o peggio, oppure dedotto dal nome della metrica. Punta il cursore sulla freccia per vedere il valore di ciascuna metà, e sullo sparkline per leggere valore e ora di qualsiasi punto. **Soglia di avviso** rende lo sfondo giallo e **Soglia critica** rosso quando il valore li raggiunge. Nelle **Impostazioni di visualizzazione** della query, **Converti in tasso al secondo** lo trasforma in un tasso, come le richieste al secondo per un conteggio di richieste, e **Unità** imposta l'unità in cui è scritto.
 
 Usalo quando un numero risponde alla domanda: il tasso di errori, la latenza P95 o le richieste servite oggi.
 
@@ -228,7 +228,7 @@ Quanto costano i tuoi cloud, accanto ai servizi che spendono, per l'intervallo d
 - **Dettaglia per**: servizi, regioni, account o risorse. Il dettaglio di una vista dei costi elenca i suoi gruppi, e ciò che nessun gruppo prende.
 - **Base di costo**: fatturato, ammortizzato o netto. Se vuota, è quella del progetto, con cui si apre Costi.
 
-Le cifre sono nella valuta in cui è fatturata la maggior parte dei tuoi account. Vederlo richiede ciò che richiede vedere Costi: ogni utente vede ciò che può leggere. Una dashboard pubblica mostra solo il titolo. Vedi [Costi e risparmi del cloud](/docs/telemetry/cloud-costs#report-ed-esportazioni) per i report e le esportazioni delle stesse cifre.
+Le cifre sono nella valuta in cui le mostra Costi: quella in cui è fatturata la maggior parte dei tuoi account, o dollari statunitensi quando i loro cloud ne convertono abbastanza. Vederlo richiede ciò che richiede vedere Costi: ogni utente vede ciò che può leggere. Una dashboard pubblica mostra solo il titolo. Vedi [Costi e risparmi del cloud](/docs/telemetry/cloud-costs#report-ed-esportazioni) per i report e le esportazioni delle stesse cifre.
 
 ## Fonti di dati esterne
 

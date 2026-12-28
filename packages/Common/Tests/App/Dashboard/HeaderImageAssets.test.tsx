@@ -4,12 +4,15 @@ import React from "react";
 import { describe, expect, jest, test } from "@jest/globals";
 
 /*
- * The shape esbuild's file-loader actually hands these components: the imported
+ * A shape esbuild's file-loader really hands these components: the imported
  * asset inlined as a "data:" URL (Common/UI/esbuild-config.js,
- * createFileLoaderPlugin). Every existing suite that mocks an .svg mocks it as
- * a plain path like "/blank-profile.svg" — which is exactly the shape that does
- * NOT reproduce this bug, and why the whole test suite stayed green while every
- * dashboard and admin page threw on first render.
+ * createFileLoaderPlugin). A development build inlines every image, and a
+ * production build every one under 1 KiB, such as blank-profile.svg; a larger
+ * one, such as the logo, is the address of a file of its own (#12421). Every
+ * suite that mocked an .svg back then mocked it as a plain path like
+ * "/blank-profile.svg", which is exactly the shape that does NOT reproduce
+ * this bug, and why the whole test suite stayed green while every dashboard
+ * and admin page threw on first render.
  *
  * The "//" in the base64 payload is deliberate. Route collapses /+ into a
  * single /, so the tempting "just let Route accept data: URLs" fix would

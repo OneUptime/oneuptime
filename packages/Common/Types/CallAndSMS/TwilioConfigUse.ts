@@ -22,8 +22,7 @@ import { refusedValue } from "../../Utils/RefusedValue";
  * What a config is not used for goes as it would without it: when a
  * project's default config is used for SMS only, the project's calls go
  * through the OneUptime server's own Twilio account, exactly as they do for
- * a project with no config at all (the Notification service's senders,
- * TwilioPhoneNumbers.canSend).
+ * a project with no config at all.
  *
  * Kept free of server and React code, and of the other Twilio modules
  * (Utils/Project/TwilioAccount imports this one): the server, the

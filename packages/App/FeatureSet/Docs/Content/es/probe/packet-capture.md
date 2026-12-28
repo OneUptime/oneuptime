@@ -51,22 +51,24 @@ Quien ejecuta la sonda activa las capturas donde la sonda se ejecuta: el panel n
 | Red del host | Permite a la sonda ver las propias interfaces del host y un puerto replicado. Sin ella, la sonda solo ve la red de su contenedor. |
 | La capacidad `NET_RAW` | Permite capturar a tcpdump. Docker la concede por defecto. El estándar Pod Security «restricted» de Kubernetes la quita, así que añádela. |
 
+La imagen oficial de la sonda se ejecuta como un usuario distinto de root (`65532`) y pasa `NET_RAW` a `tcpdump`, así que el contenedor no necesita root. Con una versión de Docker anterior a la 26, omite `no-new-privileges`: priva de la capacidad a cualquier usuario que no sea root.
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ Rellena **Host o red**, **Puerto** y **Protocolo** para acotar la captura, o dé
 
 ### Revisa los límites
 
-**Más campos** contiene **Duración**, **Límite de paquetes** y **Límite de tamaño del archivo (MB)**. Su resumen dice cuándo se detiene la captura: `Se detiene tras 1 minuto, 100.000 paquetes o 10 MB, lo que ocurra primero.`
+**Más campos** contiene **Duración**, **Límite de paquetes** y **Límite de tamaño del archivo (MB)**. Su resumen dice cuándo se detiene la captura: «Se detiene tras 1 minuto, 100.000 paquetes o 10 MB, lo que ocurra primero.»
 
 ### Haz clic en Iniciar captura
 
@@ -188,10 +190,10 @@ Un filtro que escribas tú es una línea de 500 caracteres como máximo, hecha d
 
 | Permiso | Permite | Quién lo tiene por defecto |
 | --- | --- | --- |
-| **Start Packet Capture** | Iniciar capturas y detenerlas | Propietario del proyecto, Administrador del proyecto |
-| **Download Packet Capture** | Descargar archivos de captura | Propietario del proyecto, Administrador del proyecto |
-| **Delete Packet Capture** | Eliminar capturas y sus archivos | Propietario del proyecto, Administrador del proyecto |
-| **Read Packet Capture** | Ver las capturas: cuándo se ejecutaron, en qué sonda y con qué filtro | Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Visor |
+| **Start Packet Capture** | Iniciar capturas y detenerlas | Propietario del proyecto, Administrador del proyecto, Administrador de red |
+| **Download Packet Capture** | Descargar archivos de captura | Propietario del proyecto, Administrador del proyecto, Administrador de red |
+| **Delete Packet Capture** | Eliminar capturas y sus archivos | Propietario del proyecto, Administrador del proyecto, Administrador de red |
+| **Read Packet Capture** | Ver las capturas: cuándo se ejecutaron, en qué sonda y con qué filtro | Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Visor, Administrador de red, Miembro de red, Visor de red |
 
 Para dar a un equipo **Start Packet Capture** o **Download Packet Capture**, ábrelo en **Ajustes → Equipos** y añade el permiso en su página **Permisos**. Consulta [Permisos](/docs/permissions/index).
 
@@ -209,6 +211,8 @@ La sonda se ejecuta sin `PROBE_PACKET_CAPTURE_ENABLED=true`. Reiníciala con los
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump no pudo abrir la interfaz. Da al contenedor de la sonda la capacidad `NET_RAW`: `--cap-add NET_RAW` con Docker, `cap_add` con Docker Compose, `securityContext.capabilities.add` con Kubernetes.
+
+Si el contenedor tiene la capacidad y la captura sigue fallando, la capacidad no llega a la sonda: su imagen es anterior a la versión 18.8, o `no-new-privileges` la retiene con una versión de Docker anterior a la 26. Actualiza la imagen y omite `no-new-privileges`, o ejecuta también el contenedor como root (`--user root` con Docker, `user: root` con Docker Compose, `securityContext.runAsUser: 0` con Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

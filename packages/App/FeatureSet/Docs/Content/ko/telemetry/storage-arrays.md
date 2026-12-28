@@ -229,7 +229,7 @@ Everything is ready. Begin running and processing data.
 
 ## Dell PowerStore
 
-에이전트는 Dell의 PowerStore Metrics Exporter(릴리스 `powerstore-metrics-exporter_v1.0.3`)를 통해 PowerStore 클러스터를 읽습니다. Dell은 이를 이미지가 아닌 바이너리로 배포하므로, `powerstore-exporter` 서비스는 처음 시작할 때 Dell이 문서화한 이미지를 `powerstore-exporter.Dockerfile`로 빌드하고 바이너리의 SHA-256을 확인합니다. 이 빌드에는 한 번만 `quay.io`와 `github.com`이 필요합니다.
+에이전트는 Dell의 PowerStore Metrics Exporter(릴리스 `powerstore-metrics-exporter_v1.0.3`)를 통해 PowerStore 클러스터를 읽습니다. Dell은 이를 이미지가 아닌 바이너리로 배포하므로, `powerstore-exporter` 서비스는 처음 시작할 때 Dell이 문서화한 이미지를 `powerstore-exporter.Dockerfile`로 빌드하고 바이너리의 SHA-256을 확인합니다. 이 빌드에는 한 번만 `public.ecr.aws`와 `github.com`이 필요합니다.
 
 PowerStore에는 API 토큰이 없으므로 Dell의 익스포터는 사용자 이름과 비밀번호로 로그인합니다. PowerStore Manager의 *Settings → Users*에서 에이전트 전용 로컬 사용자를 **Storage Operator** 역할로 추가하세요. 익스포터는 PowerStore의 5분 단위 대량 메트릭 아카이브에서 성능을 읽는데, 이 아카이브는 익스포터가 직접 켜고 PowerStoreOS 4.1 이상에서는 필수이며, Dell의 README에 따르면 Operator 역할로는 켤 수 없습니다. 이전 PowerStoreOS에서는 `POWERSTORE_BULK_METRICS=false`와 함께 읽기 전용 **Operator** 역할로 충분합니다. 비밀번호는 익스포터만 `.env`에서 읽습니다.
 
@@ -246,7 +246,7 @@ Dell의 익스포터는 호스트도 복제 세션도 보고하지 않으므로 
 | `ONEUPTIME_URL` | 예 | OneUptime URL(예: `https://oneuptime.com` 또는 자체 호스팅 인스턴스). 인스턴스가 HTTP 전용이면 `http://`와 해당 포트를 사용하세요. |
 | `ONEUPTIME_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**의 수집 키. |
 | `STORAGE_ARRAY_NAME` | 예 | OneUptime에서 어레이가 등록되는 이름으로, 모든 메트릭에 `storage.array.name` 리소스 속성으로 붙습니다. 바꾸지 마세요. 나중에 바꾸면 별도의 어레이가 등록됩니다. 이 값이 없으면 Collector가 시작을 거부합니다. |
-| `STORAGE_SYSTEM` | 아니요 | `storage.system` 리소스 속성으로 붙는 플랫폼. `purestorage.flasharray`, `purestorage.flashblade` 또는 `netapp.ontap`입니다. 기본값은 `purestorage.flasharray`입니다. |
+| `STORAGE_SYSTEM` | 아니요 | `storage.system` 리소스 속성으로 붙는 플랫폼. `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powerscale` 또는 `netapp.ontap`입니다. 기본값은 `purestorage.flasharray`입니다. |
 | `STORAGE_ARRAY_COLLECTOR_CONFIG` | 아니요 | 실행할 기본 제공 Collector 구성. `otel-collector-config.yaml`(FlashArray, 네이티브. 기본값), `otel-collector-config.flasharray-exporter.yaml`(이전 FlashArray), `otel-collector-config.flashblade.yaml`(FlashBlade) 또는 `otel-collector-config.netapp-ontap.yaml`(ONTAP)입니다. |
 | `COMPOSE_PROFILES` | 아니요 | 선택한 구성이 스크레이프하는 익스포터를 시작합니다. 네이티브 FlashArray 구성에서는 비워 두고, 나머지 구성에서는 `flasharray-exporter`, `flashblade` 또는 `netapp-ontap`입니다. |
 | `PURE_FA_ENDPOINT` | FlashArray | FlashArray의 관리 주소. 호스트 이름 또는 IP이며 `https://`는 붙이지 않습니다. |
@@ -285,7 +285,7 @@ Dell의 익스포터는 호스트도 복제 세션도 보고하지 않으므로 
 - **볼륨별, 호스트별 지연 시간은 세 가지 차원만 유지합니다.** 각 볼륨과 호스트는 최대 열여섯 가지 `dimension`으로 지연 시간을 내보냅니다. `metric_relabel_configs` 규칙이 `usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`를 유지하고, 큰 어레이의 시리즈 수를 몇 배로 늘리는 QoS 속도 제한, 큐, SAN, 서비스 시간 내역은 버립니다. `purefa_array_performance_latency_usec`의 어레이 전체 내역은 유지됩니다. 볼륨별 내역도 유지하려면 이 규칙을 삭제하세요.
 - **API 토큰은 Bearer 토큰입니다.** 네이티브 구성은 이 토큰을 어레이 자체로 보냅니다. 익스포터 구성은 Compose 네트워크 안에서만 익스포터로 보내며, 익스포터의 포트는 절대 게시되지 않습니다.
 - **PowerStore는 5분마다.** Dell의 익스포터는 클러스터의 각 부분을 `/metrics/<cluster>/<part>`에서 제공합니다. 설정은 `cluster`(하트비트)를 60초마다, `appliance`, `capacity`, `hardware`, `port`, `volume`, `volumeGroup`, `nas`, `file`을 5분마다 읽습니다. PowerStore가 이 값들을 5분 샘플로 계산하기 때문입니다.
-- **`send_batch_max_size`가 없습니다.** OneUptime은 요청마다 스크레이프 한 번 전체로 인벤토리를 다시 만들기 때문에, 함께 제공되는 `batch` 프로세서는 스크레이프를 여러 내보내기로 나누지 않습니다. batch 설정은 제공된 그대로 두세요.
+- **배치 크기 상한 없음 (`max_size: 0`).** OneUptime은 요청마다 스크레이프 한 번 전체로 인벤토리를 다시 만들기 때문에, 익스포터에 함께 제공되는 `sending_queue.batch`가 스크레이프를 여러 내보내기로 나누지 않습니다. batch 설정은 제공된 그대로 두세요.
 - **ONTAP: Harvest가 클러스터를 폴링하고, Collector가 Harvest를 스크레이프합니다.** Harvest는 클러스터의 구성과 상태를 3분마다, 성능을 매분(지연 시간은 작업당 마이크로초, 작업 수와 바이트는 초당), EMS 이벤트를 3분마다 읽고, 모든 최신 값을 `netapp-harvest:12990`에서 제공합니다. Collector는 이를 60초마다 `scrape_endpoint: harvest` 레이블과 함께 스크레이프합니다. `netapp-harvest-*.yaml` 파일 세 개는 Harvest가 OneUptime이 읽는 것만 읽도록 제한합니다. Harvest 자체의 `netapp_metadata_*` 시리즈가 어떤 객체를 빠짐없이 나열했는지 알려 주므로, 삭제된 볼륨은 인벤토리에서 빠지고 Harvest가 읽지 못한 객체는 마지막 개수를 유지합니다. Collector는 Harvest 자체의 측정값과 디스크별 성능 시리즈를 버리고, 각 SnapMirror 관계의 일정을 `netapp_snapmirror_schedule_seconds`(1시간마다인 일정은 3600)로 바꿉니다. SnapMirror Behind Schedule은 이 값을 지연과 비교합니다.
 
 ## 에이전트가 수집하는 것
@@ -303,8 +303,8 @@ Pure의 시맨틱 규칙은 FlashArray 네이티브 엔드포인트와 두 익�
 | FlashBlade `/metrics/filesystems` | `purefb_file_systems_space_*`, `purefb_file_systems_performance_*` | **파일 시스템** 페이지: 파일 시스템별 프로비저닝 공간과 사용 공간, 데이터 절감, 지연 시간, IOPS와 대역폭 |
 | FlashBlade `/metrics/objectstore` | `purefb_buckets_space_*`, `purefb_buckets_quota_space_bytes`, `purefb_buckets_object_count`, `purefb_buckets_performance_*`, `purefb_object_store_accounts_*` | **버킷** 페이지: 버킷별 공간, 할당량, 객체 수, 성능. 계정별로 묶어 표시 |
 | PowerStore `cluster`, `appliance`, `capacity` | `powerstore_cluster`, `powerstore_metro_*`, `powerstore_appliance`, `powerstore_perf_*`, `powerstore_cap_*` | 클러스터의 이름과 상태. **어플라이언스** 페이지: 어플라이언스별 용량, 데이터 절감, 지연 시간, IOPS, 대역폭 |
-| PowerStore `hardware`, `port` | `powerstore_hardware_*`, `powerstore_wear_metrics_by_drive`, `powerstore_fc_port_*`, `powerstore_eth_port_*`, `powerstore_metricFcPort_*`, `powerstore_metricEthPort_*` | **하드웨어** 페이지: 노드, 팬, 전원 공급 장치, 배터리, 드라이브, 프런트엔드 포트와 각각의 어플라이언스 |
-| PowerStore `volume`, `volumeGroup`, `nas`, `file` | `powerstore_volume_*`, `powerstore_metricVolume_*`, `powerstore_volumegroup_*`, `powerstore_metricVg_*`, `powerstore_nas_server_operational_status`, `powerstore_metricNas_*`, `powerstore_filesystem_*`, `powerstore_metricFilesystem_*` | **볼륨**, **볼륨 그룹**, **NAS 서버**, **파일 시스템** 페이지 |
+| PowerStore `hardware`, `port` | `powerstore_hardware_*`, `powerstore_wear_metrics_by_drive`, `powerstore_fc_port_*`, `powerstore_eth_port_*`, `powerstore_metricfcport_*`, `powerstore_metricethport_*` | **하드웨어** 페이지: 노드, 팬, 전원 공급 장치, 배터리, 드라이브, 프런트엔드 포트와 각각의 어플라이언스 |
+| PowerStore `volume`, `volumeGroup`, `nas`, `file` | `powerstore_volume_*`, `powerstore_metricvolume_*`, `powerstore_volumegroup_*`, `powerstore_metricvg_*`, `powerstore_nas_server_operational_status`, `powerstore_metricnas_*`, `powerstore_filesystem_*`, `powerstore_metricfilesystem_*` | **볼륨**, **볼륨 그룹**, **NAS 서버**, **파일 시스템** 페이지 |
 | ONTAP, Harvest 경유 | `netapp_cluster_*`, `netapp_node_*`, `netapp_aggr_*`, `netapp_svm_*`, `netapp_volume_*`, `netapp_lun_*`, `netapp_snapmirror_*` | 클러스터의 이름, 릴리스, UUID. 용량(데이터 애그리게이트의 합계)과 데이터 절감. **볼륨** 페이지. **애그리게이트**, **SVM**, **LUN**, **SnapMirror** 페이지와 객체마다의 페이지 |
 | ONTAP 하드웨어, Harvest 경유 | `netapp_disk_*`, `netapp_shelf_*`, `netapp_environment_sensor_*`, `netapp_net_port_*`, `netapp_nic_*`, `netapp_fcp_*` | **하드웨어** 페이지: 노드, 디스크, 쉘프와 그 전원 공급 장치, 팬, 모듈, 센서, 노드의 센서, Ethernet 및 Fibre Channel 포트 |
 | ONTAP의 열린 문제와 이벤트 | `netapp_health_*`, `netapp_ems_events` | 열린 경고 수와 **활성 경고** 카드(손상된 디스크, 쉘프 장애, HA 테이크오버, 다운된 포트, 시스템 상태 경고), 그리고 EMS 템플릿 |

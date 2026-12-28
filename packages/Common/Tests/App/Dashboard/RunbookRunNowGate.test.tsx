@@ -13,7 +13,8 @@ import {
 import Route from "../../../Types/API/Route";
 import HeldPermissionsUtil from "../../../Types/HeldPermissions";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import {
   RUNBOOK_RUN_PERMISSIONS,
   RUNBOOK_RUN_REFUSED_MESSAGE,

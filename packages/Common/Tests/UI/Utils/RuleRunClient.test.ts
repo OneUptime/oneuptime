@@ -213,6 +213,75 @@ describe("RuleRunClient.run", () => {
     expect(outcome.isSuccess).toBe(true);
     expect(outcome.result?.isTruncated).toBe(true);
     expect(outcome.message).toContain("The run stopped after evaluating");
+    expect(outcome.message).toContain(
+      "Select Continue to go on with the rest.",
+    );
+    expect(outcome.stopped?.cursor).toBe(CURSOR_2);
+  });
+
+  it("goes on from where a run stopped, and reports both parts", async () => {
+    const spy: jest.SpyInstance = mockPostSequence([
+      ok(
+        passBody({
+          resourcesEvaluated: 200,
+          resourcesMatched: 2,
+          resourcesUpdated: 2,
+          itemsAdded: 2,
+          nextCursor: CURSOR_1,
+        }),
+      ),
+      ok(
+        passBody({
+          resourcesEvaluated: 200,
+          resourcesMatched: 1,
+          resourcesUpdated: 1,
+          itemsAdded: 1,
+          nextCursor: CURSOR_2,
+        }),
+      ),
+      ok(
+        passBody({
+          resourcesEvaluated: 30,
+          resourcesMatched: 4,
+          resourcesUpdated: 4,
+          itemsAdded: 4,
+        }),
+      ),
+    ]);
+    const rule: { ruleType: RuleRunType; ruleId: string; maxPasses: number } = {
+      ruleType: RuleRunType.MonitorLabelRule,
+      ruleId: RULE_ID,
+      maxPasses: 1,
+    };
+
+    const first: RuleRunOutcome = await RuleRunClient.run(rule);
+    const second: RuleRunOutcome = await RuleRunClient.run({
+      ...rule,
+      goOnFrom: first.stopped,
+    });
+    const third: RuleRunOutcome = await RuleRunClient.run({
+      ...rule,
+      goOnFrom: second.stopped,
+    });
+
+    expect(postArgs(spy, 0).data["cursor"]).toBeUndefined();
+    expect(postArgs(spy, 1).data["cursor"]).toBe(CURSOR_1);
+    expect(postArgs(spy, 2).data["cursor"]).toBe(CURSOR_2);
+    expect(second.result).toMatchObject({
+      resourcesEvaluated: 400,
+      resourcesUpdated: 3,
+      isTruncated: true,
+    });
+    expect(third.stopped).toBeUndefined();
+    expect(third.result).toMatchObject({
+      resourcesEvaluated: 430,
+      resourcesMatched: 7,
+      resourcesUpdated: 7,
+      itemsAdded: 7,
+      passes: 3,
+      isTruncated: false,
+    });
+    expect(third.message).not.toContain("The run stopped");
   });
 
   it("does not loop on a cursor that does not move", async () => {
@@ -229,6 +298,9 @@ describe("RuleRunClient.run", () => {
 
     expect(spy).toHaveBeenCalledTimes(2);
     expect(outcome.result?.isTruncated).toBe(true);
+    // Going on would repeat the same pass, so it is not offered.
+    expect(outcome.stopped).toBeUndefined();
+    expect(outcome.message).not.toContain("Continue");
   });
 
   it("ends the run on a malformed cursor rather than posting it back", async () => {

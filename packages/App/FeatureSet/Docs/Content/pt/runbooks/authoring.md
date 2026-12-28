@@ -29,11 +29,11 @@ Clique em **Criar: Runbook**, informe um **Nome** e, se quiser, uma **Descriçã
 
 ### Adicionar etapas
 
-Em **Comece seu runbook**, escolha o tipo da primeira etapa; abaixo da última etapa, **Adicionar outra etapa** oferece os mesmos sete tipos. Cada etapa abre com seu **Título** e o que o seu tipo precisa; o resto, como sua **Descrição** e os tempos limite, fica recolhido em **Mais campos**. Assim que o runbook tiver uma etapa, **Adicionar etapa**, no topo do cartão, adiciona uma etapa Manual.
+Em **Comece seu runbook**, escolha o tipo da primeira etapa. Assim que o runbook tiver uma etapa, **Adicionar etapa**, abaixo da última, abre os mesmos sete tipos, cada um com o que faz: escolha um para adicioná-lo ao final. Cada etapa abre com seu **Título** e o que o seu tipo precisa; o resto, como sua **Descrição** e os tempos limite, fica recolhido em **Mais campos**.
 
 ### Ordenar as etapas
 
-As etapas são executadas **em ordem**. Para mudar a ordem, arraste uma etapa pela alça à esquerda do cabeçalho; pelo teclado, coloque o foco na alça, pressione Espaço, mova a etapa com as setas e pressione Espaço de novo.
+As etapas são executadas **em ordem**. Para mudar a ordem, use os botões **Mover para cima** e **Mover para baixo** no cabeçalho de uma etapa, ou arraste uma etapa pela alça à esquerda do cabeçalho; pelo teclado, coloque o foco na alça, pressione Espaço, mova a etapa com as setas e pressione Espaço de novo.
 
 ### Salvar as etapas
 
@@ -74,7 +74,7 @@ Use-a para o que só uma pessoa pode verificar ou fazer: "Confirmar no painel do
 
 ### JavaScript
 
-Um trecho de JavaScript, executado em um sandbox `isolated-vm` em um [agente de runbook](/docs/runbooks/agents), não no Worker do OneUptime: em um dos seus, ou em um [Runner global](/docs/runbooks/agents#runners-globais) quando a etapa não escolhe nenhum.
+Um trecho de JavaScript, executado no sandbox de JavaScript de um [agente de runbook](/docs/runbooks/agents), não no Worker do OneUptime: em um dos seus, ou em um [Runner global](/docs/runbooks/agents#runners-globais) quando a etapa não escolhe nenhum.
 
 | Campo | O que faz | Padrão |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ Um servidor cujo certificado ele mesmo assinou, ou que sua própria CA assinou, 
 Quando muitas etapas chamam serviços que sua própria CA assinou, guarde o certificado dela em uma [variável de runbook](/docs/runbooks/variables) e escreva apenas `{{global.variables.INTERNAL_CA}}` em **Certificado da CA**. A etapa lê a variável toda vez que é executada, então, quando a CA muda, você muda a variável uma única vez. Uma variável comum basta, pois um certificado não é um segredo; uma secreta também funciona, e fica oculta no que a etapa registra. Uma variável que não existe, ou que não contém nenhum certificado, faz a etapa falhar antes que algo seja enviado, e o erro nomeia a variável. Enquanto **Permitir certificados autoassinados** estiver ativado, a etapa não lê a variável.
 
 > [!TIP]
-> Para confiar em vez disso na sua própria CA em todas as solicitações de uma vez, monitores incluídos, uma instalação auto-hospedada define `NODE_EXTRA_CA_CERTS` nos seus contêineres.
+> Para confiar em vez disso na sua própria CA em todas as solicitações de uma vez, monitores incluídos, uma instalação auto-hospedada define `TRUSTED_CA_CERTIFICATES_FILE` no Docker Compose, ou `ssl.trustedCaBundle` no Kubernetes. Veja [Confiar na sua própria autoridade certificadora](/docs/self-hosted/private-network-access#confiar-na-sua-própria-autoridade-certificadora).
 
 Pela API e pelo Terraform, o interruptor é o `allowSelfSignedCertificates` da configuração da etapa, `true` ou `false`, e o certificado da CA é o seu `caCertificate`: o PEM como texto, ou uma única referência de variável. Um salvamento é recusado quando `caCertificate` não é nenhum dos dois, ou contém uma chave privada.
 
@@ -144,7 +144,7 @@ Um script bash, executado com `bash -c <script>` em um [agente de runbook](/docs
 | **Tempo limite de execução** | Por quanto tempo o Runner deixa o script rodar antes de matá-lo com `SIGKILL`. Aumente-o para etapas que legitimamente levam minutos. | 30 segundos |
 | **Tempo limite para assumir** | Por quanto tempo o Worker espera o Runner assumir o trabalho. | 2 minutos |
 
-O script roda dentro do contêiner do Runner, com as ferramentas que a imagem traz, como `curl`, `wget` e o cliente `ssh`, e com o acesso de rede do host onde roda. Por exemplo, para verificar um serviço que só a sua rede alcança:
+O script roda dentro do contêiner do Runner, com o acesso de rede do host onde roda. Por exemplo, para verificar um serviço que só a sua rede alcança:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Uma etapa roda como o usuário `node` (UID 1000) da imagem, cuja pasta pessoal é `/home/node`: monte as chaves e o kubeconfig que suas etapas usam em `/home/node/.ssh` e `/home/node/.kube`, legíveis para esse usuário. A imagem tem os comandos básicos do Debian, além de `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` e `xz`.
 
 Se o Runner escolhido estiver offline quando a execução chegar a esta etapa, a etapa espera até o **claim timeout** (2 minutos por padrão) e depois falha por tempo esgotado. Adicione um agente em **Runbooks → Agentes de runbook** antes de contar com uma etapa Bash.
 
@@ -220,6 +222,8 @@ Peça à IA para analisar, resumir ou decidir algo no meio da execução. A resp
 | **Incluir o contexto do gatilho** | Se ligado, a IA vê o que iniciou a execução: o incidente, alerta ou evento de manutenção vinculado (descrição, severidade, estado atual, monitores afetados, causa raiz, histórico de estados e notas públicas), ou quem executou o runbook manualmente. |
 
 Para manter uma pessoa no circuito, ligue **Exigir aprovação** na etapa que vem depois de uma etapa de IA: a IA analisa, alguém lê a resposta, e a etapa de remediação só roda depois que essa pessoa a aprova.
+
+Quando o projeto tem [Servidores MCP externos](/docs/ai/external-mcp-servers) habilitados, uma etapa de IA pode listar e chamar as ferramentas somente leitura deles — tanto as que o servidor marca como somente leitura quanto as que um Administrador do projeto marcou como somente leitura — durante a execução. Ferramentas que podem alterar algo nunca são chamadas em uma etapa de IA porque não há cartão de aprovação por chamada; coloque alterações em uma etapa posterior com **Exigir aprovação** ligado, ou aprove-as no Pergunte à IA.
 
 **O que a IA nunca vê.** A resposta de uma etapa de IA fica guardada como saída da etapa na execução, e as execuções podem ser lidas por qualquer pessoa com permissão de leitura de runbooks, um público maior que o do incidente. Por isso o contexto do gatilho deixa de fora as **notas internas privadas** e as **mensagens de canais do Slack e do Microsoft Teams**. A saída das etapas anteriores é analisada em busca de segredos (tokens, chaves, credenciais), que são ocultados antes do envio ao modelo. Imagens incorporadas e dados codificados longos, como uma captura de tela colada na descrição de um incidente, também ficam de fora, com uma nota curta no lugar.
 

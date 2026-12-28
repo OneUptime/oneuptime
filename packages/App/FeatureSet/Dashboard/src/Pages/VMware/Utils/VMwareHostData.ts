@@ -13,6 +13,7 @@ import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
+import { getReadingsCountedTo } from "Common/Types/Probe/ProbeReadings";
 
 /*
  * What an ESXi host's page reads and works out, free of React so the page,
@@ -41,7 +42,9 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
  * A host whose newest metrics are older than this is "Not reporting". The
  * list pages hide CPU and memory older than the same 15 minutes
  * (VMwareResourceUtils.METRIC_STALE_MS re-exports this), and the cleanup
- * worker prunes inventory rows on the same cut-off.
+ * worker prunes inventory rows on the same cut-off. A probe may read a
+ * vCenter less often: until its next reading is overdue, the age is counted
+ * to its last one (getReadingsCountedTo).
  */
 export const VMWARE_METRIC_STALE_MS: number = 15 * 60 * 1000;
 
@@ -217,7 +220,12 @@ export function getVMwareHostReportState(data: {
     return VMwareHostReportState.NoDataYet;
   }
 
-  return data.now.getTime() - metricsTime <= VMWARE_METRIC_STALE_MS
+  const countedTo: Date = getReadingsCountedTo(
+    data.row.vmwareVCenter,
+    data.now,
+  );
+
+  return countedTo.getTime() - metricsTime <= VMWARE_METRIC_STALE_MS
     ? VMwareHostReportState.Reporting
     : VMwareHostReportState.NotReporting;
 }
@@ -236,7 +244,9 @@ export function hasFreshVMwareMetrics(
     return false;
   }
 
-  return now.getTime() - metricsTime <= VMWARE_METRIC_STALE_MS;
+  const countedTo: Date = getReadingsCountedTo(row.vmwareVCenter, now);
+
+  return countedTo.getTime() - metricsTime <= VMWARE_METRIC_STALE_MS;
 }
 
 export function toFiniteNumber(

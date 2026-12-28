@@ -51,22 +51,24 @@ sequenceDiagram
 | 호스트 네트워크 | 프로브가 호스트 자체의 인터페이스와 미러 포트를 볼 수 있게 합니다. 없으면 프로브는 자기 컨테이너의 네트워크만 봅니다. |
 | `NET_RAW` 권한(capability) | tcpdump가 캡처할 수 있게 합니다. Docker는 기본으로 부여합니다. Kubernetes의 Pod Security restricted 표준은 이를 제거하므로 추가하세요. |
 
+공식 프로브 이미지는 root가 아닌 사용자(`65532`)로 실행되고 `NET_RAW`를 `tcpdump`에 넘겨주므로 컨테이너에 root가 필요하지 않습니다. 26 이전의 Docker 릴리스에서는 `no-new-privileges`를 빼세요. 이 옵션은 root가 아닌 모든 사용자에게서 이 권한을 막습니다.
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ spec:
 
 ### 한도 확인
 
-**추가 필드**에는 **기간**, **패킷 한도**, **파일 크기 한도 (MB)** 가 있습니다. 요약에 캡처가 언제 멈추는지 표시됩니다: `1분, 패킷 100,000개, 10 MB 중 먼저 도달하는 시점에 중지됩니다.`
+**추가 필드**에는 **기간**, **패킷 한도**, **파일 크기 한도 (MB)** 가 있습니다. 요약에 캡처가 언제 멈추는지 표시됩니다: “1분, 패킷 100,000개, 10 MB 중 먼저 도달하는 시점에 중지됩니다.”
 
 ### 캡처 시작 클릭
 
@@ -188,10 +190,10 @@ spec:
 
 | 권한 | 할 수 있는 일 | 기본으로 가진 역할 |
 | --- | --- | --- |
-| **Start Packet Capture** | 캡처 시작과 중지 | 프로젝트 소유자, 프로젝트 관리자 |
-| **Download Packet Capture** | 캡처 파일 다운로드 | 프로젝트 소유자, 프로젝트 관리자 |
-| **Delete Packet Capture** | 캡처와 그 파일 삭제 | 프로젝트 소유자, 프로젝트 관리자 |
-| **Read Packet Capture** | 캡처 보기: 언제, 어느 프로브에서, 어떤 필터로 실행됐는지 | 프로젝트 소유자, 프로젝트 관리자, 프로젝트 구성원, 뷰어 |
+| **Start Packet Capture** | 캡처 시작과 중지 | 프로젝트 소유자, 프로젝트 관리자, 네트워크 관리자 |
+| **Download Packet Capture** | 캡처 파일 다운로드 | 프로젝트 소유자, 프로젝트 관리자, 네트워크 관리자 |
+| **Delete Packet Capture** | 캡처와 그 파일 삭제 | 프로젝트 소유자, 프로젝트 관리자, 네트워크 관리자 |
+| **Read Packet Capture** | 캡처 보기: 언제, 어느 프로브에서, 어떤 필터로 실행됐는지 | 프로젝트 소유자, 프로젝트 관리자, 프로젝트 구성원, 뷰어, 네트워크 관리자, 네트워크 구성원, 네트워크 뷰어 |
 
 팀에 **Start Packet Capture** 또는 **Download Packet Capture**를 주려면 **설정 → 팀**에서 팀을 열고 **권한** 페이지에서 권한을 추가하세요. [권한](/docs/permissions/index)을 참고하세요.
 
@@ -209,6 +211,8 @@ spec:
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump가 인터페이스를 열지 못했습니다. 프로브 컨테이너에 `NET_RAW` 권한을 주세요. Docker는 `--cap-add NET_RAW`, Docker Compose는 `cap_add`, Kubernetes는 `securityContext.capabilities.add`를 사용합니다.
+
+컨테이너에 권한이 있는데도 캡처가 실패한다면 권한이 프로브까지 닿지 않는 것입니다. 이미지가 릴리스 18.8보다 오래되었거나, 26 이전의 Docker 릴리스에서 `no-new-privileges`가 막고 있습니다. 이미지를 업데이트하고 `no-new-privileges`를 빼거나, 컨테이너도 root로 실행하세요(Docker는 `--user root`, Docker Compose는 `user: root`, Kubernetes는 `securityContext.runAsUser: 0`).
 :::
 
 :::details "The interface does not exist on the probe"

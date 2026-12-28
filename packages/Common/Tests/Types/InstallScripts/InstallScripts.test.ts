@@ -1,4 +1,5 @@
 import {
+  DIAGNOSE_SCRIPT_FILE,
   INSTALL_SCRIPTS,
   INSTALL_SCRIPTS_ROUTE,
   INSTALL_SCRIPT_FILE,
@@ -67,7 +68,8 @@ describe("the list", () => {
 
   test("each agent with an installer installs with install.sh, one of its own files", () => {
     for (const item of INSTALL_SCRIPTS) {
-      if (item.script === null) {
+      // Helm install diagnostics installs nothing: below.
+      if (item.script === null || item.name === InstallScriptName.Diagnose) {
         continue;
       }
 
@@ -142,7 +144,8 @@ describe("the list", () => {
         item.name === InstallScriptName.Cli ||
         item.name === InstallScriptName.Probe ||
         item.name === InstallScriptName.Runner ||
-        item.name === InstallScriptName.AirGapped
+        item.name === InstallScriptName.AirGapped ||
+        item.name === InstallScriptName.Diagnose
       ) {
         continue;
       }
@@ -156,7 +159,7 @@ describe("the list", () => {
    * the npm package of the server's version - one script, nothing else to
    * download.
    */
-  test("the CLI's installer is packages/CLI/Install/install.sh, and only that", () => {
+  test("the CLI's installer is Install/CLI/install.sh, and only that", () => {
     const cli: InstallScriptEntry | null = getInstallScriptEntry(
       InstallScriptName.Cli,
     );
@@ -164,13 +167,13 @@ describe("the list", () => {
     expect(cli).toEqual({
       name: "cli",
       title: "CLI",
-      sourceDirectory: "packages/CLI/Install",
+      sourceDirectory: "Install/CLI",
       script: INSTALL_SCRIPT_FILE,
       files: [INSTALL_SCRIPT_FILE],
     });
     expect(
       fs.existsSync(
-        path.join(REPO_ROOT, "packages", "CLI", "Install", INSTALL_SCRIPT_FILE),
+        path.join(REPO_ROOT, "Install", "CLI", INSTALL_SCRIPT_FILE),
       ),
     ).toBe(true);
   });
@@ -192,6 +195,30 @@ describe("the list", () => {
       fs.existsSync(
         path.join(REPO_ROOT, "HelmChart", "AirGap", INSTALL_SCRIPT_FILE),
       ),
+    ).toBe(true);
+  });
+
+  /*
+   * Nor what checks a Helm install of OneUptime (#12817): diagnose.sh, beside
+   * the chart, so /install/diagnose is the release's own, never GitHub's
+   * main branch.
+   */
+  test("Helm install diagnostics is HelmChart/Public/diagnose.sh, and only that", () => {
+    expect(entry(InstallScriptName.Diagnose)).toEqual({
+      name: "diagnose",
+      title: "Helm install diagnostics",
+      sourceDirectory: "HelmChart/Public",
+      script: DIAGNOSE_SCRIPT_FILE,
+      files: [DIAGNOSE_SCRIPT_FILE],
+    });
+    expect(DIAGNOSE_SCRIPT_FILE).toBe("diagnose.sh");
+    expect(
+      fs
+        .readFileSync(
+          path.join(REPO_ROOT, "HelmChart", "Public", DIAGNOSE_SCRIPT_FILE),
+          "utf8",
+        )
+        .startsWith("#!/usr/bin/env bash\n"),
     ).toBe(true);
   });
 

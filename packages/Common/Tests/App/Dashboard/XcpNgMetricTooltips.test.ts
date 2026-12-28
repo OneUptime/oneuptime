@@ -1,6 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
-import path from "path";
 import {
   MAX_DESCRIPTION_LENGTH,
   expectReadableDescriptionRecord,
@@ -28,19 +26,6 @@ import { XO_POOL_FIELDS } from "../../../Utils/XcpNg/XenOrchestraRest";
  */
 
 const D: Record<XcpNgMetric, string> = XCP_NG_METRIC_DESCRIPTIONS;
-
-const PACKAGES_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
-
-function readSource(relativePath: string): string {
-  return fs.readFileSync(path.join(PACKAGES_ROOT, relativePath), "utf8");
-}
-
-const SCAN_SOURCE: string = readSource(
-  "Common/Server/Utils/Telemetry/XcpNgSnapshotScan.ts",
-);
-const RESOURCE_SERVICE_SOURCE: string = readSource(
-  "Common/Server/Services/XcpNgResourceService.ts",
-);
 
 // The names shortened, or spelt as XCP-ng never spells itself.
 const XO_SHORT: RegExp = /\bXO\b/;
@@ -111,10 +96,6 @@ describe("XCP-ng metric descriptions follow the house rules", () => {
 
 describe("the inventory's columns say what ingest folds into them", () => {
   test("a host's CPU is Xen Orchestra's average over its CPU threads", () => {
-    expect(SCAN_SOURCE).toContain(`case XcpNgSeries.HostCpuAverage:`);
-    expect(SCAN_SOURCE).toContain(
-      'setReading(entry, "cpuPercent", data.value * 100, data.observedAt);',
-    );
     expect(XcpNgSeries.HostCpuAverage).toBe("xcp_host_cpu_average");
 
     expect(D.hostCpu).toContain("averaged over all of its CPU threads");
@@ -122,7 +103,6 @@ describe("the inventory's columns say what ingest folds into them", () => {
   });
 
   test("a VM's CPU is its share of the vCPUs it was given", () => {
-    expect(SCAN_SOURCE).toContain(`case XcpNgSeries.VmCpuUsage:`);
     expect(XcpNgSeries.VmCpuUsage).toBe("xcp_vm_cpu_usage");
 
     for (const key of [
@@ -138,17 +118,14 @@ describe("the inventory's columns say what ingest folds into them", () => {
   });
 
   test("a host's memory in use is its total less its free memory", () => {
-    expect(SCAN_SOURCE).toContain(
-      "memoryUsed = Math.max(0, entry.memoryTotalBytes - entry.memoryFreeBytes);",
-    );
     expect(D.hostMemory).toContain("its total memory less what is free");
     expect(D.hostMemory).toContain("control domain (dom0)");
   });
 
   test("a VM's memory in use needs its guest tools", () => {
     // Free memory a VM reports comes from its guest (xcp_vm_memory_internal_free_bytes).
-    expect(SCAN_SOURCE).toContain(
-      `case XcpNgSeries.VmMemoryInternalFreeBytes:`,
+    expect(XcpNgSeries.VmMemoryInternalFreeBytes).toBe(
+      "xcp_vm_memory_internal_free_bytes",
     );
 
     for (const key of ["vmMemory", "vmsTableMemory"] as Array<XcpNgMetric>) {
@@ -160,15 +137,12 @@ describe("the inventory's columns say what ingest folds into them", () => {
   });
 
   test("a host's load is its control domain's load average", () => {
-    expect(SCAN_SOURCE).toContain(`case XcpNgSeries.HostLoadAverage:`);
-    expect(SCAN_SOURCE).toContain(
-      'setReading(entry, "loadAverage", data.value, data.observedAt);',
-    );
+    expect(XcpNgSeries.HostLoadAverage).toBe("xcp_host_load_average");
     expect(D.hostLoad).toContain("control domain (dom0");
   });
 
   test("a host's running vCPUs and its power are the series Xen Orchestra names them", () => {
-    expect(SCAN_SOURCE).toContain(`case XcpNgSeries.HostRunningVcpus:`);
+    expect(XcpNgSeries.HostRunningVcpus).toBe("xcp_host_running_vcpus");
     expect(D.hostRunningVcpus).toContain("vCPUs");
     expect(D.hostPower).toContain("watts");
     expect(D.hostPower).toContain("DCMI or IPMI");
@@ -177,10 +151,6 @@ describe("the inventory's columns say what ingest folds into them", () => {
 
 describe("the pool's storage totals", () => {
   test("count only the storage repositories that hold VM disks, as the text says", () => {
-    // ISO libraries and removable media ("iso", "disk") are left out of both sums.
-    expect(RESOURCE_SERVICE_SOURCE).toContain(
-      `COALESCE("contentType", '') NOT IN ('iso', 'disk')`,
-    );
     expect(D.storageUsed).toContain("that hold VM disks");
     expect(D.storageUsed).toContain("ISO libraries and removable media");
     expect(D.storageUsed).toContain("counted once");

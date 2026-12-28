@@ -11,10 +11,8 @@ import ProjectNotificationChannelsCopy, {
   ProjectNotificationChannel,
   ProjectNotificationChannelDefinition,
 } from "../../FeatureSet/Dashboard/src/Components/NotificationMethods/ProjectNotificationChannelsCopy";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   getProjectNotificationChannelOffMessage,
   getWhoCanTurnOnSentence,
@@ -88,14 +86,15 @@ const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Without its comments, collapsed to one line.
 function readSource(file: string): string {
-  return fs
-    .readFileSync(file, "utf8")
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:])\/\/.*$/gm, "$1")
-    .replace(/\s+/g, " ");
+  const raw: string = fs.readFileSync(file, "utf8");
+  const withoutComments: string = file.endsWith(".rs")
+    ? raw.replace(/(^|[^:])\/\/.*$/gm, "$1")
+    : raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  return withoutComments.replace(/\s+/g, " ");
 }
 
-const SOURCE_FILE: RegExp = /\.tsx?$/;
+const SOURCE_FILE: RegExp = /\.(?:tsx?|rs)$/;
 
 function listSources(directory: string): Array<string> {
   if (!fs.existsSync(directory)) {
@@ -112,7 +111,8 @@ function listSources(directory: string): Array<string> {
         entry.name === "node_modules" ||
         entry.name === "Locales" ||
         entry.name === "build" ||
-        entry.name === "dist"
+        entry.name === "dist" ||
+        entry.name === "target"
       ) {
         continue;
       }
@@ -399,21 +399,37 @@ describe("no list of a person's methods offers Add while its channel is off", ()
         list === ChannelGatedMethodList.SMS ||
         list === ChannelGatedMethodList.Call;
 
-      expect(source).toContain(
-        isServerGated
-          ? "isCreateable={!isServerUnableToSend && isAddingOffered(channelState)}"
-          : "isCreateable={isAddingOffered(channelState)}",
-      );
       expect(source).not.toContain("isCreateable={true}");
       expect(source).toContain(
         `<NotificationChannelOffPanel list={ChannelGatedMethodList.${list}} state={channelState} />`,
       );
-      // The empty list does not ask for one while it cannot be added.
-      expect(source).toMatch(
-        isServerGated
-          ? /noItemsMessage=\{ isChannelOff \|\| isServerUnableToSend \? getChannelGatedMethodList\(/
-          : /noItemsMessage=\{ isChannelOff \? getChannelGatedMethodList\(/,
-      );
+
+      if (list === ChannelGatedMethodList.IncomingCallNumber) {
+        /*
+         * A person has at most one incoming call number, so adding is offered
+         * only in the empty state and gated on isAddingOffered(channelState).
+         */
+        expect(source).toContain("isCreateable={false}");
+        expect(source).toContain(
+          "const canAdd: boolean = isAddingOffered(channelState);",
+        );
+        expect(source).toContain(
+          "getChannelGatedMethodList( ChannelGatedMethodList.IncomingCallNumber, ).noItemsWhileOff",
+        );
+        expect(source).toContain("actions: canAdd ? [");
+      } else {
+        expect(source).toContain(
+          isServerGated
+            ? "isCreateable={!isServerUnableToSend && isAddingOffered(channelState)}"
+            : "isCreateable={isAddingOffered(channelState)}",
+        );
+        // The empty list does not ask for one while it cannot be added.
+        expect(source).toMatch(
+          isServerGated
+            ? /noItemsMessage=\{ isChannelOff \|\| isServerUnableToSend \? getChannelGatedMethodList\(/
+            : /noItemsMessage=\{ isChannelOff \? getChannelGatedMethodList\(/,
+        );
+      }
 
       if (isServerGated) {
         expect(source).toContain("<ServerCannotSendPanel");
@@ -539,9 +555,8 @@ describe("nothing tells a reader to ask a Project Admin, or to turn a channel on
   const SCANNED: Array<string> = [
     DASHBOARD_SRC,
     EE_DASHBOARD_SRC,
-    path.join(REPO_PACKAGES, "Common", "Server"),
-    path.join(REPO_PACKAGES, "App", "FeatureSet", "Notification"),
-    path.join(REPO_PACKAGES, "..", "ee", "Server"),
+    path.join(REPO_PACKAGES, "..", "rust", "crates"),
+    path.join(REPO_PACKAGES, "..", "ee", "Rust"),
   ];
 
   const FORBIDDEN: Array<[string, RegExp]> = [

@@ -164,7 +164,7 @@ Falcon 拒绝的 IOC 会在封禁列表中显示为未生效，并说明原因�
 :::details Last Error 以 `CrowdStrike Falcon alerts` 开头
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`：令牌被接受了，但 API 客户端没有 **Alerts → Read** 范围。在 **API clients and keys** 下为该客户端开启它，然后保存。它会作用于下一个令牌，所以请一分钟后再测试。
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`：Alerts API 拒绝了令牌，这几乎总是表示 **Falcon 云** 不是颁发该客户端的云。
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` 或 `CrowdStrike Falcon alerts fetch failed (HTTP 429)`：Falcon 正在对这个 API 客户端限速。OneUptime 的 HTTP 客户端在出错时不保留响应头，所以消息通常以 `the X-RateLimit-RetryAfter header was not available` 结尾，而不是引用该响应头。计划的轮询会自行重试。如果反复出现，请给 OneUptime 一个专用的 API 客户端，而不是与其他工具共用一个。
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` 或 `CrowdStrike Falcon alerts fetch failed (HTTP 429)`：Falcon 正在对这个 API 客户端限速。消息以 `X-RateLimit-RetryAfter: ...` 结尾，即 Falcon 重新接受请求的时间（自 1970 年起的秒数），或者说明该响应头不可用。计划的轮询会自行重试。如果反复出现，请给 OneUptime 一个专用的 API 客户端，而不是与其他工具共用一个。
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`：Falcon 拒绝了查询。连接发送的是针对 `created_timestamp` 的固定 FQL 过滤器，所以请复制报告并发送给 OneUptime 支持人员。
 - `CrowdStrike Falcon alerts query returned ...` 或 `CrowdStrike Falcon alerts fetch returned ...`：Falcon 返回了 `200`，但主体不是 JSON，或不是连接认识的结构。这种情况会被报告出来，而不是被当作空窗口，所以游标永远不会越过没人读过的警报。
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`：警报已列出，但获取它们失败了，原因与查询相同。这里出现 `403` 表示在两次调用之间该范围被移除了。
@@ -175,7 +175,7 @@ Falcon 拒绝的 IOC 会在封禁列表中显示为未生效，并说明原因�
 :::
 
 :::details Last Error 指出了一个未知的云
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` 表示保存的云不是连接认识的云。请编辑连接，并从列表中选择一个云。
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` 表示保存的云不是连接认识的云。请编辑连接，并从列表中选择一个云。
 :::
 
 :::details 运行为 Partial

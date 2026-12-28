@@ -19,6 +19,7 @@ import {
   ONEUPTIME_CLI_PACKAGE,
   ONEUPTIME_URL_ENVIRONMENT_VARIABLE,
 } from "./CliCommands";
+import { getCountByGroupColumns } from "./CountByGroupFacts";
 import {
   DeleteChoiceWay,
   getDeleteChoiceWayData,
@@ -408,6 +409,82 @@ export function getCliCountExample(data: {
   const args: Array<string> = [
     getCliCommandOf(data.modelType),
     CliOperation.Count,
+  ];
+
+  if (data.query && Object.keys(data.query).length > 0) {
+    args.push("--query", JSON.stringify(data.query));
+  }
+
+  return example(args);
+}
+
+/*
+ * Who wrote a record and its project: fields every record groups by, and
+ * the least telling of them (a project's API key counts one project).
+ */
+const AUDIT_FIELDS: ReadonlyArray<string> = [
+  "projectId",
+  "createdByUserId",
+  "lastModifiedByUserId",
+  "archivedByUserId",
+  "createdByActorType",
+  "createdByActorId",
+  "lastModifiedByActorType",
+  "lastModifiedByActorId",
+];
+
+const STATE_FIELD: RegExp = /(State|Status)Id$/;
+const KIND_FIELD: RegExp = /(SeverityId|Type)$/;
+
+/*
+ * The field a grouped count's example groups by: a record's state or
+ * status, else its severity or kind, else the first of its fields that
+ * groups besides who wrote it - an incident by its state, a monitor by its
+ * status. Null for a record the API documents no grouped count for.
+ */
+export function getCliCountByGroupExampleField(
+  modelType: DatabaseBaseModelType,
+): string | null {
+  const fields: Array<string> = getCountByGroupColumns(new modelType());
+  const telling: Array<string> = fields.filter((field: string): boolean => {
+    return !AUDIT_FIELDS.includes(field);
+  });
+
+  return (
+    telling.find((field: string): boolean => {
+      return STATE_FIELD.test(field);
+    }) ||
+    telling.find((field: string): boolean => {
+      return KIND_FIELD.test(field);
+    }) ||
+    telling[0] ||
+    fields[0] ||
+    null
+  );
+}
+
+/*
+ * A grouped count (#12709): how many records have each value of the
+ * fields, with a list's query. Null for a record the API documents no
+ * grouped count for.
+ */
+export function getCliCountByGroupExample(data: {
+  modelType: DatabaseBaseModelType;
+  groupBy?: Array<string> | undefined;
+  query?: JSONObject | undefined;
+}): CliExample | null {
+  const field: string | null = getCliCountByGroupExampleField(data.modelType);
+  const groupBy: Array<string> = data.groupBy || (field ? [field] : []);
+
+  if (groupBy.length === 0) {
+    return null;
+  }
+
+  const args: Array<string> = [
+    getCliCommandOf(data.modelType),
+    CliOperation.CountByGroup,
+    "--group-by",
+    groupBy.join(","),
   ];
 
   if (data.query && Object.keys(data.query).length > 0) {

@@ -14,6 +14,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import {
   isRecordNameAsWritten,
   recordNameInSentence,
@@ -26,6 +27,8 @@ import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import AlertEpisodeStateTimeline from "Common/Models/DatabaseModels/AlertEpisodeStateTimeline";
+import ProjectUtil from "Common/UI/Utils/Project";
+import AlertStateUtil from "../../../Utils/AlertState";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import React, {
   FunctionComponent,
@@ -56,7 +59,10 @@ import EventWhatHappenedCard from "../../../Components/EventView/EventWhatHappen
 import useEventOwners, {
   EventOwnersState,
 } from "../../../Components/EventView/useEventOwners";
-import { EventStatusFact } from "../../../Components/EventView/EventStatusPanel";
+import {
+  EventPanelAction,
+  EventStatusFact,
+} from "../../../Components/EventView/EventStatusPanel";
 import { getEventStartedByText } from "../../../Utils/EventOverview";
 import EventStartTileValue from "../../../Components/EventView/EventStartTileValue";
 import { getOwnersFact } from "../../../Components/EventView/EventPeopleFacts";
@@ -81,13 +87,18 @@ import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getUnsetText } from "../../../Components/Dashboard/Components/DashboardWidgetFallbackWords";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useRecordChannelLinks, {
   getOpenInChatActions,
 } from "../../../Components/Workspace/useRecordChannelLinks";
 import usePassOnPage, {
   PassOnPageControls,
 } from "../../../Components/OnCallPolicy/PassOn/usePassOnPage";
+import useHeroPostUpdate, {
+  HeroPostUpdateControls,
+} from "../../../Components/EventNotes/useHeroPostUpdate";
+import { getDeclareIncidentFromAlertEpisodeAction } from "../../../Components/AlertEpisode/DeclareIncidentFromAlertEpisode";
+import { getAlertEpisodePrivateNoteKind } from "../../../Components/EventNotes/NoteKinds/AlertEpisodeNoteKinds";
 import { OnCallPageRecordType } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
 import RecordChannelMembersCard from "../../../Components/Workspace/RecordChannelMembersCard";
 import {
@@ -179,7 +190,16 @@ const AlertEpisodeView: FunctionComponent<
   const currentModelIdRef: MutableRefObject<string> =
     useRef<string>(modelIdString);
 
-  const fetchData: () => Promise<void> = async (): Promise<void> => {
+  /*
+   * A first load reads everything; a background refresh - after a state
+   * action, an edit, somebody else's change - keeps the project's states it
+   * holds (#12706).
+   */
+  const fetchData: (options?: {
+    isBackgroundRefresh?: boolean | undefined;
+  }) => Promise<void> = async (
+    options: { isBackgroundRefresh?: boolean | undefined } = {},
+  ): Promise<void> => {
     // The episode this fetch was started for, captured with this render.
     const requestedModelId: string = modelIdString;
 
@@ -195,7 +215,7 @@ const AlertEpisodeView: FunctionComponent<
       const [firstMember, episodeTimelines, stateList, loaded]: [
         Alert | null,
         ListResult<AlertEpisodeStateTimeline>,
-        ListResult<AlertState>,
+        Array<AlertState> | null,
         AlertEpisode | null,
       ] = await Promise.all([
         /*
@@ -232,22 +252,18 @@ const AlertEpisodeView: FunctionComponent<
             startsAt: SortOrder.Ascending,
           },
         }),
-        ModelAPI.getList({
-          modelType: AlertState,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            isAcknowledgedState: true,
-            isResolvedState: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }),
+        /*
+         * The project's states: on a first load, through the cache - one
+         * read a minute however many episodes and alerts are opened - and
+         * handed to the header too (#12706, as #12443 did for an alert's
+         * page). Nothing this page does changes them, so a refresh keeps
+         * the ones it holds.
+         */
+        options.isBackgroundRefresh
+          ? Promise.resolve(null)
+          : AlertStateUtil.getAlertStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
         ModelAPI.getItem({
           modelType: AlertEpisode,
           id: modelId,
@@ -255,6 +271,10 @@ const AlertEpisodeView: FunctionComponent<
             createdAt: true,
             resolvedAt: true,
             alertCount: true,
+            isFlapping: true,
+            flappingDetectedAt: true,
+            flappingResolvedAt: true,
+            reopenCount: true,
             // The What happened card, and who opened it under Created.
             description: true,
             rootCause: true,
@@ -278,7 +298,11 @@ const AlertEpisodeView: FunctionComponent<
       setSnapshotMemberId(firstMember?.id?.toString() || undefined);
 
       setEpisode(loaded);
-      setAlertStates(stateList.data as AlertState[]);
+
+      if (stateList) {
+        setAlertStates(stateList);
+      }
+
       setEpisodeStateTimeline(
         episodeTimelines.data as AlertEpisodeStateTimeline[],
       );
@@ -323,7 +347,7 @@ const AlertEpisodeView: FunctionComponent<
   }, [modelIdString]);
 
   const refreshInPlace: () => void = (): void => {
-    fetchData().catch((err: Error) => {
+    fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
       setRefreshError(BaseAPI.getFriendlyMessage(err));
     });
   };
@@ -358,6 +382,20 @@ const AlertEpisodeView: FunctionComponent<
         return token + 1;
       });
       refreshInPlace();
+    },
+  });
+
+  // Hero "Add Note" action: parity with single Alert overview header.
+  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+    actionId: "episode-post-update-btn",
+    actionLabel: translationKey("Add Note"),
+    privateNoteKind: getAlertEpisodePrivateNoteKind({
+      alertEpisodeId: modelId,
+    }),
+    onPosted: () => {
+      setContentRefreshToken((token: number): number => {
+        return token + 1;
+      });
     },
   });
 
@@ -413,6 +451,16 @@ const AlertEpisodeView: FunctionComponent<
 
   const alertCount: number | undefined =
     typeof episode?.alertCount === "number" ? episode.alertCount : undefined;
+  const reopenCount: number =
+    typeof episode?.reopenCount === "number" ? episode.reopenCount : 0;
+  const reopenDescription: string | undefined =
+    reopenCount === 1
+      ? translator.translateText("Reopened once")
+      : reopenCount > 1
+        ? translator.translateTemplate("Reopened {{count}} times", {
+            count: reopenCount.toString(),
+          })
+        : undefined;
 
   /*
    * Who owns the episode, teams first, first in its header. Add owners - the
@@ -447,16 +495,27 @@ const AlertEpisodeView: FunctionComponent<
     peopleFacts.push(ownersFact);
   }
 
+  const declareIncidentAction: EventPanelAction | null =
+    getDeclareIncidentFromAlertEpisodeAction(modelId);
+
   return (
     <div className="space-y-5">
       <ChangeEpisodeState
         episodeId={modelId}
         peopleFacts={peopleFacts}
         secondaryActions={[
+          ...(declareIncidentAction ? [declareIncidentAction] : []),
           ...passOn.actions,
+          ...heroPostUpdate.actions,
           ...getOpenInChatActions(channelLinks),
         ]}
         refreshToken={headerRefreshToken}
+        // What this page read, so the header reads neither again (#12706).
+        states={alertStates}
+        stateTimeline={episodeStateTimeline}
+        onPostUpdate={
+          heroPostUpdate.canPostUpdate ? heroPostUpdate.openComposer : undefined
+        }
         onActionComplete={async () => {
           // The change also moved the member alerts; reload what shows them.
           setContentRefreshToken((token: number): number => {
@@ -467,10 +526,12 @@ const AlertEpisodeView: FunctionComponent<
           });
           // Acknowledging it ends the reader's own page, if they had one.
           passOn.refresh();
-          await fetchData();
+          // The header waits for the timeline it is handed to be read again.
+          await fetchData({ isBackgroundRefresh: true });
         }}
       />
       {passOn.dialog}
+      {heroPostUpdate.dialog}
 
       {refreshError && (
         <div
@@ -490,6 +551,21 @@ const AlertEpisodeView: FunctionComponent<
           >
             {translator.translateText("Try again")}
           </button>
+        </div>
+      )}
+
+      {episode?.isFlapping === true && (
+        <div
+          role="status"
+          data-testid="episode-flapping-banner"
+          className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200"
+        >
+          <Pill isMinimal={true} tone={PillTone.Warning} text="Flapping" />
+          <span>
+            {translator.translateText(
+              "Alerts in this episode are repeating rapidly. Auto-resolve is held open for the rule's cooldown and extra reopen notifications are dampened until alerts stabilize.",
+            )}
+          </span>
         </div>
       )}
 
@@ -547,6 +623,7 @@ const AlertEpisodeView: FunctionComponent<
           label="Alerts"
           icon={IconProp.Alert}
           value={alertCount === undefined ? undefined : alertCount.toString()}
+          description={reopenDescription}
         />
       </EventStatBar>
 

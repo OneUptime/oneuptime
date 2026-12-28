@@ -463,6 +463,7 @@ describe("the Incidents list's CLI page", () => {
         "- Change one: `oneuptime incident update <id>`",
         "- Delete one: `oneuptime incident delete <id>`",
         "- Count incidents: `oneuptime incident count`",
+        "- Count incidents by a field: `oneuptime incident count-by-group --group-by <field>`",
         "- Its fields and flags: `oneuptime incident fields`",
         "- Acknowledge one: `oneuptime incident acknowledge <id>`",
         "- Resolve one: `oneuptime incident resolve <id>`",
@@ -489,6 +490,13 @@ describe("the Incidents list's CLI page", () => {
     );
     expect(topic(guide, "Count your incidents").markdown).toContain(
       "oneuptime incident count",
+    );
+    // And by a field (#12709): an incident by its state.
+    expect(topic(guide, "Count your incidents").markdown).toContain(
+      "Or how many have each value of a field, one row a value, the largest first:",
+    );
+    expect(topic(guide, "Count your incidents").markdown).toContain(
+      "oneuptime incident count-by-group --group-by currentIncidentStateId",
     );
   });
 

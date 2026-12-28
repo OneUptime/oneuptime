@@ -91,6 +91,7 @@ How these keys are read:
 
 - **Every key is also read with a `resource.` prefix.** OTLP ingest stores resource attributes under that prefix, so `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` arrives as `resource.team.id`. The bare keys are tried first, so a value on the span beats one on the whole process.
 - **The Usage tab shows a person's email when the call has one, and the id otherwise.** Rows that show the same email are added together, so one engineer on two machines is one row.
+- **A call that names nobody is counted under the person its session's usage metrics name.** Gemini CLI puts `user.email` on its metrics and not on its calls, and the session's id on both. If your role can read traces but not metrics, the Usage tab counts such calls under **Unattributed**.
 - **A person or team a scrub rule hid is never anyone's spend.** A call whose email a rule hid is shown under its ID when the rule left the ID whole. Otherwise the Usage tab counts it in one row of spend a scrub rule hid, whether the rule redacted, masked or hashed it.
 - **Identity is read only from AI calls.** `user.id`, `user.email` and `team.id` are generic keys that browser and backend spans carry too; only spans already recognized as AI calls get the columns.
 - **Log records are not read for identity.** That matters for Codex, which puts `user.email` on its logs only.
@@ -185,14 +186,13 @@ Prompts and answers are the riskiest data in this pipeline: they routinely conta
 | GitHub Copilot | Off: `captureContent`, which managed settings can lock with `lockCaptureContent` |
 | LiteLLM | On with the default `otel` callback (turn it off with `turn_off_message_logging`); off in OpenTelemetry v2 mode |
 
-Codex also sends its metrics to OpenAI by default: see [OpenAI Codex](/docs/telemetry/openai-codex). Where you capture content on purpose, the traces' **Scrub Rules** and **Drop Filters** apply to it like any other telemetry.
+Codex also sends its metrics to OpenAI by default: see [OpenAI Codex](/docs/telemetry/openai-codex). Where you capture content on purpose, add rules that mask or drop it before it is stored. Claude Code, Cursor, Codex and Gemini CLI send it in log events, so the logs' **Scrub Rules** and **Drop Filters** under **Logs → Settings** apply. What a tool or a gateway puts on spans falls under the traces' own, under **Traces → Settings**. A rule on one does not touch the other: see [Scrub sensitive data](/docs/telemetry/drop-filters-and-scrub-rules#scrub-sensitive-data).
 
 ## What OneUptime does not do yet
 
 - **No coding-tool admin connector but Cursor's.** OneUptime reads the OpenAI, Anthropic, Azure, Bedrock and Vertex AI accounts behind the tools, and a Cursor team's Admin API ([AI Provider Accounts](/docs/telemetry/ai-provider-accounts)), but not GitHub's Copilot billing, or Windsurf's or JetBrains' APIs.
 - **Cost is an estimate unless a tool reports it.** A reported cost is used as it is; otherwise OneUptime prices tokens at list prices. Cursor's `cursor.cost.usage` is itself an estimate.
 - **Identity on log records is not read.** Codex's `user.email`, which it sends only on logs, is not joined to spend.
-- **Cursor's `cursor.user.email` is not read yet**, so Cursor users show as their `cursor.user.id` integer.
 - **Codex spans name no model**, so OneUptime cannot price them: Codex shows tokens per person, and its cost only in the totals.
 - **Tools change fast.** If this page says a tool has no export, check its current documentation before you build around a gateway.
 

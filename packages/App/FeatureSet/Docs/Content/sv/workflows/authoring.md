@@ -169,7 +169,7 @@ För att pausa ett arbetsflöde utan att ta bort det slår du av **Aktiverad**. 
 - Dra block för att flytta dem. Layouten sparas.
 - För att ta bort en linje drar du en av dess ändar bort från punkten och släpper den på en tom plats på arbetsytan.
 - För att ta bort ett block klickar du på det och använder **Ta bort** längst ned i dess inställningsdialog. Att markera ett block eller en linje och trycka på Backspace tar också bort det.
-- Det finns inget sätt att duplicera ett enskilt block. **Duplicera Arbetsflöde** på arbetsflödets sida **Inställningar** kopierar allt. Kopians namn är ifyllt, numrerat förbi projektets arbetsflöden (”Nightly Sync” kopieras som ”Nightly Sync 2”), och kopian öppnas, inaktiverad.
+- Det finns inget sätt att duplicera ett enskilt block. **Duplicera Arbetsflöde** på arbetsflödets sida **Inställningar** kopierar arbetsflödet, med dess beskrivning och etiketter. Variablerna, **Kör som**, webhook-hemligheten och ägarna stannar hos originalet. Kopians namn är ifyllt, numrerat förbi projektets arbetsflöden (”Nightly Sync” kopieras som ”Nightly Sync 2”), och kopian öppnas, inaktiverad.
 - Placera blocken uppifrån och ned så att de läses i den riktning de körs — ingången är på den övre kanten, utgångarna på den nedre, så flödet går naturligt nedåt.
 
 ## Ångra, gör om och versionshistorik

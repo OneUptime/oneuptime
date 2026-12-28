@@ -37,13 +37,13 @@
 
 | 类别 | 模板 |
 | --- | --- |
-| 监控与 APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 监控与 APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件响应 | Incident Dashboard, Alert Dashboard |
-| 基础设施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| 基础设施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **推荐** 包含 Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard 和 Metrics Dashboard。模板只是起点，而不是关联：仪表板创建后，你可以随意修改。之后模板不会再更新它。
 
-每个基础设施模板都通过其变量的 [资源类型](/docs/dashboards/variables#telemetry-attribute) 只显示自己那一类资源：在没有 swarm 的项目中，Docker Swarm Dashboard 会保持为空并说明这一点，而不是显示其他所有内容的容器和日志。
+每个基础设施模板都通过其变量的 [资源类型](/docs/dashboards/variables#telemetry-attribute) 只显示自己那一类资源：在没有 swarm 的项目中，Docker Swarm Dashboard 会保持为空并说明这一点，而不是显示其他所有内容的容器和日志。例外是 Active Directory Dashboard 上的帐户、组和策略更改列表：它显示整个项目的安全事件。
 
 ## 编辑与保存
 
@@ -108,7 +108,7 @@ flowchart TB
 
 事件、警报、监视器和资源的列表显示的是当前状态，与时间范围无关。
 
-时间范围旁边的自动刷新菜单会每 5 秒、10 秒、30 秒、1 分钟、5 分钟或 15 分钟重新读取每个小部件，并显示距下一次刷新的倒计时。排查问题时请把它关掉，让视图保持静止。仪表板以其默认自动刷新打开：除非编辑者另行设置，否则为关闭。
+时间范围旁边的自动刷新菜单会每 5 秒、10 秒、30 秒、1 分钟、5 分钟或 15 分钟重新读取每个小部件，并显示距下一次刷新的倒计时。滚动到视野之外的小部件，会在你滚动回来时重新读取。如果到下一次刷新时上一次刷新的读取还没有全部返回（例如服务器较慢时），仪表板会跳过这次刷新，而不是把所有内容再请求一遍。排查问题时请把它关掉，让视图保持静止。仪表板以其默认自动刷新打开：除非编辑者另行设置，否则为关闭。
 
 只要仪表板有一个小部件，时间范围选择器、变量和自动刷新就会出现。
 

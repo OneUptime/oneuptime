@@ -1,6 +1,6 @@
-import useComponentOutsideClick from "../../Types/UseComponentOutsideClick";
 import Icon from "../Icon/Icon";
 import Image from "../Image/Image";
+import LayeredPopover from "../Tooltip/LayeredPopover";
 import KeyboardShortcut, {
   KeyboardShortcutSize,
   KeyboardShortcutVariant,
@@ -54,17 +54,21 @@ export interface ComponentProps {
 const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ) => {
-  const { ref, isComponentVisible, setIsComponentVisible } =
-    useComponentOutsideClick(false);
-  const [isDropdownVisible, setDropdownVisible] = useState<boolean>(false);
+  const [isComponentVisible, setIsComponentVisible] = useState<boolean>(
+    Boolean(props.showDropdown),
+  );
+  const prevShowDropdownRef: MutableRefObject<boolean> = useRef<boolean>(
+    Boolean(props.showDropdown),
+  );
+  const menuContainerRef: RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setDropdownVisible(isComponentVisible);
-  }, [isComponentVisible]);
-
-  useEffect(() => {
-    setDropdownVisible(Boolean(props.showDropdown));
-    setIsComponentVisible(Boolean(props.showDropdown));
+    const nextShowDropdown: boolean = Boolean(props.showDropdown);
+    if (prevShowDropdownRef.current !== nextShowDropdown) {
+      prevShowDropdownRef.current = nextShowDropdown;
+      setIsComponentVisible(nextShowDropdown);
+    }
   }, [props.showDropdown]);
 
   const hasLabel: boolean = Boolean(props.title);
@@ -92,7 +96,7 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
 
   // The open menu: the box the button draws its children in.
   const getMenu: () => HTMLElement | null = (): HTMLElement | null => {
-    return ref.current as HTMLElement | null;
+    return menuContainerRef.current;
   };
 
   /*
@@ -265,55 +269,21 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
   ) => void = (event: React.MouseEvent<HTMLDivElement>): void => {
     const item: HTMLElement | null = getItemOf(event.target);
 
-    if (item && item.getAttribute("role") === "menuitem") {
+    if (
+      item &&
+      item.getAttribute("role") === "menuitem" &&
+      !item.hasAttribute("aria-expanded")
+    ) {
       buttonRef.current?.focus();
     }
   };
-
-  /*
-   * Escape puts an open menu away, as it does every other menu and dialog
-   * in the product, and hands the focus back to the button when it was in
-   * the menu or on the button, so a keyboard goes on from where it was.
-   */
-  useEffect(() => {
-    if (!hasDropdown || !isComponentVisible) {
-      return;
-    }
-
-    const closeOnEscape: (event: KeyboardEvent) => void = (
-      event: KeyboardEvent,
-    ): void => {
-      if (event.key !== "Escape" || event.defaultPrevented) {
-        return;
-      }
-
-      const active: Element | null = document.activeElement;
-      const wasFocusHere: boolean = Boolean(
-        active &&
-          (buttonRef.current?.contains(active) ||
-            (ref.current as HTMLElement | null)?.contains(active)),
-      );
-
-      setIsComponentVisible(false);
-
-      if (wasFocusHere) {
-        buttonRef.current?.focus();
-      }
-    };
-
-    document.addEventListener("keydown", closeOnEscape);
-
-    return () => {
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [hasDropdown, isComponentVisible]);
 
   /*
    * The keycaps are hidden below the sm breakpoint, so the tighter right
    * padding they need comes in at the same breakpoint they do.
    */
   const sizeClassName: string = hasLabel
-    ? `h-9 gap-1.5 pl-2.5 ${hasShortcut ? "pr-3 sm:pr-1.5" : "pr-3"}`
+    ? `h-9 gap-1.5 ps-2.5 ${hasShortcut ? "pe-3 sm:pe-1.5" : "pe-3"}`
     : "h-9 w-9 justify-center";
 
   /*
@@ -331,19 +301,19 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
     : props.title || props.name;
 
   return (
-    <div className="relative ml-2 flex-shrink-0">
+    <div className="relative flex-shrink-0">
       <div>
         <button
           ref={buttonRef}
           type="button"
           title={tooltip}
-          className={`flex items-center rounded-lg border hover:bg-white hover:border-gray-300 hover:shadow-sm active:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1 transition-all duration-150 ${
+          className={`flex items-center rounded-lg border focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 transition-all duration-150 ${
             props.isPressed
-              ? "border-indigo-200 bg-indigo-50"
-              : "border-gray-200 bg-gray-50"
+              ? "border-indigo-200 bg-indigo-50 hover:bg-indigo-100 hover:border-indigo-300"
+              : "border-gray-200 bg-gray-50 hover:bg-gray-100 hover:border-gray-300 active:bg-gray-200/70"
           } ${sizeClassName}`}
           id={hasDropdown ? buttonId : undefined}
-          aria-expanded={hasDropdown ? isDropdownVisible : undefined}
+          aria-expanded={hasDropdown ? isComponentVisible : undefined}
           aria-haspopup={hasDropdown ? "menu" : undefined}
           aria-controls={hasDropdown && isComponentVisible ? menuId : undefined}
           aria-pressed={props.isPressed}
@@ -355,7 +325,7 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
           onClick={() => {
             focusOnOpenRef.current = "first";
             props.onClick?.();
-            setIsComponentVisible(!isDropdownVisible);
+            setIsComponentVisible(!isComponentVisible);
           }}
           onKeyDown={handleButtonKeyDown}
         >
@@ -395,27 +365,38 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
               keys={props.shortcut!}
               size={KeyboardShortcutSize.ExtraSmall}
               variant={KeyboardShortcutVariant.Ghost}
-              className="ml-0.5 max-sm:hidden sm:inline-flex"
+              className="ms-0.5 max-sm:hidden sm:inline-flex"
             />
           )}
         </button>
         {props.badge && props.badge > 0 && (
-          <span className="absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-xs font-semibold text-white ring-2 ring-white">
+          <span className="absolute -top-1 -end-1 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-xs font-semibold text-white ring-2 ring-white">
             {props.badge}
           </span>
         )}
       </div>
 
-      <div
-        ref={ref}
-        onKeyDownCapture={handleMenuKeyDownCapture}
-        onKeyDown={handleMenuKeyDown}
-        onClickCapture={handleMenuClickCapture}
-      >
-        <HeaderMenuButtonIdContext.Provider value={buttonId}>
-          {isComponentVisible && props.children}
-        </HeaderMenuButtonIdContext.Provider>
-      </div>
+      {hasDropdown && isComponentVisible && (
+        <LayeredPopover
+          anchorRef={buttonRef}
+          align="end"
+          gap={8}
+          onClose={() => {
+            setIsComponentVisible(false);
+          }}
+        >
+          <div
+            ref={menuContainerRef}
+            onKeyDownCapture={handleMenuKeyDownCapture}
+            onKeyDown={handleMenuKeyDown}
+            onClickCapture={handleMenuClickCapture}
+          >
+            <HeaderMenuButtonIdContext.Provider value={buttonId}>
+              {props.children}
+            </HeaderMenuButtonIdContext.Provider>
+          </div>
+        </LayeredPopover>
+      )}
     </div>
   );
 };

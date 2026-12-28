@@ -41,7 +41,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import Select from "../../../Server/Types/Database/Select";
+import Select from "../../../Types/BaseDatabase/Select";
 
 export interface ComponentProps<TBaseModel extends BaseModel> {
   // In English, looked up once - unless isTitleTranslated says otherwise.

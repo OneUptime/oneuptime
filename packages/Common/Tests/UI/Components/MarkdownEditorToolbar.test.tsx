@@ -48,6 +48,7 @@ const EVERY_BUTTON: Array<string> = [
   "Outdent (Shift+Tab)",
   "Link",
   "Upload Image",
+  "Upload Video",
   "Code",
   "Table",
   "Horizontal Rule",
@@ -364,6 +365,7 @@ describe("the Markdown editor's toolbar on a line too short for every button", (
       "Outdent",
       "Link",
       "Upload Image",
+      "Upload Video",
       "Code",
       "Table",
       "Horizontal Rule",
@@ -413,6 +415,7 @@ describe("the Markdown editor's toolbar on a line too short for every button", (
       "---",
       "Link",
       "Upload Image",
+      "Upload Video",
       "Code",
       "---",
       "Table",
@@ -532,6 +535,8 @@ describe("the Markdown editor's toolbar on a line too short for every button", (
 
     expect(menuItemTexts(menu)).not.toContain("Upload Image");
     expect(screen.queryByTitle("Upload Image")).toBeNull();
+    expect(menuItemTexts(menu)).not.toContain("Upload Video");
+    expect(screen.queryByTitle("Upload Video")).toBeNull();
   });
 });
 
@@ -686,7 +691,8 @@ describe("the Markdown editor's toolbar in the page's language", () => {
         de: {
           translation: {
             "More formatting": "Weitere Formatierungen",
-            Bold: "Fett",
+            // Bold text's own key, not the status page's Bold theme.
+            "Bold (text formatting)": "Fett",
             Table: "Tabelle",
             "Code Block": "Codeblock",
             "Switch to markdown source": "Zur Markdown-Quelle wechseln",

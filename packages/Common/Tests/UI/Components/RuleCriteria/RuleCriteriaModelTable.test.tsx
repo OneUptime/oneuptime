@@ -403,11 +403,15 @@ More details stay here.
      * Security's AI rules (Data Security -> AI), which, as the other AI rules
      * forms, have no help panel; 84 with the AI rules for savings (Cloud ->
      * Settings -> Savings AI Rules, #11010), which have none either; 86 with
-     * XCP-ng pools' label and owner rules, with the shared help.
+     * XCP-ng pools' label and owner rules, with the shared help; 87 with the
+     * status page monitor group rules (#13431), with it too.
      */
-    expect(staticRuleFormFiles).toHaveLength(86);
-    // 79 with XCP-ng pools' label and owner rules' shared help.
-    expect(helpFormFiles).toHaveLength(79);
+    expect(staticRuleFormFiles).toHaveLength(87);
+    /*
+     * 79 with XCP-ng pools' label and owner rules' shared help; 80 with the
+     * status page monitor group rules'.
+     */
+    expect(helpFormFiles).toHaveLength(80);
     /*
      * 68, the five episode rule help texts that now have the heading too,
      * the alert incident rules', two for Data Observability's data assets,
@@ -417,8 +421,11 @@ More details stay here.
      * owner rules' shared help (#6548). Sixty of them are the resource label
      * and owner rules' shared help.
      */
-    // 91 with XCP-ng pools' label and owner rules' shared help.
-    expect(helpMarkdown).toHaveLength(91);
+    /*
+     * 91 with XCP-ng pools' label and owner rules' shared help; 92 with the
+     * status page monitor group rules'.
+     */
+    expect(helpMarkdown).toHaveLength(92);
 
     for (const markdown of helpMarkdown) {
       const transformed: string = replaceRuleCriteriaHelpMarkdown(markdown);

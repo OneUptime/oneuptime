@@ -166,6 +166,11 @@ const MEANT_LOOKS: Record<
     icon: IconProp.Scale,
     tone: FeedTone.Record,
   },
+  // The notes that writing the assessment up read.
+  [SecurityCaseFeedEventType.AiContext]: {
+    icon: IconProp.Book,
+    tone: FeedTone.AI,
+  },
   [SecurityCaseFeedEventType.Task]: {
     icon: IconProp.ClipboardDocumentCheck,
     tone: FeedTone.Record,

@@ -185,11 +185,11 @@ OneUptime 提供 122 個範本——12 個用於 FlashArray，8 個用於 FlashB
 | Capacity Above 90% | 容量 | 嚴重 | `powerstore_cap_physical_used_percent`，依 `appliance_id` 取 Max，過去 15 分鐘 | > 90 — 某台專用設備即將拒絕寫入；≤ 81 時復原 |
 | High Read Latency | 效能 | 警告 | `powerstore_perf_avg_read_latency`，依 `appliance_id` 取 Avg，過去 15 分鐘 | > 5000 µs (5 ms)；≤ 4500 時復原 |
 | High Write Latency | 效能 | 警告 | `powerstore_perf_avg_write_latency`，依 `appliance_id` 取 Avg，過去 15 分鐘 | > 5000 µs (5 ms)；≤ 4500 時復原 |
-| Drive Failed | 硬體 | 嚴重 | `powerstore_hardware_Drive_state`，依 `name` 取 Min，過去 10 分鐘 | < 1 — 某個磁碟機發生故障或遭移除；≥ 1 時復原 |
+| Drive Failed | 硬體 | 嚴重 | `powerstore_hardware_drive_state`，依 `name` 取 Min，過去 10 分鐘 | < 1 — 某個磁碟機發生故障或遭移除；≥ 1 時復原 |
 | Node Unhealthy | 硬體 | 嚴重 | `powerstore_hardware_node_state`，依 `name` 取 Min，過去 10 分鐘 | < 1 — 某個節點不是 Healthy；≥ 1 時復原 |
-| Power Supply Unhealthy | 硬體 | 警告 | `powerstore_hardware_Power_Supply_state`，依 `name` 取 Min，過去 10 分鐘 | < 1 — 某個電源供應器發生故障或斷電；≥ 1 時復原 |
-| Fan Unhealthy | 硬體 | 警告 | `powerstore_hardware_Fan_state`，依 `name` 取 Min，過去 10 分鐘 | < 1 — 某個風扇發生故障；≥ 1 時復原 |
-| Battery Unhealthy | 硬體 | 警告 | `powerstore_hardware_Battery_state`，依 `name` 取 Min，過去 10 分鐘 | < 1 — 某個電池備援模組發生故障；≥ 1 時復原 |
+| Power Supply Unhealthy | 硬體 | 警告 | `powerstore_hardware_power_supply_state`，依 `name` 取 Min，過去 10 分鐘 | < 1 — 某個電源供應器發生故障或斷電；≥ 1 時復原 |
+| Fan Unhealthy | 硬體 | 警告 | `powerstore_hardware_fan_state`，依 `name` 取 Min，過去 10 分鐘 | < 1 — 某個風扇發生故障；≥ 1 時復原 |
+| Battery Unhealthy | 硬體 | 警告 | `powerstore_hardware_battery_state`，依 `name` 取 Min，過去 10 分鐘 | < 1 — 某個電池備援模組發生故障；≥ 1 時復原 |
 | Drive Wearing Out | 硬體 | 警告 | `powerstore_wear_metrics_by_drive`，依 `name` 取 Min，過去 15 分鐘 | < 10 — 某個磁碟機剩餘的耐用度不到 10%；≥ 11 時復原 |
 | NAS Server Not Started | 檔案系統 | 警告 | `powerstore_nas_server_operational_status`，依 `name` 取 Max，過去 10 分鐘 | < 1 — 某個 NAS 伺服器已停止或已降級；≥ 1 時復原 |
 | Volume Not Ready | 陣列健康狀況 | 警告 | `powerstore_volume_state`，依 `name` 取 Max，過去 15 分鐘 | < 1 — 某個磁碟區處於離線狀態；≥ 1 時復原 |
@@ -212,7 +212,7 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | 範本 | 類別 | 嚴重程度 | 監看內容 | 觸發條件 |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | 可用性 | 嚴重 | `netapp_cluster_new_status`，Count，過去 10 分鐘 | 整個視窗內都沒有資料 — 代理程式或 Harvest 已停止，或者叢集不再回應 Harvest；資料再次送達時復原 |
-| Cluster Not Healthy | 陣列健康狀況 | 警告 | `netapp_cluster_new_status`，Max，過去 10 分鐘 | < 1 — ONTAP 回報叢集不健康；≥ 1 時復原 |
+| Cluster Not Healthy | 陣列健康狀況 | 警告 | `netapp_cluster_new_status`，Min，過去 10 分鐘 | < 1 — ONTAP 回報叢集不健康；≥ 1 時復原 |
 | System Health Alert | 陣列健康狀況 | 警告 | `netapp_health_support_alerts`，依 `name` 取 Max，過去 5 分鐘 | > 0 — ONTAP 的系統健康監測器發出了警示(缺少通往磁碟櫃的路徑、節點連線問題)。每個警示一個事件；ONTAP 清除它時復原 |
 | Emergency EMS Event | 陣列健康狀況 | 嚴重 | `netapp_ems_events` 篩選到 `severity=emergency`，依 `message` 取 Max，過去 1 小時，任一讀數 | > 0 — ONTAP 記錄了一個緊急層級的 EMS 事件。每種 EMS 事件各一個事件；一小時內沒有再出現同類事件時復原 |
 | Alert EMS Event | 陣列健康狀況 | 嚴重 | `netapp_ems_events` 篩選到 `severity=alert`，依 `message` 取 Max，過去 1 小時，任一讀數 | > 0 — ONTAP 記錄了一個警示層級的 EMS 事件(風扇故障)；一小時內沒有再出現同類事件時復原 |
@@ -225,22 +225,22 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | High Read Latency | 效能 | 警告 | `netapp_cluster_read_latency`，Avg，過去 15 分鐘 | > 10000 µs (10 ms)；≤ 9000 時復原 |
 | High Write Latency | 效能 | 警告 | `netapp_cluster_write_latency`，Avg，過去 15 分鐘 | > 10000 µs (10 ms)；≤ 9000 時復原 |
 | Volume Latency Above 20 ms | 效能 | 警告 | `netapp_volume_read_latency`，依 `volume` 和 `svm` 取 Avg，過去 15 分鐘 | > 20000 µs；≤ 18000 時復原 |
-| Node Not Healthy | 硬體 | 嚴重 | `netapp_node_new_status`，依 `node` 取 Max，過去 10 分鐘 | < 1 — ONTAP 回報節點不健康；≥ 1 時復原 |
+| Node Not Healthy | 硬體 | 嚴重 | `netapp_node_new_status`，依 `node` 取 Min，過去 10 分鐘 | < 1 — ONTAP 回報節點不健康；≥ 1 時復原 |
 | Takeover Not Possible | 硬體 | 嚴重 | `netapp_health_ha_alerts`，依 `node` 取 Max，過去 5 分鐘 | > 0 — 某個節點無法接管其 HA 合作夥伴，因此一旦發生故障，該合作夥伴的儲存設備就會離線；能夠再次接管時復原 |
 | Disk Failed | 硬體 | 嚴重 | `netapp_health_disk_alerts` 篩選到 `container_type=broken`，依 `disk` 取 Max，過去 5 分鐘 | > 0 — 某個磁碟已損壞；更換後復原 |
 | Shelf Fault | 硬體 | 嚴重 | `netapp_health_shelf_alerts` 篩選到 `severity=error`，依 `shelf` 取 Max，過去 5 分鐘 | > 0 — ONTAP 回報某個磁碟櫃出現錯誤(電源供應器、模組、路徑)；ONTAP 清除它時復原 |
 | Node Fan Failed | 硬體 | 警告 | `netapp_node_failed_fan`，依 `node` 取 Max，過去 10 分鐘 | > 0 個故障風扇；≤ 0 時復原 |
 | Node Power Supply Failed | 硬體 | 嚴重 | `netapp_node_failed_power`，依 `node` 取 Max，過去 10 分鐘 | > 0 個故障電源供應器；≤ 0 時復原 |
-| Shelf Power Supply Failed | 硬體 | 嚴重 | `netapp_shelf_psu_status`，依 `shelf` 取 Max，過去 10 分鐘 | < 1 — 某個磁碟櫃的電源供應器不正常；≥ 1 時復原 |
-| Shelf Fan Failed | 硬體 | 警告 | `netapp_shelf_fan_status`，依 `shelf` 取 Max，過去 10 分鐘 | < 1 — 某個磁碟櫃的風扇不正常；≥ 1 時復原 |
+| Shelf Power Supply Failed | 硬體 | 嚴重 | `netapp_shelf_psu_status`，依 `shelf` 取 Min，過去 10 分鐘 | < 1 — 某個磁碟櫃的電源供應器不正常；≥ 1 時復原 |
+| Shelf Fan Failed | 硬體 | 警告 | `netapp_shelf_fan_status`，依 `shelf` 取 Min，過去 10 分鐘 | < 1 — 某個磁碟櫃的風扇不正常；≥ 1 時復原 |
 | Ethernet Port Down | 硬體 | 警告 | `netapp_health_network_ethernet_port_alerts`，依 `port` 和 `node` 取 Max，過去 5 分鐘 | > 0 — 某個已啟用的乙太網路連接埠已中斷；其連結恢復正常時復原 |
 | FC Port Link Failures | 硬體 | 警告 | `netapp_fcp_link_failure`，依 `port` 和 `node` 取 Max，過去 15 分鐘 | > 0 — 某個光纖通道連接埠的連結在視窗內失敗；≤ 0 時復原 |
 | SnapMirror Behind Schedule | 複寫 | 警告 | `netapp_snapmirror_lag_time` 除以 `netapp_snapmirror_schedule_seconds`，依 `destination_location` 取 Max，過去 15 分鐘 | > 1.5 — 某個關係落後超過一個半排程間隔(每小時一次的排程為 90 分鐘)；≤ 1.35 時復原 |
 | SnapMirror Relationship Unhealthy | 複寫 | 嚴重 | `netapp_snapmirror_labels` 篩選到 `healthy=false`，依 `destination_location` 取 Max，過去 5 分鐘 | > 0 — ONTAP 回報該關係不健康，原因在其 `unhealthy_reason` 標籤中；ONTAP 回報其健康時復原 |
 | SnapMirror Lag Above 1 Day | 複寫 | 警告 | `netapp_snapmirror_lag_time`，依 `destination_location` 取 Max，過去 15 分鐘 | > 86400 s，無論其排程為何；≤ 77760 時復原 |
-| Aggregate Offline | 可用性 | 嚴重 | `netapp_aggr_new_status`，依 `aggr` 取 Max，過去 10 分鐘 | < 1 — 某個 Aggregate 不在線，因此其所有磁碟區都無法存取；≥ 1 時復原 |
-| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`，依 `volume` 和 `svm` 取 Max，過去 10 分鐘 | < 1 — 某個磁碟區不在線；≥ 1 時復原 |
-| LUN Offline | 可用性 | 嚴重 | `netapp_lun_new_status`，依 `lun`、`volume` 和 `svm` 取 Max，過去 10 分鐘 | < 1 — 某個 LUN 不在線，其主機已失去該磁碟；≥ 1 時復原 |
+| Aggregate Offline | 可用性 | 嚴重 | `netapp_aggr_new_status`，依 `aggr` 取 Min，過去 10 分鐘 | < 1 — 某個 Aggregate 不在線，因此其所有磁碟區都無法存取；≥ 1 時復原 |
+| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`，依 `volume` 和 `svm` 取 Min，過去 10 分鐘 | < 1 — 某個磁碟區不在線；≥ 1 時復原 |
+| LUN Offline | 可用性 | 嚴重 | `netapp_lun_new_status`，依 `lun`、`volume` 和 `svm` 取 Min，過去 10 分鐘 | < 1 — 某個 LUN 不在線，其主機已失去該磁碟；≥ 1 時復原 |
 | SVM Stopped | 可用性 | 警告 | `netapp_svm_labels` 篩選到 `state=stopped` 和 `type=data`，依 `svm` 取 Max，過去 10 分鐘 | > 0 — 某個資料 SVM 已停止；再次執行時復原。ONTAP 留給自己使用的 SVM 從不被監看 |
 
 ### PowerMax
@@ -276,7 +276,7 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | Capacity Above 80% | 容量 | 警告 | `powerscale_ifs_used_percent`，Max，過去 15 分鐘 | > 80，包括為虛擬熱備援預留的空間；≤ 72 時復原 |
 | Capacity Above 90% | 容量 | 嚴重 | `powerscale_ifs_used_percent`，Max，過去 5 分鐘 | > 90 — 叢集即將拒絕寫入；≤ 81 時復原 |
 | Quota Near Its Limit | 容量 | 警告 | `powerscale_quota_used_percent`，依 `quota` 取 Max，過去 15 分鐘 | > 90，相對其硬限制，沒有硬限制時相對其軟限制。每個配額一個事件；≤ 81 時復原 |
-| Quota Full | 容量 | 嚴重 | `powerscale_quota_used_percent`，依 `quota` 取 Max，過去 5 分鐘 | ≥ 100 — 在硬限制下，配額路徑下的寫入會失敗。每個配額一個事件；< 90 時復原 |
+| Quota Full | 容量 | 嚴重 | `powerscale_quota_used_percent`，依 `quota` 取 Max，過去 15 分鐘 | ≥ 100 — 在硬限制下，配額路徑下的寫入會失敗。每個配額一個事件；< 90 時復原 |
 | High Protocol Latency | 效能 | 警告 | `powerscale_protocol_latency_microseconds`，依 `protocol` 取 Max，過去 10 分鐘 | > 20000 µs (20 ms)，在最慢的節點上。每個通訊協定一個事件；≤ 18000 時復原 |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `powerstore_volume_state` | — | PowerStore | `count` | 磁碟區為 Ready 時為 1，為 Initializing、Offline 或正在銷毀時為 0。按 name 分組，找出主機無法存取的磁碟區。 |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | 主機看到的每個磁碟區的大小，以位元組為單位。 |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | 主機寫入每個磁碟區的資料，以位元組為單位，為重複資料刪除和壓縮之前的值。 |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | 每個磁碟區的平均讀取延遲，以微秒為單位。按 volume_id 分組（它包含磁碟區的名稱），找出慢的磁碟區。 |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | 每個磁碟區的平均寫入延遲，以微秒為單位。 |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | 每個磁碟區每秒的讀取操作數。 |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | 每個磁碟區每秒的寫入操作數。 |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 每秒從每個磁碟區讀取的位元組數。 |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 每秒寫入每個磁碟區的位元組數。 |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | 每個磁碟區的平均讀取延遲，以微秒為單位。按 volume_id 分組（它包含磁碟區的名稱），找出慢的磁碟區。 |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | 每個磁碟區的平均寫入延遲，以微秒為單位。 |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | 每個磁碟區每秒的讀取操作數。 |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | 每個磁碟區每秒的寫入操作數。 |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 每秒從每個磁碟區讀取的位元組數。 |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 每秒寫入每個磁碟區的位元組數。 |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | 為每個磁碟區群組中各磁碟區佈建的容量，以位元組為單位。按 name 分組。 |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | 主機寫入每個磁碟區群組中各磁碟區的資料，以位元組為單位，為重複資料刪除和壓縮之前的值。 |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | 每個磁碟區群組中各磁碟區的平均讀取延遲，以微秒為單位。按 volume_group_id 分組，它包含群組的名稱。 |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | 每個磁碟區群組中各磁碟區的平均寫入延遲，以微秒為單位。 |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | 每個磁碟區群組中各磁碟區每秒的讀寫操作數。 |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | 每個磁碟區群組中各磁碟區的平均讀取延遲，以微秒為單位。按 volume_group_id 分組，它包含群組的名稱。 |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | 每個磁碟區群組中各磁碟區的平均寫入延遲，以微秒為單位。 |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | 每個磁碟區群組中各磁碟區每秒的讀寫操作數。 |
 | `netapp_svm_new_status` | — | ONTAP | — | SVM 執行中時為 1——依 `svm` 分組 |
 | `netapp_svm_labels` | `state=stopped`、`type=data` | ONTAP | — | 每個已停止的資料 SVM 一個序列 |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | 每個磁碟區空間中已使用的比例，以 `volume show` 的回報為準——依 `volume` 和 `svm` 分組 |
@@ -624,22 +624,22 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | 每個乙太網路和光纖通道介面上的每秒錯誤數——持續出錯通常表示纜線、光纖模組或交換器連接埠有問題 |
 | `purefb_hardware_health` | — | FlashBlade | — | 每個硬體元件(刀鋒、交換模組、電源供應器、風扇……)的健康狀況：1 = 健康，2 = 未使用，0 = 不健康。依 `name` 取最小值 |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 專用設備的節點為 Healthy 時為 1，處於其他任何狀態時為 0，狀態由其 state 標籤指出（Failed、Disconnected、Initializing...）。按 name 和 appliance_id 分組。 |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 磁碟機為 Healthy 時為 1，發生故障、遭移除或未就緒時為 0。按 name 分組，每個磁碟機觸發一個事件。 |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 磁碟機為 Healthy 時為 1，發生故障、遭移除或未就緒時為 0。按 name 分組，每個磁碟機觸發一個事件。 |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | 每個磁碟機剩餘的寫入耐用度比例，以百分比表示。接近 0 的磁碟機已接近使用壽命終點：請規劃更換。 |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 節點的風扇模組為 Healthy 時為 1，發生故障或遭移除時為 0。 |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 節點的電源供應器為 Healthy 時為 1，發生故障、失去輸入電源或中斷連線時為 0。 |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 節點的電池備援模組為 Healthy 時為 1，發生故障或中斷連線時為 0。 |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 節點的風扇模組為 Healthy 時為 1，發生故障或遭移除時為 0。 |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 節點的電源供應器為 Healthy 時為 1，發生故障、失去輸入電源或中斷連線時為 0。 |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 節點的電池備援模組為 Healthy 時為 1，發生故障或中斷連線時為 0。 |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 光纖通道連接埠連結啟動時為 1，中斷時為 0；未接任何纜線的連接埠一律處於中斷狀態。按 fc_port_id 分組，它包含連接埠的名稱。 |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 乙太網路連接埠連結啟動時為 1，中斷時為 0。按 eth_port_id 分組，它包含連接埠的名稱。 |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | 經過每個光纖通道連接埠的讀取的平均延遲，以微秒為單位。 |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | 經過每個光纖通道連接埠的寫入的平均延遲，以微秒為單位。 |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | 每秒經過每個光纖通道連接埠的讀寫操作數。 |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 每秒經過每個光纖通道連接埠讀取和寫入的位元組數。 |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 每個光纖通道連接埠每秒收到的 CRC 無效的訊框數。持續出現錯誤通常表示纜線、光學模組或交換器連接埠有問題。 |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 每個光纖通道連接埠每秒的連結失敗數。出現任何一次都值得檢查該連接埠的纜線、光學模組和交換器。 |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 每個乙太網路連接埠每秒接收的位元組數。 |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 每個乙太網路連接埠每秒傳送的位元組數。 |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 每個乙太網路連接埠每秒收到的含 CRC 錯誤的封包數。持續出現錯誤通常表示纜線、光學模組或交換器連接埠有問題。 |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | 經過每個光纖通道連接埠的讀取的平均延遲，以微秒為單位。 |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | 經過每個光纖通道連接埠的寫入的平均延遲，以微秒為單位。 |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | 每秒經過每個光纖通道連接埠的讀寫操作數。 |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 每秒經過每個光纖通道連接埠讀取和寫入的位元組數。 |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 每個光纖通道連接埠每秒收到的 CRC 無效的訊框數。持續出現錯誤通常表示纜線、光學模組或交換器連接埠有問題。 |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 每個光纖通道連接埠每秒的連結失敗數。出現任何一次都值得檢查該連接埠的纜線、光學模組和交換器。 |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 每個乙太網路連接埠每秒接收的位元組數。 |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 每個乙太網路連接埠每秒傳送的位元組數。 |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 每個乙太網路連接埠每秒收到的含 CRC 錯誤的封包數。持續出現錯誤通常表示纜線、光學模組或交換器連接埠有問題。 |
 | `netapp_node_new_status` | — | ONTAP | — | ONTAP 回報節點健康時為 1——依 `node` 分組 |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | 每個節點處理器的忙碌程度 |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | 每個節點的故障風扇 |
@@ -707,16 +707,16 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | 每個檔案系統佔用的實體空間 |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | 每個檔案系統佈建大小中仍然可用的比例，從 0 到 1——接近 0 時它即將用滿配額 |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | NAS 伺服器為 Started 時為 1，為 Stopped、Starting、Stopping、已容錯移轉或 Degraded（在沒有備援節點的情況下執行）時為 0。按 name 分組。 |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | 每個 NAS 伺服器處理的讀取的平均延遲，以微秒為單位。按 nas_id 分組，它包含伺服器的名稱。 |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | 每個 NAS 伺服器處理的寫入的平均延遲，以微秒為單位。 |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | 每個 NAS 伺服器每秒處理的讀寫操作數。 |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | 每個 NAS 伺服器處理的讀取的平均延遲，以微秒為單位。按 nas_id 分組，它包含伺服器的名稱。 |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | 每個 NAS 伺服器處理的寫入的平均延遲，以微秒為單位。 |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | 每個 NAS 伺服器每秒處理的讀寫操作數。 |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | 每個檔案系統大小的使用比例，以百分比表示：邏輯已使用除以佈建大小。按 name 分組。 |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | 用戶端看到的每個檔案系統的大小，以位元組為單位。 |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | 用戶端寫入每個檔案系統的資料，以位元組為單位。 |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | 從每個檔案系統讀取的平均延遲，以微秒為單位。按 name 分組。 |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | 寫入每個檔案系統的平均延遲，以微秒為單位。 |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 每個檔案系統每秒的讀取操作數。 |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 每個檔案系統每秒的寫入操作數。 |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | 從每個檔案系統讀取的平均延遲，以微秒為單位。按 name 分組。 |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | 寫入每個檔案系統的平均延遲，以微秒為單位。 |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 每個檔案系統每秒的讀取操作數。 |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 每個檔案系統每秒的寫入操作數。 |
 
 ### 儲存貯體
 
@@ -759,7 +759,7 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | 2 | 檢查 _監測器名稱_ 是否在線 | 第一個查詢有資料 | 把監測器標記為 **運作中**。 |
 
 > [!IMPORTANT]
-> 值為 `0` 也是資料，因此經常為零的指標（例如重新啟動次數或錯誤數）不會讓監測器離線。要針對某個值告警，請從範本開始，或新增帶有閾值的條件。當完全沒有資料到達且沒有任何條件符合時，監測器會保持原有狀態，未解決的事件也保持開啟：沉默不等於恢復。OneUptime 本身未接收資料的時間絕不算作無資料：視窗包含這段時間的檢查會改為等待，詳見 [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving)。
+> 值為 `0` 也是資料，因此經常為零的指標（例如重新啟動次數或錯誤數）不會讓監測器離線。要針對某個值告警，請從範本開始，或新增帶有閾值的條件。當完全沒有資料到達且沒有任何條件符合時，監測器會保持原有狀態，未解決的事件也保持開啟：沉默不等於恢復。單一資源在其他資源仍回報時變得沉默也是如此，直到它重新回報、被封存或已沉默 24 小時。OneUptime 本身未接收資料的時間絕不算作無資料：視窗包含這段時間的檢查會改為等待，詳見 [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving)。
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` 是陣列的 `storage.array.name`——即代理程式啟動時使用的 `STORAGE_ARRAY_NAME`——而不是它的 OneUptime ID。`storageSystem` 是 `purestorage.flasharray`、`purestorage.flashblade` 或 `netapp.ontap`。它決定表單顯示哪個目錄和哪些範本，以及磁碟區篩選器或硬體篩選器讀取哪個標籤。
+`arrayIdentifier` 是陣列的 `storage.array.name`——即代理程式啟動時使用的 `STORAGE_ARRAY_NAME`——而不是它的 OneUptime ID。`storageSystem` 是 `purestorage.flasharray`、`purestorage.flashblade`、`dell.powerstore`、`dell.powermax`、`dell.powerscale`、`netapp.ontap`、`hpe.3par` 或 `hpe.nimble`。它決定表單顯示哪個目錄和哪些範本，以及磁碟區篩選器或硬體篩選器讀取哪個標籤。
 
 ## 疑難排解
 

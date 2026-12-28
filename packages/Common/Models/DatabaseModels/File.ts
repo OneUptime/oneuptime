@@ -2,7 +2,6 @@ import FileModel from "./DatabaseBaseModel/FileModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -11,7 +10,6 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index } from "typeorm";
 
 @EnableDocumentation()
 @TableMetadata({
@@ -21,10 +19,6 @@ import { Column, Entity, Index } from "typeorm";
   icon: IconProp.File,
   tableDescription: "BLOB or File storage",
 })
-@Entity({
-  name: "File",
-})
-@Index(["projectId"])
 @CrudApiEndpoint(new Route("/file"))
 @TableAccessControl({
   create: [Permission.CurrentUser, Permission.AuthenticatedRequest],
@@ -65,11 +59,6 @@ export default class File extends FileModel {
     computed: true,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   /*
@@ -95,11 +84,6 @@ export default class File extends FileModel {
       "The user who uploaded the file. Set by OneUptime from the request, never from the request body.",
     computed: true,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

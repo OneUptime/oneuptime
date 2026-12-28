@@ -4,7 +4,7 @@ En XCP-ng-monitor övervakar en XCP-ng-pool – dess värdar, VM:ar, lagringsrep
 
 :::cards
 - [Skapa monitorn](#skapa-en-xcp-ng-monitor): Sex steg i instrumentpanelen.
-- [Mallar](#färdiga-larmmallar): Tio färdiga larm, en incident per värd, VM eller lagringsrepository.
+- [Mallar](#färdiga-larmmallar): Tolv färdiga larm, en incident per värd, VM eller lagringsrepository.
 - [Resursidentitet](#resursidentitet): Så riktar du in dig på en värd, VM eller ett lagringsrepository.
 - [Mätvärden](#insamlade-mätvärden): Varje serie som monitorn kan varna på.
 :::
@@ -120,7 +120,7 @@ Ett kriterium utlöses bara när villkoret gäller varje minut i fönstret, och 
 
 **Allvarlighetsgrad** är etiketten som väljaren visar. Incidenten och larmet som en mall skapar börjar på projektets allvarligaste incident- och larmgrad; ändra dem i kriterierna.
 
-- **Pool Disconnected** utlöses när `xcp_pool_connected` slutar komma i tio minuter. Xen Orchestra skickar den vid varje insamling så länge den är ansluten till poolen, och slutar skicka den, i stället för att skicka 0, när den tappar poolens master; den slutar också när Xen Orchestra eller dess plugin stannar, när en sonds läsningar av anslutningen misslyckas (kontrollera anslutningens sida under **XCP-ng → Anslutningar**, som anger om hemligheten nekades, certifikatet ändrades, adressen inte kan nås eller sonden är offline eller för gammal), eller när XCP-ng-agenten stannar eller tappar sin väg till OneUptime. Den återställs när serien kommer tillbaka. När data slutar komma har de andra mallarna inget att jämföra och behåller sin senaste status, så det är den här som säger till dig.
+- **Pool Disconnected** utlöses när `xcp_pool_connected` slutar komma i tio minuter. Xen Orchestra skickar den vid varje insamling så länge den är ansluten till poolen, och slutar skicka den, i stället för att skicka 0, när den tappar poolens master; den slutar också när Xen Orchestra eller dess plugin stannar, när en sonds läsningar av anslutningen misslyckas (kontrollera anslutningens sida under **XCP-ng → Anslutningar**, som anger om hemligheten nekades, certifikatet ändrades, adressen inte kan nås eller sonden är offline eller för gammal), eller när XCP-ng-agenten stannar eller tappar sin väg till OneUptime. Den återställs när serien kommer tillbaka. När data slutar komma har de andra mallarna inget att jämföra och behåller sin senaste status, så det är den här som säger till dig. För en pool som en [sond läser](/docs/telemetry/xcp-ng-agentless) mer sällan än var 5:e minut utlöses den när två läsningar i rad saknas, och en kontroll mellan två läsningar ändrar ingenting.
 - **Host Offline** läser `xcp_ng.host.running`, som OneUptime härleder ur `xcp_host_status`: 0 medan Xen Orchestra rapporterar värden som Halted, eller dess tillstånd som Unknown eftersom pool-mastern tappade kontakten med den. De VM:ar som kördes på värden är också nere, om inte HA startade om dem någon annanstans.
 - **HA Cannot Tolerate a Host Failure** läser `xcp_ng.pool.ha.can_tolerate_host_failure`. Läst direkt från XAPI är det HA:s egen plan: överbokad, eller så täcker den färre värdhaverier än den ska klara. Läst via Xen Orchestra, vars REST-API inte rapporterar planen, är det färre än två värdar som är igång och aktiverade att starta om VM:ar på, så det räcker att inaktivera en värd i en HA-pool med två värdar. Den utlöses aldrig medan HA är avstängd.
 - **VM Stopped** läser `xcp_ng.vm.stopped_after_running`: 1 medan en VM som kördes under de senaste 24 timmarna är Halted eller Paused. En VM som har varit avstängd i mer än ett dygn räknas som avstängd med avsikt och slutar larma, en försatt VM larmar aldrig, och kontrolldomäner och VM-mallar utelämnas.
@@ -281,7 +281,7 @@ En monitor som du inte bygger från en mall börjar med två kriterier:
 | 2 | Kontrollera om _monitornamn_ är online | Den första frågan har data | Markerar monitorn som **Fungerar**. |
 
 > [!IMPORTANT]
-> Ett värde på `0` är data, så ett mätvärde som ofta är noll, som en VM:s nätverksfel, gör inte monitorn offline. För att larma på ett värde, börja från en mall eller lägg till ett kriterium med ett tröskelvärde. När inga data alls kommer och inget kriterium stämmer behåller monitorn sin status, och öppna incidenter förblir öppna: tystnad är ingen återhämtning. Tid då OneUptime självt inte tog emot data räknas aldrig som saknade data: en kontroll vars fönster innehåller sådan tid väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
+> Ett värde på `0` är data, så ett mätvärde som ofta är noll, som en VM:s nätverksfel, gör inte monitorn offline. För att larma på ett värde, börja från en mall eller lägg till ett kriterium med ett tröskelvärde. När inga data alls kommer och inget kriterium stämmer behåller monitorn sin status, och öppna incidenter förblir öppna: tystnad är ingen återhämtning. Detsamma gäller en enskild resurs som tystnar medan andra rapporterar, tills den rapporterar igen, arkiveras eller har varit tyst i 24 timmar. Tid då OneUptime självt inte tog emot data räknas aldrig som saknade data: en kontroll vars fönster innehåller sådan tid väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
 
 ## Terraform
 

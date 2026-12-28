@@ -766,7 +766,7 @@ test.describe("in dark mode", () => {
       return getComputedStyle(element).backgroundColor;
     });
     // The dark canvas, not the light one.
-    expect(canvas).not.toBe("rgb(243, 244, 247)");
+    expect(canvas).not.toBe("rgb(245, 245, 247)");
     await capture(page, "tabletop-incident-dark", testInfo);
 
     await emulate(page, WINDOWS.inner, null);
@@ -785,7 +785,7 @@ test.describe("in dark mode", () => {
     const canvas = await page.getByTestId("home-fold").evaluate((element) => {
       return getComputedStyle(element).backgroundColor;
     });
-    expect(canvas).not.toBe("rgb(243, 244, 247)");
+    expect(canvas).not.toBe("rgb(245, 245, 247)");
     await capture(page, "tabletop-home-dark", testInfo);
   });
 });

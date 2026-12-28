@@ -28,7 +28,7 @@ import { dropdownIn } from "../SuiteHelpers/Dropdowns";
  */
 
 // The fixture server's port (playwright.event-notes-ui.config.ts).
-const PORT: string = process.env["EVENT_NOTES_FIXTURE_PORT"] || "4223";
+const PORT: string = process.env["EVENT_NOTES_FIXTURE_PORT"] || "4229";
 const PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
 const NOW: Date = new Date("2026-09-14T18:20:00.000Z");
 
@@ -43,9 +43,9 @@ function uuid(prefix: string, suffix: number): string {
 const RETRY_CONFIRM_TITLE: string = "Retry this notification?";
 const RESEND_CONFIRM_TITLE: string = "Send this notification again?";
 const NOTE_RETRY_DESCRIPTION: string =
-  "Retry sends this note again to the subscribers of every status page this incident reaches now, including the pages that were sent it before: notes and state changes do not resume where they stopped, only the incident-created notification does. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.";
+  "Retry sends this note only to the subscribers who were not sent it yet. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.";
 const NOTE_RESEND_DESCRIPTION: string =
-  "This note is sent again to the subscribers of every status page this incident reaches now, including the pages that were sent it before. Notes and state changes are always sent to every page again; only a retry of the incident-created notification resumes where it stopped. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.";
+  "This note is sent again to the subscribers of every status page this incident reaches now, including the pages that were sent it before. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.";
 
 const DASHBOARD: string = `/dashboard/${PROJECT_ID}`;
 const INCIDENT: string = `${DASHBOARD}/incidents/${uuid("20000000", 1042)}`;
@@ -840,8 +840,20 @@ test.describe("writing a note", () => {
     await open(page, INCIDENT_PRIVATE);
     const composer: Locator = await openComposer(page);
     const editable: Locator = composer.locator('[contenteditable="true"]');
+    const codeBlock: Locator = composer.getByTitle("Code Block");
     await page.keyboard.type("Run:");
-    await composer.getByTitle("Code Block").click();
+    await codeBlock.click();
+    /*
+     * Typed once the toolbar shows the caret in the block, as it is for
+     * anyone typing (#13143). Chromium dispatches the click's
+     * selectionchange after input already queued, so code typed at once
+     * pressed the button in its first key's render. The Tailwind runtime of
+     * the fixture's page (the product's pages link the stylesheet their
+     * build compiled) then rewrote its <style> for the button's new classes,
+     * and a node leaving the document ends Chromium's typing undo step:
+     * Ctrl+Z took back "pm ci" and left the "n".
+     */
+    await expect(codeBlock).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.type("npm ci");
 
     await page.keyboard.press("ControlOrMeta+z");

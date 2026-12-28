@@ -1,11 +1,11 @@
 # Log di sistema Okta
 
-Importa l'[Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) negli eventi di sicurezza di OneUptime: accessi, verifiche MFA, modifiche ad account e gruppi, e i rilevamenti di minacce di Okta stesso. Lì li cerchi accanto a log, trace e metriche, li correli con ogni altra fonte e chiami la reperibilità per quelli che contano. OneUptime li legge con un token API che crei tu, e non modifica nulla in Okta.
+Importa l'[Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) negli eventi di sicurezza di OneUptime: accessi, verifiche MFA, modifiche ad account e gruppi, e i rilevamenti di minacce di Okta stesso. Lì li cerchi accanto a log, trace e metriche, li correli con ogni altra fonte e chiami la reperibilità per quelli che contano. OneUptime li legge con un token API che crei tu, e non modifica nulla in Okta, a meno che tu non permetta ai tuoi [playbook](/docs/telemetry/security-cases#contenimento) di sospendere e disconnettere utenti lì.
 
 :::cards
 - [Configurare la connessione](#configurare-la-connessione): Un token API e il modulo della connessione.
 - [Cosa viene importato](#cosa-viene-importato): Quali eventi, e come ognuno diventa un evento di sicurezza.
-- [Come funziona il polling](#come-funziona-il-polling): La finestra che legge ogni interrogazione, e perché si sovrappone di 15 minuti alla precedente.
+- [Come funziona il polling](#come-funziona-il-polling): La finestra che legge ogni interrogazione, e perché si sovrappone di 5 minuti alla precedente.
 - [Risoluzione dei problemi](#risoluzione-dei-problemi): Cosa significa ogni errore e cosa cambiare.
 :::
 
@@ -24,7 +24,7 @@ Ogni minuto, OneUptime interroga ogni connessione abilitata il cui intervallo di
 ## Prima di iniziare
 
 - In OneUptime, il ruolo Proprietario del progetto, Amministratore del progetto o Amministratore della sicurezza. I ruoli Membro della sicurezza e Visualizzatore della sicurezza vedono le connessioni e la cronologia delle loro esecuzioni, ma non possono modificarle.
-- Un amministratore Okta che possa vedere il System Log, per creare il token. Un token può fare ciò che può il suo amministratore, quindi usa un Read-only Administrator: legge il System Log e non modifica nulla. Un amministratore in sola lettura vede anche utenti, gruppi, app e impostazioni, quindi custodisci il token come una password.
+- Un amministratore Okta che possa vedere il System Log, per creare il token. Un token può fare ciò che può il suo amministratore, quindi usa un Read-only Administrator: legge il System Log e non modifica nulla. Un amministratore in sola lettura vede anche utenti, gruppi, app e impostazioni, quindi custodisci il token come una password. Perché i playbook possano sospendere, riattivare e disconnettere utenti (vedi [Contenimento](/docs/telemetry/security-cases#contenimento)), usa un amministratore che gestisce quegli utenti.
 - Idealmente, un account di servizio per quell'amministratore. Okta disattiva un token quando il suo amministratore viene disattivato, e quando resta inutilizzato per 30 giorni. Il polling lo usa ogni pochi minuti, quindi resta in uso finché la connessione è abilitata.
 - Se la tua organizzazione accetta chiamate API solo da una zona di rete, una zona che contenga gli indirizzi da cui chiama OneUptime: su OneUptime Cloud, i suoi indirizzi in uscita, e su un'installazione self-hosted, l'indirizzo pubblico dei tuoi host dell'app e dei worker.
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **L'ora di pubblicazione è il cursore.** Un evento del System Log è l'attività stessa, quindi `published` è sia il momento in cui è avvenuta sia ciò che legge il polling.
 - **La prima interrogazione guarda indietro di 24 ore**, così una nuova connessione mostra subito i suoi eventi recenti.
-- **Ogni interrogazione successiva parte 15 minuti prima del cursore salvato.** Okta avverte che una richiesta con un'ora di fine può tralasciare eventi in ritardo, cosa che definisce rara. La sovrapposizione li legge all'interrogazione successiva. Uno in ritardo di più di 15 minuti può finire dietro il cursore: importa il suo intervallo di tempo per recuperarlo.
+- **Ogni interrogazione successiva parte 5 minuti prima del cursore salvato.** Okta avverte che una richiesta con un'ora di fine può tralasciare eventi in ritardo, cosa che definisce rara. La sovrapposizione li legge all'interrogazione successiva. Uno in ritardo di più di 5 minuti può finire dietro il cursore: importa il suo intervallo di tempo per recuperarlo.
 - **Un'interrogazione legge al massimo 24 ore oltre il cursore.** Una connessione il cui cursore è rimasto indietro recupera in una serie di finestre di 24 ore, e la sua **Integrità** indica **Recupero in corso**.
 - **I duplicati vengono scartati in base a `uuid`** all'interno del progetto, così la sovrapposizione, una finestra ripetuta e un'importazione non salvano mai un evento due volte.
 
@@ -129,9 +129,9 @@ Un'interrogazione legge al massimo 10.000 eventi, in al massimo 20 richieste. Qu
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Gli eventi vengono letti dal più vecchio, quindi OneUptime sposta il cursore all'ora di pubblicazione dell'ultimo evento letto, e l'interrogazione successiva parte da lì, senza la sovrapposizione di 15 minuti, con la stessa lunghezza di finestra. Un'organizzazione molto attiva recupera 10.000 eventi per interrogazione, invece di rileggere gli stessi. La sovrapposizione torna quando il cursore è avanzato di 15 minuti oltre quel punto.
+Gli eventi vengono letti dal più vecchio, quindi OneUptime sposta il cursore all'ora di pubblicazione dell'ultimo evento letto, e l'interrogazione successiva parte da lì, senza la sovrapposizione di 5 minuti, con la stessa lunghezza di finestra. Un'organizzazione molto attiva recupera 10.000 eventi per interrogazione, invece di rileggere gli stessi. La sovrapposizione torna quando il cursore è avanzato di 5 minuti oltre quel punto.
 
-Quando un'esecuzione non riesce affatto a superare il cursore salvato, per esempio perché i soli 15 minuti di sovrapposizione contengono più di 10.000 eventi, OneUptime accorcia invece la finestra:
+Quando un'esecuzione non riesce affatto a superare il cursore salvato, per esempio perché i soli 5 minuti di sovrapposizione contengono più di 10.000 eventi, OneUptime accorcia invece la finestra:
 
 1. **Restringere.** L'interrogazione successiva legge una finestra lunga la metà, dallo stesso punto di partenza, e continua a dimezzarla finché una finestra non viene letta per intero, fino a un minuto. L'avviso dell'esecuzione lo dice: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Tornare a crescere.** Dopo che una finestra è stata letta per intero, la successiva è di nuovo lunga il doppio, fino a 24 ore.

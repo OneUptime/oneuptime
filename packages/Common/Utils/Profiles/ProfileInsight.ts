@@ -1,4 +1,3 @@
-import AIInsightSeverity from "../../Types/AI/AIInsightSeverity";
 import {
   ProfileFixReason,
   ProfileHotspotEvidence,
@@ -69,10 +68,6 @@ export const PROFILE_INSIGHT_MIN_WINDOW_SAMPLES: number = 500;
 export const PROFILE_INSIGHT_MIN_FUNCTION_SAMPLES: number = 50;
 export const PROFILE_INSIGHT_MIN_BASELINE_SAMPLES: number = 500;
 
-// A finding this large, or a growth this large, is High; the rest Medium.
-export const PROFILE_INSIGHT_HIGH_SHARE_PERCENT: number = 25;
-export const PROFILE_INSIGHT_HIGH_GROWTH_POINTS: number = 10;
-
 // The kinds of profile slow code is looked for in: time.
 export const PROFILE_INSIGHT_CATEGORIES: ReadonlyArray<ProfileCategory> = [
   ProfileCategory.Cpu,
@@ -89,12 +84,6 @@ export const PROFILE_INSIGHT_MAX_FINDINGS_PER_SERVICE: number = 2;
  * ones whose share grew the most.
  */
 export const PROFILE_INSIGHT_CANDIDATES_PER_SERVICE: number = 5;
-
-/*
- * The scanner looks every 15 minutes; profiles are read on its first look
- * of each hour (UTC), which reads them once an hour.
- */
-export const PROFILE_INSIGHT_SCAN_MINUTE_BELOW: number = 15;
 
 export const PROFILE_INSIGHT_FINGERPRINT_PREFIX: string = "profile-hotspot";
 
@@ -149,25 +138,6 @@ export function getProfileInsightReason(
   return null;
 }
 
-export function getProfileInsightSeverity(
-  reading: ProfileInsightReading,
-  reason: ProfileFixReason,
-): AIInsightSeverity {
-  const growth: number = isFiniteNumber(reading.ownShareBefore)
-    ? reading.ownShare - reading.ownShareBefore
-    : 0;
-
-  if (
-    reading.ownShare >= PROFILE_INSIGHT_HIGH_SHARE_PERCENT ||
-    (reason === ProfileFixReason.Grew &&
-      growth >= PROFILE_INSIGHT_HIGH_GROWTH_POINTS)
-  ) {
-    return AIInsightSeverity.High;
-  }
-
-  return AIInsightSeverity.Medium;
-}
-
 /*
  * The finding's identity: service, kind, function and file. Case is kept
  * (function names are case-sensitive); the service id is lower-cased, as
@@ -186,11 +156,6 @@ export function getProfileInsightFingerprint(data: {
     data.functionName,
     data.fileName,
   ].join(":");
-}
-
-// Whether a look at this moment reads profiles: once an hour.
-export function isProfileInsightScanTick(now: Date): boolean {
-  return now.getUTCMinutes() < PROFILE_INSIGHT_SCAN_MINUTE_BELOW;
 }
 
 export interface ProfileInsightWindow {

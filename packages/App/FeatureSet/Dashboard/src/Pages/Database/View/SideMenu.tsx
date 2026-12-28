@@ -195,7 +195,7 @@ const DatabaseServerSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Terminal}
+          icon={IconProp.Logs}
         />
         <SideMenuItem
           link={{
@@ -205,7 +205,7 @@ const DatabaseServerSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
       </SideMenuSection>
 
@@ -361,7 +361,7 @@ const DatabaseServerSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
         {/*
          * Settings sits with the other pages that change the record. It

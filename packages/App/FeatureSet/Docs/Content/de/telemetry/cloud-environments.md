@@ -126,7 +126,7 @@ Die Seite einer App hat eine **Übersicht** mit ihren Anfragen, Fehlern, ihrer L
 
 Eine Zahl, die die App nie gesendet hat, wird nicht als 0 angezeigt. Die Kacheln für Anfragen, Fehlerrate und Latenz einer App, die keine Traces gesendet hat, zeigen **Keine Traces empfangen**, und die Kachel **Instanzen** einer laufenden App, deren Telemetrie keine Instanz nennt, zeigt **Nicht gemeldet**. Bis die App Traces, Logs, eine Instanz und eine Version sendet, beginnt ihre **Übersicht** mit einer **Einrichtungsprüfung**: eine Zeile für jede Art von Telemetrie, **Empfangen**, **Nicht empfangen** oder **Einrichtung erforderlich**, und was noch hinzuzufügen ist.
 
-Eine App, die 30 Tage lang nichts sendet, wird mit ihren Revisionen entfernt, ebenso eine Revision, die 30 Tage lang keine Instanz meldet, es sei denn, die App führt sie noch aus. Bei einem selbst gehosteten OneUptime legt `CLOUD_APP_RETENTION_DAYS` die 30 fest.
+Eine App, die 30 Tage lang nichts sendet, wird mit ihren Revisionen entfernt, ebenso eine Revision, die 30 Tage lang keine Instanz meldet, es sei denn, die App führt sie noch aus. Die Tage zählen von der letzten Telemetrie der Umgebung zurück, eine verstummte Umgebung behält also ihre Apps. Bei einem selbst gehosteten OneUptime legt `CLOUD_APP_RETENTION_DAYS` die 30 fest.
 
 ## Was keine Cloud-Umgebung ist
 
@@ -148,7 +148,7 @@ Jede Plattformseite enthält diese Schritte mit den eigenen Befehlen und Konsole
 ### Die Cloud-Attribute auf Ihre Telemetrie bringen
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-Collector
 Ein zweiter Container im Task, in der Instanz oder im Replikat. Die Anwendung exportiert an `localhost:4318`, und der `resourcedetection`-Prozessor des Collectors setzt `cloud.*` auf alles, was durchläuft. Der Collector hält das Token, und auf ECS liefert er außerdem CPU und Arbeitsspeicher pro Task:
 
 ```yaml title="collector.yaml"
@@ -164,27 +164,31 @@ Das SDK der Anwendung exportiert direkt an OneUptime. Schalten Sie im SDK den Re
 ### OTLP an OneUptime exportieren
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-Collector
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
 ```
 

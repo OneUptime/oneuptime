@@ -32,6 +32,8 @@ import Navigation from "Common/UI/Utils/Navigation";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import ProjectUtil from "Common/UI/Utils/Project";
+import IncidentStateUtil from "../../../Utils/IncidentState";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import React, {
@@ -67,8 +69,10 @@ import PublicNoteSubscriberNotificationDefault from "Common/Types/StatusPage/Pub
 import InvestigationPanel, {
   InvestigationConversationSlot,
 } from "../../../Components/AI/InvestigationPanel";
+import InvestigationHeaderReader from "../../../Components/AI/InvestigationHeaderReader";
 import InvestigationConversation from "../../../Components/AI/InvestigationConversation/InvestigationConversation";
 import EntityRunbooks from "../../../Components/Runbook/EntityRunbooks";
+import MountWhenTabOpened from "Common/UI/Components/Tabs/MountWhenTabOpened";
 import { AFFECTED_RESOURCES_PLACE_ID } from "../../../Components/AutoRemediation/RemediationDecisionLines";
 import { REVEAL_PAGE_PLACE_EVENT } from "../../../Components/AutoRemediation/RemediationDecisionList";
 import { scrollToAIInvestigationPanel } from "../../../Components/AI/AIInvestigationStatus";
@@ -100,6 +104,7 @@ import { OwnersChange } from "../../../Components/Owners/AddOwners";
 import { PeoplePickerOption } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
 import EventStatTile from "../../../Components/EventView/EventStatTile";
 import EventStatBar from "../../../Components/EventView/EventStatBar";
+import AppLink from "../../../Components/AppLink/AppLink";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
 import {
   EventPanelAction,
@@ -367,6 +372,14 @@ const IncidentView: FunctionComponent<
     undefined,
   );
   /*
+   * When the incident was created, which its declared time need not be:
+   * its paging starts then, and Who Was Told reads often for its first
+   * minutes (#12435).
+   */
+  const [incidentCreatedAt, setIncidentCreatedAt] = useState<Date | undefined>(
+    undefined,
+  );
+  /*
    * What happened and why, for the What happened card that leads the page,
    * and when customer impact began, when somebody recorded it: read with
    * the incident's own row, so the card costs no request of its own.
@@ -393,8 +406,9 @@ const IncidentView: FunctionComponent<
     Date | undefined
   >(undefined);
   const [severity, setSeverity] = useState<
-    { name: string; color: Color } | undefined
+    { id?: string | undefined; name: string; color: Color } | undefined
   >(undefined);
+  const [linkedAlertCount, setLinkedAlertCount] = useState<number>(0);
   const [hasPostmortemNote, setHasPostmortemNote] = useState<boolean>(false);
   const [postmortemStatus, setPostmortemStatus] = useState<
     { name: string; color?: Color | undefined } | undefined
@@ -564,7 +578,28 @@ const IncidentView: FunctionComponent<
     });
   }, []);
 
-  const refreshFeedAfterAnalysisAvailable: () => void = refreshFeed;
+  /*
+   * The AI report is out, so is its RootCause entry: the feed reads again,
+   * once per run - the header's reader sees the report first, and the AI
+   * card sees it again once its tab is opened (#12512).
+   */
+  const feedRefreshedForRunsRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set<string>());
+  const refreshFeedAfterAnalysisAvailable: (runId: string) => void =
+    useCallback(
+      (runId: string): void => {
+        const runKey: string = `${modelIdString}:${runId}`;
+
+        if (feedRefreshedForRunsRef.current.has(runKey)) {
+          return;
+        }
+
+        feedRefreshedForRunsRef.current.add(runKey);
+        refreshFeed();
+      },
+      [modelIdString, refreshFeed],
+    );
 
   /*
    * The incident's video calls: the card in the right column, and the Join
@@ -713,7 +748,7 @@ const IncidentView: FunctionComponent<
       // Independent reads: fetch them together instead of one after another.
       const [incidentTimelines, incidentStates, incident]: [
         ListResult<IncidentStateTimeline>,
-        ListResult<IncidentState>,
+        Array<IncidentState> | null,
         Incident | null,
       ] = await Promise.all([
         ModelAPI.getList<IncidentStateTimeline>({
@@ -737,22 +772,16 @@ const IncidentView: FunctionComponent<
             startsAt: SortOrder.Ascending,
           },
         }),
-        ModelAPI.getList<IncidentState>({
-          modelType: IncidentState,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            isAcknowledgedState: true,
-            isResolvedState: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }),
+        /*
+         * The project's states: on a first load, through the cache, and
+         * handed to the header too (#12443). Nothing this page does changes
+         * them, so a refresh after an action keeps the ones it holds.
+         */
+        options.isBackgroundRefresh
+          ? Promise.resolve(null)
+          : IncidentStateUtil.getIncidentStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
         ModelAPI.getItem<Incident>({
           id: modelId,
           modelType: Incident,
@@ -763,6 +792,8 @@ const IncidentView: FunctionComponent<
             shouldStatusPageSubscribersBeNotifiedOnIncidentCreated: true,
             title: true,
             declaredAt: true,
+            // Who Was Told's pace (#12435).
+            createdAt: true,
             // "Acknowledged in" also says how long after paging.
             firstPagedAt: true,
             // The Declared tile: how long impact had gone on, and by whom.
@@ -781,7 +812,9 @@ const IncidentView: FunctionComponent<
             evaluationDetails: true,
             incidentNumber: true,
             incidentNumberWithPrefix: true,
+            linkedAlertCount: true,
             incidentSeverity: {
+              _id: true,
               name: true,
               color: true,
             },
@@ -856,6 +889,7 @@ const IncidentView: FunctionComponent<
 
       setIncidentTitle(incident?.title || undefined);
       setIncidentStartedAt(incident?.declaredAt || undefined);
+      setIncidentCreatedAt(incident?.createdAt || undefined);
       setIncidentFirstPagedAt(incident?.firstPagedAt || undefined);
       setIncidentDescription(incident?.description || undefined);
       setIncidentRootCause(incident?.rootCause || undefined);
@@ -875,9 +909,15 @@ const IncidentView: FunctionComponent<
             ? "#" + incident.incidentNumber
             : undefined),
       );
+      setLinkedAlertCount(
+        typeof incident?.linkedAlertCount === "number"
+          ? incident.linkedAlertCount
+          : 0,
+      );
 
       if (incident?.incidentSeverity) {
         setSeverity({
+          id: incident.incidentSeverity.id?.toString(),
           name: incident.incidentSeverity.name || "Unknown",
           color: incident.incidentSeverity.color || Black,
         });
@@ -899,7 +939,9 @@ const IncidentView: FunctionComponent<
       );
 
       setTelemetryQuery(telemetryQuery);
-      setIncidentStates(incidentStates.data as IncidentState[]);
+      if (incidentStates) {
+        setIncidentStates(incidentStates);
+      }
       setIncidentStateTimeline(
         incidentTimelines.data as IncidentStateTimeline[],
       );
@@ -925,9 +967,13 @@ const IncidentView: FunctionComponent<
    * background: the cards stay mounted, so an open disclosure, the selected
    * telemetry tab, the AI panel's polling and the scroll position all survive
    * an acknowledge or an edit.
+   *
+   * It returns the refresh, for whoever waits for it: the header, after its
+   * own state action, holds its buttons until the timeline it is handed has
+   * been read again (#12443). It never fails: a failure is the refresh error.
    */
-  const refreshData: () => void = (): void => {
-    fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
+  const refreshData: () => Promise<void> = (): Promise<void> => {
+    return fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
       setRefreshError(BaseAPI.getFriendlyMessage(err));
     });
   };
@@ -964,8 +1010,8 @@ const IncidentView: FunctionComponent<
 
   /*
    * Sends the incident-created notification again. Retry after a failure
-   * puts it back to Pending, and the server keeps its record of the status
-   * pages already reached, so the send resumes after them. Resend after a
+   * puts it back to Pending, and the server goes on with the subscribers who
+   * were not sent it (SubscriberNotificationResend). Resend after a
    * success - and Retry with "every status page" ticked - asks the server to
    * send it to every page again (IncidentCreatedResend), which empties that
    * record in the same write.
@@ -1381,6 +1427,7 @@ const IncidentView: FunctionComponent<
       <div className="mb-5">
         <ChangeIncidentState
           incidentId={modelId}
+          linkedAlertCount={linkedAlertCount}
           eventNumber={eventNumber}
           title={incidentTitle}
           eventStartsAt={durationStartDate}
@@ -1406,12 +1453,20 @@ const IncidentView: FunctionComponent<
               : undefined
           }
           onViewAIInvestigation={handleViewAIInvestigation}
-          onActionComplete={() => {
-            refreshData();
+          // What this page read, so the header reads neither again (#12443).
+          states={incidentStates}
+          stateTimeline={incidentStateTimeline}
+          onActionComplete={(): Promise<void> => {
+            const refreshed: Promise<void> = refreshData();
+            setDetailsRefresher((current: boolean): boolean => {
+              return !current;
+            });
             // The state change is a new feed entry.
             refreshFeed();
             // Acknowledging it ends the reader's own page, if they had one.
             passOn.refresh();
+            // The header waits for the timeline it is handed to be read again.
+            return refreshed;
           }}
         />
         {passOn.dialog}
@@ -1419,7 +1474,7 @@ const IncidentView: FunctionComponent<
       </div>
 
       <EventStatBar
-        columns={3}
+        columns={linkedAlertCount > 0 ? 4 : 3}
         ariaLabel="Incident response times"
         className="mb-5"
       >
@@ -1499,6 +1554,25 @@ const IncidentView: FunctionComponent<
           )}
           description={formatDate(responseTimes.resolvedAt)}
         />
+        {linkedAlertCount > 0 && (
+          <EventStatTile
+            variant="segment"
+            label="Linked Alerts"
+            icon={IconProp.Link}
+            value={linkedAlertCount.toString()}
+            note={
+              <AppLink
+                className="text-indigo-600 hover:underline"
+                to={RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route,
+                  { modelId: modelId },
+                )}
+              >
+                <span>{translator.translateText("View linked alerts")}</span>
+              </AppLink>
+            }
+          />
+        )}
       </EventStatBar>
 
       {isResolved ? (
@@ -1849,6 +1923,7 @@ const IncidentView: FunctionComponent<
                     recordKind={OnCallTestPageRecordKind.Incident}
                     recordId={modelId}
                     isLive={standing !== EventStanding.Resolved}
+                    recordCreatedAt={incidentCreatedAt}
                     refreshToken={feedRefreshToken}
                   />
 
@@ -1998,6 +2073,8 @@ const IncidentView: FunctionComponent<
                                             SubscriberNotificationResendCopy.incidentCreatedResendDescription,
                                           retryDescription:
                                             SubscriberNotificationResendCopy.incidentCreatedRetryDescription,
+                                          retryStartsOverDescription:
+                                            SubscriberNotificationResendCopy.incidentCreatedRetryStartsOverDescription,
                                           retryToAllStatusPagesLabel:
                                             SubscriberNotificationResendCopy.incidentCreatedRetryToAllStatusPagesLabel,
                                           retryToAllStatusPagesDescription:
@@ -2163,86 +2240,113 @@ const IncidentView: FunctionComponent<
             name: "Telemetry & AI",
             children: (
               <div className="space-y-6">
-                <InvestigationPanel
+                {/*
+                 * The header's AI status, report summary and verdict, read
+                 * on their own - and nothing else of the investigation -
+                 * until this tab is opened, when the AI card below reads
+                 * them with the rest (#12512). It draws nothing.
+                 */}
+                <InvestigationHeaderReader
                   subjectType="incident"
                   subjectId={modelId}
                   onStatusChange={onAIInvestigationStatusChange}
                   onReportSummaryChange={onAIInvestigationReportSummaryChange}
                   onVerdictChange={onAIInvestigationVerdictChange}
                   onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
-                  // Nothing is tried again on a resolved incident.
                   isRecordResolved={standing === EventStanding.Resolved}
-                  renderConversation={(slot: InvestigationConversationSlot) => {
-                    return (
-                      <InvestigationConversation
-                        subjectType="incident"
-                        subjectId={modelId}
-                        investigationStage={slot.investigationStage}
-                        fold={slot.fold}
-                        standing={standing}
-                        mayChangeState={mayChangeState}
-                      />
-                    );
-                  }}
-                  renderCallSummaries={() => {
-                    return (
-                      <CallSummarySection
-                        incidentId={modelId}
-                        calls={videoCalls.calls as Array<IncidentVideoCall>}
-                        onChanged={() => {
-                          videoCalls.refresh();
-                          // A root cause used from the call is a new feed entry.
-                          refreshFeed();
-                        }}
-                      />
-                    );
-                  }}
                 />
 
-                {isMetricSnapshot && telemetryQuery ? (
-                  /*
-                   * A metrics monitor's incident: the metrics it watched, to
-                   * investigate right here - any time range, the ones around the
-                   * incident first, any other metric - with its moments marked
-                   * on the charts, and the other tabs on the same time range.
-                   */
-                  <EventMetricInvestigationPanel
-                    telemetryQuery={telemetryQuery}
-                    evaluationWindow={telemetrySnapshotWindow}
-                    seriesSummary={seriesSummary}
-                    seriesLabels={seriesLabels}
-                    subject={EventMetricSubject.Incident}
-                    eventId={modelIdString}
-                    startedAt={responseTimes.startedAt}
-                    endedAt={durationEndDate}
-                    impactStartedAt={incidentImpactStartedAt}
-                    stateTimeline={timelineDates}
-                    states={incidentStates}
-                    stateList={StateListType.IncidentState}
+                {/*
+                 * What only a reader of this tab needs reads what it shows
+                 * when the tab is first opened, not with the page: the AI
+                 * investigation, whose events, report and evidence are its
+                 * card's alone (#12512), the monitor's telemetry, which is
+                 * ClickHouse reads, and its summary (#12429).
+                 */}
+                <MountWhenTabOpened>
+                  <InvestigationPanel
+                    subjectType="incident"
+                    subjectId={modelId}
+                    onStatusChange={onAIInvestigationStatusChange}
+                    onReportSummaryChange={onAIInvestigationReportSummaryChange}
+                    onVerdictChange={onAIInvestigationVerdictChange}
+                    onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
+                    // Nothing is tried again on a resolved incident.
+                    isRecordResolved={standing === EventStanding.Resolved}
+                    renderConversation={(
+                      slot: InvestigationConversationSlot,
+                    ) => {
+                      return (
+                        <InvestigationConversation
+                          subjectType="incident"
+                          subjectId={modelId}
+                          investigationStage={slot.investigationStage}
+                          fold={slot.fold}
+                          standing={standing}
+                          mayChangeState={mayChangeState}
+                        />
+                      );
+                    }}
+                    renderCallSummaries={() => {
+                      return (
+                        <CallSummarySection
+                          incidentId={modelId}
+                          calls={videoCalls.calls as Array<IncidentVideoCall>}
+                          onChanged={() => {
+                            videoCalls.refresh();
+                            // A root cause used from the call is a new feed entry.
+                            refreshFeed();
+                          }}
+                        />
+                      );
+                    }}
                   />
-                ) : (
-                  <></>
-                )}
 
-                {telemetryQuery && !isMetricSnapshot && (
-                  /*
-                   * A logs, traces or exceptions monitor's incident: what its query
-                   * finds, over the window the monitor evaluated or any range
-                   * around the incident the reader picks, with the other signals on
-                   * tabs that follow the same range.
-                   */
-                  <TelemetrySnapshotPanel
-                    telemetryQuery={telemetryQuery}
-                    snapshotWindow={telemetrySnapshotWindow}
-                    seriesSummary={seriesSummary}
-                    eventNoun="incident"
-                    subject={EventMetricSubject.Incident}
-                    startedAt={responseTimes.startedAt}
-                    endedAt={durationEndDate}
-                  />
-                )}
+                  {isMetricSnapshot && telemetryQuery ? (
+                    /*
+                     * A metrics monitor's incident: the metrics it watched, to
+                     * investigate right here - any time range, the ones around the
+                     * incident first, any other metric - with its moments marked
+                     * on the charts, and the other tabs on the same time range.
+                     */
+                    <EventMetricInvestigationPanel
+                      telemetryQuery={telemetryQuery}
+                      evaluationWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      seriesLabels={seriesLabels}
+                      subject={EventMetricSubject.Incident}
+                      eventId={modelIdString}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                      impactStartedAt={incidentImpactStartedAt}
+                      stateTimeline={timelineDates}
+                      states={incidentStates}
+                      stateList={StateListType.IncidentState}
+                    />
+                  ) : (
+                    <></>
+                  )}
 
-                <MonitorSummarySnapshotCard incidentId={modelId} />
+                  {telemetryQuery && !isMetricSnapshot && (
+                    /*
+                     * A logs, traces or exceptions monitor's incident: what its query
+                     * finds, over the window the monitor evaluated or any range
+                     * around the incident the reader picks, with the other signals on
+                     * tabs that follow the same range.
+                     */
+                    <TelemetrySnapshotPanel
+                      telemetryQuery={telemetryQuery}
+                      snapshotWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      eventNoun="incident"
+                      subject={EventMetricSubject.Incident}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                    />
+                  )}
+
+                  <MonitorSummarySnapshotCard incidentId={modelId} />
+                </MountWhenTabOpened>
               </div>
             ),
           },
@@ -2250,7 +2354,10 @@ const IncidentView: FunctionComponent<
             name: "Runbooks",
             children: (
               <div className="space-y-6">
-                <EntityRunbooks incidentId={modelId} hideIfEmpty={false} />
+                {/* The runbooks list reads when the tab is first opened (#12429). */}
+                <MountWhenTabOpened>
+                  <EntityRunbooks incidentId={modelId} hideIfEmpty={false} />
+                </MountWhenTabOpened>
               </div>
             ),
           },

@@ -173,8 +173,6 @@ describe("who is on call is resolved in one place", () => {
   });
 
   test.each([
-    // Paging, the roster, hand-off times, feeds, my shifts, reminders, timeline.
-    "packages/Common/Server/Services/OnCallDutyPolicyScheduleService.ts",
     // The layer card, its turns list and the people in it.
     "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerShiftPreview.ts",
     // The final schedule: who is on call now, next, the hand-offs, the calendar.

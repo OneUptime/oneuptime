@@ -231,6 +231,47 @@ export default class DropdownUtil {
     );
   }
 
+  /*
+   * A field's options with more after them: the ones its list does not hold
+   * yet, by value, in the order given (#12413). A form reads the first page
+   * of a dropdown's records, and the records a field holds or picked past
+   * it are added, so its summary and folded sections can name them. The
+   * same array when there is nothing new, so nothing is drawn again for it.
+   */
+  public static withMoreOptions(
+    options: Array<DropdownOption | DropdownOptionGroup> | undefined,
+    more: Array<DropdownOption>,
+  ): Array<DropdownOption | DropdownOptionGroup> {
+    const listed: Set<string> = new Set();
+
+    for (const item of options || []) {
+      if (Array.isArray((item as DropdownOptionGroup).options)) {
+        for (const inner of (item as DropdownOptionGroup).options) {
+          listed.add(String(inner.value));
+        }
+      } else {
+        listed.add(String((item as DropdownOption).value));
+      }
+    }
+
+    const added: Array<DropdownOption> = [];
+
+    for (const option of more) {
+      const key: string = String(option.value);
+
+      if (!listed.has(key)) {
+        listed.add(key);
+        added.push(option);
+      }
+    }
+
+    if (added.length === 0 && options) {
+      return options;
+    }
+
+    return [...(options || []), ...added];
+  }
+
   public static getDropdownOptionsFromArray(
     arr: Array<string>,
   ): Array<DropdownOption> {

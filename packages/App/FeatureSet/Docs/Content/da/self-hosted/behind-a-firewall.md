@@ -1,6 +1,6 @@
 # Bag en VPN eller firewall
 
-En selvhostet OneUptime kan holdes væk fra det offentlige internet: Den sender alle alarmer over udgående forbindelser. Et par ting kommer dog ind udefra. En vagthavende trykker på **Acknowledge** i en besked, Twilio melder en tast, der blev trykket under et opkald, og Slack melder et klik på en knap. Denne side gennemgår hver af dem: hvem der forbinder til din server, og på hvilken sti, så du kun udgiver det, du bruger, eller slet intet.
+En selvhostet OneUptime kan holdes væk fra det offentlige internet: Den sender alle advarsler over udgående forbindelser. Et par ting kommer dog ind udefra. En vagthavende trykker på **Acknowledge** i en besked, Twilio melder en tast, der blev trykket under et opkald, og Slack melder et klik på en knap. Denne side gennemgår hver af dem: hvem der forbinder til din server, og på hvilken sti, så du kun udgiver det, du bruger, eller slet intet.
 
 :::cards
 - [Hvem forbinder til din server](#hvem-forbinder-til-din-server): De vagthavendes telefoner og de udbydere, der kalder tilbage.
@@ -21,6 +21,7 @@ Afsendelse kræver aldrig indgående adgang: OneUptime forbinder selv ud til din
 | Nogen forbinder sin Telegram-konto | Telegram | Ja, eller hent beskederne fra Telegram med polling, og tillad intet |
 | Nogen klikker på en knap i en besked i Slack eller Microsoft Teams | Slack eller Microsoft | Nej: Ingen af dem offentliggør faste adresser |
 | WhatsApp melder, at en besked er leveret eller læst | Meta | Nej: Meta offentliggør ingen faste adresser |
+| Serverens mailtjeneste melder, at en e-mail blev afvist, markeret som spam eller leveret | Amazon SNS, SendGrid, Mailgun, Postmark eller Resend | Kun hvor mailtjenesten offentliggør de adresser, den sender fra |
 
 En selvhostet server taler direkte med disse udbydere, aldrig gennem OneUptimes egne servere, så der findes ingen liste over OneUptime-adresser, du skal tillade.
 
@@ -66,7 +67,7 @@ Når en vagthavende har kvitteret, åbner siden advarslen i dashboardet, som kun
 
 ### Telegram
 
-At sende alarmer kræver kun udgående HTTPS til `api.telegram.org`. At forbinde en konto kræver, at din server modtager den `/start`-besked, som en person sender til din bot, og det kan ske på to måder:
+At sende advarsler kræver kun udgående HTTPS til `api.telegram.org`. At forbinde en konto kræver, at din server modtager den `/start`-besked, som en person sender til din bot, og det kan ske på to måder:
 
 - **Hentning**: Slå **Poll Telegram for Messages** til under **Admin Dashboard > Indstillinger > Telegram**. OneUptime henter bottens beskeder fra Telegram med få sekunders mellemrum over udgående HTTPS, så intet behøver at nå din server.
 - **Webhook**: Telegram sender hver besked til `POST /api/notification/telegram/webhook`. Telegram [sender webhooks](https://core.telegram.org/bots/webhooks) fra `149.154.160.0/20` og `91.108.4.0/22`, så du kan nøjes med at tillade de adresser.
@@ -77,7 +78,11 @@ Når en vagthavende trykker 1 for at kvittere under et opkald, sender Twilio tas
 
 ### WhatsApp
 
-At sende alarmer og kvittere for tilkald kræver intet indgående. Meta sender leverings- og læsekvitteringer til `/api/notification/whatsapp/webhook`; uden dem kan OneUptimes WhatsApp-log ikke vise, om en besked blev leveret, læst eller mislykkedes, efter at Meta havde taget imod den. Meta signerer hver forespørgsel og offentliggør ingen faste adresser.
+At sende advarsler og kvittere for tilkald kræver intet indgående. Meta sender leverings- og læsekvitteringer til `/api/notification/whatsapp/webhook`; uden dem kan OneUptimes WhatsApp-log ikke vise, om en besked blev leveret, læst eller mislykkedes, efter at Meta havde taget imod den. Meta signerer hver forespørgsel og offentliggør ingen faste adresser.
+
+### E-mail
+
+Det kræver intet indgående at sende e-mail. For at læse afvisninger og spamklager sender serverens mailtjeneste dem til `POST /api/notification/email/events/<mail service>`, f.eks. `/api/notification/email/events/sendgrid`; uden dem står en e-mail, der blev afvist, efter at mailtjenesten tog imod den, som **Succes** i E-maillog. Hver mailtjeneste signerer sine hændelser, og OneUptime afviser enhver hændelse, der ikke er signeret med det, du har gemt: se [Læs afvisninger og spamklager](/docs/emails/email-providers#læs-afvisninger-og-spamklager).
 
 ### Slack og Microsoft Teams
 
@@ -86,6 +91,8 @@ Knapper, menuer og kommandoer i deres beskeder kalder din server fra adresser, s
 ## Næste trin
 
 :::cards
+- [Telegram-integration](/docs/self-hosted/telegram-integration): Forbind en Telegram-bot med polling uden konfiguration eller med et webhook.
+- [WhatsApp-integration](/docs/self-hosted/whatsapp-integration): Forbind Meta WhatsApp Business med valgfrie leveringswebhooks.
 - [Twilio-integration](/docs/self-hosted/twilio-integration): SMS og opkald gennem din egen Twilio-konto.
 - [Push-notifikationer](/docs/self-hosted/push-notifications): Push-relayet, og hvad din server og telefonerne skal kunne nå.
 - [Apps – Oversigt](/docs/mobile-desktop-apps/index): Forbind appen OneUptime On-Call med din server.

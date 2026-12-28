@@ -34,6 +34,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  */
 
 const getListMock: MockFunction = getJestMockFunction();
+const createMock: MockFunction = getJestMockFunction();
 
 jest.mock("react-i18next", () => {
   return {
@@ -58,6 +59,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getList: (...args: Array<unknown>) => {
         return getListMock(...args);
       },
+      create: (...args: Array<unknown>) => {
+        return createMock(...args);
+      },
     },
   };
 });
@@ -66,15 +70,21 @@ import ScheduledMaintenanceCalendar, {
   ComponentProps,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ScheduledMaintenance/ScheduledMaintenanceCalendar";
 import { MAINTENANCE_CALENDAR_VIEW_LIMIT } from "../../../../App/FeatureSet/Dashboard/src/Components/ScheduledMaintenance/MaintenanceCalendarView";
+import Monitor from "../../../Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
+import ScheduledMaintenanceStateTimeline from "../../../Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
+import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import Route from "../../../Types/API/Route";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
 import LessThanOrEqual from "../../../Types/BaseDatabase/LessThanOrEqual";
 import Query from "../../../Types/BaseDatabase/Query";
 import Color from "../../../Types/Color";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
 import Navigation from "../../../UI/Utils/Navigation";
+import PermissionUtil from "../../../UI/Utils/Permission";
+import ProjectUtil from "../../../UI/Utils/Project";
 import {
   CALENDAR_TOOLBAR_LABEL_TEST_ID,
   CALENDAR_TOOLBAR_TEST_ID,
@@ -98,20 +108,38 @@ function state(
   name: string,
   color: string,
   order: number,
+  flags?: {
+    isScheduledState?: boolean;
+    isOngoingState?: boolean;
+    isEndedState?: boolean;
+    isResolvedState?: boolean;
+  },
 ): ScheduledMaintenanceState {
   const model: ScheduledMaintenanceState = new ScheduledMaintenanceState();
   model.id = new ObjectID(`79600000-0000-4000-8000-00000000000${order}`);
   model.name = name;
   model.color = new Color(color);
   model.order = order;
+  if (flags?.isScheduledState) {
+    model.isScheduledState = true;
+  }
+  if (flags?.isOngoingState) {
+    model.isOngoingState = true;
+  }
+  if (flags?.isEndedState) {
+    model.isEndedState = true;
+  }
+  if (flags?.isResolvedState) {
+    model.isResolvedState = true;
+  }
   return model;
 }
 
 const STATES: Array<ScheduledMaintenanceState> = [
-  state("Scheduled", "#000000", 1),
-  state("Ongoing", "#ffbf53", 2),
-  state("Ended", "#4a4a4a", 3),
-  state("Completed", "#2ab57d", 4),
+  state("Scheduled", "#000000", 1, { isScheduledState: true }),
+  state("Ongoing", "#ffbf53", 2, { isOngoingState: true }),
+  state("Ended", "#4a4a4a", 3, { isEndedState: true }),
+  state("Completed", "#2ab57d", 4, { isResolvedState: true }),
 ];
 
 function maintenance(data: {
@@ -120,6 +148,10 @@ function maintenance(data: {
   startsAt: string;
   endsAt: string;
   state: ScheduledMaintenanceState;
+  isVisibleOnStatusPage?: boolean;
+  publishOnStatusPageAt?: Date;
+  statusPageNames?: Array<string>;
+  monitorNames?: Array<string>;
 }): ScheduledMaintenance {
   const model: ScheduledMaintenance = new ScheduledMaintenance();
   model.id = new ObjectID(data.id);
@@ -127,6 +159,34 @@ function maintenance(data: {
   model.startsAt = new Date(data.startsAt);
   model.endsAt = new Date(data.endsAt);
   model.currentScheduledMaintenanceState = data.state;
+  if (data.isVisibleOnStatusPage !== undefined) {
+    model.isVisibleOnStatusPage = data.isVisibleOnStatusPage;
+  }
+  if (data.publishOnStatusPageAt !== undefined) {
+    model.publishOnStatusPageAt = data.publishOnStatusPageAt;
+  }
+  if (data.statusPageNames) {
+    model.statusPages = data.statusPageNames.map(
+      (spName: string, index: number): StatusPage => {
+        const sp: StatusPage = new StatusPage();
+        sp.id = new ObjectID(`79900000-0000-4000-8000-00000000000${index + 1}`);
+        sp.name = spName;
+        return sp;
+      },
+    );
+  }
+  if (data.monitorNames) {
+    model.monitors = data.monitorNames.map(
+      (monName: string, index: number): Monitor => {
+        const mon: Monitor = new Monitor();
+        mon.id = new ObjectID(
+          `79a00000-0000-4000-8000-00000000000${index + 1}`,
+        );
+        mon.name = monName;
+        return mon;
+      },
+    );
+  }
   return model;
 }
 
@@ -190,6 +250,7 @@ let onSubscribe: Mock<() => void>;
 
 beforeEach(() => {
   getListMock.mockReset();
+  createMock.mockReset();
   onSubscribe = jest.fn<() => void>();
   navigateSpy = jest.spyOn(Navigation, "navigate").mockImplementation(() => {});
 });
@@ -278,6 +339,16 @@ describe("ScheduledMaintenanceCalendar: what it asks for", () => {
       name: true,
       color: true,
     });
+    expect(request["select"]["isVisibleOnStatusPage"]).toBe(true);
+    expect(request["select"]["publishOnStatusPageAt"]).toBe(true);
+    expect(request["select"]["statusPages"]).toEqual({
+      _id: true,
+      name: true,
+    });
+    expect(request["select"]["monitors"]).toEqual({
+      _id: true,
+      name: true,
+    });
   });
 
   test("the next month when the reader moves to it", async () => {
@@ -335,42 +406,233 @@ describe("ScheduledMaintenanceCalendar: what it asks for", () => {
 });
 
 describe("ScheduledMaintenanceCalendar: what it draws", () => {
-  test("each event a link to its page, named with its state", async () => {
+  test("each event is an actionable button that opens a summary popover instead of navigating away immediately", async () => {
     answer([UPGRADE, PATCHING]);
     renderCalendar();
 
-    const links: Array<HTMLElement> = await screen.findAllByTestId(
+    const buttons: Array<HTMLElement> = await screen.findAllByTestId(
       "scheduled-maintenance-calendar-event",
     );
 
-    const upgrade: HTMLElement = links.find((link: HTMLElement) => {
-      return link.textContent === "Database upgrade";
+    const upgrade: HTMLElement = buttons.find((button: HTMLElement) => {
+      return button.textContent === "Database upgrade";
     })!;
 
-    expect(upgrade).toHaveAttribute(
-      "href",
-      `/dashboard/p/scheduled-maintenance-events/${UPGRADE.id!.toString()}`,
-    );
+    expect(upgrade.tagName).toBe("BUTTON");
     expect(upgrade).toHaveAttribute(
       "aria-label",
       "Database upgrade, Scheduled",
     );
-  });
 
-  test("a click on a block (outside its link) opens the event too", async () => {
-    answer([UPGRADE]);
-    renderCalendar();
+    fireEvent.click(upgrade);
 
-    const link: HTMLElement = await screen.findByTestId(
-      "scheduled-maintenance-calendar-event",
+    expect(navigateSpy).not.toHaveBeenCalled();
+
+    const popover: HTMLElement = await screen.findByTestId(
+      "scheduled-maintenance-calendar-popover",
     );
+    expect(
+      within(popover).getByTestId("maintenance-calendar-popover-title-link"),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/p/scheduled-maintenance-events/${UPGRADE.id!.toString()}`,
+    );
+    expect(
+      within(popover).getByTestId("maintenance-calendar-popover-state-pill"),
+    ).toHaveTextContent("Scheduled");
 
-    fireEvent.click(link.closest(".rbc-event") as HTMLElement);
+    fireEvent.click(
+      within(popover).getByTestId("maintenance-calendar-popover-open"),
+    );
 
     expect(navigateSpy).toHaveBeenCalledTimes(1);
     expect(navigateSpy.mock.calls[0]![0]!.toString()).toBe(
       `/dashboard/p/scheduled-maintenance-events/${UPGRADE.id!.toString()}`,
     );
+  });
+
+  test("a click on a block (outside its button) opens the event popover too", async () => {
+    answer([UPGRADE]);
+    renderCalendar();
+
+    const button: HTMLElement = await screen.findByTestId(
+      "scheduled-maintenance-calendar-event",
+    );
+
+    fireEvent.click(button.closest(".rbc-event") as HTMLElement);
+
+    expect(navigateSpy).not.toHaveBeenCalled();
+    expect(
+      await screen.findByTestId("scheduled-maintenance-calendar-popover"),
+    ).toHaveTextContent("Database upgrade");
+  });
+
+  test("popover displays Status Page reach badge (visible, scheduled to publish, hidden) and affected monitors summary (issue #11994)", async () => {
+    const visibleEvent: ScheduledMaintenance = maintenance({
+      id: "79700000-0000-4000-8000-000000000011",
+      title: "Public API upgrade",
+      startsAt: "2026-10-18T10:00:00.000Z",
+      endsAt: "2026-10-18T12:00:00.000Z",
+      state: STATES[0]!,
+      isVisibleOnStatusPage: true,
+      statusPageNames: ["External Status", "Enterprise Status"],
+      monitorNames: ["API Gateway", "Auth Service", "Billing Worker"],
+    });
+    const scheduledPublishEvent: ScheduledMaintenance = maintenance({
+      id: "79700000-0000-4000-8000-000000000012",
+      title: "Deferred publish work",
+      startsAt: "2026-10-22T10:00:00.000Z",
+      endsAt: "2026-10-22T12:00:00.000Z",
+      state: STATES[0]!,
+      isVisibleOnStatusPage: true,
+      publishOnStatusPageAt: new Date("2026-10-20T09:00:00.000Z"),
+      statusPageNames: ["External Status"],
+    });
+    const hiddenEvent: ScheduledMaintenance = maintenance({
+      id: "79700000-0000-4000-8000-000000000013",
+      title: "Internal DB vacuum",
+      startsAt: "2026-10-24T10:00:00.000Z",
+      endsAt: "2026-10-24T12:00:00.000Z",
+      state: STATES[0]!,
+      isVisibleOnStatusPage: false,
+      statusPageNames: ["External Status"],
+    });
+
+    answer([visibleEvent, scheduledPublishEvent, hiddenEvent]);
+    renderCalendar();
+
+    const eventButtons: Array<HTMLElement> = await screen.findAllByTestId(
+      "scheduled-maintenance-calendar-event",
+    );
+
+    fireEvent.click(
+      eventButtons.find((el: HTMLElement) => {
+        return el.textContent === "Public API upgrade";
+      })!,
+    );
+    let popover: HTMLElement = await screen.findByTestId(
+      "scheduled-maintenance-calendar-popover",
+    );
+    expect(
+      within(popover).getByTestId("maintenance-calendar-popover-reach-pill"),
+    ).toHaveTextContent("Visible on 2 status pages");
+    expect(
+      within(popover).getByTestId("maintenance-calendar-popover-monitors"),
+    ).toHaveTextContent("3 monitors affected");
+    expect(
+      within(popover).getByTestId("maintenance-calendar-popover-monitors"),
+    ).toHaveTextContent("API Gateway, Auth Service +1 more");
+
+    fireEvent.click(
+      screen
+        .getAllByTestId("scheduled-maintenance-calendar-event")
+        .find((el: HTMLElement) => {
+          return el.textContent === "Deferred publish work";
+        })!,
+    );
+    popover = await screen.findByTestId(
+      "scheduled-maintenance-calendar-popover",
+    );
+    expect(
+      within(popover).getByTestId("maintenance-calendar-popover-reach-pill"),
+    ).toHaveTextContent("Scheduled to publish");
+
+    fireEvent.click(
+      screen
+        .getAllByTestId("scheduled-maintenance-calendar-event")
+        .find((el: HTMLElement) => {
+          return el.textContent === "Internal DB vacuum";
+        })!,
+    );
+    popover = await screen.findByTestId(
+      "scheduled-maintenance-calendar-popover",
+    );
+    expect(
+      within(popover).getByTestId("maintenance-calendar-popover-reach-pill"),
+    ).toHaveTextContent("Not on a status page");
+  });
+
+  test("popover offers quick Mark as Ongoing and Mark as Ended actions when permitted and refreshes calendar on save", async () => {
+    jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
+    jest
+      .spyOn(PermissionUtil, "getAllPermissions")
+      .mockReturnValue([Permission.ProjectOwner]);
+    jest.spyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue({
+      globalPermissions: [Permission.ProjectOwner],
+    } as any);
+    createMock.mockResolvedValue({});
+
+    answer([UPGRADE, PATCHING]);
+    renderCalendar();
+
+    const eventButtons: Array<HTMLElement> = await screen.findAllByTestId(
+      "scheduled-maintenance-calendar-event",
+    );
+
+    // Scheduled event shows both Mark as Ongoing and Mark as Ended.
+    fireEvent.click(
+      eventButtons.find((el: HTMLElement) => {
+        return el.textContent === "Database upgrade";
+      })!,
+    );
+
+    const popover: HTMLElement = await screen.findByTestId(
+      "scheduled-maintenance-calendar-popover",
+    );
+    const markOngoingBtn: HTMLElement = within(popover).getByTestId(
+      "maintenance-calendar-popover-mark-ongoing",
+    );
+    expect(markOngoingBtn).toHaveTextContent("Mark as Ongoing");
+    expect(
+      within(popover).getByTestId("maintenance-calendar-popover-mark-ended"),
+    ).toHaveTextContent("Mark as Ended");
+
+    const listCallsBefore: number = getListMock.mock.calls.length;
+    fireEvent.click(markOngoingBtn);
+
+    await waitFor(() => {
+      expect(createMock).toHaveBeenCalledTimes(1);
+    });
+    const createdArg: {
+      model: ScheduledMaintenanceStateTimeline;
+      modelType: unknown;
+    } = createMock.mock.calls[0]![0] as {
+      model: ScheduledMaintenanceStateTimeline;
+      modelType: unknown;
+    };
+    expect(createdArg.modelType).toBe(ScheduledMaintenanceStateTimeline);
+    expect(createdArg.model.scheduledMaintenanceId?.toString()).toBe(
+      UPGRADE.id!.toString(),
+    );
+    expect(createdArg.model.scheduledMaintenanceStateId?.toString()).toBe(
+      STATES[1]!.id!.toString(),
+    );
+
+    await waitFor(() => {
+      expect(getListMock.mock.calls.length).toBeGreaterThan(listCallsBefore);
+    });
+
+    // Ongoing event shows Mark as Ended, NOT Mark as Ongoing.
+    fireEvent.click(
+      (
+        await screen.findAllByTestId("scheduled-maintenance-calendar-event")
+      ).find((el: HTMLElement) => {
+        return el.textContent === "Kernel patching";
+      })!,
+    );
+    const ongoingPopover: HTMLElement = await screen.findByTestId(
+      "scheduled-maintenance-calendar-popover",
+    );
+    expect(
+      within(ongoingPopover).queryByTestId(
+        "maintenance-calendar-popover-mark-ongoing",
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ongoingPopover).getByTestId(
+        "maintenance-calendar-popover-mark-ended",
+      ),
+    ).toHaveTextContent("Mark as Ended");
   });
 
   test("names the project's states by their colours under the grid", async () => {

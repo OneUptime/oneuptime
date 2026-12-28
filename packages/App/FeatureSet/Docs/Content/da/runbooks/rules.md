@@ -81,7 +81,7 @@ Hver betingelse sammenligner én ting ved hændelsen, advarslen eller vedligehol
 | **Hændelsesetiketter** / **Advarselsmærkater** / **Begivenhedsetiketter** | Etiketterne på selve hændelsen, advarslen eller begivenheden, inklusive dem, etiketregler tilføjede ved oprettelsen. |
 | **Monitoretiketter** | Etiketterne på dens monitorer. Giv dine monitorer etiketten `production` eller `staging` for kun at køre et runbook i ét miljø. |
 | **Hændelsestitel** / **Advarselstitel** / **Begivenhedstitel** | Dens titel. |
-| **Hændelsesbeskrivelse** / **Beskrivelse af advarsel** | Dens beskrivelse (også for begivenheder, hvor dashboardet bruger samme betegnelse). |
+| **Hændelsesbeskrivelse** / **Beskrivelse af advarsel** / **Hændelsesbeskrivelse** | Dens beskrivelse. |
 | **Monitornavn** / **Monitorbeskrivelse** | Navnet eller beskrivelsen af dens monitorer. |
 
 Vælg en operator for hver betingelse:

@@ -20,6 +20,11 @@ export function getAIInsightsBreadcrumbs(
       "AI Insights",
       "View Insight",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.AI_INSIGHTS_CLOSED_LOOP, [
+      "Project",
+      "AI Insights",
+      "Autonomy",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.AI_INSIGHTS_SETTINGS, [
       "Project",
       "AI Insights",

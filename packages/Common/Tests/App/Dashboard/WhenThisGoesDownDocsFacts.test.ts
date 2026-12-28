@@ -5,6 +5,7 @@ import {
 import {
   WhoIsToldBreakKind,
   WhoIsToldFix,
+  WhoIsToldPersonProblem,
 } from "../../../Types/Monitor/WhoIsTold";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -111,6 +112,10 @@ const DOCUMENTED: Readonly<
     row: "The monitor opens alerts, and only incidents have on-call rules.",
     fixes: [WhoIsToldFix.AlertOnCallRules],
   },
+  [WhoIsToldBreakKind.EpisodePagesNobody]: {
+    row: "An alert grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+    fixes: [WhoIsToldFix.AlertGroupingRules],
+  },
   [WhoIsToldBreakKind.PolicyHasNoLevels]: {
     row: "An on-call policy has no escalation rules.",
     fixes: [WhoIsToldFix.OnCallPolicy],
@@ -128,7 +133,7 @@ const DOCUMENTED: Readonly<
     fixes: [WhoIsToldFix.OnCallPolicy],
   },
   [WhoIsToldBreakKind.PersonUnreachable]: {
-    row: "Someone a policy pages can't be reached: they opted out, have no verified method, or have no rule for the severity in a project that doesn't fall back.",
+    row: "Someone a policy pages can't be reached: they opted out, have no verified method, are paged only where their last pages were not delivered, or have no rule for the severity in a project that doesn't fall back.",
     fixes: [WhoIsToldFix.OnCallReadiness],
   },
   [WhoIsToldBreakKind.ChannelOff]: {
@@ -140,15 +145,51 @@ const DOCUMENTED: Readonly<
     fixes: [WhoIsToldFix.ProjectBilling],
   },
   [WhoIsToldBreakKind.ServerCannotSend]: {
-    row: "The server can't send email, SMS or calls yet.",
+    row: "The server can't send email, SMS or calls yet, or push notifications are turned off on it.",
     fixes: [WhoIsToldFix.ServerSettings],
   },
+};
+
+/*
+ * Each reason the card gives for someone a policy pages who can't be
+ * reached, and the words of the row that say it. A person whose only
+ * channels are off is the switch's break (ChannelOff's row), never theirs
+ * (getWhoIsToldBreaks).
+ */
+const PERSON_PROBLEM_WORDS: Readonly<
+  Record<
+    Exclude<WhoIsToldPersonProblem, WhoIsToldPersonProblem.ChannelsOff>,
+    string
+  >
+> = {
+  [WhoIsToldPersonProblem.OptedOut]: "they opted out",
+  [WhoIsToldPersonProblem.NoVerifiedMethod]: "have no verified method",
+  [WhoIsToldPersonProblem.PagesNotDelivered]:
+    "are paged only where their last pages were not delivered",
+  [WhoIsToldPersonProblem.NoRuleNoFallback]:
+    "have no rule for the severity in a project that doesn't fall back",
 };
 
 describe("the docs' breaks are the card's", () => {
   const rows: Array<Array<string>> = tableRows(
     between(section(), BREAKS_HEADING, "\n\n" + "An alert that"),
   );
+
+  test("the row for someone who can't be reached names every reason the card gives for it", () => {
+    expect(
+      [
+        ...Object.keys(PERSON_PROBLEM_WORDS),
+        WhoIsToldPersonProblem.ChannelsOff,
+      ].sort(),
+    ).toEqual(Object.values(WhoIsToldPersonProblem).sort());
+
+    for (const [problem, words] of Object.entries(PERSON_PROBLEM_WORDS)) {
+      expect([
+        problem,
+        DOCUMENTED[WhoIsToldBreakKind.PersonUnreachable].row,
+      ]).toEqual([problem, expect.stringContaining(words)]);
+    }
+  });
 
   test("every break the card can show is a row, and no row is anything else", () => {
     expect(Object.keys(DOCUMENTED).sort()).toEqual(
@@ -245,6 +286,23 @@ describe("Show the chain's rows are the card's", () => {
     });
 
     expect(documented.sort()).toEqual(Array.from(drawn).sort());
+  });
+
+  test("the Grouping rule row says whom the episode itself emails, who adds its owners and which chats post it, as the card draws them under the rule (#19183)", () => {
+    const card: string = readDashboard(
+      "Components",
+      "Monitor",
+      "Overview",
+      "MonitorWhoIsToldCard.tsx",
+    );
+
+    expect(section()).toContain(
+      "The row also says whom the episode's own Created email reaches, which episode owner rules add its owners, and which chat notification rules post about it.",
+    );
+
+    for (const row of ["emails", "owner-rules", "workspace-rules"]) {
+      expect(card).toContain(`testId="who-is-told-episode-${row}"`);
+    }
   });
 });
 

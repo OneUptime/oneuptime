@@ -2,6 +2,7 @@ import CalendarEvent from "Common/Types/Calendar/CalendarEvent";
 import OneUptimeDate from "Common/Types/Date";
 import EventInterval from "Common/Types/Events/EventInterval";
 import Recurring from "Common/Types/Events/Recurring";
+import { HolidayDates } from "Common/Types/OnCallDutyPolicy/HolidayCalendar";
 import { LayerProps } from "Common/Types/OnCallDutyPolicy/Layer";
 import ScheduleResolution from "Common/Types/OnCallDutyPolicy/ScheduleResolution";
 import { UserOverrideRecord } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
@@ -95,7 +96,8 @@ const toLayerUsers: (
 export interface LayerPreviewParams {
   layer: OnCallDutyPolicyScheduleLayer;
   users: Array<OnCallDutyPolicyScheduleLayerUser>;
-  timezone?: string | undefined;
+  // The zone the schedule pages in (getPagedTimezone).
+  timezone: string;
   numberOfShifts?: number | undefined;
   /*
    * User overrides in force for the schedule this layer belongs to, already
@@ -114,6 +116,11 @@ export interface LayerPreviewParams {
    * honours global overrides only, so passing `overrides` alone is not enough.
    */
   currentOnCallDutyPolicyId?: string | undefined;
+  /*
+   * The holidays the layer is off on, those of its holiday calendar (#12639):
+   * on them nobody in it is on call, as the server pages it.
+   */
+  holidays?: Array<HolidayDates> | undefined;
 }
 
 /*
@@ -212,6 +219,7 @@ export const getLayerPreviewEvents: (
     rotation: params.layer.rotation!,
     restrictionTimes: params.layer.restrictionTimes!,
     timezone: params.timezone,
+    holidays: params.holidays,
   };
 
   /*

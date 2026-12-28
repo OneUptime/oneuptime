@@ -5,8 +5,8 @@ import IconProp from "Common/Types/Icon/IconProp";
 import OneUptimeDate from "Common/Types/Date";
 import Route from "Common/Types/API/Route";
 import API from "Common/UI/Utils/API/API";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import Includes from "Common/Types/BaseDatabase/Includes";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ProjectUtil from "Common/UI/Utils/Project";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Button, {
@@ -51,6 +51,7 @@ import AlertElement from "../../../Components/Alert/Alert";
 import UserElement from "../../../Components/User/User";
 import AppLink from "../../../Components/AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
+import ProjectUser from "../../../Utils/ProjectUser";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { JSONObject } from "Common/Types/JSON";
 import { useAsyncEffect } from "use-async-effect";
@@ -62,11 +63,11 @@ import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
-  useEffect,
   useRef,
   useState,
 } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translateText, Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
@@ -77,15 +78,13 @@ import {
 } from "../../../Components/Runbook/Triggers/RunbookExecutionTrigger";
 import RunbookRunInputs from "../../../Components/Runbook/Triggers/RunbookRunInputs";
 import RunbookRunElapsed from "../../../Components/Runbook/RunbookRunElapsed";
+import {
+  formatRunbookDuration,
+  getDurationBetweenMs,
+  getExecutionPollIntervalMs,
+} from "../../../Components/Runbook/RunbookDuration";
+import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
-import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
-
-/*
- * How often the page polls the server for the latest execution state while
- * the run is still in progress. Quiet enough to not hammer the API, frequent
- * enough that the timeline feels live.
- */
-const POLL_INTERVAL_MS: number = 30_000;
 
 interface StatusVisual {
   label: string;
@@ -185,6 +184,8 @@ const STEP_TYPE_ICON: Record<RunbookStepType, IconProp> = {
   [RunbookStepType.Kubectl]: IconProp.Cube,
   // Same: one command for an infrastructure resource's AI agent.
   [RunbookStepType.ResourceCommand]: IconProp.Server,
+  // Same: one external MCP call proxied through a project Runner.
+  [RunbookStepType.McpProxy]: IconProp.PuzzlePiece,
 };
 
 const STEP_TYPE_LABEL: Record<RunbookStepType, string> = {
@@ -198,6 +199,7 @@ const STEP_TYPE_LABEL: Record<RunbookStepType, string> = {
   [RunbookStepType.AI]: "AI",
   [RunbookStepType.Kubectl]: "kubectl",
   [RunbookStepType.ResourceCommand]: "AI agent command",
+  [RunbookStepType.McpProxy]: "MCP proxy",
 };
 
 function isTerminal(status?: RunbookExecutionStatus): boolean {
@@ -341,56 +343,74 @@ const ExecutionView: FunctionComponent<
   const [actionInFlight, setActionInFlight] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
+  // The people who approved and completed steps, by their ids, lower-cased.
   const [stepUsers, setStepUsers] = useState<Map<string, User>>(new Map());
-  const pollRef: React.MutableRefObject<NodeJS.Timeout | null> =
-    useRef<NodeJS.Timeout | null>(null);
+  // The ids already looked up, found or not: each is asked for once.
+  const askedStepUserIds: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set<string>());
+  const isRefreshingRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
+  const getStepUser: (userId: string) => User | undefined = (
+    userId: string,
+  ): User | undefined => {
+    return stepUsers.get(userId.toLowerCase());
+  };
+
+  /*
+   * Who approved and who completed each step, named through their
+   * memberships of the project (ProjectUser.readProjectUsersByIds, #13790).
+   * Read from the User model, they were refused for all but a master admin
+   * - a User is readable only by that user - and every step showed the
+   * start of an id in place of the person. Someone no longer in the
+   * project is named by nobody, and keeps the id.
+   */
   const loadStepUsers: (
     steps: RunbookStepExecutionState[],
   ) => Promise<void> = async (
     steps: RunbookStepExecutionState[],
   ): Promise<void> => {
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+    if (!projectId) {
+      return;
+    }
+
     const userIdsToFetch: Set<string> = new Set();
     for (const s of steps) {
       if (s.completedByUserId) {
-        userIdsToFetch.add(s.completedByUserId);
+        userIdsToFetch.add(s.completedByUserId.toLowerCase());
       }
       if (s.approvedByUserId) {
-        userIdsToFetch.add(s.approvedByUserId);
+        userIdsToFetch.add(s.approvedByUserId.toLowerCase());
       }
-    }
-    if (userIdsToFetch.size === 0) {
-      return;
     }
     const idsToFetch: string[] = Array.from(userIdsToFetch).filter(
       (id: string) => {
-        return !stepUsers.has(id);
+        return !askedStepUserIds.current.has(id);
       },
     );
     if (idsToFetch.length === 0) {
       return;
     }
     try {
-      const result: ListResult<User> = await ModelAPI.getList<User>({
-        modelType: User,
-        query: {
-          _id: new Includes(idsToFetch) as unknown as string,
-        },
-        limit: idsToFetch.length,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-          email: true,
-          profilePictureId: true,
-        },
-        sort: {},
+      const users: Array<User> = await ProjectUser.readProjectUsersByIds({
+        projectId: projectId,
+        userIds: idsToFetch,
       });
+
+      for (const id of idsToFetch) {
+        askedStepUserIds.current.add(id);
+      }
+
       setStepUsers((prev: Map<string, User>) => {
         const next: Map<string, User> = new Map(prev);
-        for (const u of result.data) {
-          if (u._id) {
-            next.set(u._id as unknown as string, u);
+        for (const u of users) {
+          const id: string = u._id?.toString().toLowerCase() || "";
+
+          if (id) {
+            next.set(id, u);
           }
         }
         return next;
@@ -402,6 +422,7 @@ const ExecutionView: FunctionComponent<
 
   const load: () => Promise<RunbookExecution | null> =
     async (): Promise<RunbookExecution | null> => {
+      isRefreshingRef.current = true;
       setIsRefreshing(true);
       try {
         const exec: RunbookExecution | null =
@@ -417,6 +438,8 @@ const ExecutionView: FunctionComponent<
               startedAt: true,
               completedAt: true,
               failureReason: true,
+              requeueCount: true,
+              lastRequeuedAt: true,
               createdAt: true,
               incident: { _id: true, title: true },
               alert: { _id: true, title: true },
@@ -446,9 +469,15 @@ const ExecutionView: FunctionComponent<
         setError(API.getFriendlyMessage(err));
         return null;
       } finally {
+        isRefreshingRef.current = false;
         setIsRefreshing(false);
       }
     };
+
+  const loadRef: React.MutableRefObject<
+    () => Promise<RunbookExecution | null>
+  > = useRef(load);
+  loadRef.current = load;
 
   useAsyncEffect(async () => {
     await load();
@@ -456,27 +485,24 @@ const ExecutionView: FunctionComponent<
   }, []);
 
   /*
-   * Auto-refresh every POLL_INTERVAL_MS while the execution is still moving
-   * so the user can leave the page open and watch progress without manually
-   * reloading.
+   * Adaptive polling while the execution is still active: every 2 seconds
+   * while it is Running or Scheduled, every 15 while it waits for a manual
+   * step, and not at all once it is done. Paused while the tab is hidden
+   * (#12692): one read on coming back once an interval has passed, and none
+   * on top of a read still out - this page's own Refresh and step actions
+   * included.
    */
-  useEffect(() => {
-    if (!execution) {
+  const activePollIntervalMs: number | null = execution
+    ? getExecutionPollIntervalMs(execution.status as RunbookExecutionStatus)
+    : null;
+
+  useVisibilityAwareInterval(async (): Promise<void> => {
+    if (isRefreshingRef.current) {
       return;
     }
-    if (isTerminal(execution.status as RunbookExecutionStatus)) {
-      return;
-    }
-    pollRef.current = setInterval(() => {
-      void load();
-    }, POLL_INTERVAL_MS);
-    return () => {
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
-      }
-    };
-  }, [execution?.status]);
+
+    await loadRef.current();
+  }, activePollIntervalMs);
 
   // What failed, as the button the person pressed names it (#7680).
   const failedAs: (actionTitle: string) => string = (
@@ -648,7 +674,18 @@ const ExecutionView: FunctionComponent<
   const canRerun: boolean =
     isTerminal(execStatus) && Boolean(execution.runbookId);
 
-  const pollSeconds: number = Math.round(POLL_INTERVAL_MS / 1000);
+  const pollIntervalMs: number | null = getExecutionPollIntervalMs(execStatus);
+  const pollSeconds: number = pollIntervalMs
+    ? Math.round(pollIntervalMs / 1000)
+    : 0;
+  const totalDurationMs: number | null =
+    execution.completedAt && execution.startedAt
+      ? getDurationBetweenMs(execution.startedAt, execution.completedAt)
+      : null;
+  const totalDurationText: string | null =
+    totalDurationMs !== null
+      ? formatRunbookDuration(translator, totalDurationMs)
+      : null;
 
   /*
    * The step the run waits on, and why: the card names it - the step a
@@ -675,7 +712,10 @@ const ExecutionView: FunctionComponent<
       : execStatus === RunbookExecutionStatus.WaitingForManualStep
         ? "Waiting on a manual step. Tick it off below to continue."
         : execStatus === RunbookExecutionStatus.Running
-          ? `Steps are running. This page refreshes every ${pollSeconds}${NO_BREAK_SPACE}seconds — or hit Refresh now.`
+          ? translator.translateTemplate(
+              "Steps are running. This page refreshes every {{seconds}} seconds — or hit Refresh now.",
+              { seconds: pollSeconds },
+            )
           : execStatus === RunbookExecutionStatus.Completed
             ? "All steps completed successfully."
             : execStatus === RunbookExecutionStatus.Failed
@@ -804,9 +844,30 @@ const ExecutionView: FunctionComponent<
                  * "Running..." was not even true.
                  */}
                 {execution.completedAt ? (
-                  OneUptimeDate.getDateAsLocalFormattedString(
-                    execution.completedAt,
-                  )
+                  <div>
+                    <div>
+                      {OneUptimeDate.getDateAsLocalFormattedString(
+                        execution.completedAt,
+                      )}
+                    </div>
+                    {totalDurationText && (
+                      <div
+                        className="mt-1.5"
+                        data-testid="runbook-execution-total-duration"
+                      >
+                        <Pill
+                          text={translator.translateTemplate(
+                            "Duration: {{duration}}",
+                            { duration: totalDurationText },
+                          )}
+                          isUserContent={true}
+                          tone={PillTone.Neutral}
+                          icon={IconProp.Clock}
+                          isDotHidden={true}
+                        />
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <RunbookRunElapsed
                     startedAt={execution.startedAt}
@@ -846,6 +907,43 @@ const ExecutionView: FunctionComponent<
             ) : null;
           })()}
 
+          {/*
+           * Its job in the queue was lost before a worker took it, and
+           * OneUptime queued it again (#12934): why it started late.
+           */}
+          {execution.requeueCount && execution.lastRequeuedAt ? (
+            <div
+              className="rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-sm px-4 py-3 mb-6 flex items-start gap-3"
+              data-testid="runbook-execution-requeued"
+            >
+              <Icon
+                icon={IconProp.Refresh}
+                size={SizeProp.Regular}
+                className="text-amber-500 mt-0.5 shrink-0"
+              />
+              <div>
+                <div className="font-medium">
+                  {translator.translateText("Queued again")}
+                </div>
+                <div className="mt-0.5 text-amber-700 leading-relaxed">
+                  {translator.translatePlural(
+                    {
+                      one: "This run's job in OneUptime's queue was lost before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again at {{time}}.",
+                      other:
+                        "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.",
+                    },
+                    execution.requeueCount,
+                    {
+                      time: OneUptimeDate.getDateAsLocalFormattedString(
+                        execution.lastRequeuedAt,
+                      ),
+                    },
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {execution.failureReason ? (
             <div className="rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm px-4 py-3 mb-6 flex items-start gap-3">
               <Icon
@@ -865,7 +963,10 @@ const ExecutionView: FunctionComponent<
           ) : null}
 
           {!isTerminal(execStatus) && (
-            <div className="text-xs text-gray-500 mb-4 flex items-center gap-2">
+            <div
+              className="text-xs text-gray-500 mb-4 flex items-center gap-2"
+              data-testid="runbook-execution-live-status"
+            >
               <span
                 className={`inline-block w-1.5 h-1.5 rounded-full ${
                   isRefreshing ? "bg-blue-500 animate-pulse" : "bg-gray-300"
@@ -951,6 +1052,14 @@ const ExecutionView: FunctionComponent<
                      */
                     const waitingStepButtonTitle: string =
                       getWaitingStepButtonTitle(wait || RunbookStepWait.Manual);
+                    const stepDurationMs: number | null = getDurationBetweenMs(
+                      stepExec.startedAt,
+                      stepExec.completedAt,
+                    );
+                    const stepDurationText: string | null =
+                      stepDurationMs !== null
+                        ? formatRunbookDuration(translator, stepDurationMs)
+                        : null;
                     return (
                       <li
                         key={stepExec.step.id}
@@ -1014,6 +1123,16 @@ const ExecutionView: FunctionComponent<
                                   icon={STEP_TYPE_ICON[stepExec.step.type]}
                                 />
                                 <StatusBadge visual={stepVisual} />
+                                {stepDurationText && (
+                                  <Pill
+                                    text={stepDurationText}
+                                    isUserContent={true}
+                                    tone={PillTone.Neutral}
+                                    icon={IconProp.Clock}
+                                    isDotHidden={true}
+                                    dataTestId={`runbook-execution-step-${idx}-duration`}
+                                  />
+                                )}
                               </div>
                               <h3 className="text-sm font-semibold text-gray-900">
                                 {stepExec.step.title}
@@ -1067,12 +1186,12 @@ const ExecutionView: FunctionComponent<
                                       <span className="whitespace-nowrap">
                                         {approvedByLabel}
                                       </span>
-                                      {stepUsers.get(
+                                      {getStepUser(
                                         stepExec.approvedByUserId,
                                       ) ? (
                                         <UserElement
                                           user={
-                                            stepUsers.get(
+                                            getStepUser(
                                               stepExec.approvedByUserId,
                                             ) as User
                                           }
@@ -1127,12 +1246,12 @@ const ExecutionView: FunctionComponent<
                                                 "Completed by",
                                               )}
                                         </span>
-                                        {stepUsers.get(
+                                        {getStepUser(
                                           stepExec.completedByUserId,
                                         ) ? (
                                           <UserElement
                                             user={
-                                              stepUsers.get(
+                                              getStepUser(
                                                 stepExec.completedByUserId,
                                               ) as User
                                             }
@@ -1260,21 +1379,52 @@ const ExecutionView: FunctionComponent<
                                 </span>
                               </summary>
                               {stepExec.step.type === RunbookStepType.AI ? (
-                                <div className="mt-2 text-sm rounded-md border border-violet-100 bg-violet-50/50 px-4 py-3 overflow-auto max-h-96 prose prose-sm max-w-none">
-                                  {/*
-                                   * The model wrote this from incident text and
-                                   * earlier step output — untrusted input. safeMode
-                                   * defuses injected links and zero-click images.
-                                   */}
-                                  <MarkdownViewer
-                                    text={stepExec.output}
-                                    safeMode={true}
-                                  />
+                                <div className="mt-2 rounded-md border border-violet-100 bg-violet-50/50 overflow-hidden">
+                                  <div className="flex items-center justify-between gap-2 border-b border-violet-100 px-3 py-1.5">
+                                    <span className="text-xs font-medium text-violet-700">
+                                      {translator.translateText("AI response")}
+                                    </span>
+                                    <CopyTextButton
+                                      textToBeCopied={stepExec.output}
+                                      size="xs"
+                                      variant="soft"
+                                      label="Copy"
+                                      title="Copy AI response"
+                                      dataTestId={`runbook-execution-step-${idx}-copy-output`}
+                                    />
+                                  </div>
+                                  <div className="text-sm px-4 py-3 overflow-auto max-h-96 prose prose-sm max-w-none">
+                                    {/*
+                                     * The model wrote this from incident text and
+                                     * earlier step output — untrusted input. safeMode
+                                     * defuses injected links and zero-click images.
+                                     */}
+                                    <MarkdownViewer
+                                      text={stepExec.output}
+                                      safeMode={true}
+                                    />
+                                  </div>
                                 </div>
                               ) : (
-                                <pre className="mt-2 text-xs bg-gray-900 text-gray-100 rounded-md px-3 py-2 overflow-auto whitespace-pre-wrap max-h-72 font-mono">
-                                  {stepExec.output}
-                                </pre>
+                                <div className="mt-2 rounded-md bg-gray-900 overflow-hidden">
+                                  <div className="flex items-center justify-between gap-2 border-b border-gray-800 bg-gray-900 px-3 py-1.5">
+                                    <span className="text-xs font-medium text-gray-200">
+                                      {translator.translateText("Output")}
+                                    </span>
+                                    <CopyTextButton
+                                      textToBeCopied={stepExec.output}
+                                      size="xs"
+                                      variant="ghost"
+                                      className="border-gray-700 text-gray-200 hover:bg-gray-800 hover:text-white"
+                                      label="Copy"
+                                      title="Copy output"
+                                      dataTestId={`runbook-execution-step-${idx}-copy-output`}
+                                    />
+                                  </div>
+                                  <pre className="text-xs text-gray-100 px-3 py-2 overflow-auto whitespace-pre-wrap max-h-72 font-mono">
+                                    {stepExec.output}
+                                  </pre>
+                                </div>
                               )}
                             </details>
                           )}

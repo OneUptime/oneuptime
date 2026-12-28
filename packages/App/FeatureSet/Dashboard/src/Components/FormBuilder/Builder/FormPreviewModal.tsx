@@ -78,6 +78,7 @@ const FormPreviewModal: FunctionComponent<ComponentProps> = (
   const [isSubmitted, setIsSubmitted] = useState<boolean>(false);
   // Bumped by "Fill It In Again": a new key is a fresh, empty form.
   const [instance, setInstance] = useState<number>(0);
+  const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
 
   const built: BuiltPublicForm = useMemo((): BuiltPublicForm => {
     return buildPublicForm({
@@ -133,12 +134,59 @@ const FormPreviewModal: FunctionComponent<ComponentProps> = (
       modalWidth={ModalWidth.Large}
       onClose={props.onClose}
       closeButtonText="Close"
+      rightElement={
+        <div
+          role="group"
+          aria-label={tx(FormsCopy.previewViewport)}
+          data-testid="form-preview-viewport-toggle"
+          className="inline-flex rounded-md border border-gray-200 bg-gray-50 p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={viewport === "desktop"}
+            data-testid="form-preview-viewport-desktop"
+            onClick={() => {
+              setViewport("desktop");
+            }}
+            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+              viewport === "desktop"
+                ? "bg-white text-gray-900 shadow-sm"
+                : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            <Icon icon={IconProp.ComputerDesktop} className="h-3.5 w-3.5" />
+            <span>{tx("Desktop")}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewport === "mobile"}
+            data-testid="form-preview-viewport-mobile"
+            onClick={() => {
+              setViewport("mobile");
+            }}
+            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+              viewport === "mobile"
+                ? "bg-white text-gray-900 shadow-sm"
+                : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            <Icon icon={IconProp.DevicePhoneMobile} className="h-3.5 w-3.5" />
+            <span>{tx("Mobile")}</span>
+          </button>
+        </div>
+      }
     >
       <div
         className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-6 sm:px-8"
         data-testid="form-preview"
       >
-        <div className="mx-auto max-w-2xl">
+        <div
+          className={`mx-auto transition-all ${
+            viewport === "mobile" ? "max-w-[390px]" : "max-w-2xl"
+          }`}
+          data-testid="form-preview-frame"
+          data-viewport={viewport}
+        >
           <PublicFormLogo
             logo={built.form.logo}
             altText={built.form.logoAltText}

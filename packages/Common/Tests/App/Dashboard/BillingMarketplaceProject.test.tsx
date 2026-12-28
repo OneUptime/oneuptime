@@ -148,6 +148,7 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
 });
 
 import Billing from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/Billing";
+import * as ProjectTelemetryIngestionBudget from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryIngestionBudget/ProjectTelemetryIngestionBudget";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
@@ -226,6 +227,15 @@ beforeEach(() => {
   });
 
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
+  /*
+   * The page's spending controls card reads the project's budgets, and the
+   * API mock answers every other GET with a balance, which is no budget
+   * status: the card says no cap is set, as when the budgets cannot be read.
+   */
+  getJestSpyOn(
+    ProjectTelemetryIngestionBudget,
+    "fetchProjectTelemetryIngestionBudgetStatus",
+  ).mockRejectedValue(new Error("No budgets in these tests"));
   getJestSpyOn(Navigation, "getCurrentURL").mockReturnValue(
     URL.fromString("https://example.com/dashboard/project/settings/billing"),
   );

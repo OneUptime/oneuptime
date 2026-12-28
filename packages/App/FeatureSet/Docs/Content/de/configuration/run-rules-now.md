@@ -17,6 +17,7 @@ flowchart TB
 - **Beschriftungsregeln** und **Eigentümerregeln**, für jede Ressource, die sie hat: Monitore, Vorfälle, Vorfall-Episoden, Warnungen, Warnungs-Episoden, Wartungsereignisse, Statusseiten, Dienste, Hosts, Kubernetes-Cluster, Docker-Hosts, Docker-Swarm-Cluster, Podman-Hosts, Proxmox-Cluster, OpenStack-Clouds, VMware-vCenter, XCP-ng-Pools, Ceph-Cluster, Speicher-Arrays, Datenbanken, Datenspeicher, Tabellen, Pipelines, Warteschlangen, IoT-Flotten, Serverless-Funktionen, Cloud-Ressourcen, RUM-Anwendungen, Dashboards, Bereitschaftsrichtlinien, Bereitschaftspläne, Richtlinien für eingehende Anrufe, Workflows, Runbooks, Netzwerkgeräte und SLOs.
 - **Datenschutzregeln**, für Vorfälle, Warnungen, Vorfall-Episoden und Warnungs-Episoden.
 - **Monitor-Regeln** auf einer Statusseite. Sie gleichen die Seite ohnehin bei jedem Speichern einer Regel neu ab; wenn Sie eine ausführen, geschieht das sofort.
+- **Monitor-Gruppen-Regeln** auf einer Statusseite, wenn im Projekt Monitor-Gruppen aktiviert sind. Wie Monitor-Regeln gleichen sie die Seite bei jedem Speichern einer Regel neu ab; wenn Sie eine ausführen, geschieht das sofort.
 - **Monitor-Regeln** auf einem SLO. Sie gleichen das SLO ohnehin bei jedem Speichern einer Regel neu ab; wenn Sie eine ausführen, werden die Monitore des SLOs sofort neu abgeglichen. Siehe [Monitore und Monitor-Regeln](/docs/slo/monitor-rules).
 
 Regeln, die eine Aktion auslösen, statt eine Ressource zu beschreiben – **Bereitschaftsregeln**, **Runbook-Regeln**, **KI-Regeln** und **Gruppierungsregeln** –, lassen sich nicht auf bestehende Datensätze anwenden. Sie auszuführen würde Personen alarmieren, Runbooks ausführen, Behebungen starten oder Episoden für Vorfälle umordnen, die längst vorbei sind.
@@ -70,7 +71,7 @@ Wählen Sie Regeln in der Tabelle aus, öffnen Sie das Menü der Sammelaktionen 
 - **Die Regel wird genauso angewendet wie beim Anlegen**, einschließlich der Beschriftungen und Eigentümer, die von den Monitoren, Hosts und Diensten eines Vorfalls geerbt werden. Wo die Ressource einen Aktivitätsverlauf hat, hält der Verlauf fest, welche Regel sie geändert hat.
 - **Deaktivierte Regeln laufen nicht.** Aktivieren Sie die Regel zuerst.
 - **Monitor-Regeln von Statusseiten** fügen die Monitore hinzu, auf die sie zutreffen, und entfernen die Monitore, die sie früher hinzugefügt haben und auf die sie nicht mehr zutreffen. Von Hand zur Seite hinzugefügte Monitore werden nie angetastet.
-- **Eine einzelne Ausführung umfasst bis zu 100.000 Ressourcen.** Bei einem größeren Projekt hält die Ausführung an und sagt das; führen Sie die Regel erneut aus, um fortzufahren.
+- **Eine einzelne Ausführung umfasst bis zu 100.000 Ressourcen.** Bei einem größeren Projekt hält die Ausführung dort an und sagt das: Wählen Sie im Dialog **Weiter**, um mit dem Rest weiterzumachen. Regeln, die Sie über das Menü der Massenaktionen ausführen, gehen durch das ganze Projekt.
 
 ## Nächste Schritte
 

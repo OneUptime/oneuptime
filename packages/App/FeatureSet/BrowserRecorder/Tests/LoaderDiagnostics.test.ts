@@ -482,6 +482,8 @@ describe("Loader diagnostics", (): void => {
         expect(detailOf("config-fetch-rejected")).toEqual({
           url: CONFIG_URL,
           status: status,
+          reason: "not-reported",
+          message: "not-reported",
         });
       }
     });

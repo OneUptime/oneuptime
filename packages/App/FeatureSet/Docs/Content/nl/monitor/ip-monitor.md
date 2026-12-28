@@ -11,7 +11,7 @@ Een IP-monitor controleert of een IPv4- of IPv6-adres op ping antwoordt (ICMP-ec
 
 ## Hoe het werkt
 
-Een IP-monitor voert dezelfde controle uit als een [pingmonitor](/docs/monitor/ping-monitor). Bij elke controle stuurt een sonde vijf echoverzoeken naar het adres. Komt er minstens één antwoord terug, dan is het adres online, en legt de sonde de gemiddelde roundtriptijd vast als reactietijd, samen met het pakketverlies, de jitter en het snelste en traagste antwoord. Komt er geen antwoord terug, dan probeert de sonde het opnieuw, tot het aantal nieuwe pogingen dat u toestaat. Daarna haalt OneUptime het resultaat door de criteria van de monitor.
+Een IP-monitor voert dezelfde controle uit als een [pingmonitor](/docs/monitor/ping-monitor). Bij elke controle stuurt een sonde vijf echoverzoeken naar het adres, met een vijfde seconde ertussen. Komt er minstens één antwoord terug, dan is het adres online, en legt de sonde de gemiddelde roundtriptijd vast als reactietijd, samen met het pakketverlies, de jitter en het snelste en traagste antwoord. Komt er geen antwoord terug, dan probeert de sonde het opnieuw, tot het aantal nieuwe pogingen dat u toestaat. Daarna haalt OneUptime het resultaat door de criteria van de monitor.
 
 ```mermaid title="Eén controle van een IP-adres"
 flowchart TB
@@ -33,7 +33,7 @@ Welke u gebruikt:
 | [Ping](/docs/monitor/ping-monitor) | Een hostnaam of een IP-adres | U kent de host bij naam; de naam wordt bij elke controle opgezocht, zodat de monitor DNS-wijzigingen volgt. |
 
 > [!NOTE]
-> Sommige hostingproviders blokkeren ICMP op de machines waarop een sonde draait. Een sonde die helemaal geen pings kan versturen, controleert in plaats daarvan TCP-poort `80` op het adres, zodat de monitor toch zegt of het bereikbaar is. Pakketverlies en jitter worden dan niet gemeten.
+> Sommige hostingproviders blokkeren ICMP op de machines waarop een sonde draait. Een sonde die helemaal geen pings kan versturen, maakt in plaats daarvan verbinding met TCP-poort `80` op het adres. Een adres dat de verbinding accepteert of weigert, is online, en een adres dat daar niet meer antwoordt, is offline. Pakketverlies en jitter worden dan niet gemeten.
 
 Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en kan uw adres dus niet als offline markeren.
 
@@ -75,7 +75,7 @@ Houd of wijzig de **Sondes** en het **Bewakingsinterval** (het begint bij **Elke
 | Veld | Standaard | Wat u invult |
 | --- | --- | --- |
 | **IP-adres** | Geen | Een IPv4-adres, zoals `192.168.1.1`, of een IPv6-adres, zoals `2001:db8::1`. Haken rond een IPv6-adres worden verwijderd. |
-| **Aanvraagtime-out (seconden)** (onder **Meer velden**) | `60` | Hoe lang er bij elke poging op een antwoord wordt gewacht. Het maximum is 60 seconden. |
+| **Aanvraagtime-out (seconden)** (onder **Meer velden**) | `5` | Hoe lang er bij elke poging na het laatste echoverzoek op een antwoord wordt gewacht. Het maximum is 60 seconden. |
 | **Nieuwe pogingen bij mislukking** (onder **Meer velden**) | Standaard van de sonde, meestal `3` | Hoe vaak een mislukte poging opnieuw wordt geprobeerd. Het maximum is 3. |
 
 **Nieuwe pogingen bij mislukking** telt de nieuwe pogingen _na_ de eerste poging, dus `0` voert de controle één keer uit en `2` tot drie keer. Leeg gelaten gebruikt het de standaard van de sonde: 3, tenzij `PROBE_MONITOR_RETRY_LIMIT` van de sonde iets anders zegt. Elke fout wordt opnieuw geprobeerd, time-outs inbegrepen, met een pauze van één seconde tussen pogingen. Ook een geslaagde controle waarvan de antwoorden langer dan 10 seconden duurden, wordt opnieuw gecontroleerd.
@@ -90,7 +90,7 @@ Criteria bepalen wanneer het adres als online, verminderd of offline telt, en of
 | **Reactietijd (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De gemiddelde roundtriptijd van de antwoorden. |
 | **Pakketverlies (in %)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Het deel van de vijf echoverzoeken dat geen antwoord kreeg. |
 | **Jitter (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De standaardafwijking van de roundtriptijden over de pakketten van één controle. |
-| **Time-out van aanvraag** | **Waar**, **Onwaar** | Of de ping bij elke poging een time-out bereikte. |
+| **Time-out van aanvraag** | **Waar**, **Onwaar** | Of de ping bij elke poging een time-out bereikte. Dat geldt ook voor een host die als onbereikbaar wordt gemeld, maar niet voor een ping die de sonde niet kon versturen. |
 
 Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of **Alle** moeten overeenkomen of dat **Minstens één** filter volstaat. De **Acties** van een criterium bepalen wat het doet: de monitorstatus wijzigen, een waarschuwing maken, een incident melden, of meerdere daarvan.
 
@@ -102,6 +102,8 @@ Een nieuwe IP-monitor begint met twee criteria:
 - **Bereikbaar** — het adres antwoordt. De monitor wordt als **Operationeel** gemarkeerd.
 
 Criteria worden van boven naar beneden gecontroleerd, en het eerste dat overeenkomt bepaalt wat er gebeurt. Komt er geen overeen, dan toont de monitor zijn standaardstatus: **Operationeel**, tenzij u onder **Meer velden** onder de criteria een andere kiest.
+
+Een adres dat geen van de echoverzoeken beantwoordt, heeft een pakketverlies van 100%, dus een criterium op **Pakketverlies (in %)** komt er ook mee overeen. Zet dat onder het criterium op **Is online**, zodat het adres als offline en niet alleen als verminderd wordt gemarkeerd. Staat het erboven, dan controleert OneUptime toch eerst het criterium op **Is online** als er geen antwoord terugkomt.
 
 ### Over een periode evalueren
 
@@ -144,12 +146,18 @@ Maak het venster langer dan het monitoringinterval, zodat het meerdere controles
 Het adres, of een firewall ervoor, beantwoordt geen ICMP-echoverzoeken van de sonde. Sta ICMP-echoverzoeken van de sondes toe, of bewaak in plaats daarvan een dienst op dat adres met een [poortmonitor](/docs/monitor/port-monitor). **Netwerkpad op het moment van de storing**, bij de mislukte controle, toont hoe ver de route kwam.
 :::
 
+:::details Geen sonde kan deze monitor controleren
+Geen van de sondes kan pings versturen, en het adres antwoordt ook niet op TCP-poort `80`, dus niets zegt of het bereikbaar is. De status van de monitor blijft de laatst vastgelegde, en na 15 minuten krijgen de eigenaren bericht. De pagina van de sonde zegt onder **Zelfcontroles** waarom ze niet kan pingen. Laat de monitor draaien op een sonde die dat kan, of geef deze haar pings terug: zie [wat een sonde nodig heeft om te pingen](/docs/probe/custom-probe#wat-een-sonde-nodig-heeft-om-te-pingen).
+:::
+
 :::details Een IPv6-adres mislukt altijd
 De sonde die de controle uitvoerde heeft geen IPv6-connectiviteit; de foutmelding zegt dat. Draai de monitor op een sonde met IPv6: zie [Aangepaste sondes](/docs/probe/custom-probe).
 :::
 
 :::details Pakketverlies en jitter zijn leeg
-De sonde die de controle uitvoerde kan geen pings versturen, dus ze controleerde in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
+Is alleen de jitter leeg, dan heeft het adres geen van de echoverzoeken beantwoord: het pakketverlies is 100%, en zonder antwoorden is er geen jitter.
+
+Zijn beide leeg, dan heeft de sonde geen pings verstuurd. Een sonde die geen pings kan versturen, controleert in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
 :::
 
 ## Volgende stappen

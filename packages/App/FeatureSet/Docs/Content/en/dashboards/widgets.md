@@ -60,7 +60,7 @@ Use it when the shape of the line tells the story: latency, errors, throughput o
 
 ### Value
 
-One big number with a sparkline: the query's value over the whole time range, summed for a sum or a count, the highest for a max, the lowest for a min, and the mean otherwise. An arrow compares the second half of the range with the first, each half worked out the same way, colored by **Trend Direction**: whether a higher value is better or worse, or read from the metric's name. Point at the arrow to see both halves' values, and at the sparkline to read any point's value and time. **Warning Threshold** turns the background yellow and **Critical Threshold** red once the value reaches them.
+One big number with a sparkline: the query's value over the whole time range, summed for a sum or a count, the highest for a max, the lowest for a min, and the mean otherwise. An arrow compares the second half of the range with the first, each half worked out the same way, colored by **Trend Direction**: whether a higher value is better or worse, or read from the metric's name. Point at the arrow to see both halves' values, and at the sparkline to read any point's value and time. **Warning Threshold** turns the background yellow and **Critical Threshold** red once the value reaches them. In the query's **Display Settings**, **Convert to per-second rate** makes it a rate, such as requests per second for a count of requests, and **Unit** sets the unit it is written in.
 
 Use it when one number answers the question: the error rate, P95 latency, or requests served today.
 
@@ -228,7 +228,7 @@ What your clouds cost, beside the services that spend it, for the dashboard's ti
 - **Break Down By**: services, Regions, accounts or resources. A cost view's breakdown lists its groups, and what no group takes.
 - **Cost Basis**: billed, amortized or net. Empty, it is the project's, as Costs opens on.
 
-The figures are in the currency most of your accounts are billed in. Seeing it takes what seeing Costs takes: each viewer sees what they may read. A public dashboard shows only its title. See [Cloud Costs and Savings](/docs/telemetry/cloud-costs#reports-and-exports) for reports and exports of the same figures.
+The figures are in the currency Costs shows them in: the one most of your accounts are billed in, or US dollars where their clouds convert enough of them. Seeing it takes what seeing Costs takes: each viewer sees what they may read. A public dashboard shows only its title. See [Cloud Costs and Savings](/docs/telemetry/cloud-costs#reports-and-exports) for reports and exports of the same figures.
 
 ## External data sources
 

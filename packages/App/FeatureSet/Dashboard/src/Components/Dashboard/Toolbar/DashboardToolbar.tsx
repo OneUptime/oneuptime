@@ -18,7 +18,10 @@ import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
 import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
-import RangeStartAndEndDateView from "Common/UI/Components/Date/RangeStartAndEndDateView";
+import TimeRangePickerDropdown from "Common/UI/Components/Date/TimeRangePickerDropdown";
+import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import { formatCompactDuration } from "Common/Utils/Milliseconds";
 import DashboardViewConfig, {
   AutoRefreshInterval,
   getAutoRefreshIntervalInMs,
@@ -87,6 +90,8 @@ export const DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID: string =
   "dashboard-exit-full-screen";
 export const DASHBOARD_FILL_SCREEN_BUTTON_TEST_ID: string =
   "dashboard-fill-screen";
+export const DASHBOARD_REFRESH_NOW_BUTTON_TEST_ID: string =
+  "dashboard-refresh-now-button";
 
 /*
  * The square buttons at the row's end - Full Screen, Fill the Screen and
@@ -167,6 +172,7 @@ export interface ComponentProps {
   dashboardViewConfig: DashboardViewConfig;
   autoRefreshInterval: AutoRefreshInterval;
   onAutoRefreshIntervalChange: (interval: AutoRefreshInterval) => void;
+  onRefreshClick?: (() => void) | undefined;
   isRefreshing?: boolean | undefined;
   variables?: Array<DashboardVariable> | undefined;
   onVariableValueChange?:
@@ -244,7 +250,7 @@ export interface ComponentProps {
   versionCount?: number | undefined;
 }
 
-interface CountdownCircleProps {
+export interface CountdownCircleProps {
   durationMs: number;
   size: number;
   strokeWidth: number;
@@ -252,64 +258,80 @@ interface CountdownCircleProps {
   isRefreshing: boolean;
 }
 
-const CountdownCircle: FunctionComponent<CountdownCircleProps> = (
+/*
+ * Compact countdown wording beside the auto-refresh ring, in the reader's
+ * language and digits. Durations above a minute stay in minutes ("14m",
+ * "5m") so 5m/15m timers never overflow into 3-digit seconds; the final
+ * minute counts down in seconds ("60s" -> "1s").
+ */
+export function formatCountdownRemaining(
+  remainingSec: number,
+  translator: Translator,
+): string {
+  const clampedSeconds: number = Math.max(0, Math.ceil(remainingSec));
+
+  if (clampedSeconds > 60) {
+    return formatCompactDuration(translator, {
+      minutes: Math.floor(clampedSeconds / 60),
+    });
+  }
+
+  return formatCompactDuration(translator, {
+    seconds: clampedSeconds,
+  });
+}
+
+export const CountdownCircle: FunctionComponent<CountdownCircleProps> = (
   props: CountdownCircleProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const [progress, setProgress] = useState<number>(0);
-  const startTimeRef: React.MutableRefObject<number> = useRef<number>(
-    Date.now(),
-  );
-  const animationFrameRef: React.MutableRefObject<number | null> = useRef<
-    number | null
-  >(null);
-
-  const animate: () => void = useCallback(() => {
-    const elapsed: number = Date.now() - startTimeRef.current;
-    const newProgress: number = Math.min(elapsed / props.durationMs, 1);
-    setProgress(newProgress);
-
-    if (newProgress < 1) {
-      animationFrameRef.current = requestAnimationFrame(animate);
-    } else {
-      // Reset when complete
-      startTimeRef.current = Date.now();
-      animationFrameRef.current = requestAnimationFrame(animate);
-    }
-  }, [props.durationMs]);
+  const totalSeconds: number = Math.max(1, Math.ceil(props.durationMs / 1000));
+  const [remainingSec, setRemainingSec] = useState<number>(totalSeconds);
 
   useEffect(() => {
-    startTimeRef.current = Date.now();
-    animationFrameRef.current = requestAnimationFrame(animate);
+    setRemainingSec(totalSeconds);
+  }, [totalSeconds]);
 
-    return () => {
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
-    };
-  }, [props.durationMs, animate]);
-
-  // Reset on refresh
+  // Reset countdown when a manual or scheduled refresh triggers.
   useEffect(() => {
     if (props.isRefreshing) {
-      startTimeRef.current = Date.now();
+      setRemainingSec(totalSeconds);
     }
-  }, [props.isRefreshing]);
+  }, [props.isRefreshing, totalSeconds]);
 
+  /*
+   * Visibility-aware 1-second tick: pauses while the tab is hidden so the
+   * indicator stays synced with DashboardView's auto-refresh hook and never
+   * burns 60fps React re-renders.
+   */
+  useVisibilityAwareInterval(
+    () => {
+      setRemainingSec((previous: number): number => {
+        return previous <= 1 ? totalSeconds : previous - 1;
+      });
+    },
+    1000,
+    {
+      jitterRatio: 0,
+      enabled: !props.isRefreshing,
+    },
+  );
+
+  const progress: number = Math.min(
+    1,
+    Math.max(0, (totalSeconds - remainingSec) / totalSeconds),
+  );
   const radius: number = (props.size - props.strokeWidth) / 2;
   const circumference: number = 2 * Math.PI * radius;
   const strokeDashoffset: number = circumference * (1 - progress);
   const center: number = props.size / 2;
 
-  // Calculate remaining seconds
-  const remainingMs: number = props.durationMs * (1 - progress);
-  const remainingSec: number = Math.ceil(remainingMs / 1000);
-
   return (
     <div className="flex items-center gap-1.5">
       <div
-        className="relative"
+        className="relative shrink-0"
         style={{ width: props.size, height: props.size }}
+        aria-hidden="true"
       >
         <svg
           width={props.size}
@@ -336,20 +358,16 @@ const CountdownCircle: FunctionComponent<CountdownCircleProps> = (
             strokeDasharray={circumference}
             strokeDashoffset={strokeDashoffset}
             strokeLinecap="round"
-            className="transition-none"
+            className="transition-[stroke-dashoffset] duration-1000 ease-linear"
           />
         </svg>
-        <div
-          className="absolute inset-0 flex items-center justify-center text-xs font-semibold text-indigo-600"
-          data-testid="dashboard-auto-refresh-countdown"
-        >
-          {/*
-           * The seconds left in the reader's digits, as the interval beside
-           * it is written: "۲۷" beside "۳۰ ثانیه" on a Persian page.
-           */}
-          {translator.formatNumber(remainingSec)}
-        </div>
       </div>
+      <span
+        className="text-xs font-semibold text-indigo-600 tabular-nums"
+        data-testid="dashboard-auto-refresh-countdown"
+      >
+        {formatCountdownRemaining(remainingSec, translator)}
+      </span>
       <span className="text-xs text-gray-500 font-medium">{props.label}</span>
     </div>
   );
@@ -441,8 +459,7 @@ const AutoRefreshDropdown: FunctionComponent<AutoRefreshDropdownProps> = (
         {props.isAutoRefreshActive && props.autoRefreshMs ? (
           <CountdownCircle
             durationMs={props.autoRefreshMs}
-            // Room for the seconds left at 12px inside the ring.
-            size={24}
+            size={18}
             strokeWidth={2}
             label={
               formatAutoRefreshInterval(
@@ -619,8 +636,13 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
   const autoRefreshMs: number | null = getAutoRefreshIntervalInMs(
     props.autoRefreshInterval,
   );
-  const historyShortcuts: { undo: string; redo: string } =
-    getDashboardHistoryShortcutLabels();
+  const historyShortcuts: {
+    undo: string;
+    redo: string;
+    save: string;
+    duplicate: string;
+    saveAriaKeyShortcut: string;
+  } = getDashboardHistoryShortcutLabels();
 
   const undoTitle: string = props.canUndo
     ? translator.translateTemplate("Undo ({{shortcut}})", {
@@ -779,14 +801,17 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                         </>
                       )}
 
-                    <RangeStartAndEndDateView
-                      dashboardStartAndEndDate={props.startAndEndDate}
+                    <TimeRangePickerDropdown
+                      value={props.startAndEndDate}
                       onChange={(startAndEndDate: RangeStartAndEndDateTime) => {
                         props.onStartAndEndDateChange(startAndEndDate);
                       }}
+                      dataTestIdPrefix="dashboard-time-range"
+                      dropdownWidthInPx={320}
                       defaultRange={props.defaultTimeRange}
                       isOnDefaultRange={props.isOnDefaultTimeRange}
                       onDefaultRangeSelect={props.onDefaultTimeRangeSelect}
+                      showStepButtons={true}
                     />
 
                     {props.isTimeRangeZoomed && props.onResetTimeRangeZoom && (
@@ -809,9 +834,40 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                       </button>
                     )}
 
-                    {/* Auto-refresh and direct Edit action (view mode only) */}
+                    {/* Manual refresh, auto-refresh, and direct Edit action (view mode only) */}
                     {!isEditMode && (
                       <>
+                        {props.onRefreshClick && (
+                          <Tooltip text="Refresh now">
+                            <button
+                              type="button"
+                              onClick={props.onRefreshClick}
+                              disabled={Boolean(props.isRefreshing)}
+                              aria-label={translator.translateText(
+                                "Refresh now",
+                              )}
+                              data-testid={DASHBOARD_REFRESH_NOW_BUTTON_TEST_ID}
+                              className={`inline-flex items-center justify-center rounded-lg w-8 h-8 bg-gray-50 border border-gray-200/60 text-gray-600 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${getHandDrawnButtonStateClassName(
+                                {
+                                  isLocked: false,
+                                  isBusy: Boolean(props.isRefreshing),
+                                  hoverClassName:
+                                    "hover:bg-gray-100 hover:text-gray-900",
+                                },
+                              )}`}
+                            >
+                              <Icon
+                                icon={IconProp.Refresh}
+                                className={`w-3.5 h-3.5 ${
+                                  props.isRefreshing
+                                    ? "animate-spin text-indigo-600"
+                                    : ""
+                                }`}
+                              />
+                            </button>
+                          </Tooltip>
+                        )}
+
                         {/* Auto-refresh section */}
                         <AutoRefreshDropdown
                           autoRefreshInterval={props.autoRefreshInterval}
@@ -981,6 +1037,14 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                         icon={IconProp.Check}
                         buttonStyle={ButtonStyleType.PRIMARY}
                         buttonSize={ButtonSize.Small}
+                        /*
+                         * Keep the shortcut hint visible throughout edit mode so
+                         * Save Changes keeps a constant width when the first
+                         * edit flips Editing to Unsaved changes (#7403).
+                         */
+                        shortcutHint={historyShortcuts.save}
+                        isShortcutHintVisualOnly={true}
+                        ariaKeyShortcuts={historyShortcuts.saveAriaKeyShortcut}
                         onClick={props.onSaveClick}
                       />
                     </div>

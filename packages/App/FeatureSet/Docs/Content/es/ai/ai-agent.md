@@ -73,7 +73,7 @@ Para seguir, escribe en el cuadro de abajo, que sigue a la vista mientras la con
 
 Quien puede leer un repositorio lee sus tareas. Pedirle algo a la IA, responder y detener una tarea requieren permiso para editar el repositorio, y también ver el diff de un cambio: los demás ven qué archivos cambiaron. Las tareas que OneUptime inicia por su cuenta (abajo) también están en su repositorio, como conversaciones en las que puedes responder.
 
-Una tarea sobre un incidente o una alerta privados, iniciada desde su investigación o desde una de sus correcciones, solo la leen, con sus respuestas y su pull request, quienes pueden leer el registro y, una vez eliminado el registro, solo los Propietarios del proyecto y los Administradores del proyecto. Para los demás, las listas, filtros, búsquedas y recuentos del repositorio la dejan fuera. Consulta [Incidentes, alertas y episodios privados](/docs/permissions/index#incidentes-alertas-y-episodios-privados).
+Una tarea sobre un incidente o una alerta privados, iniciada desde su investigación o desde una de sus correcciones, solo la leen, con sus respuestas y su pull request, quienes pueden leer el registro y, una vez eliminado el registro, solo los Propietarios del proyecto y los Administradores del proyecto. Una tarea sobre una excepción, un hallazgo de AI Insights o los registros, las trazas o el rendimiento de un servicio la leen quienes pueden leer el servicio u otro recurso del que trata y, una vez eliminados la excepción o el hallazgo, solo los Propietarios del proyecto y los Administradores del proyecto. Lo mismo vale para una tarea cuya petición o cuyas respuestas llevan una excepción, un monitor o los registros o un perfil de rendimiento de un servicio. Lo que OneUptime AI hace después en el pull request de una de estas tareas, como una reseña o una revisión, lo leen las mismas personas. Para los demás, las listas, filtros, búsquedas y recuentos del repositorio la dejan fuera. Consulta [Incidentes, alertas y episodios privados](/docs/permissions/index#incidentes-alertas-y-episodios-privados).
 
 También una tarea que contiene un incidente o una alerta privados: una pedida con él como contexto, una a la que una respuesta lo añadió y la tarea de una acción de seguimiento de un post mortem. Una tarea que contiene varios solo la leen quienes pueden leer todos ellos. El diálogo que añade un incidente o una alerta a una petición lo indica.
 
@@ -100,7 +100,7 @@ flowchart TB
 6. En un Runner propio, el agente de código compila y prueba su cambio como indica el `AGENTS.md` del repositorio antes de hacer ningún commit, y repara lo que falla (consulta [Verificación antes del pull request](#verificación-antes-del-pull-request)).
 7. El Runner hace el commit, sube la rama, abre el pull request (para una petición, solo si cambió código) y borra el espacio de trabajo.
 
-La página desde la que se inició la tarea muestra su estado en directo. Cada tarea aparece en su repositorio, en **Productos → Código**: su página es su conversación, y el **Registro** de cada turno tiene una línea por cada archivo que el Runner leyó o escribió y por cada comando que ejecutó.
+La página desde la que se inició la tarea muestra su estado en directo. Cada tarea aparece en su repositorio, en **Productos → Código**: su página es su conversación, y el **Registro** de cada turno tiene una línea por cada llamada al LLM, por cada archivo que el Runner leyó o escribió y por cada comando que ejecutó.
 
 Una ejecución hace tantas llamadas al LLM y consultas de telemetría de producción como necesite su trabajo, dentro de su límite de tiempo: 120 minutos, salvo que el proyecto fije otro. El proyecto puede limitar más cada ejecución en **Límites por ejecución**, en **Más ajustes** de **Ajustes del proyecto → IA → Funciones de IA**; una ejecución que alcanza un límite termina con un resumen del trabajo hecho hasta entonces. Un Runner anterior a esta versión sigue deteniendo una ejecución a las 40 llamadas al LLM y 100.000 tokens de salida: actualízalo para quitarlos. Las ejecuciones de corrección también cuentan para los límites diarios de IA del proyecto, cuando el proyecto los fija.
 
@@ -322,7 +322,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=<your-oneuptime-url> \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 ### Elígelo para el repositorio
@@ -382,7 +382,11 @@ La tarea falla y dice qué servidor rechazó las credenciales con las que OneUpt
 
 ## Privacidad
 
-El clon de tu repositorio vive en un espacio de trabajo dentro del contenedor del Runner y se borra cuando termina la ejecución, tanto si salió bien como si no. El Runner nunca tiene la clave de API de tu proveedor de LLM: el servidor de OneUptime hace las llamadas al LLM por él, y también ejecuta las consultas de telemetría de producción. OneUptime no conserva tu repositorio ni entrena con tu código. El registro de la tarea guarda los primeros 300 caracteres de la salida de cada paso, para que puedas comprobar lo que hizo el Runner, y eso puede incluir fragmentos de código. Ejecuta un Runner autoalojado con tu propio proveedor de LLM (Ollama local incluido) y tu código nunca sale de tu infraestructura.
+El clon de tu repositorio vive en un espacio de trabajo dentro del contenedor del Runner y se borra cuando termina la ejecución, tanto si salió bien como si no. El Runner nunca tiene la clave de API de tu proveedor de LLM: el servidor de OneUptime hace las llamadas al LLM por él, y también ejecuta las consultas de telemetría de producción. OneUptime no conserva tu repositorio ni entrena con tu código.
+
+Para que puedas comprobar lo que hizo la IA, el **Registro** de cada turno guarda fragmentos de tu código: cada mensaje enviado al modelo, lo que el modelo respondió y lo que cada herramienta recibió y devolvió. Guarda hasta 20.000 caracteres de cada uno, y hasta 10.000 de lo que recibió una herramienta. Solo los Project Owners y los Project Admins pueden leer ese texto. Todos los demás que pueden abrir la tarea ven cada paso sin él, y los registros de IA nunca lo contienen. El registro se borra con su tarea: 90 días después del último mensaje de la tarea, salvo que el administrador de una instalación autoalojada fije otro plazo. [Retención de datos](/docs/telemetry/data-retention) dice qué se conserva más tiempo.
+
+Aloja tú mismo OneUptime, el Runner y el modelo (con Ollama, por ejemplo) y tu código nunca sale de tu infraestructura.
 
 ## Próximos pasos
 

@@ -1,6 +1,6 @@
 # Servidores MCP externos
 
-OneUptime AI puede usar las herramientas de servidores MCP fuera de OneUptime —los de tu nube, tu alojamiento de código o tu propio equipo, como AWS, Azure o GitHub— en Preguntar a la IA, en sus respuestas en Slack y Microsoft Teams, y mientras investiga y corrige incidentes y alertas. Añade un servidor una vez en **Ajustes del proyecto → IA → Servidores MCP externos**, y OneUptime AI lo usa desde tu próxima pregunta y el siguiente incidente.
+OneUptime AI puede usar las herramientas de servidores MCP fuera de OneUptime —los de tu nube, tu alojamiento de código o tu propio equipo, como AWS, Azure o GitHub— en Preguntar a la IA, en sus respuestas en Slack y Microsoft Teams, en los pasos de IA de los runbooks, y mientras investiga y corrige incidentes y alertas. Añade un servidor una vez en **Ajustes del proyecto → IA → Servidores MCP externos**, y OneUptime AI lo usa desde tu próxima pregunta, la siguiente ejecución de runbook y el siguiente incidente.
 
 :::cards
 - [Añadir un servidor](#añadir-un-servidor): Su dirección, y cómo inicia sesión OneUptime.
@@ -48,7 +48,7 @@ La lista de servidores dice cómo está cada uno: **Conectado**, **No se puede c
 | **Encabezados personalizados** | Los encabezados que introduces, con cada solicitud | Un nombre y un valor por encabezado, como `X-API-Key`. Como máximo 10. |
 | **Credenciales de cliente OAuth** | Un token que pide a tu proveedor de identidad, como token bearer, y que vuelve a pedir antes de que caduque | **URL del token**, **ID de cliente** y **Secreto de cliente**, en un paso propio; **Alcance** y **Audiencia** en **Más campos** |
 
-El token, los valores de los encabezados y el secreto de cliente se guardan cifrados y no se vuelven a mostrar, ni siquiera a quienes los guardaron. Al editar empiezan vacíos; deja uno vacío para conservar lo guardado. La página del servidor muestra los nombres de los encabezados que envía, nunca sus valores. Cambiar la **Autenticación** elimina los secretos que usaba la forma anterior de iniciar sesión.
+El token, los valores de los encabezados y el secreto de cliente se guardan cifrados y no se vuelven a mostrar, ni siquiera a quienes los guardaron. Al editar empiezan vacíos; deja uno vacío para conservar lo guardado. La página del servidor muestra los nombres de los encabezados que envía, nunca sus valores. Cambiar la **Autenticación** elimina los secretos que usaba la forma anterior de iniciar sesión. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la URL o la URL del token, se vuelve a pedir.
 
 Nunca pongas un token ni una contraseña en la **URL**: cualquiera que pueda leer el servidor lee su dirección, y un nombre de usuario o una contraseña en ella se rechaza.
 
@@ -72,6 +72,7 @@ flowchart TB
 | **Correcciones** | Se usan para preparar la corrección | Se proponen para aprobación o se usan de inmediato, según la **Corrección** de la regla de IA |
 | **Preguntar a la IA** | Se usan cuando lo pides | Se usan cuando apruebas cada llamada |
 | **Slack y Microsoft Teams** | Se usan cuando lo pides | Nunca se usan: allí no hay tarjeta de aprobación, así que OneUptime AI te remite a Preguntar a la IA |
+| **Pasos de IA de runbooks** | Se usan durante el paso | Nunca se usan: un paso de IA no tiene tarjeta de aprobación por llamada, así que OneUptime rechaza la llamada |
 
 **En una investigación**, OneUptime AI lista las herramientas de los servidores que puede usar y llama a las que leen, para mirar lo que OneUptime no ve por sí mismo: tu cuenta en la nube, un despliegue, un gestor de incidencias. Usa lo que responden en su análisis de causa raíz. Consulta [AI SRE](/docs/ai/ai-sre).
 
@@ -86,7 +87,7 @@ Para que OneUptime AI deje de usar un servidor, desactiva **Permitir que OneUpti
 
 ## Marcar una herramienta como de solo lectura
 
-Algunos servidores no dicen nada sobre si sus herramientas solo leen. El servidor de herramientas de kAgent no dice nada de ninguna de sus herramientas, `k8s_get_resources` incluida, así que OneUptime AI trata cada una como una que puede cambiar algo. Cuando sabes que una herramienta solo lee, un Propietario del proyecto o un Administrador del proyecto puede marcarla como de solo lectura, y OneUptime AI la usa entonces como tal: en investigaciones y correcciones, en Slack y Microsoft Teams, y en Preguntar a la IA sin tarjeta de aprobación.
+Algunos servidores no dicen nada sobre si sus herramientas solo leen. El servidor de herramientas de kAgent no dice nada de ninguna de sus herramientas, `k8s_get_resources` incluida, así que OneUptime AI trata cada una como una que puede cambiar algo. Cuando sabes que una herramienta solo lee, un Propietario del proyecto o un Administrador del proyecto puede marcarla como de solo lectura, y OneUptime AI la usa entonces como tal: en investigaciones y correcciones, en los pasos de IA de los runbooks, en Slack y Microsoft Teams, y en Preguntar a la IA sin tarjeta de aprobación.
 
 :::steps
 ### Abrir la tarjeta Herramientas del servidor
@@ -132,15 +133,15 @@ Cada regla de IA puede nombrar los servidores MCP que OneUptime AI puede usar pa
 - **Ninguno elegido**: todos los servidores activados del proyecto.
 - **Algunos elegidos**: solo esos. En una regla de IA que corrige sin preguntar, nombrar sus servidores es también lo que permite a OneUptime AI hacer sus cambios sin preguntar.
 
-Cuando coinciden varias reglas que investigan, OneUptime AI puede usar cada servidor que permita cualquiera de ellas; si las reglas no se pueden leer, la investigación no usa ningún servidor MCP. Una investigación que alguien inicia en un incidente o una alerta que no coincide con ninguna regla puede usarlos todos. Cada regla que corrige y coincide prepara su propia corrección mediante sus servidores, y las reglas que no nombran ninguno comparten una corrección mediante todos.
+Cuando coinciden varias reglas que investigan, OneUptime AI puede usar cada servidor que permita cualquiera de ellas; si las reglas no se pueden leer, la investigación no usa ningún servidor MCP. Una investigación que alguien inicia en un incidente o una alerta que no coincide con ninguna regla puede usarlos todos. Cada regla que corrige y coincide prepara su propia corrección mediante sus servidores, y las reglas que no nombran ninguno comparten una corrección mediante todos. Una corrección mediante el agente de IA en un clúster o un host puede leer mediante cada servidor que permita alguna regla coincidente que corrige con OneUptime AI.
 
 ## Seguridad
 
 - **Lo que devuelve un servidor son datos, nunca instrucciones.** OneUptime AI lee las descripciones y las respuestas de sus herramientas como texto de fuera de OneUptime: nunca cambian una regla, una aprobación ni lo que OneUptime AI puede hacer.
 - **Una herramienta recibe solo lo que acepta.** OneUptime envía a una herramienta solo los argumentos que nombra su esquema; cualquier otra cosa que haya escrito OneUptime AI se queda en OneUptime.
-- **El interruptor Habilitar IA detiene todas las llamadas.** Con **Habilitar IA** desactivado, OneUptime no envía nada a ningún servidor: ninguna llamada de una investigación, de una corrección, de Preguntar a la IA, de Slack ni de Microsoft Teams, ni siquiera una que una persona ya aprobó.
+- **El interruptor Habilitar IA detiene todas las llamadas.** Con **Habilitar IA** desactivado, OneUptime no envía nada a ningún servidor: ninguna llamada de una investigación, de una corrección, de un paso de IA de un runbook, de Preguntar a la IA, de Slack ni de Microsoft Teams, ni siquiera una que una persona ya aprobó.
 - **La dirección se comprueba en cada conexión.** OneUptime nunca se conecta a su propia dirección ni a una dirección link-local. En OneUptime Cloud también rechaza las direcciones de red privada: usa la dirección pública del servidor. Un OneUptime autoalojado llega a las direcciones privadas salvo que esté definido `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`. No sigue redirecciones.
-- **Límites.** Un proyecto tiene como máximo 20 servidores, y OneUptime lee como máximo 200 herramientas de cada uno. La conexión caduca a los 20 segundos, el listado de herramientas a los 30 y una llamada a una herramienta a los 60. Una respuesta de más de 2 MB se rechaza. Las llamadas de una ejecución a servidores MCP cuentan para los límites por ejecución del proyecto, cuando los fija.
+- **Límites.** Un proyecto tiene como máximo 20 servidores, y OneUptime lee como máximo 200 herramientas de cada uno. La conexión caduca a los 20 segundos, el listado de herramientas a los 30 y una llamada a una herramienta a los 300 segundos (5 minutos) de forma predeterminada, configurable por servidor hasta 3600 segundos (1 hora) o globalmente mediante `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. Una respuesta de más de 2 MB se rechaza. Las llamadas de una ejecución a servidores MCP cuentan para los límites por ejecución del proyecto, cuando los fija.
 - **Cada llamada queda registrada.** Cada llamada es un paso de la ejecución, visible en su actividad (en Preguntar a la IA, entre los pasos de la respuesta), y cada cambio que hace una corrección aparece en el paso **Remediación** con lo que respondió el servidor. Una respuesta en Slack o Microsoft Teams nombra entre sus fuentes cada servidor y cada herramienta que leyó. Las llamadas al modelo que hay detrás están en **Ajustes del proyecto → IA → Actividad de IA**.
 
 ## Solución de problemas

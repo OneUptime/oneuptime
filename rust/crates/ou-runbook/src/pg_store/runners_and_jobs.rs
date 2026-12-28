@@ -1,0 +1,1161 @@
+use super::*;
+
+/// A step's id as its jobs keep it: their column takes 100 characters.
+fn stored_step_id(step_id: &str) -> String {
+    step_id.chars().take(100).collect()
+}
+
+impl PgRunbookStore {
+    // ========================================================================
+    // Runner (`"Runner"`)
+    // ========================================================================
+
+    /// Reads a non-deleted `Runner` row by ID.
+    pub async fn get_runner(
+        &self,
+        runner_id: Uuid,
+    ) -> Result<Option<RegisteredRunner>, PgRunbookStoreError> {
+        let row = sqlx::query(
+            r#"
+            SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
+                   r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
+                   r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
+                   r."connectionStatus", r."lastAlive"
+            FROM "Runner" r
+            WHERE r."_id" = $1 AND r."deletedAt" IS NULL
+            "#,
+        )
+        .bind(runner_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(self.row_to_runner(&row)?))
+    }
+
+    /// Resolves which Runner may execute a runbook step following Node's
+    /// `decideRunnerByDefaultOrder` (`packages/Common/Types/Runner/RunnerChoice.ts`):
+    /// picked project Runner -> project default Runner -> Global Runner (only when the
+    /// step type permits it, `Project.useGlobalRunners` is true, and a global Runner
+    /// that can run runbooks exists). Picking a Global Runner UUID resolves through the
+    /// Global Runner path (never `Custom(rid)`), enforcing Bash/SSH/Kubernetes refusal,
+    /// `Project.useGlobalRunners`, global timeout clamping, and global concurrency caps (`A4-T6-09`).
+    pub async fn resolve_step_runner(
+        &self,
+        project_id: Uuid,
+        step_type: RunbookStepType,
+        chosen_runner_id: Option<Uuid>,
+    ) -> Result<StepRunnerResolution, PgRunbookStoreError> {
+        self.resolve_step_runner_choice(project_id, step_type, chosen_runner_id, false)
+            .await
+    }
+
+    /// Resolves which Runner may execute a runbook step, honoring explicit `"global"` choice
+    /// (`picked_global_choice == true`) as well as Global Runner UUIDs (`A4-T6-09`).
+    pub async fn resolve_step_runner_choice(
+        &self,
+        project_id: Uuid,
+        step_type: RunbookStepType,
+        chosen_runner_id: Option<Uuid>,
+        picked_global_choice: bool,
+    ) -> Result<StepRunnerResolution, PgRunbookStoreError> {
+        let refused = |why: RunnerChoiceRefusal<'_>| {
+            Ok(StepRunnerResolution::Refused(why.describe(step_type)))
+        };
+        let mut picks_global = picked_global_choice;
+        if let Some(rid) = chosen_runner_id {
+            let row: Option<(bool,)> = sqlx::query_as(
+                r#"
+                SELECT COALESCE("isGlobalRunner", FALSE)
+                FROM "Runner"
+                WHERE "_id" = $1
+                  AND "deletedAt" IS NULL
+                  AND ("projectId" = $2 OR "isGlobalRunner" = TRUE)
+                LIMIT 1
+                "#,
+            )
+            .bind(rid)
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some((is_global_runner,)) = row else {
+                return refused(RunnerChoiceRefusal::RunnerNotFound);
+            };
+            if !is_global_runner {
+                return Ok(StepRunnerResolution::Custom(rid));
+            }
+            // Picking a Global Runner UUID routes through the Global Runner policy checks below
+            // (skipping project default, refusing Bash/SSH/Kubernetes, enforcing useGlobalRunners,
+            // and returning `StepRunnerResolution::Global` so global caps & timeouts apply).
+            picks_global = true;
+        }
+
+        if !picks_global {
+            // Check project default Runner (`Runner.isProjectDefault = TRUE`).
+            let project_default: Option<Uuid> = sqlx::query_scalar(
+                r#"
+                SELECT "_id" FROM "Runner"
+                WHERE "projectId" = $1
+                  AND "isProjectDefault" = TRUE
+                  AND "deletedAt" IS NULL
+                ORDER BY "createdAt" ASC
+                LIMIT 1
+                "#,
+            )
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(default_id) = project_default {
+                return Ok(StepRunnerResolution::Custom(default_id));
+            }
+        }
+
+        if !step_type.is_global_runner_allowed() {
+            return refused(RunnerChoiceRefusal::NeedsOwnRunner { picks_global });
+        }
+
+        let uses_global: bool = sqlx::query_scalar(
+            r#"
+            SELECT COALESCE("useGlobalRunners", TRUE)
+            FROM "Project"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(true);
+        if !uses_global {
+            return refused(RunnerChoiceRefusal::GlobalRunnersOff { picks_global });
+        }
+
+        let has_global: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM "Runner"
+                WHERE "isGlobalRunner" = TRUE
+                  AND "canRunRunbooks" = TRUE
+                  AND "deletedAt" IS NULL
+            )
+            "#,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if !has_global {
+            return refused(RunnerChoiceRefusal::NoGlobalRunner { picks_global });
+        }
+
+        Ok(StepRunnerResolution::Global)
+    }
+
+    pub(super) fn row_to_runner(
+        &self,
+        row: &sqlx::postgres::PgRow,
+    ) -> Result<RegisteredRunner, PgRunbookStoreError> {
+        let host_info: Value = row
+            .try_get::<Option<Value>, _>("hostInfo")?
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let cluster_identifier = host_info
+            .pointer("/kubernetes/clusterIdentifier")
+            .or_else(|| host_info.get("clusterIdentifier"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let name: String = row.try_get("name")?;
+        // By its name or by what it reports, never because a cluster is bound to it: that says
+        // nothing of where it runs.
+        let is_kubernetes_agent = host_info
+            .get("isKubernetesAgentMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || is_kubernetes_agent_runner_row(Some(&name), Some(&host_info));
+        let conn_status_raw: Option<String> = row.try_get("connectionStatus")?;
+        let raw_key: String = row.try_get("key")?;
+        let key = self
+            .decrypt_secret_column(Some(raw_key.clone()))
+            .unwrap_or(raw_key);
+
+        Ok(RegisteredRunner {
+            id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            key,
+            is_global_runner: row.try_get("isGlobalRunner")?,
+            is_kubernetes_agent,
+            cluster_identifier,
+            capabilities: RunnerCapabilitySet {
+                can_run_runbooks: row.try_get("canRunRunbooks")?,
+                can_run_code_fix_tasks: row.try_get("canRunCodeFixes")?,
+                can_run_ai_commands: row.try_get("canRunAiCommands")?,
+            },
+            version: row.try_get("agentVersion")?,
+            host_info,
+            takes_code_fixes: row.try_get("takesCodeFixes")?,
+            connection_status: connection_status_from_str(conn_status_raw.as_deref()),
+            last_alive: row.try_get("lastAlive")?,
+        })
+    }
+
+    /// Writes a `Runner` row as it is given, and binds the cluster of a Kubernetes agent's to it.
+    /// Tests start from such rows: a Runner that registers goes through
+    /// [`Self::register_in_cluster_runner`], which asks what it may be given.
+    pub async fn upsert_runner(
+        &self,
+        runner: &RegisteredRunner,
+    ) -> Result<(), PgRunbookStoreError> {
+        let name = if let Some(ref cluster) = runner.cluster_identifier {
+            format!("k8s-runner-{cluster}")
+        } else if runner.is_global_runner {
+            "global-runner".to_string()
+        } else {
+            "runner".to_string()
+        };
+        let short_name: String = name.chars().take(100).collect();
+        let slug = slug_for(&short_name, runner.id);
+        let mut host_info = runner.host_info.clone();
+        if let Some(obj) = host_info.as_object_mut() {
+            if runner.is_kubernetes_agent {
+                obj.insert("isKubernetesAgentMode".to_string(), Value::Bool(true));
+            }
+            if let Some(ref cluster) = runner.cluster_identifier {
+                obj.insert(
+                    "clusterIdentifier".to_string(),
+                    Value::String(cluster.clone()),
+                );
+            }
+        }
+        let agent_version: Option<String> = runner
+            .version
+            .as_deref()
+            .map(|v| v.chars().take(30).collect());
+        let stored_key = if runner.key.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
+            runner.key.clone()
+        } else {
+            self.encrypt_secret_column(&runner.key)
+        };
+
+        sqlx::query(
+            r#"
+            INSERT INTO "Runner" (
+                "_id", "createdAt", "updatedAt", "version", "projectId",
+                "name", "slug", "key", "agentVersion", "lastAlive",
+                "connectionStatus", "hostInfo", "canRunRunbooks",
+                "canRunAiCommands", "isGlobalRunner", "takesCodeFixes",
+                "canRunCodeFixes", "createdByActorType"
+            )
+            VALUES (
+                $1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $11, $12, $13, $14, 'System'
+            )
+            ON CONFLICT ("_id") DO UPDATE SET
+                "updatedAt" = NOW(),
+                "version" = "Runner"."version" + 1,
+                "key" = EXCLUDED."key",
+                "agentVersion" = COALESCE(EXCLUDED."agentVersion", "Runner"."agentVersion"),
+                "lastAlive" = COALESCE(EXCLUDED."lastAlive", "Runner"."lastAlive"),
+                "connectionStatus" = EXCLUDED."connectionStatus",
+                "hostInfo" = EXCLUDED."hostInfo",
+                "canRunRunbooks" = EXCLUDED."canRunRunbooks",
+                "canRunAiCommands" = EXCLUDED."canRunAiCommands",
+                "isGlobalRunner" = EXCLUDED."isGlobalRunner",
+                "takesCodeFixes" = EXCLUDED."takesCodeFixes",
+                "canRunCodeFixes" = EXCLUDED."canRunCodeFixes"
+            "#,
+        )
+        .bind(runner.id)
+        .bind(runner.project_id)
+        .bind(&short_name)
+        .bind(&slug)
+        .bind(&stored_key)
+        .bind(agent_version.as_deref())
+        .bind(runner.last_alive)
+        .bind(connection_status_to_str(runner.connection_status))
+        .bind(&host_info)
+        .bind(runner.capabilities.can_run_runbooks)
+        .bind(runner.capabilities.can_run_ai_commands)
+        .bind(runner.is_global_runner)
+        .bind(runner.takes_code_fixes)
+        .bind(runner.capabilities.can_run_code_fix_tasks)
+        .execute(&self.pool)
+        .await?;
+
+        if runner.is_kubernetes_agent {
+            if let (Some(project_id), Some(cluster_identifier)) =
+                (runner.project_id, runner.cluster_identifier.as_deref())
+            {
+                let cluster_id = self
+                    .ensure_kubernetes_cluster(project_id, cluster_identifier)
+                    .await?;
+                sqlx::query(
+                    r#"
+                    UPDATE "KubernetesCluster"
+                    SET "aiAccessRunnerId" = $2,
+                        "aiAccessRunnerBoundAt" = COALESCE("aiAccessRunnerBoundAt", NOW()),
+                        "updatedAt" = NOW()
+                    WHERE "_id" = $1
+                    "#,
+                )
+                .bind(cluster_id)
+                .bind(runner.id)
+                .execute(&self.pool)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether AI works in a code repository of the project `project_id` on its Runner
+    /// `runner_id`.
+    pub(crate) async fn does_runner_work_in_a_repository(
+        &self,
+        project_id: Uuid,
+        runner_id: Uuid,
+    ) -> Result<bool, PgRunbookStoreError> {
+        Ok(does_runner_work_in_a_repository(&self.pool, project_id, runner_id).await?)
+    }
+
+    /// Updates a `Runner`'s live heartbeat fields in PostgreSQL. `markedOfflineAt` is not one of
+    /// them: only the job `Runner:UpdateLiveStatus` writes it, which reads from it that a Runner
+    /// is back and that its owners were told it was away. `takes_code_fixes` is kept as the
+    /// Runner said it, `None` where it said nothing.
+    pub async fn record_runner_heartbeat(
+        &self,
+        runner_id: Uuid,
+        now: DateTime<Utc>,
+        version: Option<&str>,
+        host_info: Option<&Value>,
+        takes_code_fixes: Option<bool>,
+    ) -> Result<(), PgRunbookStoreError> {
+        let short_ver: Option<String> = version.map(|v| v.chars().take(30).collect());
+        sqlx::query(
+            r#"
+            UPDATE "Runner"
+            SET "lastAlive" = $2,
+                "connectionStatus" = 'connected',
+                "agentVersion" = COALESCE($3, "agentVersion"),
+                "hostInfo" = COALESCE($4, "hostInfo"),
+                "takesCodeFixes" = $5,
+                "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(runner_id)
+        .bind(now)
+        .bind(short_ver.as_deref())
+        .bind(host_info)
+        .bind(takes_code_fixes)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Marks a `Runner` that signed off as disconnected (`RunnerService.markDisconnected`): that
+    /// alone, so that `Runner:UpdateLiveStatus` tells its owners when it stays away.
+    pub async fn mark_runner_disconnected(
+        &self,
+        runner_id: Uuid,
+    ) -> Result<(), PgRunbookStoreError> {
+        sqlx::query(
+            r#"
+            UPDATE "Runner"
+            SET "connectionStatus" = 'disconnected',
+                "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(runner_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The row of the project's cluster `cluster_identifier`, if there is one. Telemetry, a
+    /// chart and a person do not write its case alike.
+    async fn find_kubernetes_cluster(
+        &self,
+        project_id: Uuid,
+        cluster_identifier: &str,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"
+            SELECT "_id"
+            FROM "KubernetesCluster"
+            WHERE "projectId" = $1 AND LOWER("clusterIdentifier") = LOWER($2)
+              AND "deletedAt" IS NULL
+            ORDER BY "clusterIdentifier" = $2 DESC, "createdAt"
+            LIMIT 1
+            "#,
+        )
+        .bind(project_id)
+        .bind(cluster_identifier)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Finds or creates a `"KubernetesCluster"` row for `(project_id, cluster_identifier)`
+    /// (`KubernetesClusterService.findOrCreateByClusterIdentifier`).
+    ///
+    /// Its AI agent or its Runner names it, which is no sign of its telemetry agent: a new
+    /// cluster is neither connected nor seen until its telemetry arrives.
+    pub async fn ensure_kubernetes_cluster(
+        &self,
+        project_id: Uuid,
+        cluster_identifier: &str,
+    ) -> Result<Uuid, PgRunbookStoreError> {
+        if let Some(existing) = self
+            .find_kubernetes_cluster(project_id, cluster_identifier)
+            .await?
+        {
+            return Ok(existing);
+        }
+
+        let id = Uuid::new_v4();
+        let short_name: String = cluster_identifier.chars().take(100).collect();
+        let slug = slug_for(&short_name, id);
+        let mut transaction = self.pool.begin().await?;
+        let made = sqlx::query(
+            r#"
+            INSERT INTO "KubernetesCluster" (
+                "_id", "createdAt", "updatedAt", "version", "projectId",
+                "name", "slug", "clusterIdentifier", "createdByActorType"
+            )
+            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'System')
+            ON CONFLICT ("projectId", "clusterIdentifier") DO NOTHING
+            "#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(&short_name)
+        .bind(&slug)
+        .bind(&short_name)
+        .execute(&mut *transaction)
+        .await?;
+        let record = id.to_string();
+        if made.rows_affected() > 0 {
+            queue_rules_of_discovered_resource(
+                &mut transaction,
+                "KubernetesCluster",
+                &project_id.to_string(),
+                &record,
+            )
+            .await?;
+        }
+        transaction.commit().await?;
+        if made.rows_affected() == 0 {
+            // Another request made it meanwhile.
+            let theirs = self
+                .find_kubernetes_cluster(project_id, &short_name)
+                .await?;
+            return theirs.ok_or(PgRunbookStoreError::Database(sqlx::Error::RowNotFound));
+        }
+        // Its feed says how it came, as `KubernetesClusterService` wrote it when an agent's
+        // registration made one, and its project's label and owner rules are applied
+        // (`onCreateSuccess`).
+        write_discovered_line_in(&self.pool, "KubernetesCluster", &record).await;
+        apply_rules_to_discovered_resource(
+            &self.pool,
+            "KubernetesCluster",
+            &project_id.to_string(),
+            &record,
+        )
+        .await;
+        Ok(id)
+    }
+
+    // ========================================================================
+    // RunnerJob (`"RunnerJob"`)
+    // ========================================================================
+
+    /// Reads a `RunnerJob` and its `assignedAgentId` from PostgreSQL.
+    pub async fn get_job(
+        &self,
+        job_id: Uuid,
+    ) -> Result<Option<(RunnerJob, Option<Uuid>)>, PgRunbookStoreError> {
+        let row = sqlx::query(
+            r#"
+            SELECT j."_id", j."createdAt", j."projectId", j."runbookExecutionId",
+                   j."stepId", j."assignedAgentId", j."status", j."script",
+                   j."timeoutInMs", j."output", j."exitCode", j."errorMessage",
+                   j."claimedAt", j."leaseExpiresAt", j."stepType", j."targetAgentId",
+                   j."payload", j."origin", j."targetKubernetesAiAgentId",
+                   j."targetResourceAiAgentId", j."runsOnGlobalRunner",
+                   kc."clusterIdentifier" AS "clusterIdentifier",
+                   ra."resourceIdentifier" AS "resourceIdentifier"
+            FROM "RunnerJob" j
+            LEFT JOIN "KubernetesCluster" kc ON kc."_id" = j."kubernetesClusterId"
+            LEFT JOIN "ResourceAiAgent" ra ON ra."_id" = j."targetResourceAiAgentId"
+            WHERE j."_id" = $1 AND j."deletedAt" IS NULL
+            "#,
+        )
+        .bind(job_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let assigned: Option<Uuid> = row.try_get("assignedAgentId")?;
+        let job = self.hydrate_job_from_row(&row).await?;
+        Ok(Some((job, assigned)))
+    }
+
+    /// The newest job a step of a run sent, if it sent one.
+    pub async fn latest_step_job(
+        &self,
+        execution_id: Uuid,
+        step_id: &str,
+    ) -> Result<Option<RunnerJob>, PgRunbookStoreError> {
+        let job_id: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT "_id"
+            FROM "RunnerJob"
+            WHERE "runbookExecutionId" = $1 AND "stepId" = $2 AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC, "_id" DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(execution_id)
+        .bind(stored_step_id(step_id))
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(job_id) = job_id else {
+            return Ok(None);
+        };
+        Ok(self.get_job(job_id).await?.map(|(job, _holder)| job))
+    }
+
+    pub(super) async fn hydrate_job_from_row(
+        &self,
+        row: &sqlx::postgres::PgRow,
+    ) -> Result<RunnerJob, PgRunbookStoreError> {
+        let status_raw: String = row.try_get("status")?;
+        let status = job_status_from_str(&status_raw);
+        let step_type_raw: String = row.try_get("stepType")?;
+        let origin_raw: String = row.try_get("origin")?;
+        let timeout_i32: i32 = row.try_get("timeoutInMs")?;
+        let output: Option<String> = row.try_get("output")?;
+        let exit_code: Option<i32> = row.try_get("exitCode")?;
+        let error_message: Option<String> = row.try_get("errorMessage")?;
+        let payload: Value = row
+            .try_get::<Option<Value>, _>("payload")?
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let runbook_execution_id: Option<Uuid> = row.try_get("runbookExecutionId")?;
+        let step_id: String = row.try_get("stepId")?;
+
+        let result = if status.is_terminal()
+            || output.is_some()
+            || exit_code.is_some()
+            || error_message.is_some()
+        {
+            Some(RunnerJobResult {
+                success: status == RunnerJobStatus::Completed,
+                output: output.unwrap_or_default(),
+                structured_output: None,
+                exit_code,
+                error_message,
+            })
+        } else {
+            None
+        };
+
+        let mut cluster_identifier: Option<String> = row.try_get("clusterIdentifier")?;
+        if cluster_identifier.is_none() {
+            cluster_identifier = payload
+                .get("clusterIdentifier")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+        }
+        let mut resource_identifier: Option<String> = row.try_get("resourceIdentifier")?;
+        if resource_identifier.is_none() {
+            resource_identifier = payload
+                .get("resourceIdentifier")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+        }
+
+        // Hydrate inputs and trigger from parent execution if present.
+        let mut inputs = Value::Object(Map::new());
+        let mut trigger = None;
+        if let Some(exec_id) = runbook_execution_id {
+            if let Some(exec) = self.get_execution(exec_id).await? {
+                inputs = Value::Object(exec.inputs);
+                trigger = exec.trigger_type.map(String::from);
+            }
+        }
+
+        Ok(RunnerJob {
+            job_id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            runbook_execution_id,
+            runner_id: row.try_get("targetAgentId")?,
+            kubernetes_ai_agent_id: row.try_get("targetKubernetesAiAgentId")?,
+            resource_ai_agent_id: row.try_get("targetResourceAiAgentId")?,
+            cluster_identifier,
+            resource_identifier,
+            origin: job_origin_from_str(&origin_raw),
+            step_id,
+            step_type: step_type_from_str(&step_type_raw),
+            status,
+            script: row.try_get("script")?,
+            payload,
+            inputs,
+            trigger,
+            timeout_in_ms: u64::try_from(timeout_i32.max(1)).unwrap_or(30_000),
+            created_at: row.try_get("createdAt")?,
+            claimed_at: row.try_get("claimedAt")?,
+            lease_expires_at: row.try_get("leaseExpiresAt")?,
+            resolved_secret_values: Vec::new(),
+            result,
+        })
+    }
+
+    /// Inserts a newly created `RunnerJob` in PostgreSQL without modifying any existing row
+    /// (`ON CONFLICT ("_id") DO NOTHING`, `A4-T6-03`). Returns `true` when the row was inserted.
+    pub async fn insert_job_if_new(
+        &self,
+        job: &RunnerJob,
+        assigned_agent_id: Option<Uuid>,
+        claim_deadline_at: Option<DateTime<Utc>>,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let cluster_uuid = match job.cluster_identifier.as_deref() {
+            Some(cid) if !cid.is_empty() => {
+                Some(self.ensure_kubernetes_cluster(job.project_id, cid).await?)
+            }
+            _ => None,
+        };
+        let deadline = claim_deadline_at.unwrap_or_else(|| {
+            job.created_at + ChronoDuration::milliseconds(DEFAULT_CLAIM_TIMEOUT_MS as i64)
+        });
+        let timeout_i32 = i32::try_from(job.timeout_in_ms).unwrap_or(30_000);
+        let runs_on_global = job.runner_id.is_none()
+            && job.kubernetes_ai_agent_id.is_none()
+            && job.resource_ai_agent_id.is_none()
+            && job.step_type.is_global_runner_allowed();
+        let output = job.result.as_ref().map(|r| r.output.as_str());
+        let exit_code = job.result.as_ref().and_then(|r| r.exit_code);
+        let error_message = job.result.as_ref().and_then(|r| r.error_message.as_deref());
+        let completed_at = if job.status.is_terminal() {
+            Some(Utc::now())
+        } else {
+            None
+        };
+
+        let res = sqlx::query(
+            r#"
+            INSERT INTO "RunnerJob" (
+                "_id", "createdAt", "updatedAt", "version", "projectId",
+                "runbookExecutionId", "stepId", "assignedAgentId", "status",
+                "script", "timeoutInMs", "output", "exitCode", "errorMessage",
+                "claimDeadlineAt", "claimedAt", "leaseExpiresAt", "completedAt",
+                "stepType", "targetAgentId", "payload", "origin",
+                "kubernetesClusterId", "targetKubernetesAiAgentId",
+                "targetResourceAiAgentId", "runsOnGlobalRunner", "createdByActorType"
+            )
+            VALUES (
+                $1, $2, NOW(), 1, $3, $4, $5, $6, $7, $8,
+                $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+                $19, $20, $21, $22, $23, $24, 'System'
+            )
+            ON CONFLICT ("_id") DO NOTHING
+            "#,
+        )
+        .bind(job.job_id)
+        .bind(job.created_at)
+        .bind(job.project_id)
+        .bind(job.runbook_execution_id)
+        .bind(stored_step_id(&job.step_id))
+        .bind(assigned_agent_id)
+        .bind(job_status_to_str(job.status))
+        .bind(&job.script)
+        .bind(timeout_i32)
+        .bind(output)
+        .bind(exit_code)
+        .bind(error_message)
+        .bind(deadline)
+        .bind(job.claimed_at)
+        .bind(job.lease_expires_at)
+        .bind(completed_at)
+        .bind(job.step_type.name())
+        .bind(job.runner_id)
+        .bind(&job.payload)
+        .bind(job_origin_to_str(job.origin))
+        .bind(cluster_uuid)
+        .bind(job.kubernetes_ai_agent_id)
+        .bind(job.resource_ai_agent_id)
+        .bind(runs_on_global)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Transitions a `RunnerJob` to `TimedOut` ONLY if its current PostgreSQL status is in
+    /// `allowed_source_statuses` (strict source-state guard preventing a stale worker from
+    /// timing out a freshly claimed or completed job, `A4-T6-03`).
+    pub async fn timeout_job_from_status(
+        &self,
+        job_id: Uuid,
+        allowed_source_statuses: &[RunnerJobStatus],
+        error_message: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let allowed: Vec<&str> = allowed_source_statuses
+            .iter()
+            .copied()
+            .map(job_status_to_str)
+            .collect();
+        let res = sqlx::query(
+            r#"
+            UPDATE "RunnerJob"
+            SET "status" = 'TimedOut',
+                "errorMessage" = $2,
+                "completedAt" = $3,
+                "updatedAt" = $3,
+                "version" = "version" + 1
+            WHERE "_id" = $1
+              AND "status" = ANY($4)
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(job_id)
+        .bind(error_message)
+        .bind(now)
+        .bind(&allowed)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Inserts or updates a `RunnerJob` in PostgreSQL, never regressing a `Claimed`/`Running`
+    /// job back to `Pending` or wiping an active lease (`A4-T6-03`).
+    pub async fn upsert_job(
+        &self,
+        job: &RunnerJob,
+        assigned_agent_id: Option<Uuid>,
+        claim_deadline_at: Option<DateTime<Utc>>,
+    ) -> Result<(), PgRunbookStoreError> {
+        let cluster_uuid = match job.cluster_identifier.as_deref() {
+            Some(cid) if !cid.is_empty() => {
+                Some(self.ensure_kubernetes_cluster(job.project_id, cid).await?)
+            }
+            _ => None,
+        };
+        let deadline = claim_deadline_at.unwrap_or_else(|| {
+            job.created_at + ChronoDuration::milliseconds(DEFAULT_CLAIM_TIMEOUT_MS as i64)
+        });
+        let timeout_i32 = i32::try_from(job.timeout_in_ms).unwrap_or(30_000);
+        let runs_on_global = job.runner_id.is_none()
+            && job.kubernetes_ai_agent_id.is_none()
+            && job.resource_ai_agent_id.is_none()
+            && job.step_type.is_global_runner_allowed();
+        let output = job.result.as_ref().map(|r| r.output.as_str());
+        let exit_code = job.result.as_ref().and_then(|r| r.exit_code);
+        let error_message = job.result.as_ref().and_then(|r| r.error_message.as_deref());
+        let completed_at = if job.status.is_terminal() {
+            Some(Utc::now())
+        } else {
+            None
+        };
+
+        sqlx::query(
+            r#"
+            INSERT INTO "RunnerJob" (
+                "_id", "createdAt", "updatedAt", "version", "projectId",
+                "runbookExecutionId", "stepId", "assignedAgentId", "status",
+                "script", "timeoutInMs", "output", "exitCode", "errorMessage",
+                "claimDeadlineAt", "claimedAt", "leaseExpiresAt", "completedAt",
+                "stepType", "targetAgentId", "payload", "origin",
+                "kubernetesClusterId", "targetKubernetesAiAgentId",
+                "targetResourceAiAgentId", "runsOnGlobalRunner", "createdByActorType"
+            )
+            VALUES (
+                $1, $2, NOW(), 1, $3, $4, $5, $6, $7, $8,
+                $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+                $19, $20, $21, $22, $23, $24, 'System'
+            )
+            ON CONFLICT ("_id") DO UPDATE SET
+                "updatedAt" = NOW(),
+                "version" = "RunnerJob"."version" + 1,
+                "assignedAgentId" = COALESCE(EXCLUDED."assignedAgentId", "RunnerJob"."assignedAgentId"),
+                "status" = EXCLUDED."status",
+                "output" = COALESCE(EXCLUDED."output", "RunnerJob"."output"),
+                "exitCode" = COALESCE(EXCLUDED."exitCode", "RunnerJob"."exitCode"),
+                "errorMessage" = COALESCE(EXCLUDED."errorMessage", "RunnerJob"."errorMessage"),
+                "claimedAt" = COALESCE(EXCLUDED."claimedAt", "RunnerJob"."claimedAt"),
+                "leaseExpiresAt" = COALESCE(EXCLUDED."leaseExpiresAt", "RunnerJob"."leaseExpiresAt"),
+                "completedAt" = COALESCE(EXCLUDED."completedAt", "RunnerJob"."completedAt")
+            WHERE "RunnerJob"."status" NOT IN ('Succeeded', 'Completed', 'Failed', 'Cancelled', 'TimedOut')
+              AND NOT (EXCLUDED."status" = 'Pending' AND "RunnerJob"."status" IN ('Claimed', 'Running'))
+              AND NOT (EXCLUDED."status" = 'Claimed' AND "RunnerJob"."status" = 'Running')
+            "#,
+        )
+        .bind(job.job_id)
+        .bind(job.created_at)
+        .bind(job.project_id)
+        .bind(job.runbook_execution_id)
+        .bind(stored_step_id(&job.step_id))
+        .bind(assigned_agent_id)
+        .bind(job_status_to_str(job.status))
+        .bind(&job.script)
+        .bind(timeout_i32)
+        .bind(output)
+        .bind(exit_code)
+        .bind(error_message)
+        .bind(deadline)
+        .bind(job.claimed_at)
+        .bind(job.lease_expires_at)
+        .bind(completed_at)
+        .bind(job.step_type.name())
+        .bind(job.runner_id)
+        .bind(&job.payload)
+        .bind(job_origin_to_str(job.origin))
+        .bind(cluster_uuid)
+        .bind(job.kubernetes_ai_agent_id)
+        .bind(job.resource_ai_agent_id)
+        .bind(runs_on_global)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Atomically claims the next eligible `Pending` `RunnerJob` using PostgreSQL
+    /// `FOR UPDATE SKIP LOCKED`, enforcing `claimDeadlineAt > now` and project scoping,
+    /// and setting `status = 'Claimed'`, `assignedAgentId`, `claimedAt`, and `leaseExpiresAt`.
+    pub async fn claim_next_runner_job(
+        &self,
+        runner_id: Uuid,
+        project_id: Option<Uuid>,
+        is_global_runner: bool,
+        allowed_origins: &[RunnerJobOrigin],
+        allowed_step_types: &[RunbookStepType],
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunnerJob>, PgRunbookStoreError> {
+        let origins: Vec<&str> = allowed_origins
+            .iter()
+            .copied()
+            .map(job_origin_to_str)
+            .collect();
+        let step_types: Vec<&str> = allowed_step_types
+            .iter()
+            .copied()
+            .map(RunbookStepType::name)
+            .collect();
+        let lease_expires_at = now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64);
+
+        let claimed_id: Option<Uuid> = if is_global_runner {
+            // Node's `claimNextGlobalJob`: never a job of a project that has turned global
+            // Runners off, read on this claim, and never more than
+            // `MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT` of one project's jobs at once. One global
+            // claim at a time, under a transaction's advisory lock, so two claims made at the
+            // same moment cannot both read room in one project's count.
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(GLOBAL_RUNNER_CLAIM_LOCK_KEY)
+                .execute(&mut *tx)
+                .await?;
+            let claimed: Option<Uuid> = sqlx::query_scalar(
+                r#"
+                WITH next_job AS (
+                    SELECT j."_id"
+                    FROM "RunnerJob" j
+                    WHERE j."status" = 'Pending'
+                      AND j."deletedAt" IS NULL
+                      AND j."claimDeadlineAt" > $4
+                      AND (j."runsOnGlobalRunner" = true OR j."targetAgentId" = $1)
+                      AND (j."targetAgentId" IS NULL OR j."targetAgentId" = $1)
+                      AND j."origin" = ANY($2)
+                      AND j."stepType" = ANY($3)
+                      AND EXISTS (
+                          SELECT 1 FROM "Project" p
+                          WHERE p."_id" = j."projectId"
+                            AND p."useGlobalRunners" = true
+                            AND p."deletedAt" IS NULL
+                      )
+                      AND (
+                          SELECT COUNT(*) FROM "RunnerJob" r
+                          WHERE r."projectId" = j."projectId"
+                            AND r."runsOnGlobalRunner" = true
+                            AND r."status" IN ('Claimed', 'Running')
+                            AND r."deletedAt" IS NULL
+                      ) < $6
+                    ORDER BY j."createdAt" ASC, j."_id" ASC
+                    FOR UPDATE OF j SKIP LOCKED
+                    LIMIT 1
+                )
+                UPDATE "RunnerJob" j
+                SET "status" = 'Claimed',
+                    "assignedAgentId" = $1,
+                    "claimedAt" = $4,
+                    "leaseExpiresAt" = $5,
+                    "updatedAt" = NOW(),
+                    "version" = j."version" + 1
+                FROM next_job
+                WHERE j."_id" = next_job."_id"
+                RETURNING j."_id"
+                "#,
+            )
+            .bind(runner_id)
+            .bind(&origins)
+            .bind(&step_types)
+            .bind(now)
+            .bind(lease_expires_at)
+            .bind(MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            claimed
+        } else {
+            sqlx::query_scalar(
+                r#"
+                WITH next_job AS (
+                    SELECT j."_id"
+                    FROM "RunnerJob" j
+                    WHERE j."status" = 'Pending'
+                      AND j."deletedAt" IS NULL
+                      AND j."claimDeadlineAt" > $4
+                      AND ($6::uuid IS NULL OR j."projectId" = $6)
+                      AND j."targetAgentId" = $1
+                      AND j."origin" = ANY($2)
+                      AND j."stepType" = ANY($3)
+                    ORDER BY j."createdAt" ASC, j."_id" ASC
+                    FOR UPDATE OF j SKIP LOCKED
+                    LIMIT 1
+                )
+                UPDATE "RunnerJob" j
+                SET "status" = 'Claimed',
+                    "assignedAgentId" = $1,
+                    "claimedAt" = $4,
+                    "leaseExpiresAt" = $5,
+                    "updatedAt" = NOW(),
+                    "version" = j."version" + 1
+                FROM next_job
+                WHERE j."_id" = next_job."_id"
+                RETURNING j."_id"
+                "#,
+            )
+            .bind(runner_id)
+            .bind(&origins)
+            .bind(&step_types)
+            .bind(now)
+            .bind(lease_expires_at)
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await?
+        };
+
+        let Some(job_id) = claimed_id else {
+            return Ok(None);
+        };
+        Ok(self.get_job(job_id).await?.map(|(job, _)| job))
+    }
+
+    /// Atomically claims the next `Pending` AI-origin job for a dedicated Kubernetes AI agent or
+    /// Resource AI agent using `FOR UPDATE SKIP LOCKED`, enforcing `claimDeadlineAt > now`,
+    /// project scoping (`j."projectId" = project_id`), and AI-only origins.
+    pub async fn claim_next_dedicated_ai_agent_job(
+        &self,
+        agent_id: Uuid,
+        project_id: Uuid,
+        is_kubernetes_ai_agent: bool,
+        expected_identifier: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunnerJob>, PgRunbookStoreError> {
+        let lease_expires_at = now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64);
+
+        let claimed_id: Option<Uuid> = if is_kubernetes_ai_agent {
+            sqlx::query_scalar(
+                r#"
+                WITH next_job AS (
+                    SELECT j."_id"
+                    FROM "RunnerJob" j
+                    INNER JOIN "KubernetesCluster" kc ON kc."_id" = j."kubernetesClusterId"
+                    WHERE j."status" = 'Pending'
+                      AND j."deletedAt" IS NULL
+                      AND j."claimDeadlineAt" > $3
+                      AND j."projectId" = $5
+                      AND kc."projectId" = $5
+                      AND j."origin" = ANY(ARRAY['AiRemediation', 'AiInvestigation'])
+                      AND j."targetKubernetesAiAgentId" = $1
+                      AND j."stepType" = 'Kubectl'
+                      AND kc."clusterIdentifier" = $2
+                    ORDER BY j."createdAt" ASC, j."_id" ASC
+                    FOR UPDATE OF j SKIP LOCKED
+                    LIMIT 1
+                )
+                UPDATE "RunnerJob" j
+                SET "status" = 'Claimed',
+                    "assignedAgentId" = $1,
+                    "claimedAt" = $3,
+                    "leaseExpiresAt" = $4,
+                    "updatedAt" = NOW(),
+                    "version" = j."version" + 1
+                FROM next_job
+                WHERE j."_id" = next_job."_id"
+                RETURNING j."_id"
+                "#,
+            )
+            .bind(agent_id)
+            .bind(expected_identifier)
+            .bind(now)
+            .bind(lease_expires_at)
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await?
+        } else {
+            sqlx::query_scalar(
+                r#"
+                WITH next_job AS (
+                    SELECT j."_id"
+                    FROM "RunnerJob" j
+                    INNER JOIN "ResourceAiAgent" ra ON ra."_id" = j."targetResourceAiAgentId"
+                    WHERE j."status" = 'Pending'
+                      AND j."deletedAt" IS NULL
+                      AND j."claimDeadlineAt" > $3
+                      AND j."projectId" = $5
+                      AND ra."projectId" = $5
+                      AND j."origin" = ANY(ARRAY['AiRemediation', 'AiInvestigation'])
+                      AND j."targetResourceAiAgentId" = $1
+                      AND j."stepType" = 'ResourceCommand'
+                      AND ra."resourceIdentifier" = $2
+                    ORDER BY j."createdAt" ASC, j."_id" ASC
+                    FOR UPDATE OF j SKIP LOCKED
+                    LIMIT 1
+                )
+                UPDATE "RunnerJob" j
+                SET "status" = 'Claimed',
+                    "assignedAgentId" = $1,
+                    "claimedAt" = $3,
+                    "leaseExpiresAt" = $4,
+                    "updatedAt" = NOW(),
+                    "version" = j."version" + 1
+                FROM next_job
+                WHERE j."_id" = next_job."_id"
+                RETURNING j."_id"
+                "#,
+            )
+            .bind(agent_id)
+            .bind(expected_identifier)
+            .bind(now)
+            .bind(lease_expires_at)
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await?
+        };
+
+        let Some(job_id) = claimed_id else {
+            return Ok(None);
+        };
+        Ok(self.get_job(job_id).await?.map(|(job, _)| job))
+    }
+
+    /// Renews a `RunnerJob`'s lease in PostgreSQL if still owned by `owner_id` and not expired.
+    pub async fn heartbeat_job(
+        &self,
+        job_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let next_lease = now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64);
+        let res = sqlx::query(
+            r#"
+            UPDATE "RunnerJob"
+            SET "status" = 'Running',
+                "startedAt" = COALESCE("startedAt", $3),
+                "leaseExpiresAt" = $4,
+                "updatedAt" = NOW(),
+                "version" = "version" + 1
+            WHERE "_id" = $1
+              AND "assignedAgentId" = $2
+              AND "status" IN ('Claimed', 'Running')
+              AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" >= $3)
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(job_id)
+        .bind(owner_id)
+        .bind(now)
+        .bind(next_lease)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Records a terminal result for a `RunnerJob` in PostgreSQL if held by `owner_id`.
+    /// Returns `Ok(Some(runbook_execution_id))` if accepted, `Ok(None)` if not held or already terminal.
+    pub async fn submit_job_result(
+        &self,
+        job_id: Uuid,
+        owner_id: Uuid,
+        result: &RunnerJobResult,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Option<Uuid>>, PgRunbookStoreError> {
+        let final_status = if result.success {
+            job_status_to_str(RunnerJobStatus::Completed)
+        } else {
+            job_status_to_str(RunnerJobStatus::Failed)
+        };
+        let row = sqlx::query(
+            r#"
+            UPDATE "RunnerJob"
+            SET "status" = $3,
+                "output" = $4,
+                "exitCode" = $5,
+                "errorMessage" = $6,
+                "leaseExpiresAt" = NULL,
+                "completedAt" = $7,
+                "updatedAt" = NOW(),
+                "version" = "version" + 1
+            WHERE "_id" = $1
+              AND "assignedAgentId" = $2
+              AND "status" IN ('Claimed', 'Running')
+              AND "deletedAt" IS NULL
+            RETURNING "runbookExecutionId", "origin"
+            "#,
+        )
+        .bind(job_id)
+        .bind(owner_id)
+        .bind(final_status)
+        .bind(&result.output)
+        .bind(result.exit_code)
+        .bind(result.error_message.as_deref())
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let origin: String = row.try_get("origin")?;
+        if origin == job_origin_to_str(RunnerJobOrigin::AiRemediation) {
+            if let Some(changes) = &self.own_changes {
+                changes.ai_command_ended(job_id);
+            }
+        }
+        Ok(Some(row.try_get("runbookExecutionId")?))
+    }
+
+    /// Cancels all non-terminal `RunnerJob`s belonging to `execution_id`.
+    pub async fn cancel_jobs_for_execution(
+        &self,
+        execution_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<u64, PgRunbookStoreError> {
+        let res = sqlx::query(
+            r#"
+            UPDATE "RunnerJob"
+            SET "status" = 'Cancelled',
+                "leaseExpiresAt" = NULL,
+                "completedAt" = $2,
+                "updatedAt" = NOW(),
+                "version" = "version" + 1
+            WHERE "runbookExecutionId" = $1
+              AND "status" IN ('Pending', 'Claimed', 'Running')
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(execution_id)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected())
+    }
+}

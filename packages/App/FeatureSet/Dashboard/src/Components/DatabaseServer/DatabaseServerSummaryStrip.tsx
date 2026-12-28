@@ -7,16 +7,17 @@ import React, {
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
-import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
+import { CountByGroupResult } from "Common/Types/Database/CountByGroup";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import DatabaseServerDiscoverySource, {
-  DATABASE_SERVER_DISCOVERY_SOURCES,
-} from "Common/Types/DatabaseServer/DatabaseServerDiscoverySource";
 import {
+  DATABASE_FLEET_SUMMARY_GROUP_BY,
   DatabaseFleetCounts,
   DatabaseFleetSummaryTile,
+  countDatabaseFleet,
+  getDatabaseFleetSummaryQuery,
+  getDatabasesSeenRecentlyQuery,
   summarizeDatabaseFleet,
 } from "../../Pages/Database/Utils/DatabaseServerSummary";
 import { DATABASE_SERVER_LIVE_WINDOW_MINUTES } from "../../Pages/Database/Utils/DatabaseServerPresentation";
@@ -78,60 +79,33 @@ const FALLBACK_TILE_STYLE: TileStyle = {
 };
 
 /*
- * Nine count requests, issued together: the total, the engine-metrics and
- * recently-seen subsets, and one per discovery source (a short, fixed list).
+ * Two requests, issued together (#12442): one grouped count of the
+ * databases by discovery source and engine-metrics status, which holds the
+ * total, those with engine metrics connected and each source's share, and
+ * one count of those seen recently. It was nine counts.
  */
 export async function fetchDatabaseFleetCounts(): Promise<DatabaseFleetCounts> {
-  const sources: ReadonlyArray<DatabaseServerDiscoverySource> =
-    DATABASE_SERVER_DISCOVERY_SOURCES;
   const seenSince: Date = OneUptimeDate.getSomeMinutesAgo(
     DATABASE_SERVER_LIVE_WINDOW_MINUTES,
   );
 
-  const [
-    total,
-    engineMetricsConnected,
-    seenRecently,
-    ...sourceCounts
-  ]: Array<number> = await Promise.all([
-    ModelAPI.count({
-      modelType: DatabaseServer,
-      query: { isArchived: false },
-    }),
-    ModelAPI.count({
-      modelType: DatabaseServer,
-      query: { isArchived: false, otelCollectorStatus: "connected" },
-    }),
-    ModelAPI.count({
-      modelType: DatabaseServer,
-      query: {
-        isArchived: false,
-        lastSeenAt: new GreaterThan<Date>(seenSince),
-      },
-    }),
-    ...sources.map((source: DatabaseServerDiscoverySource): Promise<number> => {
-      return ModelAPI.count({
+  const [groups, seenRecently]: [CountByGroupResult, number] =
+    await Promise.all([
+      ModelAPI.countByGroup<DatabaseServer>({
         modelType: DatabaseServer,
-        query: { isArchived: false, discoverySource: source },
-      });
-    }),
-  ]);
+        query: getDatabaseFleetSummaryQuery(),
+        groupBy: DATABASE_FLEET_SUMMARY_GROUP_BY,
+      }),
+      ModelAPI.count<DatabaseServer>({
+        modelType: DatabaseServer,
+        query: getDatabasesSeenRecentlyQuery(seenSince),
+      }),
+    ]);
 
-  const bySource: Record<string, number> = {};
-  sources.forEach(
-    (source: DatabaseServerDiscoverySource, index: number): void => {
-      bySource[source] = sourceCounts[index] || 0;
-    },
-  );
-
-  const safeTotal: number = total || 0;
-
-  return {
-    total: safeTotal,
-    engineMetricsConnected: Math.min(safeTotal, engineMetricsConnected || 0),
-    seenRecently: Math.min(safeTotal, seenRecently || 0),
-    bySource,
-  };
+  return countDatabaseFleet({
+    groups: groups.groups,
+    seenRecently: seenRecently,
+  });
 }
 
 const DatabaseServerSummaryStrip: FunctionComponent<ComponentProps> = (

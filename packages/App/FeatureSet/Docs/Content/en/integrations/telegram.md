@@ -106,6 +106,7 @@ Telegram limits how fast one bot sends, especially to a group. A burst of alerts
 ## Next steps
 
 :::cards
+- [Telegram Integration](/docs/self-hosted/telegram-integration): Connect a Telegram bot on a self-hosted server for personal on-call alerts.
 - [Workflow Components](/docs/workflows/components#telegram): Every setting of the step, and what its outputs mean.
 - [Discord](/docs/integrations/discord): The same idea, in a Discord channel.
 - [Workflow Runs](/docs/workflows/runs-and-logs): Read what each run of the workflow did.

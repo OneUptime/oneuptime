@@ -67,11 +67,11 @@ describe.each(PLATFORMS)(
   (platform: KubernetesPlatform) => {
     const guide: SetupGuideContent = guideFor(platform);
 
-    test("has a short note saying it is on by default and read-only", () => {
+    test("has a short note saying it is read-only", () => {
       const note: string = aiAgentNote(guide);
-      expect(note).toContain(
-        "**Kubernetes AI agent (on by default, read-only).**",
-      );
+      expect(note).toContain("**Kubernetes AI agent (read-only).**");
+      // The install command turns it on: the chart leaves it off (#12576).
+      expect(note).not.toContain("on by default");
       expect(note).toContain("read-only kubectl");
       expect(note).toContain("can change nothing");
       // Short: a paragraph, not a manual.

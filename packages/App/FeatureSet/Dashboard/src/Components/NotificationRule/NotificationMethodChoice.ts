@@ -28,4 +28,25 @@ export interface NotificationMethodChoice {
   /* Already masked. "+1 ••• ••• 4821", never the number. */
   maskedIdentifier: string;
   isVerified: boolean;
+  /*
+   * An SMS or call number an administrator added that this server pages
+   * before it is verified (#11265): a rule may name it, as a page reaches
+   * it (#12627), and wherever it is picked it says it is unverified.
+   */
+  isUsableUnverified?: boolean | undefined;
 }
+
+/*
+ * Whether a page reaches the method: verified, or a number an
+ * administrator added that this server pages before it is verified. What
+ * a rule may name (PagingLadderService.getUsableMethods).
+ */
+export const isPagedMethod: (method: {
+  isVerified: boolean;
+  isUsableUnverified?: boolean | undefined;
+}) => boolean = (method: {
+  isVerified: boolean;
+  isUsableUnverified?: boolean | undefined;
+}): boolean => {
+  return method.isVerified || Boolean(method.isUsableUnverified);
+};

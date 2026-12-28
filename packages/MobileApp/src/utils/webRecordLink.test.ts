@@ -103,6 +103,24 @@ describe("webRecordLink", () => {
     );
   });
 
+  test("opens a page of the record, such as an incident's postmortem", async () => {
+    await setServerUrl("https://ops.example.com/");
+    const openUrlSpy: jest.SpyInstance = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+
+    await openRecordInWeb({
+      kind: "incident",
+      projectId: "proj-1",
+      recordId: "inc-42",
+      page: "postmortem",
+    });
+
+    expect(openUrlSpy).toHaveBeenCalledWith(
+      "https://ops.example.com/dashboard/proj-1/incidents/inc-42/postmortem",
+    );
+  });
+
   test("openRecordInWeb shows an alert when Linking.openURL rejects", async () => {
     jest.spyOn(Linking, "openURL").mockRejectedValue(new Error("blocked"));
     const alertSpy: jest.SpyInstance = jest

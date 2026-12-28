@@ -1,0 +1,28 @@
+{{- /*
+  What announces the chart's MetalLB address pool (metalLb.ipAddressPool.
+  advertisement). MetalLB gives out a pool's addresses, but answers on them
+  only once an L2Advertisement or a BGPAdvertisement covers the pool: without
+  one, the gateway Service shows an EXTERNAL-IP that nothing answers on. So
+  the chart creates one that selects only its own pool: l2, where a node
+  answers for the address on its network; bgp, to the BGP peers you set up
+  in MetalLB; or none, when an advertisement of yours covers the pool.
+  Beside an advertisement of yours of the same kind that covers every pool,
+  it changes nothing.
+*/}}
+{{- with include "oneuptime.metalLb.pool" $ | fromYaml }}
+{{- if ne .advertisement "none" }}
+apiVersion: metallb.io/v1beta1
+kind: {{ ternary "BGPAdvertisement" "L2Advertisement" (eq .advertisement "bgp") }}
+metadata:
+  name: {{ printf "%s-metallb-advertisement" $.Release.Name }}
+  namespace: {{ .namespace }}
+  labels:
+    app: {{ printf "%s-metallb-advertisement" $.Release.Name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  ipAddressPools:
+    - {{ .name }}
+{{- end }}
+{{- end }}

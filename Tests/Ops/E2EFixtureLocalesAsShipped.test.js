@@ -477,13 +477,30 @@ describe("the fixtures' locale helpers", () => {
   test("a language the fixture does not draw, or none, reads English and loads nothing", async () => {
     const { calls, loaders } = countingLoaders({ de: {} });
 
-    for (const language of ["fr", undefined, null, "toString", "__proto__"]) {
+    for (const language of [
+      "fr",
+      undefined,
+      null,
+      "toString",
+      "__proto__",
+      "constructor",
+      "hasOwnProperty",
+    ]) {
       expect(await localeResources({ language, loaders })).toEqual({
         en: { translation: {} },
       });
     }
 
     expect(calls).toEqual([]);
+  });
+
+  test("a fixture's own entry that is no loader loads nothing, and is never called", async () => {
+    expect(
+      await localeResources({
+        language: "de",
+        loaders: { de: { Save: "Speichern" } },
+      }),
+    ).toEqual({ en: { translation: {} } });
   });
 
   test("a loader that gives the locale itself, not a module, is read as well", async () => {

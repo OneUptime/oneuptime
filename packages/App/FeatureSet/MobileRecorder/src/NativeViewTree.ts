@@ -49,6 +49,15 @@ export interface NativeAppMetadata {
 export interface NativeViewTreeAdapter {
   isAvailable?(): boolean;
   captureViewTree(rootTag: number): Promise<NativeViewTreeNode>;
+  /*
+   * The tree, or null when the root's window has not drawn since this
+   * method last returned a tree for that root (#12459): a screen nothing
+   * changed is not walked again. Optional: an adapter without it is
+   * walked in full every tick, as before.
+   */
+  captureViewTreeIfChanged?(
+    rootTag: number,
+  ): Promise<NativeViewTreeNode | null>;
   getAppMetadata(): Promise<NativeAppMetadata>;
   isTouchTargetPrivate?(
     targetTag: number,
@@ -68,6 +77,9 @@ export interface NativeViewTreeAdapter {
 
 interface NativeModuleShape {
   captureViewTree?(rootTag: number): Promise<NativeViewTreeNode>;
+  captureViewTreeIfChanged?(
+    rootTag: number,
+  ): Promise<NativeViewTreeNode | { unchanged?: unknown }>;
   getAppMetadata?(): Promise<Partial<NativeAppMetadata>>;
   isTouchTargetPrivate?(
     targetTag: number,
@@ -116,6 +128,30 @@ export class ReactNativeViewTreeAdapter implements NativeViewTreeAdapter {
     throw new Error(
       "OneUptime replay native module is unavailable. Expo Go is not supported; use an autolinked native or Expo development build.",
     );
+  }
+
+  /*
+   * Android's module answers { unchanged: true } when the root's window
+   * has not drawn since it last walked it (#12459). A module without the
+   * method - iOS, or a native build from before it under an over-the-air
+   * update of the JavaScript alone - is walked in full, as before.
+   */
+  public async captureViewTreeIfChanged(
+    rootTag: number,
+  ): Promise<NativeViewTreeNode | null> {
+    const nativeModule: NativeModuleShape | undefined = (
+      NativeModules as Record<string, NativeModuleShape | undefined>
+    )["OneUptimeReplayViewTree"];
+
+    if (typeof nativeModule?.captureViewTreeIfChanged !== "function") {
+      return await this.captureViewTree(rootTag);
+    }
+
+    const tree: NativeViewTreeNode | { unchanged?: unknown } =
+      await nativeModule.captureViewTreeIfChanged(rootTag);
+    return (tree as { unchanged?: unknown } | null)?.unchanged === true
+      ? null
+      : (tree as NativeViewTreeNode);
   }
 
   public async getAppMetadata(): Promise<NativeAppMetadata> {

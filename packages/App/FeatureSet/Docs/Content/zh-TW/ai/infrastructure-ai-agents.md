@@ -26,7 +26,7 @@ AWS 帳戶、Azure 訂用帳戶或 Google Cloud 專案不需要代理程式即�
 ```mermaid title="指令如何抵達您的資源"
 flowchart TB
     A["OneUptime AI<br/>需要一個指令"] --> Q["OneUptime 檢查指令<br/>並放入佇列"]
-    Q --> G["代理程式每 3 秒<br/>要求一次工作"]
+    Q --> G["等待工作的代理程式<br/>隨即接手"]
     G --> C{"代理程式自己的<br/>原則是否允許？"}
     C -->|"是"| R["用自己的憑證<br/>執行程式"]
     C -->|"否"| X["在執行任何內容<br/>之前被拒絕"]
@@ -93,7 +93,7 @@ AI 代理程式頁面上代理程式狀態旁 **⋯** 選單中的 **測試連�
 
 ## 安裝 AI 代理程式
 
-所有資源 AI 代理程式都是同一個映像檔 `oneuptime/resource-ai-agent:release`。在收集器旁邊或主機上執行時，它不需要在儀表板中做任何設定：一旦執行，它就會向 OneUptime 註冊，並在一分鐘內出現在資源的 AI 代理程式頁面上。雲端帳戶的代理程式在該帳戶中執行，由帳戶頁面為它寫出的一個指令啟動（請參閱 [在雲端帳戶中](#在雲端帳戶中)）。
+所有資源 AI 代理程式都是同一個映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`。在收集器旁邊或主機上執行時，它不需要在儀表板中做任何設定：一旦執行，它就會向 OneUptime 註冊，並在一分鐘內出現在資源的 AI 代理程式頁面上。雲端帳戶的代理程式在該帳戶中執行，由帳戶頁面為它寫出的一個指令啟動（請參閱 [在雲端帳戶中](#在雲端帳戶中)）。
 
 ### 在收集器旁邊
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` 必須是 Docker 代理程式回報的名稱。Docker 和 Podman 安裝程式接受 `--no-ai-agent`（或 `ONEUPTIME_INSTALL_AI_AGENT=false`）來略過 AI 代理程式，Docker Swarm 安裝程式也一樣。之後若要在不執行它的情況下執行收集器，請從 `docker-compose.yml` 中刪除其 AI 代理程式服務，或用 `docker rm -f` 移除其容器。
@@ -180,7 +180,7 @@ AWS 帳戶、Azure 訂用帳戶或 Google Cloud 專案旁邊沒有可供代理�
 
 如果收集器仍在使用預設名稱（`docker-host`、`podman-host`、`docker-swarm`、`proxmox-cluster`、`vmware-vcenter`、`ceph`、`openstack`），那麼以該預設值安裝的每個資源都會回報到 OneUptime 中的同一個資源，而給它的指令可能會抵達其中任何一個。代理程式會在日誌中對此發出警告；請在收集器和代理程式上為每個資源設定唯一的名稱。
 
-它使用 `ONEUPTIME_AI_AGENT_KEY`、`ONEUPTIME_INGESTION_KEY`、`ONEUPTIME_API_KEY`、`ONEUPTIME_TELEMETRY_INGESTION_KEY` 和 `ONEUPTIME_SERVICE_TOKEN` 中第一個已設定的值進行驗證——對雲端 AI 代理程式來說是其設定指令設定的專屬金鑰，否則是收集器已經設定的專案遙測擷取金鑰——並取得自己的金鑰。它的所有呼叫都是傳送到 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 的 HTTPS `POST`：它在啟動時註冊一次，每 30 秒傳送一次心跳（在最後一次心跳後的 5 分鐘內都算在線上），每 3 秒要求一次工作，並在停止時登出。當第一個代理程式在線上時，具有相同識別的第二個代理程式會被拒絕：正常停止的容器會登出，因此取代它的代理程式會立即被接受，而在當機或被 kill 之後，從第一次被拒絕起，舊代理程式只要 40 秒內沒有傳送任何請求，取代者就會接替它。如果 10 分鐘後仍被拒絕，表示另一個正在執行的代理程式在使用相同的識別：代理程式會記錄一則說明此情況的錯誤，並改為每 5 分鐘才要求一次，直到您為每個資源設定各自的名稱或停止另一個代理程式。一個專案最多容納 250 個資源 AI 代理程式，每小時最多註冊 30 個新代理程式。達到 250 個後，7 天內沒有消息的代理程式會被移除，為新代理程式騰出空間（資源會保留其 AI 設定，這樣的代理程式回來後只需重新註冊）。
+它使用 `ONEUPTIME_AI_AGENT_KEY`、`ONEUPTIME_INGESTION_KEY`、`ONEUPTIME_API_KEY`、`ONEUPTIME_TELEMETRY_INGESTION_KEY` 和 `ONEUPTIME_SERVICE_TOKEN` 中第一個已設定的值進行驗證——對雲端 AI 代理程式來說是其設定指令設定的專屬金鑰，否則是收集器已經設定的專案遙測擷取金鑰——並取得自己的金鑰。它的所有呼叫都是傳送到 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 的 HTTPS `POST`：它在啟動時註冊一次，每 30 秒傳送一次心跳（在最後一次心跳後的 5 分鐘內都算在線上），要求工作並等待（OneUptime 會將每個要求保留最多 25 秒，一旦有指令為該代理程式排入佇列就立即回應，因此閒置的代理程式大約每分鐘要求兩次；在會更早關閉要求的 Proxy 伺服器後方，代理程式會縮短等待時間，或每 3 秒要求一次），並在停止時登出。當第一個代理程式在線上時，具有相同識別的第二個代理程式會被拒絕：正常停止的容器會登出，因此取代它的代理程式會立即被接受，而在當機或被 kill 之後，從第一次被拒絕起，舊代理程式只要 40 秒內沒有傳送任何請求，取代者就會接替它。如果 10 分鐘後仍被拒絕，表示另一個正在執行的代理程式在使用相同的識別：代理程式會記錄一則說明此情況的錯誤，並改為每 5 分鐘才要求一次，直到您為每個資源設定各自的名稱或停止另一個代理程式。一個專案最多容納 250 個資源 AI 代理程式，每小時最多註冊 30 個新代理程式。達到 250 個後，7 天內沒有消息的代理程式會被移除，為新代理程式騰出空間（資源會保留其 AI 設定，這樣的代理程式回來後只需重新註冊）。
 
 **調查** 對每個資源從一開始就是開啟的，因此代理程式一連線，OneUptime AI 就會透過它進行調查。除此之外，AI 可以在資源上做什麼由代理程式自己的設定決定（請參閱 [AI 可以做什麼，由代理程式設定](#ai-可以做什麼由代理程式設定)）。兩個設定都沒有指定的代理程式會使用其預設值：它為自己的資源開啟 **調查**，如果允許寫入（`ONEUPTIME_AI_ALLOW_WRITES=true`），就將 **修正** 設為 **請求核准**，否則設為 **關閉**。這些預設值只適用於沒有人在 AI 代理程式頁面上選擇過 AI 設定的資源：有人在那裡儲存的設定會維持不變，直到代理程式的組態指定它們，所以有人關閉了 **調查** 開關的資源會保持關閉。早於這些設定的代理程式不會回報其中任何一個，而是像以前一樣由 AI 代理程式頁面設定。
 
@@ -466,6 +466,8 @@ OneUptime 會透過帳戶的唯讀連線，自行即時讀取 AWS 帳戶、Azure
 
 ### 雲端帳戶上的修正
 
+帳戶 **設定** 中的 **環境** 不決定修正如何執行：它只限制 [非上班時間排程](/docs/telemetry/cloud-costs#非上班時間排程) 和 [節省 AI 規則](/docs/telemetry/cloud-costs#節省-ai-規則)。標為 **正式環境** 的帳戶依其 **AI 代理程式** 頁面的設定進行修正。如果要讓人員核准每一項修正，請在那裡選擇 **請求核准**。
+
 一項變更與讀取一樣，依 ID 指定一個資源，而且只在帳戶清查列出的資源上執行，因此 OneUptime AI 從不會變更 OneUptime 不知道其存在的東西。在進行變更之前，代理程式會讀取該變更將取代的值，例如擴展前的數量或回復前的版本，OneUptime 會據此寫出該變更的復原操作，因此沒有幫助的修正會被精確地還原。如果資源的標籤表明它由程式碼宣告（CloudFormation 堆疊、Terraform、Pulumi 等），那麼在任何模式下，它的修正都只會被提出以供核准，因為下次套用設定時會改回舊值；計畫會寫明擁有它的程式碼。變更的層級取決於它所變更的資源類型：
 
 | 變更 | AWS | Azure | Google Cloud |
@@ -643,7 +645,7 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | 修正因 `outside the targets` 或因代理程式保護了某個目標（`protects`）而被拒絕 | 調整 `ONEUPTIME_AI_WRITE_TARGETS` 或 `ONEUPTIME_AI_PROTECTED_TARGETS`，或把該變更留給人處理。 |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | 代理程式和 OneUptime 執行的版本不同：請執行與您的伺服器相符的代理程式映像檔版本。 |
 | `pipes and redirects are not supported; run one command` | 這是預期行為：指令從不透過 shell 執行。該拒絕會告訴 OneUptime AI 一次執行一個指令。 |
-| `Killed (timeout …)` | 資源沒有及時回應；如果完全沒有輸出，表示代理程式無法存取它——請檢查兩者之間的網路。 |
+| `Killed (timeout …)` | 資源沒有及時回應；如果完全沒有輸出，表示代理程式無法存取它——請檢查兩者之間的網路。變更仍可能被執行：訊息中說明了如何檢查。 |
 | Proxmox、vCenter、Ceph 或資料庫回報缺少某項權限、角色或 cap 的錯誤 | 憑證是不可逾越的上限：授予訊息中指出的內容（請參閱 [憑證與最小權限](#憑證與最小權限)），或把該變更留給人處理。 |
 | XCP-ng 資源池的代理程式什麼都不執行，因為其讀取權杖屬於 Xen Orchestra 管理員（`belongs to a Xen Orchestra administrator`），或屬於其角色允許變更的使用者 | 只給該權杖的使用者一個內建 **Read only** 角色的副本。修正使用 `ONEUPTIME_AI_XO_WRITE_TOKEN`，也就是另一個使用者的權杖。 |
 | XCP-ng 資源池的代理程式無法連線 Xen Orchestra，因為憑證沒有寫明位址（`the certificate names no address`） | Xen Orchestra 使用它為自己產生的憑證，無論是否釘選，任何 TLS 用戶端都無法驗證：請為它設定寫明其位址的憑證（[Xen Orchestra 的憑證](/docs/telemetry/xcp-ng#xen-orchestra-的憑證)），然後再次執行 XCP-ng 代理程式的 `install.sh`。 |

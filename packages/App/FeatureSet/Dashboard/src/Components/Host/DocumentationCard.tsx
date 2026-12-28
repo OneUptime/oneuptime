@@ -1,6 +1,7 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import IconProp from "Common/Types/Icon/IconProp";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { AppVersion } from "Common/UI/Config";
 import SetupGuideCard, {
   SetupGuideRenderContext,
 } from "../SetupGuide/SetupGuideCard";
@@ -36,6 +37,7 @@ const HostDocumentationCard: FunctionComponent<ComponentProps> = (
           oneuptimeUrl: context.oneuptimeUrl,
           apiKey: context.apiKey,
           method: resolveHostInstallMethod(context.option),
+          serverVersion: AppVersion,
         });
       }}
       translations={HOST_DOCUMENTATION_TRANSLATIONS}

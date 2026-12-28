@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-Importer påloggingene, katalogendringene og risikoregistreringene i [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) til sikkerhetshendelsene i OneUptime og, hvis du vil, påloggingene apper gjør i bakgrunnen og aktiviteten i Exchange, SharePoint, OneDrive og Teams fra [Microsoft 365-revisjonsloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Der søker du i dem ved siden av logger, sporinger og målinger, korrelerer dem med alle andre kilder og varsler vakten om dem som betyr noe. OneUptime leser dem med en appregistrering som du oppretter, og endrer ingenting i leieren din.
+Importer påloggingene, katalogendringene og risikoregistreringene i [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) til sikkerhetshendelsene i OneUptime og, hvis du vil, påloggingene apper gjør i bakgrunnen og aktiviteten i Exchange, SharePoint, OneDrive og Teams fra [Microsoft 365-revisjonsloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Der søker du i dem ved siden av logger, sporinger og målinger, korrelerer dem med alle andre kilder og varsler vakten om dem som betyr noe. OneUptime leser dem med en appregistrering som du oppretter, og endrer ingenting i leieren din, med mindre du lar [playbooks](/docs/telemetry/security-cases#inndemming) suspendere brukere og logge dem ut der.
 
 :::cards
 - [Sett opp tilkoblingen](#sett-opp-tilkoblingen): En appregistrering, tillatelsene dens og skjemaet for tilkoblingen.
 - [Hva som importeres](#hva-som-importeres): Hvilke oppføringer, og hvordan hver blir en sikkerhetshendelse.
-- [Slik fungerer polling](#slik-fungerer-polling): Vinduet hver poll leser, og hvorfor det overlapper det forrige med 30 minutter.
+- [Slik fungerer polling](#slik-fungerer-polling): Vinduet hver poll leser, og hvorfor det overlapper det forrige med 10 minutter.
 - [Feilsøking](#feilsøking): Hva hver feil betyr, og hva du skal endre.
 :::
 
@@ -92,7 +92,7 @@ Med **Microsoft 365-revisjonslogg** slått på importeres oppføringene et sikke
 | En Exchange-cmdlet, for eksempel `New-InboxRule` eller `Set-Mailbox`, en innboksregel laget i Outlook, eller e-post sendt som en annen person | API Activity (`6003`) | Medium når den videresender e-post, med `microsoft365.forwardsMail` satt til `true` |
 | En tildelt postbokstillatelse, for eksempel `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | En fil delt i SharePoint eller OneDrive | File Hosting Activity (`6006`) | Low med en gjest eller en lenke som alle kan åpne, med `microsoft365.sharedOutside` satt til `true` |
-| En administrator for en områdesamling lagt til eller fjernet | User Access Management (`3005`) | Low |
+| En administrator for en områdesamling lagt til eller fjernet | User Access Management (`3005`) | Low når en legges til, Informational når en fjernes |
 | E-post med skadevare eller phishing funnet av Microsoft Defender for Office 365 | Detection Finding (`2004`) | High for skadevare, Medium for phishing |
 | Et varsel som Microsoft 365 utløste | Detection Finding (`2004`) | Varselets egen |
 | En app, en bot eller en connector lagt til i et team | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ De samme påloggingene, katalogendringene og risikoregistreringene kan også nå
 
 - **Oppføringer leses etter når Entra ID registrerte dem**, `activityDateTime` for en endring, `createdDateTime` for en pålogging og `detectedDateTime` for en risikoregistrering.
 - **Den første pollen ser 24 timer tilbake**, slik at en ny tilkobling viser de nylige oppføringene sine med en gang.
-- **Hver senere poll starter 30 minutter før den lagrede markøren.** Microsoft dokumenterer at begge loggene kommer minutter for sent, så overlappingen leser en forsinket oppføring ved neste poll, og duplikater forkastes etter oppførings-ID i prosjektet.
+- **Hver senere poll starter 10 minutter før den lagrede markøren.** Microsoft dokumenterer at begge loggene kommer minutter for sent, så overlappingen leser en forsinket oppføring ved neste poll, og duplikater forkastes etter oppførings-ID i prosjektet. En gang i timen leser én poll også de 3 timene før markøren på nytt, og sjekken **Read late records** sier hva den fant, så en oppføring som Microsoft gjør lesbar opptil 2 timer for sent, leses innen omtrent en time.
 - **En poll leser høyst 24 timer forbi markøren.** En tilkobling der markøren har kommet på etterskudd, tar igjen i en rekke vinduer på 24 timer.
 - **En leier uten Microsoft Entra ID P1 eller P2** importerer katalogendringene sine, og kontrollen **Read sign-ins** i hver kjøring advarer om at påloggingene ikke ble lest.
 - **En mislykket kjøring endrer ingenting.** Etter en nettverksfeil, eller en feilstatus fra Graph, forblir markøren og vinduslengden som de var, og den neste pollen leser det samme vinduet på nytt. Det eneste unntaket er en forespørsel som fikk tidsavbrudd: markøren blir, men det neste vinduet er halvparten så langt, fordi et vindu som er for tungt til å bli besvart i tide, ville fått tidsavbrudd ved hvert forsøk.

@@ -9,8 +9,8 @@ import {
   FIRE_DRILL_LAST_ACKNOWLEDGED_SO_FAR,
   FIRE_DRILL_LAST_WORDS,
   RESULT_STATUS_WORDS,
+  getAcknowledgedSentence,
 } from "./OnCallTestPageWords";
-import { getAcknowledgedSentence } from "./TestPageResult";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";

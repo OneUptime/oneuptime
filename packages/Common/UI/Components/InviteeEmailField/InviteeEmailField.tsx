@@ -15,7 +15,16 @@ import {
 import Input, { InputType } from "../Input/Input";
 import Pill from "../Pill/Pill";
 import { PillTone } from "../Pill/PillTone";
-import { Translator, translationKey } from "../../Utils/TranslateTemplate";
+import {
+  hasMultipleInviteTokens,
+  normalizePastedInviteEmails,
+  parseInviteEmails,
+} from "../../../Utils/BatchInviteEmails";
+import {
+  PluralTemplate,
+  Translator,
+  translationKey,
+} from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -87,6 +96,11 @@ export const NOT_IN_THIS_PROJECT_YET_TEXT: string = translationKey(
 export const INVITE_SUGGESTIONS_LIST_LABEL: string = translationKey(
   "People you can invite",
 );
+
+export const INVITE_BATCH_EMAIL_COUNT: PluralTemplate = {
+  one: "{{count}} email address ready to invite",
+  other: "{{count}} email addresses ready to invite",
+};
 
 export interface StandingWords {
   text: string;
@@ -168,6 +182,7 @@ export interface ComponentProps {
    * (Common/UI/Utils/InviteeName).
    */
   onPick?: ((suggestion: InviteSuggestion) => void) | undefined;
+  allowMultiple?: boolean | undefined;
   dataTestId?: string | undefined;
 }
 
@@ -210,7 +225,11 @@ const InviteeEmailField: FunctionComponent<ComponentProps> = (
 
   const askFor: (text: string) => void = useCallback(
     (text: string): void => {
-      const trimmed: string = text.trim();
+      const searchSlice: string =
+        props.allowMultiple && hasMultipleInviteTokens(text)
+          ? (text.split(/[,;\n\r]/).pop() || "").trim()
+          : text.trim();
+      const trimmed: string = searchSlice;
       latestTextRef.current = trimmed;
 
       if (debounceRef.current) {
@@ -261,12 +280,28 @@ const InviteeEmailField: FunctionComponent<ComponentProps> = (
     }
 
     // Picked: nothing more to ask about until the box is typed in again.
-    latestTextRef.current = suggestion.email;
-    setValue(suggestion.email);
+    let nextValue: string = suggestion.email;
+
+    if (props.allowMultiple && hasMultipleInviteTokens(value)) {
+      const parts: Array<string> = value.split(/[,;\n\r]/);
+      parts.pop();
+      const prefix: string = parts
+        .map((part: string): string => {
+          return part.trim();
+        })
+        .filter((part: string): boolean => {
+          return part.length > 0;
+        })
+        .join(", ");
+      nextValue = prefix ? `${prefix}, ${suggestion.email}` : suggestion.email;
+    }
+
+    latestTextRef.current = nextValue;
+    setValue(nextValue);
     setSuggestions([]);
     setIsOpen(false);
     setHighlightedIndex(-1);
-    props.onChange(suggestion.email);
+    props.onChange(nextValue);
     props.onPick?.(suggestion);
   };
 
@@ -490,10 +525,42 @@ const InviteeEmailField: FunctionComponent<ComponentProps> = (
     </div>
   ) : null;
 
+  const parsedBatch: ReturnType<typeof parseInviteEmails> | null =
+    props.allowMultiple && hasMultipleInviteTokens(value)
+      ? parseInviteEmails(value)
+      : null;
+
+  const handlePaste: (event: React.ClipboardEvent<HTMLDivElement>) => void = (
+    event: React.ClipboardEvent<HTMLDivElement>,
+  ): void => {
+    if (!props.allowMultiple) {
+      return;
+    }
+
+    const pasted: string = event.clipboardData?.getData("text") || "";
+    const multiEmailPastePattern: RegExp = /[\n\r;]/;
+
+    if (!multiEmailPastePattern.test(pasted)) {
+      return;
+    }
+
+    event.preventDefault();
+    const normalized: string = normalizePastedInviteEmails(pasted);
+    const trimmedCurrent: string = value.trim().replace(/,\s*$/, "");
+    const nextValue: string = trimmedCurrent
+      ? `${trimmedCurrent}, ${normalized}`
+      : normalized;
+
+    setValue(nextValue);
+    setSuggestions([]);
+    setIsOpen(false);
+    props.onChange(nextValue);
+  };
+
   return (
-    <div ref={containerRef}>
+    <div ref={containerRef} onPaste={handlePaste}>
       <Input
-        type={"email" as InputType}
+        type={(props.allowMultiple ? "text" : "email") as InputType}
         value={value}
         initialValue={props.initialValue || ""}
         placeholder={props.placeholder}
@@ -536,6 +603,21 @@ const InviteeEmailField: FunctionComponent<ComponentProps> = (
         // Called only when onKeyDown did not take the Enter for a pick.
         onEnterPress={props.onEnterPress}
       />
+      {parsedBatch &&
+      parsedBatch.emails.length >= 2 &&
+      parsedBatch.invalidEmails.length === 0 ? (
+        <p
+          data-testid="invitee-email-batch-count"
+          className="mt-1 text-xs text-gray-600"
+        >
+          {translator.translatePlural(
+            INVITE_BATCH_EMAIL_COUNT,
+            parsedBatch.emails.length,
+          )}
+        </p>
+      ) : (
+        <></>
+      )}
       {menu ? createPortal(menu, document.body) : <></>}
     </div>
   );

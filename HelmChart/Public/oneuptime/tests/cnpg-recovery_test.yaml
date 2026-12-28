@@ -1,0 +1,662 @@
+# The CloudNativePG cluster always bootstrapped with initdb, so its scheduled
+# volume snapshots could not be brought back through the chart, and the docs
+# promised a restore (and point-in-time recovery) the chart had no values for
+# (#12905). postgresOperator.cnpg.recovery now starts the Cluster from a
+# completed Backup or a VolumeSnapshot instead. CloudNativePG reads a Cluster's
+# bootstrap only when it creates it, so against a real cluster the chart
+# refuses values that would restore nothing: a Cluster that exists (unless it
+# was created from the same snapshot), one still being deleted, the volumes a
+# deleted one left, and a Backup or VolumeSnapshot that is missing or not
+# ready. The kubernetesProvider below stands in for that cluster (lookup finds
+# kube-system there). The runbook: HelmChart/Docs/Postgres.md ("Restore the
+# CloudNativePG cluster from a volume snapshot").
+suite: the CloudNativePG cluster starts from a volume snapshot
+templates:
+  - templates/postgresql-cnpg-cluster.yaml
+  - templates/postgresql-cnpg-scheduledbackup.yaml
+  - templates/postgresql-cnpg-move.yaml
+  - templates/NOTES.txt
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # --- what renders ------------------------------------------------------
+
+  - it: starts an empty cluster with initdb when recovery is not set
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - equal:
+          path: spec.bootstrap
+          value:
+            initdb:
+              database: oneuptimedb
+              owner: oneuptime
+
+  - it: starts the cluster from a named Backup, with the database and owner it holds
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: ou-postgresql-cnpg-backup-20261201030000
+    asserts:
+      - equal:
+          path: spec.bootstrap
+          value:
+            recovery:
+              backup:
+                name: ou-postgresql-cnpg-backup-20261201030000
+              database: oneuptimedb
+              owner: oneuptime
+
+  - it: starts the cluster from a named VolumeSnapshot
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.volumeSnapshotName: ou-postgresql-cnpg-backup-20261201030000
+    asserts:
+      - equal:
+          path: spec.bootstrap
+          value:
+            recovery:
+              volumeSnapshots:
+                storage:
+                  name: ou-postgresql-cnpg-backup-20261201030000
+                  kind: VolumeSnapshot
+                  apiGroup: snapshot.storage.k8s.io
+              database: oneuptimedb
+              owner: oneuptime
+
+  - it: names the database and owner set in values in the recovery too
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.database: monitoring
+      postgresOperator.cnpg.owner: monitoring_owner
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - equal:
+          path: spec.bootstrap.recovery.database
+          value: monitoring
+      - equal:
+          path: spec.bootstrap.recovery.owner
+          value: monitoring_owner
+      - notExists:
+          path: spec.bootstrap.initdb
+
+  - it: keeps the rest of the cluster as it was
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - equal:
+          path: metadata.name
+          value: ou-postgresql-cnpg
+      - equal:
+          path: spec.superuserSecret.name
+          value: ou-postgresql-cnpg-superuser
+      - equal:
+          path: spec.storage.size
+          value: 25Gi
+      - equal:
+          path: spec.backup.volumeSnapshot.online
+          value: true
+
+  # --- values that cannot work ---------------------------------------------
+
+  - it: refuses both a Backup and a VolumeSnapshot
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+      postgresOperator.cnpg.recovery.volumeSnapshotName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery sets both backupName (nightly) and volumeSnapshotName (nightly), but the cluster starts from one snapshot. Keep one of them."
+
+  - it: refuses recovery without CloudNativePG, and says how the built-in PostgreSQL is restored
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.backupName is set, but postgresOperator.cnpg.enabled is not: recovery starts the CloudNativePG cluster from one of its volume snapshots, and OneUptime's PostgreSQL is not on CloudNativePG. Set postgresOperator.cnpg.enabled: true as well, or remove recovery. The built-in PostgreSQL is restored from a pg_dump instead: HelmChart/Docs/Postgres.md (\"Restore the built-in PostgreSQL from a dump\")."
+
+  - it: refuses recovery during a move from the built-in PostgreSQL
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.recovery.volumeSnapshotName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.volumeSnapshotName is set, but so is postgresOperator.cnpg.migrateFrom, which fills the CloudNativePG cluster with the built-in PostgreSQL's data instead. Finish the move or go back from it first, then restore."
+
+  - it: refuses it in the cutover's hook too, which renders the Cluster before the Cluster template does
+    template: templates/postgresql-cnpg-move.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.backupName is set, but so is postgresOperator.cnpg.migrateFrom, which fills the CloudNativePG cluster with the built-in PostgreSQL's data instead. Finish the move or go back from it first, then restore."
+
+  - it: refuses a name no Kubernetes object can have
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: Nightly_Backup
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.backupName is \"Nightly_Backup\", which is no Kubernetes object name: lower-case letters, digits, - and ., as kubectl get backups lists them."
+
+  # --- against a real cluster ----------------------------------------------
+
+  - it: refuses to restore into a cluster that exists, which CloudNativePG would leave as it is
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+          spec:
+            bootstrap:
+              initdb:
+                database: oneuptimedb
+                owner: oneuptime
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.backupName is nightly, but the CloudNativePG cluster ou-postgresql-cnpg exists, and CloudNativePG restores a snapshot only into a cluster it creates: this upgrade would restore nothing. To bring the snapshot back, follow HelmChart/Docs/Postgres.md (\"Restore the CloudNativePG cluster from a volume snapshot\"): check it in a cluster of its own, then delete this one (kubectl delete cluster ou-postgresql-cnpg --namespace oneuptime) and run this upgrade again."
+
+  - it: refuses another snapshot than the one the cluster was created from
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+          spec:
+            bootstrap:
+              recovery:
+                backup:
+                  name: nightly
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.volumeSnapshotName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.volumeSnapshotName is nightly, but the CloudNativePG cluster ou-postgresql-cnpg exists, and CloudNativePG restores a snapshot only into a cluster it creates: this upgrade would restore nothing. To bring the snapshot back, follow HelmChart/Docs/Postgres.md (\"Restore the CloudNativePG cluster from a volume snapshot\"): check it in a cluster of its own, then delete this one (kubectl delete cluster ou-postgresql-cnpg --namespace oneuptime) and run this upgrade again."
+
+  - it: lets the value stay on the cluster it created, in the upgrades after the restore
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+          spec:
+            bootstrap:
+              recovery:
+                backup:
+                  name: nightly
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - equal:
+          path: spec.bootstrap.recovery.backup.name
+          value: nightly
+
+  - it: refuses a cluster that is still being deleted
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            deletionTimestamp: "2026-12-01T03:00:00Z"
+            finalizers:
+              - example.com/keep
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.backupName is nightly, but the CloudNativePG cluster ou-postgresql-cnpg is still being deleted, and the cluster this upgrade creates would take its place too early. Wait until kubectl get cluster ou-postgresql-cnpg --namespace oneuptime says it is not found, then run this upgrade again."
+
+  - it: refuses while the deleted cluster's volumes are still there
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Backup":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "backups"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-postgresql-0
+            namespace: oneuptime
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: ou-postgresql-cnpg-1
+            namespace: oneuptime
+            labels:
+              cnpg.io/cluster: ou-postgresql-cnpg
+        - kind: Backup
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: nightly
+            namespace: oneuptime
+          status:
+            phase: completed
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.backupName is nightly, but the volume ou-postgresql-cnpg-1 of the deleted cluster ou-postgresql-cnpg is still there, and the cluster this upgrade creates would collide with it. Wait until kubectl get pvc --namespace oneuptime -l cnpg.io/cluster=ou-postgresql-cnpg lists none, then run this upgrade again."
+
+  - it: refuses a Backup that is not there
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        # Every kind the chart lists needs an object here for the test's
+        # client to list it: a volume of another workload.
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-valkey-0
+            namespace: oneuptime
+            labels:
+              app: ou-valkey
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.backupName is nightly, but there is no Backup nightly in the namespace oneuptime, and CloudNativePG would wait for it without starting the cluster. kubectl get backups --namespace oneuptime lists the ones there are; restore a VolumeSnapshot whose Backup is gone with postgresOperator.cnpg.recovery.volumeSnapshotName instead."
+
+  - it: refuses a Backup that has not completed
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Backup":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "backups"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        # Every kind the chart lists needs an object here for the test's
+        # client to list it: a volume of another workload.
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-valkey-0
+            namespace: oneuptime
+            labels:
+              app: ou-valkey
+        - kind: Backup
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: nightly
+            namespace: oneuptime
+          status:
+            phase: failed
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.backupName is nightly, but that Backup is failed, not completed, so it has no snapshot to restore. Pick a completed one: kubectl get backups --namespace oneuptime."
+
+  - it: creates the cluster from a completed Backup once the old one is gone
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Backup":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "backups"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-valkey-0
+            namespace: oneuptime
+            labels:
+              app: ou-valkey
+        - kind: Backup
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: nightly
+            namespace: oneuptime
+          status:
+            phase: completed
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - containsDocument:
+          kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg
+      - equal:
+          path: spec.bootstrap.recovery.backup.name
+          value: nightly
+
+  - it: refuses a VolumeSnapshot that is not ready to use
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+        "snapshot.storage.k8s.io/v1/VolumeSnapshot":
+          gvr:
+            group: "snapshot.storage.k8s.io"
+            version: "v1"
+            resource: "volumesnapshots"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        # Every kind the chart lists needs an object here for the test's
+        # client to list it: a volume of another workload.
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-valkey-0
+            namespace: oneuptime
+            labels:
+              app: ou-valkey
+        - kind: VolumeSnapshot
+          apiVersion: snapshot.storage.k8s.io/v1
+          metadata:
+            name: nightly
+            namespace: oneuptime
+          status:
+            readyToUse: false
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+        - snapshot.storage.k8s.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.volumeSnapshotName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.volumeSnapshotName is nightly, but that VolumeSnapshot is not ready to use yet (kubectl get volumesnapshot nightly --namespace oneuptime), and CloudNativePG would wait for it without starting the cluster. Run this upgrade again once it is, or pick another one."
+
+  - it: refuses a VolumeSnapshot that is not there
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        # Every kind the chart lists needs an object here for the test's
+        # client to list it: a volume of another workload.
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-valkey-0
+            namespace: oneuptime
+            labels:
+              app: ou-valkey
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+        - snapshot.storage.k8s.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.volumeSnapshotName: nightly
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.recovery.volumeSnapshotName is nightly, but there is no VolumeSnapshot nightly in the namespace oneuptime, and CloudNativePG would wait for it without starting the cluster. kubectl get volumesnapshots --namespace oneuptime lists the ones there are."
+
+  - it: hands a ready VolumeSnapshot to the hook that creates the cluster on a Kubernetes cluster without CloudNativePG yet
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+        "snapshot.storage.k8s.io/v1/VolumeSnapshot":
+          gvr:
+            group: "snapshot.storage.k8s.io"
+            version: "v1"
+            resource: "volumesnapshots"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        # Every kind the chart lists needs an object here for the test's
+        # client to list it: a volume of another workload.
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-valkey-0
+            namespace: oneuptime
+            labels:
+              app: ou-valkey
+        - kind: VolumeSnapshot
+          apiVersion: snapshot.storage.k8s.io/v1
+          metadata:
+            name: nightly
+            namespace: oneuptime
+          status:
+            readyToUse: true
+    capabilities:
+      apiVersions:
+        - snapshot.storage.k8s.io/v1
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.volumeSnapshotName: nightly
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["cnpg.yaml"]
+          pattern: "recovery:\\n      volumeSnapshots:\\n        storage:\\n          name: \"nightly\"\\n"
+
+  # --- the ScheduledBackup and the notes -----------------------------------
+
+  - it: leaves the Backups it takes owned by nothing, so they outlive it and the cluster
+    template: templates/postgresql-cnpg-scheduledbackup.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    asserts:
+      - equal:
+          path: spec.backupOwnerReference
+          value: none
+      - equal:
+          path: spec.method
+          value: volumeSnapshot
+
+  - it: says what to do once the cluster is restored, and to remove the value then
+    template: templates/NOTES.txt
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.recovery.backupName: nightly
+    asserts:
+      - matchRegexRaw:
+          pattern: "NEXT STEP -- check the PostgreSQL data restored from a volume snapshot\\."
+      - matchRegexRaw:
+          pattern: "postgresOperator\\.cnpg\\.recovery\\.backupName is nightly: CloudNativePG\\nstarts the cluster ou-postgresql-cnpg from that Backup when it\\ncreates it\\."
+      - matchRegexRaw:
+          pattern: "kubectl get cluster ou-postgresql-cnpg --namespace oneuptime"
+      - matchRegexRaw:
+          pattern: "remove postgresOperator\\.cnpg\\.recovery from your values"
+
+  - it: says nothing of a restore without recovery
+    template: templates/NOTES.txt
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "restored from a volume snapshot"

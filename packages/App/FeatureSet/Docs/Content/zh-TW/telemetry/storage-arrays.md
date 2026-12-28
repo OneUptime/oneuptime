@@ -229,7 +229,7 @@ Everything is ready. Begin running and processing data.
 
 ## Dell PowerStore
 
-代理程式透過 Dell 的 PowerStore Metrics Exporter（版本 `powerstore-metrics-exporter_v1.0.3`）讀取 PowerStore 叢集。Dell 將它以二進位檔而非映像檔的形式發布，因此 `powerstore-exporter` 服務在第一次啟動時會依 `powerstore-exporter.Dockerfile` 建置 Dell 文件中描述的映像檔，並驗證二進位檔的 SHA-256；這次建置需要存取一次 `quay.io` 和 `github.com`。
+代理程式透過 Dell 的 PowerStore Metrics Exporter（版本 `powerstore-metrics-exporter_v1.0.3`）讀取 PowerStore 叢集。Dell 將它以二進位檔而非映像檔的形式發布，因此 `powerstore-exporter` 服務在第一次啟動時會依 `powerstore-exporter.Dockerfile` 建置 Dell 文件中描述的映像檔，並驗證二進位檔的 SHA-256；這次建置需要存取一次 `public.ecr.aws` 和 `github.com`。
 
 PowerStore 沒有 API 權杖，因此 Dell 的匯出器以使用者名稱和密碼登入。在 PowerStore Manager 的 _Settings → Users_ 下，新增一個僅供代理程式使用的本機使用者，角色為 **Storage Operator**：匯出器從 PowerStore 的五分鐘大量指標封存讀取效能資料，此封存由匯出器自行開啟，PowerStoreOS 4.1 及更新版本需要它，而根據 Dell 的 README，Operator 角色無法開啟它。在較舊的 PowerStoreOS 上，唯讀的 **Operator** 角色搭配 `POWERSTORE_BULK_METRICS=false` 就足夠。只有匯出器會從 `.env` 讀取密碼。
 
@@ -246,7 +246,7 @@ Dell 的匯出器不回報主機和複寫工作階段，因此此版本兩者都
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自行託管執行個體。如果執行個體只支援 HTTP，請使用 `http://` 及其連接埠。 |
 | `ONEUPTIME_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
 | `STORAGE_ARRAY_NAME` | 是 | 陣列在 OneUptime 中註冊所用的名稱，會作為 `storage.array.name` 資源屬性加到每個指標上。請保持不變：之後變更它會註冊另一個陣列。缺少它時 Collector 會拒絕啟動。 |
-| `STORAGE_SYSTEM` | 否 | 平台，會作為 `storage.system` 資源屬性加上：`purestorage.flasharray`、`purestorage.flashblade` 或 `netapp.ontap`。預設為 `purestorage.flasharray`。 |
+| `STORAGE_SYSTEM` | 否 | 平台，會作為 `storage.system` 資源屬性加上：`purestorage.flasharray`、`purestorage.flashblade`、`dell.powerstore`、`dell.powerscale` 或 `netapp.ontap`。預設為 `purestorage.flasharray`。 |
 | `STORAGE_ARRAY_COLLECTOR_CONFIG` | 否 | 執行哪個隨附的 Collector 設定：`otel-collector-config.yaml`（FlashArray，原生：預設）、`otel-collector-config.flasharray-exporter.yaml`（較舊的 FlashArray）、`otel-collector-config.flashblade.yaml`（FlashBlade）或 `otel-collector-config.netapp-ontap.yaml`（ONTAP）。 |
 | `COMPOSE_PROFILES` | 否 | 啟動所選設定要抓取的匯出器：原生 FlashArray 設定留空，其他設定分別為 `flasharray-exporter`、`flashblade` 或 `netapp-ontap`。 |
 | `PURE_FA_ENDPOINT` | FlashArray | FlashArray 的管理位址：主機名稱或 IP，不含 `https://`。 |
@@ -285,7 +285,7 @@ Dell 的匯出器不回報主機和複寫工作階段，因此此版本兩者都
 - **依磁碟區和依主機的延遲保留三個維度。** 每個磁碟區和主機最多以十六個 `dimension` 匯出其延遲。一條 `metric_relabel_configs` 規則會保留 `usec_per_read_op`、`usec_per_write_op` 和 `usec_per_mirrored_write_op`，並捨棄 QoS 速率限制、佇列、SAN 和服務時間的細分，這些細分會使大型陣列的序列數成倍增加。`purefa_array_performance_latency_usec` 上的陣列層級細分會保留。刪除該規則即可同時保留依磁碟區的細分。
 - **API 權杖是 Bearer 權杖。** 原生設定會把它傳送給陣列本身；匯出器設定只透過 Compose 網路把它傳送給匯出器，而匯出器的連接埠從不發布。
 - **PowerStore 每 5 分鐘一次。** Dell 的匯出器在 `/metrics/<cluster>/<part>` 提供叢集的每個部分：設定每 60 秒讀取一次 `cluster`（即其心跳），每 5 分鐘讀取一次 `appliance`、`capacity`、`hardware`、`port`、`volume`、`volumeGroup`、`nas` 和 `file`，因為 PowerStore 以五分鐘樣本計算它們。
-- **沒有 `send_batch_max_size`。** OneUptime 每個要求都會根據一次完整的抓取重建清單，因此隨附的 `batch` 處理器從不把一次抓取拆分到多次匯出中。請保持隨附的 batch 設定不變。
+- **不設批次大小上限（`max_size: 0`）。** OneUptime 每個要求都會根據一次完整的抓取重建清單，因此匯出器隨附的 `sending_queue.batch` 從不把一次抓取拆分到多次匯出中。請保持隨附的 batch 設定不變。
 - **ONTAP：Harvest 輪詢叢集，Collector 抓取 Harvest。** Harvest 每 3 分鐘讀取一次叢集的設定和狀態，每分鐘讀取一次其效能（延遲以每次作業的微秒計，作業數和位元組數以每秒計），每 3 分鐘讀取一次其 EMS 事件，並在 `netapp-harvest:12990` 上提供所有內容的最新值，Collector 每 60 秒抓取一次該端點，並加上 `scrape_endpoint: harvest` 標籤。三個 `netapp-harvest-*.yaml` 檔案把 Harvest 限制為只讀取 OneUptime 需要的內容。Harvest 自己的 `netapp_metadata_*` 序列說明它完整列出了哪些物件，因此已刪除的磁碟區會離開清單，而 Harvest 無法讀取的物件則保留其最後的計數。Collector 會捨棄 Harvest 對自身的量測以及依磁碟的效能序列，並把每個 SnapMirror 關係的排程轉換為 `netapp_snapmirror_schedule_seconds`（每小時一次的排程為 3600），SnapMirror Behind Schedule 用它與落後進行比較。
 
 ## 代理程式收集的內容
@@ -303,8 +303,8 @@ Pure 的語意慣例由 FlashArray 原生端點和兩個匯出器共用；ONTAP 
 | FlashBlade `/metrics/filesystems` | `purefb_file_systems_space_*`、`purefb_file_systems_performance_*` | **檔案系統** 頁面：每個檔案系統的佈建空間和已用空間、資料縮減、延遲、IOPS 和頻寬 |
 | FlashBlade `/metrics/objectstore` | `purefb_buckets_space_*`、`purefb_buckets_quota_space_bytes`、`purefb_buckets_object_count`、`purefb_buckets_performance_*`、`purefb_object_store_accounts_*` | **儲存貯體** 頁面：每個儲存貯體的空間、配額、物件數和效能，依帳戶分組 |
 | PowerStore `cluster`、`appliance`、`capacity` | `powerstore_cluster`、`powerstore_metro_*`、`powerstore_appliance`、`powerstore_perf_*`、`powerstore_cap_*` | 叢集的名稱和狀態；**專用設備** 頁面：每台專用設備的容量、資料縮減、延遲、IOPS 和頻寬 |
-| PowerStore `hardware`、`port` | `powerstore_hardware_*`、`powerstore_wear_metrics_by_drive`、`powerstore_fc_port_*`、`powerstore_eth_port_*`、`powerstore_metricFcPort_*`、`powerstore_metricEthPort_*` | **硬體** 頁面：節點、風扇、電源供應器、電池、磁碟機和前端連接埠，每個都附上其專用設備 |
-| PowerStore `volume`、`volumeGroup`、`nas`、`file` | `powerstore_volume_*`、`powerstore_metricVolume_*`、`powerstore_volumegroup_*`、`powerstore_metricVg_*`、`powerstore_nas_server_operational_status`、`powerstore_metricNas_*`、`powerstore_filesystem_*`、`powerstore_metricFilesystem_*` | **磁碟區**、**磁碟區群組**、**NAS 伺服器** 和 **檔案系統** 頁面 |
+| PowerStore `hardware`、`port` | `powerstore_hardware_*`、`powerstore_wear_metrics_by_drive`、`powerstore_fc_port_*`、`powerstore_eth_port_*`、`powerstore_metricfcport_*`、`powerstore_metricethport_*` | **硬體** 頁面：節點、風扇、電源供應器、電池、磁碟機和前端連接埠，每個都附上其專用設備 |
+| PowerStore `volume`、`volumeGroup`、`nas`、`file` | `powerstore_volume_*`、`powerstore_metricvolume_*`、`powerstore_volumegroup_*`、`powerstore_metricvg_*`、`powerstore_nas_server_operational_status`、`powerstore_metricnas_*`、`powerstore_filesystem_*`、`powerstore_metricfilesystem_*` | **磁碟區**、**磁碟區群組**、**NAS 伺服器** 和 **檔案系統** 頁面 |
 | ONTAP，透過 Harvest | `netapp_cluster_*`、`netapp_node_*`、`netapp_aggr_*`、`netapp_svm_*`、`netapp_volume_*`、`netapp_lun_*`、`netapp_snapmirror_*` | 叢集的名稱、版本和 UUID；其容量（其各資料 Aggregate 的總和）和資料縮減；**磁碟區** 頁面；**Aggregate**、**SVM**、**LUN** 和 **SnapMirror** 頁面，每個物件一個頁面 |
 | ONTAP 硬體，透過 Harvest | `netapp_disk_*`、`netapp_shelf_*`、`netapp_environment_sensor_*`、`netapp_net_port_*`、`netapp_nic_*`、`netapp_fcp_*` | **硬體** 頁面：節點、磁碟、磁碟櫃及其電源供應器、風扇、模組和感測器，節點的感測器，以及乙太網路和光纖通道連接埠 |
 | ONTAP 的未解決問題和事件 | `netapp_health_*`、`netapp_ems_events` | 未結的警示數和 **進行中警示** 卡片（已損壞的磁碟、磁碟櫃故障、HA 接管、已中斷的連接埠、系統健康警示），以及 EMS 範本 |

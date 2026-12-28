@@ -49,6 +49,8 @@ const PROBING_FILE =
   /(?:^|\/)(?:docker-)?compose[^/]*\.ya?ml$|^\.github\/workflows\/|^HelmChart\/Public\/.*\/templates\/|^Scripts\/.*\.(?:sh|js)$|^\.oss-scanner\/.*\.sh$/;
 const SHELL_OR_YAML_COMMENT = /^\s*#/;
 const PG_ISREADY = /\bpg_isready\b/;
+// pg_isready as the first argument of a list, alone on its line.
+const ARGUMENT_LIST_PROBE = /^\s*"pg_isready",$/;
 const NAMES_ITS_ROLE = /\s-U\s/;
 
 const STUB_SCRIPT = `#!/bin/sh
@@ -212,17 +214,47 @@ describe("every other probe of a PostgreSQL this repository starts", () => {
       });
   }
 
+  /*
+   * A script's probe can be an argument list, one argument a line as Prettier
+   * writes it (npm run upgrade-postgres, #12893): its line is the whole list,
+   * up to the bracket that closes it, read as a shell reads the command.
+   */
+  function argumentList(lines, start) {
+    const words = [];
+
+    for (const line of lines.slice(start)) {
+      const argument = line.trim();
+
+      if (argument.startsWith("]")) {
+        break;
+      }
+
+      words.push(argument.replace(/,$/, "").replace(/^"(.*)"$/, "$1"));
+    }
+
+    return words.join(" ");
+  }
+
   function probes() {
     return trackedFiles().flatMap((file) => {
-      return fs
+      const lines = fs
         .readFileSync(path.join(REPO_ROOT, file), "utf8")
-        .split("\n")
-        .filter((line) => {
-          return PG_ISREADY.test(line) && !SHELL_OR_YAML_COMMENT.test(line);
-        })
-        .map((line) => {
-          return { file, line: line.trim() };
-        });
+        .split("\n");
+
+      return lines.flatMap((line, index) => {
+        if (!PG_ISREADY.test(line) || SHELL_OR_YAML_COMMENT.test(line)) {
+          return [];
+        }
+
+        return [
+          {
+            file,
+            line: ARGUMENT_LIST_PROBE.test(line)
+              ? argumentList(lines, index)
+              : line.trim(),
+          },
+        ];
+      });
     });
   }
 
@@ -233,10 +265,10 @@ describe("every other probe of a PostgreSQL this repository starts", () => {
       }),
     ).toEqual(
       expect.arrayContaining([
-        ".github/workflows/postgres-schema-drift.yaml",
+        ".github/workflows/rust.yml",
         ".oss-scanner/start-services.sh",
         "HelmChart/Public/oneuptime/templates/postgresql-statefulset.yaml",
-        "Scripts/Perf/stack.sh",
+        "Scripts/Install/UpgradePostgres.js",
         "docker-compose.base.yml",
       ]),
     );
@@ -248,27 +280,5 @@ describe("every other probe of a PostgreSQL this repository starts", () => {
         return !NAMES_ITS_ROLE.test(probe.line);
       }),
     ).toEqual([]);
-  });
-
-  test("the schema drift workflow's service is checked as the role and database it creates", () => {
-    const workflow = yaml.load(
-      fs.readFileSync(
-        path.join(REPO_ROOT, ".github/workflows/postgres-schema-drift.yaml"),
-        "utf8",
-      ),
-    );
-    const services = Object.values(workflow.jobs)
-      .map((job) => {
-        return job.services && job.services.postgres;
-      })
-      .filter(Boolean);
-
-    expect(services.length).toBeGreaterThan(0);
-
-    for (const { env, options } of services) {
-      expect(options).toContain(
-        `--health-cmd "pg_isready -h 127.0.0.1 -U ${env.POSTGRES_USER} -d ${env.POSTGRES_DB}"`,
-      );
-    }
   });
 });

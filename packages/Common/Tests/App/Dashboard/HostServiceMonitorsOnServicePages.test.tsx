@@ -139,15 +139,19 @@ jest.mock("../../../UI/Components/Charts/Line/LineChart", () => {
   };
 });
 
+import HostServiceMonitorsApi from "../../../../App/FeatureSet/Dashboard/src/Components/Host/HostServiceMonitorsApi";
 import HostServiceView from "../../../../App/FeatureSet/Dashboard/src/Pages/Host/View/ServiceView";
 import HostSystemdUnitView from "../../../../App/FeatureSet/Dashboard/src/Pages/Host/View/SystemdUnitView";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import Host from "../../../Models/DatabaseModels/Host";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Metric from "../../../Models/AnalyticsModels/Metric";
-import Includes from "../../../Types/BaseDatabase/Includes";
 import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
-import { buildHostMonitorConfig } from "../../../Types/Monitor/HostAlertTemplates";
+import {
+  buildHostMonitorConfig,
+  getHostAlertTemplateById,
+} from "../../../Types/Monitor/HostAlertTemplates";
+import { HostServiceKind } from "../../../Types/Monitor/HostServiceMonitors";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import { MetricMonitorQueryLanguage } from "../../../Types/Monitor/MonitorStepMetricMonitor";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
@@ -186,18 +190,21 @@ function host(): Host {
   return row;
 }
 
+// How Windows starts the service, per test.
+let startupMode: string = "auto_start";
+
 // The page's metric read: the service Running in every sample.
 function windowsServiceRows(): Array<Row> {
   return [
     {
       time: new Date("2026-11-20T11:59:30.000Z"),
       value: 4,
-      attributes: { name: "Spooler", startup_mode: "auto_start" },
+      attributes: { name: "Spooler", startup_mode: startupMode },
     },
     {
       time: new Date("2026-11-20T11:59:00.000Z"),
       value: 4,
-      attributes: { name: "Spooler", startup_mode: "auto_start" },
+      attributes: { name: "Spooler", startup_mode: startupMode },
     },
   ];
 }
@@ -359,6 +366,7 @@ beforeEach(() => {
   };
   monitorRows = [];
   monitorListFailure = null;
+  startupMode = "auto_start";
 
   getItemMock.mockReset().mockImplementation((request: unknown) => {
     if ((request as { modelType: unknown }).modelType === Host) {
@@ -462,26 +470,40 @@ describe("a Windows service's page, with no monitor watching the service", () =>
     expect(target.params.get("systemdUnit")).toBeNull();
   });
 
-  test("reads the project's Host and Metrics monitors that are not archived, with their steps", async () => {
+  test("asks the server which monitors watch the service, naming the service, its host and how it is started, once", async () => {
+    const asked: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      HostServiceMonitorsApi,
+      "findMonitors",
+    );
+
     renderServicePage();
     await screen.findByText("No monitor watches this service yet.");
 
-    const request: ListRequest = modelListMock.mock.calls
-      .map((call: Array<unknown>): ListRequest => {
-        return call[0] as ListRequest;
-      })
-      .find((list: ListRequest): boolean => {
-        return list.modelType === Monitor;
-      })!;
+    // The server reads the monitors and their steps (#12433); the page reads none.
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(asked.mock.calls[0]![0]).toEqual({
+      kind: HostServiceKind.WindowsService,
+      serviceName: "Spooler",
+      hostId: HOST_ID,
+      hostIdentifier: "web-01",
+      startupMode: "auto_start",
+    });
+  });
 
-    expect(request.query["isArchived"]).toBe(false);
-    expect((request.query["monitorType"] as Includes).values).toEqual([
-      MonitorType.Host,
-      MonitorType.Metrics,
-    ]);
-    expect(request.select).toEqual(
-      expect.objectContaining({ monitorSteps: true, name: true }),
+  test("still asks when the service's metrics cannot be read, without how it is started", async () => {
+    const asked: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      HostServiceMonitorsApi,
+      "findMonitors",
     );
+    analyticsListMock.mockRejectedValue(new Error("Took too long."));
+
+    renderServicePage();
+    await screen.findByText("No monitor watches this service yet.");
+
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(
+      (asked.mock.calls[0]![0] as { startupMode?: string }).startupMode,
+    ).toBeUndefined();
   });
 
   test("a name with characters an address escapes is the service's own", async () => {
@@ -521,6 +543,38 @@ describe("a Windows service's page, with a monitor watching the service", () => 
     expect(
       within(monitors).queryByText("No monitor watches this service yet."),
     ).toBeNull();
+  });
+
+  test("lists the host's Windows Service Stopped alert for an automatic service, and not for one started by hand", async () => {
+    monitorRows = [
+      monitorWith({
+        id: MONITOR_ID,
+        name: "Web 01 - Windows Service Stopped",
+        step: getHostAlertTemplateById(
+          "host-windows-service-stopped",
+        )!.getMonitorStep({
+          hostIdentifier: "web-01",
+          onlineMonitorStatusId: ObjectID.generate(),
+          offlineMonitorStatusId: ObjectID.generate(),
+          defaultIncidentSeverityId: ObjectID.generate(),
+          defaultAlertSeverityId: ObjectID.generate(),
+          monitorName: "Web 01 - Windows Service Stopped",
+        }),
+        status: { name: "Operational", color: "#22c55e" },
+      }),
+    ];
+
+    renderServicePage();
+    await screen.findByRole("link", {
+      name: "Web 01 - Windows Service Stopped",
+    });
+    expect(createButton()).toHaveTextContent("Create Another Monitor");
+    cleanup();
+
+    startupMode = "demand_start";
+    renderServicePage();
+    await screen.findByText("No monitor watches this service yet.");
+    expect(createButton()).not.toHaveTextContent("Another");
   });
 
   test("Create Monitor says there is one, and still opens Monitor Create for another", async () => {

@@ -24,7 +24,7 @@ flowchart TB
 - Overstyringer følges. Når noen dekker for deg, flyttes hendelsen til dem (`(covering for <Name>)` legges til) og forblir den samme hendelsen i kalenderappen din, så den oppdateres på stedet i stedet for å dupliseres. En delvis overstyring deler vakten i hendelser som ligger inntil hverandre.
 - To dager med historikk og 90 dager fremover som standard. Du kan utvide dette til 60 dager bakover og 180 dager fremover; en feed som ville ha over 5 000 hendelser, kortes ned og sier det i kalenderbeskrivelsen.
 - Hendelser er merket som ledig (`TRANSP:TRANSPARENT`), så en abonnert feed blokkerer aldri tilgjengeligheten din, og ingenting er merket som privat, så en delt teamkalender viser titlene til alle som kan se den.
-- Tider sendes i UTC og regnes om av kalenderappen din; beskrivelsen skriver klokkeslettet i vaktplanens sone og i din. Angi din egen tidssone som **Tidssone** på **Brukerprofil** (bildet ditt øverst til høyre i dashbordet), og vaktplanens i kortet **Tidsplanens tidssone** på siden **Lag**. En vaktplan uten tidssone regnes ut i serverens sone, slik som ved varsling, og hendelsen sier det.
+- Tider sendes i UTC og regnes om av kalenderappen din; beskrivelsen skriver klokkeslettet i vaktplanens sone og i din. Angi din egen tidssone som **Tidssone** på **Brukerprofil** (bildet ditt øverst til høyre i dashbordet), og vaktplanens i kortet **Tidsplanens tidssone** på siden **Lag**. En vaktplan uten tidssone regnes ut i UTC, slik som ved varsling, og hendelsen sier det.
 
 Faste tildelinger — en bruker eller et team som er nevnt direkte i en regel i en eskaleringspolicy — har ingen start eller slutt og vises ikke i noen feed. På OneUptime Cloud følger feeder samme plan som vaktplaner (Growth); et prosjekt under den planen får en tom kalender i stedet for en feil.
 
@@ -184,12 +184,12 @@ Feed-URL-er videresender aldri. De svarer `200` på det skjemaet som når OneUpt
 Kalenderapper leverer ikke alarmer fra abonnerte feeder — Google forkaster dem, Apple fjerner dem som standard, Outlook flater dem ut — så OneUptime sender sine egne.
 
 :::steps
-1. Åpne **Brukerinnstillinger** > **Profil og kalender** > **Kalenderfeed**.
-2. Velg på kortet **Påminn meg før vakter** hvor lang tid i forveien: **1 uke**, **1 dag**, **1 time**, **15 min** eller, med **Egendefinert**, en egen verdi mellom 15 minutter og 14 dager. Du kan velge flere samtidig.
+1. Åpne **Brukerinnstillinger** > **Varslingsinnstillinger** (fanen Vakt) under **Før vakten min starter**, eller **Brukerinnstillinger** > **Profil og kalender** > **Kalenderfeed** på kortet **Påminn meg før vakter**.
+2. Velg hvor lang tid i forveien: **1 uke**, **1 dag** (på som standard), **1 time**, **15 min** eller, med **Egendefinert**, en egen verdi mellom 15 minutter og 14 dager. Du kan velge flere samtidig.
 3. Velg hvordan påminnelser når deg under **Før vakten min starter** på **Brukerinnstillinger** > **Varslingsinnstillinger** (fanen Vakt). E-post og push er på som standard.
 :::
 
-Hver påminnelse sendes én gang per vakt. Meldingen nevner vaktplanen, policyene den varsler gjennom, og starttidspunktet i din tidssone.
+Hver påminnelse sendes én gang per vakt. Meldingen nevner vaktplanen, policyene som varsler deg på vakten, og starttidspunktet i din tidssone. Når noen dekker for deg på bare én policy, blir de påminnet om den policyen og du om de andre.
 
 - En vakt som havner innenfor en av påminnelsestidene dine på grunn av en sen overstyring — noen gir deg en vakt 20 minutter før den starter — får straks én innhentingspåminnelse.
 - Gis en vakt du har fått påminnelse om, til noen andre, får du **Min kommende vakt blir tildelt noen andre**, en egen hendelsestype, så den kan dempes for seg selv.
@@ -246,7 +246,7 @@ Feeden viser rotasjonen **slik den er satt opp nå**, også for tidligere dager:
 OneUptimes egen Nginx holder feedforespørsler utenfor loggene sine:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ Slik havner aldri et token i en loggfil ved siden av en klientadresse; applikasj
 
 ## Konfigurasjon ved egen drift
 
-Ingenting må slås på: feeder fungerer på alle installasjoner. Fire miljøvariabler styrer dem, satt i `config.env` for Docker Compose eller under `onCallCalendarFeed` i Helm-verdiene (se chartens [konfigurasjonsreferanse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
+Ingenting må slås på: feeder fungerer på alle installasjoner. Fire miljøvariabler styrer dem, satt i `config.env` for Docker Compose eller under `onCallCalendarFeed` i Helm-verdiene (se chartens [konfigurasjonsreferanse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
 
 | Variabel | Helm-verdi | Standard | Virkning |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Ingenting må slås på: feeder fungerer på alle installasjoner. Fire miljøvar
 Også relevant:
 
 - **`HOST` og `HTTP_PROTOCOL`** bygger lenkene. Er `HOST` tom eller `localhost`, eller er `HTTP_PROTOCOL` `http`, viser feedsiden en advarsel, og lenkene fungerer ikke utenfra. Er `HOST` en privat adresse — `10.x`, `172.16–31.x`, `192.168.x`, et navn uten punktum, for eksempel et containernavn, eller et navn under `.internal`, `.local`, `.lan` og lignende — sier siden at Google Kalender og Outlook på nettet ikke kan nå lenken; apper på en datamaskin i samme nettverk kan det fortsatt.
-- **`TRUSTED_PROXY_HOPS`** avgjør hvilken adresse grensen per adresse teller. Standarden `1` er riktig for de medfølgende oppsettene for Docker Compose og Helm; legg til én for hver egen proxy — en CDN, WAF eller lastbalanserer — som legger til i `X-Forwarded-For`, ellers ser hver kalenderklient ut som den samme adressen og deler ett budsjett. Se [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) i chartens dokumentasjon.
+- **`TRUSTED_PROXY_HOPS`** avgjør hvilken adresse grensen per adresse teller. Standarden `1` er riktig for de medfølgende oppsettene for Docker Compose og Helm; legg til én for hver egen proxy — en CDN, WAF eller lastbalanserer — som legger til i `X-Forwarded-For`, ellers ser hver kalenderklient ut som den samme adressen og deler ett budsjett. Se [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) i chartens dokumentasjon.
 - **Redis** støtter mellomlagrene og hastighetsbegrenseren. Begge faller pent tilbake: uten Redis bygges feeder fortsatt, bare saktere, og begrenseren slipper forespørsler gjennom.
 - I Helm-chartens delte modus (`worker.enabled: true`) bygges feeder på API-laget, så dimensjoner det laget for en bølge av kalenderklienter som henter ved hver hele time.
 - Unntaket for Nginx-tilgangsloggen ovenfor er en del av den medfølgende `packages/Nginx/default.conf.template`; behold det hvis du tilpasser malen.
@@ -327,7 +327,7 @@ Disse appene validerer TLS på enheten. Importer din interne CA i enhetens tilli
 :::
 
 :::details Tidene er feil
-Alle tider i filen er UTC; kalenderappen regner om til sin egen sone. Ser vaktene ut til å være forskjøvet med en fast forskjell, sjekker du vaktplanens tidssone (**Tidsplanens tidssone** på siden **Lag**) og din egen (**Tidssone** på **Brukerprofil**). En vaktplan uten tidssone regnes ut i serverens sone, og hendelsen sier det.
+Alle tider i filen er UTC; kalenderappen regner om til sin egen sone. Ser vaktene ut til å være forskjøvet med en fast forskjell, sjekker du vaktplanens tidssone (**Tidsplanens tidssone** på siden **Lag**) og din egen (**Tidssone** på **Brukerprofil**). En vaktplan uten tidssone regnes ut i UTC, og hendelsen sier det.
 :::
 
 :::details Feeden sier at den er kortet ned

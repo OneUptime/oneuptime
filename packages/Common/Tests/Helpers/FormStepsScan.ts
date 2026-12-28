@@ -21,14 +21,14 @@ import { LocaleLookup, loadLocaleFor } from "../DialogActionRules";
  *
  * What it reads. Every JSX use of the form hosts - ModelTable (and the
  * RuleTable / LabelRuleTable wrappers around it), CardModelDetail,
- * ModelFormModal, BasicFormModal, ModelForm, BasicForm and DuplicateModel -
- * and from each, the fields and the steps it is handed. Fields are followed
- * the way they are written in this codebase: an array literal; a constant or
- * a variable, in the same file or imported from another (relative and
- * "Common/" imports); a function's returned array, including useMemo and an
- * array the function pushes into or reassigns (`fields = fields.concat([
- * ...])`); spreads, conditional spreads and the
- * larger branch of a ternary; .map / .filter / .concat / .slice of a list.
+ * ModelFormModal, BasicFormModal, ModelForm and BasicForm - and from each,
+ * the fields and the steps it is handed. Fields are followed the way they
+ * are written in this codebase: an array literal; a constant or a variable,
+ * in the same file or imported from another (relative and "Common/"
+ * imports); a function's returned array, including useMemo and an array the
+ * function pushes into or reassigns (`fields = fields.concat([...])`);
+ * spreads, conditional spreads and the larger branch of a ternary;
+ * .map / .filter / .concat / .slice of a list.
  * Whatever cannot be followed (props handed in from a caller, a list built in
  * a loop, data from the server) makes the form "uncountable", and the guard
  * asks for those to be listed with a reason too.
@@ -82,8 +82,7 @@ export type FormHostName =
   | "ModelFormModal"
   | "BasicFormModal"
   | "ModelForm"
-  | "BasicForm"
-  | "DuplicateModel";
+  | "BasicForm";
 
 interface CreateFormSpec {
   // Where the Create form takes the values it starts with.
@@ -153,8 +152,6 @@ export const FORM_HOSTS: Record<FormHostName, HostSpec> = {
     createForm: { initialValues: "initialValues", formTypeAt: "formType" },
   },
   BasicForm: { fields: "fields", steps: "steps", summary: "summary" },
-  // Its own BasicFormModal receives these as props; the callers are counted.
-  DuplicateModel: { fields: "fieldsToChange" },
 };
 
 /*

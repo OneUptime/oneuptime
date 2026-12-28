@@ -174,7 +174,7 @@ Azure portal で、ワークスペースの **Tables → Create → New custom l
 
 ### 送信先を追加する
 
-**製品 → セキュリティイベント → 接続** を開きます。**SIEM に送信** で **送信先を追加** をクリックし、**SIEM** で Microsoft Sentinel を選んで **次へ** をクリックします。**ディレクトリ (テナント) ID** 、 **アプリケーション (クライアント) ID** 、 **クライアントシークレット** 、データ収集エンドポイント (またはルール) の **Overview** にある **ログ インジェスト エンドポイント** 、ルールの **JSON View** にある **データ収集ルールのイミュータブル ID** を入力します。 **ストリーム** は任意で、空のままにすると `Custom-OneUptimeSecurityEvents_CL` になります。
+**製品 → セキュリティイベント → 接続** を開きます。**SIEM に送信** で **送信先を追加** をクリックし、**SIEM** で Microsoft Sentinel を選んで **次へ** をクリックします。**ディレクトリ (テナント) ID** 、 **アプリケーション (クライアント) ID** 、 **クライアントシークレット** 、データ収集エンドポイント (またはルール) の **Overview** にある **ログ インジェスト エンドポイント** 、ルールの **JSON View** にある **データ収集ルールのイミュータブル ID** を入力します。 **ストリーム** は任意で、空のままにすると `Custom-OneUptimeSecurityEvents_CL` になります。保存された認証情報は、入力されたときのアドレスにのみ送信されます。アドレスを変更すると、もう一度入力を求められます。
 
 ### テストイベントを送信して送信を開始する
 
@@ -224,7 +224,11 @@ Azure portal で、ワークスペースの **Tables → Create → New custom l
 ]
 ```
 
-- Logs Ingestion API が受け付けるのは 1 回の呼び出しにつき最大 1 MB なので、行は最大 500 行ずつのバッチで送られます。Azure が拒否したバッチは、受け付けない行が見つかるまで分割され、その行は除外されます。スロットリング (`429`) は再試行されます。
+- Logs Ingestion API が受け付けるのは 1 回の呼び出しにつき最大 1 MB なので、行は最大 500 行ずつのバッチで送られます。Azure が拒否したバッチは、受け付けない行が見つかるまで分割され、スロットリング (`429`) は再試行されます。
+- Azure が拒否したイベントは **エラーを表示** に示され、**ステータス** は **一部のイベントが未送信** になります。OneUptime は 5 分後に再送し、その後は間隔を空けながら最長 7 日間再送します。同時に待機するのは最大 200 件です。
+- Azure が応答しない場合や、設定またはすべてのイベントを拒否した場合、送信先はその位置を保ったまま次の実行で再試行します。**ステータス** は **失敗中** になり、**エラーを表示** で Azure の応答を確認できます。1 時間続くと、セキュリティ管理者 (いない場合はプロジェクト所有者) にメールが送られます。
+- 届いてから 1 日を過ぎてもまだ送信できていないものは、送信されなくなります。**エラーを表示** に、その件数と届いた時刻が示されます。
+- 発生から 1 日を過ぎて届いたイベント (オフラインだったノート PC からのものなど) は送信されません。**エラーを表示** に、その件数と届いた時刻が示されます。
 - `403` は、アプリケーションにルールの **Monitoring Metrics Publisher** がないことを、 `404` はイミュータブル ID かストリームの誤りを意味します。
 - OneUptime が Microsoft Sentinel からインポートしたインシデントは、決して Microsoft Sentinel に送り返されません。
 
@@ -239,7 +243,7 @@ Azure portal で、ワークスペースの **Tables → Create → New custom l
   - `AADSTS90002` または `HTTP 404`: そのテナントは存在しません。**ディレクトリ (テナント) ID** が誤っているか、もう一方のクラウドにあります。**クラウド** を確認します。
   - `HTTP 429` または `HTTP 5xx`: Microsoft Entra ID がリクエストを制限しているか、利用できません。次のポーリングで再試行されます。
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID が、JSON でない本文や `access_token` のない本文など、使えない応答を返しました。通常は間にあるプロキシやゲートウェイが原因です。
-- ステータスのない `Microsoft Sentinel token request failed:`、または `Microsoft Sentinel token request timed out after ... seconds with no response`: リクエストに応答がありませんでした。OneUptime のアプリと worker から `login.microsoftonline.com` への DNS、TLS、送信 HTTPS を確認します。
+- `Microsoft Sentinel token request did not complete: ...`: リクエストに応答がありませんでした。タイムアウト、解決できない名前、OneUptime が信頼しない証明書、または拒否されたアドレスです。OneUptime のアプリと worker から `login.microsoftonline.com` への DNS、TLS、送信 HTTPS を確認します。
 :::
 
 :::details 最終エラーが `Microsoft Sentinel incidents list` で始まる
@@ -250,7 +254,7 @@ Azure portal で、ワークスペースの **Tables → Create → New custom l
   - `HTTP 429` または `HTTP 5xx`: Azure Resource Manager がリクエストを制限しているか、利用できません。次のポーリングで再試行されます。
   - `HTTP 400`: Azure Resource Manager がリクエストを拒否しました。リクエストを組み立てているのはあなたの設定ではなく OneUptime です。メッセージを OneUptime サポートに送ってください。
 - `Microsoft Sentinel incidents list returned ...`: Azure は `200` を返しましたが、読み取れるインシデントのページがないか、別のホストへの `nextLink` が含まれていました。接続はこのリンクを拒否し、トークンが Azure Resource Manager の外に出ないようにします。誰も読んでいないインシデントをカーソルが飛び越えないよう、空の時間枠とは見なさずに報告します。
-- ステータスのない `Microsoft Sentinel incidents list failed:`、または `Microsoft Sentinel incidents list timed out after ... seconds with no response`: リクエストに応答がありませんでした。OneUptime の worker から `management.azure.com` または `management.usgovcloudapi.net` への送信 HTTPS を確認します。
+- `Microsoft Sentinel incidents list did not complete: ...`: リクエストに応答がありませんでした。タイムアウト、解決できない名前、OneUptime が信頼しない証明書、または拒否されたアドレスです。OneUptime の worker から `management.azure.com` または `management.usgovcloudapi.net` への送信 HTTPS を確認します。
 :::
 
 :::details 最終ポーリングが Never で、最終エラーが空

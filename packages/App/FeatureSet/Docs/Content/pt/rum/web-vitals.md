@@ -132,7 +132,7 @@ O cartão avalia cada valor com os limites de Core Web Vitals publicados pelo Go
 | FCP | abaixo de 1800 ms | de 1800 a 3000 ms | 3000 ms ou mais |
 | TTFB | abaixo de 800 ms | de 800 a 1800 ms | 1800 ms ou mais |
 
-O cartão mostra a **média** do intervalo selecionado, não o percentil 75 que as ferramentas de campo do Google informam. É de propósito: o OneUptime lê os percentis de um histograma a partir dos buckets dele, então um percentil só é tão preciso quanto os buckets, enquanto a média vem da soma e da contagem exatas do histograma. Com os buckets padrão do OpenTelemetry (`0, 5, 10, 25, 50, …`), todo valor de CLS cai no primeiro bucket, e um percentil 75 mostraria 2,5 para uma página que quase não se mexe.
+O cartão mostra a **média** do intervalo selecionado, não o percentil 75 que as ferramentas de campo do Google informam. É de propósito: o OneUptime lê os percentis de um histograma a partir dos buckets dele, então um percentil só é tão preciso quanto os buckets, enquanto a média vem da soma e da contagem exatas do histograma. Com os buckets padrão do OpenTelemetry (`0, 5, 10, 25, 50, …`), todo valor de CLS cai no primeiro bucket, e um percentil 75 mostraria 2,5 para uma página que quase não se mexe. Cada valor conta uma única vez, quando foi medido, por mais tempo que a aba dele fique aberta.
 
 > [!TIP]
 > Leia o cartão como uma tendência. Para o percentil 75, registre com os limites de buckets acima e depois mostre a métrica na página **Métricas** com a agregação **P75**. Um monitor de métricas oferece a mesma opção.
@@ -292,7 +292,7 @@ Registrar a URL concreta em vez do padrão da rota cria uma série temporal por 
 
 ## Alertar sobre um vital
 
-A página **Recomendações** da aplicação oferece um monitor pronto para cada vital. Cada um lê a média de cinco minutos da sua métrica e dispara quando ela atinge o limite de ruim do Google:
+A página **Recomendações** da aplicação oferece um monitor pronto para cada vital. Cada um lê a média do que foi medido nos últimos cinco minutos e dispara quando ela atinge o limite de ruim do Google:
 
 | Recomendação | Métrica | Dispara em | Gravidade |
 | --- | --- | --- | --- |

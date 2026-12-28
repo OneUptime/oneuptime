@@ -84,7 +84,7 @@ Klicka på **Skapa monitor**. OneUptime öppnar monitorns sida och utvärderar d
 
 Ett filter avgränsar bara en serie som har dess etikett: `openstack_nova_up` har inget projekt, så ett projektfilter låter den vara som den är.
 
-Låt fönstret vara minst tre insamlingar av det du läser: 6 minuter för compute, network, volume och placement, 15 för identity och image. Ett kortare fönster rymmer inte tillräckligt många insamlingar för att **Alla värden** ska kunna betyda en varaktighet.
+Låt fönstret vara minst tre insamlingar av det du läser: 6 minuter för compute, network, volume och placement, 15 för identity och image. Ett kortare fönster rymmer inte tillräckligt många insamlingar för att **Alla värden** ska kunna betyda en varaktighet. När en [sond samlar in molnet](/docs/telemetry/openstack-agentless) mer sällan än var 5:e minut ändrar en kontroll mellan två insamlingar ingenting, och **Cloud Stopped Reporting** utlöses när två insamlingar i rad saknas.
 
 ## Identitetsattribut
 
@@ -308,7 +308,10 @@ En incident som en mall öppnar anger vad som ska köras för den del den namnge
 | En router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Ett nätverk | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Ett projekt | `openstack limits show --absolute --project <project>` |
-| En bare metal-nod | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` när den är klar |
+| Ett Kubernetes-kluster | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| En bare metal-nod | `openstack baremetal node show <node>` |
+
+När arbetet på en nod är klart tar `openstack baremetal node maintenance unset <node>` den ur underhåll. Det ändrar noden, så ingen incident föreslår det.
 
 ## Insamlade mätvärden
 
@@ -735,7 +738,9 @@ Varje tjänst kan rapportera frisk medan ingen kan starta en instans. `oslo.midd
 
 En livscykelkörning rapporterar en gång var 30:e minut, och en mall läser flera insamlingar. Därför sägs det som den senaste körningen hittade om igen med varje minuts API-kontroll, så länge den är den senaste. En incident öppnas inom några minuter efter en misslyckad körning, och stängs inom några minuter efter nästa körning som lyckas, oavsett intervall. En misslyckad körnings incident namnger steget och felet som Nova eller Cinder gav, läst från det körningen rapporterade. Ett fel är fri text, så det är inte en etikett: en start som misslyckas på ett annat sätt nästa gång är fortfarande samma incident.
 
-Tystnad är inte återhämtning. Ett utslag som är äldre än två och ett halvt intervall sägs inte längre, och inte heller något alls när sonden slutar, så en öppen incident förblir öppen i stället för att visas som löst.
+Tystnad är inte återhämtning. Ett utslag som är äldre än två och ett halvt intervall sägs inte längre, och inte heller något alls när sonden slutar, så en öppen incident förblir öppen i stället för att visas som löst. Ett nytt intervall räknas från den senaste körningen, och det den hittade sägs tills nästa har hunnit bli klar.
+
+Så länge Keystone inte utfärdar någon token kan en kontroll inte läsa katalogen, som är det som anger molnets regioner och tjänster. `openstack_check_token_success` är då 0 för varje region som katalogen senast angav eller, om ingen kontroll har haft en token ännu, för varje region i molnets inventarie. Så länge ingen region är känd är det en enda serie utan `openstack.region.name`, och den skapar en incident. En tjänst som inte svarade visar fortfarande 0, och ett certifikat fortsätter att räkna ner, så det som är öppet för dem förblir öppet tills en kontroll har en token igen.
 
 ### Att bygga på de här serierna
 
@@ -778,7 +783,7 @@ En monitor som du inte bygger från en mall startar med två kriterier:
 | 2 | Kontrollera om _monitornamn_ är online | Den första frågan har data | Markerar monitorn som **Fungerar**. |
 
 > [!IMPORTANT]
-> Värdet `0` är data, så ett mätvärde som ofta är noll, till exempel omstarter eller fel, gör inte monitorn offline. Om du vill larma på ett värde, utgå från en mall eller lägg till ett kriterium med en tröskel. När ingen data kommer in alls och inget kriterium stämmer behåller monitorn sin status och öppna incidenter förblir öppna: tystnad är inte återhämtning. Tid då OneUptime självt inte tog emot något är aldrig ingen data: en kontroll vars fönster innehåller den väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
+> Värdet `0` är data, så ett mätvärde som ofta är noll, till exempel omstarter eller fel, gör inte monitorn offline. Om du vill larma på ett värde, utgå från en mall eller lägg till ett kriterium med en tröskel. När ingen data kommer in alls och inget kriterium stämmer behåller monitorn sin status och öppna incidenter förblir öppna: tystnad är inte återhämtning. Detsamma gäller en enskild resurs som tystnar medan andra rapporterar, tills den rapporterar igen, arkiveras eller har varit tyst i 24 timmar. Tid då OneUptime självt inte tog emot något är aldrig ingen data: en kontroll vars fönster innehåller den väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
 
 ## Terraform
 

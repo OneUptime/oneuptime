@@ -2644,19 +2644,22 @@ describe("MarkdownEditor paste in the markdown source", () => {
 });
 
 describe("MarkdownEditor without image upload", () => {
-  test("shows the Image button, file picker and upload tip by default", () => {
+  test("shows the Image and Video buttons, file pickers and upload tip by default", () => {
     render(<MarkdownEditor initialValue="" />);
 
     expect(screen.getByTitle("Upload Image")).toBeInTheDocument();
+    expect(screen.getByTitle("Upload Video")).toBeInTheDocument();
     expect(document.querySelector('input[type="file"]')).not.toBeNull();
-    expect(screen.getByText(/upload screenshots inline/)).toBeInTheDocument();
+    expect(screen.getByText(/upload media inline/)).toBeInTheDocument();
   });
 
-  test("hides the Image button, file picker and upload tip when turned off", () => {
+  test("hides the Image and Video buttons, file pickers and upload tip when turned off", () => {
     render(<MarkdownEditor initialValue="" allowImageUpload={false} />);
 
     expect(screen.queryByTitle("Upload Image")).toBeNull();
+    expect(screen.queryByTitle("Upload Video")).toBeNull();
     expect(document.querySelector('input[type="file"]')).toBeNull();
+    expect(screen.queryByText(/upload media inline/)).toBeNull();
     expect(screen.queryByText(/upload screenshots inline/)).toBeNull();
     // The rest of the toolbar is still there.
     expect(screen.getByTitle("Link")).toBeInTheDocument();
@@ -2741,6 +2744,7 @@ describe("MarkdownEditor without image upload", () => {
 
     expect(fireEvent.dragOver(editableOf(), { dataTransfer })).toBe(false);
     expect(dataTransfer.dropEffect).toBe("none");
+    expect(screen.queryByText("Drop images or videos to upload")).toBeNull();
     expect(screen.queryByText("Drop image to upload")).toBeNull();
     expect(fireEvent.drop(editableOf(), { dataTransfer })).toBe(false);
     await flushUploads();
@@ -2761,7 +2765,9 @@ describe("MarkdownEditor without image upload", () => {
     };
 
     fireEvent.dragOver(editableOf(), { dataTransfer });
-    expect(screen.getByText("Drop image to upload")).toBeInTheDocument();
+    expect(
+      screen.getByText("Drop images or videos to upload"),
+    ).toBeInTheDocument();
     fireEvent.drop(editableOf(), { dataTransfer });
 
     expect(lastChange(onChange)).toMatch(/^!\[Uploading shot\.png/);

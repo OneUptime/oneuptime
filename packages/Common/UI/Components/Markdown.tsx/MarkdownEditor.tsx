@@ -1,10 +1,8 @@
 import Icon from "../Icon/Icon";
-import FieldError, { getFieldErrorClassName } from "../Forms/Fields/FieldError";
-import ErrorSentence from "../ErrorMessage/ErrorSentence";
+import FieldError from "../Forms/Fields/FieldError";
 import KeyboardKey, { KeyboardKeyUtil } from "../KeyboardShortcut/KeyboardKey";
 import IconProp from "../../../Types/Icon/IconProp";
 import TinyFormDocumentation from "../TinyFormDocumentation/TinyFormDocumentation";
-import { FILE_URL } from "../../Config";
 import API from "../../Utils/API/API";
 import useTranslateValue from "../../Utils/Translation";
 import useTranslator from "../../Utils/UseTranslator";
@@ -13,13 +11,10 @@ import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
 import { translationKey, Translator } from "../../Utils/TranslateTemplate";
 import {
   FailedImageUpload,
-  getImagesRefusedMessage,
   getOffsetAfterRemoval,
   getUploadPlaceholder,
-  IMAGE_NOT_UPLOADED_SENTENCE,
+  IMAGE_UPLOADING_SENTENCE,
   ImagesChoice,
-  MARKDOWN_EDITOR_IMAGE_NOT_UPLOADED_TEST_ID,
-  MARKDOWN_EDITOR_IMAGES_REFUSED_TEST_ID,
   MarkdownImagesLeftOut,
   nothingLeftOut,
   removeUploadPlaceholder,
@@ -27,11 +22,14 @@ import {
   sortImagesGiven,
   TextWithoutPlaceholder,
 } from "./MarkdownImageUploads";
-import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
-import CommonURL from "../../../Types/API/URL";
-import HTTPResponse from "../../../Types/API/HTTPResponse";
-import MimeType from "../../../Types/File/MimeType";
-import FileModel from "../../../Models/DatabaseModels/File";
+import MarkdownImagesLeftOutLines from "./MarkdownImagesLeftOutLines";
+import {
+  getMediaFileName,
+  isImageFile,
+  MediaKind,
+  uploadMedia,
+} from "./MarkdownMediaUpload";
+import { formatReaderFigure } from "../../../Types/DateLanguage";
 import DOMPurify from "dompurify";
 import { htmlToMarkdown, markdownToHtml } from "./MarkdownConverters";
 import {
@@ -52,7 +50,8 @@ import {
 } from "./MarkdownEditorEnhancements";
 import MarkdownImageResizer from "./MarkdownImageResizer";
 import {
-  getSingleSelectedImage,
+  getSingleSelectedMedia,
+  isResizableVideoElement,
   isUploadingImagePlaceholder,
 } from "./MarkdownImageResizeMath";
 import {
@@ -60,6 +59,14 @@ import {
   MarkdownLinkPopover,
 } from "./MarkdownLinkPopover";
 import { MARKDOWN_IMAGE_WIDTH_ATTR } from "../../../Utils/Markdown/MarkdownImageSize";
+import {
+  MARKDOWN_UPLOADING_URL_PREFIX,
+  MARKDOWN_UPLOADING_VIDEO_URL_PREFIX,
+  MARKDOWN_VIDEO_ATTR,
+  MARKDOWN_VIDEO_SRC_ATTR,
+  VIDEO_ACCEPT_ATTRIBUTE,
+  isSupportedVideoFile,
+} from "../../../Utils/Markdown/MarkdownVideo";
 import { withoutTrailingRun } from "../../../Utils/TrailingRuns";
 import {
   indentMarkdownLines,
@@ -153,6 +160,13 @@ export interface ComponentProps {
    */
   allowImageUpload?: boolean | undefined;
   /*
+   * Default: matches `allowImageUpload`. Enables the Upload Video toolbar
+   * button and pasting/dropping browser-playable videos (MP4, WebM, MOV, OGV)
+   * inline. Forms that disable image uploads also disable video uploads unless
+   * explicitly opted in.
+   */
+  allowVideoUpload?: boolean | undefined;
+  /*
    * The template variables this text can use - a note template's
    * {{incident.title}}, an SLA reminder's {{elapsedTime}}. With any, the
    * toolbar has an Insert variable button, typing "{{" opens them under the
@@ -194,40 +208,16 @@ const isEmptyRect: (rect: DOMRect | null | undefined) => boolean = (
   return !rect || (rect.width === 0 && rect.height === 0);
 };
 
-const IMAGE_MIME_BY_EXTENSION: { [key: string]: MimeType } = {
-  png: MimeType.png,
-  jpg: MimeType.jpg,
-  jpeg: MimeType.jpeg,
-  svg: MimeType.svg,
-  gif: MimeType.gif,
-  webp: MimeType.webp,
-};
-
-const resolveImageMimeType: (file: File) => MimeType = (
-  file: File,
-): MimeType => {
-  const direct: string | undefined = file.type || undefined;
-  if (direct && Object.values(MimeType).includes(direct as MimeType)) {
-    return direct as MimeType;
-  }
-  const ext: string | undefined = file.name.split(".").pop()?.toLowerCase();
-  if (ext && IMAGE_MIME_BY_EXTENSION[ext]) {
-    return IMAGE_MIME_BY_EXTENSION[ext] as MimeType;
-  }
-  return MimeType.png;
-};
-
-const isImageFile: (file: File) => boolean = (file: File): boolean => {
-  if (file.type && file.type.startsWith("image/")) {
-    return true;
-  }
-  const ext: string | undefined = file.name.split(".").pop()?.toLowerCase();
-  return Boolean(ext && IMAGE_MIME_BY_EXTENSION[ext]);
-};
+interface ActiveMediaUpload {
+  id: string;
+  fileName: string;
+  kind: MediaKind;
+  progress: number;
+}
 
 const sanitizeHtml: (html: string) => string = (html: string): string => {
   return DOMPurify.sanitize(html, {
-    ADD_ATTR: ["target"],
+    ADD_ATTR: ["target", "contenteditable", "playsinline"],
     ALLOWED_URI_REGEXP:
       /^(?:(?:https?|mailto|tel|ftp|data|placeholder|oneuptime-uploading):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
   });
@@ -530,6 +520,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const allowImageUpload: boolean = props.allowImageUpload !== false;
+  const allowVideoUpload: boolean = props.allowVideoUpload ?? allowImageUpload;
+  const allowMediaUpload: boolean = allowImageUpload || allowVideoUpload;
   /*
    * The error message is tied to the field -- in either mode -- and
    * announced when it appears, as Input's and TextArea's are. It was a bare
@@ -583,9 +575,12 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     useRef<HTMLDivElement>(null);
   const fileInputRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
-  const [selectedImage, setSelectedImage] = useState<HTMLImageElement | null>(
-    null,
+  const videoFileInputRef: React.RefObject<HTMLInputElement> =
+    useRef<HTMLInputElement>(null);
+  const [activeUploads, setActiveUploads] = useState<Array<ActiveMediaUpload>>(
+    [],
   );
+  const [selectedImage, setSelectedImage] = useState<HTMLElement | null>(null);
   const imageResizerToolbarRef: React.MutableRefObject<HTMLDivElement | null> =
     useRef<HTMLDivElement | null>(null);
   const toolbarContainerRef: React.RefObject<HTMLDivElement> =
@@ -862,16 +857,16 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * Applies a resized image width inside the contentEditable DOM as one
-   * recorded history edit so Ctrl+Z undoes the whole drag or preset click in
-   * a single step, then syncs the `#width=<px>` fragment back to Markdown.
+   * Applies a resized image or video width inside the contentEditable DOM as
+   * one recorded history edit so Ctrl+Z undoes the whole drag or preset click
+   * in a single step, then syncs the `#width=<px>` fragment back to Markdown.
    */
   const handleCommitImageWidth: (
-    image: HTMLImageElement,
+    image: HTMLElement,
     previousWidth: number | null,
     nextWidth: number | null,
   ) => void = (
-    image: HTMLImageElement,
+    image: HTMLElement,
     previousWidth: number | null,
     nextWidth: number | null,
   ): void => {
@@ -897,9 +892,9 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     }
   };
 
-  // Removes a selected image in one recorded history edit so Ctrl+Z restores it.
-  const handleRemoveImage: (image: HTMLImageElement) => void = (
-    image: HTMLImageElement,
+  // Removes a selected image or video in one recorded history edit so Ctrl+Z restores it.
+  const handleRemoveImage: (image: HTMLElement) => void = (
+    image: HTMLElement,
   ): void => {
     const editable: HTMLDivElement | null = editableRef.current;
     if (!editable || !editable.contains(image)) {
@@ -916,7 +911,25 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     }
   };
 
-  // Selects an image or toggles a task list checkbox clicked in the visual editor.
+  const selectMediaElement: (element: HTMLElement) => void = (
+    element: HTMLElement,
+  ): void => {
+    setSelectedImage(element);
+    setActiveLink(null);
+    const selection: Selection | null = window.getSelection();
+    if (selection) {
+      try {
+        const range: Range = document.createRange();
+        range.selectNode(element);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      } catch {
+        // Leave selection untouched if the node cannot be selected.
+      }
+    }
+  };
+
+  // Selects an image/video card or toggles a task list checkbox clicked in the visual editor.
   const handleEditableClick: (
     event: React.MouseEvent<HTMLDivElement>,
   ) => void = (event: React.MouseEvent<HTMLDivElement>): void => {
@@ -943,20 +956,31 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       editable.contains(target) &&
       !isUploadingImagePlaceholder(target)
     ) {
-      setSelectedImage(target);
-      setActiveLink(null);
-      const selection: Selection | null = window.getSelection();
-      if (selection) {
-        try {
-          const range: Range = document.createRange();
-          range.selectNode(target);
-          selection.removeAllRanges();
-          selection.addRange(range);
-        } catch {
-          // Leave selection untouched if the node cannot be selected.
-        }
-      }
+      selectMediaElement(target);
       return;
+    }
+    /*
+     * Clicking the video element itself lets the user play, pause, seek, or
+     * open fullscreen natively. Clicking its caption bar or frame selects the
+     * video card so the resizer and Remove button open cleanly.
+     */
+    if (
+      editable &&
+      target instanceof Element &&
+      editable.contains(target) &&
+      target.tagName.toLowerCase() !== "video"
+    ) {
+      const videoCard: HTMLElement | null = target.closest(
+        `[${MARKDOWN_VIDEO_ATTR}="true"]`,
+      );
+      if (
+        videoCard &&
+        editable.contains(videoCard) &&
+        isResizableVideoElement(videoCard)
+      ) {
+        selectMediaElement(videoCard);
+        return;
+      }
     }
     if (selectedImage !== null) {
       setSelectedImage(null);
@@ -1124,30 +1148,29 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * The visual editor's images that stand in for an upload, by the address
-   * no other image has: none while the markdown source is open.
+   * The visual editor's image or video placeholder elements that stand in for
+   * an upload, by the address no other media has: none while the markdown
+   * source is open.
    */
-  const getPlaceholderImages: (
+  const getPlaceholderElements: (
     placeholderUrl: string,
-  ) => Array<HTMLImageElement> = (
-    placeholderUrl: string,
-  ): Array<HTMLImageElement> => {
+  ) => Array<HTMLElement> = (placeholderUrl: string): Array<HTMLElement> => {
     const editable: HTMLDivElement | null = editableRef.current;
     if (!editable) {
       return [];
     }
     return Array.from(
-      editable.querySelectorAll<HTMLImageElement>(
-        `img[src="${placeholderUrl}"]`,
+      editable.querySelectorAll<HTMLElement>(
+        `img[src="${placeholderUrl}"], [${MARKDOWN_VIDEO_SRC_ATTR}="${placeholderUrl}"]`,
       ),
     );
   };
 
   /*
-   * An uploaded image in its placeholder's place. Found by its address in
-   * whichever view is open now - the person may have switched views while
-   * it uploaded - and in the visual editor changed in place, so the cursor
-   * stays where it is.
+   * An uploaded image or video in its placeholder's place. Found by its
+   * address in whichever view is open now - the person may have switched views
+   * while it uploaded - and in the visual editor changed in place, so the
+   * cursor stays where it is.
    */
   const replacePlaceholderInText: (
     placeholderUrl: string,
@@ -1162,16 +1185,41 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     if (replaced !== current) {
       handleChange(replaced);
     }
-    const images: Array<HTMLImageElement> =
-      getPlaceholderImages(placeholderUrl);
+    const placeholders: Array<HTMLElement> =
+      getPlaceholderElements(placeholderUrl);
+    if (placeholders.length === 0) {
+      return;
+    }
+
     const finalMatch: RegExpMatchArray | null = replacement.match(
       /^!\[([^\]]*)\]\(([^)]+)\)/,
     );
-    if (images.length > 0 && finalMatch) {
-      images.forEach((img: HTMLImageElement) => {
-        img.setAttribute("alt", finalMatch[1] || "");
-        img.setAttribute("src", finalMatch[2] || "");
-      });
+    let mutated: boolean = false;
+
+    placeholders.forEach((placeholder: HTMLElement) => {
+      if (placeholder instanceof HTMLImageElement && finalMatch) {
+        placeholder.setAttribute("alt", finalMatch[1] || "");
+        placeholder.setAttribute("src", finalMatch[2] || "");
+        mutated = true;
+        return;
+      }
+
+      if (placeholder.getAttribute(MARKDOWN_VIDEO_ATTR) === "true") {
+        const template: HTMLTemplateElement =
+          document.createElement("template");
+        template.innerHTML = prepareEditableHtml(replacement);
+        const videoCard: HTMLElement | null =
+          template.content.querySelector<HTMLElement>(
+            `[${MARKDOWN_VIDEO_ATTR}="true"]`,
+          );
+        if (videoCard) {
+          placeholder.replaceWith(videoCard);
+          mutated = true;
+        }
+      }
+    });
+
+    if (mutated) {
       syncFromEditable();
     }
   };
@@ -1185,13 +1233,13 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   const removePlaceholderFromText: (placeholderUrl: string) => void = (
     placeholderUrl: string,
   ): void => {
-    const images: Array<HTMLImageElement> =
-      getPlaceholderImages(placeholderUrl);
-    if (images.length > 0) {
+    const placeholders: Array<HTMLElement> =
+      getPlaceholderElements(placeholderUrl);
+    if (placeholders.length > 0) {
       const editable: HTMLDivElement | null = editableRef.current;
-      images.forEach((img: HTMLImageElement) => {
-        const holder: HTMLElement | null = img.parentElement;
-        img.remove();
+      placeholders.forEach((placeholder: HTMLElement) => {
+        const holder: HTMLElement | null = placeholder.parentElement;
+        placeholder.remove();
         /*
          * A placeholder pasted on a line of its own went in as a paragraph
          * of its own: an empty one left behind is taken out too, so the
@@ -1241,14 +1289,18 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     }
   };
 
-  const uploadAndInsertImage: (file: File) => Promise<void> = async (
+  const uploadAndInsertMedia: (
     file: File,
-  ): Promise<void> => {
-    const filename: string = file.name || `image-${Date.now()}.png`;
+    kind: MediaKind,
+  ) => Promise<void> = async (file: File, kind: MediaKind): Promise<void> => {
+    const isVideo: boolean = kind === "video";
+    const filename: string = getMediaFileName(file, kind);
     const token: string = `${Date.now().toString(16)}-${Math.random()
       .toString(16)
       .slice(2)}`;
-    const placeholderUrl: string = `oneuptime-uploading-${token}`;
+    const placeholderUrl: string = isVideo
+      ? `${MARKDOWN_UPLOADING_VIDEO_URL_PREFIX}${token}`
+      : `${MARKDOWN_UPLOADING_URL_PREFIX}${token}`;
     // Its words in the reader's language, while it uploads.
     const placeholderMarkdown: string = getUploadPlaceholder({
       translator: translator,
@@ -1257,42 +1309,33 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     });
 
     insertMarkdownAtCursor(placeholderMarkdown);
+    setActiveUploads(
+      (current: Array<ActiveMediaUpload>): Array<ActiveMediaUpload> => {
+        return [
+          ...current,
+          { id: placeholderUrl, fileName: filename, kind: kind, progress: 0 },
+        ];
+      },
+    );
 
     try {
-      const fileModel: FileModel = new FileModel();
-      fileModel.name = filename;
-      const arrayBuffer: ArrayBuffer = await file.arrayBuffer();
-      fileModel.file = Buffer.from(new Uint8Array(arrayBuffer));
-      /*
-       * Every upload starts private (the server decides it, FileService).
-       * An inline image becomes public only when the record it is in (a
-       * public note, an announcement, a published post-mortem) is shown to
-       * everyone - see InlineImageAccessTokenSync.
-       */
-      fileModel.fileType = resolveImageMimeType(file);
-
-      const result: HTTPResponse<FileModel> = (await ModelAPI.create<FileModel>(
-        {
-          model: fileModel,
-          modelType: FileModel,
-          requestOptions: {
-            overrideRequestUrl: CommonURL.fromURL(FILE_URL),
-          },
+      const mediaUrl: string = await uploadMedia({
+        file: file,
+        fileName: filename,
+        kind: kind,
+        onProgress: (percent: number): void => {
+          setActiveUploads(
+            (current: Array<ActiveMediaUpload>): Array<ActiveMediaUpload> => {
+              return current.map((item: ActiveMediaUpload) => {
+                return item.id === placeholderUrl
+                  ? { ...item, progress: percent }
+                  : item;
+              });
+            },
+          );
         },
-      )) as HTTPResponse<FileModel>;
-
-      const saved: FileModel | undefined = result.data as FileModel | undefined;
-      const accessToken: string | undefined = saved?.imageAccessToken;
-      if (!accessToken) {
-        throw new Error(
-          "Upload succeeded but no access token was returned for this file.",
-        );
-      }
-
-      const imageUrl: string = CommonURL.fromURL(FILE_URL)
-        .addRoute("/image/access-token/" + accessToken)
-        .toString();
-      replacePlaceholderInText(placeholderUrl, `![${filename}](${imageUrl})`);
+      });
+      replacePlaceholderInText(placeholderUrl, `![${filename}](${mediaUrl})`);
     } catch (err) {
       removePlaceholderFromText(placeholderUrl);
       // Said under the editor, with why, beside what else was left out.
@@ -1305,31 +1348,60 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
           return { ...leftOut, failed: [...leftOut.failed, failure] };
         },
       );
+    } finally {
+      setActiveUploads(
+        (current: Array<ActiveMediaUpload>): Array<ActiveMediaUpload> => {
+          return current.filter((item: ActiveMediaUpload): boolean => {
+            return item.id !== placeholderUrl;
+          });
+        },
+      );
     }
   };
 
   /*
-   * A paste, a drop or a pick of files: the images go in, each where the
-   * cursor is, and what is left out is said under the editor - a file that
-   * is not an image, an image over the limit - in place of what the last
-   * one left out. Nothing of it is written into the text (#10974).
+   * A paste, a drop or a pick of files: accepted images and videos go in, each
+   * where the cursor is, and what is left out is said under the editor - an
+   * unsupported file or one over the limit - in place of what the last one
+   * left out. Nothing of it is written into the text (#10974).
    */
-  const handleImageFiles: (files: Array<File>) => Promise<void> = async (
+  const handleMediaFiles: (
     files: Array<File>,
+    options?: {
+      allowImages?: boolean | undefined;
+      allowVideos?: boolean | undefined;
+    },
+  ) => Promise<void> = async (
+    files: Array<File>,
+    options?: {
+      allowImages?: boolean | undefined;
+      allowVideos?: boolean | undefined;
+    },
   ): Promise<void> => {
+    const canTakeImages: boolean = options?.allowImages ?? allowImageUpload;
+    const canTakeVideos: boolean = options?.allowVideos ?? allowVideoUpload;
     const choice: ImagesChoice<File> = sortImagesGiven({
       files: files,
-      isImage: isImageFile,
+      isImage: (file: File): boolean => {
+        return (
+          (canTakeImages && isImageFile(file)) ||
+          (canTakeVideos && isSupportedVideoFile(file))
+        );
+      },
     });
     setImagesLeftOut({ ...nothingLeftOut(), refused: choice.refused });
     await Promise.all(
       choice.toUpload.map((file: File) => {
-        return uploadAndInsertImage(file);
+        const isVideo: boolean =
+          canTakeVideos &&
+          isSupportedVideoFile(file) &&
+          !(canTakeImages && isImageFile(file));
+        return uploadAndInsertMedia(file, isVideo ? "video" : "image");
       }),
     );
   };
 
-  const extractImagesFromClipboard: (
+  const extractMediaFromClipboard: (
     items: DataTransferItemList | null,
   ) => Array<File> = (items: DataTransferItemList | null): Array<File> => {
     if (!items) {
@@ -1338,14 +1410,21 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     const files: Array<File> = [];
     for (let i: number = 0; i < items.length; i++) {
       const item: DataTransferItem | null = items[i] || null;
-      if (!item) {
+      if (!item || item.kind !== "file") {
         continue;
       }
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const file: File | null = item.getAsFile();
-        if (file) {
-          files.push(file);
-        }
+      const file: File | null = item.getAsFile();
+      if (!file) {
+        continue;
+      }
+      const matchesImage: boolean =
+        allowImageUpload &&
+        (item.type.startsWith("image/") || isImageFile(file));
+      const matchesVideo: boolean =
+        allowVideoUpload &&
+        (item.type.startsWith("video/") || isSupportedVideoFile(file));
+      if (matchesImage || matchesVideo) {
+        files.push(file);
       }
     }
     return files;
@@ -1401,16 +1480,16 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     ) {
       return;
     }
-    const images: Array<File> = allowImageUpload
-      ? extractImagesFromClipboard(clipboardData.items || null)
+    const mediaFiles: Array<File> = allowMediaUpload
+      ? extractMediaFromClipboard(clipboardData.items || null)
       : [];
     const markdown: string | null = clipboardToMarkdown(clipboardData, {
-      hasImageFiles: images.length > 0,
+      hasImageFiles: mediaFiles.length > 0,
     });
     if (markdown === null) {
-      if (images.length > 0) {
+      if (mediaFiles.length > 0) {
         e.preventDefault();
-        void handleImageFiles(images);
+        void handleMediaFiles(mediaFiles);
       }
       return;
     }
@@ -1715,15 +1794,15 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       ) {
         return;
       }
-      const img: HTMLImageElement | null = getSingleSelectedImage(
+      const selectedMedia: HTMLElement | null = getSingleSelectedMedia(
         editable,
         selection,
       );
-      if (img) {
-        setSelectedImage(img);
+      if (selectedMedia) {
+        setSelectedImage(selectedMedia);
         setActiveLink(null);
       } else {
-        setSelectedImage((current: HTMLImageElement | null) => {
+        setSelectedImage((current: HTMLElement | null) => {
           return current !== null ? null : current;
         });
         const nextLink: HTMLAnchorElement | null =
@@ -1797,11 +1876,11 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       }
       return;
     }
-    const images: Array<File> = allowImageUpload
-      ? extractImagesFromClipboard(clipboardData.items || null)
+    const mediaFiles: Array<File> = allowMediaUpload
+      ? extractMediaFromClipboard(clipboardData.items || null)
       : [];
     const markdown: string | null = clipboardToMarkdown(clipboardData, {
-      hasImageFiles: images.length > 0,
+      hasImageFiles: mediaFiles.length > 0,
     });
     if (markdown !== null) {
       if (markdown) {
@@ -1809,8 +1888,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       }
       return;
     }
-    if (images.length > 0) {
-      void handleImageFiles(images);
+    if (mediaFiles.length > 0) {
+      void handleMediaFiles(mediaFiles);
     }
   };
 
@@ -1835,7 +1914,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       return;
     }
     e.preventDefault();
-    if (!allowImageUpload) {
+    if (!allowMediaUpload) {
       /*
        * Refuse the drop outright. Left to itself the browser would drop the
        * file in anyway -- Firefox inlines an image as a data: URL -- or
@@ -1865,7 +1944,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     }
     e.preventDefault();
     setIsDraggingOver(false);
-    if (!allowImageUpload) {
+    if (!allowMediaUpload) {
       return;
     }
     const fileList: FileList | null = e.dataTransfer?.files || null;
@@ -1873,7 +1952,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       return;
     }
     const files: Array<File> = Array.from(fileList);
-    void handleImageFiles(files);
+    void handleMediaFiles(files);
   };
 
   const handleImageButtonClick: () => void = (): void => {
@@ -1881,6 +1960,13 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       return;
     }
     fileInputRef.current?.click();
+  };
+
+  const handleVideoButtonClick: () => void = (): void => {
+    if (!allowVideoUpload) {
+      return;
+    }
+    videoFileInputRef.current?.click();
   };
 
   const handleFileInputChange: (
@@ -1891,7 +1977,20 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       return;
     }
     const files: Array<File> = Array.from(fileList);
-    void handleImageFiles(files);
+    void handleMediaFiles(files, { allowImages: true, allowVideos: false });
+    // Reset so selecting the same file again still triggers onChange
+    e.target.value = "";
+  };
+
+  const handleVideoFileInputChange: (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => void = (e: React.ChangeEvent<HTMLInputElement>): void => {
+    const fileList: FileList | null = e.target.files;
+    if (!fileList || fileList.length === 0) {
+      return;
+    }
+    const files: Array<File> = Array.from(fileList);
+    void handleMediaFiles(files, { allowImages: false, allowVideos: true });
     // Reset so selecting the same file again still triggers onChange
     e.target.value = "";
   };
@@ -2480,6 +2579,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     outdent: () => void;
     link: () => void;
     image: () => void;
+    video: () => void;
     code: () => void;
     codeBlock: () => void;
     quote: () => void;
@@ -2571,6 +2671,9 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     image: () => {
       return handleImageButtonClick();
     },
+    video: () => {
+      return handleVideoButtonClick();
+    },
     code: () => {
       if (mode === "wysiwyg") {
         return wrapSelectionInEditable("code", "code");
@@ -2615,7 +2718,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   const isVisualMode: boolean = mode === "wysiwyg";
   const toolbarActions: Array<ToolbarAction> = [
     {
-      label: "Bold",
+      // Bold text, not the status page's Bold theme (MeaningKeys).
+      label: "Bold (text formatting)",
       shortcut: KeyboardKeyUtil.getDisplayLabel([KeyboardKey.Mod, "B"]),
       group: "text",
       icon: IconProp.Bold,
@@ -2731,6 +2835,16 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
           },
         ]
       : []),
+    ...(allowVideoUpload
+      ? [
+          {
+            label: "Upload Video",
+            group: "insert" as ToolbarGroup,
+            icon: IconProp.Film,
+            onClick: formatActions.video,
+          },
+        ]
+      : []),
     {
       label: "Code",
       group: "insert",
@@ -2798,14 +2912,6 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       ? translationKey("Switch to markdown source")
       : translationKey("Switch to visual editor");
   const modeToggleTitle: string = tx(modeToggleAction);
-  /*
-   * The files the last paste, drop or pick refused, in the reader's words:
-   * worded as the editor is drawn, so it follows a change of language.
-   */
-  const imagesRefusedMessage: string = getImagesRefusedMessage(
-    translator,
-    imagesLeftOut.refused,
-  );
 
   /*
    * How much of the toolbar is on its line (MarkdownToolbarLayout). Starts
@@ -3117,26 +3223,36 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       return;
     }
     /*
-     * Escape while an image is selected clears the selection and leaves the
-     * caret right after the image without closing a surrounding dialog.
+     * Escape while an image or video is selected clears the selection and leaves
+     * the caret right after the media without closing a surrounding dialog.
      */
     if (selectedImage && e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      const image: HTMLImageElement = selectedImage;
+      const media: HTMLElement = selectedImage;
       setSelectedImage(null);
       const selection: Selection | null = window.getSelection();
-      if (selection && image.isConnected) {
+      if (selection && media.isConnected) {
         try {
           const after: Range = document.createRange();
-          after.setStartAfter(image);
+          after.setStartAfter(media);
           after.collapse(true);
           selection.removeAllRanges();
           selection.addRange(after);
         } catch {
-          // Keep current selection if positioning after the image fails.
+          // Keep current selection if positioning after the media fails.
         }
       }
+      return;
+    }
+    if (
+      selectedImage &&
+      isResizableVideoElement(selectedImage) &&
+      (e.key === "Delete" || e.key === "Backspace")
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleRemoveImage(selectedImage);
       return;
     }
     /*
@@ -3333,6 +3449,17 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
         .oneuptime-wysiwyg img { max-width: 100%; height: auto; border-radius: 0.5rem; }
         .oneuptime-wysiwyg img:not([src^="oneuptime-uploading-"]) { cursor: pointer; transition: outline-color 150ms ease; }
         .oneuptime-wysiwyg img:not([src^="oneuptime-uploading-"]):hover { outline: 2px solid rgba(99, 102, 241, 0.4); outline-offset: 2px; }
+        .oneuptime-wysiwyg .oneuptime-wysiwyg-video { display: block; max-width: 100%; margin: 0.75rem 0; border-radius: 0.75rem; overflow: hidden; border: 1px solid var(--ou-border-default, #e5e7eb); background: var(--ou-surface-primary, #ffffff); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); transition: outline-color 150ms ease, border-color 150ms ease; }
+        .oneuptime-wysiwyg .oneuptime-wysiwyg-video:not([data-markdown-uploading="true"]):hover { outline: 2px solid rgba(99, 102, 241, 0.4); outline-offset: 2px; }
+        .oneuptime-wysiwyg .oneuptime-wysiwyg-video video { display: block; width: 100%; max-height: 28rem; background: #000000; }
+        .oneuptime-wysiwyg .oneuptime-wysiwyg-video-bar { display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.75rem; background: var(--ou-surface-secondary, #f9fafb); border-top: 1px solid var(--ou-border-default, #e5e7eb); color: var(--ou-text-secondary, #4b5563); font-size: 0.75rem; line-height: 1.25; cursor: pointer; user-select: none; }
+        .oneuptime-wysiwyg .oneuptime-wysiwyg-video-bar:hover { background: var(--ou-surface-tertiary, #f3f4f6); color: var(--ou-text-primary, #111827); }
+        .oneuptime-wysiwyg .oneuptime-wysiwyg-video-icon { display: inline-flex; align-items: center; justify-content: center; width: 1.25rem; height: 1.25rem; border-radius: 9999px; background: rgba(79, 70, 229, 0.12); color: var(--ou-link, #4f46e5); font-size: 0.625rem; flex-shrink: 0; }
+        .oneuptime-wysiwyg .oneuptime-wysiwyg-video-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+        .oneuptime-wysiwyg .oneuptime-wysiwyg-video-placeholder { display: flex; align-items: center; justify-content: center; gap: 0.625rem; padding: 2rem 1rem; background: var(--ou-surface-secondary, #f9fafb); color: var(--ou-text-secondary, #4b5563); font-size: 0.8125rem; font-weight: 500; }
+        .oneuptime-wysiwyg .oneuptime-wysiwyg-video-spinner { width: 1rem; height: 1rem; border-radius: 9999px; border: 2px solid var(--ou-border-strong, #d1d5db); border-top-color: var(--ou-link, #4f46e5); animation: oneuptime-video-spin 0.8s linear infinite; flex-shrink: 0; }
+        @keyframes oneuptime-video-spin { to { transform: rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) { .oneuptime-wysiwyg .oneuptime-wysiwyg-video-spinner { animation: none; } }
         .oneuptime-wysiwyg:empty::before { content: attr(data-placeholder); color: var(--ou-text-subtle, #9ca3af); pointer-events: none; }
         ${MARKDOWN_EDITOR_BLOCKS_READ_THEIR_OWN_WAY_CSS}
       `}</style>
@@ -3467,6 +3594,17 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
             onChange={handleFileInputChange}
           />
         )}
+        {allowVideoUpload && (
+          <input
+            ref={videoFileInputRef}
+            type="file"
+            accept={VIDEO_ACCEPT_ATTRIBUTE}
+            multiple
+            data-testid="markdown-editor-video-input"
+            className="hidden"
+            onChange={handleVideoFileInputChange}
+          />
+        )}
         {mode === "wysiwyg" ? (
           <>
             <div
@@ -3586,7 +3724,13 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-b-md border-2 border-dashed border-indigo-400 bg-indigo-50/70">
                 <span className="inline-flex items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-sm font-medium text-indigo-700 shadow-sm">
                   <Icon icon={IconProp.CloudArrowUp} className="h-4 w-4" />
-                  <span>{tx("Drop image to upload")}</span>
+                  <span>
+                    {allowImageUpload && allowVideoUpload
+                      ? tx("Drop images or videos to upload")
+                      : allowVideoUpload
+                        ? tx("Drop video to upload")
+                        : tx("Drop image to upload")}
+                  </span>
                 </span>
               </div>
             )}
@@ -3655,7 +3799,13 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-b-md border-2 border-dashed border-indigo-400 bg-indigo-50/70">
                 <span className="inline-flex items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-sm font-medium text-indigo-700 shadow-sm">
                   <Icon icon={IconProp.CloudArrowUp} className="h-4 w-4" />
-                  <span>{tx("Drop image to upload")}</span>
+                  <span>
+                    {allowImageUpload && allowVideoUpload
+                      ? tx("Drop images or videos to upload")
+                      : allowVideoUpload
+                        ? tx("Drop video to upload")
+                        : tx("Drop image to upload")}
+                  </span>
                 </span>
               </div>
             )}
@@ -3671,37 +3821,59 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
         )}
       </div>
 
-      {/*
-       * What the last paste, drop or pick of images left out, and why, under
-       * the editor as the file picker says it under its zone (#10974): the
-       * files refused in the picker's own sentences, then each upload that
-       * failed. Said at once to a screen reader, in the reader's language,
-       * and never written into the text.
-       */}
-      {imagesRefusedMessage ? (
-        <FieldError
-          message={imagesRefusedMessage}
-          dataTestId={MARKDOWN_EDITOR_IMAGES_REFUSED_TEST_ID}
-        />
+      {/* Live upload progress for inline images and videos. */}
+      {activeUploads.length > 0 ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="markdown-editor-upload-progress"
+          className="mt-2 space-y-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2"
+        >
+          {activeUploads.map((upload: ActiveMediaUpload): ReactElement => {
+            const label: string = translator.translateTemplate(
+              IMAGE_UPLOADING_SENTENCE,
+              { fileName: upload.fileName },
+            );
+            const percentLabel: string | null =
+              upload.progress > 0
+                ? formatReaderFigure(upload.progress, {
+                    decimals: 0,
+                    isPercent: true,
+                    language: translator.language,
+                  })
+                : null;
+            return (
+              <div key={upload.id} className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="flex min-w-0 items-center gap-1.5 font-medium text-gray-700">
+                    <Icon
+                      icon={
+                        upload.kind === "video" ? IconProp.Film : IconProp.Image
+                      }
+                      className="h-3.5 w-3.5 shrink-0 text-indigo-600"
+                    />
+                    <span className="truncate">{label}</span>
+                  </span>
+                  {percentLabel ? (
+                    <span className="shrink-0 font-medium tabular-nums text-gray-500">
+                      {percentLabel}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-200">
+                  <div
+                    className="h-full rounded-full bg-indigo-600 transition-all duration-150"
+                    style={{ width: `${Math.max(8, upload.progress)}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
       ) : null}
-      {imagesLeftOut.failed.map(
-        (failure: FailedImageUpload, index: number): ReactElement => {
-          return (
-            <p
-              key={`${index}-${failure.fileName}`}
-              role="alert"
-              data-testid={MARKDOWN_EDITOR_IMAGE_NOT_UPLOADED_TEST_ID}
-              className={getFieldErrorClassName()}
-            >
-              <ErrorSentence
-                template={IMAGE_NOT_UPLOADED_SENTENCE}
-                values={{ fileName: failure.fileName }}
-                error={failure.error}
-              />
-            </p>
-          );
-        },
-      )}
+
+      {/* What the last paste, drop or pick of images left out, and why. */}
+      <MarkdownImagesLeftOutLines leftOut={imagesLeftOut} />
 
       {/* Error Message */}
       {props.error && <FieldError id={errorId} message={props.error} />}
@@ -3806,11 +3978,19 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
               }}
             />
           </div>
-          {allowImageUpload && (
+          {allowMediaUpload && (
             <div>
-              {tx(
-                "Tip: paste, drag & drop, or click the image button to upload screenshots inline.",
-              )}
+              {allowImageUpload && allowVideoUpload
+                ? tx(
+                    "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.",
+                  )
+                : allowVideoUpload
+                  ? tx(
+                      "Tip: paste, drag & drop, or click the video button to upload videos inline.",
+                    )
+                  : tx(
+                      "Tip: paste, drag & drop, or click the image button to upload screenshots inline.",
+                    )}
             </div>
           )}
           <div>
@@ -3818,7 +3998,13 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
               "Start a line with #, -, 1., [], or > followed by Space to format as you type.",
             )}
           </div>
-          <div>{tx("Click any image in the visual editor to resize it.")}</div>
+          <div>
+            {allowVideoUpload
+              ? tx(
+                  "Click any image or video in the visual editor to resize it.",
+                )
+              : tx("Click any image in the visual editor to resize it.")}
+          </div>
         </>
       </TinyFormDocumentation>
     </div>

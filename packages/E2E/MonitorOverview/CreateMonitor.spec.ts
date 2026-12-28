@@ -1638,6 +1638,71 @@ test.describe("What to Monitor asks where it is", () => {
     // Asked once: no second host or port box on the criteria step.
     await expect(form.getByPlaceholder("443", { exact: true })).toHaveCount(0);
   });
+
+  // #14359: a directory server that hangs still accepts connections.
+  test("a directory's port offers to require an LDAP answer, and the monitor is created with it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    test.setTimeout(150000);
+
+    const form: Locator = await openCreate(page);
+
+    await option(page, "Port").click();
+    await addressInput(form).fill("dc01.corp.example.com");
+    await form.getByRole("textbox", { name: /^Port/ }).fill("389");
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(form.getByTestId("monitor-target-address")).toHaveText(
+      "Checks dc01.corp.example.com:389.",
+      { timeout: 60000 },
+    );
+
+    const ldapAnswer: Locator = form.getByRole("checkbox", {
+      name: "Require an LDAP answer",
+    });
+    await expect(ldapAnswer).not.toBeChecked();
+    await ldapAnswer.check();
+    await expect(ldapAnswer).toBeChecked();
+    await atRest(page);
+    await screenshot(page, "create-monitor-ldap-answer");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(ldapAnswer).toBeInViewport();
+    await expectNoSidewaysScroll(page);
+    await atRest(page);
+    // The host in a criteria's name breaks before it runs into the criteria's number.
+    const [criteriaName, criteriaPosition] = (await boxesInOneFrame([
+      form.getByText("Check if dc01.corp.example.com:389 is offline", {
+        exact: true,
+      }),
+      form.getByTestId("monitor-criteria-position").first(),
+    ])) as [FrameBox, FrameBox];
+    expect(criteriaName.x + criteriaName.width).toBeLessThanOrEqual(
+      criteriaPosition.x,
+    );
+    await screenshot(page, "create-monitor-ldap-answer-phone");
+    await page.setViewportSize({ width: 1440, height: 1000 });
+
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("combobox", { name: /^Probes/ }).click();
+    await page
+      .getByRole("option", { name: "Frankfurt (eu-central-1)", exact: true })
+      .click();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("Create Monitor").click();
+    await expect(page).toHaveURL(
+      `/dashboard/${PROJECT_ID}/monitors/${CREATED_MONITOR_ID}`,
+      { timeout: 30000 },
+    );
+
+    const creates: Array<RecordedCreate> = await createsRecorded(page);
+    expect(creates).toHaveLength(1);
+    expect(creates[0]!.data["monitorType"]).toBe("Port");
+    expect(JSON.stringify(creates[0]!.data["monitorSteps"])).toContain(
+      '"requireLdapAnswer":true',
+    );
+  });
 });
 
 /*
@@ -2112,16 +2177,23 @@ test.describe("Quick Setup's alert templates", () => {
       "The cluster's agent sends no data for 10 minutes.",
     );
 
-    // The rule the default made: the cluster is offline while silent (#11673).
+    /*
+     * The rule the default made: Stopped Reporting's own, a count of the
+     * cluster's heartbeat over ten minutes that fires when nothing arrives
+     * (RecommendationCriteriaBuilder), not the new monitor's "is offline"
+     * criteria it replaced - the picker and the rule say the same alert.
+     */
     await expect(page.getByTestId("telemetry-rule-editor")).toBeVisible();
     await expect(page.getByTestId("telemetry-rule-sentence")).toContainText(
-      "has no data",
+      "samples_received over the last 10 minutes",
     );
     await expect(
       page
         .getByTestId("telemetry-rule-incident")
         .getByPlaceholder("e.g., {{monitorName}} is down"),
-    ).toHaveValue("Production cluster health is offline");
+    ).toHaveValue(
+      "[K8s] Cluster Stopped Reporting - Production cluster health",
+    );
 
     // A metric of your own, or a query, waits under More fields.
     const moreFields: Locator = setup.getByTestId("folded-section").filter({
@@ -2504,12 +2576,15 @@ test.describe("Create Monitor's plainer fields", () => {
     const list: Locator = page.getByRole("navigation", { name: "Progress" });
     await expect(list).toBeVisible({ timeout: 30000 });
 
-    const titleHeights: Array<number> = [];
-    for (const step of await list.getByRole("listitem").all()) {
-      titleHeights.push((await boxOf(step)).height);
-    }
+    const steps: Array<Locator> = await list.getByRole("listitem").all();
+    const [listBox, ...stepBoxes] = await boxesInOneFrame([list, ...steps]);
+    const titleHeights: Array<number> = stepBoxes.map(
+      (stepBox: FrameBox): number => {
+        return stepBox.height;
+      },
+    );
 
-    return { width: (await boxOf(list)).width, titleHeights: titleHeights };
+    return { width: listBox!.width, titleHeights: titleHeights };
   }
 
   test("the step list keeps every title on one line, and its width, on every step", async ({

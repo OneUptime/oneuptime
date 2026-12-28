@@ -17,7 +17,8 @@ import BillingInvoice, {
 import BillingPaymentMethod from "../../../Models/DatabaseModels/BillingPaymentMethod";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import SubscriptionPlan from "../../../Types/Billing/SubscriptionPlan";
 import ActionButtonSchema from "../../../UI/Components/ActionButton/ActionButtonSchema";
 import PermissionUtil from "../../../UI/Utils/Permission";

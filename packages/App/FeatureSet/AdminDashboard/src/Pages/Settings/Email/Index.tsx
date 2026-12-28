@@ -27,10 +27,11 @@ import {
   showsSmtpUsername,
 } from "Common/UI/Components/SmtpConfig/SmtpConfigFormFields";
 import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
+import Link from "Common/UI/Components/Link/Link";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import IconProp from "Common/Types/Icon/IconProp";
 import EmailProviderSettingsCard from "./EmailProviderSettingsCard";
-import ServerAlertsCard from "./ServerAlertsCard";
+import EmailEventsCard from "./EmailEventsCard";
 import ServerEmailLogCard from "./ServerEmailLogCard";
 import ServerEmailEnvironmentCard, {
   ServerEmailEnvironmentLoadingCard,
@@ -50,10 +51,13 @@ import {
   UseServerSetupChecklistResult,
 } from "Common/UI/Utils/ServerSetupChecklist";
 import ServerSendingStatusLoader from "Common/UI/Utils/ServerSending";
+import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import GlobalConfig, {
   EmailServerType,
 } from "Common/Models/DatabaseModels/GlobalConfig";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -119,6 +123,11 @@ export const getEmailServerTypeChoice: (
   );
 };
 
+// The Admin Notification Email is one way to be told of an outage (#18913).
+const OTHER_WAYS_TO_BE_TOLD: string = translationKey(
+  "OneUptime can also tell you of an outage by push, SMS, Slack, Microsoft Teams, PagerDuty or Opsgenie.",
+);
+
 /*
  * How the server signs in to its mail server, as the card says it: the
  * Edit dialog's own sentence (getSmtpSignInSentence), so the two say the
@@ -148,6 +157,7 @@ export const isSettingUpEmailRequested: () => boolean = (): boolean => {
 
 const Settings: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
+  const translator: Translator = useTranslator();
   // Where email stands, for the test card, read again after a save.
   const checklist: UseServerSetupChecklistResult = useServerSetupChecklist();
 
@@ -192,29 +202,35 @@ const Settings: FunctionComponent = (): ReactElement => {
 
   const fetchItem: PromiseVoidFunction = async (): Promise<void> => {
     setIsLoading(true);
+    setError("");
 
-    const globalConfig: GlobalConfig | null =
-      await ModelAPI.getItem<GlobalConfig>({
-        modelType: GlobalConfig,
-        id: ObjectID.getZeroObjectID(),
-        select: {
-          _id: true,
-          emailServerType: true,
-        },
-      });
+    try {
+      const globalConfig: GlobalConfig | null =
+        await ModelAPI.getItem<GlobalConfig>({
+          modelType: GlobalConfig,
+          id: ObjectID.getZeroObjectID(),
+          select: {
+            _id: true,
+            emailServerType: true,
+          },
+        });
 
-    if (globalConfig) {
-      setemailServerType(
-        globalConfig.emailServerType || EmailServerType.CustomSMTP,
-      );
+      if (globalConfig) {
+        setemailServerType(
+          globalConfig.emailServerType || EmailServerType.CustomSMTP,
+        );
+      }
+    } catch (err) {
+      setError(API.getFriendlyMessage(err));
+    } finally {
+      setIsLoading(false);
     }
-
-    setIsLoading(false);
   };
 
   useEffect(() => {
     fetchItem().catch((err: Error) => {
-      setError(err.message);
+      setError(API.getFriendlyMessage(err));
+      setIsLoading(false);
     });
   }, []);
 
@@ -223,7 +239,14 @@ const Settings: FunctionComponent = (): ReactElement => {
   }
 
   if (error) {
-    return <ErrorMessage message={error} />;
+    return (
+      <ErrorMessage
+        message={error}
+        onRefreshClick={() => {
+          void fetchItem();
+        }}
+      />
+    );
   }
 
   // An Email Server Type in the reader's words: a provider's name is its own in every language.
@@ -672,6 +695,13 @@ const Settings: FunctionComponent = (): ReactElement => {
       )}
 
       {/*
+       * Whether the emails that went out arrived: the mail service's
+       * bounces and spam complaints, and where it posts them (#12950).
+       * Saved on this page whoever set the settings above.
+       */}
+      <EmailEventsCard />
+
+      {/*
        * Where OneUptime writes about the server itself: for later, once
        * email works, so after everything that makes it work (#7460).
        */}
@@ -715,14 +745,20 @@ const Settings: FunctionComponent = (): ReactElement => {
           ],
           modelId: ObjectID.getZeroObjectID(),
         }}
-      />
-
-      {/*
-       * Where master admins are told when the server's email or its global
-       * probes stop working, and work again (#6879): beside the Admin
-       * Notification Email, which is told about the probes.
-       */}
-      <ServerAlertsCard />
+      >
+        {/* The other ways to be told, on their own page (#18913). */}
+        <p className="mt-4 text-sm text-gray-600">
+          {translator.translateText(OTHER_WAYS_TO_BE_TOLD)}{" "}
+          <Link
+            to={RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_OUTAGE_NOTIFICATIONS] as Route,
+            )}
+            className="text-indigo-600 hover:underline"
+          >
+            {translator.translateText("Outage Notifications")}
+          </Link>
+        </p>
+      </CardModelDetail>
 
       {/*
        * What the server sent, and what it failed to send, through these

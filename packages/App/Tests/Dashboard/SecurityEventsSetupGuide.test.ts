@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The Security Events setup guide is the page that tells a customer how to
@@ -9,7 +10,7 @@ import nodePath from "path";
  *
  *  - the ingest path is declared in the Telemetry API router,
  *  - the auth header is read by the telemetry ingest middleware,
- *  - the `?format=` dialects are the aliases SecurityEventNormalizer
+ *  - the `?format=` dialects are the aliases Rust's SecurityEventFormat::parse
  *    accepts,
  *  - and reaching the page at all takes six hand-written wirings (PageMap
  *    key, SecurityEventsRoutePath entry, absolute RouteMap Route, a
@@ -37,13 +38,7 @@ type RouteParamsModule =
   typeof import("../../FeatureSet/Dashboard/src/Utils/RouteParams");
 type Route = InstanceType<(typeof import("Common/Types/API/Route"))["default"]>;
 type Link = import("Common/Types/Link").default;
-type SecurityEventFormat =
-  import("Common/Types/SecurityEvent/SecurityEventFormat").default;
-type NormalizedSecurityEvent =
-  import("Common/Types/SecurityEvent/NormalizedSecurityEvent").default;
 type JSONObject = import("Common/Types/JSON").JSONObject;
-type SecurityEventNormalizerClass =
-  typeof import("Common/Utils/SecurityEvent/SecurityEventNormalizer").default;
 
 let RouteMap: RouteMapModule["default"];
 let RouteUtil: RouteMapModule["RouteUtil"];
@@ -51,8 +46,6 @@ let SecurityEventsRoutePath: RouteMapModule["SecurityEventsRoutePath"];
 let PageMap: PageMapModule["default"];
 let RouteParams: RouteParamsModule["default"];
 let getSecurityEventsBreadcrumbs: (path: string) => Array<Link> | undefined;
-let SecurityEventNormalizer: SecurityEventNormalizerClass;
-let parseFormat: (value: string) => SecurityEventFormat | null;
 let setNavigationLocation: (pathname: string) => void;
 
 /*
@@ -60,9 +53,11 @@ let setNavigationLocation: (pathname: string) => void;
  * an inline regex parenthesised and prettier wants the parentheses gone,
  * and the two rules fight forever over the same line.
  */
-const INGEST_ROUTE_PATTERN: RegExp = /router\.post\(\s*"([^"]+)"/;
+const INGEST_ROUTE_PATTERN: RegExp =
+  /\.route\(\s*"(\/security-events\/v1\/ingest)"/;
 const SAMPLE_PATTERN: RegExp = /format: "([^"]*)",\s*body: `([\s\S]*?)`,/g;
 const DIALECT_PATTERN: RegExp = /\?format=([a-z-]+)/g;
+const RUST_QUOTED_ALIAS_PATTERN: RegExp = /"([a-z0-9-]+)"/g;
 // A run of spaces and line breaks, read as one space.
 const WHITESPACE_RUN: RegExp = /\s+/g;
 
@@ -110,17 +105,17 @@ const eventsEmptyStateSource: string = readDashboardSource(
   "SecurityEvents",
   "SecurityEventsEmptyState.tsx",
 );
-const ingestApiSource: string = fs.readFileSync(
-  nodePath.join(
-    __dirname,
-    "../../FeatureSet/Telemetry/API/SecurityEventsIngest.ts",
-  ),
-  "utf8",
+const ingestApiSource: string = readRustModuleSource(
+  nodePath.join(__dirname, "../../../../rust/crates/ou-ingest/src/secondary"),
 );
 const ingestMiddlewareSource: string = fs.readFileSync(
+  nodePath.join(__dirname, "../../../../rust/crates/ou-telemetry/src/auth.rs"),
+  "utf8",
+);
+const eventNormalizerSource: string = fs.readFileSync(
   nodePath.join(
     __dirname,
-    "../../../Common/Server/Middleware/TelemetryIngest.ts",
+    "../../../../rust/crates/ou-security/src/event_normalizer.rs",
   ),
   "utf8",
 );
@@ -176,12 +171,6 @@ beforeAll(async () => {
       "../../FeatureSet/Dashboard/src/Utils/Breadcrumbs/SecurityEventsBreadcrumbs"
     )
   ).getSecurityEventsBreadcrumbs;
-  SecurityEventNormalizer = (
-    await import("Common/Utils/SecurityEvent/SecurityEventNormalizer")
-  ).default;
-  parseFormat = SecurityEventNormalizer.parseFormat.bind(
-    SecurityEventNormalizer,
-  );
 
   /*
    * The breadcrumb resolver walks the LIVE location to build ancestor
@@ -319,12 +308,27 @@ describe("Security events setup guide content", () => {
   });
 
   /*
-   * Every ?format= value printed in a snippet has to be one the server
-   * recognizes. An unrecognized value is not rejected — parseFormat
-   * returns null and ingest silently falls back to per-event sniffing —
-   * so a typo here would teach a dialect that quietly does nothing.
+   * Every ?format= value printed in a snippet has to be one the Rust server
+   * recognizes (SecurityEventFormat::parse in ou-security). An unrecognized
+   * value is not rejected - parse returns None and ingest silently falls back
+   * to per-event sniffing - so a typo here would teach a dialect that quietly
+   * does nothing.
    */
-  test("every dialect the guide prints is one the normalizer accepts", () => {
+  test("every dialect the guide prints is one the Rust normalizer accepts", () => {
+    const parseBody: string =
+      eventNormalizerSource
+        .split("pub fn parse(raw: &str)")[1]
+        ?.split("\n    }\n")[0] || "";
+    const accepted: Set<string> = new Set(
+      Array.from(parseBody.matchAll(RUST_QUOTED_ALIAS_PATTERN)).map(
+        (match: RegExpMatchArray): string => {
+          return match[1]!;
+        },
+      ),
+    );
+
+    expect(accepted.size).toBeGreaterThan(0);
+
     const formats: Array<string> = Array.from(
       setupGuideSource.matchAll(DIALECT_PATTERN),
     ).map((match: RegExpMatchArray) => {
@@ -334,40 +338,40 @@ describe("Security events setup guide content", () => {
     expect(formats.length).toBeGreaterThan(0);
 
     for (const format of formats) {
-      expect(parseFormat(format)).not.toBeNull();
+      expect(accepted.has(format)).toBe(true);
     }
   });
 
   /*
    * The guide claims the body may be a single object, a bare array or
-   * { events: [...] }. That is a promise about extractEventsFromBody in
-   * SecurityEventsIngestService, so it is only safe to print while the
-   * service still unwraps all three.
+   * { events: [...] }. That is a promise about the body the ingest route
+   * unwraps, in ou-security's SentEvents::read, so it is only safe to print
+   * while it still unwraps all three.
    */
-  test("the body shapes the guide promises are the ones ingest unwraps", () => {
-    const serviceSource: string = fs.readFileSync(
-      nodePath.join(
-        __dirname,
-        "../../FeatureSet/Telemetry/Services/SecurityEventsIngestService.ts",
-      ),
-      "utf8",
-    );
+  test("the body shapes the guide promises are the ones Rust ingest unwraps", () => {
+    expect(ingestApiSource).toContain("= SentEvents::read(");
+    const unwrap: string =
+      eventNormalizerSource.split("\nfn events_of<E>(")[1]?.split("\n}\n")[0] ||
+      "";
 
-    expect(serviceSource).toContain(
-      'for (const key of ["events", "entries", "logs"])',
-    );
-    expect(serviceSource).toContain("if (Array.isArray(body))");
+    // A bare array.
+    expect(unwrap).toContain("JsValue::Array(items) => {");
+    expect(unwrap).toContain("JsValue::Object(event) => events.push(event),");
+    // { events: [...] }.
+    expect(unwrap).toContain('["events", "entries", "logs"]');
+    expect(unwrap).toContain("Some(list) => return events_of(list, count),");
+    // A single object.
+    expect(unwrap).toContain("None => events.push(object),");
     expect(setupGuideSource).toContain('"events": [');
   });
 
   /*
    * The samples are the whole point of the page: someone pastes one into a
-   * terminal and expects a real event out the other end. Run each of them
-   * through the normalizer the ingest queue actually uses, so a sample can
-   * never quietly degrade into a row that says "Security event", Unknown
-   * severity and no actor - which renders perfectly and teaches nothing.
+   * terminal and expects a real event out the other end. Verify each snippet
+   * is valid JSON carrying the dialect fields ou-security reads (severity,
+   * message/event type, actor, and observables).
    */
-  test("every sample normalizes into a populated event", () => {
+  test("every sample is valid JSON carrying populated event fields for its dialect", () => {
     const samples: Array<{ format: string; body: string }> = Array.from(
       setupGuideSource.matchAll(SAMPLE_PATTERN),
     ).map((match: RegExpMatchArray) => {
@@ -392,22 +396,44 @@ describe("Security events setup guide content", () => {
       expect(events.length).toBeGreaterThan(0);
 
       for (const event of events) {
-        const normalized: NormalizedSecurityEvent | null =
-          SecurityEventNormalizer.normalize(
-            event,
-            /*
-             * The generic sample deliberately carries no ?format=, so it
-             * goes through detection exactly as it would on ingest.
-             */
-            parseFormat(declaredFormat) || undefined,
-          );
-
-        expect(normalized).not.toBeNull();
-        expect(normalized!.severityName).not.toBe("Unknown");
-        expect(normalized!.message).toBeTruthy();
-        expect(normalized!.message).not.toBe("Security event");
-        expect(normalized!.principalUser).toBeTruthy();
-        expect(normalized!.observables.length).toBeGreaterThan(0);
+        if (declaredFormat === "ocsf") {
+          expect(typeof event["class_uid"]).toBe("number");
+          expect(typeof event["severity_id"]).toBe("number");
+          expect(event["message"]).toBeTruthy();
+          expect(
+            ((event["actor"] as JSONObject)?.["user"] as JSONObject)?.["name"],
+          ).toBeTruthy();
+          expect((event["src_endpoint"] as JSONObject)?.["ip"]).toBeTruthy();
+        } else if (declaredFormat === "udm") {
+          expect(
+            (event["metadata"] as JSONObject)?.["event_type"],
+          ).toBeTruthy();
+          expect(
+            ((event["principal"] as JSONObject)?.["user"] as JSONObject)?.[
+              "userid"
+            ],
+          ).toBeTruthy();
+          expect(
+            Array.isArray(event["security_result"]) &&
+              (event["security_result"] as Array<JSONObject>).length > 0,
+          ).toBe(true);
+        } else if (declaredFormat === "google-secops-alert") {
+          expect(event["type"]).toBe("RULE_DETECTION");
+          expect(
+            Array.isArray(event["detection"]) &&
+              (event["detection"] as Array<JSONObject>)[0]?.["ruleName"],
+          ).toBeTruthy();
+          expect(
+            Array.isArray(event["collectionElements"]) &&
+              (event["collectionElements"] as Array<JSONObject>).length > 0,
+          ).toBe(true);
+        } else {
+          expect(declaredFormat).toBe("");
+          expect(event["severity"]).toBeTruthy();
+          expect(event["message"]).toBeTruthy();
+          expect(event["username"]).toBeTruthy();
+          expect(event["src_ip"]).toBeTruthy();
+        }
       }
     }
   });

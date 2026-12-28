@@ -1,6 +1,6 @@
 # Runners
 
-Un **agent de runbook**, que le tableau de bord appelle **Agent Runbook** (le Runner), est un petit processus auto-hébergé qui exécute les étapes JavaScript, Bash, SSH et kubectl de vos runbooks **dans votre propre infrastructure**. Le Worker OneUptime n'exécute jamais vos scripts : il les met en file, et l'agent Runbook choisi par l'auteur de l'étape prend chacun en charge, l'exécute et renvoie le résultat. Cette page s'adresse à qui installe et exploite les agents Runbook. Une étape qui ne choisit aucun agent s'exécute sur l'[agent Runbook par défaut du projet](#lagent-runbook-par-défaut-du-projet), si vous en avez défini un ; une étape JavaScript s'exécute sinon sur un [agent Runbook global](#agents-runbook-globaux), l'un de ceux qu'OneUptime fait tourner pour chaque projet.
+Un **Agent Runbook** (le Runner) est un petit processus auto-hébergé qui exécute les étapes JavaScript, Bash, SSH et kubectl de vos runbooks **dans votre propre infrastructure**. Le Worker OneUptime n'exécute jamais vos scripts : il les met en file, et l'agent Runbook choisi par l'auteur de l'étape prend chacun en charge, l'exécute et renvoie le résultat. Cette page s'adresse à qui installe et exploite les agents Runbook. Une étape qui ne choisit aucun agent s'exécute sur l'[agent Runbook par défaut du projet](#lagent-runbook-par-défaut-du-projet), si vous en avez défini un ; une étape JavaScript s'exécute sinon sur un [agent Runbook global](#agents-runbook-globaux), l'un de ceux qu'OneUptime fait tourner pour chaque projet.
 
 :::cards
 - [Installer un agent Runbook](#installer-un-agent-runbook): Du tableau de bord à un conteneur connecté, en cinq étapes.
@@ -36,7 +36,7 @@ flowchart TB
 3. L'agent demande du travail à OneUptime toutes les 5 secondes, et signale qu'il est vivant toutes les 60 secondes.
 4. Quand vous écrivez une étape JavaScript, Bash, SSH ou kubectl, vous choisissez l'agent Runbook dans une liste déroulante, sous **Plus de champs** de l'étape. L'étape est liée à cet agent. Une étape qui n'en choisit aucun s'exécute sur l'agent Runbook par défaut du projet, si vous en avez défini un, et une étape JavaScript sinon sur **Agent Runbook global**.
 5. Quand l'étape s'exécute, le Worker met en file une tâche dont `targetAgentId` désigne cet agent. Seul cet agent peut la prendre en charge.
-6. L'agent exécute la tâche localement — `bash -c <script>` pour Bash et kubectl, un bac à sable `isolated-vm` pour JavaScript, une connexion SSH qui exécute le script avec bash sur la machine —, capture le résultat, y masque les secrets de l'étape et le renvoie. Le Worker reprend le runbook avec ce résultat.
+6. L'agent exécute la tâche localement — `bash -c <script>` pour Bash et kubectl, le bac à sable JavaScript propre à l'agent pour JavaScript, une connexion SSH qui exécute le script avec bash sur la machine —, capture le résultat, y masque les secrets de l'étape et le renvoie. Le Worker reprend le runbook avec ce résultat.
 
 L'agent n'a besoin que de **HTTPS sortant** vers votre instance OneUptime. Il n'accepte aucune connexion entrante.
 
@@ -66,7 +66,7 @@ Les agents Runbook globaux sont les agents qu'OneUptime fait tourner pour chaque
 
 Un agent Runbook global exécute les étapes de nombreux projets, c'est pourquoi chaque étape est tenue à l'écart de toutes les autres :
 
-- Chaque étape s'exécute dans son propre bac à sable `isolated-vm`, créé pour cette étape et jeté après elle : pas de fichiers, pas de processus, pas de variables d'environnement, et rien de conservé d'une étape à l'autre. Le bac à sable lui-même s'exécute dans un processus lancé pour cette seule étape, sous un utilisateur qui lui est propre : ce processus ne détient rien de la clé, des réglages ni des fichiers du Runner, et se termine avec l'étape. Le processus de l'étape n'a par ailleurs aucun réseau à lui — il ne peut ouvrir aucun socket —, de sorte que le code qui s'est échappé du bac à sable n'atteint rien de lui-même, ni votre cluster, ni votre réseau Docker Compose, ni l'API Kubernetes ni un point de terminaison de métadonnées cloud ; l'agent Runbook effectue les requêtes HTTP de l'étape à sa place, via la même vérification. Cela vaut sous Docker Compose et dans Kubernetes, y compris le contexte de sécurité restreint d'OpenShift, sans aucune capacité supplémentaire.
+- Chaque étape s'exécute dans son propre bac à sable JavaScript, créé pour cette étape et jeté après elle : pas de fichiers, pas de processus, pas de variables d'environnement, et rien de conservé d'une étape à l'autre. Le bac à sable lui-même s'exécute dans un processus lancé pour cette seule étape, sous un utilisateur qui lui est propre : ce processus ne détient rien de la clé, des réglages ni des fichiers du Runner, et se termine avec l'étape. Le processus de l'étape n'a par ailleurs aucun réseau à lui — il ne peut ouvrir aucun socket —, de sorte que le code qui s'est échappé du bac à sable n'atteint rien de lui-même, ni votre cluster, ni votre réseau Docker Compose, ni l'API Kubernetes ni un point de terminaison de métadonnées cloud ; l'agent Runbook effectue les requêtes HTTP de l'étape à sa place, via la même vérification. Cela vaut sous Docker Compose et dans Kubernetes, y compris le contexte de sécurité restreint d'OpenShift, sans aucune capacité supplémentaire.
 - Ses requêtes HTTP n'atteignent que les adresses publiques d'Internet, jamais une adresse privée, de bouclage ou de lien local ni un point de terminaison de métadonnées cloud, si bien qu'un agent global n'atteint jamais votre réseau.
 - Il ne reçoit une variable secrète que lorsque son réglage **Les agents Runbook globaux peuvent l'utiliser** est activé, et seulement pour une étape du propre projet de la variable.
 - Un projet exécute au plus trois étapes à la fois sur les agents globaux, si bien qu'aucun projet ne les garde pour lui seul.
@@ -86,6 +86,20 @@ Sur OneUptime Cloud, c'est OneUptime qui les fait tourner. Une installation auto
 Un administrateur principal peut en ajouter d'autres, pour exécuter des étapes et des corrections de code depuis d'autres hôtes : dans le tableau de bord d'administration, ouvrez **Paramètres**, puis **Agents Runbook globaux**, créez-en un, puis exécutez la commande que donne son **Afficher l'ID et la clé** sur un hôte qui atteint Internet. Gardez les réglages par défaut de ce conteneur : un conteneur lancé avec `no-new-privileges`, ou sans les capacités `SETUID` et `SETGID`, ne peut pas exécuter chaque étape sous un utilisateur qui lui est propre ; ses étapes s'exécutent alors sous l'utilisateur du Runner, chacune toujours dans son propre processus, et son journal le signale.
 
 Pour désactiver celui qui est fourni, définissez `GLOBAL_RUNNER_REPLICAS=0` dans le `config.env` de Docker Compose, ou `globalRunner.enabled` à `false` dans le chart Helm. Sans aucun agent global, **Runbooks → Agents de runbook** ne liste que vos propres agents, et chaque étape JavaScript et chaque dépôt de code en choisit un.
+
+### Quand un agent Runbook global cesse d'envoyer des heartbeats
+
+Un agent Runbook global n'a pas de propriétaires à prévenir : OneUptime prévient donc les administrateurs principaux quand l'un d'eux cesse d'envoyer des heartbeats :
+
+- **Santé OneUptime**, dans l'Admin Dashboard, nomme chaque agent Runbook global qui n'a pas envoyé de heartbeat depuis 5 minutes, et depuis quand. Tant qu'aucun autre agent Runbook global n'envoie de heartbeats, c'est un point à corriger, puisque les étapes de runbook qui utilisent des agents Runbook globaux attendent, puis échouent. Le constat disparaît dès que l'agent Runbook envoie de nouveau des heartbeats.
+- Les **Notifications de panne** signalent quand un agent Runbook global passe hors ligne, puis encore une fois quand plus aucun ne l'est, comme elles le font quand l'e-mail ou les sondes globales s'arrêtent. Voir [Être prévenu quand l'e-mail ou les sondes s'arrêtent](/docs/emails/email-providers#être-prévenu-quand-le-mail-ou-les-sondes-sarrêtent).
+- La liste de contrôle de `/admin/setup` indique si un agent Runbook global envoie des heartbeats, tant qu'il en existe un.
+
+Un agent Runbook global qui n'a jamais envoyé de heartbeat n'est pas signalé hors ligne, puisque personne ne l'a encore démarré, et les minutes pendant lesquelles OneUptime lui-même était arrêté ne sont pas comptées. Tant que Runbooks et Code sont tous deux désactivés sur le serveur, rien n'est signalé des agents Runbook globaux.
+
+Pour en rétablir un, redémarrez son conteneur sur son hôte, et lisez son journal pour en connaître la raison. Pour celui de l'installation, vérifiez le service `global-runner` dans Docker Compose, ou le déploiement `globalRunner` dans le chart Helm. Supprimez sur la page **Agents Runbook globaux** un agent Runbook global que vous avez ajouté et qui a définitivement disparu.
+
+La page **Agents Runbook globaux** indique aussi la version de chacun sous son statut, et quand elle est plus ancienne que celle du serveur : tirez de nouveau son image et redémarrez-le.
 
 ## Avant de commencer
 
@@ -125,7 +139,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 Chaque instance de OneUptime sert le script d'installation de sa propre version : la commande ci-dessous le télécharge depuis `https://oneuptime.com`, donc sur une instance auto-hébergée, remplacez cette adresse par votre URL. Le script d'installation est d'abord enregistré sous `install.sh`, pour que vous puissiez le lire avant de l'exécuter.
@@ -147,7 +161,7 @@ Revenez dans **Runbooks → Agents de runbook**. Moins d'une minute après le d�
 Quand un agent tourne dans une version plus ancienne que votre OneUptime, un signe d'avertissement apparaît à côté de sa **Version de l'agent Runbook** sur sa page. Sélectionnez-le pour voir comment le mettre à jour : récupérer la nouvelle image et supprimer le conteneur, puis relancer la commande d'installation de l'étape 2. Un agent installé par le chart de l'agent Kubernetes se met à jour avec le chart.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -167,7 +181,7 @@ Ouvrez **Plus de champs** de l'étape : sa liste déroulante **Agent Runbook** a
 Cliquez sur **Enregistrer les étapes**. Quand une exécution atteint l'étape, le Worker met en file une tâche pour l'ID de cet agent, et seul cet agent peut la prendre en charge. Une étape sur **Agent Runbook global** attend l'agent global qui se libère.
 :::
 
-Bash est exécuté avec `bash -c`. JavaScript s'exécute dans un bac à sable `isolated-vm` sur l'agent, sans accès au système de fichiers ni aux processus ; il peut appeler des API HTTP publiques avec `axios`, mais pas des adresses d'un réseau privé. Une étape SSH ou kubectl se connecte avec une [variable de runbook](/docs/runbooks/variables) secrète, qui doit lister l'agent Runbook de l'étape sous **Vos agents Runbook qui peuvent l'utiliser**.
+Bash est exécuté avec `bash -c`. JavaScript s'exécute dans le bac à sable JavaScript propre à l'agent, sans accès au système de fichiers ni aux processus ; il peut appeler des API HTTP publiques avec `axios`, mais pas des adresses d'un réseau privé. Une étape SSH ou kubectl se connecte avec une [variable de runbook](/docs/runbooks/variables) secrète, qui doit lister l'agent Runbook de l'étape sous **Vos agents Runbook qui peuvent l'utiliser**.
 
 Besoin de plus d'un agent ? Créez-les, puis dirigez chaque étape vers celui qui convient. Pour la redondance, faites tourner un second agent et répartissez vos étapes entre les deux, ou gardez un runbook de secours dont les étapes visent l'autre agent.
 
@@ -175,7 +189,7 @@ Besoin de plus d'un agent ? Créez-les, puis dirigez chaque étape vers celui qu
 
 Un projet peut faire de l'un de ses propres agents Runbook son agent par défaut, comme il fait d'une configuration Twilio sa configuration par défaut. Chaque étape de runbook qui ne choisit aucun agent s'exécute alors sur lui : les étapes Bash, SSH et kubectl, et les étapes JavaScript, qui s'exécuteraient sinon sur un agent Runbook global. L'IA de chaque dépôt de code qui ne choisit aucun agent dans ses paramètres dans Code y travaille aussi.
 
-Pour faire d'un agent l'agent par défaut, allez dans **Runbooks → Agents de runbook**, ouvrez le menu **⋯** sur la ligne de l'agent, cliquez sur **Définir par défaut pour le projet**, puis confirmez dans la boîte de dialogue. Ou ouvrez l'agent et, sur sa carte **Valeur par défaut du projet**, activez **Utiliser par défaut pour le projet**. La liste marque l'agent par défaut **Par défaut du projet**, à côté de son nom, tout comme la liste déroulante **Agent Runbook** d'une étape, sur son premier choix. Un projet a un seul agent par défaut : faire d'un autre agent l'agent par défaut le remplace. **Ne plus utiliser par défaut pour le projet**, dans le même menu, ou l'interrupteur sur la page de l'agent, cesse de l'utiliser.
+Pour faire d'un agent l'agent par défaut, allez dans **Runbooks → Agents de runbook**, ouvrez le menu **⋯** sur la ligne de l'agent, cliquez sur **Définir par défaut pour le projet**, puis confirmez dans la boîte de dialogue avec **Définir par défaut pour le projet**. Ou ouvrez l'agent et, sur sa carte **Valeur par défaut du projet**, activez **Utiliser par défaut pour le projet**. La liste marque l'agent par défaut **Par défaut du projet**, à côté de son nom, tout comme la liste déroulante **Agent Runbook** d'une étape, sur son premier choix. Un projet a un seul agent par défaut : faire d'un autre agent l'agent par défaut le remplace. **Ne plus utiliser par défaut pour le projet**, dans le même menu, ou l'interrupteur sur la page de l'agent, cesse de l'utiliser.
 
 Où s'exécute une étape qui ne choisit aucun agent :
 
@@ -243,6 +257,8 @@ La seule chose que ce mécanisme ne peut pas dire, c'est jusqu'où un script est
 ### Aucun agent en ligne
 
 Si l'agent choisi est hors ligne quand l'étape s'exécute, la tâche attend en `Pending` jusqu'à l'expiration du délai de prise en charge, puis l'étape échoue avec "No runbook agent picked up this step before the wait window expired." La page **Agents de runbook** est l'endroit où vérifier la couverture avant d'exécuter un runbook en situation réelle. Une étape sur un agent Runbook global échoue plutôt avec "No global Runner picked up this step before the wait window expired."
+
+Pour que vous l'appreniez avant un runbook, les propriétaires d'un agent Runbook, sur sa page, sont prévenus une fois quand il passe hors ligne, après 5 minutes sans heartbeat, et une fois quand il est de retour. Un agent Runbook sans propriétaires prévient les Propriétaires du projet. Chacun choisit comment il en est informé avec **Statut de l'agent Runbook modifié**, sous **Paramètres utilisateur → Paramètres de notification** : il est activé par e-mail au départ.
 
 ### Plafond de sortie
 

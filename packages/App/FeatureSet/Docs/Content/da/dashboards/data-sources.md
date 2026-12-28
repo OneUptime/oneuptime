@@ -25,7 +25,7 @@ flowchart TB
 
 - **Et abonnement, der omfatter det.** På OneUptime Cloud kræver oprettelse og ændring af datakilder abonnementet **Growth**. Sletning af en virker på alle abonnementer.
 - **En tilladelse til at tilføje dem.** Projektejere og Projektadministratorer kan tilføje datakilder; alle andre skal have `CreateDataSource`, med `EditDataSource` og `DeleteDataSource` til at ændre og fjerne dem. Alle, der kan læse projektets datakilder, også medlemmer og seere, ser deres widgets' data.
-- **En skrivebeskyttet konto.** Dashboards læser kun. Forbind databaser med en konto, der kun kan læse, og HTTP-kilder med et token, der kun kan forespørge.
+- **En skrivebeskyttet konto.** Dashboards læser kun. Forbind databaser med en konto, der kun kan læse, og HTTP-kilder med et token, der kun kan forespørge. På ClickHouse skal du oprette login'et med `readonly = 2`, så serveren også holder [grænserne](#grænser) nedenfor. Et med `readonly = 1` virker også, men så kan OneUptime kun holde op med at vente på en forespørgsel, ikke afslutte den: giv det login sin egen `max_execution_time`.
 - **En vej ind.** Det er OneUptimes API-server, der forbinder til dit system, så den skal kunne nå det: se [Sikkerhed](#sikkerhed) for de adresser, der afvises.
 
 ## Understøttede systemer
@@ -58,7 +58,7 @@ Under **Grundlæggende oplysninger** giver du den et **Navn**, for eksempel "Pro
 
 ### Angiv, hvor den er
 
-Under **Forbindelse** får en HTTP-kilde den **URL**, den svarer på. En database får sin **Databasevært**, sin **Databaseport** (lad den være tom for 5432, 3306, 1433 eller 8123) og sit **Databasenavn**.
+Under **Forbindelse** får en HTTP-kilde den **URL**, den svarer på. En database får sin **Databasevært**, sin **Databaseport** (lad den være tom for 5432, 3306, 1433 eller 8123) og sit **Databasenavn** (uden det læser PostgreSQL `postgres`).
 
 ### Angiv, hvordan der logges ind
 
@@ -69,7 +69,7 @@ Under **Godkendelse** indtaster du et **Brugernavn** og en **Adgangskode** eller
 Klik på **Opret Datakilde** og derefter på **Test** i dens række. OneUptime forbinder med de oplysninger, du har givet, og fortæller, om det virkede, eller hvad der gik galt.
 :::
 
-For at ændre en datakilde senere åbner du den fra listen. **Rediger** på **Data Source Details** ændrer alt undtagen dens hemmeligheder; **Opdater legitimationsoplysninger** erstatter adgangskoden, tokenet eller headerne og lader de felter, du lader stå tomme, være, som de var; **Test** tjekker den igen.
+For at ændre en datakilde senere åbner du den fra listen. **Rediger** på **Data Source Details** ændrer alt undtagen dens hemmeligheder; **Opdater legitimationsoplysninger** erstatter adgangskoden, tokenet eller headerne og lader de felter, du lader stå tomme, være, som de var; **Test** tjekker den igen. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres typen, URL'en eller databasens vært eller port, skal den indtastes igen.
 
 ## Brug den i en widget
 

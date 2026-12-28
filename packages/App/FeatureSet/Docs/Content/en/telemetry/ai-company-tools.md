@@ -29,7 +29,7 @@ The chats arrive the way your apps' AI calls do, so scrub rules, drop filters, r
 
 ## Before you begin
 
-- The Project Owner or Project Admin role. Only they can connect, change or remove a tool.
+- The Project Owner, Project Admin or LLM Observability Admin role. Only they can connect, change or remove a tool.
 - An administrator of the tool, to make the credential: each tool's section below says which one.
 - Your people told, and your legal or HR team's answer.
 
@@ -42,7 +42,7 @@ Open **Products → AI / LLM → Connect**. Under **Your company's AI tools**, c
 
 ### Paste the credential
 
-On **Credentials**, fill in what the tool asks for. Secrets are stored encrypted and are never shown again.
+On **Credentials**, fill in what the tool asks for. Secrets are stored encrypted and are never shown again. A saved credential is only ever sent to the address it was entered for: changing the tenant or its cloud asks for it again.
 
 ### Choose who can read
 
@@ -139,7 +139,7 @@ For Copilot, grant admin consent for the app's Graph permissions, and `GroupMemb
 :::
 
 :::details Someone cannot see the conversations
-**Who can read conversations** is **Project Owners and Project Admins**. A Project Owner or Project Admin can change it with **Edit** in the connection's row.
+**Who can read conversations** is **Project Owners and Project Admins**. A Project Owner, Project Admin or LLM Observability Admin can change it with **Edit** in the connection's row.
 :::
 
 :::details The conversations show who asked, but no words

@@ -48,7 +48,7 @@ Chaque nouveau projet commence avec trois états d'alerte, dans cet ordre :
 | **Pris en compte** | `2`     | `isAcknowledgedState` | `#ffbf53` | Quelqu'un s'en occupe, et les appels s'arrêtent.  |
 | **Résolu**         | `3`     | `isResolvedState`     | `#2ab57d` | L'alerte est terminée et ne compte plus comme active. |
 
-Les trois états à indicateur portent la mention **Intégré** sur la page des paramètres. Vous pouvez les renommer, les recolorer et les déplacer, mais ils gardent leur ordre, création avant prise en compte avant résolution, et ne peuvent pas être supprimés : leur bouton **Supprimer** reste verrouillé et explique pourquoi.
+Les trois états à indicateur portent la mention **Intégré** sur la page des paramètres. Vous pouvez les renommer, les recolorer et les déplacer, mais ils gardent leur ordre, création avant prise en compte avant résolution, et ne peuvent pas être supprimés : leur bouton **Supprimer** reste verrouillé et explique pourquoi. Ils gardent aussi leurs indicateurs : un changement envoyé par l'API, Terraform ou un flux de travail qui retirerait un indicateur, ou le donnerait à un second état, est refusé, avec la raison.
 
 ## Ce que fait chaque indicateur
 
@@ -65,7 +65,7 @@ Un état que vous ajoutez est une étape que votre équipe traverse et que les t
 :::steps
 ### Ouvrir la liste des états
 
-Allez dans **Alertes → Paramètres → État de l'alerte**. La carte **États d'alerte** liste vos états dans leur ordre. Chaque ligne montre sa couleur et son nom, ce que **Compte comme** une alerte qui s'y trouve, et sa description.
+Allez dans **Alertes → Paramètres → États et gravités → État de l'alerte**. La carte **États d'alerte** liste vos états dans leur ordre. Chaque ligne montre sa couleur et son nom, ce que **Compte comme** une alerte qui s'y trouve, et sa description.
 
 ### Créer l'état
 
@@ -91,7 +91,7 @@ Chaque changement d'état d'une alerte est vérifié par rapport à la liste, qu
 - **Passer à l'état où elle se trouve déjà est refusé** : « Alert state cannot be same as previous state. »
 - **Les sélecteurs ne proposent que les états après l'état actuel**, si bien que personne ne se voit proposer un changement qui serait refusé.
 
-Les épisodes d'alertes suivent la même liste, avec leurs propres messages (« Episode cannot transition to … »). Le seul retour vers le haut de la liste est le fait de OneUptime : une règle de regroupement qui rouvre un épisode résolu récemment. Pour corriger un état posé par erreur, supprimez sa ligne sur la page **Chronologie d'état** de l'alerte ; l'alerte revient à l'état de sa dernière ligne restante.
+Les épisodes d'alertes suivent la même liste, avec leurs propres messages (« Episode cannot transition to … »). Le seul retour vers le haut de la liste est le fait de OneUptime : une règle de regroupement qui rouvre un épisode résolu récemment. Pour corriger un état posé par erreur, supprimez sa ligne sur la page **Chronologie d'état** de l'alerte ; l'alerte revient à l'état de sa dernière ligne restante. Si l'alerte n'est alors plus prise en compte, OneUptime reprend là où il s'était arrêté : chaque politique d'astreinte alerte son niveau suivant, et les personnes dont les règles ont encore quelque chose à envoyer le reçoivent.
 
 ## Les gravités prédéfinies
 
@@ -106,7 +106,7 @@ Les incidents commencent avec trois gravités et les alertes avec deux. Quand le
 
 ## Modifier les gravités
 
-Allez dans **Alertes → Paramètres → Gravité de l'alerte**. La carte **Gravités d'alerte** les liste de la plus grave à la moins grave ; faites glisser une ligne pour changer son rang. **Créer : Gravité de l'alerte** en ajoute une en fin de liste, la moins grave, avec les mêmes **Nom**, **Description** et **Couleur** qu'un état.
+Allez dans **Alertes → Paramètres → États et gravités → Gravité de l'alerte**. La carte **Gravités d'alerte** les liste de la plus grave à la moins grave ; faites glisser une ligne pour changer son rang. **Créer : Gravité de l'alerte** en ajoute une en fin de liste, la moins grave, avec les mêmes **Nom**, **Description** et **Couleur** qu'un état.
 
 Le rang décide quelle gravité l'emporte là où OneUptime les compare : la gravité d'un épisode monte jusqu'à celle de l'alerte la plus grave qui le rejoint. Les gravités n'ont ni indicateur ni verrou de suppression : toute gravité peut être supprimée, y compris les deux prédéfinies.
 
@@ -142,7 +142,7 @@ L'en-tête propose **Prendre en compte** et **Résoudre** tant que l'alerte n'es
 Une alerte est prise en compte dès qu'elle passe dans votre état de prise en compte, ou dans n'importe quel état suivant, y compris un état résolu. Alors :
 
 - **L'astreinte cesse d'alerter pour elle.** Ses politiques d'astreinte n'alertent pas le niveau suivant.
-- **Prendre en compte n'est plus proposé**, ni dans l'en-tête ni dans Slack et Microsoft Teams, où une nouvelle prise en compte est refusée avec « Alert is already acknowledged. » ou « Alert is already resolved. » Quelqu'un qui répond ensuite à son appel voit son appel pris en compte, et l'alerte reste où elle est.
+- **Prendre en compte n'est plus proposé**, ni dans l'en-tête ni dans Slack et Microsoft Teams, où un bouton utilisé trop tard dit qui a été le plus rapide et quand, comme « Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM. » Quelqu'un qui répond ensuite à son appel voit son appel pris en compte, et l'alerte reste où elle est.
 - **Le temps de prise en compte est fixé**, à partir du premier changement de ce type : la première tuile de la **Vue d'ensemble**, et une mesure qui se termine quand **L'alerte est prise en compte**.
 
 ## Ce que fait la résolution
@@ -167,7 +167,7 @@ La saisir demande la permission de modifier l'alerte, en plus de celle de change
 La page **Chronologie d'état** de l'alerte est le registre de chaque état par lequel elle est passée. Sa carte les dessine en chronologie : une bande où chaque état occupe le temps qu'il a duré, et dessous chaque changement, du plus récent au plus ancien. **Tableau**, dans l'en-tête de la carte, les liste plutôt en lignes, avec **Statut de l'alerte**, **Commence le**, **Se termine le** et **Durée**.
 
 - **Voir la cause** affiche la cause racine enregistrée avec ce changement.
-- **Voir les journaux** affiche ce que OneUptime a enregistré quand l'alerte a changé, comme la vérification du moniteur qui l'a provoqué.
+- **Voir les journaux** affiche ce que OneUptime a enregistré quand l'alerte a changé, comme la vérification du moniteur qui l'a provoqué. Une fois le changement vieux de plus de 90 jours, il n'affiche plus que le résumé de cette vérification, sauf si un serveur auto-hébergé conserve les vérifications complètes plus longtemps : voir [Rétention des données](/docs/telemetry/data-retention).
 
 Les lignes peuvent être ajoutées et supprimées, mais pas modifiées, et une alerte en garde toujours au moins une. Supprimer la dernière ligne remet l'alerte dans l'état de la ligne précédente.
 

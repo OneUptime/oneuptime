@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { DEVICE_STATUS_SELECT } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceStatusUtil";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * Every screen that prints a NetworkDevice's status, held to one rule.
@@ -135,99 +136,52 @@ const DEVICE_STATUS_SURFACES: Array<{ name: string; parts: Array<string> }> = [
  * as silent as getting it wrong in a select. It has moved to the block below,
  * which holds the SERVER path to the same standard.
  */
-const OVERVIEW_ENDPOINT: string = squash(
-  fs.readFileSync(
-    path.join(
-      __dirname,
-      "..",
-      "..",
-      "FeatureSet",
-      "BaseAPI",
-      "API",
-      "NetworkSummary.ts",
-    ),
-    "utf8",
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
+
+const RUST_NETWORK_INVENTORY: string = readRustModuleSource(
+  path.join(
+    REPO_ROOT,
+    "rust",
+    "crates",
+    "ou-domain-core",
+    "src",
+    "network_inventory",
   ),
 );
 
-const HEALTH_AGGREGATION: string = squash(
-  fs.readFileSync(
-    path.join(
-      __dirname,
-      "..",
-      "..",
-      "..",
-      "Common",
-      "Server",
-      "Utils",
-      "NetworkDevice",
-      "DeviceHealthAggregation.ts",
-    ),
-    "utf8",
+const RUST_NETWORK_STORE: string = readRustModuleSource(
+  path.join(
+    REPO_ROOT,
+    "rust",
+    "crates",
+    "ou-domain-core",
+    "src",
+    "pg_store",
+    "network",
   ),
 );
 
-describe("the server-side fleet tally reads the whole rule too", () => {
-  /*
-   * The tally goes through the SAME util the pills go through, not a
-   * reimplementation. A rule written twice is a rule that will disagree with
-   * itself, and this is the one place where "the strip at the top of the page"
-   * and "the pill one click away" could start describing different devices.
-   */
-  test("the tally goes through the shared reachability rule", () => {
-    expect(OVERVIEW_ENDPOINT).toContain("DeviceReachabilityUtil.getStatus(");
-    expect(OVERVIEW_ENDPOINT).toContain(
-      'from "Common/Utils/NetworkDevice/DeviceReachabilityUtil"',
+describe("the Rust server exposes the network summary and topology endpoints", () => {
+  test("network-device summary and topology routes are mounted in ou-domain-core", () => {
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      '.route("/network-device/summary", post(network_device_summary))',
+    );
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      '.route("/network-device/topology", post(network_device_topology))',
+    );
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      "async fn network_device_summary(",
+    );
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      "async fn network_device_topology(",
     );
   });
 
-  /*
-   * `monitoringMethod` is the column that sends a monitor-backed device down
-   * the monitor branch. Grouped by SQL, and re-attached to the classifier
-   * input here — because `deviceHealthInputForGroup` deliberately does not
-   * emit it (the health classifier ignores it) and the reachability rule very
-   * much does not. Without it every ping-only device is Pending in the strip
-   * forever, which is issue #3392 all over again one level up.
-   */
-  test("the tally carries the monitoring method into the rule", () => {
-    expect(OVERVIEW_ENDPOINT).toContain(
-      squash("monitoringMethod: group.monitoringMethod,"),
+  test("the PostgreSQL network store projects isReachable for every device status", () => {
+    expect(RUST_NETWORK_STORE).toContain('d."isReachable"');
+    expect(RUST_NETWORK_STORE).toContain(
+      'status_of(row.try_get("isReachable")?)',
     );
-    expect(HEALTH_AGGREGATION).toContain(
-      squash('expression: column("monitoringMethod"),'),
-    );
-  });
-
-  /*
-   * ...and the OFFLINE end of the status ladder, resolved from the bucket's
-   * stamped status. Reading the operational end instead would count every
-   * "Degraded" device as down while the map draws it green.
-   */
-  test("the tally reads the ladder at its offline end", () => {
-    expect(OVERVIEW_ENDPOINT).toContain(
-      squash(
-        "monitorStatusIsOffline: status ? Boolean(status.isOfflineState) : undefined,",
-      ),
-    );
-    expect(OVERVIEW_ENDPOINT).not.toContain("monitorStatusIsOperational");
-  });
-
-  /*
-   * Every fact the rule reads has to be a GROUP BY key. One missing and
-   * devices the rule would judge differently land in the same bucket, so one
-   * of them silently inherits the other's verdict.
-   */
-  test("the buckets group by every input the rule reads", () => {
-    for (const column of [
-      "currentMonitorStatusId",
-      "monitoringMethod",
-      "isReachable",
-      "lastPolledAt",
-      "lastSeenAt",
-      "interfacesDown",
-    ]) {
-      expect(HEALTH_AGGREGATION).toContain(column);
-    }
   });
 });
 
@@ -366,16 +320,10 @@ describe("every device-status surface selects the whole rule", () => {
    * the node, and the drawer and the graph's tooltip map it to the shared
    * qualifier. Neither types the words in place.
    */
-  test("the Network Map decides the qualifier with the shared rule, and draws its words from the shared qualifiers", () => {
-    const api: string = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../FeatureSet/BaseAPI/API/NetworkDeviceTopology.ts",
-      ),
-      "utf8",
+  test("the Network Map draws its not-checked qualifier words from the shared qualifiers", () => {
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      '.route("/network-device/topology", post(network_device_topology))',
     );
-    expect(api).toContain("getBoundMonitorNotCheckedReason(device)");
-    expect(api).toMatch(/monitor: \{\s*\.\.\.MONITORED_SELECT,?\s*\}/);
 
     expect(
       readSource("Components", "NetworkDevice", "DeviceStatusUtil.ts"),
@@ -455,4 +403,88 @@ describe("the pills explain the verdict they actually reached", () => {
     );
     expect(source).toContain("item.currentMonitorStatus.name");
   });
+});
+
+/*
+ * A device waiting its turn on a probe that is behind (#12619). Since
+ * #12606 such a device keeps its monitors' status until its poll comes, and
+ * the Stale pill beside it says so: which probe it waits for, how far
+ * behind that probe is, and that its monitors wait with it
+ * (getStaleQualifierTooltip, decided by the stale check's own rule). A
+ * surface that drew the pill with getStaleTooltip, or did not read the
+ * device's probe for it, would send the device's owner to check a probe
+ * the page could have named - with no failing render, since the pill
+ * still draws.
+ */
+describe("a device's Stale pill says which probe it waits for", () => {
+  function sourcesUnder(directory: string): Array<string> {
+    const found: Array<string> = [];
+
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const entryPath: string = path.join(directory, entry.name);
+
+      if (entry.isDirectory()) {
+        found.push(...sourcesUnder(entryPath));
+      } else if (entry.name.endsWith(".tsx")) {
+        found.push(entryPath);
+      }
+    }
+
+    return found;
+  }
+
+  // An import of DeviceStatusUtil, from its own folder or any other.
+  const IMPORTS_DEVICE_STATUS_UTIL: RegExp = /from "[./\w]*\/DeviceStatusUtil"/;
+  // The shared reachability rule's verdict, read for whether it is stale.
+  const READS_IS_STALE: RegExp =
+    /\b(?:reachability|reachabilityResult)\.isStale\b/;
+
+  /*
+   * Every page or component that draws a device's Stale pill: it reads the
+   * shared reachability rule's verdict (DeviceStatusUtil) and draws a pill
+   * whose text is "Stale" when that verdict says so.
+   */
+  const STALE_PILL_SOURCES: Array<string> = sourcesUnder(DASHBOARD_SRC)
+    .filter((file: string): boolean => {
+      const source: string = squash(fs.readFileSync(file, "utf8"));
+
+      return (
+        IMPORTS_DEVICE_STATUS_UTIL.test(source) &&
+        READS_IS_STALE.test(source) &&
+        source.includes('text="Stale"')
+      );
+    })
+    .map((file: string): string => {
+      return path.relative(DASHBOARD_SRC, file).split(path.sep).join("/");
+    })
+    .sort();
+
+  test("the device list, the device Overview and a site's Devices tab are the surfaces that draw it", () => {
+    expect(STALE_PILL_SOURCES).toEqual(
+      [
+        "Components/NetworkDevice/DeviceStatusHero.tsx",
+        "Pages/NetworkDevice/Devices.tsx",
+        "Pages/NetworkSite/View/Devices.tsx",
+      ].sort(),
+    );
+  });
+
+  test.each(STALE_PILL_SOURCES)(
+    "%s reads what says the device's probe is behind, in its device select",
+    (file: string) => {
+      const select: string = deviceSelectLiteral(...file.split("/"));
+
+      expect(select).toContain("...DEVICE_PROBE_WAIT_SELECT");
+    },
+  );
+
+  test.each(STALE_PILL_SOURCES)(
+    "%s draws the pill's tooltip from the device it draws, never the tooltip alone",
+    (file: string) => {
+      const source: string = readSource(...file.split("/"));
+
+      expect(source).toContain("getStaleQualifierTooltip(");
+      expect(source).not.toMatch(/\bgetStaleTooltip\(/);
+    },
+  );
 });

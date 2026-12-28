@@ -56,6 +56,7 @@ import {
   getWhoWasToldSentences,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/WhoWasTold/WhoWasToldWords";
 import { DeliveryReason } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationLogs/DeliveryReason";
+import Includes from "../../../Types/BaseDatabase/Includes";
 import MailStatus from "../../../Types/Mail/MailStatus";
 import {
   WhoWasToldLogKind,
@@ -789,7 +790,10 @@ describe("WhoWasToldCard", () => {
 
     expect(reads).toHaveLength(2);
     expect(emailRead?.query["incidentId"]).toEqual(INCIDENT_ID);
-    expect(emailRead?.query["status"]).toBe(MailStatus.Error);
+    // Not sent, or bounced for good as the mail service said later (#12950).
+    expect(emailRead?.query["status"]).toEqual(
+      new Includes([MailStatus.Error, MailStatus.Bounced]),
+    );
   });
 
   test("an alert has no subscribers' row, and opens its own Notification Logs", async () => {

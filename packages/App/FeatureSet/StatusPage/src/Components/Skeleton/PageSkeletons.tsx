@@ -70,7 +70,7 @@ export const OverviewSkeleton: FunctionComponent = (): ReactElement => {
   return (
     <LoadingRegion className="space-y-5">
       {/* Overall status banner */}
-      <Skeleton className="h-20 w-full rounded-xl" />
+      <Skeleton className="h-[104px] w-full rounded-2xl" />
       <ResourceGroupCard />
     </LoadingRegion>
   );
@@ -138,22 +138,50 @@ export const EventDetailSkeleton: FunctionComponent = (): ReactElement => {
  */
 export const ShellSkeleton: FunctionComponent = (): ReactElement => {
   return (
-    <LoadingRegion className="flex min-h-screen flex-col">
-      <div className="mx-auto flex w-full max-w-5xl grow flex-col px-3 sm:px-5">
-        <div className="mt-5 flex h-12 items-center justify-between">
-          <Skeleton className="h-10 w-40" />
-          <div className="max-md:hidden gap-4 md:flex">
+    <LoadingRegion className="status-page-shell flex min-h-screen flex-col">
+      <div className="status-page-masthead w-full border-b border-gray-200 bg-white">
+        <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
+          <div className="flex items-center justify-between gap-4 pb-2.5 pt-4 sm:pb-3 sm:pt-5">
+            <div className="flex min-h-[2.5rem] items-center gap-3">
+              <Skeleton className="h-8 w-8 rounded-[9px] sm:h-9 sm:w-9 sm:rounded-[10px]" />
+              <Skeleton className="h-7 w-36 sm:h-8 sm:w-44" />
+            </div>
+            <div className="flex min-h-[2.75rem] items-center gap-2 sm:gap-3">
+              <div className="max-md:hidden md:flex md:items-center md:gap-4">
+                <Skeleton className="h-4 w-14" />
+                <Skeleton className="h-4 w-16" />
+              </div>
+              <Skeleton className="h-8 w-24 rounded-full" />
+            </div>
+          </div>
+          <div className="-mb-px mt-0.5 flex items-center gap-5 py-2.5">
             <Skeleton className="h-4 w-20" />
+            <Skeleton className="h-4 w-20" />
+            <Skeleton className="h-4 w-24" />
             <Skeleton className="h-4 w-20" />
           </div>
         </div>
-        <Skeleton className="mt-5 h-12 w-full rounded-lg" />
-        <div className="mt-8 grow space-y-5">
-          <Skeleton className="h-20 w-full rounded-xl" />
+      </div>
+      <div className="mx-auto flex w-full max-w-5xl grow flex-col px-4 sm:px-6">
+        <div className="mt-4 grow space-y-5 sm:mt-6">
+          <Skeleton className="h-[104px] w-full rounded-2xl" />
           <ResourceGroupCard />
         </div>
-        <div className="flex justify-center py-6">
-          <Skeleton className="h-4 w-52" />
+      </div>
+      <div className="status-page-footer-band mt-auto w-full border-t border-gray-200 bg-white">
+        <div className="mx-auto w-full max-w-5xl px-4 py-7 sm:px-6 sm:py-8">
+          <div className="flex flex-col items-center gap-4 md:flex-row md:justify-between">
+            <div className="flex items-center gap-5">
+              <Skeleton className="h-4 w-14" />
+              <Skeleton className="h-4 w-14" />
+              <Skeleton className="h-4 w-16" />
+            </div>
+            <Skeleton className="h-7 w-36 rounded-md" />
+          </div>
+          <div className="status-page-footer-divider mt-5 flex flex-col items-center gap-3 border-t border-gray-200/80 pt-5 md:flex-row md:justify-between">
+            <Skeleton className="h-3.5 w-40" />
+            <Skeleton className="h-6 w-36 rounded-full" />
+          </div>
         </div>
       </div>
     </LoadingRegion>

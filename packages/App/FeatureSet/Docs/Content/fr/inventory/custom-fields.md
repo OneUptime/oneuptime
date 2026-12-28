@@ -11,7 +11,7 @@ OneUptime découvre ce qui compose votre parc. Les champs personnalisés notent 
 
 ## Comment fonctionnent les champs personnalisés
 
-Un champ est défini une fois pour le projet, et chaque élément peut porter une valeur pour lui : ceux que OneUptime a découverts, ceux qu'il réplique et ceux que vous avez ajoutés à la main. Un champ devient un filtre au-dessus de la liste, une colonne facultative et une colonne de l'export CSV. L'API lit et écrit les mêmes valeurs, sous `customFields` de chaque élément.
+Un champ est défini une fois pour le projet, et chaque élément peut porter une valeur pour lui : ceux que OneUptime a découverts, ceux qu'il réplique et ceux que vous avez ajoutés à la main. Un champ devient un filtre au-dessus de la liste, une colonne facultative et une colonne de l'export CSV. L'API lit et écrit les mêmes valeurs, sous `customFields` de chaque élément. Une requête qui les écrit les remplace toutes, si bien qu'un champ qu'elle omet perd sa valeur : voir [Réécrire](/docs/inventory/cmdb-sync#réécrire).
 
 ```mermaid title="D'une définition à chaque élément"
 flowchart TB
@@ -91,7 +91,7 @@ Les colonnes de champs personnalisés sont masquées au départ : activez-les de
 
 ## Remarques et limites
 
-- Les valeurs sont stockées sur chaque élément sous le nom du champ. Renommer un champ ne déplace pas les valeurs déjà stockées sous l'ancien nom. Les champs personnalisés des incidents font exception : en renommer un déplace ses valeurs (voir [Renommer un champ](/docs/incidents/settings#renommer-un-champ)).
+- Les valeurs sont stockées sur chaque élément sous le nom du champ. Renommer un champ déplace ses valeurs vers le nouveau nom sur chaque élément (voir [Renommer un champ](/docs/incidents/settings#renommer-un-champ)).
 - Les options d'une liste déroulante peuvent être ajoutées, renommées, réordonnées par glisser-déposer et retirées après que des éléments ont des valeurs. Renommer une option la met à jour sur chaque élément qui l'a ; une option retirée reste sur les éléments qui l'ont, affichée comme n'étant plus une option, sauf si vous leur en choisissez une autre (voir [Modifier les options d'une liste déroulante](/docs/incidents/settings#modifier-les-options-dune-liste-déroulante)).
 - Rien ne rend une valeur unique. Deux éléments peuvent porter le même numéro de série, et rien ne vous en empêche.
 - Les dates sont stockées sous forme d'horodatages ISO-8601 en UTC et affichées dans votre propre fuseau horaire.

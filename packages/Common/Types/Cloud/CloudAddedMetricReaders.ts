@@ -84,7 +84,11 @@ export enum CloudAddedMetricKeepBlock {
 
 // A type's addition that something reads: the resources it can be kept for alone.
 export interface CloudAddedMetricKeepFor {
-  // The resources of its type its readers read it of, by name: each its row and name.
+  /*
+   * The resources of its type its readers read it of, by name: each its row
+   * and name. One the asker cannot open has no name: it is kept like the
+   * others, counted and never named.
+   */
   resources: Array<{ id: string; name: string }>;
   // Why it cannot be kept for those alone; none when it can.
   blockedBy?: CloudAddedMetricKeepBlock | undefined;

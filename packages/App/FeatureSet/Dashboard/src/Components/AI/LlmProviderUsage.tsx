@@ -9,7 +9,10 @@ import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
-import { isCompanyToolProvider } from "Common/Types/LlmObservability/LlmConnectionCatalog";
+import {
+  getLlmConnectionDefinition,
+  isCompanyToolProvider,
+} from "Common/Types/LlmObservability/LlmConnectionCatalog";
 import {
   LLM_PROVIDER_COST_ESTIMATED_ATTRIBUTE,
   LLM_PROVIDER_COST_METRIC_NAME,
@@ -18,6 +21,7 @@ import {
   LLM_PROVIDER_TOKEN_TYPE_ATTRIBUTE,
 } from "Common/Types/LlmObservability/LlmProviderUsageMetrics";
 import ObjectID from "Common/Types/ObjectID";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import StartAndEndDate, {
   StartAndEndDateType,
 } from "Common/UI/Components/Date/StartAndEndDate";
@@ -26,10 +30,13 @@ import TableEmptyState, {
 } from "Common/UI/Components/Table/TableEmptyState";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { formatNameList } from "Common/UI/Utils/NameList";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import {
+  PluralTemplate,
   Translator,
+  composedValue,
   translatableTerm,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
@@ -54,6 +61,7 @@ import {
   formatLlmTokens,
 } from "../LlmConversations/LlmConversationFormat";
 import { LLM_CONNECT_WAY_QUERY_PARAM } from "./Connect/LlmConnectWays";
+import { getLlmConnectionHealth } from "./Connect/LlmConnectionHealth";
 import {
   LLM_PROVIDER_USAGE_DIMENSIONS,
   LlmProviderUsageDimension,
@@ -78,6 +86,28 @@ import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 const TOP_K_GROUPS: number = 25;
 const AGGREGATE_ROW_LIMIT: number = 10000;
 const UNNAMED_LABEL: string = translationKey("Not named by the provider");
+
+/*
+ * The connected accounts whose last read failed - a refused key, a missing
+ * role, an Azure subscription whose resources the app may not read - are
+ * named above the figures, with the way to Connect, where each says why:
+ * what they used since is not in the figures, and an empty table read as
+ * accounts nobody used (#12551).
+ */
+export const LLM_PROVIDER_USAGE_NOT_READ: PluralTemplate = {
+  one: "{{names}} could not be read, so its usage may be missing here.",
+  other: "{{names}} could not be read, so their usage may be missing here.",
+};
+export const LLM_PROVIDER_USAGE_NOT_READ_ACTION: string =
+  translationKey("Open Connect");
+
+// The table with nothing in it: no usage, or only none that could be read.
+export const LLM_PROVIDER_USAGE_EMPTY: string = translationKey(
+  "No usage from your provider accounts in this time range. A new connection brings in its last 30 days within a few minutes.",
+);
+export const LLM_PROVIDER_USAGE_EMPTY_WHILE_NOT_READ: string = translationKey(
+  "No usage in this time range from the accounts that could be read.",
+);
 
 type LoadState =
   | { kind: "loading" }
@@ -112,9 +142,10 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
   const [dimensionKey, setDimensionKey] =
     useState<LlmProviderUsageDimensionKey>("model");
   const [state, setState] = useState<LoadState>({ kind: "loading" });
-  const [providerAccounts, setProviderAccounts] = useState<number | undefined>(
-    undefined,
-  );
+  // The connected provider accounts, with what their health is read from.
+  const [providerAccounts, setProviderAccounts] = useState<
+    Array<LlmObservabilityConnection> | undefined
+  >(undefined);
 
   const dimension: LlmProviderUsageDimension =
     getProviderUsageDimension(dimensionKey);
@@ -145,7 +176,15 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
           await ModelAPI.getList<LlmObservabilityConnection>({
             modelType: LlmObservabilityConnection,
             query: { projectId },
-            select: { _id: true, provider: true },
+            select: {
+              _id: true,
+              name: true,
+              provider: true,
+              isEnabled: true,
+              lastPulledAt: true,
+              lastSuccessfulPullAt: true,
+              lastError: true,
+            },
             limit: 100,
             skip: 0,
             sort: {},
@@ -155,7 +194,7 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
           setProviderAccounts(
             result.data.filter((item: LlmObservabilityConnection): boolean => {
               return !isCompanyToolProvider(item.provider);
-            }).length,
+            }),
           );
         }
       } catch {
@@ -283,7 +322,7 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
     );
   };
 
-  if (providerAccounts === 0) {
+  if (providerAccounts && providerAccounts.length === 0) {
     return (
       <div
         className="rounded-lg border border-gray-200 bg-white"
@@ -315,8 +354,51 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
     ? summary.rows.slice(0, TOP_K_GROUPS)
     : [];
 
+  // By the rule the Connect page's list uses: a read failed after the last good one.
+  const notRead: Array<LlmObservabilityConnection> = (
+    providerAccounts || []
+  ).filter((connection: LlmObservabilityConnection): boolean => {
+    return getLlmConnectionHealth(connection).key === "failing";
+  });
+
+  const notReadNames: Array<string> = notRead.map(
+    (connection: LlmObservabilityConnection): string => {
+      return (
+        connection.name ||
+        getLlmConnectionDefinition(connection.provider)?.title ||
+        connection.provider ||
+        ""
+      );
+    },
+  );
+
   return (
     <div className="space-y-4" data-testid="llm-provider-usage">
+      {notRead.length > 0 ? (
+        <Alert
+          type={AlertType.WARNING}
+          dataTestId="llm-provider-usage-not-read"
+          title={
+            // Worded here, with the names: an element, so it is not looked up again.
+            <span>
+              {translator.translatePlural(
+                LLM_PROVIDER_USAGE_NOT_READ,
+                notRead.length,
+                {
+                  names: composedValue((sentence: Translator): string => {
+                    return formatNameList(notReadNames, "and", sentence);
+                  }),
+                },
+              )}
+            </span>
+          }
+          textOnRight={LLM_PROVIDER_USAGE_NOT_READ_ACTION}
+          onClick={() => {
+            Navigation.navigate(connectRoute);
+          }}
+        />
+      ) : null}
+
       {/*
        * The range picker keeps its own width - squeezed, its presets broke
        * onto two lines ("1 / month") - and the six groupings wrap instead.
@@ -537,7 +619,9 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
                     data-testid="llm-provider-usage-empty"
                   >
                     {translator.translateText(
-                      "No usage from your provider accounts in this time range. A new connection brings in its last 30 days within a few minutes.",
+                      notRead.length > 0
+                        ? LLM_PROVIDER_USAGE_EMPTY_WHILE_NOT_READ
+                        : LLM_PROVIDER_USAGE_EMPTY,
                     )}
                   </td>
                 </tr>

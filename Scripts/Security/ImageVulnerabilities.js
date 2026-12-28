@@ -22,7 +22,12 @@
  *                  the versions that fix it, the lines that pin it, and how to
  *                  check the fix. It rewrites an open issue while the release
  *                  still ships what it names, and closes it once a release no
- *                  longer does.
+ *                  longer does. Each issue gets a priority label (p0 for a
+ *                  critical or known exploited vulnerability, p1 for a high
+ *                  one) and, with --assignee, an owner: Vanta reads p0-p3 as
+ *                  a security issue's priority, and its tests fail while an
+ *                  open one has no priority or no owner. A priority or owner
+ *                  someone already gave an issue is left alone.
  *
  *   release-sboms  Which of a release's assets are the SBOMs those are.
  *
@@ -59,7 +64,7 @@
  *
  *   node Scripts/Security/ImageVulnerabilities.js gate --reports vulnerabilities --require-product-images
  *   node Scripts/Security/ImageVulnerabilities.js issues --reports vulnerabilities \
- *     --release 16.0.0 --published-at 2026-11-19T00:34:11Z [--dry-run]
+ *     --release 16.0.0 --published-at 2026-11-19T00:34:11Z [--assignee login] [--dry-run]
  *   node Scripts/Security/ImageVulnerabilities.js release-sboms --version 16.0.0 --assets assets.txt
  *
  * Plain CommonJS with no dependencies, and `gh` handed in, so
@@ -70,6 +75,12 @@ const childProcess = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { LOCKFILE, bundledOpenSsl } = require("./AddBundledOpenSsl");
+const {
+  comparePath,
+  isBehind,
+  findReleaseHeads,
+} = require("../Release/ReleaseHistory");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const DEFAULT_REPOSITORY = "OneUptime/oneuptime";
@@ -110,6 +121,40 @@ const GATE_LABEL = "vulnerability-gate";
 const MARKER = "oneuptime-vulnerability-group";
 
 /*
+ * The priority labels Vanta reads as a security issue's priority, each with
+ * the colour and description it is created with when the repository lacks
+ * it. Its "Security issues assigned priorities" test fails while an open
+ * `security` issue has none of them, and each "Px security issues resolved"
+ * test holds the issues with that label to its deadline.
+ */
+const PRIORITY_LABELS = Object.freeze({
+  p0: {
+    color: "b60205",
+    description:
+      "Priority 0 (critical or known exploited). Vanta reads p0-p3 as a security issue's priority.",
+  },
+  p1: {
+    color: "d93f0b",
+    description:
+      "Priority 1 (high). Vanta reads p0-p3 as a security issue's priority.",
+  },
+  p2: {
+    color: "fbca04",
+    description:
+      "Priority 2 (medium). Vanta reads p0-p3 as a security issue's priority.",
+  },
+  p3: {
+    color: "0e8a16",
+    description:
+      "Priority 3 (low). Vanta reads p0-p3 as a security issue's priority.",
+  },
+});
+
+// A GitHub login: letters, digits and single hyphens, at most 39 characters.
+const GITHUB_LOGIN_PATTERN =
+  /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+
+/*
  * The images OneUptime ships to the people who run it, by the name
  * Scripts/GHA/generate_sboms.sh gives their SBOMs, and the file that pins
  * what is in each. Tests/Ops/ImageVulnerabilities.test.js holds every image
@@ -117,17 +162,17 @@ const MARKER = "oneuptime-vulnerability-group";
  * job of build.yml that writes its SBOM for the gate.
  */
 const PRODUCT_IMAGES = Object.freeze({
-  app: "packages/App/Dockerfile.tpl",
-  "app-enterprise": "packages/App/Dockerfile.tpl",
+  app: "rust/Dockerfile.app",
+  "app-enterprise": "rust/Dockerfile.app",
   nginx: "packages/Nginx/Dockerfile.tpl",
-  probe: "packages/Probe/Dockerfile.tpl",
-  runner: "packages/Runner/Dockerfile.tpl",
+  probe: "rust/Dockerfile.probe",
+  "browser-runner": "packages/BrowserRunner/Dockerfile.tpl",
+  runner: "rust/Dockerfile.runner",
+  "sip-voice-gateway": "rust/Dockerfile.sip-voice-gateway",
   "docker-agent": "agents/DockerAgent/Dockerfile.tpl",
   "podman-agent": "agents/PodmanAgent/Dockerfile.tpl",
-  "kubernetes-ai-agent": "agents/KubernetesAIAgent/Dockerfile.tpl",
-  "kubernetes-cost-agent": "agents/KubernetesCostAgent/Dockerfile.tpl",
-  "kubernetes-log-tailer": "agents/KubernetesLogTailer/Dockerfile.tpl",
-  "resource-ai-agent": "agents/ResourceAIAgent/Dockerfile.tpl",
+  agent: "rust/Dockerfile.oneuptime-agent",
+  "resource-ai-agent": "rust/Dockerfile.resource-ai-agent",
 });
 
 // Shipped as binaries rather than an image: each release attaches an SBOM of
@@ -136,7 +181,7 @@ const INFRASTRUCTURE_AGENT = "infrastructure-agent";
 
 const SOURCES = Object.freeze({
   ...PRODUCT_IMAGES,
-  [INFRASTRUCTURE_AGENT]: "agents/InfrastructureAgent/go.mod",
+  [INFRASTRUCTURE_AGENT]: "rust/bins/oneuptime-agent/Cargo.toml",
 });
 
 /*
@@ -155,6 +200,7 @@ const BUILD_TARGETS = Object.freeze({
 
 const ID_PATTERN = /^[A-Za-z][A-Za-z0-9._:-]{2,80}$/;
 const OS_PACKAGE_TYPES = ["apk", "deb", "rpm"];
+const BUNDLED_OPENSSL = "bundled:openssl";
 const INSTALL_COMMAND =
   /\b(apk add|apt-get install|apt install|dnf install|yum install|microdnf install)\b/;
 
@@ -707,8 +753,9 @@ function classify(findings, exceptions, today) {
  * (its binary is /oneuptime-infrastructure-agent, and .exe on Windows: one
  * upgrade either way), the binary that holds a Go module (all of
  * /otelcol-contrib's modules are fixed by one newer collector), the source
- * package of an OS package (libssl3 and libcrypto3 by one openssl), or the
- * package itself.
+ * package of an OS package (libssl3 and libcrypto3 by one openssl), the
+ * OpenSSL compiled into OneUptime's own programs, for which Grype has no type
+ * of package, or the package itself.
  */
 function groupKey(finding) {
   if (finding.image === INFRASTRUCTURE_AGENT) {
@@ -722,6 +769,9 @@ function groupKey(finding) {
   }
   if (OS_PACKAGE_TYPES.includes(finding.type)) {
     return `${finding.type}:${finding.upstream || finding.package}`;
+  }
+  if (finding.type === "UnknownPackage" && finding.package === "openssl") {
+    return BUNDLED_OPENSSL;
   }
   return `${finding.type || "package"}:${finding.package}`;
 }
@@ -875,6 +925,9 @@ function groupTitle(group) {
   if (group.kind === "agent") {
     return "Security: upgrade the infrastructure agent's Go dependencies";
   }
+  if (group.key === BUNDLED_OPENSSL) {
+    return "Security: upgrade the OpenSSL compiled into OneUptime's own programs";
+  }
   const name = group.name.replace(/[^A-Za-z0-9._/:+~-]/g, "").slice(0, 80);
   return `Security: upgrade ${name || "a package"} in the ${listOf(group.images)} image${group.images.length === 1 ? "" : "s"}`;
 }
@@ -882,6 +935,9 @@ function groupTitle(group) {
 function groupHeading(group) {
   if (group.kind === "agent") {
     return `the infrastructure agent's Go dependencies (${code(SOURCES[INFRASTRUCTURE_AGENT])})`;
+  }
+  if (group.key === BUNDLED_OPENSSL) {
+    return `the OpenSSL compiled into OneUptime's own programs, in ${listOf(group.images)}`;
   }
   const what =
     group.kind === "binary"
@@ -1023,6 +1079,12 @@ function hintLines(text, group) {
 }
 
 function sourceHints(group, { root = REPO_ROOT } = {}) {
+  if (group.key === BUNDLED_OPENSSL) {
+    const lock = fs.readFileSync(path.join(root, LOCKFILE), "utf8");
+    const { line } = bundledOpenSsl(lock);
+    const text = `openssl-src, ${lock.split(/\r?\n/)[line - 1]}`;
+    return [{ file: LOCKFILE, named: [{ line, text }], bases: [] }];
+  }
   return unique(
     group.images
       .map((image) => {
@@ -1095,7 +1157,8 @@ function vulnerabilityTable(group) {
 /*
  * How to check an upgrade on one's own machine, for one image of a group.
  */
-function checkCommands(image) {
+function checkCommands(group) {
+  const image = group.images[0];
   if (image === INFRASTRUCTURE_AGENT) {
     return [
       "cd agents/InfrastructureAgent",
@@ -1111,7 +1174,13 @@ function checkCommands(image) {
   return [
     "npm run prerun   # renders each Dockerfile from its Dockerfile.tpl",
     `docker build${target} -t oneuptime-check:${image} -f ${dockerfile} .`,
-    `grype oneuptime-check:${image} --only-fixed --fail-on high`,
+    ...(group.key === BUNDLED_OPENSSL
+      ? [
+          `syft oneuptime-check:${image} --output cyclonedx-json=${image}.cdx.json`,
+          `node Scripts/Security/AddBundledOpenSsl.js ${image} ${image}.cdx.json`,
+          `grype sbom:${image}.cdx.json --only-fixed --fail-on high`,
+        ]
+      : [`grype oneuptime-check:${image} --only-fixed --fail-on high`]),
   ];
 }
 
@@ -1149,6 +1218,9 @@ function exceptionTemplate(group, { issueUrl, expires }) {
   });
 }
 
+const UPDATE_OPENSSL =
+  "`cargo update -p openssl-src` in `rust/`, then the same version in `ee/Rust/Cargo.lock` (`Scripts/GHA/check_ee_rust_lock.sh` says how)";
+
 function fixSteps(group) {
   const images = group.images.filter((image) => {
     return image !== INFRASTRUCTURE_AGENT;
@@ -1166,13 +1238,22 @@ function fixSteps(group) {
             : ""
         } fixes them.`
       : "";
+  const upgrade =
+    group.key === BUNDLED_OPENSSL
+      ? [
+          `1. Take an \`openssl-src\` with a fixed version of the table, which is the number after its \`+\`: ${UPDATE_OPENSSL}.`,
+          "2. Raise the lowest version that the test in `rust/crates/ou-tls/src/level.rs` takes, and run `cargo test -p ou-tls`: it connects to servers of every kind.",
+        ]
+      : [
+          `1. Upgrade what the lines above pin to a version that has the fixed versions in the table: a newer base image, binary or package.${goBinary}`,
+          "2. Change what the Ops tests keep in step with it (`IronBank/`, `.oss-scanner/`): `cd Tests/Ops && npx jest IronBank OssScannerImage` names what you missed.",
+        ];
   return [
-    `1. Upgrade what the lines above pin to a version that has the fixed versions in the table: a newer base image, binary or package.${goBinary}`,
-    "2. Change what the Ops tests keep in step with it (`IronBank/`, `.oss-scanner/`): `cd Tests/Ops && npx jest IronBank OssScannerImage` names what you missed.",
+    ...upgrade,
     `3. Check it on your machine${images.length > 1 ? ` (here for ${images[0]}; the same for ${listOf(images.slice(1))})` : ""}:`,
     "",
     "   ```bash",
-    ...checkCommands(group.images[0]).map((line) => {
+    ...checkCommands(group).map((line) => {
       return `   ${line}`;
     }),
     "   ```",
@@ -1322,7 +1403,7 @@ function renderGate(result, options) {
       "",
       "Fix it in the release branch like any red check (RELEASING.md, step 5):",
       "",
-      `1. Upgrade what the lines above pin to a version that has the fixed versions (a newer base image, binary or package), and what the Ops tests keep in step with it (\`IronBank/\`, \`.oss-scanner/\`).`,
+      `1. Upgrade what the lines above pin to a version that has the fixed versions (a newer base image, binary or package), and what the Ops tests keep in step with it (\`IronBank/\`, \`.oss-scanner/\`). For the OpenSSL compiled into OneUptime's own programs: ${UPDATE_OPENSSL}.`,
       `2. Or, when no release of it has the fix yet, accept it until a date at most ${MAX_EXCEPTION_DAYS} days ahead in ${code(EXCEPTIONS_FILE)}, with the reason and, if there is one, the issue that tracks it. That file's header (Scripts/Security/ImageVulnerabilities.js) says how.`,
       "",
     );
@@ -1671,7 +1752,8 @@ function closingCommit(gh, { repository, issue }) {
  * it has, false when it has not, null when that cannot be told (no fix to
  * find, or GitHub did not answer). The compare API says "ahead" or
  * "identical" when the release has the commit, and "behind" or "diverged"
- * when it does not.
+ * when it does not. A release whose pull request was squashed has what is
+ * behind that pull request too (ReleaseHistory.js).
  */
 function closingCommitShipped(gh, { repository, release, issue }) {
   try {
@@ -1679,21 +1761,28 @@ function closingCommitShipped(gh, { repository, release, issue }) {
     if (!commit || !/^[0-9a-f]{40}$/.test(commit)) {
       return null;
     }
-    const status = String(
-      gh([
-        "api",
-        `repos/${repository}/compare/${commit}...${release}`,
-        "--jq",
-        ".status",
-      ]) || "",
-    ).trim();
-    if (status === "ahead" || status === "identical") {
-      return true;
-    }
-    if (status === "behind" || status === "diverged") {
-      return false;
-    }
-    return null;
+    const isIn = (head) => {
+      const status = String(
+        gh([
+          "api",
+          comparePath(repository, commit, head).slice(1),
+          "--jq",
+          ".status",
+        ]) || "",
+      ).trim();
+      if (!["ahead", "identical", "behind", "diverged"].includes(status)) {
+        throw new Error(`GitHub compared ${commit} with ${head}: "${status}"`);
+      }
+      return isBehind(status);
+    };
+    return (
+      isIn(release) ||
+      findReleaseHeads(repository, release, (apiPath) => {
+        return JSON.parse(gh(["api", apiPath.slice(1)]));
+      })
+        .slice(1)
+        .some(isIn)
+    );
   } catch {
     return null;
   }
@@ -1739,37 +1828,96 @@ function listIssues(gh) {
       "--limit",
       "1000",
       "--json",
-      "number,title,body,state,stateReason,closedAt,url",
+      "number,title,body,state,stateReason,closedAt,url,labels,assignees",
     ]) || "[]",
   );
 }
 
-function ensureLabel(gh) {
-  const labels = JSON.parse(
-    gh(["label", "list", "--limit", "500", "--json", "name"]) || "[]",
-  );
-  const present = labels.some((label) => {
-    return String(label.name).toLowerCase() === ISSUE_LABEL;
+/*
+ * The priority label an issue about the group gets: p0 when a vulnerability
+ * in it is critical or known to be exploited, p1 when the worst is high, and
+ * p2 and p3 below that (only a known exploited one opens an issue there).
+ */
+function priorityOf(group) {
+  const counts = group.severityCounts || {};
+  if ((group.knownExploited || []).length > 0 || (counts.critical || 0) > 0) {
+    return "p0";
+  }
+  if ((counts.high || 0) > 0) {
+    return "p1";
+  }
+  if ((counts.medium || 0) > 0) {
+    return "p2";
+  }
+  return "p3";
+}
+
+function namesOf(entries) {
+  return (entries || []).map((entry) => {
+    return String(
+      (entry && (entry.name || entry.login)) || entry,
+    ).toLowerCase();
   });
-  if (!present) {
+}
+
+/*
+ * What an open issue still needs: its priority label when it has none of
+ * p0-p3, and the assignee when nobody is assigned. A priority or an owner
+ * someone gave it is theirs to change, so neither is replaced.
+ */
+function missingTriage(issue, group, assignee) {
+  const labels = namesOf(issue.labels);
+  const hasPriority = Object.keys(PRIORITY_LABELS).some((name) => {
+    return labels.includes(name);
+  });
+  return {
+    label: hasPriority ? null : priorityOf(group),
+    assignee:
+      assignee && namesOf(issue.assignees).length === 0 ? assignee : null,
+  };
+}
+
+/*
+ * Creates each of the labels named that the repository lacks: `security`,
+ * and the priority labels the issues are about to get. Returns the names it
+ * created.
+ */
+function ensureLabels(gh, names) {
+  const present = namesOf(
+    JSON.parse(
+      gh(["label", "list", "--limit", "500", "--json", "name"]) || "[]",
+    ),
+  );
+  const created = [];
+  for (const name of unique(names)) {
+    if (present.includes(name.toLowerCase())) {
+      continue;
+    }
+    const spec =
+      name === ISSUE_LABEL
+        ? { color: ISSUE_LABEL_COLOR, description: ISSUE_LABEL_DESCRIPTION }
+        : PRIORITY_LABELS[name];
     gh([
       "label",
       "create",
-      ISSUE_LABEL,
+      name,
       "--color",
-      ISSUE_LABEL_COLOR,
+      spec.color,
       "--description",
-      ISSUE_LABEL_DESCRIPTION,
+      spec.description,
     ]);
+    created.push(name);
   }
-  return !present;
+  return created;
 }
 
 /*
  * Opens, rewrites and closes the issues as planIssues says, for the given
  * groups, or for the groups of the failing and accepted findings that no
  * other issue tracks (issueFindings). `gh` is (args: string[]) => string,
- * its standard output. With dryRun it only reads.
+ * its standard output. With dryRun it only reads. Every issue it opens gets
+ * its priority label and the assignee, and an open one it finds without
+ * them gets them (missingTriage).
  */
 function syncIssues({
   groups,
@@ -1785,6 +1933,7 @@ function syncIssues({
   dryRun = false,
   maxNew = MAX_NEW_ISSUES,
   runUrl = "",
+  assignee = "",
 }) {
   const issues = listIssues(gh);
   const actions = planIssues({
@@ -1796,18 +1945,29 @@ function syncIssues({
       return closingCommitShipped(gh, { repository, release, issue });
     },
   });
+  for (const action of actions) {
+    if (action.type === "create") {
+      action.triage = {
+        label: priorityOf(action.group),
+        assignee: assignee || null,
+      };
+    } else if (action.type === "update") {
+      action.triage = missingTriage(action.issue, action.group, assignee);
+    }
+  }
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "vulnerability-issues-"),
   );
 
   try {
-    if (
-      !dryRun &&
-      actions.some((action) => {
-        return action.type === "create";
-      })
-    ) {
-      ensureLabel(gh);
+    const labelsNeeded = actions.flatMap((action) => {
+      if (action.type === "create") {
+        return [ISSUE_LABEL, action.triage.label];
+      }
+      return action.triage && action.triage.label ? [action.triage.label] : [];
+    });
+    if (!dryRun && labelsNeeded.length > 0) {
+      ensureLabels(gh, labelsNeeded);
     }
 
     actions.forEach((action, index) => {
@@ -1829,16 +1989,35 @@ function syncIssues({
             ? `${rendered.body}\n\nOpened again: #${action.previous.number} was closed, and OneUptime ${release} still ships these.`
             : rendered.body;
         action.title = rendered.title;
-
-        if (
+        const triage = action.triage || { label: null, assignee: null };
+        const triageArgs =
+          action.type === "create"
+            ? [
+                "--label",
+                triage.label,
+                ...(triage.assignee ? ["--assignee", triage.assignee] : []),
+              ]
+            : [
+                ...(triage.label ? ["--add-label", triage.label] : []),
+                ...(triage.assignee ? ["--add-assignee", triage.assignee] : []),
+              ];
+        const textUnchanged =
           action.type === "update" &&
           action.issue.title === rendered.title &&
-          String(action.issue.body || "").trim() === body.trim()
-        ) {
+          String(action.issue.body || "").trim() === body.trim();
+
+        if (textUnchanged && triageArgs.length === 0) {
           action.type = "unchanged";
           return;
         }
         if (dryRun) {
+          return;
+        }
+
+        if (textUnchanged) {
+          // Only its priority or owner is missing: leave the text be.
+          action.type = "triage";
+          gh(["issue", "edit", String(action.issue.number), ...triageArgs]);
           return;
         }
 
@@ -1856,6 +2035,7 @@ function syncIssues({
               ...ISSUE_LABELS.flatMap((label) => {
                 return ["--label", label];
               }),
+              ...triageArgs,
             ]) || "",
           ).trim();
         } else {
@@ -1867,6 +2047,7 @@ function syncIssues({
             rendered.title,
             "--body-file",
             bodyFile,
+            ...triageArgs,
           ]);
         }
       } else if (action.type === "close" && !dryRun) {
@@ -1920,6 +2101,8 @@ function renderSync(actions, { release, dryRun }) {
       issue = `not opened: ${action.reason}`;
     } else if (action.type === "unchanged") {
       issue = `#${action.issue.number}: unchanged`;
+    } else if (action.type === "triage") {
+      issue = `#${action.issue.number}: given its priority or owner`;
     } else {
       issue = `#${action.issue.number}: ${would("rewritten", "would be rewritten")}`;
     }
@@ -1949,6 +2132,7 @@ const VALUE_FLAGS = {
   "--assets": "assets",
   "--today": "today",
   "--max-new-issues": "maxNew",
+  "--assignee": "assignee",
 };
 
 const BOOLEAN_FLAGS = {
@@ -2002,6 +2186,12 @@ function parseArgs(argv) {
     if (!Number.isInteger(options.maxNew) || options.maxNew < 0) {
       throw new Error("--max-new-issues must be a whole number");
     }
+  }
+  if (
+    options.assignee !== undefined &&
+    !GITHUB_LOGIN_PATTERN.test(options.assignee)
+  ) {
+    throw new Error("--assignee must be a GitHub login");
   }
   return options;
 }
@@ -2102,6 +2292,7 @@ function main(
     dryRun: Boolean(options.dryRun),
     maxNew: options.maxNew === undefined ? MAX_NEW_ISSUES : options.maxNew,
     runUrl: options.runUrl || "",
+    assignee: options.assignee || "",
   });
   const summary = renderSync(actions, {
     release: options.release,
@@ -2121,6 +2312,7 @@ module.exports = {
   MARKER,
   MAX_EXCEPTION_DAYS,
   MAX_NEW_ISSUES,
+  PRIORITY_LABELS,
   PRODUCT_IMAGES,
   SOURCES,
   TEST_IMAGES,
@@ -2138,14 +2330,17 @@ module.exports = {
   issueFindings,
   main,
   markerOf,
+  missingTriage,
   parseArgs,
   planIssues,
+  priorityOf,
   readExceptions,
   readReports,
   releaseSboms,
   renderGate,
   renderIssue,
   reportTarget,
+  sourceHints,
   syncIssues,
   versionCore,
 };

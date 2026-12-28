@@ -1,0 +1,1116 @@
+//! Network discovery scans & imports, naming, controllers, traffic appliances, and network rules.
+
+use super::discovery_scan_run::network_discovery_scan_run;
+use super::*;
+
+pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
+    Router::new()
+        // Discovery Scans & Imports
+        .route(
+            "/network-device-discovery-scan/{scanId}/run",
+            post(network_discovery_scan_run),
+        )
+        .route(
+            "/network-device-discovery-import/start",
+            post(discovery_import_start),
+        )
+        .route(
+            "/network-device-discovery-import/start-from-discovered-devices",
+            post(discovery_import_start_from_discovered),
+        )
+        .route(
+            "/network-device-discovery-import/start-from-devices",
+            post(discovery_import_start_from_devices),
+        )
+        .route(
+            "/network-device-discovery-import/import/{importId}",
+            get(discovery_import_get),
+        )
+        .route(
+            "/network-device-discovery-import/scan/{scanId}/latest",
+            get(discovery_import_scan_latest),
+        )
+        .route(
+            "/network-device-discovery-import/active",
+            get(discovery_import_active),
+        )
+        .route(
+            "/network-device-discovery-import/import/{importId}/stop",
+            post(discovery_import_stop),
+        )
+        .route(
+            "/network-device-discovery-import/import/{importId}/retry",
+            post(discovery_import_retry),
+        )
+        // Naming
+        .route(
+            "/network-device-naming/preview-scan",
+            post(network_naming_preview_scan),
+        )
+        .route(
+            "/network-device-naming/preview-discovered-devices",
+            post(network_naming_preview_discovered),
+        )
+        .route("/network-device-naming/plan", post(network_naming_plan))
+        .route("/network-device-naming/apply", post(network_naming_apply))
+        // Controller & Device Management Connections
+        .route(
+            "/network-controller-connection/test",
+            post(controller_connection_test),
+        )
+        .route(
+            "/network-controller-connection/{connectionId}/read-now",
+            post(controller_connection_read_now),
+        )
+        .route(
+            "/network-controller-connection/{connectionId}/add-devices",
+            post(controller_connection_add_devices),
+        )
+        .route(
+            "/device-management-connection/test",
+            post(device_management_connection_test),
+        )
+        .route(
+            "/device-management-connection/{connectionId}/read-now",
+            post(device_management_connection_read_now),
+        )
+        // Traffic: the routes analytics does not serve.
+        .merge(super::appliance_link::routes())
+        // Network Rules
+        .route(
+            "/network-site-assignment-rule/{ruleId}/run",
+            post(run_site_assignment_rule),
+        )
+        .route(
+            "/network-device-auto-import-rule/{ruleId}/run",
+            post(run_auto_import_rule),
+        )
+        .route(
+            "/network-device-label-rule/{ruleId}/run",
+            post(run_label_rule),
+        )
+}
+
+pub(super) async fn create_discovery_import(
+    state: Arc<CoreDomainState>,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+    source: &str,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
+    if source == "devices" {
+        assert_can_read_devices(&props)?;
+        assert_can_create_monitors(&props)?;
+    } else {
+        if source == "scan" {
+            assert_can_see_imports(&props)?;
+        } else {
+            assert_can_read_discovered_devices(&props)?;
+        }
+        assert_can_create_devices(&props)?;
+        if asks_for_monitors(&payload) {
+            assert_can_create_monitors(&props)?;
+        }
+    }
+
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        let source = match source {
+            "scan" => ImportSource::Scan,
+            "devices" => ImportSource::Devices,
+            _ => ImportSource::DiscoveredDevices,
+        };
+        return work.start_import(source, &payload).await;
+    }
+
+    let scan_id_opt = payload
+        .get("scanId")
+        .or_else(|| payload.get("networkDeviceDiscoveryScanId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| parse_uuid(s, "Invalid scanId."))
+        .transpose()?;
+
+    if source == "scan" && scan_id_opt.is_none() {
+        return Err(DomainError::BadData("scanId is required.".to_string()));
+    }
+
+    let created = NetworkDiscoveryImportRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        scan_id: scan_id_opt,
+        is_of_devices: source == "devices",
+        status: "Queued".to_string(),
+        imported_count: 0,
+        retry_count: 0,
+        retry_of_import_id: None,
+        resume_count: 0,
+        created_at_ms: state.now_ms(),
+    };
+    state.store.upsert_discovery_import(created.clone()).await?;
+    Ok(Json(json!({ "import": created })))
+}
+
+pub(super) async fn discovery_import_start(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    create_discovery_import(st, headers, qp, body, "scan").await
+}
+
+pub(super) async fn discovery_import_start_from_discovered(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    create_discovery_import(st, headers, qp, body, "discovered-devices").await
+}
+
+pub(super) async fn discovery_import_start_from_devices(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    create_discovery_import(st, headers, qp, body, "devices").await
+}
+
+pub(super) async fn discovery_import_get(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(import_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let iid = parse_uuid(&import_id, "This import was not found.")?;
+    let shows_all = qp.get("results").is_some_and(|results| results == "all");
+    let (project_id, props, _) =
+        auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.show_import(id_of_path(&iid)?, shows_all).await;
+    }
+    let job = state
+        .store
+        .get_discovery_import(&iid)
+        .await?
+        .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
+    assert_can_see_import(&props, &job)?;
+    Ok(Json(json!({ "import": job })))
+}
+
+pub(super) async fn discovery_import_scan_latest(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(scan_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let sid = parse_uuid(&scan_id, "This discovery scan was not found.")?;
+    let (project_id, props, _) =
+        auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    assert_can_see_imports(&props)?;
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.latest_import(id_of_path(&sid)?).await;
+    }
+    let imports = state.store.list_discovery_imports(&project_id).await?;
+    let latest = imports
+        .into_iter()
+        .filter(|j| {
+            j.scan_id
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&sid))
+        })
+        .max_by_key(|j| (j.created_at_ms, j.id.clone()));
+    Ok(Json(json!({ "scanId": sid, "import": latest })))
+}
+
+pub(super) async fn discovery_import_active(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, _) =
+        auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.active_imports().await;
+    }
+    let can_see_scans = assert_can_see_imports(&props).is_ok();
+    let can_see_list = assert_can_read_discovered_devices(&props).is_ok();
+    let can_see_devices = assert_can_read_devices(&props).is_ok();
+    if !can_see_scans && !can_see_list && !can_see_devices {
+        assert_can_see_imports(&props)?;
+    }
+    let active: Vec<NetworkDiscoveryImportRecord> = state
+        .store
+        .list_discovery_imports(&project_id)
+        .await?
+        .into_iter()
+        .filter(is_import_active)
+        .filter(|j| {
+            if j.scan_id.is_some() {
+                can_see_scans
+            } else if j.is_of_devices {
+                can_see_devices
+            } else {
+                can_see_list
+            }
+        })
+        .collect();
+    Ok(Json(json!({ "imports": active })))
+}
+
+pub(super) async fn discovery_import_stop(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(import_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let iid = parse_uuid(&import_id, "This import was not found.")?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.stop_import(id_of_path(&iid)?).await;
+    }
+    assert_can_create_devices(&props)?;
+    let mut job = state
+        .store
+        .get_discovery_import(&iid)
+        .await?
+        .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
+    job.status = "Stopped".to_string();
+    state.store.upsert_discovery_import(job.clone()).await?;
+    Ok(Json(json!({ "import": job })))
+}
+
+/// Whether an import has not finished: queued or running, as Node's
+/// `isDiscoveryImportActive` (`Types/NetworkDevice/DiscoveryImport.ts`) has it.
+pub(super) fn is_import_active(job: &NetworkDiscoveryImportRecord) -> bool {
+    matches!(job.status.as_str(), "Queued" | "Running")
+}
+
+pub(super) async fn discovery_import_retry(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(import_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let iid = parse_uuid(&import_id, "This import was not found.")?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.retry_import(id_of_path(&iid)?).await;
+    }
+    let earlier = state
+        .store
+        .get_discovery_import(&iid)
+        .await?
+        .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
+    if is_import_active(&earlier) {
+        return Err(DomainError::BadData(
+            "This import is still running. Its failed hosts can be tried again once it finishes."
+                .to_string(),
+        ));
+    }
+    if earlier.is_of_devices {
+        assert_can_read_devices(&props)?;
+    } else {
+        assert_can_create_devices(&props)?;
+    }
+    let retried = NetworkDiscoveryImportRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_id,
+        scan_id: earlier.scan_id,
+        is_of_devices: earlier.is_of_devices,
+        status: "Queued".to_string(),
+        imported_count: 0,
+        retry_count: earlier.retry_count.saturating_add(1),
+        retry_of_import_id: Some(earlier.id),
+        resume_count: 0,
+        created_at_ms: state.now_ms(),
+    };
+    state.store.upsert_discovery_import(retried.clone()).await?;
+    Ok(Json(json!({ "import": retried })))
+}
+
+pub(super) async fn network_naming_op(
+    state: Arc<CoreDomainState>,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+    action: &str,
+    require_write: bool,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, require_write).await?;
+    if require_write {
+        assert_server_product_is_on(&state, ProductKey::Network).await?;
+    }
+    match action {
+        "preview-scan" => assert_can_see_imports(&props)?,
+        "preview-discovered-devices" => assert_can_read_discovered_devices(&props)?,
+        _ => assert_can_apply_naming_rules(&props)?,
+    }
+    let work = NetworkWork::of(&state, &project_id, &props).await?;
+    // A store with no Postgres holds no naming rule: nothing is named or renamed.
+    match (action, work) {
+        ("preview-scan", Some(work)) => work.preview_scan_names(&payload).await,
+        ("preview-discovered-devices", Some(work)) => work.preview_endpoint_names(&payload).await,
+        ("preview-scan" | "preview-discovered-devices", None) => {
+            Ok(Json(json!({ "hasRules": false, "items": [] })))
+        }
+        ("plan", Some(work)) => work.plan_names(&payload).await,
+        ("plan", None) => Ok(Json(json!({
+            "hasRules": false,
+            "devicesChecked": 0,
+            "items": [],
+            "followingCount": 0,
+            "isTruncated": false,
+        }))),
+        (_, Some(work)) => work.apply_names(&payload).await,
+        (_, None) => Ok(Json(json!({ "renamed": 0, "skipped": [] }))),
+    }
+}
+
+pub(super) async fn network_naming_preview_scan(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    network_naming_op(st, headers, qp, body, "preview-scan", false).await
+}
+
+pub(super) async fn network_naming_preview_discovered(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    network_naming_op(st, headers, qp, body, "preview-discovered-devices", false).await
+}
+
+pub(super) async fn network_naming_plan(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    network_naming_op(st, headers, qp, body, "plan", false).await
+}
+
+pub(super) async fn network_naming_apply(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    network_naming_op(st, headers, qp, body, "apply", true).await
+}
+
+pub(super) async fn controller_connection_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
+    assert_can_operate_controllers(&props, &project_id)?;
+    if let Some(cid_raw) = payload
+        .get("connectionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let cid = parse_uuid(cid_raw, "Invalid connectionId.")?;
+        rbac::assert_caller_may_update_row(
+            &state,
+            "NetworkControllerConnection",
+            &cid,
+            &project_id,
+            &props,
+            "Network controller connection not found.",
+            OPERATE_CONTROLLERS_REFUSED_MESSAGE,
+        )
+        .await?;
+    }
+    let ctx = ConnectionTestContext {
+        project_id: Some(project_id),
+        encryption_secret: Some(state.config.encryption_secret.clone()),
+        previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+    };
+    let res = state
+        .controller_prober
+        .test_connection(&ctx, &Value::Object(payload))
+        .await?;
+    Ok(Json(res))
+}
+
+pub(super) const OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE: &str =
+    "Project Owners, Project Admins and Inventory Admins can connect, test and read device management connections.";
+
+/// Whoever may change a project's device management connections connects, tests and reads
+/// them.
+pub(super) fn assert_can_operate_device_management(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    assert_permitted_in_project(
+        props,
+        project_id,
+        &DEVICE_MANAGEMENT_CONNECTION.names(DatabaseRequestType::Update),
+        OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE,
+    )
+}
+
+pub(super) async fn device_management_connection_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_server_product_is_on(&state, ProductKey::Inventory).await?;
+    assert_can_operate_device_management(&props, &project_id)?;
+    if let Some(cid_raw) = payload
+        .get("connectionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let cid = parse_uuid(cid_raw, "Invalid connectionId.")?;
+        rbac::assert_caller_may_update_row(
+            &state,
+            "DeviceManagementConnection",
+            &cid,
+            &project_id,
+            &props,
+            "Device management connection not found.",
+            OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE,
+        )
+        .await?;
+    }
+    let block_private_addresses =
+        state.config.billing_enabled || state.config.data_source_block_private_addresses;
+    let transport: Arc<dyn crate::device_management::transport::Transport> = state
+        .device_management_transport
+        .clone()
+        .unwrap_or_else(|| {
+            Arc::new(crate::device_management::transport::Guarded::new(
+                block_private_addresses,
+            ))
+        });
+    let res = test_device_management_connection(
+        state.store.pg_pool(),
+        &project_id,
+        &Value::Object(payload),
+        Some(&state.config.encryption_secret),
+        state.config.previous_encryption_secret.as_deref(),
+        transport,
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+pub(super) async fn device_management_connection_read_now(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Inventory).await?;
+    assert_can_operate_device_management(&props, &project_id)?;
+    rbac::assert_caller_may_update_row(
+        &state,
+        "DeviceManagementConnection",
+        &cid,
+        &project_id,
+        &props,
+        "Device management connection not found.",
+        OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE,
+    )
+    .await?;
+    let Some(pool) = state.store.pg_pool() else {
+        return Err(DomainError::NotFound(
+            "Device management connection not found.".to_string(),
+        ));
+    };
+    let res = enqueue_device_management_read_now(pool, &project_id, &cid).await?;
+    Ok(Json(res))
+}
+
+pub(super) async fn controller_connection_read_now(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
+    assert_can_operate_controllers(&props, &project_id)?;
+    rbac::assert_caller_may_update_row(
+        &state,
+        "NetworkControllerConnection",
+        &cid,
+        &project_id,
+        &props,
+        "Network controller connection not found.",
+        OPERATE_CONTROLLERS_REFUSED_MESSAGE,
+    )
+    .await?;
+    let res = state.controller_prober.read_now(&project_id, &cid).await?;
+    Ok(Json(res))
+}
+
+/// Whoever may change a project's controller connections connects, tests and
+/// reads them (Node's `NetworkControllerConnectionAPI.assertCanOperate`).
+pub(super) fn assert_can_operate_controllers(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    assert_permitted_in_project(
+        props,
+        project_id,
+        &NETWORK_CONTROLLER_CONNECTION.names(DatabaseRequestType::Update),
+        OPERATE_CONTROLLERS_REFUSED_MESSAGE,
+    )
+}
+
+/// Asks for the connection's Meraki devices that are no network device here to be added
+/// (Node's `NetworkControllerConnectionAPI` `add-devices`): `{ productTypes, groupBySite?,
+/// probeId? }`, checked, recorded on the connection and its job queued
+/// (`NetworkControllerDeviceAddRunner.ask`). Answers the connection's `lastDeviceAdd`; the job
+/// adds the devices as the person who asked.
+pub(super) async fn controller_connection_add_devices(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
+    assert_can_operate_controllers(&props, &project_id)?;
+    let request = DeviceAddRequest::read(&Value::Object(payload))
+        .map_err(|message| DomainError::BadData(message.to_string()))?;
+    assert_may_add(&props, &request).map_err(ask_refusal)?;
+    let pool = state.store.pg_pool().ok_or_else(|| {
+        DomainError::ServiceUnavailable(
+            "Adding a Meraki organization's devices needs the database.".to_string(),
+        )
+    })?;
+    let (pid, conn_uuid) = (
+        Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid tenantId".to_string()))?,
+        Uuid::parse_str(&cid)
+            .map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?,
+    );
+    // `assertResourceBelongsToProject` + per-record Update RBAC (#16547).
+    let belongs: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "NetworkControllerConnection"
+             WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#,
+    )
+    .bind(conn_uuid)
+    .bind(pid)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Failed reading controller connection: {e}")))?;
+    if !belongs {
+        return Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string(),
+        ));
+    }
+    rbac::assert_caller_may_update_row(
+        &state,
+        "NetworkControllerConnection",
+        &cid,
+        &project_id,
+        &props,
+        "Network controller connection not found.",
+        OPERATE_CONTROLLERS_REFUSED_MESSAGE,
+    )
+    .await?;
+    if let Some(probe) = request.probe_id.as_deref() {
+        let attachable = is_probe_attachable(pool, probe, pid)
+            .await
+            .map_err(|e| DomainError::Internal(format!("Failed reading the probe: {e}")))?;
+        if !attachable {
+            return Err(DomainError::BadData(
+                DEVICE_ADD_PROBE_NOT_ATTACHABLE.to_string(),
+            ));
+        }
+    }
+    let user_id = props
+        .user_id
+        .clone()
+        .ok_or_else(|| DomainError::NotAuthenticated("Sign in to add devices.".to_string()))?;
+    let asked = ask(pool, pid, conn_uuid, &user_id, request, Utc::now())
+        .await
+        .map_err(|e| DomainError::Internal(format!("Failed recording the ask: {e}")))?
+        .map_err(ask_refusal)?;
+    Ok(Json(json!({ "lastDeviceAdd": asked.to_json() })))
+}
+
+/// An ask's refusal, as the API answers it.
+pub(super) fn ask_refusal(refusal: AskRefusal) -> DomainError {
+    match refusal {
+        AskRefusal::BadData(message) => DomainError::BadData(message),
+        AskRefusal::NotAuthorized(message) => DomainError::NotAuthorized(message),
+    }
+}
+
+/// A body flag read as Node's `readBooleanFlag` (`NetworkRuleRun.ts`) reads
+/// one: absent or `null` is `false`, a boolean is itself, and anything else
+/// is refused - a `"true"` string must never run for real what its caller
+/// asked to simulate.
+pub(super) fn read_boolean_flag(
+    payload: &Map<String, Value>,
+    key: &str,
+) -> Result<bool, DomainError> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(DomainError::BadData(format!(
+            "{key} must be a boolean (true or false)."
+        ))),
+    }
+}
+
+/// What a network rule's Run now answers an id in its path that is no UUID (Node's
+/// `NetworkRuleRun.readRuleId`).
+pub(super) const RULE_ID_REFUSED: &str = "Invalid Rule ID.";
+
+pub(super) async fn run_site_assignment_rule(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rule_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
+    assert_can_run_rule(
+        &props,
+        "NetworkSiteAssignmentRule",
+        "site assignment rules",
+        false,
+    )?;
+    // Validate boolean flag up front (supports Dashboard's `reassignDevicesAlreadyInASite` and
+    // legacy `overwriteExisting` fallback).
+    let _reassign = rule_runners::read_reassign_existing_flag(&payload)?;
+
+    if let (Some(pool), Ok(pid), Ok(rule_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(&rid),
+    ) {
+        rbac::assert_caller_may_read_row(
+            &state,
+            "NetworkSiteAssignmentRule",
+            &rid,
+            &project_id,
+            &props,
+            "Site assignment rule not found.",
+        )
+        .await?;
+        let out = rule_runners::execute_site_assignment_rule_pg(
+            &state,
+            pool,
+            &project_id,
+            pid,
+            rule_uuid,
+            &props,
+            &payload,
+        )
+        .await?;
+        return Ok(out);
+    }
+
+    let devices = state.store.list_network_devices(&project_id).await?;
+    Ok(Json(json!({
+        "devicesEvaluated": devices.len(),
+        "devicesMatched": 0,
+        "devicesAssigned": 0,
+        "devicesAlreadyInRuleSite": 0,
+        "devicesSkippedAlreadyInAnotherSite": 0,
+        "devicesClaimedByHigherPriorityRule": 0,
+        "devicesFailed": 0,
+        "isTruncated": false,
+    })))
+}
+
+pub(super) async fn run_label_rule(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rule_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
+    assert_can_run_rule(
+        &props,
+        "NetworkDeviceLabelRule",
+        "network device label rules",
+        false,
+    )?;
+
+    if let (Some(pool), Ok(pid), Ok(rule_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(&rid),
+    ) {
+        rbac::assert_caller_may_read_row(
+            &state,
+            "NetworkDeviceLabelRule",
+            &rid,
+            &project_id,
+            &props,
+            "Network device label rule not found.",
+        )
+        .await?;
+        let out =
+            rule_runners::execute_label_rule_pg(&state, pool, &project_id, pid, rule_uuid, &props)
+                .await?;
+        return Ok(out);
+    }
+
+    let devices = state.store.list_network_devices(&project_id).await?;
+    Ok(Json(json!({
+        "devicesEvaluated": devices.len(),
+        "devicesMatched": 0,
+        "devicesLabeled": 0,
+        "labelsAttached": 0,
+        "labelsFailed": 0,
+        "isTruncated": false,
+    })))
+}
+
+pub(super) async fn run_auto_import_rule(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rule_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
+    assert_can_run_rule(
+        &props,
+        "NetworkDeviceAutoImportRule",
+        "auto-import rules",
+        true,
+    )?;
+    let dry_run = read_boolean_flag(&payload, "dryRun")?;
+
+    if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
+        return work.run_auto_import_rule(id_of_path(&rid)?, dry_run).await;
+    }
+
+    let devices = state.store.list_network_devices(&project_id).await?;
+    Ok(Json(json!({
+        "hostsEvaluated": devices.len(),
+        "hostsMatched": 0,
+        "hostsExcluded": 0,
+        "hostsSkippedAlreadyRegistered": 0,
+        "devicesCreated": 0,
+        "devicesFailed": 0,
+        "monitorsWouldCreate": 0,
+        "monitorsCreated": 0,
+        "monitorsSkippedAlreadyExisting": 0,
+        "monitorsSkippedUnsupportedHost": 0,
+        "monitorsFailed": 0,
+        "deviceFailureReasons": [],
+        "monitorFailureReasons": [],
+        "monitorProvisioningHalted": false,
+        "isTruncated": false,
+        "hostsPendingImport": 0,
+        "monitorsPendingCreation": 0,
+        "hasUnevaluatedScans": false,
+        "hasMoreScans": false,
+        "isDryRun": dry_run,
+        "matchedIpAddressSample": [],
+    })))
+}
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::*;
+    use crate::pg_store::PgCoreStore;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore};
+    use axum::http::HeaderValue;
+    use ou_base_api::{
+        AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+    };
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn owner_state_and_headers(
+        project_id: &str,
+        user_id: &str,
+        store: Arc<dyn CoreStore>,
+    ) -> Result<(Arc<CoreDomainState>, HeaderMap), Box<dyn std::error::Error>> {
+        let resolver = Arc::new(InMemoryAuthResolver::new("disc-test-key"));
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_global_permissions(
+            user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            user_id,
+            project_id,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![Uuid::new_v4().to_string()],
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: Some("sess-d".to_string()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
+        );
+        headers.insert(HEADER_PROJECT_ID, HeaderValue::from_str(project_id)?);
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            resolver as Arc<dyn AuthResolver>,
+            store,
+        ));
+        Ok((state, headers))
+    }
+
+    #[tokio::test]
+    async fn coverage_push_add_devices_and_rules() -> TestResult {
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+
+        // 1. read_boolean_flag + ask_refusal
+        assert!(read_boolean_flag(
+            &json!({"flag": "true"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            "flag"
+        )
+        .is_err());
+        assert!(matches!(
+            ask_refusal(AskRefusal::BadData("x".to_string())),
+            DomainError::BadData(_)
+        ));
+        assert!(matches!(
+            ask_refusal(AskRefusal::NotAuthorized("y".to_string())),
+            DomainError::NotAuthorized(_)
+        ));
+
+        let (mem_state, headers) = owner_state_and_headers(
+            &pid.to_string(),
+            &uid.to_string(),
+            Arc::new(InMemoryCoreStore::new()) as Arc<dyn CoreStore>,
+        )?;
+
+        // In-memory rules fallback + controller_connection_add_devices without PG -> ServiceUnavailable
+        let _ = run_site_assignment_rule(
+            State(Arc::clone(&mem_state)),
+            Path(Uuid::new_v4().to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        let _ = run_label_rule(
+            State(Arc::clone(&mem_state)),
+            Path(Uuid::new_v4().to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        let _ = run_auto_import_rule(
+            State(Arc::clone(&mem_state)),
+            Path(Uuid::new_v4().to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        assert!(controller_connection_add_devices(
+            State(Arc::clone(&mem_state)),
+            Path(conn_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"productTypes": ["switch"]}).to_string()),
+        )
+        .await
+        .is_err());
+
+        // 2. Real PG: controller_connection_add_devices, run_site_assignment_rule, run_label_rule
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+        let sfx = pid.simple().to_string();
+        let site1 = Uuid::new_v4();
+        let site2 = Uuid::new_v4();
+        let high_rule = Uuid::new_v4();
+        let target_rule = Uuid::new_v4();
+        let label_id = Uuid::new_v4();
+        let label_rule = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'RuleCo', $2, 1)"#)
+            .bind(pid).bind(format!("rc-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, 'u@acme.test', 'U', $2, 1)"#)
+            .bind(uid).bind(format!("u-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, 'P', $3, $3, '1.0', FALSE, 1)"#)
+            .bind(probe_id).bind(pid).bind(format!("p-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkControllerConnection" ("_id", "projectId", "name", "provider", "isEnabled", "secrets", "version") VALUES ($1, $2, 'M', 'Meraki', TRUE, '{}', 1)"#)
+            .bind(conn_id).bind(pid).execute(&pool).await?;
+        for (sid, nm) in [(site1, "BranchA"), (site2, "BranchB")] {
+            sqlx::query(r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, $3, $4, 1)"#)
+                .bind(sid).bind(pid).bind(nm).bind(format!("{nm}-{}", sid.simple())).execute(&pool).await?;
+        }
+        sqlx::query(r#"INSERT INTO "NetworkSiteAssignmentRule" ("_id", "projectId", "siteId", "subnetCidr", "priority", "version") VALUES ($1, $2, $3, '10.1.0.1/32', 10, 1)"#)
+            .bind(high_rule).bind(pid).bind(site2).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkSiteAssignmentRule" ("_id", "projectId", "siteId", "subnetCidr", "hostnamePattern", "priority", "version") VALUES ($1, $2, $3, '10.1.0.0/24', 'sw-*', 5, 1)"#)
+            .bind(target_rule).bind(pid).bind(site1).execute(&pool).await?;
+
+        for (nm, ip, sid) in [
+            ("sw-claimed", "10.1.0.1", None),
+            ("sw-already", "10.1.0.2", Some(site1)),
+            ("sw-other", "10.1.0.3", Some(site2)),
+            ("sw-assign", "10.1.0.4", None),
+            ("rtr-nomatch", "192.168.1.1", None),
+        ] {
+            let id = Uuid::new_v4();
+            sqlx::query(r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "siteId", "name", "slug", "hostname", "description", "isArchived", "version") VALUES ($1, $2, $3, $4, $5, $6, 'edge switch', FALSE, 1)"#)
+                .bind(id).bind(pid).bind(sid).bind(nm).bind(format!("{nm}-{}", id.simple())).bind(ip)
+                .execute(&pool).await?;
+        }
+
+        sqlx::query(r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version") VALUES ($1, $2, 'Edge', $3, '#0000ff', 1)"#)
+            .bind(label_id).bind(pid).bind(format!("edge-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkDeviceLabelRule" ("_id", "projectId", "name", "networkDeviceNamePattern", "networkDeviceDescriptionPattern", "version") VALUES ($1, $2, 'Tag Edge', 'sw-*', '*edge*', 1)"#)
+            .bind(label_rule).bind(pid).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "NetworkDeviceLabelRuleLabelToAdd" ("networkDeviceLabelRuleId", "labelId") VALUES ($1, $2)"#)
+            .bind(label_rule).bind(label_id).execute(&pool).await?;
+
+        let pg_store = Arc::new(PgCoreStore::new(pool));
+        let (pg_state, _) = owner_state_and_headers(
+            &pid.to_string(),
+            &uid.to_string(),
+            pg_store as Arc<dyn CoreStore>,
+        )?;
+
+        // controller_connection_add_devices: unknown conn -> NotAuthorized, bad probe -> BadData, valid -> OK
+        assert!(controller_connection_add_devices(
+            State(Arc::clone(&pg_state)),
+            Path(Uuid::new_v4().to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"productTypes": ["switch"]}).to_string()),
+        )
+        .await
+        .is_err());
+        assert!(controller_connection_add_devices(
+            State(Arc::clone(&pg_state)),
+            Path(conn_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({"productTypes": ["switch"], "probeId": Uuid::new_v4().to_string()})
+                    .to_string()
+            ),
+        )
+        .await
+        .is_err());
+        let Json(asked) = controller_connection_add_devices(
+            State(Arc::clone(&pg_state)),
+            Path(conn_id.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({"productTypes": ["switch"], "probeId": probe_id.to_string()}).to_string(),
+            ),
+        )
+        .await?;
+        assert!(asked["lastDeviceAdd"].is_object());
+
+        // run_site_assignment_rule (overwrite=false then overwrite=true)
+        let Json(sr1) = run_site_assignment_rule(
+            State(Arc::clone(&pg_state)),
+            Path(target_rule.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"overwriteExisting": false}).to_string()),
+        )
+        .await?;
+        assert_eq!(sr1["devicesAssigned"], 1);
+        assert_eq!(sr1["devicesAlreadyInRuleSite"], 1);
+        assert_eq!(sr1["devicesSkippedAlreadyInAnotherSite"], 1);
+        assert_eq!(sr1["devicesClaimedByHigherPriorityRule"], 1);
+        let Json(sr2) = run_site_assignment_rule(
+            State(Arc::clone(&pg_state)),
+            Path(target_rule.to_string()),
+            headers.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"overwriteExisting": true}).to_string()),
+        )
+        .await?;
+        assert_eq!(sr2["devicesAssigned"], 1);
+
+        // run_label_rule
+        let Json(lr) = run_label_rule(
+            State(Arc::clone(&pg_state)),
+            Path(label_rule.to_string()),
+            headers,
+            Query(HashMap::new()),
+            Bytes::new(),
+        )
+        .await?;
+        assert_eq!(lr["devicesLabeled"], 4);
+
+        Ok(())
+    }
+}

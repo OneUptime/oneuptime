@@ -4,10 +4,12 @@ import { SensitivityPill } from "../../Components/DataSecurity/DataSecurityPills
 import FlowChain from "../../Components/DataSecurity/FlowChain";
 import {
   FLOW_KINDS,
+  FLOW_KINDS_GROUP_BY,
   FLOW_KIND_AI_PROVIDER,
   FLOW_KIND_COPY,
   FLOW_KIND_EXTERNAL_HOST,
   FLOW_KIND_USES,
+  countFlowsByKind,
   rankFlowsByRisk,
 } from "../../Components/DataSecurity/FlowKinds";
 import {
@@ -19,6 +21,7 @@ import {
 import IssueMoment from "../../Components/DataSecurity/IssueMoment";
 import DataSecurityFlow from "Common/Models/DatabaseModels/DataSecurityFlow";
 import Select from "Common/Types/BaseDatabase/Select";
+import { CountByGroupResult } from "Common/Types/Database/CountByGroup";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { Gray500, Orange500 } from "Common/Types/BrandColors";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -327,14 +330,12 @@ const DataSecurityDataFlowsPage: FunctionComponent<
     setError("");
 
     Promise.all([
-      Promise.all(
-        FLOW_KINDS.map((kind: string): Promise<number> => {
-          return ModelAPI.count<DataSecurityFlow>({
-            modelType: DataSecurityFlow,
-            query: { ...projectQuery, kind: kind },
-          });
-        }),
-      ),
+      // How many of each kind, in one read (#12442): it was a count a kind.
+      ModelAPI.countByGroup<DataSecurityFlow>({
+        modelType: DataSecurityFlow,
+        query: { ...projectQuery },
+        groupBy: FLOW_KINDS_GROUP_BY,
+      }),
       ModelAPI.getList<DataSecurityFlow>({
         modelType: DataSecurityFlow,
         query: { ...projectQuery },
@@ -345,21 +346,15 @@ const DataSecurityDataFlowsPage: FunctionComponent<
       }),
     ])
       .then(
-        ([kindCounts, flows]: [
-          Array<number>,
+        ([kindGroups, flows]: [
+          CountByGroupResult,
           ListResult<DataSecurityFlow>,
         ]) => {
           if (!isCurrent) {
             return;
           }
 
-          const byKind: Record<string, number> = {};
-
-          FLOW_KINDS.forEach((kind: string, index: number) => {
-            byKind[kind] = kindCounts[index] || 0;
-          });
-
-          setCounts(byKind);
+          setCounts(countFlowsByKind(kindGroups.groups));
           setRiskiest(
             rankFlowsByRisk(flows.data).slice(0, RISKIEST_CHAIN_COUNT),
           );

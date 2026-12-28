@@ -374,6 +374,7 @@ export function getAllKubernetesMetricsSetups(): Array<KubernetesMetricsSetup> {
 export function getKubernetesMetricsSetupCommand(
   source: KubernetesMetricsSource,
   clusterProvider?: string | null | undefined,
+  serverVersion?: unknown,
 ): string | null {
   const setup: KubernetesMetricsSetup = getKubernetesMetricsSetup(
     source,
@@ -386,6 +387,6 @@ export function getKubernetesMetricsSetupCommand(
 
   return [
     ...(setup.commandsBefore || []),
-    getKubernetesAgentUpgradeCommand(setup.helmFlags),
+    getKubernetesAgentUpgradeCommand(setup.helmFlags, serverVersion),
   ].join("\n");
 }

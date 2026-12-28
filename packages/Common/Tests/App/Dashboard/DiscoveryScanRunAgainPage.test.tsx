@@ -31,6 +31,7 @@ import Column from "../../../UI/Components/ModelTable/Column";
 import ActionButtonSchema from "../../../UI/Components/ActionButton/ActionButtonSchema";
 import { getDiscoveryScanRunRoute } from "../../../Utils/NetworkDiscovery/DiscoveryScanRun";
 import DiscoveryImportFakeServer from "./DiscoveryImportFakeServer";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 /*
  * RUN AGAIN ON NETWORK > DISCOVERY (OneUptime issue #10334), as the page
@@ -155,10 +156,8 @@ function runAgainButton(): HTMLElement | null {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   jest.setSystemTime(new Date("2026-11-22T10:00:00Z"));
-  Object.defineProperty(document, "hidden", {
-    configurable: true,
-    value: false,
-  });
+  // The live updates read every ten seconds exactly: their spread pinned (#12692).
+  tickOnTheInterval();
   capturedTable = null;
   mockRows = [];
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
@@ -305,6 +304,39 @@ describe("a scheduled scan, on Network > Discovery", () => {
       "Repeats every 60 min",
     );
     expect(runAgainButton()).toBeInTheDocument();
+  });
+
+  // The server refuses such a schedule, and one from before it did runs as said.
+  test("says how often it runs, not a shorter interval it was once saved with", async () => {
+    await renderPage(
+      tabletsScan({
+        isRecurring: true,
+        rescanIntervalInMinutes: 5,
+        nextScanAt: new Date("2026-11-22T10:15:00Z"),
+      }),
+    );
+
+    expect(screen.getByTestId("cell-Scan")).toHaveTextContent(
+      "Repeats every 15 min",
+    );
+    expect(screen.getByTestId("cell-Recurrence")).toHaveTextContent(
+      "Every 15 min",
+    );
+  });
+
+  test("promises no next run to one saved with no interval, also while it runs", async () => {
+    await renderPage(
+      tabletsScan({
+        isRecurring: true,
+        rescanIntervalInMinutes: 0,
+        status: "In Progress",
+        completedAt: null,
+      }),
+    );
+
+    expect(screen.getByTestId("cell-Recurrence")).toHaveTextContent(
+      "No next scan is scheduled. Open Edit and save to schedule one.",
+    );
   });
 });
 

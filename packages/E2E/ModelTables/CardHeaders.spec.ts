@@ -88,6 +88,8 @@ interface HeaderBoxes {
   controls: Array<Box>;
   // The card's body: a gallery card's, or a table's first row of chips.
   body: Box | null;
+  // A table header's search slot, when drawn.
+  search: Box | null;
 }
 
 const pageErrors: Map<Page, Array<string>> = new Map();
@@ -226,6 +228,7 @@ async function headerBoxesOf(card: Locator): Promise<HeaderBoxes> {
       actions: boxOf(actions),
       controls: controls,
       body: boxOf(body),
+      search: boxOf(find("model-table-search-slot")),
     };
   });
 }
@@ -594,9 +597,7 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
 
     expect(boxes.description).toBeNull();
     // The search fills its line under the title, as before.
-    const search: Box = (await card
-      .getByTestId("model-table-search-slot")
-      .boundingBox())!;
+    const search: Box = boxes.search!;
     expect(search.y).toBeGreaterThanOrEqual(bottomOf(boxes.title) - 1);
     expect(Math.abs(search.x - boxes.title.x)).toBeLessThanOrEqual(1);
     // As tall as the header's buttons, 38px on a phone too (#9128).
@@ -654,9 +655,7 @@ test.describe("the Runbooks list of the maintainer's screenshot", () => {
     await page.waitForTimeout(450);
 
     const after: HeaderBoxes = await headerBoxesOf(card);
-    const search: Box = (await card
-      .getByTestId("model-table-search-slot")
-      .boundingBox())!;
+    const search: Box = after.search!;
 
     expect(after.title.y).toBe(before.title.y);
     expect(after.description!.y).toBe(before.description!.y);
@@ -951,24 +950,28 @@ test.describe("every header shape", () => {
   }) => {
     await open(page, GALLERY, 1280);
 
-    const main: HeaderBoxes = await headerBoxesOf(
-      page.getByTestId("shape-default-edit").getByTestId("card"),
-    );
-    const side: HeaderBoxes = await headerBoxesOf(
-      page.getByTestId("shape-stacked-edit").getByTestId("card"),
-    );
+    const mainCard: Locator = page
+      .getByTestId("shape-default-edit")
+      .getByTestId("card");
+    const sideCard: Locator = page
+      .getByTestId("shape-stacked-edit")
+      .getByTestId("card");
+    const [mainFrame, mainTitle, mainDescription, sideFrame, sideTitle] =
+      (await boxesInOneFrame([
+        mainCard.locator("> *").first(),
+        mainCard.getByTestId("card-details-heading"),
+        mainCard.getByTestId("card-description"),
+        sideCard.locator("> *").first(),
+        sideCard.getByTestId("card-details-heading"),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
     // The two cards start the grid's row together...
-    expect(Math.abs(main.frame.y - side.frame.y)).toBeLessThanOrEqual(
-      TOLERANCE,
-    );
+    expect(Math.abs(mainFrame.y - sideFrame.y)).toBeLessThanOrEqual(TOLERANCE);
     // ...and so do their titles.
-    expect(Math.abs(main.title.y - side.title.y)).toBeLessThanOrEqual(
+    expect(Math.abs(mainTitle.y - sideTitle.y)).toBeLessThanOrEqual(TOLERANCE);
+    expect(Math.abs(mainDescription.y - mainTitle.y - 30)).toBeLessThanOrEqual(
       TOLERANCE,
     );
-    expect(
-      Math.abs(main.description!.y - main.title.y - 30),
-    ).toBeLessThanOrEqual(TOLERANCE);
   });
 
   test("on a phone no description is shown, the title and the controls share a line centred on each other or the controls go under it, and the body starts under them", async ({

@@ -381,6 +381,19 @@ export function getBackupScheduleFields(data: {
       fieldType: FormFieldSchemaType.Toggle,
       required: false,
     },
+    /*
+     * The weekly restore drill (#12907): off until turned on, as it needs
+     * room for a second copy of the data, so under More fields.
+     */
+    {
+      field: { isDrillEnabled: true },
+      title: BackupsCopy.drillField,
+      description: BackupsCopy.drillFieldDescription,
+      stepId: BACKUP_SCHEDULE_STEP_ID,
+      fieldType: FormFieldSchemaType.Toggle,
+      required: false,
+      collapsibleSection: getAdvancedFormSection<JSONObject>(),
+    },
   ];
 }
 
@@ -508,6 +521,7 @@ const BackupSettingsFormModal: FunctionComponent<ComponentProps> = (
             model.dayOfWeek = payload["dayOfWeek"] as number;
             model.retentionInDays = payload["retentionInDays"] as number;
             model.includesClickhouse = payload["includesClickhouse"] === true;
+            model.isDrillEnabled = payload["isDrillEnabled"] === true;
             // Set up to back up on the schedule: that is what it is for.
             model.isEnabled = true;
 

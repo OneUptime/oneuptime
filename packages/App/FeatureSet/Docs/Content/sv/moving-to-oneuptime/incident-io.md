@@ -21,7 +21,7 @@ flowchart TB
 - **Nyckeln används en gång.** Den sparas krypterad medan OneUptime läser ditt konto och tas bort så fort läsningen är klar, oavsett om den lyckades. Den visas aldrig igen och skrivs aldrig till en logg.
 - **OneUptime läser bara.** Det anropar bara incident.ios eget API, `api.incident.io`. När incident.io ber det att sakta ner väntar det och försöker igen.
 - **Ingenting skapas förrän du startar importen.** Förhandsgranskningen visar för varje objekt om det är nytt, redan finns i OneUptime (och används som det är), har förts över av en tidigare import, eller varför det inte kan föras över.
-- **Att köra den igen skapar aldrig något två gånger.** OneUptime minns vad varje import förde över, efter incident.io-id:t. Kör den igen när du har lagt till personer eller scheman i incident.io, så skapas bara de nya.
+- **Att köra den igen skapar aldrig något två gånger.** OneUptime minns vad varje import förde över, efter incident.io-id:t. Kör den igen när du har lagt till personer eller scheman i incident.io, så skapas bara de nya. Det som en tidigare import inte kunde slutföra erbjuds igen, och importen lägger till det som saknas.
 
 ## Innan du börjar
 
@@ -63,7 +63,7 @@ Rapporten räknar vad som skapades, bjöds in och inte fördes över, och visar 
 | Incidentroller | Incidentroller | Den ledande rollen motsvarar OneUptimes incidentansvarig, och de andra rollerna skapas. OneUptime registrerar vem som deklarerade varje incident, så rapportörsrollen behövs inte. |
 | Anpassade fält | Anpassade incidentfält | Fält med ett val blir rullgardinslistor, fält med flera val rullgardinslistor med flerval, text- och länkfält text och numeriska fält tal, med sina alternativ. |
 
-En rotation med flera personer i jour samtidigt blir ett OneUptime-schema per person i jour, eftersom ett OneUptime-schema har en person i jour åt gången. Varje jourpolicy som larmade schemat larmar alla.
+En rotation med flera personer i jour samtidigt blir ett OneUptime-schema per person i jour, eftersom ett OneUptime-schema har en person i jour åt gången. Varje jourpolicy som larmade schemat larmar alla. Ett steg som bara larmar en rotation i ett schema larmar bara de OneUptime-scheman som den rotationen blev, och förhandsgranskningen säger när det även finns andra rotationer i samma schema.
 
 ## Vad som inte förs över
 

@@ -19,6 +19,7 @@ import {
   buildUnhealthyCriteriaInstance,
   getRecoveryFilterType,
 } from "./Recommendation/RecommendationCriteriaBuilder";
+import { DATABASE_SERVER_ID_SCOPE_ATTRIBUTE } from "./AlertScopeAttributes";
 
 /*
  * The curated alert library for ONE database server (a DatabaseServer row),
@@ -232,8 +233,8 @@ interface DatabaseTemplateEngine {
  * the one every template query filters on. Kept as a literal here rather than
  * imported from the server-side ingest code: Types must stay isomorphic.
  */
-export const DATABASE_SERVER_ID_SCOPE_ATTRIBUTE: string =
-  "oneuptime.database.server.id";
+// Declared with the other scope attributes, so reading it loads no templates (#12734).
+export { DATABASE_SERVER_ID_SCOPE_ATTRIBUTE };
 
 /*
  * How a metric's value behaves over time, which decides whether a static
@@ -795,6 +796,8 @@ export interface DatabaseAlertCriteria {
   evaluation?: EvaluateOverTimeType | undefined;
   // A strictly 0/1 gauge: no recovery dead band, which it could never cross.
   isBinaryMetric?: boolean | undefined;
+  // Explicit recovery threshold when the default 10% dead band is unsuitable.
+  recoveryValue?: number | undefined;
   // The metric going silent is the breach (see the "stopped" templates).
   triggerOnNoData?: boolean | undefined;
   /*
@@ -928,6 +931,7 @@ function buildDatabaseCriteria(data: {
     metricAlias: criteria.metricAlias,
     filterType: getRecoveryFilterType(criteria.filterType),
     value: criteria.threshold,
+    recoveryValue: criteria.recoveryValue,
     isBinaryMetric: criteria.isBinaryMetric,
     metricAggregationType:
       criteria.evaluation === EvaluateOverTimeType.AnyValue
@@ -1632,6 +1636,12 @@ const mysqlTemplates: Array<DatabaseAlertTemplate> = [
       // 4 is Synced.
       threshold: 4,
       thresholdLabel: "not Synced (4)",
+      /*
+       * Both metrics are bounded integers (local_state maxes at 4 = Synced;
+       * desync_count is 0 or 1), so a 10% dead band would push recovery to
+       * >= 4.4 / >= 1.1 — unreachable on a synced cluster.
+       */
+      isBinaryMetric: true,
       additionalFilter: {
         metricAlias: "galera_desyncs",
         filterType: FilterType.LessThan,
@@ -1868,6 +1878,11 @@ const sqlServerTemplates: Array<DatabaseAlertTemplate> = [
       metricAlias: "sqlserver_buffer_cache_hit_ratio",
       filterType: FilterType.LessThan,
       threshold: 90,
+      /*
+       * Hit ratio is bounded at 100%; the default 10% dead band (+9 -> 99%)
+       * leaves healthy servers operating at 95-98% permanently stuck Offline.
+       */
+      recoveryValue: 92,
       thresholdLabel: "below 90%",
       incidentDescription:
         "SQL Server is reading pages from disk rather than memory. Check whether max server memory is set too low and whether a scan-heavy query is flushing the buffer pool.",

@@ -25,7 +25,18 @@ import Query from "Common/Types/BaseDatabase/Query";
 import Log from "Common/Models/AnalyticsModels/Log";
 import { STORED_CLOUD_RESOURCE_ID_ATTRIBUTE } from "Common/Types/Cloud/CloudLogGroups";
 import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import Route from "Common/Types/API/Route";
+import IconProp from "Common/Types/Icon/IconProp";
+import Icon from "Common/UI/Components/Icon/Icon";
+import { LOGS_TABLE_EMPTY_TITLE } from "Common/UI/Components/LogsViewer/components/LogsTable";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import AppLink from "../../../Components/AppLink/AppLink";
+import { SET_UP_CLOUD_LOGS } from "../../../Components/Cloud/Connect/CloudCollectionWords";
+import {
+  getCloudConnectLogsRoute,
+  isCloudConnectionIdInLink,
+} from "../../../Components/Cloud/Connect/CloudConnectRoutes";
 
 /*
  * A cloud resource's logs: what its connection's stream delivered about
@@ -39,9 +50,11 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  * that has logs of its own.
  *
  * Its empty list says what is true of the resource's account, in its
- * cloud's words: before its connection streams, how to start; once it
- * does, that nothing came from the resource in the time range - which can
- * be older, as a function that stopped running shows - and what to check.
+ * cloud's words: before its connection streams, how to start - with Set up
+ * logs, to the connection's streaming on its logs, for a reader who may
+ * read the connection (#12549); once it does, that nothing came from the
+ * resource in the time range - which can be older, as a function that
+ * stopped running shows - and what to check.
  */
 
 export const CLOUD_RESOURCE_LOGS_NOT_FOUND: string =
@@ -70,9 +83,25 @@ export const GCP_RESOURCE_NO_LOGS_IN_RANGE: string = translationKey(
   "Nothing arrived from this resource in this time range. Choose a longer range, or check that the stream's filter takes its logs: in Cloud > Connect, open Stream logs in the account's row.",
 );
 
+/*
+ * Before the account's connection streams, beside Set up logs: what the
+ * sentences above say, without the way there they give in words.
+ */
+export const CLOUD_RESOURCE_LOGS_NOT_STREAMED: string = translationKey(
+  "Logs appear here once this resource's AWS account streams its log group.",
+);
+export const AZURE_RESOURCE_LOGS_NOT_STREAMED: string = translationKey(
+  "Logs appear here once this resource's Azure subscription streams its resource logs.",
+);
+export const GCP_RESOURCE_LOGS_NOT_STREAMED: string = translationKey(
+  "Logs appear here once this resource's Google Cloud project streams its logs.",
+);
+
 export interface CloudResourceNoLogsMessages {
   // Before the account's connection streams: how to start.
   notStreaming: string;
+  // The same, beside Set up logs.
+  notStreamingWithSetUp: string;
   // Once it streams: nothing came in the time range, and what to check.
   inRange: string;
 }
@@ -83,14 +112,17 @@ export const CLOUD_RESOURCE_NO_LOGS_MESSAGES: Record<
 > = {
   [CloudProvider.AWS]: {
     notStreaming: CLOUD_RESOURCE_NO_STREAMED_LOGS,
+    notStreamingWithSetUp: CLOUD_RESOURCE_LOGS_NOT_STREAMED,
     inRange: CLOUD_RESOURCE_NO_LOGS_IN_RANGE,
   },
   [CloudProvider.Azure]: {
     notStreaming: AZURE_RESOURCE_NO_STREAMED_LOGS,
+    notStreamingWithSetUp: AZURE_RESOURCE_LOGS_NOT_STREAMED,
     inRange: AZURE_RESOURCE_NO_LOGS_IN_RANGE,
   },
   [CloudProvider.GCP]: {
     notStreaming: GCP_RESOURCE_NO_STREAMED_LOGS,
+    notStreamingWithSetUp: GCP_RESOURCE_LOGS_NOT_STREAMED,
     inRange: GCP_RESOURCE_NO_LOGS_IN_RANGE,
   },
 };
@@ -99,22 +131,98 @@ export const CLOUD_RESOURCE_NO_LOGS_MESSAGES: Record<
  * What the empty list says, in the resource's cloud's words (AWS's when it
  * names none): whether its account's connection streams yet.
  */
+function getCloudResourceNoLogsMessages(
+  resource: Pick<CloudResource, "cloudProvider"> | null | undefined,
+): CloudResourceNoLogsMessages {
+  const provider: string = (resource?.cloudProvider || "").toLowerCase();
+
+  return provider === CloudProvider.Azure || provider === CloudProvider.GCP
+    ? CLOUD_RESOURCE_NO_LOGS_MESSAGES[provider]
+    : CLOUD_RESOURCE_NO_LOGS_MESSAGES[CloudProvider.AWS];
+}
+
 export function getCloudResourceNoLogsMessage(
   resource:
     | Pick<CloudResource, "cloudConnection" | "cloudProvider">
     | null
     | undefined,
 ): string {
-  const provider: string = (resource?.cloudProvider || "").toLowerCase();
   const messages: CloudResourceNoLogsMessages =
-    provider === CloudProvider.Azure || provider === CloudProvider.GCP
-      ? CLOUD_RESOURCE_NO_LOGS_MESSAGES[provider]
-      : CLOUD_RESOURCE_NO_LOGS_MESSAGES[CloudProvider.AWS];
+    getCloudResourceNoLogsMessages(resource);
 
   return resource?.cloudConnection?.streamKeyCreatedAt
     ? messages.inRange
     : messages.notStreaming;
 }
+
+/*
+ * The way to the resource's logs, while its account's connection streams
+ * nothing - what the empty list says, and the connection Set up logs opens
+ * on - or null: it streams, or its connection is not one the reader may
+ * read (the logs are read without it, #10310).
+ */
+export function getCloudResourceLogsSetUp(
+  resource:
+    | Pick<CloudResource, "cloudConnection" | "cloudProvider">
+    | null
+    | undefined,
+): { message: string; connectionId: string } | null {
+  const connectionId: string = resource?.cloudConnection?.id?.toString() || "";
+
+  if (
+    resource?.cloudConnection?.streamKeyCreatedAt ||
+    !isCloudConnectionIdInLink(connectionId)
+  ) {
+    return null;
+  }
+
+  return {
+    message: getCloudResourceNoLogsMessages(resource).notStreamingWithSetUp,
+    connectionId,
+  };
+}
+
+export const CLOUD_RESOURCE_LOGS_SET_UP_TEST_ID: string =
+  "cloud-resource-logs-set-up";
+
+/*
+ * The empty list while the account streams nothing: drawn as every empty
+ * logs list is - what is true, and the one thing to do - with Set up logs
+ * to the connection's streaming, on its logs.
+ */
+export const CloudResourceLogsSetUp: FunctionComponent<{
+  message: string;
+  connectionId: string;
+}> = (props: { message: string; connectionId: string }): ReactElement => {
+  const translator: Translator = useTranslator();
+  const say: (text: string) => string = (text: string): string => {
+    return translator.translateText(text) || text;
+  };
+  const route: Route = getCloudConnectLogsRoute(props.connectionId);
+
+  return (
+    <div
+      className="mx-auto max-w-2xl px-4 py-10 text-center"
+      data-testid={CLOUD_RESOURCE_LOGS_SET_UP_TEST_ID}
+    >
+      <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-gray-100">
+        <Icon icon={IconProp.Logs} className="h-5 w-5 text-gray-500" />
+      </div>
+      <h3 className="mt-3 text-sm font-semibold text-gray-900">
+        {say(LOGS_TABLE_EMPTY_TITLE)}
+      </h3>
+      <p className="mt-1 text-sm text-gray-500">{say(props.message)}</p>
+      <AppLink
+        to={route}
+        className="mt-3 inline-flex items-center gap-1 rounded-sm text-sm font-medium text-indigo-600 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+        dataTestId={`${CLOUD_RESOURCE_LOGS_SET_UP_TEST_ID}-action`}
+      >
+        <span>{say(SET_UP_CLOUD_LOGS)}</span>
+        <Icon icon={IconProp.ChevronRight} className="h-4 w-4" />
+      </AppLink>
+    </div>
+  );
+};
 
 export function getCloudResourceLogsViewerId(modelId: ObjectID): string {
   return `cloud-resource-streamed-logs-${modelId.toString()}`;
@@ -170,6 +278,7 @@ const CloudResourceLogs: FunctionComponent<
             // Its cloud, and whether its account's connection streams: what the empty list says.
             cloudProvider: true,
             cloudConnection: {
+              _id: true,
               streamKeyCreatedAt: true,
             },
           },
@@ -200,6 +309,8 @@ const CloudResourceLogs: FunctionComponent<
   const logQuery: Query<Log> = useMemo(() => {
     return getCloudResourceLogsQuery(providerResourceId);
   }, [providerResourceId]);
+  const setUp: { message: string; connectionId: string } | null =
+    getCloudResourceLogsSetUp(cloudResource);
 
   if (isLoading) {
     return <PageSkeleton shape="table" />;
@@ -238,6 +349,14 @@ const CloudResourceLogs: FunctionComponent<
         showFilters={true}
         enableRealtime={true}
         noLogsMessage={getCloudResourceNoLogsMessage(cloudResource)}
+        emptyContentWhenUnfiltered={
+          setUp ? (
+            <CloudResourceLogsSetUp
+              message={setUp.message}
+              connectionId={setUp.connectionId}
+            />
+          ) : undefined
+        }
       />
     </Fragment>
   );

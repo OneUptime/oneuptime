@@ -27,6 +27,17 @@ describe("getFileTypeIcon", () => {
     }
   });
 
+  test("a video is a film strip", () => {
+    for (const type of [
+      MimeType.mp4,
+      MimeType.webm,
+      MimeType.mov,
+      MimeType.ogv,
+    ]) {
+      expect(getFileTypeIcon(type)).toBe(IconProp.Film);
+    }
+  });
+
   test("a spreadsheet is a table", () => {
     for (const type of [
       MimeType.csv,

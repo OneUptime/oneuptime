@@ -60,11 +60,20 @@ export interface ComponentProps<T extends GenericObject> {
    * it shows: its fields wait for it.
    */
   isSubmitting?: boolean | undefined;
+  // The way out waits while that action runs: closing would not stop it (Modal).
+  isCloseDisabled?: boolean | undefined;
   /*
    * Override whether dirty dialogs ask before discarding edits (Modal).
    * Defaults to true.
    */
   confirmCloseWhenDirty?: boolean | undefined;
+  /*
+   * The form, for a dialog that changes what it holds once its action has
+   * run: Execute On-Call Policy keeps only the policies that could not be
+   * started picked, so trying again starts only those. ModelFormModal takes
+   * one too.
+   */
+  formRef?: React.MutableRefObject<BasicFormHandle | null> | undefined;
 }
 
 const BasicFormModal: <T extends GenericObject>(
@@ -74,8 +83,10 @@ const BasicFormModal: <T extends GenericObject>(
 ): ReactElement => {
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(props.isLoading));
   const [isFormDirty, setIsFormDirty] = useState<boolean>(false);
-  const formRef: React.MutableRefObject<BasicFormHandle | null> =
+  const ownFormRef: React.MutableRefObject<BasicFormHandle | null> =
     useRef<BasicFormHandle | null>(null);
+  const formRef: React.MutableRefObject<BasicFormHandle | null> =
+    props.formRef || ownFormRef;
 
   /*
    * A stepped form walks with a plain Next and offers the dialog's action

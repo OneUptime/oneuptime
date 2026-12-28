@@ -63,8 +63,8 @@ spec:
 
   Be precise about what it buys, because it is NOT a zero-downtime upgrade: the
   StatefulSet is renamed, so its pod is recreated, and for the ~seconds until the
-  new one passes readiness BOTH Services have no endpoints and cache and queue
-  writes fail. What the alias fixes is the part that would otherwise last for the
+  new one passes readiness BOTH Services have no endpoints and writes to Valkey
+  fail. What the alias fixes is the part that would otherwise last for the
   whole rollout: once the new pod is Ready, not-yet-rolled pods reconnect through
   the old name on their own instead of waiting to be replaced.
 

@@ -410,19 +410,27 @@ describe("SLO settings navigation", () => {
 });
 
 describe("SLO label and owner rule API", () => {
-  test.each([
-    ["ServiceLevelObjectiveLabelRule", "ServiceLevelObjectiveLabelRuleService"],
-    ["ServiceLevelObjectiveOwnerRule", "ServiceLevelObjectiveOwnerRuleService"],
-  ])("mounts the CRUD API for %s", (model: string, service: string) => {
-    const code: string = fs
-      .readFileSync(path.join(APP_ROOT, "FeatureSet/BaseAPI/Index.ts"), "utf8")
-      .replace(/\s+/g, "");
+  const repoRoot: string = path.join(APP_ROOT, "..", "..");
+  const recordTables: string = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "rust/crates/ou-db-pg/src/server_products/record_tables.rs",
+    ),
+    "utf8",
+  );
+  const ownedScope: string = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "rust/crates/ou-db-pg/tests/fixtures/node_owned_scope.json",
+    ),
+    "utf8",
+  );
 
-    expect(code).toContain(
-      `import${model}from"Common/Models/DatabaseModels/${model}";`,
-    );
-    expect(code).toContain(
-      `newBaseAPI<${model},${service}Type>(${model},${service},).getRouter()`,
-    );
+  test.each([
+    "ServiceLevelObjectiveLabelRule",
+    "ServiceLevelObjectiveOwnerRule",
+  ])("registers %s in Rust PostgreSQL tables", (model: string) => {
+    expect(recordTables).toContain(`"${model}"`);
+    expect(ownedScope).toContain(`"${model}"`);
   });
 });

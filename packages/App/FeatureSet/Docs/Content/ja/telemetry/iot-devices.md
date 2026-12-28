@@ -101,9 +101,6 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
-  batch:
-    send_batch_size: 512
-    timeout: 5s
   resource:
     attributes:
       - key: iot.fleet.name
@@ -118,12 +115,18 @@ exporters:
     endpoint: "https://oneuptime.com/otlp"
     headers:
       "x-oneuptime-token": "YOUR_TELEMETRY_INGESTION_TOKEN"
+    sending_queue:
+      sizer: items
+      queue_size: 50000
+      batch:
+        flush_timeout: 5s
+        min_size: 512
 
 service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [resource, batch]
+      processors: [resource]
       exporters: [otlphttp]
 ```
 
@@ -145,7 +148,7 @@ docker run -d \
   -p 4317:4317 \
   -p 4318:4318 \
   -v $(pwd)/config.yaml:/etc/otelcol-contrib/config.yaml:ro \
-  otel/opentelemetry-collector-contrib:0.165.0 \
+  otel/opentelemetry-collector-contrib:0.167.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 @tab otelcol-contrib
@@ -195,7 +198,7 @@ telemetry のペイロードには、すべてのデータポイントに付与�
 
 ### Last Will によるオフライン検出
 
-`oneuptime/<fleet>/<device>/status` に、ペイロード `offline` で MQTT の Last Will を登録します。デバイスが停止したりネットワークから外れたりすると、OneUptime はセッションが終了した瞬間にそのデバイスの `iot_device_up = 0` をパブリッシュします。これにより、ポーリングなしで標準の Device Offline アラートテンプレートが発火し、インベントリでデバイスが停止としてマークされます。接続後に同じトピックへ `online` をパブリッシュすると、デバイスは再び稼働中と表示されます。デバイスがパブリッシュする測定値も稼働中として数えられるため、測定値を送り続けるデバイスは、状態を再度パブリッシュしなくても稼働中のままです。
+`oneuptime/<fleet>/<device>/status` に、ペイロード `offline` で MQTT の Last Will を登録します。デバイスが停止したりネットワークから外れたりすると、OneUptime はセッションが終了した瞬間にそのデバイスの `iot_device_up = 0` をパブリッシュします。これにより、ポーリングなしで標準の Device Offline アラートテンプレートが発火し、インベントリでデバイスが停止としてマークされます。それまでにデバイスがこの Last Will で再接続していれば、オフラインとは報告されません。接続後に同じトピックへ `online` をパブリッシュすると、デバイスは再び稼働中と表示されます。デバイスがパブリッシュする測定値も稼働中として数えられるため、測定値を送り続けるデバイスは、状態を再度パブリッシュしなくても稼働中のままです。
 
 ### 例
 
@@ -245,28 +248,41 @@ client.on("connect", () => {
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
 ### 制限と配信
 
 - このエンドポイントは測定値を受け取るだけです。サブスクリプションは拒否され (SUBACK の失敗)、retained メッセージは保持されません。
+- このエンドポイントは MQTT 3.1 と 3.1.1 に対応しています。MQTT 5 に設定されたクライアントは、CONNECT の時点でリターンコード 1 で拒否されます (unacceptable protocol version)。
+- クライアントごとに固有のクライアント ID を付けてください。クライアントが接続すると、同じ ID を使う古い接続は閉じられます。
 - 取り込みは at-least-once です。OneUptime に各パブリッシュを確認応答させるには QoS 1 を使います。確認応答が失われたあとの QoS 1 または 2 の再送により、データポイントが重複することがあります。
 - 128 KB を超えるパブリッシュや、100 個を超えるメトリクスを含むパブリッシュは破棄され、それを超えるサイズを宣言したパケットは接続を切断します。
+- ペイロードの `attributes` は最大 20 個まで保持されます。名前が 256 文字を超えるものは省かれ、それより長い値は 256 文字で切り詰められます。OneUptime はこれをログに記録しません。
 - これらのトピック以外へのパブリッシュや、不正な形式のペイロードは、受け付けたうえで破棄されます。MQTT 3.1.1 にはメッセージ単位のエラーがないためです。OneUptime は理由とともに警告をログに出します (`MQTT: dropped publish to …`)。
 - WebSocket のエンドポイントでは、MQTT の keepalive を 5 分未満にしてください。イングレスは 300 秒間アイドル状態の WebSocket を閉じ、それにより Last Will と誤った Device Offline アラートが発生します。クライアントライブラリの既定値 (`mqtt` と `paho-mqtt` では 60 秒) で問題なく、TCP のエンドポイントにはこの制限はありません。
 
@@ -332,11 +348,11 @@ MQTT では `wss://your-oneuptime-host.example.com/mqtt` に接続するか、We
 :::
 
 :::details MQTT 接続が "bad username or password" で拒否される
-OneUptime は誤った認証情報を CONNECT の時点でリターンコード 4 で拒否します。パスワードが、無効化も期限切れもしていない有効な取り込みキーであること、または登録済みのデバイスでは、ユーザー名をその **MQTT ユーザー名** とし、パスワードが認証情報のシークレットであることを確認してください。ブラウザーキーは MQTT では拒否されます。
+OneUptime は誤った認証情報を CONNECT の時点でリターンコード 4 で拒否します。パスワードが、無効化も期限切れもしていない有効な取り込みキーであること、または登録済みのデバイスでは、ユーザー名をその **MQTT ユーザー名** とし、パスワードが認証情報のシークレットであることを確認してください。ブラウザーキーは MQTT では拒否されます。セルフホストのインスタンスでは、OneUptime のログにクライアントと理由が出ます (`MQTT: CONNECT rejected for client …`)。
 :::
 
 :::details 稼働中なのにデバイスがオフラインになる
-WebSocket のエンドポイントでは、イングレスが 300 秒間アイドル状態の接続を閉じ、それにより Last Will と誤った Device Offline アラートが発生します。MQTT の keepalive は 5 分未満にしてください。クライアントライブラリの既定値である 60 秒で問題ありません。
+WebSocket のエンドポイントでは、イングレスが 300 秒間アイドル状態の接続を閉じ、それにより Last Will と誤った Device Offline アラートが発生します。MQTT の keepalive は 5 分未満にしてください。クライアントライブラリの既定値である 60 秒で問題ありません。`paho-mqtt` では、`loop_start()` でネットワークループも開始してください。これがないと keepalive は送られず、OneUptime は keepalive の 1.5 倍の時間、何も送られてこない接続を終了します。
 :::
 
 :::details 測定値がフリートのグラフに表示されない

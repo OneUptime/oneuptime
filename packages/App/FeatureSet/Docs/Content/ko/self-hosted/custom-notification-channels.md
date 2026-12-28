@@ -42,7 +42,7 @@ flowchart TB
 
 사람들은 **사용자 설정**, **알림 방법**, **사용자 지정 채널** 순서로 열어 **테스트 보내기** 버튼과 함께 채널을 보고, 온콜 규칙에서는 `Custom Channel: CorpoApp`으로 고릅니다. 따로 설정할 것은 없습니다. 각 호출이 누구를 위한 것인지는 서비스에 전달됩니다.
 
-누구의 규칙도 바꾸지 않고 전송을 멈추려면 채널의 ⋯ 메뉴에서 **비활성화**를 선택하거나, 채널을 편집해 **켜짐**을 끄세요. 같은 메뉴의 **활성화**로 다시 켤 수 있습니다. 이 채널로 갔을 호출은 온콜 로그에 전송되지 않음으로 기록됩니다. 채널을 삭제하면 그 채널을 사용하는 온콜 규칙이 모두 삭제됩니다.
+누구의 규칙도 바꾸지 않고 전송을 멈추려면 채널의 ⋯ 메뉴에서 **비활성화**를 선택하거나, 채널을 편집해 **켜짐**을 끄세요. 같은 메뉴의 **활성화**로 다시 켤 수 있습니다. 이 채널로 갔을 호출은 온콜 로그에 전송되지 않음으로 기록됩니다. 활성화하면 **Page everyone through this channel**이 켜져 있는 경우 채널이 꺼져 있는 동안 프로젝트에 합류한 사람에게 채널이 추가되고, 다른 모든 사람의 규칙은 그대로 유지됩니다. 채널을 삭제하면 그 채널을 사용하는 온콜 규칙이 모두 삭제됩니다.
 
 ## 서비스가 받는 내용
 
@@ -187,9 +187,32 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 각 시도의 결과는 채널 이름과 서비스가 응답한 상태와 함께 그 사람의 온콜 로그에 남으며, URL은 남지 않습니다. 전달되지 않은 호출이 온콜 정책을 멈추지는 않습니다. 아무도 확인하지 않으면 평소처럼 에스컬레이션됩니다. 서비스가 사람들에게 연락하는 유일한 방법이라면 규칙 뒤쪽에 이메일이나 SMS 규칙을 남겨 두세요.
 
+### 채널이 전달을 멈추면
+
+**사용자 지정 채널** 페이지에서 각 채널의 **상태**는 호출이 어떻게 전달되는지 알려 줍니다. **실패 중**은 언제부터 호출이 전달되지 않았는지와 그 이유를 알려 줍니다: 서비스가 응답한 상태(예: HTTP 503), 또는 서비스가 제시간에 응답하지 않았거나, 연결을 거부했거나, 호스트 이름을 찾을 수 없거나, OneUptime이 거부하는 TLS 인증서를 쓰고 있다는 것입니다. **정상**은 마지막으로 호출이 전달된 시각을, **테스트 안 됨**은 아직 이 채널을 거쳐 간 호출이나 테스트가 없다는 것을 알려 줍니다. URL은 절대 표시하지 않습니다.
+
+켜져 있는 채널이 실패하는 동안 Admin Dashboard의 OneUptime 상태가 이를 나열하며, 모든 사람을 호출하는 채널이면 수정할 항목으로 나열합니다. 마스터 관리자는 [중단 알림](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기)으로 알림을 받고, 채널이 다시 전달하게 되면 한 번 더 알림을 받습니다.
+
+다음 호출이나 **테스트 보내기**가 전달되면 이 표시가 사라집니다. 다른 URL이나 서명 시크릿을 저장하면 채널은 다시 **테스트 안 됨**이 됩니다.
+
 ## 테스트 요청
 
 Admin Dashboard의 페이지나 각자의 알림 방법에 있는 **테스트 보내기**는 `event`를 `test`로, 버튼을 누른 사람을 `user`로, `notificationId`, `record`, `actions`를 `null`로 설정한 요청을 보냅니다. 실제 호출이 오기 전에 서비스를 시험해 보는 데 사용하세요.
+
+## MQTT Broker Transport
+
+In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+
+1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
+2. On the **MQTT Broker** step, configure:
+   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
+   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
+   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
+3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+
+OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+
+For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
 
 ## 라이선스가 없을 때
 

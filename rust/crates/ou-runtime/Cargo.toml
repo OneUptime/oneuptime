@@ -1,0 +1,43 @@
+[package]
+name = "ou-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# What a process prints to its log, and answers a request with (`ou_runtime::testing`), for the
+# tests of the crates above.
+testing = ["dep:tower"]
+
+[dependencies]
+ou-config.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-wire.workspace = true
+axum.workspace = true
+chrono.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+parking_lot.workspace = true
+# Which cryptography the TLS of the process uses (start).
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# A port that takes IPv4 and IPv6 on every system (listen).
+socket2.workspace = true
+tokio.workspace = true
+tower = { workspace = true, optional = true }
+tracing.workspace = true
+tracing-core.workspace = true
+tracing-subscriber.workspace = true
+
+# Raises the limit of open files the process is started with (open_files), and reads the CPU time
+# it used (app_metrics::process).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true

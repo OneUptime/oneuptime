@@ -50,7 +50,11 @@ import {
   summarizeVMwareStorageDevices,
   toFiniteNumber,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/VMware/Utils/VMwareHostData";
-import { METRIC_STALE_MS } from "../../../../App/FeatureSet/Dashboard/src/Pages/VMware/Utils/VMwareResourceUtils";
+import {
+  METRIC_STALE_MS,
+  hasFreshMetrics,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/VMware/Utils/VMwareResourceUtils";
+import { hasFreshVMwareReadings } from "../../../../App/FeatureSet/Dashboard/src/Pages/VMware/Utils/VMwareHealth";
 import {
   VMwareMetricDefinition,
   getVMwareMetricByMetricName,
@@ -282,6 +286,48 @@ describe("whether vCenter still reports the host", () => {
       hasFreshVMwareMetrics(row({ metricsUpdatedAt: minutesAgo(16) }), NOW),
     ).toBe(false);
     expect(hasFreshVMwareMetrics(row({}), NOW)).toBe(false);
+  });
+
+  /*
+   * A probe reads the vCenter every 30 minutes, and the server calls it
+   * disconnected once two readings are missing. Until then its last reading
+   * is how its hosts are; a host that reading no longer had is not reported.
+   */
+  test("between two readings of a vCenter a probe reads, the last one holds", () => {
+    const isReported: (
+      reported: number,
+      vcenter: Record<string, unknown>,
+    ) => Array<boolean> = (
+      reported: number,
+      vcenter: Record<string, unknown>,
+    ): Array<boolean> => {
+      const host: VMwareResourceModel = row({
+        metricsUpdatedAt: minutesAgo(reported),
+        vmwareVCenter: { collectionMethod: "Probe", ...vcenter },
+      });
+      return [
+        hasFreshVMwareMetrics(host, NOW),
+        hasFreshMetrics(host, NOW),
+        hasFreshVMwareReadings(host, NOW),
+        getVMwareHostReportState({ row: host, now: NOW }) ===
+          VMwareHostReportState.Reporting,
+      ];
+    };
+    const connected: Record<string, unknown> = {
+      otelCollectorStatus: "connected",
+      lastSeenAt: minutesAgo(40),
+    };
+    const yes: Array<boolean> = [true, true, true, true];
+    const no: Array<boolean> = [false, false, false, false];
+
+    expect(isReported(40, connected)).toEqual(yes);
+    expect(isReported(70, connected)).toEqual(no);
+    expect(
+      isReported(40, { ...connected, otelCollectorStatus: "disconnected" }),
+    ).toEqual(no);
+    expect(isReported(40, { ...connected, collectionMethod: "Agent" })).toEqual(
+      no,
+    );
   });
 
   test("numbers arrive as numbers, numeric strings or nothing", () => {

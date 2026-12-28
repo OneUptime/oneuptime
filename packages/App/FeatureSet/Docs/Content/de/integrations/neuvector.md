@@ -121,7 +121,7 @@ Wichtige Sicherheitsmechanismen:
 | Quarantäne meldet, dass der Workload nicht isoliert werden kann | Host-Network-Pods (`hostNetwork: true`) und die eigenen Systemcontainer von NeuVector haben `cap_quarantine: false` in NeuVector und können nicht isoliert werden. |
 
 :::details NeuVector sendet seine Warnungen, aber keine wird gespeichert
-Was NeuVector sendet, speichern die Hintergrund-Worker: Bei einer selbst gehosteten Installation mit `DISABLE_QUEUE_WORKERS=true` an der App und ohne eigene Worker-Bereitstellung werden Warnungen angenommen und nie gespeichert. **Verbindung testen** zeigt das als fehlgeschlagene Prüfung **Background workers**. Setzen Sie es auf `false` oder betreiben Sie die Worker-Bereitstellung (Helm: `worker.enabled: true`).
+OneUptime speichert, was NeuVector sendet, noch innerhalb der Anfrage, die es bringt, gleich ob Hintergrund-Worker laufen: Später wird nichts gespeichert. Kann eine Warnung nicht gespeichert werden, antwortet OneUptime mit `503` und `Retry-After`, und **Verbindung testen** zeigt eine fehlgeschlagene Prüfung **Security event storage**. Prüfen Sie bei einer selbst gehosteten Installation, ob ClickHouse läuft und die App es erreicht.
 :::
 
 ## Nächste Schritte

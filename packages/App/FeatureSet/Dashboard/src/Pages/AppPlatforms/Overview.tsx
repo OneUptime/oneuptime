@@ -21,16 +21,14 @@ import {
   ENVIRONMENTS_SHOWN_PER_PLATFORM,
   getAppPlatformEnvironmentState,
   getAppPlatformGroupTone,
-  groupEnvironmentsByPlatform,
 } from "./Utils/AppPlatformsOverview";
+import { fetchAppPlatformGroups } from "./Utils/AppPlatformsPlatformReads";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import Route from "Common/Types/API/Route";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -40,7 +38,6 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Pill from "Common/UI/Components/Pill/Pill";
 import API from "Common/UI/Utils/API/API";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import {
   PluralTemplate,
   Translator,
@@ -126,17 +123,6 @@ const TONE_COLORS: Readonly<Record<AppPlatformGroupTone, Color>> = {
   [AppPlatformGroupTone.Waiting]: Gray500,
 };
 
-function toRow(item: CloudResource): AppPlatformEnvironmentRow {
-  return {
-    id: (item._id as string) || "",
-    name: (item.name as string) || "",
-    cloudPlatform: (item.cloudPlatform as string) || "",
-    cloudProvider: (item.cloudProvider as string) || "",
-    isConnected: item.otelCollectorStatus === "connected",
-    lastSeenAt: item.lastSeenAt ? new Date(item.lastSeenAt) : null,
-  };
-}
-
 /*
  * Laid out by the room the card gives a platform, not the window's: beside
  * the side menu a 768px window leaves a platform about 430px, a phone 320.
@@ -187,7 +173,8 @@ const PlatformGroupRows: FunctionComponent<{
 }): ReactElement => {
   const { group, translator } = props;
   const tone: AppPlatformGroupTone = getAppPlatformGroupTone(group);
-  const total: number = group.environments.length;
+  // Every environment of the platform, listed or not.
+  const total: number = group.total;
   const shown: Array<AppPlatformEnvironmentRow> = group.environments.slice(
     0,
     ENVIRONMENTS_SHOWN_PER_PLATFORM,
@@ -362,26 +349,15 @@ const AppPlatformsOverview: FunctionComponent<
     let ignore: boolean = false;
     setGroupsError("");
 
-    ModelAPI.getList<CloudResource>({
-      modelType: CloudResource,
-      query: {
-        isArchived: false,
-        cloudResourceKind: CloudResourceKind.Environment,
-      },
-      select: {
-        name: true,
-        cloudPlatform: true,
-        cloudProvider: true,
-        otelCollectorStatus: true,
-        lastSeenAt: true,
-      },
-      sort: { name: SortOrder.Ascending },
-      skip: 0,
-      limit: LIMIT_PER_PROJECT,
-    })
-      .then((result: { data: Array<CloudResource> }): void => {
+    /*
+     * Up to a hundred environments in one read, grouped here; more are
+     * counted on the server, and each platform reads only the rows it lists
+     * (#12686).
+     */
+    fetchAppPlatformGroups()
+      .then((platformGroups: Array<AppPlatformGroup>): void => {
         if (!ignore) {
-          setGroups(groupEnvironmentsByPlatform(result.data.map(toRow)));
+          setGroups(platformGroups);
         }
       })
       .catch((err: Error): void => {

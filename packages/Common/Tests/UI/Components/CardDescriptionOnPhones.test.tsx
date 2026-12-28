@@ -355,16 +355,21 @@ describe("the cards that have no body", () => {
 
   test("Duplicate's card says what a copy is on a phone", () => {
     render(
-      <DuplicateModel
-        modelType={Workflow}
+      <DuplicateModel<Workflow>
+        plan={{
+          modelType: Workflow,
+          description:
+            "The copy has this workflow's steps. Owners stay with the original.",
+          fields: [],
+          leftOut: [],
+          parts: [],
+        }}
         modelId={WORKFLOW_ID}
-        fieldsToDuplicate={{ name: true }}
-        fieldsToChange={[]}
       />,
     );
 
     expect(description()).toHaveTextContent(
-      "Duplicating this workflow will create another workflow exactly like this one.",
+      "The copy has this workflow's steps. Owners stay with the original.",
     );
     expectShownAtEveryWidth(description());
   });

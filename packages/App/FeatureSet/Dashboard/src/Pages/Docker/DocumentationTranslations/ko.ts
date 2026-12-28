@@ -67,8 +67,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| `ghcr.io/oneuptime/docker-agent:release` | GHCR에 미러링된 같은 이미지 |",
   "Use one in place of `oneuptime/docker-agent:release` at the end of the `docker run` command.":
     "`docker run` 명령 끝의 `oneuptime/docker-agent:release` 대신 이 중 하나를 사용합니다.",
-  "**Upgrade** — pull the latest image and remove the running agent:":
-    "**업그레이드**: 최신 이미지를 받고 실행 중인 에이전트를 제거합니다:",
+  "**Upgrade** — pull the collector's latest image and the AI agent for the release this OneUptime runs, then remove the running containers:":
+    "**업그레이드**: 컬렉터의 최신 이미지와 이 OneUptime이 실행 중인 릴리스의 AI 에이전트를 받은 다음 실행 중인 컨테이너를 제거합니다:",
   "Then run both `docker run` commands from step 2 again.":
     "그런 다음 2단계의 두 `docker run` 명령을 다시 실행합니다.",
   "**Uninstall:**": "**제거:**",
@@ -130,8 +130,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **수정은 직접 켜야 합니다.** `environment:` 목록에 `- ONEUPTIME_AI_ALLOW_WRITES=true`를 추가하면 이름이 지정된 컨테이너를 다시 시작, 시작, 중지, 일시 중지, 강제 종료하거나 제한을 바꾸도록 허용할 수 있습니다. 옆의 `ONEUPTIME_AI_FIXES`는 각 수정에 승인이 필요한지(`ask-for-approval`, `automatic`, `bypass-approval`) 정하며, 호스트의 **AI → AI 에이전트** 페이지에 표시됩니다. `ONEUPTIME_AI_WRITE_TARGETS`(`web-*,api-*` 같은 쉼표로 구분한 glob)는 대상 컨테이너를 제한하고, `ONEUPTIME_AI_PROTECTED_TARGETS`는 절대 바꾸면 안 되는 컨테이너를 추가합니다. 자기 자신과 컬렉터는 절대 바꾸지 않습니다.",
   "Use one in place of `oneuptime/docker-agent:release` on the agent's `image:` line.":
     "에이전트의 `image:` 줄에 있는 `oneuptime/docker-agent:release` 대신 이 중 하나를 사용합니다.",
-  "**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:":
-    "**업그레이드**: docker-compose.yml이 있는 폴더에서 최신 이미지를 받고 컨테이너를 다시 만듭니다:",
+  "**Upgrade** — in the folder that holds docker-compose.yml, update the AI agent to the release this OneUptime runs, pull the images and recreate the containers:":
+    "**업그레이드**: docker-compose.yml이 있는 폴더에서 AI 에이전트를 이 OneUptime이 실행 중인 릴리스로 업데이트하고 이미지를 받은 뒤 컨테이너를 다시 만듭니다:",
   "**Uninstall** — stop and remove everything the file started:":
     "**제거**: 파일이 시작한 모든 것을 중지하고 제거합니다:",
   'The agent must run as root to read `/var/run/docker.sock`. Make sure the agent\'s service has `user: "0:0"` in docker-compose.yml.':

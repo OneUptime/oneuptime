@@ -44,7 +44,7 @@ Hvert fund giver risikopoint til den bruger, vært, IP-adresse eller det datalag
 | Kritisk | 75 point |
 
 - Et informativt fund giver intet, og et fund med ukendt alvorlighed tæller som Mellem.
-- En detektionsregels point går til den værdi, den grupperer efter. Et match i trusselsintelligens tæller for den IP-adresse, indikatoren nævner. Et forbundet produkts alarm tæller for den bruger og den vært, den nævner, ellers for dens IP-adresse. Et problem fra Data Security tæller for det datalager, det blev fundet i.
+- En detektionsregels point går til den værdi, den grupperer efter. Et match i trusselsintelligens tæller for den IP-adresse, indikatoren nævner. Et forbundet produkts advarsel tæller for den bruger og den vært, den nævner, ellers for dens IP-adresse. Et problem fra Data Security tæller for det datalager, det blev fundet i.
 - Hver kilde tæller én gang. En detektionsregel, et trusselsintelligens-feed, et forbundet produkts regel eller en kontrol fra Data Security tæller én gang på 7 dage, med det højeste, den lagde til, uanset hvor tit den udløses: én støjende regel kan aldrig få en entitet til at se værre ud end tre forskellige.
 - En kilde, der ikke har fundet noget i 7 dage, holder op med at tælle, og scoren falder. Scorerne tjekkes hvert 15. minut, så en score falder til tiden uden et nyt fund.
 
@@ -82,7 +82,7 @@ Nogle entiteter betyder mere end andre: en domænecontroller, en leders konto, e
 | Høj | ×1.5 |
 | Ekstrem | ×2 |
 
-En post er en værdi eller et `*`-mønster, uanset store og små bogstaver: `dc-*` navngiver hver domænecontroller, og `*@contractors.example` hver ekstern konsulent. **Type** begrænser den til brugere, værter, IP-adresser eller datalagre; tom passer på dem alle. Når flere poster nævner en entitet, tæller den mest specifikke: en udskrevet værdi før et mønster, og et længere mønster før et kortere. En ændring når hver entitets score inden for få minutter. Data Security opretter selv poster for de datalagre, den finder følsomme, fortrolige som Høj og begrænsede som Ekstrem; ændrer du en af dem, er den din, og Data Security lader den være.
+En post er en værdi eller et `*`-mønster, uanset store og små bogstaver: `dc-*` navngiver hver domænecontroller, og `*@contractors.example` hver ekstern konsulent. **Type** begrænser den til brugere, værter, IP-adresser eller datalagre; tom passer på dem alle. Når flere poster nævner en entitet, tæller den mest specifikke: en udskrevet værdi før et mønster, og et længere mønster før et kortere. En ændring når hver entitets score inden for få minutter. Data Security opretter selv poster for de datalagre, den finder følsomme, fortrolige som Høj og begrænsede som Ekstrem; ændrer du en af dem, er den din, og Data Security lader den være. En slettet post kommer tilbage, så længe datalageret er følsomt; betyder datalageret mindre for dig, så sæt posten til Lav i stedet.
 
 ## En entitets side
 

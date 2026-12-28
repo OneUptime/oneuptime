@@ -21,8 +21,9 @@ interface FilterChipProps {
 /**
  * One value in the filter sheet: a toggle, so several of a facet can be on
  * at once ("Critical or Major"). It is drawn as the list's own quick chips
- * are (ListFilters), filled with a check while on, so the two read as one
- * family of controls. 48 points tall; the label wraps rather than being cut.
+ * are (ListFilters) - a soft accent capsule while on - with a check, because
+ * here several can be on at once. 48 points tall; the label wraps rather than
+ * being cut.
  */
 export default function FilterChip({
   label,
@@ -36,7 +37,7 @@ export default function FilterChip({
 }: FilterChipProps): React.JSX.Element {
   const { theme } = useTheme();
   const contentColor: string = selected
-    ? theme.colors.textInverse
+    ? theme.colors.actionPrimary
     : theme.colors.textPrimary;
   return (
     <Pressable
@@ -57,12 +58,10 @@ export default function FilterChip({
           borderColor: selected
             ? theme.colors.actionPrimary
             : theme.colors.borderDefault,
-          backgroundColor: selected
-            ? pressed
-              ? theme.colors.actionPrimaryPressed
-              : theme.colors.actionPrimary
-            : pressed
-              ? theme.colors.backgroundTertiary
+          backgroundColor: pressed
+            ? theme.colors.backgroundTertiary
+            : selected
+              ? theme.colors.cardAccent
               : theme.colors.backgroundElevated,
           flexDirection: "row",
           alignItems: "center",
@@ -85,16 +84,14 @@ export default function FilterChip({
             backgroundColor: dotColor,
             // A pale colour still shows on the filled chip and on the card.
             borderWidth: 1,
-            borderColor: selected
-              ? theme.colors.textInverse
-              : theme.colors.borderSubtle,
+            borderColor: theme.colors.borderSubtle,
           }}
         />
       ) : null}
       <Text
         style={{
           ...typography.subhead,
-          fontWeight: "600",
+          fontWeight: selected ? "600" : "500",
           flexShrink: 1,
           color: contentColor,
         }}

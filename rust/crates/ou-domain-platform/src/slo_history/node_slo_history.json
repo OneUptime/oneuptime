@@ -1,0 +1,1122 @@
+{
+ "created": [
+  {
+   "row": {
+    "name": "Shop",
+    "targetPercentage": 99.9,
+    "windowType": "Rolling",
+    "windowDays": 30,
+    "sliType": "Monitor Uptime",
+    "atRiskThresholdPercentage": 20,
+    "description": "The *shop* is\nup"
+   },
+   "rules": [
+    {
+     "name": "Fast burn",
+     "burnRateThreshold": 14.4,
+     "longWindowInMinutes": 60,
+     "shortWindowInMinutes": 5
+    },
+    {
+     "name": "Slow burn",
+     "burnRateThreshold": 6,
+     "longWindowInMinutes": 360,
+     "shortWindowInMinutes": 30
+    },
+    {
+     "name": "Slow leak",
+     "burnRateThreshold": 1,
+     "longWindowInMinutes": 4320,
+     "shortWindowInMinutes": 360
+    }
+   ],
+   "by": true,
+   "says": [
+    "🎯 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was created by **[Ada](https://oneuptime.test/dashboard/p/users/u)**.",
+    "**Created by**: [Ada](https://oneuptime.test/dashboard/p/users/u)\n\n**Target**: 99.9%\n\n**Compliance window**: Rolling 30 days\n\n**SLI**: Monitor Uptime\n\n**At-risk threshold**: 20% of the error budget remaining\n\n**Default burn rate rules**: Fast burn (burn rate above 14.4x over 1 hour, confirmed over 5 minutes); Slow burn (burn rate above 6x over 6 hours, confirmed over 30 minutes); Slow leak (burn rate above 1x over 3 days, confirmed over 6 hours)\n\n**Description**: The \\*shop\\* is up"
+   ]
+  },
+  {
+   "row": {
+    "name": "Shop",
+    "targetPercentage": "99.9995",
+    "windowType": "Calendar Month",
+    "timezone": "Europe/Berlin",
+    "sliType": "Metric"
+   },
+   "rules": [],
+   "by": false,
+   "says": [
+    "🎯 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was created.",
+    "**Created by**: No user - it was created through the OneUptime API or by an automation.\n\n**Target**: 100%\n\n**Compliance window**: Calendar month (Europe/Berlin)\n\n**SLI**: Metric"
+   ]
+  },
+  {
+   "row": {
+    "name": "Shop",
+    "targetPercentage": 95,
+    "windowType": "Calendar Month",
+    "windowDays": 7
+   },
+   "rules": [
+    {
+     "name": " ",
+     "burnRateThreshold": 2,
+     "longWindowInMinutes": 90
+    },
+    {
+     "name": "No [window]"
+    }
+   ],
+   "by": true,
+   "says": [
+    "🎯 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was created by **[Ada](https://oneuptime.test/dashboard/p/users/u)**.",
+    "**Created by**: [Ada](https://oneuptime.test/dashboard/p/users/u)\n\n**Target**: 95%\n\n**Compliance window**: Calendar month (UTC)\n\n**Default burn rate rules**: Unnamed rule (burn rate above 2x over 90 minutes); No \\[window\\]"
+   ]
+  },
+  {
+   "row": {
+    "name": "Shop",
+    "targetPercentage": 99,
+    "windowType": "Rolling",
+    "windowDays": 1,
+    "atRiskThresholdPercentage": 0,
+    "description": "Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. "
+   },
+   "rules": [],
+   "by": false,
+   "says": [
+    "🎯 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was created.",
+    "**Created by**: No user - it was created through the OneUptime API or by an automation.\n\n**Target**: 99%\n\n**Compliance window**: Rolling 1 day\n\n**At-risk threshold**: 0% of the error budget remaining\n\n**Description**: Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. Every request of the shop, from th…"
+   ]
+  },
+  {
+   "row": {
+    "name": "Shop",
+    "windowType": "Rolling",
+    "windowDays": null,
+    "atRiskThresholdPercentage": null,
+    "description": "  "
+   },
+   "rules": [],
+   "by": true,
+   "says": [
+    "🎯 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was created by **[Ada](https://oneuptime.test/dashboard/p/users/u)**.",
+    "**Created by**: [Ada](https://oneuptime.test/dashboard/p/users/u)\n\n**Compliance window**: Rolling 30 days"
+   ]
+  }
+ ],
+ "updated": [
+  {
+   "before": {
+    "targetPercentage": 99.9
+   },
+   "after": {
+    "targetPercentage": 99.5
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Target** changed from 99.9% to 99.5%.",
+    "**Target**: 99.9% → 99.5%"
+   ]
+  },
+  {
+   "before": {
+    "targetPercentage": "99.9000"
+   },
+   "after": {
+    "targetPercentage": 99.9
+   },
+   "says": null
+  },
+  {
+   "before": {
+    "targetPercentage": 99.99949
+   },
+   "after": {
+    "targetPercentage": 99.9996
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Target** changed from 99.999% to 100%.",
+    "**Target**: 99.999% → 100%"
+   ]
+  },
+  {
+   "before": {
+    "name": "Shop",
+    "targetPercentage": 99.9
+   },
+   "after": {
+    "name": "Shop is up",
+    "targetPercentage": 99.5
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Name** and **Target** changed.",
+    "**Name**: Shop → Shop is up\n\n**Target**: 99.9% → 99.5%"
+   ]
+  },
+  {
+   "before": {
+    "name": " Shop "
+   },
+   "after": {
+    "name": "Shop"
+   },
+   "says": null
+  },
+  {
+   "before": {
+    "name": "Shop [old](https://evil.test)"
+   },
+   "after": {
+    "name": "**Shop**"
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Name** changed from Shop \\[old\\](https://evil.test) to \\*\\*Shop\\*\\*.",
+    "**Name**: Shop \\[old\\](https://evil.test) → \\*\\*Shop\\*\\*"
+   ]
+  },
+  {
+   "before": {
+    "description": null
+   },
+   "after": {
+    "description": ""
+   },
+   "says": null
+  },
+  {
+   "before": {
+    "description": null
+   },
+   "after": {
+    "description": "What the shop\npromises"
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Description** changed.",
+    "**Description**: _not set_ → What the shop promises"
+   ]
+  },
+  {
+   "before": {
+    "description": "Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. "
+   },
+   "after": {
+    "description": null
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Description** changed.",
+    "**Description**: Every request of the shop, from the first page to the payment. Every request of the shop, from the first page to the payment. Every request of the shop, from th… → _not set_"
+   ]
+  },
+  {
+   "before": {
+    "description": "a",
+    "requestFilter": null
+   },
+   "after": {
+    "description": "b",
+    "requestFilter": "@http.route:/checkout*"
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Description** and **Request filter** changed.",
+    "**Description**: a → b\n\n**Request filter**: every request → @http.route:/checkout\\*"
+   ]
+  },
+  {
+   "before": {
+    "requestFilter": "@http.route:/checkout*"
+   },
+   "after": {
+    "requestFilter": null
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Request filter** changed.",
+    "**Request filter**: @http.route:/checkout\\* → every request"
+   ]
+  },
+  {
+   "before": {
+    "windowType": "Rolling",
+    "windowDays": 30,
+    "timezone": null
+   },
+   "after": {
+    "windowType": "Calendar Month",
+    "windowDays": 1,
+    "timezone": "Asia/Tokyo"
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Compliance window**, **Rolling window length** and **Timezone** changed.",
+    "**Compliance window**: Rolling → Calendar Month\n\n**Rolling window length**: 30 days → 1 day\n\n**Timezone**: UTC (default) → Asia/Tokyo"
+   ]
+  },
+  {
+   "before": {
+    "timezone": ""
+   },
+   "after": {
+    "timezone": null
+   },
+   "says": null
+  },
+  {
+   "before": {
+    "atRiskThresholdPercentage": 20
+   },
+   "after": {
+    "atRiskThresholdPercentage": null
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **At-risk threshold** changed from 20% to _default_.",
+    "**At-risk threshold**: 20% → _default_"
+   ]
+  },
+  {
+   "before": {
+    "atRiskThresholdPercentage": 0
+   },
+   "after": {
+    "atRiskThresholdPercentage": 12.5
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **At-risk threshold** changed from 0% to 12.5%.",
+    "**At-risk threshold**: 0% → 12.5%"
+   ]
+  },
+  {
+   "before": {
+    "multiMonitorMode": "Any Monitor Down"
+   },
+   "after": {
+    "multiMonitorMode": "All Monitors Down"
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Multi-monitor mode** changed from Any Monitor Down to All Monitors Down.",
+    "**Multi-monitor mode**: Any Monitor Down → All Monitors Down"
+   ]
+  },
+  {
+   "before": {
+    "sliType": "Request Success",
+    "latencyThresholdInMilliseconds": null
+   },
+   "after": {
+    "sliType": "Request Latency",
+    "latencyThresholdInMilliseconds": 300
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **SLI type** and **Latency threshold** changed.",
+    "**SLI type**: Request Success → Request Latency\n\n**Latency threshold**: _not set_ → 300 ms"
+   ]
+  },
+  {
+   "before": {
+    "latencyThresholdInMilliseconds": 300
+   },
+   "after": {
+    "latencyThresholdInMilliseconds": "300"
+   },
+   "says": null
+  },
+  {
+   "before": {
+    "labels": [
+     {
+      "_id": "b",
+      "name": "Tier 1"
+     },
+     {
+      "_id": "a",
+      "name": "production"
+     }
+    ]
+   },
+   "after": {
+    "labels": [
+     {
+      "_id": "A",
+      "name": "production"
+     },
+     {
+      "_id": "b",
+      "name": "Tier 1"
+     }
+    ]
+   },
+   "says": null
+  },
+  {
+   "before": {
+    "labels": [
+     {
+      "_id": "b",
+      "name": "Tier 1"
+     },
+     {
+      "_id": "a",
+      "name": "production"
+     }
+    ]
+   },
+   "after": {
+    "labels": []
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Labels** changed from production, Tier 1 to _none_.",
+    "**Labels**: production, Tier 1 → _none_"
+   ]
+  },
+  {
+   "before": {
+    "labels": null
+   },
+   "after": {
+    "labels": [
+     {
+      "_id": "a",
+      "name": "production"
+     },
+     {
+      "_id": "c",
+      "name": "Backend"
+     },
+     {
+      "_id": "d"
+     },
+     {
+      "_id": "e",
+      "name": "a,b *c*"
+     }
+    ]
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Labels** changed from _none_ to a,b \\*c\\*, Backend, production, Unnamed.",
+    "**Labels**: _none_ → a,b \\*c\\*, Backend, production, Unnamed"
+   ]
+  },
+  {
+   "before": {
+    "services": []
+   },
+   "after": {
+    "services": [
+     {
+      "_id": "s0",
+      "name": "service l"
+     },
+     {
+      "_id": "s1",
+      "name": "service k"
+     },
+     {
+      "_id": "s2",
+      "name": "service j"
+     },
+     {
+      "_id": "s3",
+      "name": "service i"
+     },
+     {
+      "_id": "s4",
+      "name": "service h"
+     },
+     {
+      "_id": "s5",
+      "name": "service g"
+     },
+     {
+      "_id": "s6",
+      "name": "service f"
+     },
+     {
+      "_id": "s7",
+      "name": "service e"
+     },
+     {
+      "_id": "s8",
+      "name": "service d"
+     },
+     {
+      "_id": "s9",
+      "name": "service c"
+     },
+     {
+      "_id": "s10",
+      "name": "service b"
+     },
+     {
+      "_id": "s11",
+      "name": "service a"
+     }
+    ]
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Services** changed from _none_ to service a, service b, service c, service d, service e, service f, service g, service h, service i, service j and 2 more.",
+    "**Services**: _none_ → service a, service b, service c, service d, service e, service f, service g, service h, service i, service j and 2 more"
+   ]
+  },
+  {
+   "before": {
+    "downtimeMonitorStatuses": [
+     {
+      "_id": "o",
+      "name": "Offline"
+     }
+    ]
+   },
+   "after": {
+    "downtimeMonitorStatuses": [
+     {
+      "_id": "o",
+      "name": "Offline"
+     },
+     {
+      "_id": "d",
+      "name": "degraded xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Downtime monitor statuses** changed from Offline to degraded xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…, Offline.",
+    "**Downtime monitor statuses**: Offline → degraded xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…, Offline"
+   ]
+  },
+  {
+   "before": {
+    "metricQueryConfig": null
+   },
+   "after": {
+    "metricQueryConfig": {
+     "metricName": " http_requests_total ",
+     "kind": "Counter",
+     "goodFilter": "@http.response.status_code:<500",
+     "filter": ""
+    }
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Metric** changed from _not set_ to `http_requests_total`, good when `@http.response.status_code:<⁠500`.",
+    "**Metric**: _not set_ → `http_requests_total`, good when `@http.response.status_code:<⁠500`"
+   ]
+  },
+  {
+   "before": {
+    "metricQueryConfig": {
+     "metricName": "http_requests_total",
+     "kind": "Counter",
+     "goodFilter": "@a:b",
+     "goodAtOrUnder": 3,
+     "filter": " "
+    }
+   },
+   "after": {
+    "metricQueryConfig": {
+     "kind": "Counter",
+     "goodFilter": " @a:b ",
+     "metricName": "http_requests_total"
+    }
+   },
+   "says": null
+  },
+  {
+   "before": {
+    "metricQueryConfig": {
+     "metricName": "http_requests_total",
+     "kind": "Counter",
+     "goodFilter": "@a:b"
+    }
+   },
+   "after": {
+    "metricQueryConfig": {
+     "metricName": "http.server.request.duration",
+     "kind": "Histogram",
+     "goodAtOrUnder": "0.3",
+     "filter": "@http.route:/check`out*"
+    }
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Metric** changed from `http_requests_total`, good when `@a:b` to `http.server.request.duration`, good at or under 0.3, only `` @http.route:/check`out* ``.",
+    "**Metric**: `http_requests_total`, good when `@a:b` → `http.server.request.duration`, good at or under 0.3, only `` @http.route:/check`out* ``"
+   ]
+  },
+  {
+   "before": {
+    "metricQueryConfig": {
+     "metricName": "m",
+     "kind": "Histogram",
+     "goodAtOrUnder": 1
+    }
+   },
+   "after": {
+    "metricQueryConfig": null
+   },
+   "says": [
+    "📝 [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Metric** changed from `m`, good at or under 1 to _not set_.",
+    "**Metric**: `m`, good at or under 1 → _not set_"
+   ]
+  }
+ ],
+ "enabled": [
+  {
+   "isEnabled": true,
+   "isArchived": true,
+   "says": [
+    "▶️ [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was enabled.",
+    "The SLO is still archived, so it stays out of evaluation until it is restored from the archive."
+   ]
+  },
+  {
+   "isEnabled": true,
+   "isArchived": false,
+   "says": [
+    "▶️ [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was enabled.",
+    "Evaluation resumes on the next worker tick, which recalculates the SLI, error budget and status."
+   ]
+  },
+  {
+   "isEnabled": false,
+   "isArchived": true,
+   "says": [
+    "⏸️ [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was disabled.",
+    "A disabled SLO is not evaluated: its SLI, error budget and status stop updating and its burn rate rules do not fire. Any burn rate alerts and incidents its rules had open were resolved."
+   ]
+  },
+  {
+   "isEnabled": false,
+   "isArchived": false,
+   "says": [
+    "⏸️ [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was disabled.",
+    "A disabled SLO is not evaluated: its SLI, error budget and status stop updating and its burn rate rules do not fire. Any burn rate alerts and incidents its rules had open were resolved."
+   ]
+  }
+ ],
+ "archived": [
+  {
+   "isArchived": true,
+   "isEnabled": true,
+   "says": [
+    "🗄️ [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was archived.",
+    "Archived SLOs are hidden from the SLO list and are not evaluated. Any burn rate alerts and incidents its rules had open were resolved."
+   ]
+  },
+  {
+   "isArchived": true,
+   "isEnabled": false,
+   "says": [
+    "🗄️ [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was archived.",
+    "Archived SLOs are hidden from the SLO list and are not evaluated. Any burn rate alerts and incidents its rules had open were resolved."
+   ]
+  },
+  {
+   "isArchived": false,
+   "isEnabled": true,
+   "says": [
+    "♻️ [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was restored from the archive.",
+    "The SLO is back on the SLO list and is evaluated again from the next worker tick."
+   ]
+  },
+  {
+   "isArchived": false,
+   "isEnabled": false,
+   "says": [
+    "♻️ [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was restored from the archive.",
+    "The SLO is back on the SLO list. It is still disabled, so it is not evaluated until it is enabled."
+   ]
+  }
+ ],
+ "monitors": [
+  {
+   "names": [
+    "Mail"
+   ],
+   "change": "attached",
+   "says": [
+    "🔗 Monitor [Mail](https://oneuptime.test/dashboard/p/monitors/m) was attached to [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**Monitors attached**:\n\n- [Mail](https://oneuptime.test/dashboard/p/monitors/m)\n\nThe SLO is measured against its new monitor set from the next worker tick."
+   ]
+  },
+  {
+   "names": [
+    "Mail"
+   ],
+   "change": "detached",
+   "says": [
+    "✂️ Monitor [Mail](https://oneuptime.test/dashboard/p/monitors/m) was detached from [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**Monitors detached**:\n\n- [Mail](https://oneuptime.test/dashboard/p/monitors/m)\n\nThe SLO is measured against its new monitor set from the next worker tick."
+   ]
+  },
+  {
+   "names": [
+    ""
+   ],
+   "change": "detached",
+   "says": [
+    "✂️ Monitor [Unnamed monitor](https://oneuptime.test/dashboard/p/monitors/m) was detached from [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**Monitors detached**:\n\n- [Unnamed monitor](https://oneuptime.test/dashboard/p/monitors/m)\n\nThe SLO is measured against its new monitor set from the next worker tick."
+   ]
+  },
+  {
+   "names": [
+    "web 2",
+    "Web 1"
+   ],
+   "change": "attached",
+   "says": [
+    "🔗 2 monitors were attached to [SLO Shop](https://oneuptime.test/dashboard/p/slos/s): [Web 1](https://oneuptime.test/dashboard/p/monitors/m), [web 2](https://oneuptime.test/dashboard/p/monitors/m).",
+    "**Monitors attached**:\n\n- [Web 1](https://oneuptime.test/dashboard/p/monitors/m)\n- [web 2](https://oneuptime.test/dashboard/p/monitors/m)\n\nThe SLO is measured against its new monitor set from the next worker tick."
+   ]
+  },
+  {
+   "names": [
+    "d",
+    "c",
+    "b",
+    "a"
+   ],
+   "change": "detached",
+   "says": [
+    "✂️ 4 monitors were detached from [SLO Shop](https://oneuptime.test/dashboard/p/slos/s): [a](https://oneuptime.test/dashboard/p/monitors/m), [b](https://oneuptime.test/dashboard/p/monitors/m), [c](https://oneuptime.test/dashboard/p/monitors/m) and 1 more.",
+    "**Monitors detached**:\n\n- [a](https://oneuptime.test/dashboard/p/monitors/m)\n- [b](https://oneuptime.test/dashboard/p/monitors/m)\n- [c](https://oneuptime.test/dashboard/p/monitors/m)\n- [d](https://oneuptime.test/dashboard/p/monitors/m)\n\nThe SLO is measured against its new monitor set from the next worker tick."
+   ]
+  },
+  {
+   "names": [
+    "m[00]",
+    "m[01]",
+    "m[02]",
+    "m[03]",
+    "m[04]",
+    "m[05]",
+    "m[06]",
+    "m[07]",
+    "m[08]",
+    "m[09]",
+    "m[10]",
+    "m[11]",
+    "m[12]",
+    "m[13]",
+    "m[14]",
+    "m[15]",
+    "m[16]",
+    "m[17]",
+    "m[18]",
+    "m[19]",
+    "m[20]",
+    "m[21]",
+    "m[22]",
+    "m[23]",
+    "m[24]",
+    "m[25]",
+    "m[26]",
+    "m[27]",
+    "m[28]",
+    "m[29]",
+    "m[30]",
+    "m[31]",
+    "m[32]",
+    "m[33]",
+    "m[34]",
+    "m[35]",
+    "m[36]",
+    "m[37]",
+    "m[38]",
+    "m[39]",
+    "m[40]",
+    "m[41]",
+    "m[42]",
+    "m[43]",
+    "m[44]",
+    "m[45]",
+    "m[46]",
+    "m[47]",
+    "m[48]",
+    "m[49]",
+    "m[50]",
+    "m[51]"
+   ],
+   "change": "attached",
+   "says": [
+    "🔗 52 monitors were attached to [SLO Shop](https://oneuptime.test/dashboard/p/slos/s): [m\\[00\\]](https://oneuptime.test/dashboard/p/monitors/m), [m\\[01\\]](https://oneuptime.test/dashboard/p/monitors/m), [m\\[02\\]](https://oneuptime.test/dashboard/p/monitors/m) and 49 more.",
+    "**Monitors attached**:\n\n- [m\\[00\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[01\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[02\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[03\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[04\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[05\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[06\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[07\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[08\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[09\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[10\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[11\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[12\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[13\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[14\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[15\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[16\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[17\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[18\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[19\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[20\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[21\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[22\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[23\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[24\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[25\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[26\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[27\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[28\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[29\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[30\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[31\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[32\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[33\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[34\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[35\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[36\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[37\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[38\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[39\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[40\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[41\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[42\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[43\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[44\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[45\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[46\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[47\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[48\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- [m\\[49\\]](https://oneuptime.test/dashboard/p/monitors/m)\n- and 2 more\n\nThe SLO is measured against its new monitor set from the next worker tick."
+   ]
+  }
+ ],
+ "ruleAdded": [
+  {
+   "row": {
+    "name": "Fast burn",
+    "burnRateThreshold": 14.4,
+    "longWindowInMinutes": 60,
+    "shortWindowInMinutes": 5,
+    "isEnabled": true,
+    "shouldCreateAlert": true,
+    "shouldCreateIncident": false
+   },
+   "says": [
+    "🔥 Burn rate rule **Fast burn** was added to [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**Fires on**: burn rate above 14.4x over 1 hour, confirmed over 5 minutes\n\n**When it fires**: it raises an alert\n\n**Enabled**: Yes"
+   ]
+  },
+  {
+   "row": {
+    "name": "Both",
+    "burnRateThreshold": "6.00",
+    "longWindowInMinutes": 2880,
+    "shortWindowInMinutes": 45,
+    "isEnabled": false,
+    "shouldCreateAlert": true,
+    "shouldCreateIncident": true
+   },
+   "says": [
+    "🔥 Burn rate rule **Both** was added to [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**Fires on**: burn rate above 6x over 2 days, confirmed over 45 minutes\n\n**When it fires**: it raises an alert and declares an incident\n\n**Enabled**: No"
+   ]
+  },
+  {
+   "row": {
+    "name": "Incident yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "burnRateThreshold": 1.005,
+    "longWindowInMinutes": 1440,
+    "shortWindowInMinutes": null,
+    "shouldCreateAlert": false,
+    "shouldCreateIncident": true
+   },
+   "says": [
+    "🔥 Burn rate rule **Incident yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…** was added to [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**Fires on**: burn rate above 1x over 1 day\n\n**When it fires**: it declares an incident"
+   ]
+  },
+  {
+   "row": {
+    "name": null,
+    "burnRateThreshold": null,
+    "shouldCreateAlert": false,
+    "shouldCreateIncident": null
+   },
+   "says": [
+    "🔥 Burn rate rule **Unnamed rule** was added to [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**When it fires**: it raises nothing"
+   ]
+  },
+  {
+   "row": {
+    "name": "Quiet"
+   },
+   "says": [
+    "🔥 Burn rate rule **Quiet** was added to [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    ""
+   ]
+  }
+ ],
+ "ruleRemoved": [
+  {
+   "row": {
+    "name": "Fast burn",
+    "burnRateThreshold": 14.4,
+    "longWindowInMinutes": 60,
+    "shortWindowInMinutes": 5,
+    "isEnabled": true,
+    "shouldCreateAlert": true,
+    "shouldCreateIncident": false
+   },
+   "says": [
+    "🔥 Burn rate rule **Fast burn** was removed from [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**Fires on**: burn rate above 14.4x over 1 hour, confirmed over 5 minutes\n\nAny alerts and incidents the rule had open were resolved."
+   ]
+  },
+  {
+   "row": {
+    "name": "Both",
+    "burnRateThreshold": "6.00",
+    "longWindowInMinutes": 2880,
+    "shortWindowInMinutes": 45,
+    "isEnabled": false,
+    "shouldCreateAlert": true,
+    "shouldCreateIncident": true
+   },
+   "says": [
+    "🔥 Burn rate rule **Both** was removed from [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**Fires on**: burn rate above 6x over 2 days, confirmed over 45 minutes\n\nAny alerts and incidents the rule had open were resolved."
+   ]
+  },
+  {
+   "row": {
+    "name": "Incident yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "burnRateThreshold": 1.005,
+    "longWindowInMinutes": 1440,
+    "shortWindowInMinutes": null,
+    "shouldCreateAlert": false,
+    "shouldCreateIncident": true
+   },
+   "says": [
+    "🔥 Burn rate rule **Incident yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…** was removed from [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "**Fires on**: burn rate above 1x over 1 day\n\nAny alerts and incidents the rule had open were resolved."
+   ]
+  },
+  {
+   "row": {
+    "name": null,
+    "burnRateThreshold": null,
+    "shouldCreateAlert": false,
+    "shouldCreateIncident": null
+   },
+   "says": [
+    "🔥 Burn rate rule **Unnamed rule** was removed from [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "Any alerts and incidents the rule had open were resolved."
+   ]
+  },
+  {
+   "row": {
+    "name": "Quiet"
+   },
+   "says": [
+    "🔥 Burn rate rule **Quiet** was removed from [SLO Shop](https://oneuptime.test/dashboard/p/slos/s).",
+    "Any alerts and incidents the rule had open were resolved."
+   ]
+  }
+ ],
+ "ruleChanged": [
+  {
+   "before": {
+    "name": "Fast burn",
+    "isEnabled": true,
+    "burnRateThreshold": 14.4
+   },
+   "after": {
+    "name": "Fast burn",
+    "isEnabled": false,
+    "burnRateThreshold": 5
+   },
+   "says": [
+    "🔥 Burn rate rule **Fast burn** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Enabled** and **Burn rate threshold** changed.",
+    "**Enabled**: On → Off\n\n**Burn rate threshold**: 14.4x → 5x"
+   ]
+  },
+  {
+   "before": {
+    "name": "Fast burn",
+    "isEnabled": true
+   },
+   "after": {
+    "name": "Fast burn",
+    "isEnabled": false
+   },
+   "says": [
+    "🔥 Burn rate rule **Fast burn** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was disabled.",
+    "A disabled rule does not fire. Any alerts and incidents it had open were resolved."
+   ]
+  },
+  {
+   "before": {
+    "name": "Fast burn",
+    "isEnabled": "false"
+   },
+   "after": {
+    "name": "Fast burn",
+    "isEnabled": true
+   },
+   "says": [
+    "🔥 Burn rate rule **Fast burn** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was enabled.",
+    "The rule is evaluated again on the next worker tick."
+   ]
+  },
+  {
+   "before": {
+    "name": "Fast burn",
+    "isEnabled": null
+   },
+   "after": {
+    "name": "Fast burn",
+    "isEnabled": false
+   },
+   "says": [
+    "🔥 Burn rate rule **Fast burn** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was disabled.",
+    "A disabled rule does not fire. Any alerts and incidents it had open were resolved."
+   ]
+  },
+  {
+   "before": {
+    "name": "Fast burn",
+    "isEnabled": true
+   },
+   "after": {
+    "name": "Fast burn",
+    "isEnabled": true
+   },
+   "says": null
+  },
+  {
+   "before": {
+    "name": "Fast *burn*"
+   },
+   "after": {
+    "name": "Faster_burn_"
+   },
+   "says": [
+    "🔥 Burn rate rule **Faster_burn\\_** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Name** changed from Fast \\*burn\\* to Faster_burn\\_.",
+    "**Name**: Fast \\*burn\\* → Faster_burn\\_"
+   ]
+  },
+  {
+   "before": {
+    "name": "Slow",
+    "longWindowInMinutes": 360,
+    "shortWindowInMinutes": 30,
+    "refireSuppressionMinutes": null
+   },
+   "after": {
+    "name": "Slow",
+    "longWindowInMinutes": 1440,
+    "shortWindowInMinutes": 1,
+    "refireSuppressionMinutes": 60
+   },
+   "says": [
+    "🔥 Burn rate rule **Slow** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Long window**, **Short window** and **Re-fire suppression** changed.",
+    "**Long window**: 6 hours → 1 day\n\n**Short window**: 30 minutes → 1 minute\n\n**Re-fire suppression**: _default_ → 1 hour"
+   ]
+  },
+  {
+   "before": {
+    "name": "Slow",
+    "refireSuppressionMinutes": 0
+   },
+   "after": {
+    "name": "Slow",
+    "refireSuppressionMinutes": null
+   },
+   "says": [
+    "🔥 Burn rate rule **Slow** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Re-fire suppression** changed from 0 minutes to _default_.",
+    "**Re-fire suppression**: 0 minutes → _default_"
+   ]
+  },
+  {
+   "before": {
+    "name": "Slow",
+    "minimumSampleCount": null
+   },
+   "after": {
+    "name": "Slow",
+    "minimumSampleCount": 100
+   },
+   "says": [
+    "🔥 Burn rate rule **Slow** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Minimum requests** changed from _not set_ to 100.",
+    "**Minimum requests**: _not set_ → 100"
+   ]
+  },
+  {
+   "before": {
+    "name": "Slow",
+    "alertSeverityId": "A",
+    "alertSeverity": {
+     "_id": "a",
+     "name": "High"
+    }
+   },
+   "after": {
+    "name": "Slow",
+    "alertSeverityId": "b",
+    "alertSeverity": {
+     "_id": "b",
+     "name": "Low"
+    }
+   },
+   "says": [
+    "🔥 Burn rate rule **Slow** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Alert severity** changed from High to Low.",
+    "**Alert severity**: High → Low"
+   ]
+  },
+  {
+   "before": {
+    "name": "Slow",
+    "alertSeverityId": "A",
+    "alertSeverity": {
+     "_id": "a",
+     "name": "High"
+    }
+   },
+   "after": {
+    "name": "Slow",
+    "alertSeverityId": "a",
+    "alertSeverity": {
+     "_id": "a",
+     "name": "High"
+    }
+   },
+   "says": null
+  },
+  {
+   "before": {
+    "name": "Slow",
+    "incidentSeverityId": "a",
+    "incidentSeverity": null
+   },
+   "after": {
+    "name": "Slow",
+    "incidentSeverityId": null,
+    "incidentSeverity": null
+   },
+   "says": [
+    "🔥 Burn rate rule **Slow** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Incident severity** changed from _a deleted item_ to _not set_.",
+    "**Incident severity**: _a deleted item_ → _not set_"
+   ]
+  },
+  {
+   "before": {
+    "name": "Slow",
+    "alertTitleTemplate": null
+   },
+   "after": {
+    "name": "Slow",
+    "alertTitleTemplate": "{{sloName}} burns"
+   },
+   "says": [
+    "🔥 Burn rate rule **Slow** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Alert title template** changed.",
+    "**Alert title template**: changed"
+   ]
+  },
+  {
+   "before": {
+    "name": "Slow",
+    "alertTitleTemplate": "a",
+    "alertRemediationNotes": "x"
+   },
+   "after": {
+    "name": "Slow",
+    "alertTitleTemplate": "b",
+    "alertRemediationNotes": "x "
+   },
+   "says": [
+    "🔥 Burn rate rule **Slow** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Alert title template** changed.",
+    "**Alert title template**: changed"
+   ]
+  },
+  {
+   "before": {
+    "name": "Slow",
+    "shouldCreateIncident": false,
+    "onCallDutyPolicies": [],
+    "alertOwnerUsers": []
+   },
+   "after": {
+    "name": "Slow",
+    "shouldCreateIncident": true,
+    "onCallDutyPolicies": [
+     {
+      "_id": "p",
+      "name": "Payments"
+     }
+    ],
+    "alertOwnerUsers": [
+     {
+      "_id": "u",
+      "name": "Ada",
+      "email": "ada@acme.test"
+     }
+    ]
+   },
+   "says": [
+    "🔥 Burn rate rule **Slow** on [SLO Shop](https://oneuptime.test/dashboard/p/slos/s) was updated: **Alert on-call policies**, **Alert owner users** and **Declare incident** changed.",
+    "**Alert on-call policies**: _none_ → Payments\n\n**Alert owner users**: _none_ → Ada\n\n**Declare incident**: Off → On"
+   ]
+  }
+ ]
+}

@@ -96,7 +96,7 @@ Every event also carries:
 Every probe listens for syslog on port 5140, over UDP and over TCP. Over TCP a message is a line, or is preceded by its length, as RFC 6587 describes. The probe forwards what it hears to OneUptime every few seconds, and OneUptime matches each message to a device by the address it came from:
 
 1. a device the probe polls whose hostname is that address (or resolves to it), or that lists it under **Other Addresses** on its **Settings** page;
-2. on your own (custom) probe, any device in the project with that address, or with the hostname the message carries when exactly one device has that name;
+2. on your own (custom) probe, any device in the project with that address (where sites number their networks alike, only one in a site where the probe polls devices or is the default probe), or with the hostname the message carries when exactly one device has that name;
 3. otherwise, on your own probe, the message is kept for the network's Events page, under **Sending syslog or SNMP traps, not a device yet**, until you say which device it belongs to. A global probe drops it.
 
 A line from an unknown address that has no syslog priority and is no event is taken for noise, and dropped.
@@ -121,6 +121,8 @@ The syslog receiver is on by default. Its settings are environment variables on 
 | `PROBE_SYSLOG_RECEIVER_ENABLED` | Set to `false` to turn the syslog receiver off | `true` |
 | `PROBE_SYSLOG_RECEIVER_PORT` | The port, for UDP and TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | Messages forwarded per minute, across every device | `600` |
+
+On `probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, set the first two in `config.env` as `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` and `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT`, then run `npm start`. It uses the server's own network, and it may also listen on a port below 1024, such as 514.
 
 Past the limit, the probe still forwards the messages it reads as network events, up to as many again, so a flood of routine lines cannot crowd out the one that says a link went down. A probe older than this feature listens only when it is started with `PROBE_SYSLOG_RECEIVER_ENABLED=true`, and only over UDP: update it.
 
@@ -246,7 +248,7 @@ A pipeline belongs to its project. To use one in another project, create it ther
 
 - **Syslog over TLS** (RFC 5425). The probe takes plain UDP and TCP; keep the path between the devices and the probe on a network you trust.
 - **Sharing parsers between projects.** A pipeline cannot be exported and imported yet.
-- **Events from SNMP traps other than the four standard ones.** A vendor's own traps are stored as logs and alerted on with the **SNMP Trap Received (Trap OID)** criteria of the [Network Device monitor](/docs/monitor/network-device-monitor).
+- **Events from SNMP traps other than the four standard ones.** A vendor's own traps are stored as logs and alerted on with the **SNMP Trap Received (Trap OID)** criteria of the [Network Device monitor](/docs/monitor/network-device-monitor). To have such a trap on the Events pages, name its event in a [log pipeline](/docs/telemetry/log-pipelines) whose filter matches `attributes.snmpTrap.oid`.
 - **Cambium cnMatrix switches, Aruba mobility controllers and FortiGate in CEF mode.** Their messages are stored and searchable; no events are read out of them yet.
 - **A live tail.** The Events page shows what had arrived when it was opened; use its refresh button, or the live tail of **Logs**.
 
@@ -256,6 +258,6 @@ If an Events page still shows its set-up steps:
 
 - **Is the probe receiving anything?** The network's Events page lists every address that sent syslog or SNMP traps in the time range under **Sending syslog or SNMP traps, not a device yet**. If the device is there, it sends from an address that is not its hostname: add that address to its **Other Addresses**.
 - **Firewalls and Docker.** Allow port 5140 from the device to the probe, and publish the port if the probe runs in Docker. Many devices send to port 514 unless told otherwise.
-- **The probe's log.** At startup the probe logs the port it listens on, or that it could not open it. When it drops messages over `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, it logs how many, once a minute.
+- **The probe's log.** At startup the probe logs the port it listens on, or that it could not open it. When it drops messages over `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, it logs how many, and which address sent the most, once a minute.
 - **A global probe.** A device polled by a global probe cannot send syslog to it from a private network. Run a custom probe on the device's network and pick it in the device's settings.
 - **Messages arrive, but no events.** The page says so, and every message is on the device's **Logs** tab. Check that the device sends informational messages, not only errors, and that the product is one of those in [What OneUptime reads](#what-oneuptime-reads); otherwise name its events in a log pipeline.

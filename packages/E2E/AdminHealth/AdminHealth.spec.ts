@@ -9,25 +9,27 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  *
  * The production landing page, against the fixture's in-page server
  * (AdminHealth/Fixture/Answers.js): "What needs attention" at its top - the
- * findings `npm run doctor` prints, worked out by the server's own rules -
- * then, on the Community Edition, the note about the Enterprise live
- * overview and the tools every edition has. What the component tests
- * cannot show is pinned here, at a laptop's and a phone's width, light and
- * dark, in German and Persian, and never a page that scrolls sideways:
+ * findings `npm run doctor` prints, worked out by the server's own rules,
+ * under the verdict's band (#13559) - then, on the Community Edition, the
+ * note about the Enterprise live overview and the tools every edition has.
+ * What the component tests cannot show is pinned here, at a laptop's and a
+ * phone's width, light and dark, in German and Persian, and never a page
+ * that scrolls sideways:
  *
  *   - everything right in one line;
  *   - things to fix before things worth a look, each finding's title on a
- *     line of its own over what is wrong and its fix, where it is fixed a
- *     link away, and a long word (a migration's name) broken inside the
- *     card on a phone, not run out of it;
- *   - the doctor's command in the card's description, one box with a copy
- *     button;
- *   - a read that failed: what failed, the server's reference with its copy
- *     button, where to look - the command on one line, in Persian on a
- *     phone too (#7539) - no link to the page the reader is on, and Try
- *     again reading it again;
+ *     line of its own over what is wrong, How to fix opening its fix
+ *     (#13560), where it is fixed a link away, and a long word (a
+ *     migration's name) broken inside the card on a phone, not run out of
+ *     it;
+ *   - the doctor's command at the page's foot, one box with a copy button;
+ *   - a read that failed: what failed in the band's headline, said once,
+ *     the server's reference with its copy button at the start of the lines
+ *     above it, where to look - the command on one line, in Persian on a
+ *     phone too (#7539) - and the link to its log lines (#12827), no link
+ *     to the page the reader is on, and Try again reading it again;
  *   - the Enterprise live overview as a short note, and the tools every
- *     edition has.
+ *     edition has, the side menu's folded sections among them (#13562).
  *
  * Screenshots land in output/playwright/admin-health-ui/, for the people
  * who review the page.
@@ -48,6 +50,23 @@ const ADMIN_LOCALES: string = path.resolve(
 
 // The reference the fixture's failed read names (Fixture/Answers.js).
 const REFERENCE: string = "9c4e1a07";
+// The logs command where-to-look draws, the reference filled in (#12824).
+const LOGS_COMMAND: string = `npm run doctor -- --logs --reference ${REFERENCE}`;
+
+// A where-to-look sentence as it is drawn: its command with the reference.
+function withReference(sentence: string): string {
+  return sentence.replace("npm run doctor -- --logs", LOGS_COMMAND);
+}
+
+/*
+ * Where "Open the matching log lines" goes (#12827): Diagnostic Logs,
+ * searching for the reference, at the fixture's HOST (Fixture/server.js).
+ */
+const LOG_LINES_ADDRESS: string = `https://oneuptime.acme-commerce.example/admin/health/logs?reference=${REFERENCE}`;
+
+// Where the page tests its live updates from this browser (#12776): HOST's.
+const LIVE_UPDATES_ADDRESS: string =
+  "https://oneuptime.acme-commerce.example/realtime/socket";
 
 // The card's words, in English: the keys of the Admin Dashboard's locales.
 const WORDS: {
@@ -58,7 +77,10 @@ const WORDS: {
   readTheGuide: string;
   emailNotSetUp: string;
   whereToLook: string;
+  openLogLines: string;
   serverDown: string;
+  howToFix: string;
+  diagnostics: string;
 } = {
   title: "What needs attention",
   allRight: "Everything looks right.",
@@ -69,7 +91,12 @@ const WORDS: {
     "Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
   whereToLook:
     "To see what failed, run npm run doctor -- --logs in the server's oneuptime folder and look for this reference.",
+  openLogLines: "Open the matching log lines",
   serverDown: "The OneUptime server did not answer.",
+  // A finding's fold, where its fix, its guide and its links are (#13560).
+  howToFix: "How to fix",
+  // The side menu's folded section of tools for digging deeper (#13562).
+  diagnostics: "Diagnostics",
 };
 
 type Words = Record<string, unknown>;
@@ -117,6 +144,13 @@ function spaced(text: string): string {
 interface FixtureRecord {
   reads: Array<string>;
   unmodeled: Array<Record<string, unknown>>;
+  // Each live updates connection the page opened (Fixture/LiveUpdates.js).
+  liveUpdates: Array<{
+    address: string;
+    transports: Array<string>;
+    isOpen: boolean;
+    isClosed: boolean;
+  }>;
 }
 
 async function recordOf(page: Page): Promise<FixtureRecord> {
@@ -174,6 +208,36 @@ async function shoot(page: Page, name: string): Promise<void> {
   });
 }
 
+/*
+ * Opens a finding's fold, where its fix, its guide and its links are
+ * (#13560): until How to fix is pressed, the row is its one sentence. The
+ * button says which way it is and which part it opens.
+ */
+async function openFold(
+  row: Locator,
+  language: string = "en",
+): Promise<Locator> {
+  const toggle: Locator = row.getByTestId(
+    "installation-health-finding-fold-toggle",
+  );
+  const fold: Locator = row.getByTestId("installation-health-finding-fold");
+
+  await expect(toggle).toHaveText(adminWord(language, WORDS.howToFix));
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toHaveAttribute(
+    "aria-controls",
+    (await fold.getAttribute("id"))!,
+  );
+  await expect(fold).toBeHidden();
+
+  await toggle.click();
+
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(fold).toBeVisible();
+
+  return fold;
+}
+
 // Everything the page read, the fixture answered as the server does.
 async function expectEverythingModelled(page: Page): Promise<void> {
   expect((await recordOf(page)).unmodeled).toEqual([]);
@@ -223,10 +287,33 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
       }
     }
 
+    /*
+     * The card's own test of live updates from this browser (#12776) opens
+     * its connection a moment later, to HOST's: while it stays open, the
+     * card still says everything looks right.
+     */
+    await expect
+      .poll(async (): Promise<boolean> => {
+        return (await recordOf(page)).liveUpdates.some(
+          (connection: FixtureRecord["liveUpdates"][number]): boolean => {
+            return (
+              connection.isOpen && connection.address === LIVE_UPDATES_ADDRESS
+            );
+          },
+        );
+      })
+      .toBe(true);
+
+    const card: Locator = page.getByTestId("installation-health");
+
+    await expect(card.getByTestId("installation-health-all-right")).toHaveText(
+      WORDS.allRight,
+    );
+    await expect(card.getByRole("listitem")).toHaveCount(0);
     await expectEverythingModelled(page);
   });
 
-  test("things to fix come before things worth a look, each title on a line of its own over what is wrong and its fix, where it is fixed a link away", async ({
+  test("things to fix come before things worth a look, each title on a line of its own over what is wrong, How to fix opening where it is fixed a link away", async ({
     page,
   }: {
     page: Page;
@@ -268,20 +355,24 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
     await expect(
       email.getByTestId("installation-health-finding-words"),
     ).toHaveText(WORDS.emailNotSetUp);
-    // A step of the server setup checklist is finished on its own page.
+    /*
+     * A step of the server setup checklist is finished on its own page: its
+     * link is the fix, in the fold How to fix opens (#13560).
+     */
     await expect(
-      email.getByRole("link", { name: WORDS.setupFix }),
+      (await openFold(email)).getByRole("link", { name: WORDS.setupFix }),
     ).toHaveAttribute("href", "/admin/setup");
-    // A finding with a page of its own links it.
+    // A finding with a page of its own links it, from its title on the row.
     await expect(
       card
         .getByTestId("installation-health-migration-failed")
+        .getByTestId("installation-health-finding-title")
         .getByRole("link", { name: "Database migrations" }),
     ).toHaveAttribute("href", "/admin/health/migrations");
-    // A guide opens in a new tab.
-    const guide: Locator = card
-      .getByTestId("installation-health-update-available")
-      .getByRole("link", { name: WORDS.readTheGuide });
+    // A guide opens in a new tab, from the fold, with the fix (#13560).
+    const guide: Locator = (
+      await openFold(card.getByTestId("installation-health-update-available"))
+    ).getByRole("link", { name: WORDS.readTheGuide });
 
     await expect(guide).toHaveAttribute("href", "/docs/installation/upgrading");
     await expect(guide).toHaveAttribute("target", "_blank");
@@ -380,51 +471,76 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 
     const card: Locator = await open(page, { scene: "reference" });
+    const headline: Locator = card.getByRole("heading", { level: 2 });
 
-    await expect(card.getByTestId("error-what-failed")).toHaveText(
-      WORDS.loadFailed,
-    );
+    // What failed is the verdict band's headline, and is said once (#13559).
+    await expect(headline).toHaveText(WORDS.loadFailed);
+    await expect(
+      headline.getByTestId("installation-health-load-failed"),
+    ).toHaveText(WORDS.loadFailed);
+    await expect(card.getByTestId("error-what-failed")).toHaveCount(0);
 
-    // The reference, in code, with its copy button, centred under the lines above it.
+    /*
+     * The reference, in code, with its copy button beside it, on a line of
+     * its own placed as the lines above it are: at their start, where the
+     * band's headline and the server's sentence start (ErrorReference).
+     */
     const reference: Locator = card.getByTestId("error-reference");
 
     await expect(reference.locator("code")).toHaveText(REFERENCE);
 
-    const [referenceBox, cardBox, copyBox] = (await boxesInOneFrame([
-      reference.locator("code"),
-      card,
-      reference.getByRole("button"),
-    ])) as [FrameBox, FrameBox, FrameBox];
+    const [referenceBox, copyBox, whyBox, headlineBox] = (await boxesInOneFrame(
+      [
+        reference.locator("code"),
+        reference.getByRole("button"),
+        card.getByTestId("error-why-and-next"),
+        headline,
+      ],
+    )) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
-    const referenceRowCentre: number =
-      referenceBox.x + (copyBox.x + copyBox.width - referenceBox.x) / 2;
-
+    expect(Math.abs(referenceBox.x - whyBox.x)).toBeLessThan(2);
+    expect(Math.abs(referenceBox.x - headlineBox.x)).toBeLessThan(2);
+    expect(referenceBox.y).toBeGreaterThanOrEqual(whyBox.y + whyBox.height - 1);
+    expect(copyBox.x).toBeGreaterThan(referenceBox.x + referenceBox.width - 1);
     expect(
-      Math.abs(referenceRowCentre - (cardBox.x + cardBox.width / 2)),
-    ).toBeLessThan(12);
+      Math.abs(
+        copyBox.y +
+          copyBox.height / 2 -
+          (referenceBox.y + referenceBox.height / 2),
+      ),
+    ).toBeLessThan(6);
 
-    // Where to look: the doctor's command, one box on one line, with a copy button.
+    /*
+     * Where to look: the doctor's command, one box on one line, with a copy
+     * button, then the link to the lines logged for the reference (#12827).
+     */
     const whereToLook: Locator = card.getByTestId("error-where-to-look");
 
-    expect(spaced(await readText(whereToLook))).toBe(spaced(WORDS.whereToLook));
+    expect(spaced(await readText(whereToLook))).toBe(
+      spaced(`${withReference(WORDS.whereToLook)} ${WORDS.openLogLines}`),
+    );
 
     const command: Locator = whereToLook.getByTestId(
       "error-where-to-look-command",
     );
 
-    await expect(command.locator("code")).toHaveText(
-      "npm run doctor -- --logs",
-    );
+    await expect(command.locator("code")).toHaveText(LOGS_COMMAND);
     expect(await linesOf(command.locator("code"))).toBe(1);
     await command.getByRole("button").click();
     expect(
       await page.evaluate(async (): Promise<string> => {
         return await navigator.clipboard.readText();
       }),
-    ).toBe("npm run doctor -- --logs");
+    ).toBe(LOGS_COMMAND);
 
     // The reader is on OneUptime Health: nothing sends them to it.
     await expect(card.getByTestId("error-open-health")).toHaveCount(0);
+
+    // The one link is to Diagnostic Logs, searching for the reference (#12827).
+    await expect(whereToLook.getByRole("link")).toHaveCount(1);
+    await expect(
+      whereToLook.getByRole("link", { name: WORDS.openLogLines }),
+    ).toHaveAttribute("href", LOG_LINES_ADDRESS);
 
     await shoot(page, "reference-1280");
 
@@ -442,7 +558,9 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
         }).length;
       })
       .toBe(readsBefore + 1);
-    await expect(card.getByTestId("error-what-failed")).toBeVisible();
+    await expect(
+      headline.getByTestId("installation-health-load-failed"),
+    ).toBeVisible();
     await expectEverythingModelled(page);
   });
 
@@ -458,21 +576,33 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
     });
 
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
-    await expect(card.getByTestId("error-what-failed")).toHaveText(
-      adminWord("fa", WORDS.loadFailed),
-    );
+    // What failed, in Persian, as the band's headline (#13559).
+    await expect(
+      card
+        .getByRole("heading", { level: 2 })
+        .getByTestId("installation-health-load-failed"),
+    ).toHaveText(adminWord("fa", WORDS.loadFailed));
+    await expect(card.getByTestId("error-what-failed")).toHaveCount(0);
 
+    // Where to look, then the link to the matching log lines (#12827).
     const whereToLook: Locator = card.getByTestId("error-where-to-look");
 
     expect(spaced(await readText(whereToLook))).toBe(
-      spaced(adminWord("fa", WORDS.whereToLook)),
+      spaced(
+        `${withReference(adminWord("fa", WORDS.whereToLook))} ${adminWord("fa", WORDS.openLogLines)}`,
+      ),
     );
+    await expect(
+      whereToLook.getByRole("link", {
+        name: adminWord("fa", WORDS.openLogLines),
+      }),
+    ).toHaveAttribute("href", LOG_LINES_ADDRESS);
 
     const code: Locator = whereToLook
       .getByTestId("error-where-to-look-command")
       .locator("code");
 
-    await expect(code).toHaveText("npm run doctor -- --logs");
+    await expect(code).toHaveText(LOGS_COMMAND);
     await expect(code).toHaveAttribute("dir", "ltr");
     expect(await linesOf(code)).toBe(1);
     await expectNoSidewaysScroll(page, { message: "Persian reference, 390" });
@@ -486,9 +616,13 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
   }) => {
     const card: Locator = await open(page, { scene: "down", theme: "dark" });
 
-    await expect(card.getByTestId("error-what-failed")).toHaveText(
-      WORDS.loadFailed,
-    );
+    // What failed is the band's headline, then why, said once (#13559).
+    await expect(
+      card
+        .getByRole("heading", { level: 2 })
+        .getByTestId("installation-health-load-failed"),
+    ).toHaveText(WORDS.loadFailed);
+    await expect(card.getByTestId("error-what-failed")).toHaveCount(0);
     await expect(card.getByTestId("error-why-and-next")).toContainText(
       WORDS.serverDown,
     );
@@ -512,9 +646,10 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
           "dir",
           language === "fa" ? "rtl" : "ltr",
         );
+        // The card is named in the reader's language; its band says the verdict (#13559).
         await expect(
-          page.getByText(adminWord(language, WORDS.title)).first(),
-        ).toBeVisible();
+          page.getByRole("region", { name: adminWord(language, WORDS.title) }),
+        ).toHaveAttribute("data-testid", "installation-health");
 
         const email: Locator = card.getByTestId(
           "installation-health-setup-email",
@@ -527,14 +662,16 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
             ),
           ),
         ).toBe(spaced(adminWord(language, WORDS.emailNotSetUp)));
+        // How to fix, in the reader's words, opens the fix (#13560).
         await expect(
-          email.getByRole("link", {
+          (await openFold(email, language)).getByRole("link", {
             name: adminWord(language, WORDS.setupFix),
           }),
         ).toBeVisible();
         // Nothing of the card is left in English.
         expect(await readText(card)).not.toContain(WORDS.emailNotSetUp);
         expect(await readText(card)).not.toContain(WORDS.setupFix);
+        expect(await readText(card)).not.toContain(WORDS.howToFix);
 
         // Right to left in Persian: the icon at the row's start, on its right.
         if (language === "fa") {
@@ -557,40 +694,63 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
 });
 
 test.describe("Admin > OneUptime Health on the Community Edition", () => {
-  test("the Enterprise live overview is a short note, and the tools every edition has are a click away, under what needs attention", async ({
+  test("what needs attention comes first, the side menu is the way to the other pages, and the Enterprise Edition is one quiet line at the end", async ({
     page,
   }: {
     page: Page;
   }) => {
     const card: Locator = await open(page);
+    const note: Locator = page.getByTestId("enterprise-health-note");
 
-    await expect(page.getByText("Live instance health")).toBeVisible();
+    await expect(note).toBeVisible();
+    // A line with a link, not a card with a button (#12795).
+    await expect(note.getByRole("button")).toHaveCount(0);
 
-    const tools: Locator = page
-      .getByText("Available on every edition")
-      .locator("xpath=ancestor::div[.//a][1]");
+    // No grid of links repeating the side menu.
+    await expect(page.getByText("Available on every edition")).toHaveCount(0);
 
-    for (const [name, route] of [
-      ["ClickHouse", "/admin/health/clickhouse"],
-      ["Instance Logs", "/admin/health/instance-logs"],
-      ["Global Probes", "/admin/health/probes"],
-      ["Migrations", "/admin/health/migrations"],
-      ["Support Bundle", "/admin/health/support-bundle"],
-    ]) {
-      await expect(
-        tools.getByRole("link", { name: new RegExp(`^${name}`) }),
-      ).toHaveAttribute("href", route!);
-    }
+    /*
+     * The side menu is the way to the other pages (#13562): the parts of
+     * OneUptime under Components, open...
+     */
+    await expect(
+      page.getByRole("link", { name: /^Global Probes$/ }),
+    ).toHaveAttribute("href", "/admin/health/probes");
 
-    // What needs attention comes first.
-    const [cardBox, toolsBox] = await boxesInOneFrame([
-      card,
-      page.getByText("Available on every edition"),
-    ]);
+    /*
+     * ...and the tools for digging deeper folded under Diagnostics, out of
+     * the way until it is opened, each page at its address.
+     */
+    const diagnostics: Locator = page.getByRole("button", {
+      name: WORDS.diagnostics,
+      exact: true,
+    });
+    const healthLog: Locator = page.getByRole("link", {
+      name: /^Health log$/,
+    });
 
-    expect(cardBox!.y).toBeLessThan(toolsBox!.y);
+    await expect(diagnostics).toHaveAttribute("aria-expanded", "false");
+    await expect(healthLog).toHaveCount(0);
+    await diagnostics.click();
+    await expect(diagnostics).toHaveAttribute("aria-expanded", "true");
+    await expect(healthLog).toHaveAttribute(
+      "href",
+      "/admin/health/instance-logs",
+    );
 
-    // The page read the doctor's answer, ClickHouse at a glance and who shares an address.
+    // What needs attention comes first, the note last.
+    const [cardBox, noteBox] = await boxesInOneFrame([card, note]);
+
+    expect(cardBox!.y).toBeLessThan(noteBox!.y);
+
+    /*
+     * The page read the doctor's answer and the Workers' record of it
+     * (#12786), which its verdict, its findings and its tiles all say -
+     * nothing else (#13558): the background jobs that failed, ClickHouse
+     * capacity, who shares an address, when OneUptime was not receiving and
+     * the Network check are read on the pages they are about, and no Network
+     * check is ever started from here.
+     */
     expect(
       new Set(
         (await recordOf(page)).reads.map((url: string): string => {
@@ -600,8 +760,7 @@ test.describe("Admin > OneUptime Health on the Community Edition", () => {
     ).toEqual(
       new Set([
         "/api/admin/health/doctor",
-        "/api/admin/health/clickhouse-capacity",
-        "/api/admin/health/visitor-addresses",
+        "/api/admin/health/findings-history",
       ]),
     );
     await expectEverythingModelled(page);

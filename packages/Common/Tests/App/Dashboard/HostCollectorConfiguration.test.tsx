@@ -323,6 +323,10 @@ describe("the Hosts menu: Collector Configs in a Configuration section of its ow
         title: "Collector Configs",
         href: routeFor(PageMap.HOST_COLLECTOR_CONFIGS),
       },
+      {
+        title: "Credential Profiles",
+        href: routeFor(PageMap.HOST_CREDENTIAL_PROFILES),
+      },
     ]);
     expect(routeFor(PageMap.HOST_COLLECTOR_CONFIGS)).toBe(COLLECTOR_CONFIGS);
   });

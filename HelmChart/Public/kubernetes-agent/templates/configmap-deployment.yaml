@@ -9,6 +9,7 @@
 {{- $cumulativeToDelta := include "kubernetes-agent.componentType" (dict "root" . "type" "cumulative_to_delta") }}
 {{- $resourceDetection := include "kubernetes-agent.componentType" (dict "root" . "type" "resource_detection") }}
 {{- $otlpHttp := include "kubernetes-agent.componentType" (dict "root" . "type" "otlp_http") }}
+{{- $queueBatch := eq (include "kubernetes-agent.collectorAtLeast" (dict "root" . "version" "0.131.0")) "true" }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -57,7 +58,10 @@ data:
             mode: watch
             group: events.k8s.io
           {{- if .Values.resourceSpecs.enabled }}
-          # Pull full resource specs for dashboard detail views
+          # Pull full resource specs for dashboard detail views. Each is
+          # pulled every interval, PersistentVolumes aside: they are watched,
+          # and pulled again every watchResyncInterval, while
+          # resourceSpecs.watch is on (kubernetes-agent.watchSpecs).
           - name: pods
             mode: pull
             interval: {{ .Values.resourceSpecs.interval }}
@@ -90,9 +94,7 @@ data:
           - name: persistentvolumeclaims
             mode: pull
             interval: {{ .Values.resourceSpecs.interval }}
-          - name: persistentvolumes
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "persistentvolumes" "watchable" true) | nindent 10 }}
           - name: horizontalpodautoscalers
             mode: pull
             interval: {{ .Values.resourceSpecs.interval }}
@@ -144,41 +146,26 @@ data:
 
       # What the CIS Kubernetes Benchmark's policy controls read, for the
       # cluster's Compliance page: RBAC (Roles, ClusterRoles and their
-      # bindings), ServiceAccounts and NetworkPolicies. Pulled with the other
-      # resource specs, never watched, as inventory keeps an object only while
-      # its snapshots arrive; read-only, and never a Secret. OneUptime keeps
-      # only what the controls read: a role's rules, a binding's role and
-      # subjects, whether a service account mounts its token, which pods a
-      # NetworkPolicy selects. A receiver of their own, with error_mode:
-      # ignore, so a cluster that refuses one of them skips it instead of
-      # stopping the events and every other spec
+      # bindings), ServiceAccounts and NetworkPolicies, read-only, and never a
+      # Secret. OneUptime keeps only what the controls read: a role's rules, a
+      # binding's role and subjects, whether a service account mounts its
+      # token, which pods a NetworkPolicy selects. Their verdicts read nothing
+      # of elapsed time, so while resourceSpecs.watch is on each is watched,
+      # and pulled again every watchResyncInterval for OneUptime to keep the
+      # rows of the objects that did not change (kubernetes-agent.watchSpecs);
+      # off, they are pulled with the other resource specs. A receiver of
+      # their own, with error_mode: ignore, so a cluster that refuses one of
+      # them skips it instead of stopping the events and every other spec
       # (kubernetes-agent.complianceObjectsEnabled).
       {{ $k8sObjects }}/compliance:
         error_mode: ignore
         objects:
-          - name: roles
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: rbac.authorization.k8s.io
-          - name: rolebindings
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: rbac.authorization.k8s.io
-          - name: clusterroles
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: rbac.authorization.k8s.io
-          - name: clusterrolebindings
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: rbac.authorization.k8s.io
-          - name: serviceaccounts
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-          - name: networkpolicies
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: networking.k8s.io
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "roles" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "rolebindings" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "clusterroles" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "clusterrolebindings" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "serviceaccounts" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "networkpolicies" "group" "networking.k8s.io" "watchable" true) | nindent 10 }}
       {{- end }}
 
       {{- if or (eq (include "kubernetes-agent.controlPlaneScrapes" .) "true") .Values.serviceMesh.enabled .Values.csi.enabled .Values.coreDns.enabled .Values.kubeStateMetrics.enabled (eq (include "kubernetes-agent.costMetricsEnabled" .) "true") }}
@@ -339,6 +326,15 @@ data:
                 - source_labels: [__meta_kubernetes_pod_name]
                   action: replace
                   target_label: pod_name
+              # Each sidecar serves hundreds of series (every Envoy
+              # statistic, a series per latency bound for each pair of
+              # workloads): only serviceMesh.istio.metricsAllowlist is kept.
+              {{- with .Values.serviceMesh.istio.metricsAllowlist }}
+              metric_relabel_configs:
+                - source_labels: [__name__]
+                  regex: "^({{ join "|" . }})$"
+                  action: keep
+              {{- end }}
             {{- end }}
             {{- if and .Values.serviceMesh.enabled (eq .Values.serviceMesh.provider "linkerd") }}
             - job_name: linkerd-proxy
@@ -361,6 +357,14 @@ data:
                 - source_labels: [__meta_kubernetes_pod_name]
                   action: replace
                   target_label: pod_name
+              # Only serviceMesh.linkerd.metricsAllowlist is kept of each
+              # proxy's series.
+              {{- with .Values.serviceMesh.linkerd.metricsAllowlist }}
+              metric_relabel_configs:
+                - source_labels: [__name__]
+                  regex: "^({{ join "|" . }})$"
+                  action: keep
+              {{- end }}
             {{- end }}
             {{- if .Values.csi.enabled }}
             # CSI (storage driver) metrics. Most drivers expose a
@@ -393,6 +397,14 @@ data:
                 - source_labels: [__meta_kubernetes_pod_container_name]
                   action: replace
                   target_label: container_name
+              # Only csi.metricsAllowlist is kept: by default the metrics
+              # whose names say csi_, not the Go runtime's and the process's.
+              {{- with .Values.csi.metricsAllowlist }}
+              metric_relabel_configs:
+                - source_labels: [__name__]
+                  regex: "^({{ join "|" . }})$"
+                  action: keep
+              {{- end }}
             {{- end }}
             {{- if .Values.kubeStateMetrics.enabled }}
             # Cluster-state metrics from kube-state-metrics (KSM).
@@ -699,6 +711,50 @@ data:
               - set(body["spec"]["tls"]["key"], "REDACTED") where IsMap(body) and body["kind"] == "Route" and body["spec"]["tls"]["key"] != nil
       {{- end }}
 
+      # Two parts of a Kubernetes object nothing in OneUptime reads, often a
+      # third or more of its JSON: metadata.managedFields (which client set
+      # which field, one tree per client) and the
+      # kubectl.kubernetes.io/last-applied-configuration annotation (a second
+      # copy of the manifest a client-side `kubectl apply` was given). They
+      # are dropped here, before the record is enriched, batched and sent,
+      # and stored as a log and in the inventory. OneUptime's YAML tab hides
+      # managedFields, and its GitOps checks read both from the cluster, live.
+      #
+      # A pulled object is the record's body; a watched one (an Event) is the
+      # body's `object`. Each statement checks that the map it edits is
+      # there, so an object without annotations is left alone, not logged as
+      # an error on every pull.
+      transform/k8s-object-trim:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - delete_key(body["metadata"], "managedFields") where IsMap(body) and IsMap(body["metadata"])
+              - delete_key(body["metadata"]["annotations"], "kubectl.kubernetes.io/last-applied-configuration") where IsMap(body) and IsMap(body["metadata"]) and IsMap(body["metadata"]["annotations"])
+              - delete_key(body["object"]["metadata"], "managedFields") where IsMap(body) and IsMap(body["object"]) and IsMap(body["object"]["metadata"])
+              - delete_key(body["object"]["metadata"]["annotations"], "kubectl.kubernetes.io/last-applied-configuration") where IsMap(body) and IsMap(body["object"]) and IsMap(body["object"]["metadata"]) and IsMap(body["object"]["metadata"]["annotations"])
+      {{- if eq (include "kubernetes-agent.watchSpecs" .) "true" }}
+
+      # How often a watched kind's objects that did not change are sent
+      # again (resourceSpecs.watchResyncInterval), on each of their records,
+      # the watch's and the resync pull's, by the resource the k8sobjects
+      # receiver names on each (kubernetes-agent.watchedSpecResources).
+      # OneUptime keeps such a row three of those intervals instead of three
+      # pulls, so the stale sweep never takes it between two resyncs
+      # (oneuptime.k8s.object.refresh_interval, KubernetesObjectRefresh).
+      transform/k8s-object-refresh:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              {{- $resources := include "kubernetes-agent.watchedSpecResources" . | fromJsonArray }}
+              {{- $conditions := list }}
+              {{- range $resources }}
+              {{- $conditions = append $conditions (printf "attributes[\"k8s.resource.name\"] == %q" .) }}
+              {{- end }}
+              - set(attributes["oneuptime.k8s.object.refresh_interval"], {{ include "kubernetes-agent.watchResyncInterval" . | quote }}) where {{ join " or " $conditions }}
+      {{- end }}
+
       # The k8sobjects receiver emits LogRecords without a severity, so
       # Kubernetes events and resource snapshots arrive at OneUptime with
       # severity_number=0 and render as "Unspecified" on the Logs page.
@@ -710,9 +766,11 @@ data:
       # own type is body["object"]["type"]. Reading body["type"] - the
       # watch's verb - never matched, and every OOMKilling,
       # FailedGetResourceMetric and BackOff warning went out as INFO
-      # (issue #5179). Only Events are watched here; the resource specs are
-      # pulled, and a pulled object's body is the object itself, so the
-      # last two statements cover an Event pulled instead of watched.
+      # (issue #5179). Events are watched here, and so are the compliance
+      # kinds and PersistentVolumes while resourceSpecs.watch is on; none of
+      # those has a type of its own. A pulled object's body is the object
+      # itself, so the last two statements cover an Event pulled instead of
+      # watched.
       # OneUptime's ingest applies the same rule from the body, for agents
       # that still send INFO.
       transform/severity:
@@ -961,11 +1019,13 @@ data:
         hash_seed: {{ include "kubernetes-agent.traceSamplingHashSeed" . }}
       {{- end }}
 
+      {{- if not $queueBatch }}
       # Batch telemetry for efficient export
       batch:
         send_batch_size: 2048
         send_batch_max_size: 4096
         timeout: 10s
+      {{- end }}
 
       # Memory ceiling for the collector. limit_mib / spike_limit_mib are
       # derived from the container memory limit
@@ -987,7 +1047,17 @@ data:
         sending_queue:
           enabled: true
           num_consumers: 10
+          {{- if $queueBatch }}
+          sizer: bytes
+          queue_size: 134217728
+          batch:
+            sizer: items
+            flush_timeout: 10s
+            min_size: 2048
+            max_size: 4096
+          {{- else }}
           queue_size: 512
+          {{- end }}
         retry_on_failure:
           enabled: true
           initial_interval: 5s
@@ -1041,10 +1111,12 @@ data:
             - {{ $resourceDetection }}/openshift
             {{- end }}
             {{- if eq (include "kubernetes-agent.dropNodeInspectorMetrics" .) "true" }}
-            # Before batch, so a dropped datapoint never takes a batch slot.
+            # Before export, so a dropped datapoint never takes a batch slot.
             - filter/ebpf-node-inspector
             {{- end }}
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         logs:
@@ -1062,6 +1134,11 @@ data:
             # First, so no other processor holds a Route's key.
             - transform/openshift-route-tls
             {{- end }}
+            # Before the rest, so none of them carries what it drops.
+            - transform/k8s-object-trim
+            {{- if eq (include "kubernetes-agent.watchSpecs" .) "true" }}
+            - transform/k8s-object-refresh
+            {{- end }}
             - {{ $k8sAttributes }}
             - resource
             {{- if eq (include "kubernetes-agent.openshift" .) "true" }}
@@ -1071,7 +1148,9 @@ data:
             # Intentionally NOT filtered by filters.logs.minSeverity — see the
             # note on $signals above. Kubernetes events are a low-volume,
             # high-value signal, and every one of them would be dropped.
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         {{- if eq (include "kubernetes-agent.ebpfEnabled" .) "true" }}
@@ -1121,11 +1200,13 @@ data:
             {{- if eq (include "kubernetes-agent.traceSamplingEnabled" .) "true" }}
             # After filter/telemetry so the sample is drawn from the traces you
             # actually asked to keep, not from ones about to be dropped anyway.
-            # Before batch so a sampled-out span never occupies a batch slot or
+            # Before export so a sampled-out span never occupies a batch slot or
             # leaves the cluster.
             - probabilistic_sampler
             {{- end }}
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         {{- end }}

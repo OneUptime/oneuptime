@@ -20,7 +20,7 @@ Auf iPhones und iPads mit iOS bzw. iPadOS 16.4 oder neuer, und auf Android-Telef
 :::
 
 :::details Funktioniert sie mit einem selbst gehosteten OneUptime?
-Ja. Geben Sie beim Start der App die `https://`-Adresse Ihres OneUptime ein, oder tippen Sie auf dem Anmeldebildschirm auf **Change Server**. Standardmäßig schickt Ihr Server Alarme über das Push-Relay von OneUptime an Telefone und braucht deshalb kein Konto bei Apple, Google oder Expo: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications).
+Ja. Tippen Sie auf dem Anmeldebildschirm auf **Using self-hosted? Change server**, und geben Sie die `https://`-Adresse Ihres OneUptime ein. Standardmäßig schickt Ihr Server Alarme über das Push-Relay von OneUptime an Telefone und braucht deshalb kein Konto bei Apple, Google oder Expo: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications).
 :::
 
 :::details Kann ich sie mit mehreren Projekten nutzen?

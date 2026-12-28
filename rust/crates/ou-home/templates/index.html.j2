@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en" id="home">
+
+<head>
+  <title>{{ seo.title }}</title>
+  <meta name="description" content="{{ seo.description }}">
+  {{ include_partial("head.html.j2", {"enableGoogleTagManager": ((enableGoogleTagManager) if ((enableGoogleTagManager is defined and enableGoogleTagManager is not none)) else (false))}) | safe }}
+  {{ include_partial("Partials/tailwind-stylesheet.html.j2", {}) | safe }}</head>
+
+<body>
+  {{ include_partial("nav.html.j2", {}) | safe }}
+  <main id="main-content">
+    {# What it is, and the product in one look. #}
+    {{ include_partial("Partials/home-hero.html.j2", {}) | safe }}
+    {{ include_partial("logo-roll.html.j2", {}) | safe }}
+    {# The core products, each with a glimpse of its screen. #}
+    {{ include_partial("Partials/home-platform.html.j2", {}) | safe }}
+    {# What happens when something breaks. #}
+    {{ include_partial("Partials/home-how-it-works.html.j2", {}) | safe }}
+    {{ include_partial("Partials/home-ai.html.j2", {}) | safe }}
+    {{ include_partial("Partials/home-products.html.j2", {}) | safe }}
+    {# Open source, and where it runs. #}
+    {{ include_partial("Partials/home-own-it.html.j2", {}) | safe }}
+    {{ include_partial("Partials/home-air-gapped.html.j2", {}) | safe }}
+    {{ include_partial("Partials/home-testimonials.html.j2", {}) | safe }}
+    {{ include_partial("Partials/home-faq.html.j2", {}) | safe }}
+    {{ include_partial("cta.html.j2", {}) | safe }}  </main>
+
+  {{ include_partial("footer.html.j2", {}) | safe }}
+  {{ include_partial("Partials/cta-tracking.html.j2", {}) | safe }}
+</body>
+
+</html>

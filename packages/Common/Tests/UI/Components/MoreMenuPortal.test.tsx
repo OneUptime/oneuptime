@@ -4,6 +4,7 @@ import Modal from "../../../UI/Components/Modal/Modal";
 import RowActions from "../../../UI/Components/ActionButton/RowActions";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import DROPDOWN_MENU_Z_INDEX from "../../../UI/Components/Dropdown/DropdownMenuZIndex";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 import { wasPressConsumedByAnAnchoredPopup } from "../../../UI/Types/LayeredDismissal";
 import "@testing-library/jest-dom";
 import {
@@ -253,14 +254,18 @@ describe("MoreMenu, portalled", () => {
       }
     });
 
-    test("the in-place menu is unchanged when not portalled", () => {
+    test("the default menu opens on the shared tooltip layer, outside the scroller, with no in-place absolute classes", () => {
       renderMenu({ isMenuPortaled: false });
 
       const menu: HTMLElement = openMenu();
+      const layer: HTMLElement | null = menu.closest<HTMLElement>(
+        `.${LAYERED_POPOVER_CLASS_NAME}`,
+      );
 
-      expect(screen.getByTestId("scroller")).toContainElement(menu);
-      expect(menu).toHaveClass("absolute", "right-0", "z-50", "mt-2");
-      expect(menu.style.position).toBe("");
+      expect(screen.getByTestId("scroller")).not.toContainElement(menu);
+      expect(layer).not.toBeNull();
+      expect(layer?.parentElement).toBe(document.body);
+      expect(menu).not.toHaveClass("absolute", "right-0", "mt-2");
     });
   });
 

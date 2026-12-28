@@ -10,7 +10,7 @@ Herkomst (lineage) zegt uit welke tabellen elke tabel is opgebouwd, en welke pip
 | **dbt** | Waaruit elk model is opgebouwd, elke build als een uitvoering, en het resultaat van elke test |
 | **Fivetran en Airbyte** | Elke synchronisatie als een uitvoering van de connector, en de ruwe tabellen die ze laadt |
 | **Jobs in je traces** | Een Kubernetes CronJob of een geplande functie, hun uitvoeringen, en de tabellen die hun databaseaanroepen lazen en schreven |
-| **Views** | Een view is opgebouwd uit de tabellen waarop ze is gedefinieerd (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, materialized views van ClickHouse, Databricks, MongoDB) |
+| **Views** | Een view is opgebouwd uit de tabellen waarop ze is gedefinieerd (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, BigQuery, Athena, views en materialized views van ClickHouse, Databricks, MongoDB) |
 | **Querygeschiedenis** | Een query die de ene tabel las en naar een andere schreef (de toegangsgeschiedenis van Snowflake, de jobs van BigQuery, het querylog van Redshift, het querylog van ClickHouse, de lineagetabel van Databricks) |
 
 Het tabblad **Herkomst** van een tabel toont de tabellen waaruit ze is opgebouwd, de pipelines die ernaar schrijven met hun laatste uitvoering, en de tabellen die uit haar zijn opgebouwd. Elke verbinding zegt waar ze is gezien.
@@ -34,11 +34,11 @@ Elke weergave van de herkomst - het tabblad **Herkomst** van een tabel, dat van 
 - **Pipelines** die een tabel laden uit data die OneUptime niet bewaakt, zoals een Fivetran-synchronisatie. Een pipeline die data tussen twee bewaakte tabellen verplaatst, wordt genoemd op de pijl ertussen.
 - **Dashboards** en reverse-ETL-synchronisaties in uw BI-tools, die de tabellen lezen waarop ze zijn gebouwd, ook als niets anders die tabellen raakt. Een Power BI-rapport dat op geen enkele door OneUptime bewaakte tabel is gebouwd, wordt getekend met de datasets die het weergeeft en de gegevensbronnen waaruit ze laden; als geen van de dashboards van een BI-tool op een bewaakte tabel staat, zegt de kaart waarom ([Herkomst in Power BI](#herkomst-in-power-bi)).
 
-Elke pijl is iets wat OneUptime heeft vastgelegd, nooit een gok. Kaarten staan van links naar rechts in de richting waarin data stromen en tonen hun toestand zoals op het diagram van een tabel: rood voor een late tabel, een openstaande melding of een mislukte uitvoering. Een pijl is turkoois waar de traces van een service hem hebben gezien.
+Elke pijl is iets wat OneUptime heeft vastgelegd, nooit een gok. Kaarten staan van links naar rechts in de richting waarin data stromen en tonen hun toestand zoals op het diagram van een tabel: rood voor een late tabel, een openstaande waarschuwing of een mislukte uitvoering. Een pijl is turkoois waar de traces van een service hem hebben gezien.
 
 Zoek naar een tabel, service, pipeline of dashboard om te behouden wat overeenkomt en alles stroomopwaarts en stroomafwaarts ervan. Selecteer een kaart om haar hele herkomst te markeren, te zien waar ze vandaan komt en waar ze naartoe gaat, en haar pagina te openen; **Alleen de herkomst ervan tonen** laat alleen dat op de kaart staan. Met de schakelaars naast de zoekbalk laat u services, pipelines of dashboards weg. **Lijst** toont elke pijl als een regel en is wat een telefoon opent.
 
-Eén kaart tekent maximaal 400 kaarten, de meest recent geziene stromen eerst; heeft uw project er meer, dan zegt de kaart dat. Dezelfde kaart wordt geleverd door `POST /api/data-observability/lineage/map`, voor iedereen die data-assets mag lezen, en hun API-sleutels. Een kaart met meer vertelt hoeveel tabellen ze heeft weggelaten, elk één keer geteld, en kan ergens anders beginnen: kies een database om de stromen van haar tabellen, de dashboards die erop zijn gebouwd en de kaarten die ze verbinden in kaart te brengen, of typ een naam en kies **Hele project doorzoeken** om de stromen in kaart te brengen van elke tabel, pipeline, service, elk dashboard, elke dataset en elke gegevensbron waarvan de naam die bevat, hoe oud ze ook zijn. **Hele kaart tonen** gaat terug. Laat de kaart van de API ergens anders beginnen door `{ "dataStoreId": "<database ID>" }` of `{ "search": "orders" }` te sturen.
+Eén kaart tekent maximaal 400 kaarten, de meest recent geziene stromen eerst; heeft uw project er meer, dan zegt de kaart dat. Dezelfde kaart wordt geleverd door `POST /api/data-observability/lineage/map`, voor iedereen die data-assets mag lezen, en hun API-sleutels. Een kaart met meer vertelt hoeveel tabellen ze heeft weggelaten, elk één keer geteld, en kan ergens anders beginnen: kies een database om de stromen van haar tabellen in kaart te brengen, kies een BI-tool om de dashboards en bronnen ervan in kaart te brengen, of typ een naam en kies **Hele project doorzoeken** om de stromen in kaart te brengen van elke tabel, pipeline, service, elk dashboard, elke dataset en elke gegevensbron waarvan de naam die bevat, hoe oud ze ook zijn. **Hele kaart tonen** gaat terug. Laat de kaart van de API ergens anders beginnen door `{ "dataStoreId": "<database ID>" }`, `{ "dataBiConnectionId": "<BI tool ID>" }` of `{ "search": "orders" }` te sturen.
 
 ## OpenLineage
 
@@ -105,7 +105,7 @@ De echte impact van slechte gegevens is het dashboard dat iemand opent. Voeg ond
 
 Hightouch en Census zijn reverse-ETL-tools: een synchronisatie die een tabel naar een CRM kopieert, hangt van die tabel af zoals een dashboard dat doet, dus ze wordt op dezelfde manier gelezen en genoemd bij de waarschuwingen van de tabel.
 
-Alleen de namen en links van dashboards, de tabellen die ze opvragen en, voor Power BI, wie ze opent en hoe hun vernieuwingen verliepen, worden gelezen: nooit hun gegevens.
+Alleen de namen en links van dashboards, de tabellen die ze opvragen en, voor Power BI, wie ze opent en hoe hun vernieuwingen verliepen, worden gelezen: nooit hun gegevens. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ### Weergaven en vernieuwingen in Power BI
 
@@ -120,7 +120,7 @@ Weergaven, en vernieuwingen op capaciteiten, hebben niets nodig buiten de beheer
 
 ### Waarschuwingen bij mislukte vernieuwingen
 
-Zet **Alert on Failed Refreshes** aan wanneer je een Power BI-tool toevoegt of bewerkt (een nieuwe begint met deze optie aan), en OneUptime houdt voor de tool één monitor bij onder **Monitoren**, genoemd naar de tool. De monitor opent een waarschuwing voor elke dataset waarvan de laatste vernieuwing is mislukt of geannuleerd, met de dataset en de werkruimte in de titel van de waarschuwing, en lost die op zodra een latere vernieuwing is voltooid. Een dataset die later wordt gepubliceerd, wordt bewaakt zodra die gelezen is. Zet je de schakelaar uit of verwijder je de tool, dan wordt de monitor verwijderd; tot dan is het een gewone monitor, met zijn eigenaren, on-callbeleid en onderhoudsvensters.
+Zet **Alert on Failed Refreshes** aan wanneer je een Power BI-tool toevoegt of bewerkt (een nieuwe begint met deze optie aan), en OneUptime houdt voor de tool één monitor bij onder **Monitoren**, genoemd naar de tool. De monitor opent een waarschuwing voor elke dataset waarvan de laatste vernieuwing is mislukt of geannuleerd, met de dataset en de werkruimte in de titel van de waarschuwing, en lost die op zodra een latere vernieuwing is voltooid. Een dataset die later wordt gepubliceerd, wordt bewaakt zodra die gelezen is. Zet je de schakelaar uit of verwijder je de tool, dan wordt de monitor verwijderd; tot dan is het een gewone monitor, met zijn eigenaren, on-callbeleid en onderhoudsvensters. De monitor wordt gemaakt met de machtigingen van wie de tool opslaat, ook via de API, waar een nieuwe tool begint met de schakelaar uit. Kon de monitor niet worden gemaakt, dan zegt de lijst met BI-tools dat nog niemand het hoort, en **Waarschuwing instellen** maakt hem.
 
 Mislukte vernieuwingen gebruiken de pipelinemonitoren niet. Een dataset waarvan de vernieuwing is mislukt, blijft de gegevens van zijn laatste voltooide vernieuwing tonen tot een latere is voltooid, dus de waarschuwing blijft tot dan open, terwijl de waarschuwing van een mislukte uitvoering een uur na de uitvoering verdwijnt. En vernieuwingen worden eens per uur gelezen: een vernieuwing die tot een uur na het einde wordt gelezen, zou vaak buiten het uur vallen waar **Pipeline Run Failed** naar kijkt, een dataset die elk halfuur wordt vernieuwd, zou steeds **Pipeline Is Late** worden, en een vernieuwing die klaar is maar nog niet gelezen, zou eruitzien als **Pipeline Run Unusually Long**.
 
@@ -153,7 +153,7 @@ Een mislukte controle of een te late tabel waarschuwt de eigenaren, maar de pipe
 - Een te late tabel stopt hem ook zodra **Stoppen wanneer een tabel die hij leest te laat is** aanstaat, op de pagina **Circuit breaker** van de pipeline. Het staat voor elke pipeline uit, want een te late tabel kan ook gewoon een rustige dag betekenen.
 - Een controle die niet kon draaien of nog niet heeft gedraaid, en een tabel zonder controles, stoppen niets.
 
-De stap vraagt met een project-API-sleutel die Data Observability mag lezen, en noemt de pipeline als `namespace/name`, met alleen zijn naam of met zijn ID. De circuit breaker leest de tabellen die de pipeline leest uit zijn herkomst. Een verzoek kan ook `tables` noemen, of alleen die, elk als `schema.table`, met alleen zijn naam of met zijn ID; een naam die bij geen tabel past, komt terug in `notFound` en telt nooit als een tabel die slaagde. Alleen de tabellen die de API-sleutel mag lezen, worden beoordeeld.
+De stap vraagt met een project-API-sleutel die Data Observability mag lezen, en noemt de pipeline als `namespace/name`, met alleen zijn naam of met zijn ID. De circuit breaker leest de tabellen die de pipeline leest uit zijn herkomst. Een verzoek kan ook `tables` noemen, of alleen die, elk als `schema.table`, met alleen zijn naam of met zijn ID; een naam die bij geen tabel past, komt terug in `notFound` en telt nooit als een tabel die slaagde. Een tabel die de pipeline voor het laatst meer dan 30 dagen vóór zijn laatste uitvoering las, wordt niet meer beoordeeld; noem ze in `tables` als de pipeline ze nog af en toe leest. Alleen de tabellen die de API-sleutel mag lezen, worden beoordeeld.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
@@ -216,6 +216,8 @@ Wanneer een tabel verouderd raakt, raakt elke tabel die eruit is opgebouwd ook v
 
 - Ze begint als **bevestigd**, zodat niemand twee keer wordt opgeroepen voor één probleem, en herstelt vanzelf zodra haar gegevens herstellen.
 - Haar feed en haar kaart **Gegevens** zeggen welke waarschuwing haar veroorzaakte, en ze sluit zich aan bij de episode van de oorzaak.
+
+Is voor de oorzaak niemand opgeroepen, dan roept de nieuwe waarschuwing op zoals elke andere. Een waarschuwing over een hele database geldt alleen als oorzaak wanneer ze zegt dat de database niet meer wordt gelezen, zoals **Table Health Stopped Reporting** doet.
 
 De kaart **Gegevens** van de oorzaak toont haar **Impact stroomafwaarts**: elke waarschuwing die ze veroorzaakte. De kaart van een tabelwaarschuwing toont ook de services die naar de tabel schrijven, met hun mislukte schrijfacties, en hun deploys en andere wijzigingen in de dag vóór de waarschuwing.
 

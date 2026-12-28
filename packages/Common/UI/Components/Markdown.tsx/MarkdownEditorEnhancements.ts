@@ -646,13 +646,13 @@ export const isSafePreviewHref: (href: string) => boolean = (
 };
 
 /*
- * Removes an image cleanly inside `editable` (called inside editEditableByHand
- * so Ctrl+Z brings the image right back).
+ * Removes an image or video card cleanly inside `editable` (called inside
+ * editEditableByHand so Ctrl+Z brings the media right back).
  */
 export const removeImageInEditable: (
   editable: HTMLElement,
-  image: HTMLImageElement,
-) => boolean = (editable: HTMLElement, image: HTMLImageElement): boolean => {
+  image: HTMLElement,
+) => boolean = (editable: HTMLElement, image: HTMLElement): boolean => {
   if (!editable.contains(image)) {
     return false;
   }

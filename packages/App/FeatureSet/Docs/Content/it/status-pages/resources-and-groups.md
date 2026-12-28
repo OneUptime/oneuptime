@@ -9,6 +9,7 @@ Una risorsa è una riga della vostra pagina di stato: un monitor o un gruppo di 
 - [Aggiungere un monitor](#aggiungere-un-monitor): Mettere un monitor sulla pagina, con il nome che leggono i visitatori.
 - [Gruppi](#gruppi): Dividere la pagina in sezioni e annidarle.
 - [Regole dei monitor](#aggiungere-monitor-automaticamente-con-le-regole-dei-monitor): Lasciare che una regola aggiunga per voi ogni monitor corrispondente.
+- [Regole dei gruppi di monitor](#aggiungere-gruppi-di-monitor-automaticamente-con-le-regole-dei-gruppi-di-monitor): Lasciare che una regola aggiunga per voi ogni gruppo di monitor corrispondente.
 - [Importare gruppi da CSV](#importare-gruppi-da-csv): Costruire una gerarchia profonda in un colpo solo.
 :::
 
@@ -124,7 +125,7 @@ Anche **Nome visualizzato** (`displayName`) e **Descrizione** (`displayDescripti
 
 I gruppi hanno le proprie copie di questi interruttori (vedete sotto), quindi un gruppo può mostrare una percentuale complessiva mentre i monitor al suo interno restano silenziosi, o viceversa.
 
-I colori delle barre del grafico della cronologia si impostano in **Altre impostazioni** nella pagina **Branding**, e quali stati dei monitor contano come «inattivo» in **Conta come inattività**, nella scheda **Cosa mostra la tua pagina di stato** delle **Impostazioni**; entrambi sono descritti in [Branding e domini della pagina di stato](/docs/status-pages/branding-and-domains).
+I colori delle barre del grafico della cronologia si impostano in **Altre impostazioni** nella pagina **Aspetto**, e quali stati dei monitor contano come «inattivo» in **Conta come inattività**, nella scheda **Cosa mostra la tua pagina di stato** delle **Impostazioni**; entrambi sono descritti in [Branding e domini della pagina di stato](/docs/status-pages/branding-and-domains).
 
 Ogni barra è un giorno. Passa il puntatore su una barra o fai clic su di essa (toccala sul telefono, o premi Invio dalla tastiera) per leggere la giornata: il suo tempo di attività, quanto è durato ogni stato, gli incidenti dichiarati quel giorno e la manutenzione programmata che vi si è svolta, ciascuno con un link alla propria pagina. Su una pagina che mostra gli episodi ma non gli incidenti, la giornata elenca invece l'episodio a cui appartiene ciascuno dei suoi incidenti, una sola volta, con un link alla pagina dell'episodio. Un giorno con manutenzione programmata ha una fascia blu in cima alla sua barra e, finché un evento è in corso, ogni risorsa dei suoi monitor mostra «In manutenzione» accanto al nome. La manutenzione non cambia né il colore di una barra né il tempo di attività, che vengono dagli stati del monitor. Un evento con un **Cambia lo stato del monitor in** conta il suo tempo come quello stato: per contare il lavoro pianificato come tempo di attività, dagli uno stato che non sia tra quelli di **Conta come inattività** della pagina. Un evento senza stato esclude il suo tempo dalle barre e dal tempo di attività, come viene escluso il tempo con il monitoraggio disattivato: niente ha controllato il monitor, quindi lo stato in cui è rimasto non dice nulla del lavoro. Un giorno che quel tempo riempie indica **In pausa per manutenzione programmata**, non **Non monitorato**. Vedi [Cosa influenza un evento](/docs/scheduled-maintenance/index#cosa-influenza-un-evento).
 
@@ -241,6 +242,30 @@ La regola viene eseguita subito su ogni monitor già esistente, e l'elenco mostr
 :::
 
 Dopo di che, una regola viene eseguita di nuovo per un monitor ogni volta che ne viene creato uno o cambiano le sue etichette, il suo nome o la sua descrizione. Una regola rimuove solo le risorse che ha aggiunto: disattivarla o eliminarla le toglie dalla pagina, e un monitor aggiunto a mano non viene mai toccato. Un monitor già presente sulla pagina non viene mai aggiunto due volte.
+
+## Aggiungere gruppi di monitor automaticamente con le regole dei gruppi di monitor
+
+Se nel vostro progetto i gruppi di monitor sono attivi, una regola dei gruppi di monitor fa per i gruppi di monitor ciò che una regola dei monitor fa per i monitor: ogni gruppo di monitor corrispondente viene aggiunto, come una sola riga, al gruppo che avete scelto. Le trovate in **Regole → Regole dei gruppi di monitor**, sotto Regole dei monitor nel menu laterale della pagina.
+
+:::steps
+### Aprire Regole dei gruppi di monitor
+
+Aprite la pagina di stato, scegliete **Regole dei gruppi di monitor** nella sezione **Regole** del suo menu laterale e fate clic su **Crea regola dei gruppi di monitor**.
+
+### Indicare a quali gruppi di monitor corrisponde
+
+In **Corrispondenza**, aggiungete almeno una condizione su **Etichette del gruppo di monitor** (corrisponde un gruppo di monitor che ne porta una qualsiasi) o **Nome del gruppo di monitor**. Il nome accetta un'espressione regolare senza distinzione tra maiuscole e minuscole (`^team-.*`) o un carattere jolly `*` (`*checkout*`); `.*` corrisponde a ogni gruppo di monitor.
+
+### Scegliere dove vanno i gruppi di monitor
+
+In **Gruppo**, scegliete **Aggiungi i gruppi di monitor a**, oppure lasciatelo vuoto per aggiungere i gruppi di monitor in cima alla pagina. Il **Nome** della regola viene compilato da qui, per esempio "Aggiungi gruppi di monitor a Sito web". **Altri campi** contiene le stesse opzioni di visualizzazione di una regola dei monitor.
+
+### Salvare la regola dei gruppi di monitor
+
+La regola viene eseguita subito su ogni gruppo di monitor già esistente. Ogni riga che aggiunge prende il nome del suo gruppo di monitor.
+:::
+
+Dopo di che, una regola viene eseguita di nuovo per un gruppo di monitor ogni volta che ne viene creato uno o cambiano le sue etichette o il suo nome. Come per le regole dei monitor, una regola rimuove solo le righe che ha aggiunto, e un gruppo di monitor già presente sulla pagina non viene mai aggiunto due volte. In Terraform, la regola è la risorsa `oneuptime_status_page_monitor_group_rule`, e una riga che ha aggiunto la indica in `status_page_monitor_group_rule_id`.
 
 ## Importare gruppi da CSV
 

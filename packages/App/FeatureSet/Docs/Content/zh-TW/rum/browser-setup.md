@@ -166,7 +166,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 | --- | --- |
 | **允許的來源** | 只接受來自這些來源的請求，每個來源都包含通訊協定和連接埠（如有）。主機可以用一個 `*.` 萬用字元開頭： `https://*.example.com` 涵蓋 `example.com` 的所有子網域，但不包括 `example.com` 本身。 |
 | **每分鐘請求數上限** | 所有使用該金鑰的訪客共用的一個上限：除非你自行設定，否則為每分鐘 6000 個請求。 |
-| **固定的服務名稱** | 對金鑰寫入的所有資料強制使用 `service.name` ，因此副本只能寫入這一個應用程式。 |
+| **固定的服務名稱** | 對金鑰寫入的所有資料強制使用 `service.name` ，因此副本只能寫入這一個應用程式。只有當錄製器的 `appIdentifier` 是此名稱時，才接受工作階段重播和產品分析事件。 |
 | **到期於** | 過了這個日期，金鑰就不再被接受。 |
 | **已啟用** | 關閉它即可立刻停用外洩的金鑰。 |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-用同一個 `resource` 物件來建立它們，這樣它們的日誌和指標也會歸入同一個應用程式。
+用同一個 `resource` 物件來建立它們，這樣它們的日誌和指標也會歸入同一個應用程式。`temporalityPreference` 讓每次匯出只包含自上一次匯出以來測量到的內容，因此每個測量值只傳送一次。
 
 日誌管線只傳送你的程式碼寫入的記錄，所以在每個值得了解的事情發生的地方寫一筆：
 

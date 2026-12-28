@@ -86,8 +86,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **各ジョブは系列に `scrape_endpoint: <endpoint>` というラベルを付けます**。これにより OneUptime は、バッチがどのオブジェクトの完全な一覧なのかを把握します。削除されたオブジェクトがインベントリから消えるのはこの仕組みです。ラベルは出荷時のままにしてください。",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **ボリュームごと・ホストごとのレイテンシーは 3 つのディメンションを残します** (`usec_per_read_op`、`usec_per_write_op`、`usec_per_mirrored_write_op`)。`metric_relabel_configs` のルールが QoS、キュー、SAN、サービス時間の内訳を除外します。この内訳は大きなアレイの系列数を何倍にも増やすためです。アレイ全体の内訳は残ります。",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **`send_batch_max_size` は使いません。** OneUptime は 1 回のスクレイプ全体からインベントリを作り直すため、`batch` プロセッサーがスクレイプを分割することはありません。",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **バッチサイズ上限なし (`max_size: 0`)。** OneUptime は 1 回のスクレイプ全体からインベントリを作り直すため、エクスポーターの `sending_queue.batch` がスクレイプを分割することはありません。",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "これはエージェントが実行する完全な `otel-collector-config.yaml` です。`${env:...}` の値は `.env` ファイルから入ります:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

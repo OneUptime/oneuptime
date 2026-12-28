@@ -936,11 +936,7 @@ export default function SecurityCaseDetailScreen({
           onUndo={confirmUndo}
         />
 
-        <ResponseSection
-          title="Details"
-          iconName="information-circle-outline"
-          testID="case-details-section"
-        >
+        <ResponseSection title="Details" testID="case-details-section">
           <CaseFieldRow
             testID="case-field-status"
             label="Status"
@@ -1038,21 +1034,13 @@ export default function SecurityCaseDetailScreen({
         </ResponseSection>
 
         {isClosed && securityCase.closingNote ? (
-          <ResponseSection
-            title="Closing note"
-            iconName="checkmark-done-outline"
-            testID="case-closing-note"
-          >
+          <ResponseSection title="Closing note" testID="case-closing-note">
             <MarkdownContent content={securityCase.closingNote} />
           </ResponseSection>
         ) : null}
 
         {securityCase.description ? (
-          <ResponseSection
-            title="Description"
-            iconName="document-text-outline"
-            testID="case-description"
-          >
+          <ResponseSection title="Description" testID="case-description">
             <MarkdownContent content={securityCase.description} />
           </ResponseSection>
         ) : null}
@@ -1066,11 +1054,7 @@ export default function SecurityCaseDetailScreen({
           />
         ) : null}
         {timeline.length > 0 ? (
-          <ResponseSection
-            title="Timeline"
-            iconName="pulse-outline"
-            testID="case-timeline"
-          >
+          <ResponseSection title="Timeline" testID="case-timeline">
             <FeedTimeline feed={timeline} maxInitialItems={5} />
           </ResponseSection>
         ) : null}

@@ -3,7 +3,7 @@ import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import yaml from "js-yaml";
-import markdownSlugify from "../../../Server/Types/MarkdownSlugify";
+import markdownSlugify from "../../../Utils/MarkdownSlugify";
 import {
   DEFAULT_VMWARE_INSTALL_METHOD,
   VMWARE_AGENT_COLLECTOR_CONFIG,
@@ -510,7 +510,7 @@ describe.each(METHOD_KEYS)("the %s guide", (method: VMwareInstallMethod) => {
       "docker compose pull",
       "docker compose down",
       "max_query_metrics",
-      "send_batch_size",
+      "min_size",
     ]) {
       expect(steps).not.toContain(advanced);
     }
@@ -1670,9 +1670,26 @@ describe("drift guards against agents/VMwareAgent", () => {
     const unitDefaults: Record<string, string> = {};
     for (const assignment of unitValues("Service", "Environment")) {
       const at: number = assignment.indexOf("=");
-      unitDefaults[assignment.slice(0, at)] = assignment.slice(at + 1);
+      /*
+       * GOMEMLIMIT is no setting but the collector's memory, as the compose
+       * file gives it too (#12618): the test below holds it.
+       */
+      if (assignment.slice(0, at) !== "GOMEMLIMIT") {
+        unitDefaults[assignment.slice(0, at)] = assignment.slice(at + 1);
+      }
     }
     expect(unitDefaults).toEqual(defaults);
+  });
+
+  /*
+   * The memory the compose file gives the collector, without Compose too
+   * (#12618): the Go runtime's soft limit at the memory limiter's limit_mib,
+   * and a hard limit a quarter above it.
+   */
+  test("the unit holds the collector to the memory the compose file gives it", () => {
+    expect(unitValues("Service", "Environment")).toContain("GOMEMLIMIT=512MiB");
+    expect(VMWARE_AGENT_COMPOSE_FILE).toContain("- GOMEMLIMIT=512MiB");
+    expect(unitValues("Service", "MemoryMax")).toEqual(["640M"]);
   });
 
   test("the unit runs the collector unprivileged, sandboxed, and again whenever it stops", () => {
@@ -1718,10 +1735,13 @@ describe("drift guards against agents/VMwareAgent", () => {
     const config: Record<string, any> = yaml.load(
       VMWARE_AGENT_COLLECTOR_CONFIG,
     ) as Record<string, any>;
-    expect(config["processors"]["batch"]["send_batch_size"]).toBe(8192);
-    expect(
-      config["processors"]["batch"]["send_batch_max_size"],
-    ).toBeUndefined();
+    expect(config["processors"]["batch"]).toBeUndefined();
+    expect(config["exporters"]["otlphttp"]["sending_queue"]["batch"]).toEqual({
+      sizer: "items",
+      flush_timeout: "10s",
+      min_size: 8192,
+      max_size: 0,
+    });
     expect(config["receivers"]["vcenter"]["max_query_metrics"]).toBe(256);
     expect(config["processors"]["memory_limiter"]["limit_mib"]).toBe(512);
     expect(config["processors"]["resource"]["attributes"][0]).toEqual({

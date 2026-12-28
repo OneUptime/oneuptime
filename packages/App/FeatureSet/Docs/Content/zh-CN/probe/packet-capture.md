@@ -51,22 +51,24 @@ sequenceDiagram
 | 主机网络 | 让探测器看到主机自己的接口和镜像端口。没有它，探测器只能看到其容器的网络。 |
 | `NET_RAW` 能力 | 让 tcpdump 能够抓包。Docker 默认授予它。Kubernetes 的 Pod Security restricted 标准会去掉它，所以请添加。 |
 
+官方探测器镜像以 root 以外的用户（`65532`）运行，并把 `NET_RAW` 交给 `tcpdump`，因此容器不需要 root。如果 Docker 版本低于 26，请去掉 `no-new-privileges`：它会让 root 以外的任何用户都得不到该能力。
+
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_PACKET_CAPTURE_ENABLED=true \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
     cap_add:
@@ -76,7 +78,7 @@ services:
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_PACKET_CAPTURE_ENABLED=true
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml
@@ -97,7 +99,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
             capabilities:
               add: ["NET_RAW"]
@@ -146,7 +148,7 @@ spec:
 
 ### 检查上限
 
-**更多字段** 包含 **持续时间**、**数据包上限** 和 **文件大小上限 (MB)**。其摘要说明抓包何时停止：`在 1 分钟、100,000 个数据包或 10 MB 中先到者处停止。`
+**更多字段** 包含 **持续时间**、**数据包上限** 和 **文件大小上限 (MB)**。其摘要说明抓包何时停止：“在 1 分钟、100,000 个数据包或 10 MB 中先到者处停止。”
 
 ### 在表单中点击开始抓包
 
@@ -188,10 +190,10 @@ spec:
 
 | 权限 | 允许 | 默认拥有者 |
 | --- | --- | --- |
-| **Start Packet Capture** | 开始抓包以及停止抓包 | 项目所有者、项目管理员 |
-| **Download Packet Capture** | 下载抓包文件 | 项目所有者、项目管理员 |
-| **Delete Packet Capture** | 删除抓包及其文件 | 项目所有者、项目管理员 |
-| **Read Packet Capture** | 查看抓包：何时运行、在哪个探测器上、使用哪个过滤器 | 项目所有者、项目管理员、项目成员、查看者 |
+| **Start Packet Capture** | 开始抓包以及停止抓包 | 项目所有者、项目管理员、网络管理员 |
+| **Download Packet Capture** | 下载抓包文件 | 项目所有者、项目管理员、网络管理员 |
+| **Delete Packet Capture** | 删除抓包及其文件 | 项目所有者、项目管理员、网络管理员 |
+| **Read Packet Capture** | 查看抓包：何时运行、在哪个探测器上、使用哪个过滤器 | 项目所有者、项目管理员、项目成员、查看者、网络管理员、网络成员、网络查看者 |
 
 要给团队 **Start Packet Capture** 或 **Download Packet Capture**，请在 **设置 → 团队** 下打开该团队，并在其 **权限** 页面上添加该权限。请参阅 [权限](/docs/permissions/index)。
 
@@ -209,6 +211,8 @@ spec:
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump 无法打开该接口。请给探测器的容器授予 `NET_RAW` 能力：Docker 使用 `--cap-add NET_RAW`，Docker Compose 使用 `cap_add`，Kubernetes 使用 `securityContext.capabilities.add`。
+
+如果容器已有该能力而抓包仍然失败，说明该能力没有到达探测器：它的镜像早于 18.8 版本，或者 Docker 版本低于 26 时 `no-new-privileges` 阻止了它。请更新镜像并去掉 `no-new-privileges`，或者也以 root 运行容器（Docker 使用 `--user root`，Docker Compose 使用 `user: root`，Kubernetes 使用 `securityContext.runAsUser: 0`）。
 :::
 
 :::details "The interface does not exist on the probe"

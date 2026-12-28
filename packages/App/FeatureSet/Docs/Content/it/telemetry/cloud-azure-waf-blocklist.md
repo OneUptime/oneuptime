@@ -12,13 +12,13 @@ La blocklist del tuo progetto può essere applicata nelle policy di Azure WAF de
 
 ```mermaid title="Da un blocco ad Azure WAF"
 flowchart TB
-    Block["Un blocco nella blocklist"] --> Pass["Il passaggio di OneUptime,<br/>ogni minuto"]
+    Block["Un blocco nella blocklist"] --> Pass["Il passaggio di OneUptime,<br/>quando un blocco cambia"]
     Pass --> Rules["Le regole personalizzate<br/>di OneUptime<br/>nella policy WAF"]
     Rules --> Requests["Le richieste<br/>dall'indirizzo<br/>vengono bloccate"]
     Pass -->|rilegge la policy| Enforced["Applicato su:<br/>Azure WAF (prod-waf)"]
 ```
 
-OneUptime mantiene regole personalizzate proprie in ogni policy WAF che scegli, e vi inserisce gli indirizzi bloccati dalla blocklist. Ogni minuto scrive una volta la policy con ciò che contiene la blocklist, poi la rilegge. Nella pagina **Blocklist**, la colonna **Applicato su** di un blocco nomina Azure WAF (prod-waf) solo quando la policy contiene il blocco e Azure ha applicato la modifica; fino ad allora il blocco non è applicato.
+OneUptime mantiene regole personalizzate proprie in ogni policy WAF che scegli, e vi inserisce gli indirizzi bloccati dalla blocklist. Entro un minuto dalla creazione, dalla revoca o dalla modifica di un blocco, OneUptime scrive una volta la policy con ciò che contiene la blocklist, poi la rilegge. Rilegge inoltre la policy ogni pochi minuti, così un blocco che ne viene tolto in Azure vi viene rimesso. Nella pagina **Blocklist**, la colonna **Applicato su** di un blocco nomina Azure WAF (prod-waf) solo quando la policy contiene il blocco e Azure ha applicato la modifica; fino ad allora il blocco non è applicato.
 
 ## Prima di iniziare
 

@@ -29,11 +29,11 @@
 
 ### 新增步驟
 
-在 **開始編寫運行手冊** 下選擇第一個步驟的類型；在最後一個步驟下方， **再新增一個步驟** 提供同樣的七種類型。每個步驟開啟時會帶有 **標題** 和該類型所需的設定；其餘內容，例如 **描述** 和逾時，都摺疊在 **更多欄位** 下。Runbook 有了一個步驟後，卡片頂端的 **新增步驟** 會新增一個 Manual 步驟。
+在 **開始編寫運行手冊** 下選擇第一個步驟的類型。Runbook 有了一個步驟後，最後一個步驟下方的 **新增步驟** 會開啟同樣的七種類型，並說明每種類型的作用：選擇一種即可將它新增到末尾。每個步驟開啟時會帶有 **標題** 和該類型所需的設定；其餘內容，例如 **描述** 和逾時，都摺疊在 **更多欄位** 下。
 
 ### 調整步驟順序
 
-步驟會 **依序** 執行。要調整順序，請拖曳步驟標題左側的把手；使用鍵盤時，將焦點移到把手上，按空白鍵，用方向鍵移動步驟，再按一次空白鍵。
+步驟會 **依序** 執行。要調整順序，請使用步驟標題上的 **上移** 和 **下移** 按鈕，或拖曳步驟標題左側的把手；使用鍵盤時，將焦點移到把手上，按空白鍵，用方向鍵移動步驟，再按一次空白鍵。
 
 ### 儲存步驟
 
@@ -74,7 +74,7 @@
 
 ### JavaScript
 
-一段在 `isolated-vm` 沙箱中執行的 JavaScript，執行於 [Runbook 代理程式](/docs/runbooks/agents) 上，而不是 OneUptime Worker 上：在您的某個 Runner 上，或在步驟未選擇 Runner 時，在 [全域 Runner](/docs/runbooks/agents#全域-runner) 上。
+一段在 Runner 自己的 JavaScript 沙箱中執行的 JavaScript，執行於 [Runbook 代理程式](/docs/runbooks/agents) 上，而不是 OneUptime Worker 上：在您的某個 Runner 上，或在步驟未選擇 Runner 時，在 [全域 Runner](/docs/runbooks/agents#全域-runner) 上。
 
 | 欄位 | 作用 | 預設值 |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ return { durationMs: Date.now() - start };
 當許多步驟呼叫由你自己的 CA 簽發的服務時，把它的憑證存放在一個 [Runbook 變數](/docs/runbooks/variables) 中，並在 **CA 憑證** 中只寫 `{{global.variables.INTERNAL_CA}}`。步驟每次執行都會讀取該變數，因此 CA 更換時，你只需修改一次變數。一般變數就夠了，因為憑證不是機密；機密變數也可以，並會在步驟記錄的內容中隱藏。不存在的變數，或不包含憑證的變數，會在傳送任何內容之前讓步驟失敗，錯誤會指出該變數。在 **允許自簽憑證** 開啟期間，步驟不會讀取該變數。
 
 > [!TIP]
-> 若要改為在所有請求中一次信任你自己的 CA（包括監測器），自行託管的安裝會在其容器上設定 `NODE_EXTRA_CA_CERTS`。
+> 若要改為一次讓每個請求（包括監測器）都信任你自己的 CA，自行託管的安裝可在 Docker Compose 上設定 `TRUSTED_CA_CERTIFICATES_FILE`，或在 Kubernetes 上設定 `ssl.trustedCaBundle`。請參閱 [信任你自己的憑證授權單位](/docs/self-hosted/private-network-access#信任你自己的憑證授權單位)。
 
 透過 API 和 Terraform，開關是步驟設定中的 `allowSelfSignedCertificates`，取值 `true` 或 `false`；CA 憑證是其中的 `caCertificate`：文字形式的 PEM，或單獨的一個變數參照。當 `caCertificate` 兩者都不是或包含私密金鑰時，儲存會被拒絕。
 
@@ -144,7 +144,7 @@ config = {
 | **執行逾時** | Runner 在以 `SIGKILL` 終止指令碼之前允許它執行的時間。若步驟確實需要幾分鐘，請調高此值。 | 30 秒 |
 | **領取逾時** | Worker 等待 Runner 認領工作的時間。 | 2 分鐘 |
 
-指令碼在 Runner 的容器中執行，可使用映像檔內附的工具，例如 `curl`、`wget` 和 `ssh` 用戶端，並擁有其所在主機的網路存取權。例如，檢查只有您的網路才能連到的服務：
+指令碼在 Runner 的容器中執行，並擁有其所在主機的網路存取權。例如，檢查只有您的網路才能連到的服務：
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+步驟以映像檔的使用者 `node`（UID 1000）執行，其主目錄是 `/home/node`：請把步驟使用的金鑰和 kubeconfig 掛載到 `/home/node/.ssh` 和 `/home/node/.kube`，並讓該使用者可以讀取。映像檔內附 Debian 的基本命令，以及 `bash`、`bzip2`、`curl`、`git`、`kubectl`、`node`、`npm`、`npx`、`openssl`、`pgrep`、`pkill`、`ps`、`scp`、`sftp`、`ssh`、`ssh-keygen`、`ssh-keyscan`、`top`、`unzip`、`wget` 和 `xz`。
 
 如果執行到達此步驟時所選的 Runner 離線，步驟會等待至 **claim timeout** （預設 2 分鐘），然後因逾時而失敗。在依賴 Bash 步驟之前，請在 **運行手冊 → Runner** 下新增一個代理程式。
 
@@ -220,6 +222,8 @@ kubectl rollout status deployment/checkout-api --namespace checkout --timeout=12
 | **包含觸發器脈絡** | 開啟後，AI 會看到啟動這次執行的內容：關聯的事件、警示或維護事件（描述、嚴重性、目前狀態、受影響的監測器、根本原因、狀態時間軸和公開備註），或手動執行 Runbook 的人。 |
 
 若要讓人始終參與其中，請在 AI 步驟之後的那個步驟上開啟 **需要核准** ：AI 進行分析，人員閱讀回答，修復步驟只有在人員核准後才會執行。
+
+當專案啟用了 [外部 MCP 伺服器](/docs/ai/external-mcp-servers) 時，AI 步驟可以在執行期間列出並呼叫其中的唯讀工具——包括伺服器標記為唯讀的工具，以及專案管理員標記為唯讀的工具。可能變更內容的工具絕不會在 AI 步驟中被呼叫，因為這裡沒有逐次呼叫的核准卡片；請將變更放在後續開啟 **需要核准** 的步驟中，或在詢問 AI 中核准。
 
 **AI 永遠看不到的內容。** AI 步驟的回答會作為步驟輸出儲存在執行中，而任何有 Runbook 讀取權限的人都能讀取執行，這比能看到事件的對象更廣。因此，觸發內容不包含 **私人內部備註** 和 **Slack 與 Microsoft Teams 的頻道訊息** 。前面步驟的輸出會被掃描是否含有機密資訊（權杖、金鑰、憑證），這些內容在傳送給模型之前會被遮蔽。內嵌圖片和很長的編碼資料（例如貼到事件描述中的螢幕擷取畫面）也會被省略，並以一段簡短說明取代。
 

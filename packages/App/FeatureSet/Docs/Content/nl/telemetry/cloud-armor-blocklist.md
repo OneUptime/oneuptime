@@ -12,13 +12,13 @@ De blokkeerlijst van je project kan worden toegepast in het beveiligingsbeleid v
 
 ```mermaid title="Van een blokkering naar Cloud Armor"
 flowchart TB
-    Block["Een blokkering op<br/>de blokkeerlijst"] --> Pass["Ronde van OneUptime,<br/>elke minuut"]
+    Block["Een blokkering op<br/>de blokkeerlijst"] --> Pass["Ronde van OneUptime,<br/>als een blokkering wijzigt"]
     Pass --> Rules["Regels van OneUptime,<br/>of zijn adresgroepen"]
     Rules --> Requests["Aanvragen van het adres<br/>worden geweigerd"]
     Pass -->|leest het beleid terug| Enforced["Toegepast bij:<br/>Cloud Armor (prod-lb)"]
 ```
 
-OneUptime houdt eigen regels bij in elk beveiligingsbeleid dat je kiest, en zet daarin de adressen die de blokkeerlijst blokkeert. Elke minuut wijzigt het wat er is veranderd, één regel tegelijk, en daarna leest het het beleid terug. Op de pagina **Blokkeerlijst** noemt **Toegepast bij** van een blokkering pas Cloud Armor (prod-lb) zodra het beleid de blokkering bevat; tot dan wordt ze niet toegepast.
+OneUptime houdt eigen regels bij in elk beveiligingsbeleid dat je kiest, en zet daarin de adressen die de blokkeerlijst blokkeert. Binnen een minuut nadat een blokkering is gemaakt, opgeheven of gewijzigd, wijzigt het wat er is veranderd, één regel tegelijk, en daarna leest het het beleid terug. Daarnaast leest het het beleid om de paar minuten terug, zodat een blokkering die er in Google Cloud uit is gehaald, wordt teruggezet. Op de pagina **Blokkeerlijst** noemt **Toegepast bij** van een blokkering pas Cloud Armor (prod-lb) zodra het beleid de blokkering bevat; tot dan wordt ze niet toegepast.
 
 ## Voordat je begint
 

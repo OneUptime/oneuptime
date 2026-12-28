@@ -22,13 +22,14 @@ flowchart TB
 
 - **En hændelseshub i hver region.** En diagnosticeringsindstilling sender kun til en hændelseshub i sin ressources egen region, så kommandoen opretter et Event Hubs-navnerum i hver region, dine ressourcer ligger i, alle i én ressourcegruppe, og retter hver ressources diagnosticeringsindstilling mod hændelseshubben i dens region.
 - **OneUptime læser dem.** Azure Monitor sender kun til en hændelseshub, en lagerkonto eller et Log Analytics-arbejdsområde, aldrig til en adresse hos dig: en hændelseshub, som OneUptime læser, er den vej, hvor du ikke skal køre noget. OneUptime logger ind som forbindelsens egen app, der må læse de hændelseshubs og intet andet.
-- **Læsningerne overlader streamede metrikker til streamen.** Mens streamen leverer en ressourcetypes nøglemetrikker i en region, holder forbindelsens læsninger op med at skrive dem, den bærer, så intet datapunkt tælles to gange, og bliver ved med at skrive [dem, den ikke kan bære](#hvad-der-ankommer). Læsningerne bliver ved med at finde ressourcer, deres tilstand og deres ændringer, og tager metrikkerne tilbage efter 15 minutter uden en hændelse.
-- **Intet går tabt, mens OneUptime ikke kan læse.** Hændelser venter i hændelseshubbene, indtil OneUptime læser dem, så længe hændelseshubbene gemmer dem, og OneUptime husker, hvor langt det har læst hver partition, så det fortsætter, hvor det slap.
+- **Læsningerne overlader streamede metrikker til streamen.** Mens streamen leverer en ressourcetypes nøglemetrikker i en region, holder forbindelsens læsninger op med at skrive dem, den bærer, så intet datapunkt tælles to gange, og bliver ved med at skrive [dem, den ikke kan bære](#hvad-der-ankommer). Læsningerne bliver ved med at finde ressourcer, deres tilstand og deres ændringer, og tager metrikkerne tilbage efter 15 minutter uden en hændelse, eller mens en regions hændelser har ventet i dens hændelseshub i 15 minutter eller mere.
+- **Hændelser venter, mens OneUptime ikke kan læse.** OneUptime husker, hvor langt det har læst hver partition, så det fortsætter, hvor det slap. De hændelseshubs, som kommandoen laver, gemmer deres hændelser i 24 timer. Forbindelsen siger, når den er bagud, og projektets ejere får en e-mail, før noget går tabt.
+- **Hver region får sin tur.** OneUptime læser op til fire regioner ad gangen og læser videre uden at vente på næste minut, så længe der er mere. En hændelseshub giver omkring 2 MB i sekundet for hver gennemløbsenhed i sit navnerum, dobbelt så meget som den tager imod.
 
 ## Før du begynder
 
 - **Et forbundet Azure-abonnement.** Forbind det først under **Cloud → Forbind**: se [Forbind en cloudkonto](/docs/telemetry/cloud-accounts).
-- **En Projektejer eller Projektadministrator.** Kun de kan slå læsning til og stoppe streaming.
+- **En Projektejer, Projektadministrator eller Cloudadministrator.** Kun de kan slå læsning til og stoppe streaming.
 - **Azure Cloud Shell**, logget ind som **Owner** af abonnementerne eller som **Contributor**, der også er **User Access Administrator**: kommandoen opretter en ressourcegruppe og en rolletildeling og ændrer diagnosticeringsindstillinger.
 - **Til Microsoft Entra ID's logge, en Security Administrator** i lejeren, der også er **Owner** eller **Contributor** af den ressourcegruppe, kommandoen opretter: kun de må sende lejerens logge til en hændelseshub.
 - **En vej ud til Azure, på en selvhostet OneUptime.** OneUptime læser hvert navnerum på `<namespace>.servicebus.windows.net` på port 9093, og navnerummene tager imod forbindelser fra internettet.
@@ -108,7 +109,7 @@ Ressourcegruppen hedder `oneuptime-stream-` efterfulgt af de første 8 tegn i fo
 | --- | --- |
 | En ressourcegruppe, `oneuptime-stream-<suffix>`, i det første abonnement | Rummer hændelseshubbene, mærket med forbindelsens id som `oneuptime-connection` |
 | Et Event Hubs-navnerum i hver region, `oneuptime-<suffix>-<region>`, på Standard-niveauet med 1 gennemløbsenhed | Tager imod det, diagnosticeringsindstillingerne i dets region sender |
-| En hændelseshub i hvert, `oneuptime`, med 2 partitioner | Gemmer hændelserne, indtil OneUptime læser dem |
+| En hændelseshub i hvert, `oneuptime`, med 2 partitioner | Gemmer hændelserne i 24 timer, så OneUptime kan læse dem |
 | Rollen **Azure Event Hubs Data Receiver** for forbindelsens app, kun på ressourcegruppen | Lader appen læse hændelseshubbene og intet andet |
 | En diagnosticeringsindstilling på hver ressource, `OneUptime-<suffix>` | Sender ressourcens metrikker, logge eller begge dele til hændelseshubben i dens region |
 | Med logge en diagnosticeringsindstilling på hver af en lagerkontos blob-, fil-, kø- og tabeltjenester, `OneUptime-<suffix>` | Sender tjenesternes logge til hændelseshubben i kontoens region |
@@ -171,7 +172,7 @@ Opret med Terraform eller portalen det, kommandoen opretter, med disse navne:
 | --- | --- |
 | Ressourcegruppe | `oneuptime-stream-<suffix>`, i det abonnement, OneUptime læser hændelseshubbene i |
 | Event Hubs-navnerum | `oneuptime-<suffix>-<region>`, ét i hver region med en ressource, der skal streames |
-| Hændelseshub | `oneuptime`, i hvert navnerum |
+| Hændelseshub | `oneuptime`, i hvert navnerum, med en opbevaringstid på 24 timer eller mere: Azures egen standard er 1 time |
 | Diagnosticeringsindstilling | `OneUptime-<suffix>` på hver ressource, til hændelseshubben i dens region, med navnerummets regel `RootManageSharedAccessKey` |
 | Rolle | **Azure Event Hubs Data Receiver** for forbindelsens app, på ressourcegruppen |
 
@@ -185,6 +186,14 @@ Tjek, at kommandoen er færdig, og at den har sagt, at en regions hændelseshub 
 
 :::details Forbindelsen siger Stream fejler
 Dialogen og rækkens værktøjstip siger hvorfor. Når appen ikke må læse hændelseshubbene, skal du køre kommandoen igen: den giver appen dens rolle igen. Når OneUptime ikke kunne nå dem, skal du tjekke, at navnerummene tager imod forbindelser fra internettet, og at en selvhostet OneUptime må nå port 9093.
+:::
+
+:::details Forbindelsen siger Stream er bagud eller Hændelser gik tabt
+**Stream er bagud** betyder, at hændelser fra en region har ventet i dens hændelseshub i 10 minutter eller mere, og **Hændelser gik tabt**, at hændelseshubben slap nogle, før OneUptime læste dem. Rækkens værktøjstip nævner regionerne. Efter en tid, hvor det ikke kunne læse, indhenter OneUptime det selv. Når en region bliver ved med at være bagud, så stream færre logge, for eksempel en travl lagerkontos, eller giv dens navnerum en gennemløbsenhed mere, så den kan læses hurtigere. For at få mere tid kan du lade hændelseshubben gemme sine hændelser længere, op til 7 dage. En, som en ældre kommando har lavet, gemmer dem kun i en time.
+
+```bash
+az eventhubs eventhub update --resource-group oneuptime-stream-6f1c3a2e --namespace-name oneuptime-6f1c3a2e-eastus --name oneuptime --cleanup-policy Delete --retention-time 168
+```
 :::
 
 :::details Kommandoen udelod ressourcer

@@ -5,7 +5,7 @@
 :::cards
 - [設定連線](#設定連線): 一個 IAM 政策、一個存取金鑰，以及連線的表單。
 - [匯入的內容](#匯入的內容): 每個發現結果如何成為一個安全性事件。
-- [輪詢的運作方式](#輪詢的運作方式): 每次輪詢讀取的時間窗，以及它為何與上一個時間窗重疊 30 分鐘。
+- [輪詢的運作方式](#輪詢的運作方式): 每次輪詢讀取的時間窗，以及它為何與上一個時間窗重疊 10 分鐘。
 - [疑難排解](#疑難排解): 每個錯誤的含義，以及需要更改什麼。
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **建立時間就是游標。** 發現結果按 `CreatedAt` 列出，從不按 `FirstObservedAt` 列出。GuardDuty 在觀察到足夠的活動後才建立發現結果，控制檢查則在 Security Hub 首次檢查資源時建立，可能是活動開始後幾小時甚至幾天。基於觀察時間的游標會把它們跳過。
 - **第一次輪詢會回溯 24 小時**，所以新連線會立刻顯示最近的發現結果。
-- **之後的每次輪詢都從儲存的游標之前 30 分鐘開始。** `CreatedAt` 由發現問題的服務設定，而發現結果到達 Security Hub 的時間更晚：GuardDuty 在五分鐘內傳送新的發現結果，透過 EventBridge 傳遞失敗時最多會重試 24 小時。重疊部分會在下一次輪詢中讀取這類發現結果。在其 `CreatedAt` 之後超過 30 分鐘才到達的發現結果可能會落在游標後面：匯入它的時間範圍即可找回。
+- **之後的每次輪詢都從儲存的游標之前 10 分鐘開始。** `CreatedAt` 由發現問題的服務設定，而發現結果到達 Security Hub 的時間更晚：GuardDuty 在五分鐘內傳送新的發現結果，透過 EventBridge 傳遞失敗時最多會重試 24 小時。重疊部分會在下一次輪詢中讀取這類發現結果。每小時會有一次輪詢重新讀取游標之前的 3 小時，它的 **Read late records** 檢查會說明找到了什麼，因此最多晚 2 小時才到達 Security Hub 的發現結果都會在大約 1 小時內讀取。在其 `CreatedAt` 之後超過 2 小時才到達的發現結果可能會落在游標後面：匯入它的時間範圍即可找回。
 - **一次輪詢最多讀取游標之後 24 小時。** 游標落後的連線會透過一連串 24 小時的時間窗追趕，此時它的 **健康狀況** 顯示為 **正在趕上進度**。
 - **重複項按發現結果的 `Id` 去除重複**，範圍是整個專案，所以重疊部分、重試的時間窗和匯入都不會把同一個發現結果儲存兩次。
 
@@ -125,9 +125,9 @@ POST https://securityhub.{region}.amazonaws.com/findings
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-發現結果從最早的開始讀取，所以 OneUptime 會把游標移到它讀取的最後一個發現結果的建立時間，下一次輪詢就從那裡開始，不帶 30 分鐘的重疊，時間窗長度不變。繁忙的帳戶每次輪詢追趕大約 2,000 個發現結果，而不是重複讀取同樣的內容。當游標越過那個點 30 分鐘之後，重疊會恢復。
+發現結果從最早的開始讀取，所以 OneUptime 會把游標移到它讀取的最後一個發現結果的建立時間，下一次輪詢就從那裡開始，不帶 10 分鐘的重疊，時間窗長度不變。繁忙的帳戶每次輪詢追趕大約 2,000 個發現結果，而不是重複讀取同樣的內容。當游標越過那個點 10 分鐘之後，重疊會恢復。
 
-當一次執行完全無法越過儲存的游標時，例如僅 30 分鐘的重疊部分就包含超過 2,000 個發現結果，OneUptime 會改為縮短時間窗：
+當一次執行完全無法越過儲存的游標時，例如僅 10 分鐘的重疊部分就包含超過 2,000 個發現結果，OneUptime 會改為縮短時間窗：
 
 1. **縮小。** 下一次輪詢從同一個起點讀取長度減半的時間窗，並不斷減半，直到某個時間窗能被完整讀取，最短為一分鐘。執行的警告會說明這一點：`This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **恢復。** 一個時間窗被完整讀取後，下一個時間窗的長度會再次加倍，最長為 24 小時。
@@ -182,9 +182,9 @@ AWS 拒絕了請求。訊息會引用 AWS 的錯誤代碼，如果 AWS 沒有傳
 - `HTTP 400`：Security Hub 拒絕了查詢，而查詢是由 OneUptime 建置的，與你的設定無關。請把訊息傳送給 OneUptime 支援團隊。
 :::
 
-:::details Last Error 顯示 `returned`、`timed out` 或 `Could not reach data source`
+:::details Last Error 顯示 `returned` 或 `did not complete`
 - `returned a non-JSON body` 或 `returned an unrecognized response shape`：回應的不是 Security Hub，而是其他東西，例如代理的登入頁面或會改寫回應的閘道器。這會被報告出來，而不是當作空時間窗處理，所以游標永遠不會越過沒人讀過的發現結果。
-- `timed out after 60 seconds with no response`，或 `failed: Could not reach data source`：請求沒有得到回應。Security Hub 的端點是公開的，所以請檢查 OneUptime 應用程式和工作程序與 `securityhub.<region>.amazonaws.com` 之間的 DNS、防火牆和代理。
+- `did not complete`：請求沒有得到回應：逾時、無法解析的名稱、OneUptime 不信任的證書，或者被拒絕的位址。Security Hub 的端點是公開的，所以請檢查 OneUptime 應用程式和工作程序與 `securityhub.<region>.amazonaws.com` 之間的 DNS、防火牆和代理。
 :::
 
 :::details Last Polled 為 Never 且 Last Error 為空
@@ -201,7 +201,7 @@ AWS 拒絕了請求。訊息會引用 AWS 的錯誤代碼，如果 AWS 沒有傳
 :::
 
 :::details Security Hub 控制台中的某個發現結果始終沒有到達
-比較它的 `CreatedAt` 和 `ProcessedAt`（Security Hub 收到它的時間）。在其 `CreatedAt` 之後超過 30 分鐘才到達的發現結果可能會落在游標後面：請用 **匯入此時間範圍** 匯入它的 `CreatedAt`。
+比較它的 `CreatedAt` 和 `ProcessedAt`（Security Hub 收到它的時間）。在其 `CreatedAt` 之後超過 2 小時才到達的發現結果可能會落在游標後面：請用 **匯入此時間範圍** 匯入它的 `CreatedAt`。
 :::
 
 ## 你會得到什麼

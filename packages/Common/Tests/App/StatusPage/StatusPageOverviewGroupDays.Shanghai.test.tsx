@@ -319,12 +319,12 @@ function serverDays(data: {
  * ---------------------------------------------------------------------------
  */
 
-let mockRespondToPost: () => HTTPResponse<JSONObject> =
+let mockRespondToRead: () => HTTPResponse<JSONObject> =
   (): HTTPResponse<JSONObject> => {
-    throw new Error("mockRespondToPost was not set by the test");
+    throw new Error("mockRespondToRead was not set by the test");
   };
 
-const mockPosts: Array<{ data?: JSONObject }> = [];
+const mockReads: Array<{ params?: JSONObject; data?: JSONObject }> = [];
 
 jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/User", () => {
   return {
@@ -344,9 +344,9 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: (request: { data?: JSONObject }) => {
-        mockPosts.push(request);
-        return Promise.resolve(mockRespondToPost());
+      get: (request: { params?: JSONObject; data?: JSONObject }) => {
+        mockReads.push(request);
+        return Promise.resolve(mockRespondToRead());
       },
       getDefaultHeaders: () => {
         return {};
@@ -597,7 +597,7 @@ function overviewPayload(data: {
 }
 
 function serve(data: { historyTimezone: string | null }): void {
-  mockRespondToPost = (): HTTPResponse<JSONObject> => {
+  mockRespondToRead = (): HTTPResponse<JSONObject> => {
     return new HTTPResponse<JSONObject>(200, overviewPayload(data), {});
   };
 }
@@ -671,7 +671,7 @@ describe("Status page overview in Shanghai - a monitor group's days (issue #6697
 
   beforeEach(() => {
     localStorage.clear();
-    mockPosts.length = 0;
+    mockReads.length = 0;
     StatusPageUtil.setStatusPageId(new ObjectID(STATUS_PAGE_ID));
     window.history.replaceState({}, "", "/");
     Navigation.navigate = (): void => {};
@@ -693,8 +693,17 @@ describe("Status page overview in Shanghai - a monitor group's days (issue #6697
 
     await renderOverview();
 
-    expect(mockPosts).toHaveLength(1);
-    expect(mockPosts[0]!.data).toEqual({ timezone: "Asia/Shanghai" });
+    /*
+     * In the address of a GET (#12391), so a cache in front of OneUptime
+     * keeps one copy of the page for each zone, and no body; without the
+     * timeline rows, which the page draws nothing from (#12393).
+     */
+    expect(mockReads).toHaveLength(1);
+    expect(mockReads[0]!.params).toEqual({
+      timezone: "Asia/Shanghai",
+      monitorStatusTimelines: "false",
+    });
+    expect(mockReads[0]!.data).toBeUndefined();
   });
 
   describe("with the history cut in Shanghai", () => {

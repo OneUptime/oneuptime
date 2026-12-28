@@ -1,27 +1,27 @@
-# Supply Chain Security
+# Segurança da cadeia de suprimentos
 
-Check what you install before it runs: every OneUptime release signs its images and its Helm chart, and publishes what each image contains and the vulnerabilities known in it. Check them on a machine that reaches the internet, before anything crosses into an air-gapped network.
+Verifique o que você instala antes que rode: cada versão do OneUptime assina as imagens e o chart do Helm dela, e publica o que cada imagem contém e as vulnerabilidades conhecidas nela. Verifique-os numa máquina que alcance a internet, antes que qualquer coisa entre numa rede isolada.
 
 :::cards
-- [Image signatures](#verify-an-images-signature): Sigstore cosign, tied to OneUptime's release workflow.
-- [Chart signature](#verify-the-charts-signature): OneUptime's key, checked with `helm verify`.
-- [SBOMs and provenance](#read-an-images-sbom-and-provenance): What each image contains, and how it was built.
-- [Vulnerability reports](#vulnerability-reports): What was known in each image on the day it shipped.
+- [Assinaturas das imagens](#verificar-a-assinatura-de-uma-imagem): O cosign do Sigstore, vinculado ao workflow de publicação do OneUptime.
+- [Assinatura do chart](#verificar-a-assinatura-do-chart): A chave do OneUptime, verificada com `helm verify`.
+- [SBOMs e procedência](#ler-o-sbom-e-a-procedência-de-uma-imagem): O que cada imagem contém, e como ela foi construída.
+- [Relatórios de vulnerabilidades](#relatórios-de-vulnerabilidades): O que se conhecia em cada imagem no dia em que ela foi lançada.
 :::
 
-## What each release publishes
+## O que cada versão publica
 
-| What | Where | How to check it |
+| O quê | Onde | Como verificar |
 | --- | --- | --- |
-| A signature for every image, community and Enterprise Edition, on Docker Hub and the GitHub Container Registry | Beside each image in the registry | `cosign verify` |
-| The Helm chart, signed with OneUptime's key | The chart repository, with its `.prov` file | `helm verify` |
-| An SPDX SBOM and SLSA provenance attestation on each image | Inside each image's manifest in the registry | `docker buildx imagetools inspect` |
-| A CycloneDX SBOM for each image and architecture | The release on [GitHub](https://github.com/OneUptime/oneuptime/releases) | Read it, or load it into a tool such as Dependency-Track |
-| A Grype vulnerability report for each of those SBOMs, and a summary by severity | The release on GitHub | Read it |
+| Uma assinatura para cada imagem, da Community Edition e da Enterprise Edition, no Docker Hub e no GitHub Container Registry | Ao lado de cada imagem no registry | `cosign verify` |
+| O chart do Helm, assinado com a chave do OneUptime | O repositório de charts, com o arquivo `.prov` dele | `helm verify` |
+| Um SBOM SPDX e uma atestação de procedência SLSA em cada imagem | Dentro do manifesto de cada imagem no registry | `docker buildx imagetools inspect` |
+| Um SBOM CycloneDX para cada imagem e arquitetura | A versão no [GitHub](https://github.com/OneUptime/oneuptime/releases) | Leia-o, ou carregue-o numa ferramenta como o Dependency-Track |
+| Um relatório de vulnerabilidades do Grype para cada um desses SBOMs, e um resumo por gravidade | A versão no GitHub | Leia-o |
 
-## Verify an image's signature
+## Verificar a assinatura de uma imagem
 
-Each image is signed with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), keyless: the signing certificate names OneUptime's release workflow, which GitHub vouches for, and the signature is recorded in Sigstore's public transparency log. There is no key to download.
+Cada imagem é assinada com o [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), sem chave: o certificado de assinatura nomeia o workflow de publicação do OneUptime, que o GitHub atesta, e a assinatura fica registrada no log público de transparência do Sigstore. Não há nenhuma chave para baixar.
 
 ```bash
 cosign verify docker.io/oneuptime/app:14.0.102 \
@@ -29,66 +29,66 @@ cosign verify docker.io/oneuptime/app:14.0.102 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-It prints the verified signature and exits with `0`; any other image, or one changed after it was signed, fails. The same command checks `ghcr.io/oneuptime/app`, the Enterprise Edition's `enterprise-14.0.102` tags and every other image. The image of each platform is signed as well as the multi-platform index, so an image saved for one platform, as `air-gap.sh save` saves them, verifies by its digest too.
+Ele imprime a assinatura verificada e sai com `0`; qualquer outra imagem, ou uma alterada depois de assinada, falha. O mesmo comando verifica `ghcr.io/oneuptime/app`, as tags `enterprise-14.0.102` da Enterprise Edition e todas as outras imagens. A imagem de cada plataforma é assinada, além do índice multiplataforma, então uma imagem salva para uma só plataforma, como o `air-gap.sh save` as salva, também é verificada pelo digest dela.
 
-## Verify the chart's signature
+## Verificar a assinatura do chart
 
-Every release signs the chart with OneUptime's key, whose fingerprint is `83F2 C1DD F58A 0524 64C4 A172 9D87 E494 AC01 6697`.
+Toda versão assina o chart com a chave do OneUptime, cuja impressão digital é `83F2 C1DD F58A 0524 64C4 A172 9D87 E494 AC01 6697`.
 
 :::steps
-### Import the key
+### Importar a chave
 
 ```bash
 curl -fsSL https://keybase.io/oneuptime/pgp_keys.asc | gpg --import
 gpg --export > oneuptime-keyring.gpg
 ```
 
-Check that `gpg --list-keys` shows the fingerprint above.
+Verifique se `gpg --list-keys` mostra a impressão digital acima.
 
-### Verify the chart
+### Verificar o chart
 
-`air-gap.sh save` keeps the chart and its `.prov` file side by side in the bundle's `chart` folder:
+O `air-gap.sh save` guarda o chart e o arquivo `.prov` dele lado a lado na pasta `chart` do pacote:
 
 ```bash
 helm verify oneuptime-14.0.102.tgz --keyring oneuptime-keyring.gpg
 ```
 
-It prints the signing key and the chart's hash, and fails if the chart was changed.
+Ele imprime a chave de assinatura e o hash do chart, e falha se o chart foi alterado.
 :::
 
-## Read an image's SBOM and provenance
+## Ler o SBOM e a procedência de uma imagem
 
-Each image carries an SPDX SBOM and a SLSA provenance attestation, written when it was built:
+Cada imagem traz um SBOM SPDX e uma atestação de procedência SLSA, gravados quando ela foi construída:
 
 ```bash
 docker buildx imagetools inspect docker.io/oneuptime/app:14.0.102 --format '{{ json .SBOM }}'
 docker buildx imagetools inspect docker.io/oneuptime/app:14.0.102 --format '{{ json .Provenance }}'
 ```
 
-Each release on GitHub also attaches a CycloneDX SBOM for each image and architecture, named like `app-14.0.102-linux-amd64.cdx.json`, so you can read what an image contains without reaching a registry.
+Cada versão no GitHub também anexa um SBOM CycloneDX para cada imagem e arquitetura, com um nome como `app-14.0.102-linux-amd64.cdx.json`, para que você possa ler o que uma imagem contém sem acessar um registry.
 
-## Vulnerability reports
+## Relatórios de vulnerabilidades
 
-Each release on GitHub attaches a Grype report for each CycloneDX SBOM, named like `app-14.0.102-linux-amd64.grype.json`, and `vulnerability-summary.md`, which counts each image's findings by severity. They show what was known on the day the release shipped. To see what is known today, scan the same SBOM again with your own scanner, for example:
+Cada versão no GitHub anexa um relatório do Grype para cada SBOM CycloneDX, com um nome como `app-14.0.102-linux-amd64.grype.json`, e o `vulnerability-summary.md`, que conta as descobertas de cada imagem por gravidade. Eles mostram o que se conhecia no dia em que a versão foi lançada. Para ver o que se conhece hoje, analise o mesmo SBOM de novo com o seu próprio scanner, por exemplo:
 
 ```bash
 grype sbom:app-14.0.102-linux-amd64.cdx.json
 ```
 
-Security fixes ship in new releases. OneUptime publishes its advisories on [GitHub](https://github.com/OneUptime/oneuptime/security/advisories), and the [update check](/docs/self-hosted/update-checks) tells your master admins when one affects the version you run.
+As correções de segurança chegam em versões novas. O OneUptime publica os avisos dele no [GitHub](https://github.com/OneUptime/oneuptime/security/advisories), e a [verificação de atualizações](/docs/self-hosted/update-checks) avisa os seus administradores mestres quando algum afeta a versão que você executa.
 
-## Check a bundle after it crosses
+## Verificar um pacote depois de levá-lo para a rede isolada
 
-`air-gap.sh push` checks every file of a bundle against its `SHA256SUMS` before it pushes anything, so a file changed on its way across is caught. To check by hand:
+O `air-gap.sh push` verifica cada arquivo de um pacote com o `SHA256SUMS` dele antes de enviar qualquer coisa, então um arquivo alterado no caminho é detectado. Para verificar manualmente:
 
 ```bash
 cd oneuptime-air-gap-14.0.102 && sha256sum --check SHA256SUMS
 ```
 
-## Next steps
+## Próximos passos
 
 :::cards
-- [Air-Gapped Installation](/docs/installation/air-gapped): Carry a release into a network with no internet.
-- [Hardening Guide](/docs/self-hosted/hardening): Lock the install down for a regulated network.
-- [NIST SP 800-53 Control Mapping](/docs/self-hosted/nist-800-53): What OneUptime covers, and what stays yours.
+- [Instalação air-gapped](/docs/installation/air-gapped): Leve uma versão para uma rede sem internet.
+- [Guia de hardening](/docs/self-hosted/hardening): Proteja a instalação para uma rede regulada.
+- [Mapeamento NIST SP 800-53](/docs/self-hosted/nist-800-53): O que o OneUptime cobre, e o que continua com você.
 :::

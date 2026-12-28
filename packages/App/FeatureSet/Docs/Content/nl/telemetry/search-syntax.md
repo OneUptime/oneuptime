@@ -53,6 +53,8 @@ flowchart TB
 
 Een losse `key:value` waarvan de sleutel geen bekend veld is, wordt als attribuut behandeld; `k8s.pod:api-0` en `@k8s.pod:api-0` betekenen dus hetzelfde. Het voorvoegsel `@` betekent altijd "zoek in de attributen", met één uitzondering: in de uitzonderingenverkenner filteren `@type:`, `@service:`, `@env:` en `@class:` nog steeds die velden.
 
+Een attribuut dat de rij zelf niet heeft, wordt gelezen uit de resource ervan, waar OpenTelemetry `service.name` en `host.name` plaatst. `@service.name:checkout` en `@resource.service.name:checkout` vinden dus allebei wat de service `checkout` heeft verstuurd.
+
 Tekst die toevallig een dubbele punt bevat, blijft tekst: `https://example.com` en `12:30` worden als woorden gezocht, niet als filters gelezen.
 
 ## Waarden laten overeenkomen
@@ -197,6 +199,7 @@ Chips horen bij de opgeslagen weergave en bij de URL van de pagina, dus een filt
 - Numerieke vergelijkingen werken op attribuutwaarden die als tekst zijn opgeslagen; een waarde die geen getal is, voldoet nooit aan een vergelijking.
 - Bij logboeken en traces wordt een exacte waarde, zoals `@http.route:/orders`, `@k:(a OR b)` of een waarde waarop u klikt in de facettenzijbalk, opgezocht in een index, zodat zoeken naar een waarde die weinig rijen hebben ook over lange tijdsbereiken snel blijft. Jokertekens, "bevat", uitsluitingen en vergelijkingen lezen elke logregel of span in het bereik: is zo'n zoekopdracht traag, voeg dan een exacte waarde toe of kies een korter bereik.
 - Een zoekopdracht die langer dan 45 seconden duurt, wordt gestopt. De verkenner meldt dat waar de resultaten zouden staan, laat uw zoekopdracht en filters zoals ze waren en biedt **Opnieuw proberen** aan; de grafiek en de tellingen voor de filters melden het op hun eigen plek als hun tijd op is. Kies een korter bereik of voeg een exacte waarde toe om de zoekopdracht wel te laten slagen.
+- Als meer dan 10.000 spans overeenkomen, telt de facettenzijbalk soorten, namen en attributen in de nieuwste 10.000 daarvan en meldt dat daar. Services en andere resources, statussen, spantypen en uitzonderingen worden in elke span van het bereik geteld.
 - Zodra u `@key:` typt en even pauzeert, stelt het zoekvak waarden van dat attribuut voor uit het getoonde bereik. De suggesties komen uit een steekproef van dat bereik, dus een zelden gebruikte waarde kan ontbreken: typ die en druk op Enter.
 
 ## Volgende stappen

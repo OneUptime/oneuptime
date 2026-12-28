@@ -154,7 +154,7 @@ OneUptimeReplay.captureSession("installation test");
 | 代碼 | 意義 |
 | --- | --- |
 | `config-fetch-start` | 即將請求策略。詳細資料中的 `url` 是確切的 URL — 請檢查它能否在瀏覽器中回應。 |
-| `config-fetch-rejected` | 端點傳回了非 2xx 的回應。請參閱下方的 [設定取得狀態](#設定取得狀態) 。 |
+| `config-fetch-rejected` | 端點傳回了非 2xx 的回應。 `reason` 和 `message` 以伺服器自己的話說明哪裡出了問題。請參閱下方的 [設定取得狀態](#設定取得狀態) 。 |
 | `config-fetch-failed` | 請求從未完成：CSP 中的 `connect-src` 、廣告封鎖程式、DNS、TLS、沒有網路連線，或 5 秒逾時。瀏覽器通常會在這一行旁邊記錄它自己的一行。 |
 | `config-body-unparseable` | 端點以 2xx 回應，但本文根本不是 JSON。與 `config-fetch-failed` 不同：請求 *已完成* ，所以是路徑上的某個東西 — Proxy、驗證入口網頁、SSO 中介頁面 — 代替 OneUptime 做出了回應。 |
 | `config-unparseable` | 本文 *是* 有效的 JSON，但不是物件 — `null` 、字串、陣列。可能是會改寫內容的 Proxy，或在另一個路徑上回應的伺服器。 |
@@ -163,7 +163,7 @@ OneUptimeReplay.captureSession("installation test");
 | `config-accepted` | 策略已被接受。詳細資料就是完整的策略 — `captureTrigger` 、 `samplePercentage` 、 `consentMode` 、 `maskingMode` 。 |
 | `config-field-defaulted` | 伺服器沒有傳送某個策略欄位（詳細資料中會寫出）的值，因此這個錄製器使用了產品預設值。僅供參考：通常是伺服器比錄製器舊。如果儀表板顯示該欄位是另一個值，請更新 OneUptime。 |
 | `config-value-unrecognised` | 伺服器傳送了這個版本的錄製器不認得的值，因此它退回最安全的值 — 這可能與儀表板顯示的值不同。通常是某個頁面仍在執行上一次部署的錄製器。 |
-| `directive-stop` | 伺服器要求這個錄製器放棄錄製。請檢查應用程式的錄製健康狀態，看是否有預算、速率限制或緊急開關。 |
+| `directive-stop` | 伺服器要求這個錄製器放棄錄製。請檢查應用程式的錄製健康狀態，看是否有預算、速率限制或已關閉的開關。 |
 
 #### 設定取得狀態
 
@@ -171,7 +171,10 @@ OneUptimeReplay.captureSession("installation test");
 | --- | --- |
 | `401` | 擷取權杖錯誤、已撤銷、已到期或屬於另一個專案。請在 **專案設定 → 遙測與 APM → 擷取金鑰** 下建立一個，並用 `GET /session-replay/v1/validate` 確認 — 像錄製器那樣傳送金鑰並加上 `x-oneuptime-app-identifier` 標頭，回應中還會包含該應用程式的 `isSessionReplayEnabled` 、在未開啟時指出關閉了哪個開關的 `sessionReplayDisabledDetail` 、 `isIngestEnabledOnThisInstance` 與 `keyType` 。 |
 | `400` | 缺少 `data-oneuptime-app-identifier` 。 |
-| `403` | 頁面的來源不在擷取金鑰的 **允許的來源** 中。請加入它，或使用允許清單涵蓋此頁面的金鑰。 |
+| `403` 加 `origin-not-allowed` | 頁面的來源不在擷取金鑰的 **允許的來源** 中。請加入它，或使用允許清單涵蓋此頁面的金鑰。 |
+| `403` 加 `key-disabled` | 擷取金鑰已被關閉。請在金鑰頁面上透過 **編輯擷取金鑰** 重新開啟 **已啟用** ，或使用其他金鑰。 |
+| `403` 加 `key-pinned-to-another-app` | 擷取金鑰是設定了 **固定的服務名稱** 的瀏覽器金鑰，而 `data-oneuptime-app-identifier` 指向另一個應用程式。請讓兩者一致，或使用此頁面所錄製的應用程式的金鑰。 |
+| `403` 加 `mobile-key-not-allowed-here` | **行動裝置** 金鑰只錄製它所固定的 React Native 應用程式。在網頁中請使用瀏覽器金鑰。 |
 | `404` | 在 OneUptime 來源上找不到該路徑。幾乎總是 `data-oneuptime-host` 錯誤 — 或是 OneUptime 前面的反向 Proxy 沒有轉送 `/telemetry/*` 。 |
 | `5xx` | 伺服器端錯誤；請檢查 OneUptime 應用程式的日誌。 |
 
@@ -179,11 +182,11 @@ OneUptimeReplay.captureSession("installation test");
 
 | 值 | 處理 |
 | --- | --- |
-| `not-enabled-for-application` | 這個 RUM 應用程式關閉了工作階段重播、識別碼與任何應用程式都不相符，或者專案不允許使用重播。 `disabledDetail` 會說明是哪一種： `application-not-enabled` （該應用程式的開關）、 `project-not-allowed` （位於 **真實使用者監測 → 設定 → 工作階段重播** 下的專案層級開關）、 `application-unknown` （沒有應用程式使用這個 `appIdentifier` — 請在應用程式的 **重播政策** 頁面上核對拼字），或 `project-killed` （此部署上維運人員的緊急開關）。 |
-| `budget-exhausted` | 專案的每日位元組預算或應用程式的每月預算已經用完，因此錄製器被告知不要錄製，而不是上傳會被拒絕的區塊。 `disabledDetail` 為 `project-daily-budget-exhausted` 或 `app-monthly-budget-exhausted` ， `budgetResetsAt` 會說明何時解除。請在 **重播政策** 頁面上提高預算，或等待重設。 |
+| `not-enabled-for-application` | 這個 RUM 應用程式關閉了工作階段重播、識別碼與任何應用程式都不相符，或者專案不允許使用重播。 `disabledDetail` 會說明是哪一種： `application-not-enabled` （該應用程式的開關）、 `project-not-allowed` （位於 **真實使用者監測 → 設定 → 工作階段重播** 下的專案層級開關），或 `application-unknown` （沒有應用程式使用這個 `appIdentifier` — 請在應用程式的 **重播政策** 頁面上核對拼字）。 `plan-not-included` 指專案在 OneUptime Cloud 上的方案：工作階段重播需要 Growth 方案，低於它時不會錄製任何內容，也不會收費，而產品分析事件仍會被接收。專案使用該方案後，錄製會自動開始。 |
+| `budget-exhausted` | 專案的每日位元組預算或應用程式的每月預算已經用完，因此錄製器被告知不要錄製，而不是上傳會被拒絕的區塊。產品分析事件仍會被接收。 `disabledDetail` 為 `project-daily-budget-exhausted` 或 `app-monthly-budget-exhausted` ， `budgetResetsAt` 會說明何時解除。請在 **重播政策** 頁面上提高預算，或等待重設。 |
 | `recorder-not-built` | **該部署沒有錄製器成品。** 用戶端無法修正這個問題。產生 `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json` 的建置沒有執行，或者其輸出從未進入正在執行的映像。請重新建置並重新部署 OneUptime 應用程式。對於重播從未正常運作過的自行託管安裝，這就是典型的答案。 |
-| `disabled-by-default` | 此部署上設定了 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` 。請將其設為 `true` — 如果是自行託管，請先設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` ，因為重播是你最重的資料表。 |
-| `ingest-disabled` | 此部署上設定了 `SESSION_REPLAY_INGEST_ENABLED=false` 。 |
+| `disabled-by-default` | 此部署關閉了工作階段重播，自行託管的伺服器出廠時即是如此（`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`）。在 Docker Compose 上，請在 `config.env` 中將其設為 `true`，或在 Helm 值中設定 `sessionReplay.enabledByDefault: true` — 並先設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`，因為重播是你最重的資料表。請參閱 [自行託管說明](/docs/telemetry/session-replay#自行託管說明)。 |
+| `ingest-disabled` | 此部署上設定了 `SESSION_REPLAY_INGEST_ENABLED=false` （Helm 值中為 `sessionReplay.ingestEnabled: false`）。 |
 | `policy-unavailable` | 伺服器無法決定策略 — 通常是 Redis 或 Postgres 的問題。這是刻意的失敗即關閉。請檢查 OneUptime 應用程式的日誌。 |
 | `not-reported` | 伺服器比這個欄位舊。請改用儀表板中 **重播政策** 頁面上的 **測試你的安裝** 面板。 |
 
@@ -192,7 +195,7 @@ OneUptimeReplay.captureSession("installation test");
 | 代碼 | 意義 |
 | --- | --- |
 | `artifact-requested` | 正在注入最新的錄製器套件。 `url` 是確切的位址。 |
-| `artifact-load-failed` | 它沒有載入。依可能性排序：CSP 中的 `script-src` 不允許你的 OneUptime 來源、SRI 不符（有 Proxy 改寫了套件），或者因為此部署沒有建置錄製器而傳回 404。 |
+| `artifact-load-failed` | 它沒有載入。依可能性排序：CSP 中的 `script-src` 不允許你的 OneUptime 來源、SRI 不符（有 Proxy 改寫了套件），或者因為此部署沒有建置錄製器而傳回 404。 OneUptime 升級後不久，也可能是瀏覽器保留的策略所指定的升級前建置版本：此時載入器會再取得一次策略並載入其指定的建置版本，因此隨後會再出現一筆 `artifact-requested` 。 |
 | `artifact-url-invalid` | 策略沒有準確寫出小寫的 `latest` ，因此沒有組出 URL。這是遭竄改或被 Proxy 修改過的設定回應。 |
 | `artifact-api-missing` | 套件已載入，但沒有發佈 `window.OneUptimeReplay` — 頁面上的另一個指令碼覆寫了它。 |
 | `bootstrap` | 錄製器成品正在啟動。 |
@@ -239,9 +242,9 @@ OneUptimeReplay.captureSession("installation test");
 | `envelope-trimmed` | 區塊的標頭 JSON 超過了伺服器 8 KB 的信封上限，因此依下列順序移除了選用欄位，直到放得下為止：追蹤 ID、路由、特徵、標籤、保真度通知（ `shed` 列出被移除的內容）。錄製不受影響；工作階段可能缺少部分關聯資料或標籤資料。通常是同一個工作階段中有 20 個最大長度的標籤和 20 個最大長度的特徵。 |
 | `final-chunk-too-large` | 頁面消失時傳送的某個區塊，超過了錄製器在頁面隱藏清出時給自己的 56 KB 限額 — 刻意低於瀏覽器 64 KB 的 keepalive 總配額。如果是 `sealed: true` ，那就是最後一個區塊：它的事件被捨棄，錄製會提早幾秒結束，並改為傳送一個空的最後區塊，讓工作階段仍隨分頁一起結束，區塊序列也沒有空缺。如果是 `sealed: false` ，那就不是最後一個區塊：它被整個捨棄，沒有任何內容被封口，工作階段保持開啟狀態，並在該區塊原本的位置留下空缺。無論哪種情況，遺失的都是該區塊的事件；同一請求中放不下的排隊區塊由 `final-flush-partial` 另外回報。 |
 | `upload-blocked-transport` | 觸發器觸發時，這個頁面的上傳已經被關閉了。上方的 `transport-disabled` 行會說明原因。 |
-| `chunk-rejected-terminal` | 上傳已永久停止。 `status: 401` 是權杖錯誤； `status: 403` 是來源不在應用程式或金鑰的允許清單中； `status: 404` 是主機錯誤。修正後重新載入 — 錄製器不會自行重試。請先看 `answeredBy` ： `"not-oneuptime"` 表示拒絕根本不是來自 OneUptime — 是它前面的 Web 應用程式防火牆、CDN 或 Proxy 做出了回應，或者該主機不是 OneUptime。請參閱 [OneUptime 前面的防火牆拒絕了區塊](#oneuptime-前面的防火牆拒絕了區塊) 。 |
+| `chunk-rejected-terminal` | 上傳已永久停止。 `status: 401` 是權杖錯誤； `status: 403` 是金鑰已關閉或固定到另一個應用程式，或來源不在應用程式或金鑰的允許清單中； `status: 404` 是主機錯誤。修正後重新載入 — 錄製器不會自行重試。 `message` 以伺服器的話說明哪裡出了問題。請先看 `answeredBy` ： `"not-oneuptime"` 表示拒絕根本不是來自 OneUptime — 是它前面的 Web 應用程式防火牆、CDN 或 Proxy 做出了回應，或者該主機不是 OneUptime。請參閱 [OneUptime 前面的防火牆拒絕了區塊](#oneuptime-前面的防火牆拒絕了區塊) 。 |
 | `chunk-refused` | 某個區塊被拒絕（太大或無法讀取），錄製在沒有它的情況下繼續。 |
-| `chunk-refused-terminal` | 上傳已停止，因為伺服器會拒絕這個錄製器的每一個區塊：要嘛詳細資料中的 `error` 是伺服器總會給出相同答覆的那一類（ `unsupported-wire-version` — 伺服器不再接受的錄製器； `app-identifier-mismatch` 或 `missing-app-identifier` — 區塊指向的應用程式與取得策略時的不同； `malformed-body` / `malformed-envelope` / `missing-envelope` — 改寫請求的 Proxy），要嘛最近的每個區塊都因格式錯誤被拒絕。請更新 OneUptime，讓發佈的錄製器與伺服器相符；如果問題仍然存在，請附上診斷資訊回報。 |
+| `chunk-refused-terminal` | 區塊被一個沒有要錄製器停止的 `400` 拒絕，而上傳仍然停止了：要嘛詳細資料中的 `error` 是任何區塊都會得到的那一類，要嘛連續三個區塊被拒絕。目前版本的 OneUptime 伺服器在每個 `400` 中都會說 `stop` ，錄製器會把它記錄為 `server-directive` 和 `recorder-stopped-by-server` 。因此這筆記錄表示做出回應的是較舊的 OneUptime 伺服器，或頁面與 OneUptime 之間的某個東西。請更新 OneUptime，或查明是什麼在區塊的 URL 上做出回應。 |
 | `chunk-throttled` | 遭到節流。上傳會暫停，並自行恢復。 |
 | `transport-disabled` | 斷路器在多次失敗後跳脫。 `reason` 會說明是哪一種失敗。 |
 | `server-directive` | 伺服器在工作階段進行中變更了錄製器要做的事。 `reason` 來自一份封閉的詞彙表 — 請參閱下方的 [區塊 POST 狀態](#區塊-post-狀態) 。 |
@@ -255,6 +258,8 @@ OneUptimeReplay.captureSession("installation test");
 | `recording-paused-page` | 頁面透過 `OneUptimeReplay.pause()` 暫停了錄製。在頁面呼叫 `OneUptimeReplay.resume()` 之前，不會擷取任何內容；訪客的操作會讓工作階段保持開啟，但不會恢復錄製。如果這個頁面應該被錄製，請找到它呼叫 `OneUptimeReplay.pause()` 的位置。 |
 | `recording-resumed-page` | 頁面透過 `OneUptimeReplay.resume()` 恢復了錄製。錄製在同一工作階段中以新快照繼續；如果該工作階段在暫停期間已結束，則在新的工作階段中繼續。 |
 | `recording-paused-page-rule` | 此應用程式的重播政策不錄製這個頁面（ **重播政策** 頁面上的 **只錄製這些頁面** 或 **永不錄製這些頁面** ），因此已暫停錄製，頁面內容和網址都不會被錄製。錄製會在政策錄製的下一個頁面上於同一個工作階段中繼續。如果這個頁面應該被錄製，請檢查這兩個清單。 |
+| `mask-selector-unreadable` | 此瀏覽器無法讀取應用程式 **重播政策** 頁面上 **額外的遮蔽選取器** 中的一個選取器，因此遮蔽所有文字：它無法判斷該選取器要隱藏什麼。`selector` 指出了它。請更正該選取器，或在撰寫時避免使用舊瀏覽器不支援的 CSS。 |
+| `block-selector-unreadable` | 此瀏覽器無法讀取應用程式 **重播政策** 頁面上 **封鎖選取器** 中的一個選取器，或初始化全域物件上 `blockSelectors` 中的一個，因此不錄製任何頁面：它無法判斷該選取器要排除什麼。`selector` 指出了它。請更正該選取器，或在撰寫時避免使用舊瀏覽器不支援的 CSS。 |
 | `session-rotated` | 開始了一個新的工作階段（使用者在閒置 30 分鐘後回來、工作階段達到 4 小時、 `identify()` 指定了與工作階段所屬使用者不同的使用者 — `rotationReason: "identity-change"` — 或同一位訪客的另一個分頁先開始了新的工作階段 — `rotationReason: "adopted"` ）。錄製以新的 ID 繼續， `onSessionChange` 監聽器會收到通知，此後傳往你自己來源的請求會帶有新的 ID。 |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` 不是陣列，因此佇列中的所有命令都被忽略。它必須是由 `[command, ...arguments]` 項目組成的陣列。 |
 | `command-queue-unknown-command` | 無法辨識佇列中某個命令的名稱 — 請對照 [JavaScript API](/docs/telemetry/session-replay#javascript-api) 檢查拼字。 |
@@ -267,12 +272,16 @@ OneUptimeReplay.captureSession("installation test");
 | 狀態 | 意義 |
 | --- | --- |
 | `202` | 已接受並排入佇列等待儲存。如果它還帶有原因為 `session-chunk-cap` 的 `directive: "stop"` ，表示這個請求中位於每個工作階段上限內的區塊已經抵達，之後的內容將永遠不會抵達 — 這是一個長時間開啟的分頁達到了工作階段能容納的上限，而不是錯誤。 |
-| `204` | 已收到，但刻意不儲存。204 沒有本文，因此指示透過標頭傳遞：當錄製器應該放棄錄製時（重播已關閉、未被取樣、預算超標、達到上限）， `x-oneuptime-replay-directive` 為 `stop` ；當只有這個請求被拒絕時為 `continue` ，而 `x-oneuptime-replay-reason` 帶有原因。隨 `continue` 傳回的是 `consent-required` ：同意模式為 _Require explicit_ ，而頁面尚未呼叫 `grantConsent()` ，因此錄製器繼續錄製並會再次嘗試。原因詞彙表為 `ingest-disabled` 、 `instance-not-offering-replay` 、 `policy-unavailable` 、 `not-enabled` 、 `origin-not-allowed` 、 `session-chunk-cap` 、 `not-sampled` 、 `rate-limited` 、 `rate-counter-unavailable` 、 `budget-exhausted` 、 `budget-counter-unavailable` 、 `app-monthly-budget-exhausted` 與 `consent-required` ， **健康狀況** 頁面會依名稱統計它們。 |
-| `400` | 無法處理該框架，同一建置的下一個框架也同樣無法處理，因此本文帶有 `directive: "stop"` 和一個穩定的 `error` 代碼： `empty-body` 、 `missing-envelope` 、 `envelope-too-large` 、 `malformed-envelope` 、 `malformed-body` 、 `unsupported-wire-version` 、 `truncated-payload` 、 `too-many-frames` 、 `app-identifier-mismatch` 、 `missing-app-identifier` 或 `chunk-index-malformed` （ `chunkIndex` 遺失、為負、為小數或不合理）。其中六個 — `unsupported-wire-version` 、 `app-identifier-mismatch` 、 `missing-app-identifier` 、 `malformed-body` 、 `malformed-envelope` 、 `missing-envelope` — 會立即停止上傳（ `chunk-refused-terminal` ）；其他任何 400 都會被容忍一次，連續三次後停止上傳。幾乎總是改寫請求的 Proxy，或錄製器與伺服器的版本不一致。 |
+| `204` | 已收到，但刻意不儲存。204 沒有本文，因此指示透過標頭傳遞：當錄製器應該放棄錄製時（重播已關閉、未被取樣、預算超標、達到上限）， `x-oneuptime-replay-directive` 為 `stop` ；當只有這個請求被拒絕時為 `continue` ，而 `x-oneuptime-replay-reason` 帶有原因。隨 `continue` 傳回的是 `consent-required` ：同意模式為 _Require explicit_ ，而頁面尚未呼叫 `grantConsent()` ，因此錄製器繼續錄製並會再次嘗試。原因詞彙表為 `ingest-disabled` 、 `instance-not-offering-replay` 、 `policy-unavailable` 、 `application-not-enabled`（計為 `not-enabled`）、 `origin-not-allowed` 、 `session-chunk-cap` 、 `not-sampled` 、 `rate-limited` 、 `rate-counter-unavailable` 、 `budget-exhausted` 、 `budget-counter-unavailable` 、 `app-monthly-budget-exhausted` 與 `consent-required` ， **健康狀況** 頁面會依名稱統計它們。另有三種原因會與 `stop` 一起傳回，但不在那裡統計： `project-not-allowed` （專案層級開關已關閉）、 `application-unknown` （頁面開啟期間應用程式被刪除）和 `plan-not-included` （專案的方案不包含工作階段重播，而 **健康狀況** 頁面會直接說明這一點）。請參閱 [disabledReason](#disabledreason) 。 |
+| `400` | 無法處理該框架，同一建置的下一個框架也同樣無法處理，因此本文帶有 `directive: "stop"` 、一個 `message` 和一個穩定的 `error` 代碼： `empty-body` 、 `missing-envelope` 、 `envelope-too-large` 、 `malformed-envelope` 、 `unsupported-wire-version` 、 `truncated-payload` 、 `too-many-frames` 、 `app-identifier-mismatch` 、 `missing-app-identifier` 、 `invalid-mobile-app-identifier` 、 `unsupported-recorder-kind` 、 `recorder-kind-mismatch` 或 `chunk-index-malformed` （ `chunkIndex` 遺失、為負、為小數或不合理）。其中每一個都會立即結束錄製，並記錄為 `server-directive` 和 `recorder-stopped-by-server` 。幾乎總是改寫請求的 Proxy，或錄製器與伺服器的版本不一致。 |
 | `401` | 擷取金鑰錯誤、已撤銷、已到期或屬於另一個專案。 |
-| `403` | 頁面的來源不在擷取金鑰或應用程式的允許清單中。這是終止性的 — 錄製器不會重試。本文是 HTML 頁面或為空的 403 並非來自 OneUptime：是 Web 應用程式防火牆拒絕了請求 — 請參閱 [OneUptime 前面的防火牆拒絕了區塊](#oneuptime-前面的防火牆拒絕了區塊) 。 |
-| `413` | 本文超過了單一請求的上限。錄製器拆分出的區塊遠小於這個上限，所以是某個 Proxy 解壓縮了壓縮過的本文。該區塊被捨棄；工作階段繼續。 |
-| `422` | `snapshot-too-large` ：某個框架宣告的承載超過了上限 — 一個放不下、無法拆分的整頁快照。這只針對單一區塊，而不是終止性的：工作階段會保留下來，並帶有一則說明缺少該快照的保真度通知，重播從下一個快照繼續。請精簡 DOM，或預期那次頁面載入會出現空缺。 |
+| `403` 加 `origin-not-allowed` | 頁面的來源不在擷取金鑰或應用程式的允許清單中； `message` 說明是兩者中的哪一個。這是終止性的 — 錄製器不會重試。 |
+| `403` 加 `key-disabled` | 擷取金鑰已被關閉。這是終止性的：每個開啟的頁面都會在下一個區塊時停止錄製，在金鑰重新開啟並重新載入頁面後再次錄製。 |
+| `403` 加 `key-pinned-to-another-app` | 設定了 **固定的服務名稱** 的瀏覽器金鑰隨另一個應用程式的錄製一起傳送。這是終止性的。 |
+| `403` 加 `mobile-key-not-allowed-here` | 行動裝置金鑰從網頁傳送，或隨不屬於它的應用程式的錄製一起傳送。這是終止性的。 |
+| `403` 加 HTML 頁面或空白本文 | 並非來自 OneUptime：是 Web 應用程式防火牆拒絕了請求 — 請參閱 [OneUptime 前面的防火牆拒絕了區塊](#oneuptime-前面的防火牆拒絕了區塊) 。 |
+| `413` | `payload-too-large`: 本文超過了單一請求的上限。錄製器拆分出的區塊遠小於這個上限，所以是某個 Proxy 解壓縮了壓縮過的本文。該區塊被捨棄；工作階段繼續。 |
+| `422` | `snapshot-too-large` ：某個框架宣告的承載超過了上限 — 一個放不下、無法拆分的整頁快照。這只針對單一區塊，而不是終止性的：工作階段會保留下來，並帶有一則說明缺少該快照的保真度通知，重播從下一個快照繼續。請精簡 DOM，或預期那次頁面載入會出現空缺。`chunk-offset-out-of-bounds` 同樣只針對單一區塊：該區塊聲稱它在工作階段開始 3 天 4 小時之後才開始或結束，比任何工作階段的持續時間都長 — 通常是頁面開啟期間裝置時鐘發生了跳動。如果同一個請求還帶有其他區塊，則改為回傳 `202`：那些區塊會被儲存，而這個區塊會在 **健康狀況** 頁面上顯示為原因是 `chunk-offset-out-of-bounds` 的捨棄區塊。 |
 | `429` | 遭到節流。 `Retry-After` 說明要等多久；上傳會暫停並自行恢復。 |
 | `503` | 無法連線到區塊儲存區。錄製器會重試。 |
 
@@ -295,7 +304,7 @@ OneUptimeReplay.captureSession("installation test");
 | 代碼 | 意義 |
 | --- | --- |
 | `analytics-started` | 應用程式開啟了產品分析事件，因此錄製器會傳送每個工作階段的開始、其頁面瀏覽以及你對 `track()` 和 `metric()` 的呼叫。 `userPropertyKeys` 說明它保留多少個使用者屬性。 |
-| `analytics-stopped` | 伺服器不接受此頁面的事件，因此不會再從它傳送任何事件。 `status` 為 204 表示應用程式關閉了事件或工作階段重播，403 表示頁面的來源不被允許，400 表示此錄製器傳送了伺服器無法讀取的批次； `reason` 說明是哪一種。 |
+| `analytics-stopped` | 伺服器不接受此頁面的事件，因此不會再從它傳送任何事件。 `status` 為 204 表示應用程式關閉了事件或工作階段重播，400 表示此錄製器傳送了伺服器無法讀取的批次，401 表示擷取金鑰錯誤或已過期，404 表示主機錯誤，403 表示金鑰已關閉、不允許頁面的來源或固定到另一個應用程式，或應用程式不允許該來源； `reason` 和 `message` 說明是哪一種。 |
 | `metric-analytics-off` | 在應用程式關閉了產品分析事件時呼叫了 `metric()` 。沒有傳送任何內容：請在 **分析設定** 中開啟它們。 |
 | `metric-name-refused` | `metric()` 收到了一個無法傳送的名稱。名稱以字母開頭，只包含字母、數字、 `_` 、 `.` 、 `-` 和 `/` ，最多 100 個字元，而且不以 `oneuptime.` 開頭。 |
 | `metric-value-refused` | `metric()` 收到了一個不是有限數字的值。沒有傳送任何內容。 |

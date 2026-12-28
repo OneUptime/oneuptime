@@ -53,6 +53,8 @@ flowchart TB
 
 Um `key:value` solto cuja chave não é um campo conhecido é tratado como atributo, então `k8s.pod:api-0` e `@k8s.pod:api-0` significam a mesma coisa. O prefixo `@` sempre significa "procurar nos atributos", com uma exceção: no explorador de exceções, `@type:`, `@service:`, `@env:` e `@class:` continuam filtrando esses campos.
 
+Um atributo que a própria linha não tem é lido do recurso dela, onde o OpenTelemetry coloca `service.name` e `host.name`. Assim, `@service.name:checkout` e `@resource.service.name:checkout` encontram o que o serviço `checkout` enviou.
+
 Um texto que apenas contém dois-pontos continua sendo texto: `https://example.com` e `12:30` são pesquisados como palavras, não lidos como filtros.
 
 ## Correspondência de valores
@@ -197,6 +199,7 @@ Os chips fazem parte da visualização salva e da URL da página, então um filt
 - Comparações numéricas funcionam com valores de atributo armazenados como texto; um valor que não é número nunca satisfaz uma comparação.
 - Em registros e traces, um valor exato, como `@http.route:/orders`, `@k:(a OR b)` ou um valor clicado na barra lateral de facetas, é consultado em um índice, então pesquisar um valor que poucas linhas têm continua rápido em intervalos de tempo longos. Curingas, "contém", exclusões e comparações leem cada linha de registro ou span do intervalo: quando uma dessas pesquisas estiver lenta, adicione um valor exato ou escolha um intervalo mais curto.
 - Uma pesquisa que dura mais de 45 segundos é interrompida. O explorador avisa onde estariam os resultados, mantém sua pesquisa e seus filtros como estavam e oferece **Tentar novamente**; o gráfico e as contagens dos filtros avisam no próprio lugar quando o tempo deles se esgota. Para que ela conclua, escolha um intervalo mais curto ou adicione um valor exato.
+- Quando mais de 10.000 spans correspondem, a barra lateral de facetas conta os tipos, os nomes e os atributos nos 10.000 mais recentes e avisa ali. Serviços e outros recursos, status, tipos de span e exceções são contados em todos os spans do intervalo.
 - Assim que você digita `@key:` e faz uma pausa, a caixa de pesquisa sugere valores desse atributo do intervalo exibido. As sugestões vêm de uma amostra desse intervalo, então um valor pouco usado pode não aparecer: digite-o e pressione Enter.
 
 ## Próximos passos

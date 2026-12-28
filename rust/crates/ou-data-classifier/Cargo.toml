@@ -1,0 +1,26 @@
+[package]
+name = "ou-data-classifier"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What sensitive data a field or a text holds: Data Security's detectors, their checks and the masking of what they find"
+
+# Pure classifiers plus local quantized ONNX NER inference: no network I/O and no server crate,
+# so a scan of a database, a bucket or telemetry - on the server, in a probe or in a runner -
+# reads its values with the same classifiers and local model.
+[lints]
+workspace = true
+
+[dependencies]
+ou-config.workspace = true
+flate2.workspace = true
+hmac.workspace = true
+icu_properties.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true

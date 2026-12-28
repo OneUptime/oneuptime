@@ -56,6 +56,10 @@ import MattermostTeamsCard, {
   MattermostTeamOfProject,
   MattermostTeamsDescription,
 } from "./MattermostTeamsCard";
+import WorkspaceBrokenStatus, {
+  WorkspaceBrokenScope,
+} from "../Workspace/WorkspaceBrokenStatus";
+import { WORKSPACE_BROKEN_WORDS } from "../Workspace/WorkspaceBrokenWords";
 
 /*
  * What each card of the Mattermost settings says. The project's card
@@ -185,6 +189,12 @@ const MattermostIntegration: FunctionComponent<ComponentProps> = (
     null,
   );
   const [miscData, setMiscData] = useState<MattermostMiscData | null>(null);
+  /*
+   * Since when Mattermost refuses OneUptime's posts, and what it said
+   * (#13055): its bot's token revoked, the bot deactivated.
+   */
+  const [brokenSince, setBrokenSince] = useState<Date | null>(null);
+  const [brokenReason, setBrokenReason] = useState<string | null>(null);
   // The teams the project's bot works in, as the teams card last read them.
   const [connectedTeams, setConnectedTeams] =
     useState<MattermostTeamsDescription | null>(null);
@@ -241,6 +251,8 @@ const MattermostIntegration: FunctionComponent<ComponentProps> = (
           select: {
             _id: true,
             miscData: true,
+            brokenSince: true,
+            brokenReason: true,
           },
           limit: 1,
           skip: 0,
@@ -256,6 +268,8 @@ const MattermostIntegration: FunctionComponent<ComponentProps> = (
       setMiscData(
         (connection?.miscData as MattermostMiscData | undefined) || null,
       );
+      setBrokenSince(connection?.brokenSince || null);
+      setBrokenReason(connection?.brokenReason || null);
 
       const userAuth: ListResult<WorkspaceUserAuthToken> =
         await ModelAPI.getList<WorkspaceUserAuthToken>({
@@ -553,6 +567,8 @@ const MattermostIntegration: FunctionComponent<ComponentProps> = (
       setIsUninstallConfirmOpen(false);
       setProjectAuthTokenId(null);
       setMiscData(null);
+      setBrokenSince(null);
+      setBrokenReason(null);
       setConnectedTeams(null);
       setUserAuthTokenId(null);
       setSentToUsername(null);
@@ -586,6 +602,21 @@ const MattermostIntegration: FunctionComponent<ComponentProps> = (
     icon: IconProp.Book,
     onClick: () => {
       Navigation.navigate(MATTERMOST_DOCS_ROUTE, { openInNewTab: true });
+    },
+  };
+
+  /*
+   * Mattermost refuses OneUptime's posts (#13055): connecting again, with
+   * a new access token for the bot, is the card's one main action, beside
+   * its ⋯. The connection made again clears it.
+   */
+  const connectAgainButton: CardButtonSchema = {
+    title: WORKSPACE_BROKEN_WORDS.connectAgain,
+    buttonStyle: ButtonStyleType.PRIMARY,
+    icon: IconProp.Mattermost,
+    onClick: () => {
+      setConnectError("");
+      setIsConnectFormOpen(true);
     },
   };
 
@@ -714,6 +745,7 @@ const MattermostIntegration: FunctionComponent<ComponentProps> = (
               },
             )}
             buttons={[
+              ...(brokenSince ? [connectAgainButton] : []),
               <CardMoreMenu
                 key="mattermost-project-actions"
                 ariaLabel={translator.translateTemplate(
@@ -748,7 +780,16 @@ const MattermostIntegration: FunctionComponent<ComponentProps> = (
                 ]}
               </CardMoreMenu>,
             ]}
-          />
+          >
+            {brokenSince ? (
+              <WorkspaceBrokenStatus
+                scope={WorkspaceBrokenScope.Connection}
+                workspaceType={WorkspaceType.Mattermost}
+                brokenSince={brokenSince}
+                brokenReason={brokenReason}
+              />
+            ) : undefined}
+          </Card>
         </div>
       )}
 
@@ -802,6 +843,10 @@ const MattermostIntegration: FunctionComponent<ComponentProps> = (
           }}
           formProps={{
             id: "connect-mattermost-form",
+            // Connecting again (Connect Again): the server is known, the token is new.
+            ...(miscData?.serverUrl
+              ? { initialValues: { serverUrl: miscData.serverUrl } }
+              : {}),
             fields: [
               {
                 field: { serverUrl: true },
@@ -847,6 +892,13 @@ const MattermostIntegration: FunctionComponent<ComponentProps> = (
           }}
           formProps={{
             id: "choose-mattermost-team-form",
+            // Connecting again (Connect Again): the project's default team, chosen already.
+            ...(miscData?.teamId &&
+            teams.some((team: MattermostTeamOption): boolean => {
+              return team.id === miscData.teamId;
+            })
+              ? { initialValues: { teamId: miscData.teamId } }
+              : {}),
             fields: [
               {
                 field: { teamId: true },

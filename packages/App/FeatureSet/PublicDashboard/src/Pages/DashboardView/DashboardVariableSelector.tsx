@@ -1,12 +1,5 @@
-import React, {
-  FunctionComponent,
-  ReactElement,
-  useEffect,
-  useState,
-} from "react";
-import DashboardVariable, {
-  DashboardVariableType,
-} from "Common/Types/Dashboard/DashboardVariable";
+import React, { FunctionComponent, ReactElement, useCallback } from "react";
+import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import API from "../../Utils/API";
 import { PUBLIC_DASHBOARD_API_URL } from "../../Utils/Config";
 import URL from "Common/Types/API/URL";
@@ -16,6 +9,9 @@ import ObjectID from "Common/Types/ObjectID";
 import DashboardVariableControl, {
   VariableValueChange,
 } from "Common/UI/Components/Dashboard/DashboardVariableControl";
+import useDashboardVariableValues, {
+  DashboardVariableValues,
+} from "Common/UI/Components/Dashboard/UseDashboardVariableValues";
 
 export interface ComponentProps {
   variables: Array<DashboardVariable>;
@@ -39,66 +35,40 @@ const SingleVariableSelector: FunctionComponent<SingleVariableSelectorProps> = (
   props: SingleVariableSelectorProps,
 ): ReactElement => {
   const { variable } = props;
-  const [dynamicOptions, setDynamicOptions] = useState<Array<string>>([]);
-  const [isLoadingOptions, setIsLoadingOptions] = useState<boolean>(false);
-
-  useEffect(() => {
-    let cancelled: boolean = false;
-    if (
-      variable.type === DashboardVariableType.TelemetryAttribute &&
-      variable.attributeKey
-    ) {
-      setIsLoadingOptions(true);
-      API.post<JSONObject>({
-        url: URL.fromString(PUBLIC_DASHBOARD_API_URL.toString()).addRoute(
-          `/attribute-values/${props.dashboardId.toString()}`,
-        ),
-        data: {
-          attributeKey: variable.attributeKey,
-          // Only the values of the kind it picks among (issue #11258).
-          ...(variable.resourceScope
-            ? { resourceScope: variable.resourceScope }
-            : {}),
-        },
-      })
-        .then((response: HTTPResponse<JSONObject>) => {
-          if (cancelled) {
-            return;
-          }
-          const values: Array<string> = ((response.data || {})["values"] ||
-            []) as Array<string>;
-          setDynamicOptions(values);
-        })
-        .catch(() => {
-          if (cancelled) {
-            return;
-          }
-          setDynamicOptions([]);
-        })
-        .finally(() => {
-          if (cancelled) {
-            return;
-          }
-          setIsLoadingOptions(false);
+  const dashboardId: string = props.dashboardId.toString();
+  const readValues: (searchText: string) => Promise<Array<string>> =
+    useCallback(
+      async (searchText: string): Promise<Array<string>> => {
+        const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
+          url: URL.fromString(PUBLIC_DASHBOARD_API_URL.toString()).addRoute(
+            `/attribute-values/${dashboardId}`,
+          ),
+          data: {
+            attributeKey: variable.attributeKey || "",
+            // Only the values of the kind it picks among (issue #11258).
+            ...(variable.resourceScope
+              ? { resourceScope: variable.resourceScope }
+              : {}),
+            ...(searchText ? { searchText } : {}),
+          },
         });
-    } else {
-      setIsLoadingOptions(false);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    variable.type,
-    variable.attributeKey,
-    variable.resourceScope,
-    props.dashboardId,
-  ]);
+
+        return ((response.data || {})["values"] || []) as Array<string>;
+      },
+      [variable.attributeKey, variable.resourceScope, dashboardId],
+    );
+  const offered: DashboardVariableValues = useDashboardVariableValues({
+    variable,
+    readValues,
+  });
 
   return (
     <DashboardVariableControl
       variable={variable}
-      dynamicOptions={dynamicOptions}
-      isLoadingOptions={isLoadingOptions}
+      dynamicOptions={offered.values}
+      isLoadingOptions={offered.isLoading}
+      isSearchingOptions={offered.isSearching}
+      onSearchTextChange={offered.onSearchTextChange}
       onVariableValueChange={props.onVariableValueChange}
     />
   );

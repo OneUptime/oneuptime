@@ -10,8 +10,8 @@ Jede Rolle und jede Berechtigung hat eine Zeile mit diesen Spalten:
 
 - **Rolle** oder **Berechtigung**: der Name, den das Dashboard anzeigt.
 - **Berechtigungsschlüssel**: der Wert für die [API](/docs/api-reference/api-reference), die [CLI](/docs/cli/index) und den [Terraform-Provider](/docs/terraform/index).
-- **Geltungsbereich** (nur Rollen): `Alle, Eigene oder Labels` bedeutet, dass Sie beim Vergeben der Rolle wählen, wie weit sie reicht. `Nur projektweit` bedeutet, dass die Rolle immer im ganzen Projekt gilt.
-- **Nach Labels einschränkbar** (nur Berechtigungen): `Ja` bedeutet, dass sich eine Vergabe dieser Berechtigung auf Ressourcen mit bestimmten Labels beschränken lässt.
+- **Geltungsbereich** (nur Rollen): „Alle, Eigene oder Labels“ bedeutet, dass Sie beim Vergeben der Rolle wählen, wie weit sie reicht. „Nur projektweit“ bedeutet, dass die Rolle immer im ganzen Projekt gilt.
+- **Nach Labels einschränkbar** (nur Berechtigungen): „Ja“ bedeutet, dass sich eine Vergabe dieser Berechtigung auf Ressourcen mit bestimmten Labels beschränken lässt.
 - **Beschreibung**: was die Rolle oder Berechtigung erlaubt.
 
 > [!TIP]

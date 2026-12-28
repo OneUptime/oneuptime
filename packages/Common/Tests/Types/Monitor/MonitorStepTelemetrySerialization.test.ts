@@ -65,6 +65,7 @@ describe("MonitorStep telemetry sub-config serialization round-trip", () => {
     [MonitorType.Traces, "traceMonitor"],
     [MonitorType.Metrics, "metricMonitor"],
     [MonitorType.Exceptions, "exceptionMonitor"],
+    [MonitorType.Profiles, "profileMonitor"],
   ])(
     "a default %s step keeps its %s",
     (monitorType: MonitorType, key: string) => {
@@ -131,11 +132,13 @@ describe("MonitorStep telemetry sub-config serialization round-trip", () => {
     expect(value["traceMonitor"]).toBeUndefined();
     expect(value["metricMonitor"]).toBeUndefined();
     expect(value["exceptionMonitor"]).toBeUndefined();
+    expect(value["profileMonitor"]).toBeUndefined();
 
     const restored: MonitorStep = roundTrip(step);
     expect(restored.data?.logMonitor).toBeUndefined();
     expect(restored.data?.traceMonitor).toBeUndefined();
     expect(restored.data?.metricMonitor).toBeUndefined();
     expect(restored.data?.exceptionMonitor).toBeUndefined();
+    expect(restored.data?.profileMonitor).toBeUndefined();
   });
 });

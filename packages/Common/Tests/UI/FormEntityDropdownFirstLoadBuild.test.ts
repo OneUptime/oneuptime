@@ -69,6 +69,14 @@ const LOADED_WHEN_NEEDED: ReadonlyArray<LeftOut> = [
     name: "the icon field",
     path: "UI/Components/Forms/Fields/IconPicker.tsx",
   },
+  {
+    name: "the template-variable text control",
+    path: "UI/Components/TemplateVariables/TemplateVariableTextControl.tsx",
+  },
+  {
+    name: "the template-variable insert button",
+    path: "UI/Components/TemplateVariables/InsertTemplateVariableButton.tsx",
+  },
 ];
 
 let built: FirstLoadBuild | null = null;
@@ -96,6 +104,7 @@ describe("what a form puts in the first load", () => {
       "UI/Components/Forms/Fields/LazyColorPicker.tsx",
       "UI/Components/Dictionary/LazyDictionary.tsx",
       "UI/Components/Forms/Fields/LazyIconPicker.tsx",
+      "UI/Components/TemplateVariables/LazyTemplateVariables.tsx",
     ]) {
       expect(inputsUnder(built!.firstLoad, place).length).toBe(1);
     }

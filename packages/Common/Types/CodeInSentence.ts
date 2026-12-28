@@ -1063,7 +1063,11 @@ const getCodeInStretch: (
 export const getCodeInSentence: (sentence: string) => Array<CodeInSentence> = (
   sentence: string,
 ): Array<CodeInSentence> => {
-  if (!sentence || !RIGHT_TO_LEFT_CHARACTER_REGEX.test(sentence)) {
+  if (
+    typeof sentence !== "string" ||
+    !sentence ||
+    !RIGHT_TO_LEFT_CHARACTER_REGEX.test(sentence)
+  ) {
     return [];
   }
 
@@ -1177,8 +1181,12 @@ export const setCodeApartInSentence: (
   sentence: string,
   language: string | null | undefined,
 ): string => {
-  if (!sentence || !isRightToLeftLanguage(language)) {
-    return sentence;
+  if (
+    typeof sentence !== "string" ||
+    !sentence ||
+    !isRightToLeftLanguage(language)
+  ) {
+    return typeof sentence === "string" ? sentence : "";
   }
 
   const code: Array<CodeInSentence> = getCodeInSentence(sentence);

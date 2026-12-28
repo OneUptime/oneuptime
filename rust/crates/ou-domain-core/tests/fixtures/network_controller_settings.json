@@ -1,0 +1,448 @@
+[
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "region": "canada"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "canada",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "region": ""
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "region": null
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "region": "mars"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "Region must be one of Meraki's dashboards: global, canada, china, india or us-fedramp."
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "region": 5
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "Region must be one of Meraki's dashboards: global, canada, china, india or us-fedramp."
+  },
+  {
+    "config": {
+      "organizationId": " 549236 ",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": 549236,
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "Pick the Meraki organization to read. Test the API key to see the organizations it can read."
+  },
+  {
+    "config": {
+      "organizationId": null,
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "Pick the Meraki organization to read. Test the API key to see the organizations it can read."
+  },
+  {
+    "config": {
+      "organizationId": "54 92",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "The Meraki organization ID is not one Meraki gives: it is letters and digits, like 123456."
+  },
+  {
+    "config": {
+      "organizationId": "55555555555555555555555555555555555555555555555555555555555555555",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "The Meraki organization ID is not one Meraki gives: it is letters and digits, like 123456."
+  },
+  {
+    "config": {
+      "organizationId": true,
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "The Meraki organization ID must be text."
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": ""
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Cisco Meraki",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": " Acme\tNorth "
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme North",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme North",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme "
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme ",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "readIntervalInMinutes": 60
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 60
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "readIntervalInMinutes": "60"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 60
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "readIntervalInMinutes": ""
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "readIntervalInMinutes": null
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "readIntervalInMinutes": 7
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "Read every must be one of 5, 10, 15, 30, 60 minutes."
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "readIntervalInMinutes": "soon"
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "Read every must be one of 5, 10, 15, 30, 60 minutes."
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme",
+      "readInterval": 60
+    },
+    "secrets": {
+      "apiKey": "a-meraki-dashboard-api-key"
+    },
+    "refusal": "Settings has no \"readInterval\": a Meraki connection takes region, organizationId, organizationName and readIntervalInMinutes."
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": " a-meraki-dashboard-api-key "
+    },
+    "saved": {
+      "name": "Acme",
+      "config": {
+        "region": "global",
+        "organizationId": "549236",
+        "organizationName": "Acme",
+        "readIntervalInMinutes": 5
+      },
+      "secrets": {
+        "apiKey": "a-meraki-dashboard-api-key"
+      }
+    }
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": ""
+    },
+    "refusal": "Enter the Meraki dashboard API key. Make one in the Meraki dashboard under Organization > API & Webhooks."
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "too-short-for-a-key"
+    },
+    "refusal": "This is not a Meraki dashboard API key: a key is 40 letters and digits, with no spaces. Copy it again from the Meraki dashboard."
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": "two words that are no key"
+    },
+    "refusal": "This is not a Meraki dashboard API key: a key is 40 letters and digits, with no spaces. Copy it again from the Meraki dashboard."
+  },
+  {
+    "config": {
+      "organizationId": "549236",
+      "organizationName": "Acme"
+    },
+    "secrets": {
+      "apiKey": 5
+    },
+    "refusal": "Enter the Meraki dashboard API key. Make one in the Meraki dashboard under Organization > API & Webhooks."
+  }
+]

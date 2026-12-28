@@ -12,14 +12,17 @@ import {
   PAGERDUTY_REGION_US,
 } from "Common/Types/ToolImport/ToolImportCatalog";
 import {
+  isToolImportOtherList,
   ToolImportNote,
   ToolImportNoteCode,
   ToolImportNoteValue,
+  ToolImportOtherList,
 } from "Common/Types/ToolImport/ToolImportNote";
 import {
   ToolImportAction,
   ToolImportItemSummary,
   ToolImportOutcome,
+  ToolImportPlanItem,
 } from "Common/Types/ToolImport/ToolImportPlan";
 import ToolImportResourceKind, {
   isToolImportResourceKind,
@@ -96,6 +99,16 @@ export const TOOL_IMPORT_KIND_TERMS: Record<ToolImportResourceKind, string> = {
   [ToolImportResourceKind.StatusPageSubscriber]: translationKey("subscribers"),
 };
 
+// The same for the lists of a tool that are no kind of their own.
+export const TOOL_IMPORT_LIST_TERMS: Record<ToolImportOtherList, string> = {
+  [ToolImportOtherList.SslCheck]: translationKey("SSL checks"),
+  [ToolImportOtherList.HeartbeatCheck]: translationKey("heartbeat checks"),
+  [ToolImportOtherList.MaintenanceWindow]: translationKey(
+    "maintenance windows",
+  ),
+  [ToolImportOtherList.ComponentGroup]: translationKey("component groups"),
+};
+
 // One line under a section's title: what each item becomes in OneUptime.
 export const TOOL_IMPORT_KIND_DESCRIPTIONS: Record<
   ToolImportResourceKind,
@@ -161,6 +174,31 @@ export const TOOL_IMPORT_ACTION_LABELS: Record<ToolImportAction, string> = {
   [ToolImportAction.AlreadyImported]: translationKey("Imported before"),
   [ToolImportAction.Skip]: translationKey("Not brought over"),
 };
+
+/*
+ * The same on what is in OneUptime already: on what an earlier import began
+ * and could not finish, and on a status page that something was added to in
+ * the tool since it came over.
+ */
+export const TOOL_IMPORT_UNFINISHED_LABEL: string =
+  translationKey("Unfinished");
+export const TOOL_IMPORT_NEW_PARTS_LABEL: string = translationKey("New parts");
+
+export function getToolImportActionLabel(item: ToolImportPlanItem): string {
+  if (item.action !== ToolImportAction.Create || !item.existingRecordId) {
+    return TOOL_IMPORT_ACTION_LABELS[item.action];
+  }
+
+  const isUnfinished: boolean = item.notes.some(
+    (note: ToolImportNote): boolean => {
+      return note.code === ToolImportNoteCode.UnfinishedIsCompleted;
+    },
+  );
+
+  return isUnfinished
+    ? TOOL_IMPORT_UNFINISHED_LABEL
+    : TOOL_IMPORT_NEW_PARTS_LABEL;
+}
 
 /*
  * The badge on an item in the report. "Created" is the import outcome's
@@ -267,6 +305,9 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   [ToolImportNoteCode.AlreadyImported]: translationKey(
     "An earlier import brought this over.",
   ),
+  [ToolImportNoteCode.UnfinishedStays]: translationKey(
+    "An earlier import could not finish this. Check it in OneUptime.",
+  ),
   [ToolImportNoteCode.StateMatchedToCreated]: translationKey(
     "OneUptime starts every incident in {{state}}.",
   ),
@@ -278,6 +319,9 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   ),
   [ToolImportNoteCode.ImportedBeforeDeletedSince]: translationKey(
     "An earlier import brought this over and it was deleted since, so it will be created again.",
+  ),
+  [ToolImportNoteCode.UnfinishedIsCompleted]: translationKey(
+    "An earlier import could not finish this, so this import adds what is missing.",
   ),
   [ToolImportNoteCode.TurnedOffInSource]: translationKey(
     "It is turned off in {{tool}}, so it starts unticked.",
@@ -338,6 +382,9 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   ),
   [ToolImportNoteCode.PolicyNextOnCall]: translationKey(
     "A step pages whoever is on call next. OneUptime pages whoever is on call now.",
+  ),
+  [ToolImportNoteCode.PolicyOneRotation]: translationKey(
+    "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.",
   ),
   [ToolImportNoteCode.PolicyTeamAdmins]: translationKey(
     "A step pages a team's admins. OneUptime pages every member of the team.",
@@ -404,6 +451,9 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   ),
   [ToolImportNoteCode.ScheduleLeftOut]: translationKey(
     "The schedule {{name}} is not being brought over, so it is left out.",
+  ),
+  [ToolImportNoteCode.ScheduleUnfinished]: translationKey(
+    "The schedule {{name}} is not finished, so pages may reach nobody at times. Check it in OneUptime, or run the import again.",
   ),
   [ToolImportNoteCode.CustomFieldOptionsTrimmed]: translationKey(
     "Only its first {{count}} options come over.",
@@ -516,6 +566,12 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   [ToolImportNoteCode.StatusPageMonitorLeftOut]: translationKey(
     "The monitor {{name}} is not being brought over, so the page does not show it.",
   ),
+  [ToolImportNoteCode.StatusPagePartAdded]: translationKey(
+    "{{name}} is not on this page yet, so this import adds it.",
+  ),
+  [ToolImportNoteCode.StatusPagePartByHand]: translationKey(
+    "{{name}} is not on this page. Add it in OneUptime if the page should show it.",
+  ),
   [ToolImportNoteCode.StatusPageSubscriberChoiceNeedsPlan]: translationKey(
     "Its visitors choose the parts they follow. That needs the {{plan}} plan, so it comes over without the choice: new subscribers follow the whole page.",
   ),
@@ -529,7 +585,7 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
     "{{count}} of its subscribers get updates by text message, webhook, Slack or Microsoft Teams. Only email subscribers come over.",
   ),
   [ToolImportNoteCode.SubscriberFollowsWholePage]: translationKey(
-    "Not every part of the page they follow is being brought over, so they get updates about the whole page.",
+    "The page does not show everything they follow in {{tool}}, so they get updates about the whole page.",
   ),
   [ToolImportNoteCode.MaintenanceWindowsNotRead]: translationKey(
     "{{tool}} has {{count}} maintenance windows. They do not come over: plan them as scheduled maintenance in OneUptime.",
@@ -1061,6 +1117,12 @@ function toTemplateValue(
 ): TemplateValue {
   if (key === "kind" && isToolImportResourceKind(value)) {
     return translatableTerm(TOOL_IMPORT_KIND_TERMS[value], {
+      inSentence: true,
+    });
+  }
+
+  if (key === "kind" && isToolImportOtherList(value)) {
+    return translatableTerm(TOOL_IMPORT_LIST_TERMS[value], {
       inSentence: true,
     });
   }

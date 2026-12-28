@@ -29,7 +29,7 @@ Ogni messaggio conta in `notification.send.count`, su ogni canale, non solo gli 
 
 ## Attivarle
 
-Non viene registrato nulla finché OneUptime non ha un esportatore OpenTelemetry: senza, le metriche non costano nulla e non vengono conservate da nessuna parte. Puntalo a un progetto OneUptime, con una [chiave di acquisizione](/docs/telemetry/ingestion-keys) di tipo Server di quel progetto, o a qualsiasi backend che accetti OTLP su HTTP.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Puntalo a un progetto OneUptime, con una [chiave di acquisizione](/docs/telemetry/ingestion-keys) di tipo Server di quel progetto, o a qualsiasi backend che accetti OTLP su HTTP. Con o senza esportatore, la pagina Consegna di Integrità di OneUptime nell'Admin Dashboard conta i messaggi dell'ultimo giorno di ogni progetto, e perché non sono riusciti.
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime ha bisogno sia dell'endpoint sia delle intestazioni: senza un'intestaz
 
 ### Inviare delta a un progetto OneUptime
 
-OneUptime invia contatori e istogrammi come fa OpenTelemetry per impostazione predefinita: ogni punto contiene il totale progressivo dall'avvio di quel processo del server. L'esploratore di metriche somma i punti di ogni passo di un grafico, quindi legge con esattezza i conteggi e i percentili di un intervallo di tempo solo dai delta, punti che contengono ciò che è successo dal precedente. Quando le metriche vanno a un progetto OneUptime, invia delta:
+OneUptime invia contatori e istogrammi come fa OpenTelemetry per impostazione predefinita: ogni punto contiene il totale progressivo dall'avvio di quel processo del server. L'esploratore di metriche somma i punti di un contatore in ogni passo di un grafico, quindi conta ciò che è successo in un intervallo di tempo solo dai delta, punti che contengono ciò che è successo dal precedente. Quando le metriche vanno a un progetto OneUptime, invia delta:
 
 :::tabs
 @tab Kubernetes
@@ -100,12 +100,12 @@ Ogni attributo assume uno di pochi valori fissi, mai un progetto, una persona, u
 
 | Attributo | Valori |
 | --- | --- |
-| `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, oppure `none` quando non è stato consegnato nulla a nessuno |
-| `notification.provider.config` | `global` per l'account e le impostazioni dell'installazione; `project` per l'account Twilio, il server SMTP, il webhook o la connessione all'area di lavoro propri di un progetto, i cui errori spetta al progetto risolvere |
+| `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `matrix`, `custom_channel` |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `unified_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `matrix`, `webhook`, `custom_channel`, oppure `none` quando non è stato consegnato nulla a nessuno |
+| `notification.provider.config` | `global` per l'account e le impostazioni dell'installazione; `project` per il provider di SMS e chiamate, il server SMTP, il webhook o la connessione all'area di lavoro propri di un progetto, i cui errori spetta al progetto risolvere |
 | `notification.on_call_page` | `true` per una notifica di un avviso di reperibilità, altrimenti `false` |
 | `outcome` | `success`, `failure` o `not_sent`, come sotto |
-| `notification.destination` | Slack, Microsoft Teams e Mattermost: `direct_message` a una persona, `channel` per un post in un canale o in una chat di gruppo di Teams, `incoming_webhook` per un webhook in ingresso, come quello di un iscritto a una pagina di stato. Webhook: `status_page_subscriber` per il webhook proprio di un iscritto a una pagina di stato. Assente per il webhook di una persona e per tutti gli altri canali |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost e Matrix: `direct_message` a una persona, `channel` per un post in un canale, in una stanza Matrix o in una chat di gruppo di Teams, `incoming_webhook` per un webhook in ingresso, come quello di un iscritto a una pagina di stato. Webhook: `status_page_subscriber` per il webhook proprio di un iscritto a una pagina di stato. Assente per il webhook di una persona e per tutti gli altri canali |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Solo canali personalizzati: l'ID del canale, e il suo nome troncato a 100 caratteri |
 
 - `success`: il provider ha accettato il messaggio.
@@ -121,18 +121,35 @@ Un messaggio al webhook proprio di un iscritto a una pagina di stato conta una v
 | Canale | Provider | `outcome` | Durata |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`, `undelivered`, `failed` | Finché Twilio non riporta lo stato |
+| `sms` | `sms_and_call_gateway` | `delivered`, `undelivered`, `failed` | Finché il gateway non riporta lo stato |
+| `sms` | `smpp` | `delivered`, `undelivered`, `failed` | Finché il server SMPP non riporta lo stato |
+| `sms` | `aws_end_user_messaging` | `delivered`, `undelivered`, `failed` | Finché AWS non riporta lo stato |
+| `sms` | `telnyx` | `delivered`, `undelivered`, `failed` | Finché Telnyx non riporta lo stato |
+| `sms` | `vonage` | `delivered`, `undelivered`, `failed` | Finché Vonage non riporta lo stato |
+| `sms` | `plivo` | `delivered`, `undelivered`, `failed` | Finché Plivo non riporta lo stato |
+| `sms` | `azure_communication_services` | `delivered`, `undelivered`, `failed` | Finché Azure non riporta lo stato |
+| `sms` | `sinch` | `delivered`, `undelivered`, `failed` | Finché Sinch non riporta lo stato |
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Finché la chiamata non ha ricevuto risposta, o altrimenti non è terminata |
+| `call` | `sms_and_call_gateway` | `answered`, `not_answered`, `failed` | Finché il gateway non riporta lo stato |
+| `call` | `telnyx` | `answered`, `not_answered`, `failed` | Finché Telnyx non riporta lo stato |
+| `call` | `vonage` | `answered`, `not_answered`, `failed` | Finché Vonage non riporta lo stato |
+| `call` | `plivo` | `answered`, `not_answered`, `failed` | Finché Plivo non riporta lo stato |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Finché Azure non riporta lo stato |
+| `call` | `sinch` | `answered`, `not_answered`, `failed` | Finché Sinch non riporta lo stato |
+| `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Finché il SIP Voice Gateway non riporta lo stato |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Non cronometrato: una ricevuta dice se Apple o Google ha preso il push, non quando |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Finché Meta non riporta lo stato |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Finché il servizio di posta non lo riporta |
 
-Una chiamata che ha squillato a vuoto, ha trovato occupato o è stata rifiutata è `not_answered`. Un push verso un'app che non c'è più è `undelivered`, e un messaggio WhatsApp letto conta come consegnato. `notification.provider.config` è `project` solo per SMS e chiamate sull'account Twilio proprio di un progetto.
+Una chiamata che ha squillato a vuoto, ha trovato occupato o è stata rifiutata è `not_answered`. Un push verso un'app che non c'è più è `undelivered`, un messaggio WhatsApp letto conta come consegnato, e un'email respinta definitivamente è `undelivered`. Un'email che il servizio di posta non ha inviato, o che ha smesso di provare a consegnare, è `failed`. Un'email segnalata come spam conta solo per il tasso di segnalazioni: è arrivata. `notification.provider.config` è `project` solo per SMS e chiamate sul provider di SMS e chiamate proprio di un progetto.
 
 Gli stati arrivano solo dove il provider può riportarli:
 
-- SMS e chiamate: tramite Twilio, quando Twilio può raggiungere il tuo server al suo `HOST` (vedi [Integrazione Twilio](/docs/self-hosted/twilio-integration#3-configurare-laccesso-alla-rete)). Il gateway per SMS e chiamate non ne riporta nessuno.
+- SMS e chiamate: dal provider, quando può raggiungere il tuo server al suo `HOST` (per Twilio, vedi [Integrazione Twilio](/docs/self-hosted/twilio-integration#3-configurare-laccesso-alla-rete)), e dal server SMPP sulla sua stessa connessione. I provider Modello HTTP, SNPP e Amazon SNS non ne riportano nessuno, e il gateway per SMS e chiamate li riporta solo quando la sua configurazione imposta `enableStatusCallback` a `true`.
 - WhatsApp: quando il webhook di Meta è configurato per la tua installazione.
 - Push: dalle ricevute di Expo, che OneUptime legge circa 15 minuti dopo il push, anche tramite il relay push. Lo conta l'installazione che ha inviato il push.
-- Email, Telegram, webhook, chat e canali personalizzati non riportano alcuno stato finale.
+- Email: per un'email inviata tramite le impostazioni del server stesso, quando il server legge gli eventi del suo servizio di posta (vedi [Leggere le email respinte e le segnalazioni di spam](/docs/emails/email-providers#leggere-le-email-respinte-e-le-segnalazioni-di-spam)).
+- Telegram, webhook, chat e canali personalizzati non riportano alcuno stato finale.
 
 ## Come si cronometra un avviso
 
@@ -255,7 +272,7 @@ La formula `$b / $a * 100` è la quota non consegnata. Gli operatori e i telefon
 Controlla che `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` e `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` siano entrambe impostate, e in Docker Compose che `DISABLE_TELEMETRY_FOR_APP` sia `false`, poi riavvia OneUptime. All'avvio, OneUptime registra un avviso quando non riesce a leggere un'intestazione o quando non invia nulla. Una metrica compare solo dopo che qualcosa è stato registrato, quindi invia prima una notifica.
 :::
 
-:::details Un conteggio cresce soltanto, o un percentile si muove appena
+:::details Un conteggio cresce soltanto
 Le metriche arrivano come totali progressivi. Invia delta: vedi [Inviare delta a un progetto OneUptime](#inviare-delta-a-un-progetto-oneuptime).
 :::
 

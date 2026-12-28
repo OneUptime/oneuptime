@@ -718,3 +718,58 @@ export const isWholeReference: IsWholeReferenceFunction = (
 ): boolean => {
   return WHOLE_REFERENCE.test(text.trim());
 };
+
+/**
+ * Formats a non-empty step payload object (Received or Returned) as pretty
+ * JSON for one-click copying, or null when there are no values to copy.
+ */
+export const formatStepPayloadJson: (
+  values: JSONObject | undefined,
+) => string | null = (values: JSONObject | undefined): string | null => {
+  if (
+    !values ||
+    typeof values !== "object" ||
+    Array.isArray(values) ||
+    Object.keys(values).length === 0
+  ) {
+    return null;
+  }
+
+  try {
+    return JSON.stringify(values, null, 2);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Formats a step's returned values as `{ "<componentId>": { ... } }` ready to
+ * paste directly into the Pinned Outputs field for single-step testing.
+ */
+export const formatStepPinnedOutputJson: (
+  step: WorkflowStepTraceEntry,
+) => string | null = (step: WorkflowStepTraceEntry): string | null => {
+  const componentId: string =
+    typeof step.componentId === "string" ? step.componentId.trim() : "";
+
+  if (!componentId) {
+    return null;
+  }
+
+  const returnValues: JSONObject | undefined =
+    step.returnValues &&
+    typeof step.returnValues === "object" &&
+    !Array.isArray(step.returnValues)
+      ? step.returnValues
+      : undefined;
+
+  if (!returnValues || Object.keys(returnValues).length === 0) {
+    return null;
+  }
+
+  try {
+    return JSON.stringify({ [componentId]: returnValues }, null, 2);
+  } catch {
+    return null;
+  }
+};

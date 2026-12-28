@@ -24,8 +24,8 @@
 
 # What goes into the Community and Enterprise images.
 /.dockerignore                                @simlarsen @nawazdhandala
-/packages/App/Dockerfile.tpl                  @simlarsen @nawazdhandala
-/packages/App/Utils/EnterpriseLoader.ts       @simlarsen @nawazdhandala
+/rust/Dockerfile.app                          @simlarsen @nawazdhandala
+/rust/crates/ou-app/src/edition.rs            @simlarsen @nawazdhandala
 /packages/Common/UI/esbuild-enterprise.js     @simlarsen @nawazdhandala
 /Scripts/GHA/build_docker_images.sh           @simlarsen @nawazdhandala
 

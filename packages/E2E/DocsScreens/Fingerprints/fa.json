@@ -274,6 +274,8 @@
   "website-down-summary": {
     "text": [
       "acme-commerce.example راه‌اندازی شد",
+      "راه‌اندازی کامل شد",
+      "هر آنچه در زیر پیکربندی کرده‌اید فعال و آماده استفاده است.",
       "زمان بررسی",
       "هر ۵ دقیقه، از ۲ مکان.",
       "وقتی از کار می‌افتد",
@@ -291,6 +293,7 @@
     ],
     "outline": [
       "heading: acme-commerce.example راه‌اندازی شد",
+      "button: پنهان کردن",
       "heading: مرحلهٔ بعد",
       "link: نمایش در یک صفحه وضعیت",
       "link: دریافت فراخوان با SMS یا تماس تلفنی",
@@ -299,7 +302,7 @@
       "link: بازگشت به راه‌اندازی"
     ],
     "width": 784,
-    "height": 546
+    "height": 634
   },
   "paging-reach-you": {
     "text": [
@@ -437,6 +440,8 @@
   "paging-summary": {
     "text": [
       "فراخوان راه‌اندازی شد",
+      "راه‌اندازی کامل شد",
+      "هر آنچه در زیر پیکربندی کرده‌اید فعال و آماده استفاده است.",
       "چه کسی فراخوانده می‌شود",
       "هر حادثه یا هشدار جدید «سیاست آنکال پیش‌فرض» را اجرا می‌کند که Ada Lovelace (ایمیل، پیامک و تماس تلفنی بی‌درنگ) را فرا می‌خواند.",
       "اگر کسی پاسخ ندهد",
@@ -454,6 +459,7 @@
     ],
     "outline": [
       "heading: فراخوان راه‌اندازی شد",
+      "button: پنهان کردن",
       "heading: مرحلهٔ بعد",
       "link: نوبتی کشیک دادن با برنامهٔ آنکال",
       "link: اتصال Slack یا Microsoft Teams",
@@ -464,7 +470,7 @@
       "link: بازگشت به راه‌اندازی"
     ],
     "width": 784,
-    "height": 551
+    "height": 639
   },
   "status-page-pick": {
     "text": [
@@ -519,6 +525,8 @@
   "status-page-summary": {
     "text": [
       "«وضعیت Acme Commerce» زنده است",
+      "راه‌اندازی کامل شد",
+      "هر آنچه در زیر پیکربندی کرده‌اید فعال و آماده استفاده است.",
       "نشانی",
       "https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-000000000020",
       "نمایش می‌دهد",
@@ -542,6 +550,7 @@
     ],
     "outline": [
       "heading: «وضعیت Acme Commerce» زنده است",
+      "button: پنهان کردن",
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "heading: آن را شخصی‌سازی کنید (اختیاری)",
       "link: دامنه سفارشی شما",
@@ -557,7 +566,7 @@
       "link: بازگشت به راه‌اندازی"
     ],
     "width": 784,
-    "height": 724
+    "height": 812
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -771,6 +780,7 @@
       "Orders DB connection pool"
     ],
     "outline": [
+      "button: تغییر شدت: SEV-2",
       "heading: Checkout API p95 latency above 2s",
       "button: رفع",
       "button: ارسال به‌روزرسانی",

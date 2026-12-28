@@ -266,6 +266,22 @@ describe("RemediationDecisionList", () => {
     ).toBe(gap);
   });
 
+  test("shows the commands of what to do as they are typed", () => {
+    const step: string =
+      "Install the Kubernetes AI agent:\n\nhelm repo update\nhelm upgrade kubernetes-agent oneuptime/kubernetes-agent \\\n  --set aiAgent.enabled=true";
+    render(
+      <RemediationDecisionList lines={[line({ key: "a", whatToDo: step })]} />,
+    );
+
+    const detail: Element | null = screen
+      .getByTestId("remediation-decision-what-to-do")
+      .querySelector("dd");
+    expect(detail?.textContent).toBe(step);
+    expect(detail).toHaveClass("whitespace-pre-wrap", "break-words");
+    // English, whatever the page's language.
+    expect(detail).toHaveAttribute("dir", "auto");
+  });
+
   test("shows only the half of a gap the line has", () => {
     const whyOnly: ReturnType<typeof render> = render(
       <RemediationDecisionList

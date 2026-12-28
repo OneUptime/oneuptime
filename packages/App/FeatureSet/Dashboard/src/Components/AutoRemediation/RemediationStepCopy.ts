@@ -219,6 +219,14 @@ export const REMEDIATION_CODE_FIX_AUTOMATIC_REASONS: Record<
       "None of the repositories this project's AI rules allow is connected, so OneUptime AI did not open one on its own.",
     ),
   },
+  [AutomaticCodeFixBlocker.HeldAtManual]: {
+    incident: translationKey(
+      'This kind of fix is held at "Level 0: Manual", so OneUptime AI did not open one on its own.',
+    ),
+    alert: translationKey(
+      'This kind of fix is held at "Level 0: Manual", so OneUptime AI did not open one on its own.',
+    ),
+  },
   [AutomaticCodeFixBlocker.DailyLimit]: {
     incident: translationKey(
       "OneUptime AI already opened its share of fix pull requests today.",
@@ -237,12 +245,13 @@ export const REMEDIATION_CODE_FIX_AUTOMATIC_REASONS: Record<
   },
 };
 
-// The reasons a link to the AI settings or rules page goes with.
+// The reasons a link goes with, to the page where people change it.
 export const REMEDIATION_CODE_FIX_REASONS_WITH_SETTINGS_LINK: ReadonlyArray<AutomaticCodeFixBlocker> =
   [
     AutomaticCodeFixBlocker.FixOff,
     AutomaticCodeFixBlocker.NoMatchingRule,
     AutomaticCodeFixBlocker.PullRequestOff,
+    AutomaticCodeFixBlocker.HeldAtManual,
   ];
 
 // How many of a fix's commands or changes failed, beside where it stands.

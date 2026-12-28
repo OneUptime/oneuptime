@@ -28,6 +28,7 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { StateListType } from "../StateOrder";
 import { getClientResourceName } from "./ClientResourceNames";
+import { hasCountByGroupColumns } from "./CountByGroupFacts";
 import { getApiSingularName } from "../ModelApiName";
 import {
   describePersonEmail,
@@ -45,6 +46,7 @@ import {
   isApiExcludedForPermissions,
   TerraformAttributeDescriptor,
   TerraformModelOperations,
+  TerraformSecretKind,
   TerraformValueKind,
   toTerraformSnakeCase,
   toTerraformTypeSnakeCase,
@@ -105,9 +107,14 @@ export enum CliOperation {
   Update = "update",
   Delete = "delete",
   Count = "count",
+  // How many records have each value of one to three fields (#12709).
+  CountByGroup = "count-by-group",
 }
 
-// The order the CLI adds a resource's operations in, as it always has.
+/*
+ * The order the CLI adds a resource's operations in, as it always has, a
+ * grouped count after the count.
+ */
 export const CLI_OPERATIONS: ReadonlyArray<CliOperation> = [
   CliOperation.List,
   CliOperation.Get,
@@ -115,6 +122,7 @@ export const CLI_OPERATIONS: ReadonlyArray<CliOperation> = [
   CliOperation.Update,
   CliOperation.Delete,
   CliOperation.Count,
+  CliOperation.CountByGroup,
 ];
 
 /*
@@ -256,7 +264,7 @@ export function isCliServerSetColumn(columnName: string): boolean {
  */
 
 function operationsFrom(
-  operations: TerraformModelOperations,
+  operations: TerraformModelOperations & { canCountByGroup: boolean },
 ): Array<CliOperation> {
   return CLI_OPERATIONS.filter((operation: CliOperation): boolean => {
     switch (operation) {
@@ -264,6 +272,8 @@ function operationsFrom(
       case CliOperation.Get:
       case CliOperation.Count:
         return operations.canRead;
+      case CliOperation.CountByGroup:
+        return operations.canRead && operations.canCountByGroup;
       case CliOperation.Create:
         return operations.canCreate;
       case CliOperation.Update:
@@ -280,7 +290,9 @@ function operationsFrom(
  * A record's operations: the requests the API documents for it. None when
  * it is not in the API, and none for a record only its own user may read
  * (a user's sessions, their two-factor keys): an API key reaches none of
- * those, so the CLI makes no command a key could never run.
+ * those, so the CLI makes no command a key could never run. A grouped
+ * count only where the API documents one: a record with a field to group
+ * by, whose service answers it (CountByGroupFacts, #12670).
  */
 export function getCliDatabaseOperations(
   modelType: DatabaseBaseModelType,
@@ -293,9 +305,16 @@ export function getCliDatabaseOperations(
  * model each time it starts, and making each one once saves a tenth of
  * that start. isModelInPublicApi and getTerraformModelOperations, read off
  * the one instance.
+ *
+ * Whether a record counts by group reads its fields' access rules, which
+ * for every model at once took more than the rest of the CLI's start: a
+ * caller that only asks whether a model is a resource at all leaves it out
+ * (withCountByGroup: false), and works it out for the one it runs
+ * (CliResources).
  */
 export function getCliDatabaseOperationsOf(
   model: DatabaseBaseModel,
+  options?: { withCountByGroup?: boolean | undefined } | undefined,
 ): Array<CliOperation> {
   if (!(model.tableName && model.enableDocumentation && model.crudApiPath)) {
     return [];
@@ -306,6 +325,8 @@ export function getCliDatabaseOperationsOf(
     canRead: !isApiExcludedForPermissions(model.readRecordPermissions),
     canUpdate: !isApiExcludedForPermissions(model.updateRecordPermissions),
     canDelete: !isApiExcludedForPermissions(model.deleteRecordPermissions),
+    canCountByGroup:
+      options?.withCountByGroup !== false && hasCountByGroupColumns(model),
   });
 }
 
@@ -318,7 +339,7 @@ export function isAnalyticsModelInPublicApi(
   return Boolean(model.tableName && model.crudApiPath);
 }
 
-// Telemetry's operations, by the same rule as a record's.
+// Telemetry's operations, by the same rule as a record's: no grouped count.
 export function getCliAnalyticsOperations(
   modelType: AnalyticsBaseModelType,
 ): Array<CliOperation> {
@@ -338,6 +359,7 @@ export function getCliAnalyticsOperationsOf(
     canRead: !isApiExcludedForPermissions(model.getReadPermissions()),
     canUpdate: !isApiExcludedForPermissions(model.getUpdatePermissions()),
     canDelete: !isApiExcludedForPermissions(model.getDeletePermissions()),
+    canCountByGroup: false,
   });
 }
 
@@ -587,8 +609,13 @@ export interface CliFieldFlag {
   description: string;
   // The command of the resource an ID names: incident-severity.
   relatedResource?: string | undefined;
-  // Hashed or encrypted: OneUptime never shows it again.
+  // Its model keeps it secret.
   isSecret: boolean;
+  /*
+   * An API key with the right role reads its value: not of a field that no
+   * key may read, nor of a password, of which OneUptime keeps the hash.
+   */
+  isReadable: boolean;
   person?: CliPersonFlag | undefined;
 }
 
@@ -764,6 +791,9 @@ export function getCliFieldFlags(
       description: describeField(descriptor),
       relatedResource: getRelatedResource(descriptor),
       isSecret: Boolean(descriptor.secretKind),
+      isReadable:
+        descriptor.secretKind !== TerraformSecretKind.Hashed &&
+        !isApiExcludedForPermissions(descriptor.readPermissions),
       person,
     });
   }
@@ -783,8 +813,8 @@ export function getCliFieldFlagsFor(
 
 /*
  * A flag's help: what the field is for, then what the flag takes - an ID
- * of which resource, IDs separated by commas, JSON - and whether a create
- * must give it.
+ * of which resource, IDs separated by commas, JSON -, whether a create must
+ * give it, and of a secret who sees it again.
  */
 export function getCliFieldFlagHelp(
   flag: CliFieldFlag,
@@ -828,7 +858,11 @@ export function getCliFieldFlagHelp(
   }
 
   if (flag.isSecret) {
-    parts.push("Secret: OneUptime never shows it again.");
+    parts.push(
+      flag.isReadable
+        ? `Secret: whoever may read it sees it with \`--fields ${flag.columnName}\`.`
+        : "Secret: OneUptime never shows it again.",
+    );
   }
 
   return parts.join(" ");

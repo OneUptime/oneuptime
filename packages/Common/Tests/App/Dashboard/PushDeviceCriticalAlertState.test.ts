@@ -297,7 +297,7 @@ describe("the sentences the steps are built from", () => {
       settingsTab: "Settings",
       notificationsSection: "Notifications",
       criticalAlertsSwitch: "Critical On-Call Alerts",
-      alarmSoundRow: "Alarm sound",
+      alarmSoundRow: "Alarm Sound",
     });
   });
 });

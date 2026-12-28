@@ -54,29 +54,31 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | 頁面的簡要情況：整體狀態、每個資源的狀態及其是否受進行中維護的影響、進行中的事件，以及進行中與即將到來的維護。 |
 | `/uptime/{statusPageId}` | `POST` | 指定日期範圍內，每個資源與每個群組的運作率百分比。 |
 | `/incidents/{statusPageIdOrDomain}` | `GET`、`POST` | 頁面列出的事件，以及它們的公開備註與狀態變化。 |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 一個事件。 |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | 頁面列出的事件片段。 |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 一個片段。 |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | 一個事件。 |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | 頁面列出的事件片段。 |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | 一個片段。 |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`、`POST` | 頁面列出的維護事件，以及它們的公開備註與狀態變化。 |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 一個維護事件。 |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | 一個維護事件。 |
 | `/announcements/{statusPageIdOrDomain}` | `GET`、`POST` | 頁面列出的公告。 |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 一則公告。 |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | 一則公告。 |
 
 這些端點會遵循頁面自身的設定，也就是 **狀態頁面顯示的內容** 卡片中的設定（請參閱[決定頁面上顯示什麼](/docs/status-pages/index#決定頁面上顯示什麼)）：
 
 - 已關閉的清單會拒絕對應的端點，例如回傳 `Incidents are not enabled on this status page.`
-- 每個清單回溯的天數由它的 **顯示最近 … 天** 設定決定（預設 14）。事件清單還會包含所有尚未解決的事件，排定維護清單還會包含所有即將開始或正在進行的事件。
-- 以 ID 要求時，事件、片段、維護事件或公告無論多舊都會回傳，因此指向舊項目的連結仍然有效。頁面完全不顯示的項目（例如不在頁面上的監測器的事件）會回傳空清單，片段則回傳 `404`。
+- 每個清單回溯的天數由它的 **顯示最近 … 天** 設定決定（預設 14）。事件清單還會包含所有尚未解決的事件，片段清單還會包含所有尚未解決的片段，排定維護清單還會包含所有即將開始或正在進行的事件。
+- 以 ID 要求時，事件、片段、維護事件或公告無論多舊都會回傳，因此指向舊項目的連結仍然有效。頁面完全不顯示的項目（例如不在頁面上的監測器的事件）會回傳空清單，私人的或在狀態頁面上隱藏的片段也一樣。如果片段的事件都不在頁面上，則回傳 `404`。
 
 **頁面回傳哪些事件。** 事件端點會回傳頁面上監測器的事件，扣除限定到其他狀態頁的事件；如果頁面只顯示限定到它自己的事件，還會扣除所有沒有限定到此頁面的事件（請參閱[每個受眾一個狀態頁](/docs/status-pages/one-status-page-per-audience)）。事件限定到哪些頁面，永遠不會出現在回應中。
 
-**頁面如何排列其事件。** 概覽以及事件和片段清單用 `incidentListMode` 說明頁面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在兩者都不顯示的頁面的概覽上為 `None`。當頁面同時顯示事件與片段時，`episodes` 和 `activeEpisodes` 中的每個片段都帶有 `incidents`：頁面顯示的該片段的事件，最新的在前，每個都帶有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此時以 ID 讀取的事件會帶有 `partOfEpisodes`：它所屬的每個片段，帶有 `_id` 和 `title`。依片段分組時（**依片段分組顯示事件** 開啟），頁面把片段繪製為一張卡片，並且不再為它的事件單獨繪製事件卡片，沒有任何這類事件的片段不會出現在清單中；`incidents` 和 `activeIncidents` 仍然包含頁面顯示的每個事件，所以忽略片段的讀取方不會漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含頁面自己的監測器。
+**頁面如何排列其事件。** 概覽以及事件和片段清單用 `incidentListMode` 說明頁面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在兩者都不顯示的頁面的概覽上為 `None`。當頁面同時顯示事件與片段，並且 **在片段上顯示相關事件** 開啟時，`episodes` 和 `activeEpisodes` 中的每個片段都帶有 `incidents`：頁面顯示的該片段的事件，最新的在前，每個都帶有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此時以 ID 讀取的事件會帶有 `partOfEpisodes`：它所屬的每個片段，帶有 `_id` 和 `title`。依片段分組時（**依片段分組顯示事件** 開啟），頁面把片段繪製為一張卡片，並且不再為它的事件單獨繪製事件卡片，沒有任何這類事件的片段不會出現在清單中；`incidents` 和 `activeIncidents` 仍然包含頁面顯示的每個事件，所以忽略片段的讀取方不會漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含頁面自己的監測器。當 **在片段上顯示相關事件** 關閉時，會省略 `incidents`（片段上不會回傳單個事件的標題）；在 **依片段分組顯示事件** 開啟時，每個片段會改為攜帶 `incidentIds`，讓讀取方仍能將這些事件摺疊到片段卡片中。
 
 ## 讀取概覽
 
 概覽就是取得整個頁面的一個要求。它與狀態頁繪製的資料相同，最多是 15 秒前的資料。
 
 除非您指定時區，否則運作率長條的日期都是 UTC 日期：在 `GET` 中加上 `?timezone=Asia/Shanghai`，或將 `{"timezone": "Asia/Shanghai"}` 作為 `POST` 的要求本文送出，`uptimeDailyAggregate` 和 `monitorGroupUptimeDailyAggregate` 就會按該時區的日期劃分，就像狀態頁為每位訪客所要求的那樣。伺服器不認得的時區按 UTC 處理，兩者都會在各自的 `timezone` 中說明是按哪個時區劃分的。
+
+`monitorStatusTimelines` 包含運作率長條時間範圍內頁面上監測器的狀態變化，最新的在前，最多 10,000 筆：在監測器狀態頻繁切換的頁面上，它占了回應的大部分。狀態頁不會用它繪製任何內容，並會要求不含它的概覽，您也可以這樣做：在 `GET` 中加上 `?monitorStatusTimelines=false`，或將 `{"monitorStatusTimelines": false}` 作為 `POST` 的要求本文送出。運作率長條和運作率百分比讀取自 `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate` 和 `monitorGroupMergedDowntime`，它們由伺服器根據每一次狀態變化測得。
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`、`monitorsInGroup` | 頁面上每個監測器群組的目前狀態，以及其中的監測器。 |
 | `notMonitoredResourceIds` | 頁面顯示為 **未監控** 的資源的 ID：監測已關閉的監測器，或所有監測器的監測都已關閉的監測器群組。`notMonitoredYetResourceIds` 中的資源也列在這裡。它們不決定任何狀態，這樣的群組在 `monitorGroupCurrentStatuses` 中沒有項目。 |
 | `notMonitoredYetResourceIds` | 頁面顯示為 **尚未監控** 的資源的 ID：尚未被檢查過、仍處於每個監測器開始時的正常運作狀態的監測器，或其中沒有任何監測器被檢查過的監測器群組。 |
-| `monitorStatusTimelines`、`uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 繪製運作率長條所用的資料，以及頁面的長條顏色規則。 |
+| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 繪製運作率長條所用的資料，以及頁面的長條顏色規則。 |
+| `monitorStatusTimelines` | 運作率長條時間範圍內頁面上監測器的狀態變化，最新的在前，最多 10,000 筆。要求不含它的概覽時不會回傳。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | 頁面顯示的未解決事件、它們的公開備註與狀態變化，以及專案的事件狀態。 |
 | `timelineIncidents` | 運作率長條時間範圍內的事件（包括已解決的），用於長條的提示說明。 |
-| `timelineEpisodes` | 在顯示片段但不顯示事件的頁面上，運作率長條的提示說明與每天的對話框改為列出的內容：運作率長條時間範圍內每個事件背後的片段，對於頁面本來就會單獨顯示的它的每個事件，只帶有 `declaredAt` 和頁面的 `monitors`。在其他所有頁面上為空。 |
-| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | 事件片段的相同內容。每個片段都帶有 `monitors`，即它所顯示的事件所在的頁面監測器；當頁面也顯示事件時，還帶有 `incidents`。 |
+| `timelineEpisodes` | 在顯示片段但不顯示事件的頁面上，或在關閉 **在片段上顯示相關事件** 並依片段分組顯示事件的頁面上，運作率長條的提示說明與每天的對話框改為列出的內容：運作率長條時間範圍內每個事件背後的片段，對於頁面本來就會單獨顯示的它的每個事件，只帶有 `declaredAt` 和頁面的 `monitors`。在其他所有頁面上為空。 |
+| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | 事件片段的相同內容。每個片段都帶有 `monitors`，即它所顯示的事件所在的頁面監測器；當頁面也顯示事件時，還帶有 `incidents`（在關閉 **在片段上顯示相關事件** 的分組模式下為 `incidentIds`）。 |
 | `incidentListMode` | 頁面如何排列其事件與片段：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly` 或 `None`。 |
 | `scheduledMaintenanceEvents`、`scheduledMaintenanceEventsPublicNotes`、`scheduledMaintenanceStateTimelines`、`scheduledMaintenanceStates` | 即將開始或正在進行的維護事件，以及它們的公開備註與狀態變化。 |
 | `timelineScheduledMaintenanceEvents` | 運作率長條時間範圍內已經開始的維護事件（進行中或已結束），用於長條的提示說明與每天的對話框：僅限頁面顯示、且包含頁面某個監測器的事件，每個事件只列出頁面的監測器。 |
@@ -343,7 +346,7 @@ for group in uptime["groupUptimes"]:
 
 ## 事件、片段、維護與公告
 
-清單端點除了 `POST` 也回應 `GET`；單一項目的端點與片段端點回應 `POST`。
+這些端點，無論是清單還是單一項目，除了 `POST` 也都回應 `GET`。
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -407,7 +410,7 @@ for incident in incidents:
 | `400` | 要求了頁面不顯示的內容（例如已關閉的清單），或者運作率範圍超過 90 天，或結束時間早於開始時間。 |
 | `401` | 頁面是私人的，而要求既沒有已登入的工作階段，也沒有該頁面的密碼。格式正確但不屬於任何狀態頁的 ID 也會得到 `401`。 |
 | `403` | 頁面的 IP 允許清單中沒有呼叫端的位址。 |
-| `404` | ID 格式不正確、沒有相符的已驗證自訂網域，或頁面已封存。頁面不顯示的片段也會得到 `404`。 |
+| `404` | ID 格式不正確、沒有相符的已驗證自訂網域，或頁面已封存。事件都不在頁面上的片段也會得到 `404`。 |
 
 ## 讀取狀態頁的其他方式
 

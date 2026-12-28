@@ -149,6 +149,7 @@ Records and counts go to the standard output, and errors and warnings to the sta
 | A `list` that finds nothing | `No results found.` | `[]` |
 | A `get` or a `create` | A row for each field | The record |
 | A `count` | The number | The number |
+| A `count-by-group` | A row for each group, with its count | `groups` and `hasMore` |
 | An `update` | An empty line | `{}` |
 | A `delete` | `Monitor <id> deleted successfully.` | The record's `_id` and `"deleted": true` |
 | An `acknowledge`, `resolve`, `start` or `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | The record's `_id`, the `action`, whether it `changed`, and its `state` |

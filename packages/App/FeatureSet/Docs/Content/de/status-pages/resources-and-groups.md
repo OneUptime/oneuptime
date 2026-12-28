@@ -9,6 +9,7 @@ Eine Ressource ist eine Zeile auf Ihrer Statusseite: ein Monitor oder eine Monit
 - [Einen Monitor hinzufügen](#einen-monitor-hinzufügen): Einen Monitor auf die Seite bringen, mit dem Namen, den Besucher lesen.
 - [Gruppen](#gruppen): Die Seite in Abschnitte teilen und diese verschachteln.
 - [Monitor-Regeln](#monitore-automatisch-mit-monitor-regeln-hinzufügen): Eine Regel jeden passenden Monitor für Sie hinzufügen lassen.
+- [Monitor-Gruppen-Regeln](#monitor-gruppen-automatisch-mit-monitor-gruppen-regeln-hinzufügen): Eine Regel jede passende Monitor-Gruppe für Sie hinzufügen lassen.
 - [Gruppen aus CSV importieren](#gruppen-aus-csv-importieren): Eine tiefe Hierarchie in einem Schritt aufbauen.
 :::
 
@@ -124,7 +125,7 @@ Der Abschnitt **Weitere Felder** ist im Formular für einen einzelnen Monitor un
 
 Gruppen haben ihre eigenen Kopien dieser Schalter (siehe unten), sodass eine Gruppe einen zusammengefassten Prozentsatz zeigen kann, während die Monitore darin still bleiben, oder umgekehrt.
 
-Die Farben der Balken des Verlaufsdiagramms werden unter **Weitere Einstellungen** auf der Seite **Branding** festgelegt, und welche Monitorstatus als „ausgefallen“ zählen, in **Zählt als Ausfallzeit**, in der Karte **Was Ihre Statusseite zeigt** unter **Einstellungen** – beides erklärt [Statusseiten – Branding & Domains](/docs/status-pages/branding-and-domains).
+Die Farben der Balken des Verlaufsdiagramms werden unter **Weitere Einstellungen** auf der Seite **Darstellung** festgelegt, und welche Monitorstatus als „ausgefallen“ zählen, in **Zählt als Ausfallzeit**, in der Karte **Was Ihre Statusseite zeigt** unter **Einstellungen** – beides erklärt [Statusseiten – Branding & Domains](/docs/status-pages/branding-and-domains).
 
 Jeder Balken ist ein Tag. Zeigen Sie auf einen Balken oder klicken Sie ihn an (auf dem Telefon antippen, mit der Tastatur Enter drücken), um den Tag zu lesen: seine Verfügbarkeit, wie lange jeder Status dauerte, die an diesem Tag gemeldeten Vorfälle und die geplante Wartung, die an ihm lief, jeweils mit einem Link auf ihre eigene Seite. Auf einer Seite, die Episoden, aber keine Vorfälle zeigt, listet der Tag stattdessen die Episode auf, zu der jeder seiner Vorfälle gehört, jede nur einmal, mit einem Link auf die Seite der Episode. Ein Tag mit geplanter Wartung trägt oben an seinem Balken einen blauen Streifen, und solange ein Ereignis läuft, steht neben dem Namen jeder Ressource seiner Monitore „In Wartung“. Wartung ändert weder die Farbe eines Balkens noch die Verfügbarkeit, die beide aus den Status des Monitors kommen. Ein Ereignis mit einem **Monitor-Status ändern in** zählt seine Zeit als diesen Status: Damit geplante Arbeit als verfügbar zählt, geben Sie ihm einen Status, der nicht zu den Status unter **Zählt als Ausfallzeit** der Seite gehört. Ein Ereignis ohne einen solchen lässt seine Zeit aus den Balken und der Verfügbarkeit heraus, so wie Zeit mit ausgeschalteter Überwachung herausgelassen wird: Nichts hat den Monitor geprüft, der Status, in dem er belassen wurde, sagt also nichts über die Arbeit. Ein Tag, den sie füllt, zeigt **Wegen geplanter Wartung pausiert** statt **Nicht überwacht**. Siehe [Was ein Ereignis beeinflusst](/docs/scheduled-maintenance/index#was-ein-ereignis-beeinflusst).
 
@@ -241,6 +242,30 @@ Die Regel läuft sofort gegen jeden bereits vorhandenen Monitor, und die Liste z
 :::
 
 Danach läuft eine Regel für einen Monitor erneut, sobald einer erstellt wird oder sich seine Beschriftungen, sein Name oder seine Beschreibung ändern. Eine Regel entfernt nur die Ressourcen, die sie hinzugefügt hat: Sie auszuschalten oder zu löschen nimmt diese von der Seite, und ein Monitor, den Sie von Hand hinzugefügt haben, wird nie angefasst. Ein Monitor, der schon auf der Seite ist, wird nie ein zweites Mal hinzugefügt.
+
+## Monitor-Gruppen automatisch mit Monitor-Gruppen-Regeln hinzufügen
+
+Wenn in Ihrem Projekt Monitor-Gruppen aktiviert sind, leistet eine Monitor-Gruppen-Regel für Monitor-Gruppen, was eine Monitor-Regel für Monitore leistet: Jede passende Monitor-Gruppe wird als eine Zeile der Gruppe hinzugefügt, die Sie gewählt haben. Sie finden sie unter **Regeln → Monitor-Gruppen-Regeln**, unter Monitor-Regeln im Seitenmenü der Seite.
+
+:::steps
+### Monitor-Gruppen-Regeln öffnen
+
+Öffnen Sie die Statusseite, wählen Sie **Monitor-Gruppen-Regeln** im Abschnitt **Regeln** ihres Seitenmenüs und klicken Sie auf **Monitor-Gruppen-Regel erstellen**.
+
+### Sagen, auf welche Monitor-Gruppen sie passt
+
+Fügen Sie unter **Übereinstimmung** mindestens eine Bedingung zu **Beschriftungen der Monitor-Gruppe** (eine Monitor-Gruppe mit einer davon passt) oder **Name der Überwachungsgruppe** hinzu. Der Name nimmt einen regulären Ausdruck ohne Beachtung der Groß-/Kleinschreibung (`^team-.*`) oder einen Platzhalter `*` (`*checkout*`); `.*` passt auf jede Monitor-Gruppe.
+
+### Wählen, wohin die Monitor-Gruppen kommen
+
+Wählen Sie unter **Gruppe** die Option **Monitor-Gruppen hinzufügen zu**, oder lassen Sie es leer, um die Monitor-Gruppen am Seitenanfang hinzuzufügen. Der **Name** der Regel wird daraus gefüllt, etwa „Monitor-Gruppen zu Website hinzufügen“. **Weitere Felder** enthält dieselben Anzeigeoptionen wie bei einer Monitor-Regel.
+
+### Die Monitor-Gruppen-Regel speichern
+
+Die Regel läuft sofort gegen jede bereits vorhandene Monitor-Gruppe. Jede Zeile, die sie hinzufügt, wird nach ihrer Monitor-Gruppe benannt.
+:::
+
+Danach läuft eine Regel für eine Monitor-Gruppe erneut, sobald eine erstellt wird oder sich ihre Beschriftungen oder ihr Name ändern. Wie bei Monitor-Regeln entfernt eine Regel nur die Zeilen, die sie hinzugefügt hat, und eine Monitor-Gruppe, die schon auf der Seite ist, wird nie ein zweites Mal hinzugefügt. In Terraform ist die Regel die Ressource `oneuptime_status_page_monitor_group_rule`, und eine Zeile, die sie hinzugefügt hat, nennt sie in `status_page_monitor_group_rule_id`.
 
 ## Gruppen aus CSV importieren
 

@@ -56,6 +56,10 @@ import {
 } from "Common/Utils/PromQL/PrometheusResponse";
 import MetricCharts from "../MetricCharts";
 import PromQLQueryUtil from "../../../Utils/PromQLQuery";
+import {
+  buildTimeRangeUrlParams,
+  readTimeRangeFromUrlParams,
+} from "../../../Utils/TelemetryViewerUrlState";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageMap from "../../../Utils/PageMap";
 import URL from "Common/Types/API/URL";
@@ -152,26 +156,108 @@ const drawableSeries: (result: PrometheusResult) => Array<PrometheusSeries> = (
   return result.series;
 };
 
+export interface PromQLTextSelection {
+  start: number;
+  end: number;
+}
+
+/**
+ * Insert a picked metric name at the editor's current selection cursor (or
+ * replace a selected range), falling back cleanly to appending when unfocused.
+ */
+export function insertMetricAtSelection(data: {
+  current: string;
+  metric: string;
+  selection: PromQLTextSelection | null;
+}): { value: string; caret: number } {
+  if (!data.selection) {
+    const trimmed: string = data.current.trimEnd();
+    const value: string = trimmed ? `${trimmed} ${data.metric}` : data.metric;
+    return { value, caret: value.length };
+  }
+
+  const start: number = Math.max(
+    0,
+    Math.min(data.selection.start, data.current.length),
+  );
+  const end: number = Math.max(
+    start,
+    Math.min(data.selection.end, data.current.length),
+  );
+  const value: string = `${data.current.slice(0, start)}${data.metric}${data.current.slice(end)}`;
+  return { value, caret: start + data.metric.length };
+}
+
 export interface ComponentProps {
   // The query the tab opens with: a link's ?query=, or none.
   initialQuery?: string | undefined;
+}
+
+function readInitialPromQLUrlState(initialQueryProp: string | undefined): {
+  query: string;
+  timeRange: RangeStartAndEndDateTime;
+  view: PromQLResultView;
+} {
+  const params: URLSearchParams = new URLSearchParams(
+    typeof window !== "undefined" ? window.location.search : "",
+  );
+  const query: string =
+    initialQueryProp !== undefined && initialQueryProp.length > 0
+      ? initialQueryProp
+      : params.get("query") || Navigation.getQueryStringByName("query") || "";
+  const { timeRange } = readTimeRangeFromUrlParams(
+    params,
+    TimeRange.PAST_ONE_HOUR,
+  );
+  const rawView: string | null = params.get("view");
+  const view: PromQLResultView =
+    rawView === PromQLResultView.Table
+      ? PromQLResultView.Table
+      : PromQLResultView.Graph;
+
+  return { query, timeRange, view };
 }
 
 const PromQLQueryView: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const [query, setQuery] = useState<string>(
-    props.initialQuery ?? (Navigation.getQueryStringByName("query") || ""),
+  const initialUrlState: {
+    query: string;
+    timeRange: RangeStartAndEndDateTime;
+    view: PromQLResultView;
+  } = useMemo(() => {
+    return readInitialPromQLUrlState(props.initialQuery);
+  }, []);
+  const [query, setQuery] = useState<string>(initialUrlState.query);
+  const [timeRange, setTimeRange] = useState<RangeStartAndEndDateTime>(
+    initialUrlState.timeRange,
   );
-  const [timeRange, setTimeRange] = useState<RangeStartAndEndDateTime>({
-    range: TimeRange.PAST_ONE_HOUR,
-  });
-  const [view, setView] = useState<PromQLResultView>(PromQLResultView.Graph);
+  const [view, setView] = useState<PromQLResultView>(initialUrlState.view);
   const [runState, setRunState] = useState<RunState>({ kind: "idle" });
   const [metricNames, setMetricNames] = useState<Array<string>>([]);
   const [showAddToDashboardModal, setShowAddToDashboardModal] =
     useState<boolean>(false);
+  const hasMountedUrlSyncRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  /*
+   * Keep query, range/start/end, and view mirrored in the URL so pasting a
+   * PromQL link reproduces the exact expression, time window, and result view.
+   */
+  useEffect(() => {
+    if (!hasMountedUrlSyncRef.current) {
+      hasMountedUrlSyncRef.current = true;
+      return;
+    }
+
+    const trimmedQuery: string = query.trim();
+    Navigation.setQueryString({
+      query: trimmedQuery.length > 0 ? trimmedQuery : null,
+      ...buildTimeRangeUrlParams(timeRange),
+      view: view === PromQLResultView.Graph ? null : view,
+    });
+  }, [query, timeRange, view]);
 
   const canCreateMonitor: boolean = useMemo(() => {
     return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
@@ -187,6 +273,31 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
   // The query the result on screen is for, so a new window or view reruns it.
   const ranQueryRef: React.MutableRefObject<string | null> = useRef(null);
   const runSequenceRef: React.MutableRefObject<number> = useRef(0);
+  const editorContainerRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const lastSelectionRef: React.MutableRefObject<PromQLTextSelection | null> =
+    useRef<PromQLTextSelection | null>(null);
+
+  const getEditorTextArea: () => HTMLTextAreaElement | null =
+    (): HTMLTextAreaElement | null => {
+      return editorContainerRef.current?.querySelector("textarea") || null;
+    };
+
+  const captureEditorSelection: () => void = (): void => {
+    const textarea: HTMLTextAreaElement | null = getEditorTextArea();
+    if (!textarea) {
+      return;
+    }
+    if (
+      typeof textarea.selectionStart === "number" &&
+      typeof textarea.selectionEnd === "number"
+    ) {
+      lastSelectionRef.current = {
+        start: textarea.selectionStart,
+        end: textarea.selectionEnd,
+      };
+    }
+  };
 
   useEffect(() => {
     PromQLQueryUtil.getMetricNames()
@@ -303,10 +414,43 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    setQuery((current: string): string => {
-      const trimmed: string = current.trimEnd();
-      return trimmed ? `${trimmed} ${value}` : value;
+    const textarea: HTMLTextAreaElement | null = getEditorTextArea();
+    const isEditorFocused: boolean = Boolean(
+      textarea &&
+        typeof document !== "undefined" &&
+        document.activeElement === textarea,
+    );
+    const activeSelection: PromQLTextSelection | null =
+      isEditorFocused &&
+      textarea &&
+      typeof textarea.selectionStart === "number" &&
+      typeof textarea.selectionEnd === "number"
+        ? { start: textarea.selectionStart, end: textarea.selectionEnd }
+        : lastSelectionRef.current;
+
+    const inserted: { value: string; caret: number } = insertMetricAtSelection({
+      current: query,
+      metric: value,
+      selection: activeSelection,
     });
+
+    setQuery(inserted.value);
+
+    if (activeSelection && textarea) {
+      lastSelectionRef.current = {
+        start: inserted.caret,
+        end: inserted.caret,
+      };
+      const restoreCaret: () => void = (): void => {
+        textarea.focus();
+        textarea.setSelectionRange(inserted.caret, inserted.caret);
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(restoreCaret);
+      } else {
+        restoreCaret();
+      }
+    }
   };
 
   const activePromQLQuery: string = (
@@ -351,6 +495,16 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
     if (activePromQLQuery) {
       explorerUrl.addQueryParam("query", activePromQLQuery, true);
     }
+    const timeParams: Record<string, string | null> =
+      buildTimeRangeUrlParams(timeRange);
+    for (const [paramKey, paramValue] of Object.entries(timeParams)) {
+      if (paramValue) {
+        explorerUrl.addQueryParam(paramKey, paramValue, true);
+      }
+    }
+    if (view !== PromQLResultView.Graph) {
+      explorerUrl.addQueryParam("view", view, true);
+    }
 
     const summaryLines: Array<string> = [];
     if (activePromQLQuery) {
@@ -371,7 +525,7 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
       currentUrl,
     });
     Navigation.navigate(targetUrl);
-  }, [activePromQLQuery]);
+  }, [activePromQLQuery, timeRange, view]);
 
   const buildPromQLDashboardComponent: () => DashboardBaseComponent | null =
     useCallback((): DashboardBaseComponent | null => {
@@ -406,11 +560,20 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
         }
       >
         <div className="space-y-3">
-          <div onKeyDown={onEditorKeyDown}>
+          <div
+            ref={editorContainerRef}
+            onKeyDown={onEditorKeyDown}
+            onKeyUp={captureEditorSelection}
+            onMouseUp={captureEditorSelection}
+            onSelect={captureEditorSelection}
+            onFocusCapture={captureEditorSelection}
+            onBlurCapture={captureEditorSelection}
+          >
             <TextArea
               value={query}
               onChange={(value: string) => {
                 setQuery(value);
+                captureEditorSelection();
               }}
               placeholder="sum by (job) (rate(http_requests_total[5m]))"
               className={PROMQL_EDITOR_CLASS_NAME}
@@ -507,6 +670,7 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
                     title={example.query}
                     className="rounded-full border border-gray-200 bg-white px-3 py-1 text-xs text-gray-700 shadow-sm hover:border-indigo-300 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                     onClick={() => {
+                      lastSelectionRef.current = null;
                       setQuery(example.query);
                     }}
                   >

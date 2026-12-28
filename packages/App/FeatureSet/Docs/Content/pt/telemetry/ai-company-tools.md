@@ -29,7 +29,7 @@ Os chats chegam do mesmo jeito que as chamadas de IA das suas aplicações, ent�
 
 ## Antes de começar
 
-- O papel Proprietário do projeto ou Administrador do projeto. Só eles podem conectar, alterar ou remover uma ferramenta.
+- O papel Proprietário do projeto, Administrador do projeto ou Administrador de IA / LLM. Só eles podem conectar, alterar ou remover uma ferramenta.
 - Um administrador da ferramenta, para criar a credencial: a seção de cada ferramenta, abaixo, diz qual.
 - Sua equipe avisada, e a resposta do seu time jurídico ou de RH.
 
@@ -42,7 +42,7 @@ Abra **Produtos → IA / LLM → Conectar**. Em **As ferramentas de IA da sua em
 
 ### Cole a credencial
 
-Em **Credenciais**, preencha o que a ferramenta pede. Os segredos são guardados criptografados e nunca mais são mostrados.
+Em **Credenciais**, preencha o que a ferramenta pede. Os segredos são guardados criptografados e nunca mais são mostrados. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o locatário ou a nuvem dele faz com que ela seja pedida novamente.
 
 ### Escolha quem pode ler
 
@@ -139,7 +139,7 @@ No Copilot, conceda o consentimento do administrador para as permissões do Grap
 :::
 
 :::details Alguém não consegue ver as conversas
-**Quem pode ler as conversas** está em **Proprietários do projeto e Administradores do projeto**. Um Proprietário do projeto ou um Administrador do projeto pode mudar isso com **Editar** na linha da conexão.
+**Quem pode ler as conversas** está em **Proprietários do projeto e Administradores do projeto**. Um Proprietário do projeto, um Administrador do projeto ou um Administrador de IA / LLM pode mudar isso com **Editar** na linha da conexão.
 :::
 
 :::details As conversas mostram quem perguntou, mas não as palavras

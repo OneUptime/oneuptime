@@ -2,7 +2,6 @@ import {
   storedInstantToWallClockInput,
   wallClockInputToStoredInstant,
 } from "./LayerDateTimeAnchorUtil";
-import OneUptimeDate from "Common/Types/Date";
 import TimezoneAlias from "Common/Types/TimezoneAlias";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
 import joinAriaIds from "Common/UI/Utils/AriaIds";
@@ -34,19 +33,17 @@ export interface ComponentProps {
    */
   ariaDescribedby?: string | undefined;
   /*
-   * The schedule's IANA timezone. The rotation-start / hand-off instant is
-   * ENFORCED by the engine as wall-clock in this zone (Layer.addRotationUnits
-   * steps day/week/month rotations with the schedule zone), but the
+   * The zone the schedule pages in (getPagedTimezone). The rotation-start /
+   * hand-off instant is ENFORCED by the engine as wall-clock in this zone
+   * (Layer.addRotationUnits steps day/week/month rotations with it), but the
    * datetime-local input captures/displays in the viewer's own zone (their
    * User Settings zone, else the browser's).
    * Without reconciling the two, an admin in a different zone silently
    * configured a hand-off at a different wall-clock than they typed — the same
-   * root cause as the restriction times (audit F1), and inconsistent with them
-   * (restrictions were already re-anchored while these two fields were not).
-   * When set, the value is entered, displayed and stored as wall-clock in this
-   * zone; when omitted, the legacy browser-local behavior is preserved.
+   * root cause as the restriction times (audit F1). So the value is entered,
+   * displayed and stored as wall-clock in this zone.
    */
-  timezone?: string | undefined;
+  timezone: string;
 }
 
 /*
@@ -94,15 +91,10 @@ const LayerDateTimeFieldElement: FunctionComponent<ComponentProps> = (
       />
 
       <p id={zoneNoteId} className={TIME_ZONE_NOTE_CLASS_NAME}>
-        {props.timezone
-          ? translator.translateTemplate(
-              "This time is in the schedule's timezone: {{timezone}}.",
-              { timezone: TimezoneAlias.getCanonicalTimezone(props.timezone) },
-            )
-          : translator.translateTemplate(
-              "This time is in your local timezone: {{timezone}}.",
-              { timezone: OneUptimeDate.getCurrentTimezoneString() },
-            )}
+        {translator.translateTemplate(
+          "This time is in the schedule's timezone: {{timezone}}.",
+          { timezone: TimezoneAlias.getCanonicalTimezone(props.timezone) },
+        )}
       </p>
     </div>
   );

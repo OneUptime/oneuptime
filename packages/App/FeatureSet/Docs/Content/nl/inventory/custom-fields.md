@@ -11,7 +11,7 @@ OneUptime ontdekt wat er in je omgeving zit. Aangepaste velden leggen vast wat g
 
 ## Hoe aangepaste velden werken
 
-Een veld wordt één keer voor het project gedefinieerd, en elk item kan er een waarde voor hebben: de items die OneUptime heeft ontdekt, die het spiegelt en die jij handmatig hebt toegevoegd. Een veld wordt een filter boven de lijst, een optionele kolom en een kolom van de CSV-export. De API leest en schrijft dezelfde waarden, onder `customFields` van elk item.
+Een veld wordt één keer voor het project gedefinieerd, en elk item kan er een waarde voor hebben: de items die OneUptime heeft ontdekt, die het spiegelt en die jij handmatig hebt toegevoegd. Een veld wordt een filter boven de lijst, een optionele kolom en een kolom van de CSV-export. De API leest en schrijft dezelfde waarden, onder `customFields` van elk item. Een verzoek dat ze schrijft, vervangt ze allemaal, dus een veld dat het weglaat, verliest zijn waarde: zie [Terugschrijven](/docs/inventory/cmdb-sync#terugschrijven).
 
 ```mermaid title="Van één definitie naar elk item"
 flowchart TB
@@ -91,7 +91,7 @@ Kolommen van aangepaste velden zijn eerst verborgen: zet ze aan via de kolomkiez
 
 ## Opmerkingen en grenzen
 
-- Waarden worden op elk item opgeslagen onder de naam van het veld. Een veld hernoemen verplaatst de waarden die al onder de oude naam staan niet. Aangepaste velden van incidenten zijn de uitzondering: als je er een hernoemt, gaan de waarden mee (zie [Een veld hernoemen](/docs/incidents/settings#een-veld-hernoemen)).
+- Waarden worden op elk item opgeslagen onder de naam van het veld. Als je een veld hernoemt, gaan de waarden op elk item mee naar de nieuwe naam (zie [Een veld hernoemen](/docs/incidents/settings#een-veld-hernoemen)).
 - De opties van een vervolgkeuzelijst kunnen worden toegevoegd, hernoemd, in een nieuwe volgorde gesleept en verwijderd nadat items waarden hebben. Een hernoemde optie verandert op elk item dat haar heeft; een verwijderde optie blijft op de items die haar hebben, getoond als niet langer een optie, tenzij je er een andere voor kiest (zie [De opties van een vervolgkeuzelijst wijzigen](/docs/incidents/settings#de-opties-van-een-vervolgkeuzelijst-wijzigen)).
 - Niets maakt een waarde uniek. Twee items kunnen hetzelfde serienummer hebben, en niets houdt je tegen.
 - Datums worden opgeslagen als ISO-8601-tijdstempels in UTC en getoond in je eigen tijdzone.

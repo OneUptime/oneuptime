@@ -5,7 +5,7 @@ import WorkspaceType, {
 } from "Common/Types/Workspace/WorkspaceType";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import WorkspaceChannelName from "Common/Utils/Workspace/WorkspaceChannelName";
-import { canRuleCreateChannel } from "./NotificationRuleForm/NotificationRuleOwnChannel";
+import { canRuleCreateChannel } from "Common/Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
 
 /*
  * WHAT TESTING A RULE THAT CREATES CHANNELS DOES, SAID BEFORE IT IS DONE

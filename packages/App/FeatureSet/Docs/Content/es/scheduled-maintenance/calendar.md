@@ -24,7 +24,7 @@ flowchart TB
 Abre **Mantenimiento programado → Calendario de mantenimiento**, en la sección **Vista general** del menú lateral. **Todos los eventos de mantenimiento** muestra los mismos eventos como una lista.
 
 - El calendario se abre en este mes, con el día de hoy marcado. **Mes**, **Semana** y **Día** cambian cuánto muestra; muévete con las flechas y vuelve con **Hoy**. Las horas están en tu propia zona horaria.
-- Cada evento es un bloque del color de su estado, y los colores de los estados se nombran debajo del calendario. Haz clic en un evento para abrirlo.
+- Cada evento es un bloque del color de su estado, y los colores de los estados se nombran debajo del calendario. Haz clic en un evento para ver un resumen y abrirlo desde ahí. Si puedes cambiar su estado, también puedes marcarlo ahí como **En curso** o **Finalizado**.
 - Los filtros sobre el calendario funcionan como en la lista: elige un estado, una etiqueta o un propietario para ver solo esos eventos.
 - Un día que aún está por llegar muestra un **+** cuando señalas su semana. Abre **Crear evento de mantenimiento** con **Comienza en** ese día, a la hora que el formulario elegiría hoy. Solo lo ves si puedes crear eventos.
 - Una vista muestra hasta 500 eventos. Un mes más cargado lo indica: acótalo con los filtros o mira una semana.
@@ -38,7 +38,7 @@ La página del calendario también puede mostrar los eventos de calendarios de f
 :::steps
 ### Añadir el calendario
 
-Elige **Añadir calendario externo** en el menú **⋯** del calendario, o abre **Mantenimiento programado → Ajustes del calendario**, en la sección **Ajustes** del menú lateral, y haz clic en **Añadir calendario externo**. Rellena **Nombre** y pega su enlace en **Enlace del calendario**. **Más campos** contiene su **Color** y **Actualizar**, con qué frecuencia se lee: **Cada hora** salvo que elijas otra.
+Elige **Añadir calendario externo** en el menú **⋯** del calendario, o abre **Mantenimiento programado → Ajustes → Ajustes del calendario**, en la sección **Ajustes** del menú lateral, y haz clic en **Añadir calendario externo**. Rellena **Nombre** y pega su enlace en **Enlace del calendario**. **Más campos** contiene su **Color** y **Actualizar**, con qué frecuencia se lee: **Cada hora** salvo que elijas otra.
 
 ### Comprobar que se ha leído
 

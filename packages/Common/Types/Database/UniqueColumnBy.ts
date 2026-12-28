@@ -1,12 +1,12 @@
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Dictionary from "../Dictionary";
+import { createMetadataDecorator, getMetadata } from "./MetadataStore";
 import { ReflectionMetadataType } from "../Reflection";
-import "reflect-metadata";
 
 const uniqueColumnBy: symbol = Symbol("UniqueColumnBy");
 
 export default (columnName: string | Array<string>): ReflectionMetadataType => {
-  return Reflect.metadata(uniqueColumnBy, columnName);
+  return createMetadataDecorator(uniqueColumnBy, columnName);
 };
 
 type GetUniqueColumnByFunction = <T extends BaseModel>(
@@ -20,7 +20,7 @@ export const getUniqueColumnBy: GetUniqueColumnByFunction = <
   target: T,
   propertyKey: string,
 ): string => {
-  return Reflect.getMetadata(uniqueColumnBy, target, propertyKey) as string;
+  return getMetadata(uniqueColumnBy, target, propertyKey) as string;
 };
 
 type GetUniqueColumnsByFunction = <T extends BaseModel>(
@@ -36,12 +36,8 @@ export const getUniqueColumnsBy: GetUniqueColumnsByFunction = <
   const keys: Array<string> = Object.keys(target);
 
   for (const key of keys) {
-    if (Reflect.getMetadata(uniqueColumnBy, target, key)) {
-      dictonary[key] = Reflect.getMetadata(
-        uniqueColumnBy,
-        target,
-        key,
-      ) as string;
+    if (getMetadata(uniqueColumnBy, target, key)) {
+      dictonary[key] = getMetadata(uniqueColumnBy, target, key) as string;
     }
   }
 

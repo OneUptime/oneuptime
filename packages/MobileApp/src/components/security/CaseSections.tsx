@@ -112,11 +112,7 @@ export function CaseAiSection({
   }
 
   return (
-    <ResponseSection
-      title="OneUptime AI"
-      iconName="sparkles-outline"
-      testID="case-ai-section"
-    >
+    <ResponseSection title="OneUptime AI" testID="case-ai-section">
       <View style={{ gap: spacing.md }}>
         {term ? (
           <View style={{ gap: spacing.xs }}>
@@ -291,7 +287,6 @@ export function CaseEntitiesSection({
   return (
     <ResponseSection
       title="Entities"
-      iconName="locate-outline"
       count={entities.length}
       testID="case-entities-section"
     >

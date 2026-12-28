@@ -1,0 +1,144 @@
+# OneUptime Health > Capacity > Plan (#12915) says which scale profile fits
+# what the server measured, and prints the helm upgrade that moves to it.
+# The app pods are told the scale profile that runs, this chart's version,
+# and the value that sizes ClickHouse's volume with its size
+# (templates/_capacity-plan.tpl): the upgrade then names this release, its
+# namespace and its chart version, and the value to grow.
+suite: capacity plan
+release:
+  name: oneuptime
+  namespace: oneuptime
+chart:
+  version: 9.1.0
+tests:
+  - it: the app is told the chart's stock defaults run, with no profile, and the chart's own ClickHouse volume
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SCALE
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SCALE_PROFILE
+            value: none
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_HELM_CHART_VERSION
+            value: 9.1.0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_VOLUME_SETTING
+            value: clickhouse.persistence.size
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_VOLUME_SIZE
+            value: 25Gi
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_SHARDS
+            value: "1"
+
+  - it: the app is told the profile set, and the volume it gives ClickHouse
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      scale: small
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SCALE_PROFILE
+            value: small
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_VOLUME_SIZE
+            value: 50Gi
+
+  - it: a size set for ClickHouse's volume is the size the app is told
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      scale: small
+      clickhouse.persistence.size: 170Gi
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_VOLUME_SIZE
+            value: 170Gi
+
+  - it: on the Altinity operator, the app is told its volume setting and its shards
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      scale: large
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SCALE_PROFILE
+            value: large
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_VOLUME_SETTING
+            value: clickhouseOperator.altinity.persistence.size
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_VOLUME_SIZE
+            value: 1Ti
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_SHARDS
+            value: "2"
+
+  - it: with a ClickHouse the chart does not run, the app is told no volume to set
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      scale: medium
+      clickhouse.enabled: false
+      externalClickhouse.host: clickhouse.example.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SCALE_PROFILE
+            value: medium
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_VOLUME_SETTING
+            value: clickhouse.persistence.size
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_CLICKHOUSE_VOLUME_SETTING
+            value: clickhouseOperator.altinity.persistence.size

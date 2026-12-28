@@ -23,6 +23,7 @@ import {
   buildUnhealthyCriteriaInstance,
   getRecoveryFilterType,
 } from "./Recommendation/RecommendationCriteriaBuilder";
+import { DATA_STORE_ID_SCOPE_ATTRIBUTE } from "./AlertScopeAttributes";
 
 /*
  * The curated alert library for ONE data store's tables (a DataStore row
@@ -72,9 +73,8 @@ import {
  *    store never goes quietly unwatched.
  */
 
-// The attribute every query is scoped by: the store's tables and nothing else.
-export const DATA_STORE_ID_SCOPE_ATTRIBUTE: string =
-  DataObservabilityAttribute.DataStoreId;
+// Declared with the other scope attributes, so reading it loads no templates (#12734).
+export { DATA_STORE_ID_SCOPE_ATTRIBUTE };
 
 // The attribute every per-table query groups by: one series, and one alert, per table.
 export const DATA_TABLE_GROUP_BY_ATTRIBUTE: string =
@@ -141,7 +141,13 @@ interface DataObservabilityTemplateSpec {
     criteriaDescription: string;
     incidentDescription: string;
     // The recovery comparison, when it is not the breach's complement.
-    recovery?: { filterType: FilterType; threshold: number } | undefined;
+    recovery?:
+      | {
+          filterType: FilterType;
+          threshold: number;
+          treatNoDataAsZero?: boolean | undefined;
+        }
+      | undefined;
   };
 }
 
@@ -217,6 +223,7 @@ function buildCriteria(
     value: criteria.recovery?.threshold ?? criteria.threshold,
     recoveryValue: criteria.recovery?.threshold,
     metricAggregationType: EvaluateOverTimeType.AllValues,
+    treatNoDataAsZero: criteria.recovery?.treatNoDataAsZero,
   });
 
   const monitorCriteria: MonitorCriteria = new MonitorCriteria();
@@ -349,6 +356,12 @@ const rowCountFellSharplyTemplate: DataObservabilityAlertTemplate =
       recovery: {
         filterType: FilterType.GreaterThan,
         threshold: ROW_COUNT_FELL_PERCENT,
+        /*
+         * When a table is truncated below 1,000 rows, RowCountChangePercent
+         * stops being emitted for it. Counting an absent series as 0% change
+         * lets the monitor return Online once the 10-minute window passes.
+         */
+        treatNoDataAsZero: true,
       },
       criteriaName: "A table lost half its rows",
       criteriaDescription:

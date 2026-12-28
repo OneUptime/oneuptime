@@ -503,6 +503,16 @@ describe("why OneUptime AI did not open it on its own", () => {
         return;
       }
 
+      // The level a kind of fix is held at is on a page for all of them.
+      if (blocker === AutomaticCodeFixBlocker.HeldAtManual) {
+        expect(settings).toHaveAttribute(
+          "href",
+          `/dashboard/${PROJECT_ID}/ai/insights/autonomy`,
+        );
+        expect(settings).toHaveTextContent("Autonomy");
+        return;
+      }
+
       // The switch, or the AI rules, on the record kind's AI settings page.
       expect(settings).toHaveAttribute(
         "href",

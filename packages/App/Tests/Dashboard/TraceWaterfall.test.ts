@@ -1,5 +1,9 @@
 import { describe, expect, test } from "@jest/globals";
-import Span, { SpanKind, SpanStatus } from "Common/Models/AnalyticsModels/Span";
+import Span, {
+  SpanEventType,
+  SpanKind,
+  SpanStatus,
+} from "Common/Models/AnalyticsModels/Span";
 import ObjectID from "Common/Types/ObjectID";
 import {
   BarGeometry,
@@ -143,6 +147,43 @@ describe("toWaterfallSpans", () => {
 
     expect(inPod!.k8sPodEntityKey).toBe("7a2872b83f046399");
     expect(outsidePod!.k8sPodEntityKey).toBe("");
+  });
+
+  test("preserves hasException and extracts exception event timestamps when present", () => {
+    const [flagOnly, withEvents] = toWaterfallSpans([
+      model({
+        spanId: "flag",
+        startTimeUnixNano: 100,
+        endTimeUnixNano: 300,
+        durationUnixNano: 200,
+        hasException: true,
+      }),
+      model({
+        spanId: "events",
+        startTimeUnixNano: 100,
+        endTimeUnixNano: 300,
+        durationUnixNano: 200,
+        events: [
+          {
+            name: SpanEventType.Event,
+            time: new Date(),
+            timeUnixNano: 150,
+            attributes: {},
+          },
+          {
+            name: SpanEventType.Exception,
+            time: new Date(),
+            timeUnixNano: 220,
+            attributes: { "exception.message": "boom" },
+          },
+        ],
+      }),
+    ]);
+
+    expect(flagOnly!.hasException).toBe(true);
+    expect(flagOnly!.exceptionEventTimesUnixNano).toBeUndefined();
+    expect(withEvents!.hasException).toBe(true);
+    expect(withEvents!.exceptionEventTimesUnixNano).toEqual([220]);
   });
 
   test("a span without an id still renders under a synthetic id", () => {

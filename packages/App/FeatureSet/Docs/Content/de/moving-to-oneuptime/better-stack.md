@@ -21,7 +21,7 @@ flowchart TB
 - **Der Schlüssel wird einmal verwendet.** Er wird verschlüsselt aufbewahrt, solange OneUptime Ihr Konto einliest, und gelöscht, sobald das Einlesen endet, ob es funktioniert hat oder nicht. Er wird nie wieder angezeigt und nie in ein Protokoll geschrieben.
 - **OneUptime liest nur.** Es ruft ausschließlich die API von Better Stack auf: `incidents.betterstack.com`. Wenn Better Stack um eine Pause bittet, wartet es und versucht es erneut.
 - **Nichts wird erstellt, bevor Sie den Import starten.** Die Vorschau zeigt für jedes Element, ob es neu ist, bereits in OneUptime ist (und unverändert verwendet wird), von einem früheren Import übernommen wurde oder warum es nicht übernommen werden kann.
-- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der Better-Stack-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in Better Stack Monitore oder Heartbeats hinzugefügt haben, und nur die neuen werden erstellt.
+- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der Better-Stack-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in Better Stack Monitore oder Heartbeats hinzugefügt haben, und nur die neuen werden erstellt. Was Sie einer Statusseite seit der Übernahme hinzugefügt haben, wird auch dieser Seite in OneUptime hinzugefügt.
 
 ## Bevor Sie beginnen
 

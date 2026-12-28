@@ -937,11 +937,16 @@ const Detail: FunctionComponent<PageComponentProps> = (
       let incidentLookupError: unknown = null;
 
       try {
-        const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
+        /*
+         * Read with GET (#12391), the incident and the episode below alike: a
+         * page for everyone answers with an ETag that the browser, and any
+         * cache in front of OneUptime, keeps for a few seconds; a page that
+         * is not is answered no-store, kept by none.
+         */
+        const response: HTTPResponse<JSONObject> = await API.get<JSONObject>({
           url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
             `/incidents/${id.toString()}/${itemId?.toString()}`,
           ),
-          data: {},
           headers: API.getDefaultHeaders(),
         });
 
@@ -1009,15 +1014,12 @@ const Detail: FunctionComponent<PageComponentProps> = (
       // If not found as incident, try as episode
       if (!foundIncident) {
         try {
-          const response: HTTPResponse<JSONObject> = await API.post<JSONObject>(
-            {
-              url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-                `/episodes/${id.toString()}/${itemId?.toString()}`,
-              ),
-              data: {},
-              headers: API.getDefaultHeaders(),
-            },
-          );
+          const response: HTTPResponse<JSONObject> = await API.get<JSONObject>({
+            url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
+              `/episodes/${id.toString()}/${itemId?.toString()}`,
+            ),
+            headers: API.getDefaultHeaders(),
+          });
 
           if (response.isSuccess()) {
             const data: JSONObject = response.data;

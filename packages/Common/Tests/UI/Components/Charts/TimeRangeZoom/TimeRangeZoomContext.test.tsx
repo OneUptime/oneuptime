@@ -707,7 +707,7 @@ describe("TimeRangeZoomScope: a view saved while zoomed, loaded after a pick", (
       ),
     );
     fireEvent.click(
-      screen.getByRole("button", {
+      screen.getByRole("radio", {
         name: getTimeRangeButtonLabel({ range: range }),
       }),
     );

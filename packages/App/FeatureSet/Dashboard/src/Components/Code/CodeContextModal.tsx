@@ -1,14 +1,16 @@
+import CodeContextRecordPicker, {
+  RECORD_KIND_COPY,
+} from "./CodeContextRecordPicker";
+import {
+  CodeContextRecordItem,
+  CodeContextRecordKind,
+} from "./CodeContextRecordPickerApi";
 import {
   CODE_TASK_CONTEXT_KINDS,
   CODE_TASK_PROFILE_CHIP_LABEL,
   CodeTaskContextKindCopy,
 } from "./CodeTaskCopy";
-import Alert from "Common/Models/DatabaseModels/Alert";
-import Incident from "Common/Models/DatabaseModels/Incident";
-import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Service from "Common/Models/DatabaseModels/Service";
-import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
-import { DatabaseBaseModelType } from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import {
   CODE_TASK_LIMITS,
   CODE_TASK_LOG_WINDOWS_IN_HOURS,
@@ -20,10 +22,9 @@ import {
 } from "Common/Types/AI/CodeTask";
 import Exception from "Common/Types/Exception/Exception";
 import { DropdownValue } from "Common/UI/Components/Dropdown/Dropdown";
-import { DropdownChange } from "Common/UI/Components/Dropdown/DropdownChange";
 import EntityDropdown from "Common/UI/Components/EntityDropdown/EntityDropdown";
 import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
-import Modal from "Common/UI/Components/Modal/Modal";
+import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { ProfileCategory } from "Common/Utils/Profiles/ProfileTypes";
@@ -33,41 +34,26 @@ import { PROFILE_KIND_LABELS } from "../../Utils/ProfilesView";
 
 /*
  * A piece of context a person is adding to a request, before it is sent:
- * what goes to the server, and what its chip says meanwhile.
+ * what goes to the server, what its chip says meanwhile, and its optional
+ * full hover text when the chip is shortened.
  */
 export interface CodeContextDraft {
   input: CodeTaskContextInput;
   label: string;
+  tooltip?: string | undefined;
 }
 
-// The record pickers: which model, and the column each option is named by.
-interface RecordPicker {
-  modelType: DatabaseBaseModelType;
-  labelField: string;
-  placeholder: string;
-}
-
-const RECORD_PICKERS: Partial<Record<CodeTaskContextType, RecordPicker>> = {
-  [CodeTaskContextType.Incident]: {
-    modelType: Incident,
-    labelField: "title",
-    placeholder: translationKey("Search incidents by title"),
-  },
-  [CodeTaskContextType.Alert]: {
-    modelType: Alert,
-    labelField: "title",
-    placeholder: translationKey("Search alerts by title"),
-  },
-  [CodeTaskContextType.Exception]: {
-    modelType: TelemetryException,
-    labelField: "message",
-    placeholder: translationKey("Search exceptions by message"),
-  },
-  [CodeTaskContextType.Monitor]: {
-    modelType: Monitor,
-    labelField: "name",
-    placeholder: translationKey("Search monitors by name"),
-  },
+const isRecordContextKind: (
+  kind: CodeTaskContextType,
+) => kind is CodeContextRecordKind = (
+  kind: CodeTaskContextType,
+): kind is CodeContextRecordKind => {
+  return (
+    kind === CodeTaskContextType.Exception ||
+    kind === CodeTaskContextType.Incident ||
+    kind === CodeTaskContextType.Alert ||
+    kind === CodeTaskContextType.Monitor
+  );
 };
 
 // What each kind's dialog says it is for.
@@ -146,27 +132,35 @@ const INPUT_CLASS_NAME: string =
 export interface ComponentProps {
   kind: CodeTaskContextType;
   onAdd: (draft: CodeContextDraft) => void;
+  // Optional batch callback when a person picks multiple records in one visit.
+  onAddMany?: ((drafts: Array<CodeContextDraft>) => void) | undefined;
+  // Record IDs of this kind already attached to the request.
+  existingRecordIds?: ReadonlySet<string> | undefined;
+  // Remaining context items allowed on the request.
+  maxAddCount?: number | undefined;
   onClose: () => void;
 }
 
 /*
- * Adding one piece of context to a request: one small dialog per kind,
- * asking only what that kind needs - a path, a note, an address, or a
- * OneUptime record picked by name. What the person picks is checked with
- * the server's own rules (CodeTaskContextInputUtil) before it is added, so
- * a mistyped path or trace ID is said here, not after sending.
+ * Adding context to a request: one focused dialog per kind — a roomy
+ * searchable list for OneUptime records (exceptions, incidents, alerts,
+ * monitors) or concise inputs for paths, notes, links, traces, logs and
+ * profiles. What the person picks is checked with the server's own rules
+ * (CodeTaskContextInputUtil) before it is added, so a mistyped path or
+ * trace ID is caught here, not after sending.
  */
 const CodeContextModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const kind: CodeTaskContextKindCopy = CODE_TASK_CONTEXT_KINDS[props.kind];
-  const picker: RecordPicker | undefined = RECORD_PICKERS[props.kind];
+  const isRecordPicker: boolean = isRecordContextKind(props.kind);
 
   const [text, setText] = useState<string>("");
   const [title, setTitle] = useState<string>("");
-  const [recordId, setRecordId] = useState<string>("");
-  const [recordLabel, setRecordLabel] = useState<string>("");
+  const [selectedRecords, setSelectedRecords] = useState<
+    Array<CodeContextRecordItem>
+  >([]);
   const [serviceId, setServiceId] = useState<string>("");
   const [hours, setHours] = useState<number>(
     props.kind === CodeTaskContextType.Profile
@@ -177,6 +171,42 @@ const CodeContextModal: FunctionComponent<ComponentProps> = (
     ProfileCategory.Cpu,
   );
   const [error, setError] = useState<string | null>(null);
+
+  const emitDrafts: (drafts: Array<CodeContextDraft>) => void = (
+    drafts: Array<CodeContextDraft>,
+  ): void => {
+    if (drafts.length === 0) {
+      return;
+    }
+
+    if (props.onAddMany) {
+      props.onAddMany(drafts);
+      return;
+    }
+
+    for (const draft of drafts) {
+      props.onAdd(draft);
+    }
+  };
+
+  const buildRecordDraft: (
+    record: CodeContextRecordItem,
+  ) => CodeContextDraft = (record: CodeContextRecordItem): CodeContextDraft => {
+    const input: CodeTaskContextInput = CodeTaskContextInputUtil.readItem({
+      type: props.kind,
+      id: record.id,
+    });
+    const fallbackLabel: string = record.isTitleTranslatable
+      ? translator.translateText(record.title) || record.title
+      : translator.translateTemplate(kind.label);
+    const label: string = record.chipLabel || fallbackLabel;
+
+    return {
+      input,
+      label,
+      tooltip: record.tooltip || label,
+    };
+  };
 
   const buildRaw: () => Record<string, unknown> = (): Record<
     string,
@@ -207,7 +237,7 @@ const CodeContextModal: FunctionComponent<ComponentProps> = (
           hours: hours,
         };
       default:
-        return { type: props.kind, id: recordId };
+        return { type: props.kind, id: selectedRecords[0]?.id || "" };
     }
   };
 
@@ -234,16 +264,24 @@ const CodeContextModal: FunctionComponent<ComponentProps> = (
           function: input.functionName || "",
         });
       default:
-        return recordLabel || translator.translateTemplate(kind.label);
+        return translator.translateTemplate(kind.label);
     }
   };
 
   const add: () => void = (): void => {
     try {
+      if (isRecordPicker) {
+        const drafts: Array<CodeContextDraft> =
+          selectedRecords.map(buildRecordDraft);
+
+        emitDrafts(drafts);
+        return;
+      }
+
       const input: CodeTaskContextInput =
         CodeTaskContextInputUtil.readItem(buildRaw());
 
-      props.onAdd({ input, label: describe(input) });
+      emitDrafts([{ input, label: describe(input) }]);
     } catch (err) {
       setError(
         err instanceof Exception || err instanceof Error
@@ -253,41 +291,56 @@ const CodeContextModal: FunctionComponent<ComponentProps> = (
     }
   };
 
-  const isEmpty: boolean = picker
-    ? !recordId
+  const handleQuickAddRecord: (record: CodeContextRecordItem) => void = (
+    record: CodeContextRecordItem,
+  ): void => {
+    try {
+      emitDrafts([buildRecordDraft(record)]);
+    } catch (err) {
+      setError(
+        err instanceof Exception || err instanceof Error
+          ? err.message
+          : String(err),
+      );
+    }
+  };
+
+  const isEmpty: boolean = isRecordPicker
+    ? selectedRecords.length === 0
     : !text.trim() ||
       (props.kind === CodeTaskContextType.Profile && !serviceId);
+
+  const submitButtonText: string =
+    isRecordContextKind(props.kind) && selectedRecords.length > 1
+      ? translator.translatePlural(
+          RECORD_KIND_COPY[props.kind].addPluralTemplate,
+          selectedRecords.length,
+        )
+      : "Add";
 
   return (
     <Modal
       title={kind.addTitle}
       description={KIND_DESCRIPTIONS[props.kind]}
-      submitButtonText="Add"
+      modalWidth={isRecordPicker ? ModalWidth.Medium : ModalWidth.Normal}
+      submitButtonText={submitButtonText}
       disableSubmitButton={isEmpty}
       onSubmit={add}
       onClose={props.onClose}
       error={error || undefined}
     >
       <div className="space-y-4" data-testid="code-context-modal">
-        {picker ? (
-          <EntityDropdown
-            modelType={picker.modelType}
-            labelField={picker.labelField}
-            valueField="_id"
-            placeholder={picker.placeholder}
-            ariaLabel={translator.translateText(kind.label)}
-            dataTestId="code-context-record"
-            // What is added: Add waits for one, so none is never a choice.
-            isClearable={false}
-            value={recordId || null}
-            onChange={(
-              value: DropdownValue | Array<DropdownValue> | null,
-              change: DropdownChange,
-            ) => {
+        {isRecordContextKind(props.kind) ? (
+          <CodeContextRecordPicker
+            kind={props.kind}
+            selectedItems={selectedRecords}
+            onSelectedItemsChange={(items: Array<CodeContextRecordItem>) => {
               setError(null);
-              setRecordId(value ? value.toString() : "");
-              setRecordLabel(change.selectedOptions[0]?.label || "");
+              setSelectedRecords(items);
             }}
+            onQuickAdd={handleQuickAddRecord}
+            alreadyAddedIds={props.existingRecordIds}
+            maxSelectable={props.maxAddCount}
           />
         ) : (
           <></>

@@ -25,7 +25,7 @@ L'utilizzo di un account è ciò che gli è stato addebitato, un giorno alla vol
 
 ## Prima di iniziare
 
-- Il ruolo Proprietario del progetto o Amministratore del progetto. Solo loro possono collegare, modificare o rimuovere un account; chi legge la telemetria del progetto vede le connessioni e l'utilizzo.
+- Il ruolo Proprietario del progetto, Amministratore del progetto o Amministratore dell'IA / LLM. Solo loro possono collegare, modificare o rimuovere un account; chi legge la telemetria del progetto vede le connessioni e l'utilizzo.
 - Una credenziale per l'account, da chi lo amministra. La sezione di ogni provider, più sotto, dice quale e dove si crea.
 - Niente da installare: OneUptime chiama l'API del provider dai propri server.
 
@@ -38,7 +38,7 @@ Apri **Prodotti → IA / LLM → Collega**. In **I tuoi account dei provider di 
 
 ### Incolla la credenziale
 
-In **Credenziali**, compila ciò che il provider chiede. I segreti sono salvati cifrati e non vengono mai più mostrati, né nella Dashboard né tramite l'API. **Nome** e le impostazioni che quasi nessuno cambia sono in **Altri campi**.
+In **Credenziali**, compila ciò che il provider chiede. I segreti sono salvati cifrati e non vengono mai più mostrati, né nella Dashboard né tramite l'API. **Nome** e le impostazioni che quasi nessuno cambia sono in **Altri campi**. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare il tenant o il suo cloud la richiede di nuovo.
 
 ### Provala
 
@@ -49,7 +49,7 @@ In **Test**, fai clic su **Testa la connessione**. OneUptime legge l'utilizzo de
 Fai clic su **Collega**. La prima lettura parte entro un minuto e porta gli ultimi 30 giorni.
 :::
 
-Gli account collegati compaiono sotto i riquadri, con il loro **Stato** e la loro **Ultima lettura**. **Leggi ora** legge subito, **Test** ricontrolla le impostazioni salvate, **Disattiva** smette di leggere e tiene ciò che è stato letto, e **Modifica** cambia le impostazioni: un segreto lasciato vuoto mantiene quello salvato. **Visualizza errore** mostra perché una lettura non è riuscita, senza alcun segreto. Lo stato di un account che funziona indica l'ultimo giorno con utilizzo o, quando le sue letture non ne hanno trovato, il primo giorno letto; una connessione Azure che non trova risorse lo dice.
+Gli account collegati compaiono sotto i riquadri, con il loro **Stato** e la loro **Ultima lettura**. **Leggi ora** legge subito, **Test** ricontrolla le impostazioni salvate, **Disattiva** smette di leggere e tiene ciò che è stato letto, e **Modifica** cambia le impostazioni: un segreto lasciato vuoto mantiene quello salvato. **Visualizza errore** mostra perché una lettura non è riuscita, senza alcun segreto. Lo stato di un account che funziona indica l'ultimo giorno con utilizzo o, quando le sue letture non ne hanno trovato, il primo giorno letto. Una connessione Azure la cui app non può leggere alcuna risorsa Azure OpenAI o Foundry mostra **Non funziona** e indica quale ruolo assegnare. Cambiare le impostazioni o le credenziali di un account fa ripartire da capo le sue letture, 30 giorni indietro.
 
 ## Cosa offre ogni provider
 
@@ -162,6 +162,8 @@ Con il piano Enterprise, Cursor può anche inviare il suo utilizzo man mano che 
 
 Apri **Utilizzo** e scegli **Account provider**. Mostra il costo, i token e le richieste che i tuoi account hanno riportato per l'intervallo, ordinati per **Modello**, **Persona**, **Provider**, **Progetto o risorsa**, **Chiave API** o **Connessione**. L'intervallo inizia alla mezzanotte UTC del suo primo giorno, perché i provider riportano giorni interi.
 
+Un account la cui ultima lettura non è riuscita viene indicato sopra i dati, perché ciò che ha usato da allora può mancare. **Apri Collega** mostra perché, e cosa fare.
+
 **Account provider** e **Le tue chiamate IA** non vengono mai sommati. Una chiamata che la tua app fa con una chiave di un account collegato è in entrambi, quindi sommarli la conterebbe due volte.
 
 ## Budget e avvisi
@@ -183,6 +185,7 @@ Ogni punto ha come timestamp l'inizio del suo giorno UTC. Porta `oneuptime.llm.c
 | Lettura | Quando |
 | --- | --- |
 | La prima | Entro un minuto dal collegamento, 30 giorni indietro |
+| Dopo una modifica delle impostazioni o delle credenziali | Entro un minuto, 30 giorni indietro |
 | Le successive | Ogni 15 minuti |
 | Dopo il rifiuto di una chiave o di un permesso | 60 minuti dopo |
 | Dopo qualsiasi altro errore | 15 minuti dopo |
@@ -205,6 +208,10 @@ Controlla di averla copiata tutta, che non sia stata revocata e che sia del tipo
 
 :::details La credenziale funziona, ma non può leggere ciò che serve alla connessione
 Dalle il ruolo che questa pagina indica per il provider: Monitoring Reader sulla sottoscrizione Azure, le due azioni CloudWatch su AWS, Monitoring Viewer sul progetto Google Cloud.
+:::
+
+:::details Azure ha accettato la registrazione dell'app, ma non può leggere le risorse Azure OpenAI o Foundry della sottoscrizione
+L'app non vede alcuna risorsa Azure OpenAI o Foundry nella sottoscrizione: il suo ruolo è stato assegnato altrove, oppure **ID sottoscrizione** indica un'altra sottoscrizione. Assegnale il ruolo Monitoring Reader sulla sottoscrizione, o sui gruppi di risorse che le contengono, poi fai clic su **Leggi ora**: la lettura recupera i giorni mancati.
 :::
 
 :::details Cursor ha accettato la chiave, ma non può leggere l'utilizzo del team

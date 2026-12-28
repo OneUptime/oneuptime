@@ -1,0 +1,44 @@
+{{> Start this}}
+
+
+{{> Logo this}}
+{{> EmailTitle title=subject }}
+
+{{> InfoBlock plainInfo=(concat "SLO status has changed in the project - " projectName)}}
+
+{{> InfoBlock info="Here are the details: "}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="SLO Name:" plainText=sloName }}
+{{> DetailBoxField title="Current Status:" plainText=sloStatus }}
+{{> DetailBoxField title="Target:" plainText=(concat targetPercentage "%") }}
+{{> DetailBoxField title="Current SLI:" plainText=(concat currentSliPercentage "%") }}
+{{> DetailBoxField title="Error Budget Remaining:" plainText=(concat errorBudgetRemainingPercentage "%") }}
+{{!--
+  A Monitor Uptime SLO's budget is time, a request SLO's is the failed or
+  slow requests it still allows ("1,234 failed requests"): the worker sends
+  one of the two.
+--}}
+{{#if errorBudgetRemainingRequests}}
+{{> DetailBoxField title="Error Budget Remaining (Requests):" plainText=errorBudgetRemainingRequests }}
+{{else}}
+{{> DetailBoxField title="Error Budget Remaining (Minutes):" plainText=errorBudgetRemainingMinutes }}
+{{/if}}
+{{> DetailBoxField title="Project Name:" plainText=projectName }}
+{{> DetailBoxEnd this }}
+
+
+{{> InfoBlock info="You can view this SLO by clicking on the button below - "}}
+
+{{> ButtonBlock buttonUrl=sloViewLink buttonText="View on Dashboard"}}
+
+{{> LinkBlock linkUrl=sloViewLink linkLabel="You can also copy and paste this link:"}}
+
+{{> InfoBlock info="You will be notified when this SLO becomes At Risk and when its error budget is exhausted, not when it is healthy again."}}
+
+{{> OwnerInfo this }}
+{{> UnsubscribeOwnerEmail this }}
+
+{{> Footer this }}
+
+{{> End this}}

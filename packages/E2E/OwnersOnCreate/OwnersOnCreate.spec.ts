@@ -8,7 +8,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
@@ -1175,17 +1175,29 @@ test.describe("Owner rules", () => {
 
     await expect
       .poll(async (): Promise<Array<string>> => {
-        const tops: Array<{ part: string; y: number }> = [];
-
-        for (const [part, locator] of [
+        const parts: Array<[string, Locator]> = [
           ["Inherit Owners From Services", lastSwitch],
           ["Creator's Team", field],
           ["Name", name],
-        ] as Array<[string, Locator]>) {
-          tops.push({ part, y: (await locator.boundingBox())?.y ?? -1 });
-        }
+        ];
+        const boxes: Array<FrameBox> = await boxesInOneFrame(
+          parts.map(([, locator]: [string, Locator]): Locator => {
+            return locator;
+          }),
+        );
 
-        return tops
+        return parts
+          .map(
+            (
+              [part]: [string, Locator],
+              index: number,
+            ): {
+              part: string;
+              y: number;
+            } => {
+              return { part, y: boxes[index]!.y };
+            },
+          )
           .sort((left: { y: number }, right: { y: number }): number => {
             return left.y - right.y;
           })

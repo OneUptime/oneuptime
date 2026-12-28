@@ -1,0 +1,284 @@
+{
+  "/probe/discovery-scan/list": {
+    "data": [
+      {
+        "_id": "21000000-0000-4000-8000-000000000001",
+        "projectId": {
+          "_type": "ObjectID",
+          "value": "10000000-0000-4000-8000-000000000001"
+        },
+        "name": "Office",
+        "cidr": "127.0.0.1/32",
+        "snmpConfigs": [
+          {
+            "snmpVersion": "V2c",
+            "snmpCommunityString": "example-community",
+            "snmpPort": 161
+          },
+          {
+            "snmpVersion": "V3",
+            "snmpPort": 161,
+            "snmpV3SecurityLevel": "authPriv",
+            "snmpV3Username": "netops",
+            "snmpV3AuthProtocol": "SHA256",
+            "snmpV3AuthKey": "example-auth-key",
+            "snmpV3PrivProtocol": "AES",
+            "snmpV3PrivKey": "example-priv-key"
+          }
+        ],
+        "isSnmpEnabled": true,
+        "snmpVersion": "V2c",
+        "snmpCommunityString": "example-community",
+        "snmpPort": 161,
+        "isNetbiosLookupEnabled": false
+      }
+    ],
+    "count": 1,
+    "skip": 0,
+    "limit": 10
+  },
+  "/probe/packet-capture/list": {
+    "packetCaptures": [
+      {
+        "id": "22000000-0000-4000-8000-000000000001",
+        "interfaceName": "any",
+        "bpfFilter": "host 192.0.2.10 and port 443",
+        "maxDurationInSeconds": 60,
+        "maxPackets": 1000,
+        "maxFileSizeInBytes": 5242880
+      }
+    ],
+    "stopPacketCaptureIds": [
+      "22000000-0000-4000-8000-000000000002"
+    ]
+  },
+  "/probe/host/work": {
+    "collections": [
+      {
+        "hostId": "23000000-0000-4000-8000-000000000001",
+        "hostIdentifier": "web-1",
+        "hostName": "web-1",
+        "protocol": "SSH",
+        "address": "127.0.0.1",
+        "port": 1,
+        "useTls": false,
+        "credentials": {
+          "protocol": "SSH",
+          "authMethod": "Password",
+          "username": "example-user",
+          "password": "example-password"
+        },
+        "collectionIntervalInMinutes": 5,
+        "settingsVersion": 2
+      }
+    ],
+    "tests": [
+      {
+        "hostConnectionTestId": "23000000-0000-4000-8000-000000000002",
+        "protocol": "SSH",
+        "address": "127.0.0.1",
+        "port": 1,
+        "useTls": false,
+        "credentials": {
+          "protocol": "SSH",
+          "authMethod": "Password",
+          "username": "example-user",
+          "password": "example-password"
+        }
+      }
+    ]
+  },
+  "/probe/storage-array/work": {
+    "collections": [
+      {
+        "storageArrayConnectionId": "24000000-0000-4000-8000-000000000001",
+        "connectionName": "Unisphere",
+        "storageSystem": "dell.powermax",
+        "address": "https://127.0.0.1:1",
+        "username": "example-user",
+        "password": "example-password",
+        "collectionIntervalInMinutes": 5,
+        "settingsVersion": 4,
+        "trustedCertificateFingerprint": "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB"
+      }
+    ],
+    "tests": [
+      {
+        "storageArrayConnectionTestId": "24000000-0000-4000-8000-000000000002",
+        "storageSystem": "dell.powermax",
+        "address": "https://127.0.0.1:1",
+        "username": "example-user",
+        "password": "example-password",
+        "trustedCertificateFingerprint": "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB"
+      }
+    ]
+  },
+  "/probe/vmware/work": {
+    "collections": [
+      {
+        "vmwareVCenterId": "25000000-0000-4000-8000-000000000001",
+        "vcenterName": "vcenter-1",
+        "vcenterUrl": "https://127.0.0.1:1",
+        "username": "example-user",
+        "password": "example-password",
+        "collectionIntervalInMinutes": 5,
+        "settingsVersion": 1,
+        "trustedCertificateFingerprint": "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB"
+      }
+    ],
+    "tests": [
+      {
+        "vmwareVCenterConnectionTestId": "25000000-0000-4000-8000-000000000002",
+        "vcenterUrl": "https://127.0.0.1:1",
+        "username": "example-user",
+        "password": "example-password",
+        "trustedCertificateFingerprint": "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB"
+      }
+    ]
+  },
+  "/probe/xcp-ng/work": {
+    "collections": [
+      {
+        "xcpNgConnectionId": "26000000-0000-4000-8000-000000000001",
+        "connectionName": "orchestra-1",
+        "connectionType": "XenOrchestra",
+        "address": "https://127.0.0.1:1",
+        "collectionIntervalInMinutes": 5,
+        "settingsVersion": 1,
+        "trustedCertificateFingerprint": "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB",
+        "openMetricsSecret": "example-secret"
+      }
+    ],
+    "tests": [
+      {
+        "xcpNgConnectionTestId": "26000000-0000-4000-8000-000000000002",
+        "connectionType": "XenOrchestra",
+        "address": "https://127.0.0.1:1",
+        "trustedCertificateFingerprint": "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB",
+        "openMetricsSecret": "example-secret"
+      }
+    ]
+  },
+  "/probe/openstack/work": {
+    "collections": [
+      {
+        "openStackCloudId": "27000000-0000-4000-8000-000000000001",
+        "cloudName": "cloud-1",
+        "authUrl": "https://127.0.0.1:1/v3",
+        "credential": {
+          "kind": "password",
+          "username": "example-user",
+          "password": "example-password",
+          "userDomainName": "Default",
+          "projectName": "admin",
+          "projectDomainName": "Default"
+        },
+        "regions": [
+          "RegionOne"
+        ],
+        "endpointInterface": "public",
+        "trustedCertificateFingerprints": [
+          "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB"
+        ],
+        "collectionIntervalInMinutes": 5,
+        "settingsVersion": 3,
+        "options": {
+          "instanceSeriesMode": "automatic",
+          "keptProjectIds": []
+        }
+      }
+    ],
+    "tests": [
+      {
+        "openStackCloudConnectionTestId": "27000000-0000-4000-8000-000000000002",
+        "authUrl": "https://127.0.0.1:1/v3",
+        "credential": {
+          "kind": "password",
+          "username": "example-user",
+          "password": "example-password",
+          "userDomainName": "Default",
+          "projectName": "admin",
+          "projectDomainName": "Default"
+        },
+        "regions": [
+          "RegionOne"
+        ],
+        "endpointInterface": "public",
+        "trustedCertificateFingerprints": [
+          "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB"
+        ]
+      }
+    ]
+  },
+  "/probe/openstack/checks/work": {
+    "apiChecks": [
+      {
+        "openStackCloudCheckId": "27000000-0000-4000-8000-000000000003",
+        "openStackCloudId": "27000000-0000-4000-8000-000000000001",
+        "cloudName": "cloud-1",
+        "authUrl": "https://127.0.0.1:1/v3",
+        "regions": [
+          "RegionOne"
+        ],
+        "endpointInterface": "public",
+        "trustedCertificateFingerprints": [
+          "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB"
+        ],
+        "settingsVersion": 2,
+        "credential": {
+          "kind": "password",
+          "username": "example-user",
+          "password": "example-password",
+          "userDomainName": "Default",
+          "projectName": "admin",
+          "projectDomainName": "Default"
+        },
+        "intervalInMinutes": 1
+      }
+    ],
+    "lifecycleChecks": []
+  },
+  "/probe/data-observability/work": {
+    "stores": [
+      {
+        "dataStoreId": "28000000-0000-4000-8000-000000000001",
+        "engine": "postgresql",
+        "probeConnectionVariable": "EXAMPLE_ORDERS_DB",
+        "maxTables": 5000,
+        "maxColumns": 200000,
+        "exclusions": [
+          "audit.*"
+        ],
+        "checks": [],
+        "queryHistoryLookbackInSeconds": 604800,
+        "freshnessReads": [],
+        "waitWhenBusy": false
+      }
+    ]
+  },
+  "/probe/data-security/work": {
+    "stores": [
+      {
+        "dataStoreId": "28000000-0000-4000-8000-000000000001",
+        "kind": "PostgreSQL",
+        "engine": "postgresql",
+        "probeConnectionVariable": "EXAMPLE_ORDERS_DB",
+        "limits": {
+          "maxRowsPerTable": 1000,
+          "maxTables": 200,
+          "maxBytesTotal": 52428800,
+          "timeLimitInSeconds": 600
+        },
+        "exclusions": [
+          "audit.*"
+        ],
+        "customDataTypes": [],
+        "disabledDataTypeIds": [],
+        "allowedValues": [],
+        "fingerprintKey": "example-fingerprint-key",
+        "findNamesAndAddresses": true,
+        "shadowDataTypes": []
+      }
+    ]
+  }
+}

@@ -16,6 +16,18 @@ export interface ServerProcess {
   username?: string | undefined;
 }
 
+/*
+ * What a monitor's process filters name, each value trimmed and in lower
+ * case (ServerProcessWatch): OneUptime tells the agent, and the agent says
+ * in its report what it looked for among every process it found - besides
+ * the 100 it details - adding to the report a process it found with one.
+ */
+export interface WatchedProcesses {
+  names?: Array<string> | undefined;
+  commands?: Array<string> | undefined;
+  pids?: Array<string> | undefined;
+}
+
 export default interface ServerMonitorResponse {
   projectId: ObjectID;
   monitorId: ObjectID;
@@ -34,6 +46,11 @@ export default interface ServerMonitorResponse {
    */
   dataReceivedAt?: Date | undefined;
   processes?: ServerProcess[] | undefined;
+  /*
+   * What the agent looked for among every process (#12655). Sent only by an
+   * agent that OneUptime has told what its monitor's filters name.
+   */
+  watchedProcesses?: WatchedProcesses | undefined;
   failureCause?: string | undefined;
   timeNow?: Date | undefined; // Time when the response was generated
   agentVersion?: string | undefined;

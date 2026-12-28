@@ -2,6 +2,7 @@ import Project from "Common/Models/DatabaseModels/Project";
 import {
   TELEMETRY_AI_LANES,
   TelemetryAiLane,
+  TelemetryAiSwitchColumn,
 } from "Common/Types/AI/TelemetryAi";
 import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
 import {
@@ -9,6 +10,8 @@ import {
   foldedSectionItem,
 } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
 import { ModelSwitchColumn } from "Common/UI/Components/ModelSwitch/ModelSwitchUtil";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -16,8 +19,10 @@ import React, {
   useState,
 } from "react";
 import ProjectAiNotice from "../AISettings/ProjectAiNotice";
+import { ProjectAiSwitchDefinition } from "../AISettings/ProjectAiSettingsCopy";
 import ProjectAiSwitchesCard from "../AISettings/ProjectAiSwitchesCard";
 import {
+  TELEMETRY_AI_FIX_NEEDS_INSIGHTS_WARNING,
   TELEMETRY_AI_LANE_COPY,
   TELEMETRY_AI_RULES_CARD_TITLE,
   TELEMETRY_AI_SWITCHES,
@@ -43,12 +48,12 @@ import { AiRulesFixNothingLaneKind } from "../AISettings/AiRulesFixNothing";
  *   - Enable AI's notice, only while it is off (or the project has no LLM
  *     provider): with it off, the problems are still found, and nothing
  *     else happens;
- *   - the lane's switch - "Find and fix slow code" - which saves the moment
- *     it is flipped: on for new projects, the rule "turned on by default";
- *     and under it, inside its card, whether OneUptime AI can open pull
- *     requests now, and what to do first when it cannot
- *     (TelemetryAiReadiness) - only while the switch is on and Enable AI
- *     too, since with either off nothing is opened;
+ *   - the lane's two switches - finding insights (on by default, read-only)
+ *     and opening pull requests (off by default, opt-in) - which save the
+ *     moment they are flipped; under them, inside the card, whether OneUptime
+ *     AI can open pull requests now, and what to do first when it cannot
+ *     (TelemetryAiReadiness) - only while both switches and Enable AI are on,
+ *     since otherwise no pull requests are opened;
  *   - folded under More settings, the lane's AI rules (TelemetryAiRulesTable):
  *     which services' problems it works on, when, and whether it opens pull
  *     requests on its own. The folded header names the table, as a chip
@@ -92,27 +97,65 @@ export function getTelemetryAiAdvancedSummary(
 const TelemetryAiSettingsPage: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const copy: TelemetryAiLaneCopy = TELEMETRY_AI_LANE_COPY[props.lane];
+  const insightsSwitchColumn: string =
+    TELEMETRY_AI_LANES[props.lane].insightsSwitchColumn;
+  const fixSwitchColumn: string =
+    TELEMETRY_AI_LANES[props.lane].fixSwitchColumn;
+  const insightsSwitchTitle: string =
+    TELEMETRY_AI_SWITCHES[props.lane].find(
+      (sw: ProjectAiSwitchDefinition<TelemetryAiSwitchColumn>): boolean => {
+        return sw.column === insightsSwitchColumn;
+      },
+    )?.title || "";
+
   const [ruleCount, setRuleCount] = useState<number | null>(null);
   const readiness: TelemetryAiReadinessState = useTelemetryAiReadiness(
     props.lane,
   );
-  // Where the lane's switch is on the screen: null until the card reads it.
-  const [isLaneOn, setIsLaneOn] = useState<boolean | null>(null);
+  // Where the lane's two switches are on screen: null until the card reads them.
+  const [isInsightsOn, setIsInsightsOn] = useState<boolean | null>(null);
+  const [isFixOn, setIsFixOn] = useState<boolean | null>(null);
   /*
    * With rules that all say Don't fix, the lane finds and looks into its
-   * problems and opens no pull request on its own, while its switch says
-   * it finds and fixes them: the switch says so (AiRulesFixNothing).
+   * problems and opens no pull request on its own, while its fix switch is
+   * on: the switch says so (AiRulesFixNothing).
    */
   const fixNothing: {
     getWarning: (column: string, isOn: boolean) => ReactNode;
     refresh: () => void;
   } = useAiRulesFixNothingSwitchWarning({
     triggerEntityType: TELEMETRY_AI_LANES[props.lane].triggerEntityType,
-    switchColumn: TELEMETRY_AI_LANES[props.lane].switchColumn,
+    switchColumn: fixSwitchColumn,
     kind: AiRulesFixNothingLaneKind.Telemetry,
     rulesAnchor: getTelemetryAiRulesTableId(props.lane),
   });
+
+  const getSwitchWarning: (
+    column: ModelSwitchColumn<Project>,
+    isOn: boolean,
+  ) => ReactNode = (
+    column: ModelSwitchColumn<Project>,
+    isOn: boolean,
+  ): ReactNode => {
+    if (column === fixSwitchColumn && isOn && isInsightsOn === false) {
+      return (
+        <span data-testid={TELEMETRY_AI_TEST_IDS.fixNeedsInsightsWarning}>
+          {translator.translateTemplate(
+            TELEMETRY_AI_FIX_NEEDS_INSIGHTS_WARNING,
+            {
+              switchTitle:
+                translator.translateText(insightsSwitchTitle) ||
+                insightsSwitchTitle,
+            },
+          )}
+        </span>
+      );
+    }
+
+    return fixNothing.getWarning(column, isOn);
+  };
 
   return (
     <>
@@ -122,14 +165,18 @@ const TelemetryAiSettingsPage: FunctionComponent<ComponentProps> = (
         cardTitle={TELEMETRY_AI_SWITCHES_CARD_TITLE}
         cardDescription={copy.switchesCardDescription}
         switches={TELEMETRY_AI_SWITCHES[props.lane]}
-        getWarning={fixNothing.getWarning}
+        getWarning={getSwitchWarning}
         onChange={(column: ModelSwitchColumn<Project>, isOn: boolean): void => {
-          if (column === TELEMETRY_AI_LANES[props.lane].switchColumn) {
-            setIsLaneOn(isOn);
+          if (column === insightsSwitchColumn) {
+            setIsInsightsOn(isOn);
+          }
+
+          if (column === fixSwitchColumn) {
+            setIsFixOn(isOn);
           }
         }}
         details={
-          isTelemetryAiReadinessShown(readiness, isLaneOn) ? (
+          isTelemetryAiReadinessShown(readiness, isInsightsOn, isFixOn) ? (
             <TelemetryAiReadiness state={readiness} />
           ) : undefined
         }

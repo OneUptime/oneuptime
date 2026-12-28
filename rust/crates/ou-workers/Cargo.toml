@@ -1,0 +1,86 @@
+[package]
+name = "ou-workers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# What the tests of the jobs that tell people share (`ou_workers::testing`).
+testkit = ["ou-db-pg/testing"]
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+fred.workspace = true
+futures.workspace = true
+hex.workspace = true
+ou-admin.workspace = true
+ou-auth.workspace = true
+ou-base-api.workspace = true
+ou-billing.workspace = true
+ou-blob.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-databases.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
+ou-i18n.workspace = true
+ou-ical.workspace = true
+ou-jobs.workspace = true
+ou-kubernetes.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-markdown.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-realtime = { version = "18.8.0", path = "../ou-realtime" }
+ou-runtime.workspace = true
+ou-sandbox.workspace = true
+ou-schema-ir.workspace = true
+ou-telemetry.workspace = true
+ou-tz.workspace = true
+ou-wire.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# What the tests of the jobs that tell people share, for the integration tests too.
+ou-workers = { path = ".", features = ["testkit"] }
+flate2.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+ou-cache = { workspace = true, features = ["testing"] }
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+# An outbound proxy, and tests run again in a child process behind it.
+ou-http-kit = { workspace = true, features = ["testing"] }
+# What a test seeds and reads to see that a new resource took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+# A stand-in for the providers of SMS and calls.
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+ou-testkit.workspace = true
+# The certificates the served-certificate job reads are made as its tests run,
+# and served by a TLS server of the test's own.
+rcgen.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+tower.workspace = true
+tracing-subscriber.workspace = true

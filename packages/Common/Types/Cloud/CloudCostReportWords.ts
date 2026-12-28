@@ -58,6 +58,10 @@ export const REPORT_BUDGET: string = translationKey("Budget");
 export const REPORT_BUDGET_LINE: string = translationKey(
   "{{spent}} of {{amount}} in {{month}}",
 );
+// Of a quarter's or a year's budget: its first and its last month.
+export const REPORT_BUDGET_MONTHS_LINE: string = translationKey(
+  "{{spent}} of {{amount}} from {{start}} to {{end}}",
+);
 export const REPORT_SAVINGS: string = translationKey("Savings waiting");
 export const REPORT_SAVINGS_PER_MONTH: string =
   translationKey("{{amount}} a month");
@@ -92,6 +96,9 @@ export const REPORT_BASIS_NOTE: string = translationKey(
 );
 export const REPORT_OTHER_CURRENCIES: string = translationKey(
   "Left out, as billed in another currency: {{accounts}}.",
+);
+export const REPORT_CONVERTED_CURRENCIES: string = translationKey(
+  "In US dollars, as their cloud converted their costs: {{accounts}}.",
 );
 export const REPORT_CSV_ATTACHED: string = translationKey(
   "The figures are attached as a CSV.",
@@ -250,6 +257,38 @@ function formatPercent(value: number, language: string | undefined): string {
   });
 }
 
+/*
+ * "$2,500 of $5,000 in November 2026", or of a quarter's or a year's budget
+ * "$2,500 of $9,000 from October 2026 to December 2026".
+ */
+function getBudgetHint(data: {
+  line: CloudCostReportBudgetLine;
+  spent: string;
+  amount: string;
+  translator: Translator;
+}): string {
+  const language: string | undefined = data.translator.language;
+  const firstMonth: string = formatCloudCostMonth({
+    month: data.line.month,
+    language,
+  });
+
+  if (data.line.month === data.line.lastMonth) {
+    return data.translator.translateTemplate(REPORT_BUDGET_LINE, {
+      spent: data.spent,
+      amount: data.amount,
+      month: firstMonth,
+    });
+  }
+
+  return data.translator.translateTemplate(REPORT_BUDGET_MONTHS_LINE, {
+    spent: data.spent,
+    amount: data.amount,
+    start: firstMonth,
+    end: formatCloudCostMonth({ month: data.line.lastMonth, language }),
+  });
+}
+
 // A change in the reader's words, its tone, or nothing to compare with.
 export function getCloudCostReportChange(data: {
   current: number;
@@ -372,24 +411,35 @@ export function writeCloudCostReport(data: {
 
   // The strip under the total: budget, savings, commitments.
   const stats: Array<CloudCostReportStat> = [];
-  const budget: CloudCostReportBudgetLine | undefined = section.budgets[0];
+  /*
+   * Under the total, a budget for all of it: a group's is in the list, with
+   * its group.
+   */
+  const budgetOfAll: CloudCostReportBudgetLine | undefined =
+    section.budgets[0]?.groupName === undefined
+      ? section.budgets[0]
+      : undefined;
 
-  if (budget) {
+  if (budgetOfAll) {
     stats.push({
       label: translator.translateText(REPORT_BUDGET) || REPORT_BUDGET,
       value:
-        budget.amount > 0
-          ? formatPercent((budget.spent / budget.amount) * 100, language)
-          : money(budget.spent),
-      hint: translator.translateTemplate(REPORT_BUDGET_LINE, {
-        spent: money(budget.spent),
+        budgetOfAll.amount > 0
+          ? formatPercent(
+              (budgetOfAll.spent / budgetOfAll.amount) * 100,
+              language,
+            )
+          : money(budgetOfAll.spent),
+      hint: getBudgetHint({
+        line: budgetOfAll,
         amount: formatCloudCostMoney({
-          amount: budget.amount,
+          amount: budgetOfAll.amount,
           currency,
           language,
-          whole: Number.isInteger(budget.amount),
+          whole: Number.isInteger(budgetOfAll.amount),
         }),
-        month: formatCloudCostMonth({ month: budget.month, language }),
+        spent: money(budgetOfAll.spent),
+        translator,
       }),
     });
   }
@@ -482,21 +532,25 @@ export function writeCloudCostReport(data: {
     });
   }
 
-  if (section.budgets.length > 1) {
+  if (section.budgets.length > (budgetOfAll ? 1 : 0)) {
     sections.push({
       title: translator.translateText(REPORT_BUDGET) || REPORT_BUDGET,
       rows: section.budgets.map(
         (line: CloudCostReportBudgetLine): CloudCostReportTextRow => {
           return {
-            name: line.name,
+            name:
+              line.groupName && line.groupName !== line.name
+                ? `${line.name} · ${line.groupName}`
+                : line.name,
             value:
               line.amount > 0
                 ? formatPercent((line.spent / line.amount) * 100, language)
                 : money(line.spent),
-            hint: translator.translateTemplate(REPORT_BUDGET_LINE, {
-              spent: money(line.spent),
+            hint: getBudgetHint({
+              line,
               amount: money(line.amount),
-              month: formatCloudCostMonth({ month: line.month, language }),
+              spent: money(line.spent),
+              translator,
             }),
           };
         },
@@ -571,6 +625,19 @@ export function writeCloudCostReport(data: {
       currency,
     }),
   );
+
+  // Accounts billed in another currency, counted in US dollars (#12585).
+  if (content.convertedCurrencies && content.convertedCurrencies.length > 0) {
+    notes.push(
+      translator.translateTemplate(REPORT_CONVERTED_CURRENCIES, {
+        accounts: content.convertedCurrencies
+          .map((account: { name: string; currency: string }): string => {
+            return `${account.name} (${account.currency})`;
+          })
+          .join(", "),
+      }),
+    );
+  }
 
   if (content.otherCurrencies.length > 0) {
     notes.push(

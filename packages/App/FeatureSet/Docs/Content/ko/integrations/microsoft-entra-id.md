@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/)의 로그인, 디렉터리 변경, 위험 탐지를 OneUptime의 보안 이벤트로 가져오고, 원하면 앱이 백그라운드에서 하는 로그인과 [Microsoft 365 감사 로그](https://learn.microsoft.com/en-us/purview/audit-log-activities)의 Exchange, SharePoint, OneDrive, Teams 활동도 가져옵니다. 그곳에서 로그, 트레이스, 메트릭과 나란히 검색하고, 다른 모든 소스와 상관 분석하고, 중요한 것에 대해 온콜을 호출할 수 있습니다. OneUptime은 직접 만든 앱 등록으로 이를 읽으며, 테넌트에서 아무것도 바꾸지 않습니다.
+[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/)의 로그인, 디렉터리 변경, 위험 탐지를 OneUptime의 보안 이벤트로 가져오고, 원하면 앱이 백그라운드에서 하는 로그인과 [Microsoft 365 감사 로그](https://learn.microsoft.com/en-us/purview/audit-log-activities)의 Exchange, SharePoint, OneDrive, Teams 활동도 가져옵니다. 그곳에서 로그, 트레이스, 메트릭과 나란히 검색하고, 다른 모든 소스와 상관 분석하고, 중요한 것에 대해 온콜을 호출할 수 있습니다. OneUptime은 직접 만든 앱 등록으로 이를 읽으며, [플레이북](/docs/telemetry/security-cases#봉쇄)이 사용자를 정지하고 로그아웃하도록 허용하지 않는 한 테넌트에서 아무것도 바꾸지 않습니다.
 
 :::cards
 - [연결 설정](#연결-설정): 앱 등록, 그 권한, 그리고 연결 양식.
 - [가져오는 내용](#가져오는-내용): 어떤 레코드를 가져오는지, 각 레코드가 보안 이벤트가 되는 방식.
-- [폴링 작동 방식](#폴링-작동-방식): 각 폴링이 읽는 구간과, 그 구간이 이전 구간과 30분 겹치는 이유.
+- [폴링 작동 방식](#폴링-작동-방식): 각 폴링이 읽는 구간과, 그 구간이 이전 구간과 10분 겹치는 이유.
 - [문제 해결](#문제-해결): 각 오류의 의미와 바꿔야 할 점.
 :::
 
@@ -92,7 +92,7 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 | `New-InboxRule`이나 `Set-Mailbox` 같은 Exchange cmdlet, Outlook에서 만든 받은 편지함 규칙, 다른 사람 이름으로 보낸 메일 | API Activity (`6003`) | 메일을 전달하면 Medium이며 `microsoft365.forwardsMail`이 `true`로 설정됩니다 |
 | `Add-MailboxPermission` 같은 사서함 권한 부여 | User Access Management (`3005`) | Low |
 | SharePoint 또는 OneDrive에서 공유한 파일 | File Hosting Activity (`6006`) | 게스트나 누구나 열 수 있는 링크와 공유하면 Low이며 `microsoft365.sharedOutside`가 `true`로 설정됩니다 |
-| 추가되거나 제거된 사이트 모음 관리자 | User Access Management (`3005`) | Low |
+| 추가되거나 제거된 사이트 모음 관리자 | User Access Management (`3005`) | 추가되면 Low, 제거되면 Informational |
 | Microsoft Defender for Office 365가 찾은 맬웨어 또는 피싱 메일 | Detection Finding (`2004`) | 맬웨어는 High, 피싱은 Medium |
 | Microsoft 365가 발생시킨 경고 | Detection Finding (`2004`) | 경고 자체의 심각도 |
 | 팀에 추가된 앱, 봇 또는 커넥터 | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 
 - **레코드는 Entra ID가 기록한 시각으로 읽습니다**. 변경은 `activityDateTime`, 로그인은 `createdDateTime`, 위험 탐지는 `detectedDateTime`입니다.
 - **첫 폴링은 24시간 전까지 거슬러 올라가므로**, 새 연결에서 최근 레코드가 바로 보입니다.
-- **이후의 모든 폴링은 저장된 커서보다 30분 앞에서 시작합니다.** Microsoft는 두 로그 모두 몇 분 늦게 도착한다고 안내하므로, 겹치는 부분 덕분에 늦은 레코드는 다음 폴링에서 읽히고, 중복은 프로젝트 안에서 레코드 ID로 걸러집니다.
+- **이후의 모든 폴링은 저장된 커서보다 10분 앞에서 시작합니다.** Microsoft는 두 로그 모두 몇 분 늦게 도착한다고 안내하므로, 겹치는 부분 덕분에 늦은 레코드는 다음 폴링에서 읽히고, 중복은 프로젝트 안에서 레코드 ID로 걸러집니다. 1시간에 한 번, 폴링 한 번이 커서 앞의 3시간도 다시 읽고 그 **Read late records** 검사가 찾은 내용을 알려 주므로, Microsoft가 최대 2시간 늦게 읽을 수 있게 한 레코드는 약 1시간 안에 읽힙니다.
 - **한 번의 폴링은 커서 이후 최대 24시간까지 읽습니다.** 커서가 뒤처진 연결은 24시간 구간을 연달아 읽으며 따라잡습니다.
 - **Microsoft Entra ID P1도 P2도 없는 테넌트**는 디렉터리 변경을 가져오며, 각 실행의 **Read sign-ins** 검사가 로그인을 읽지 못했다고 경고합니다.
 - **실패한 실행은 아무것도 바꾸지 않습니다.** 네트워크 오류나 Graph의 오류 상태 뒤에는 커서와 구간 길이가 그대로 유지되고, 다음 폴링이 같은 구간을 다시 읽습니다. 단 하나의 예외는 요청 시간이 초과된 경우입니다. 커서는 그대로지만 다음 구간은 절반 길이가 됩니다. 제시간에 응답할 수 없을 만큼 무거운 구간은 매번 시간 초과될 것이기 때문입니다.

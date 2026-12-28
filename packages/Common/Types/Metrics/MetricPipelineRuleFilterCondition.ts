@@ -105,6 +105,17 @@ export class MetricPipelineRuleFilterConditionUtil {
     }
   }
 
+  // Whether the filters say anything about the metric's name.
+  public static hasMetricNameFilter(
+    filters: Array<MetricPipelineRuleFilterCondition> | undefined,
+  ): boolean {
+    return (filters || []).some(
+      (filter: MetricPipelineRuleFilterCondition): boolean => {
+        return filter.checkOn === MetricPipelineRuleFilterCheckOn.MetricName;
+      },
+    );
+  }
+
   public static hasAttributeKeyField(
     checkOn: MetricPipelineRuleFilterCheckOn,
   ): boolean {

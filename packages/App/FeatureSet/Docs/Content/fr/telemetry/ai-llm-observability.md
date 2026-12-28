@@ -280,7 +280,7 @@ Chaque modèle est tarifé à son propre prix, quelle que soit la forme de son i
 
 Les jetons qu'un span signale comme lus dans le cache de prompts du fournisseur ou écrits dans celui-ci sont tarifés aux prix de cache du fournisseur, les écritures au tarif de 5 minutes, et un modèle qui facture davantage un long prompt, comme Claude Haiku 5.5 au-delà de 100 000 jetons, est tarifé selon la longueur de son prompt. Les estimations sont des prix catalogue : les remises par lot, les modes rapides et les majorations régionales ne sont pas appliqués.
 
-Pour tarifer un modèle vous-même (un tarif négocié, un modèle affiné ou un modèle que vous hébergez), ajoutez-le dans l'onglet **Tarifs**, sous **Tarification LLM personnalisée** : un **Préfixe de modèle**, un **Prix en entrée (USD par 1M jetons)** et un **Prix en sortie (USD par 1M jetons)**. Le plus long préfixe correspondant l'emporte entre vos prix et la liste intégrée ; à égalité, votre prix l'emporte. Votre prix s'applique à chaque jeton en entrée, en cache ou non. Un prix s'applique aux appels qui arrivent environ une minute après son enregistrement ; les appels déjà stockés gardent leur coût.
+Pour tarifer un modèle vous-même (un tarif négocié, un modèle affiné ou un modèle que vous hébergez), ajoutez-le dans l'onglet **Tarifs**, sous **Tarification LLM personnalisée** : un **Préfixe de modèle**, un **Prix en entrée (USD par 1M jetons)** et un **Prix en sortie (USD par 1M jetons)**. Le plus long préfixe correspondant l'emporte entre vos prix et la liste intégrée ; à égalité, votre prix l'emporte. Votre prix s'applique à chaque jeton en entrée, en cache ou non. Un prix s'applique aux appels qui arrivent quelques secondes après son enregistrement ; les appels déjà stockés gardent leur coût.
 
 ## Budgets de coût quotidiens
 
@@ -347,7 +347,7 @@ OneUptime lit les conventions GenAI d'OpenTelemetry, ainsi que les variantes qu'
 | Motif de fin | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Erreur | `error.type` |
 
-Un span compte comme un appel d'IA s'il porte l'une de ces valeurs, ou n'importe quel attribut qui commence par `gen_ai.`, `llm.` ou `traceloop.`. Le total de jetons vaut entrée plus sortie quand aucun total n'est fourni. Les clés `gen_ai.usage.total_tokens` et `gen_ai.usage.cost` ne font pas partie des conventions, qui ne définissent ni l'une ni l'autre ; OneUptime les lit parce que les instrumentations courantes les envoient.
+Un span compte comme un appel d'IA s'il nomme un fournisseur, un modèle, une opération, un agent ou un outil avec l'une de ces clés, ou s'il porte n'importe quel attribut qui commence par `gen_ai.`, `llm.`, `openinference.` ou `traceloop.`. Un `session.id` ou un `error.type` seul ne suffit pas, car les spans ordinaires en portent aussi. Le total de jetons vaut entrée plus sortie quand aucun total n'est fourni. Les clés `gen_ai.usage.total_tokens` et `gen_ai.usage.cost` ne font pas partie des conventions, qui ne définissent ni l'une ni l'autre ; OneUptime les lit parce que les instrumentations courantes les envoient.
 
 Le fournisseur est enregistré sous le nom des conventions, quelle que soit l'orthographe reçue : `az.ai.openai` et `azure_openai` comme `azure.ai.openai`, `az.ai.inference` comme `azure.ai.inference`, `OpenAI` comme `openai`. Un appel qu'un SDK OpenAI nomme `openai` mais envoie à un point de terminaison Azure OpenAI ou Microsoft Foundry, d'après son `server.address` ou le `gen_ai.openai.api_base` d'OpenLLMetry, est enregistré comme `azure.ai.openai`. **Appels** affiche le fournisseur par son nom, et l'appel d'un déploiement Azure affiche le déploiement demandé avec, en dessous, le modèle qui l'a servi et qui en fixe le prix.
 
@@ -366,6 +366,8 @@ La vue de conversation lit les messages d'un appel, dans cet ordre, depuis :
 - les tableaux de messages dans `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` et `output.value`.
 
 Quand le span d'un appel ne contient pas de prompt ou pas de réponse, ils sont lus dans les enregistrements de journal qui portent les identifiants de trace et de span de l'appel : les mêmes événements, envoyés par le signal des journaux, nommés dans l'attribut `event.name` de l'enregistrement ou dans son champ de nom d'événement. Un enregistrement qui porte l'identifiant de la trace mais aucun identifiant de span va au seul appel de modèle de la trace, ou à l'appel pendant lequel il a été envoyé, et il est écarté quand ce n'est pas un seul appel. Ce que le span enregistre l'emporte, si bien qu'un appel enregistré des deux façons montre chaque message une seule fois.
+
+Les messages du modèle dans `gen_ai.output.messages` qui ne disent pas pourquoi ils se sont arrêtés sont les morceaux d'une seule réponse et s'affichent comme une seule. Quand un client a coupé un prompt ou une réponse, comme le fait Gemini CLI au-delà de 10 000 caractères, la conversation montre les messages qui précèdent la coupure et indique que le reste manque.
 
 ## Dépannage
 

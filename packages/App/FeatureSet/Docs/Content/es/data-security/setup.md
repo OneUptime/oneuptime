@@ -171,7 +171,7 @@ Así que el orden que sigue la mayoría de los equipos es: el nivel de configura
 
 Un escaneo lee un poco de un almacén, dentro de los límites del proyecto, y se detiene a los 8 minutos, quede lo que quede. El siguiente continúa desde ahí: omite un objeto que no ha cambiado desde que se leyó, salvo que eso fuera hace 7 días o más.
 
-- **Los buckets y contenedores** se muestrean por tipo, no por cantidad. Primero se listan los nombres de los objetos, como máximo diez veces tantos como el escaneo puede leer y nunca más de 200.000. Cada nombre se convierte en su patrón, con las fechas, los UUID, las secuencias hexadecimales largas y los números convertidos en `*`, así que `exports/2026-10-27/users-0001.csv` es `exports/*/users-*.csv`. Se leen los objetos más recientes de cada patrón, uno de cada patrón antes que un segundo de cualquiera, y como máximo 5 de un mismo patrón. Cada objeto se lee desde el principio: como máximo **Bytes por objeto** de él, y **Bytes por escaneo** en total. Un escaneo muestrea como máximo 10 contenedores de una cuenta de almacenamiento de Azure.
+- **Los buckets y contenedores** se muestrean por tipo, no por cantidad. Primero se listan los nombres de los objetos, como máximo diez veces tantos como el escaneo puede leer y nunca más de 200.000. Cada nombre se convierte en su patrón, con las fechas, los UUID, las secuencias hexadecimales largas y los números convertidos en `*`, así que `exports/2026-10-27/users-0001.csv` es `exports/*/users-*.csv`. Se leen los objetos más recientes de cada patrón, uno de cada patrón antes que un segundo de cualquiera, y como máximo 5 de un mismo patrón. El siguiente escaneo empieza por los patrones a los que este no llegó. Un bucket o contenedor con más objetos de los que lista un escaneo necesita varios, y cada uno sigue después del último nombre del anterior: con los límites predeterminados, 1.000.000 de objetos necesitan como máximo 70 escaneos, y más solo cuando un escaneo no puede leer un objeto de cada patrón. Un escaneo así también mira dentro de las carpetas, con una cuarta parte de sus solicitudes de listado, para que una carpeta rara vez espere a que se listen todos los nombres anteriores a ella. De las carpetas que solo se diferencian por una fecha, un número o un ID, mira en la última por nombre. Cada objeto se lee desde el principio: como máximo **Bytes por objeto** de él, y **Bytes por escaneo** en total. Un escaneo muestrea como máximo 10 contenedores de una cuenta de almacenamiento de Azure, todos juntos dentro de los mismos límites, y el siguiente empieza por los que este dejó. Para dejar fuera un contenedor, añade su nombre con una barra, como `backups/`, a las **Exclusiones del escaneo** del almacén.
 - **Los archivos se leen según lo que son.** CSV y TSV por columna, JSON y JSON lines por ruta, `.env`, `.ini`, `.properties`, TOML y YAML por clave, XML y HTML como su texto, los archivos de Word, Excel y PowerPoint por su texto y sus celdas, y todo lo demás como texto libre. Un archivo gzip se descomprime primero. Las imágenes, Parquet, Avro, PDF y otros formatos binarios no se leen, y el escaneo lo indica.
 - **Los datasets y las bases de datos** se leen tabla por tabla: como máximo **Tablas por escaneo** tablas, y **Filas por tabla** filas de cada una.
 - **Los clústeres de búsqueda** se leen índice por índice, como una base de datos se lee tabla por tabla: como máximo **Tablas por escaneo** índices, y **Filas por tabla** documentos de cada uno, los más recientes primero cuando el índice tiene un `@timestamp`. Un flujo de datos se lee como un solo índice, y los índices cuyos nombres solo difieren en fechas o números, como `logs-2026.11.26` y `logs-2026.11.27`, como uno, en el más reciente que contiene documentos. Los índices propios del clúster, cuyo nombre empieza por un punto, no se leen. Cada solicitud es un GET, así que el escaneo no puede escribir en el clúster, sea lo que sea lo que pueda hacer su usuario.
@@ -186,6 +186,8 @@ Seguridad de datos muestrea bases de datos PostgreSQL, MySQL y SQL Server, y cl�
 
 - **Desde los workers de OneUptime.** En los **Ajustes** del almacén, pon en **Cadena de conexión** una que solo pueda leer, como `postgresql://reader:password@db.internal:5432/app`, o `https://reader:password@search.internal:9200` para un clúster de búsqueda. Se cifra en reposo y la API nunca la devuelve. Dale un usuario que pueda leer y nada más. En OneUptime Cloud, los workers solo llegan a direcciones de internet.
 - **Desde una sonda en tu red.** Elige la sonda en **Escanear desde la sonda**, y escribe en **Variable de conexión de la sonda** el nombre de la variable de entorno de esa sonda que contiene la cadena de conexión. La sonda lee el almacén desde dentro de tu red y envía solo lo que encontró: la cadena de conexión nunca llega a OneUptime. Consulta [Sondas personalizadas](/docs/probe/custom-probe) para ejecutar una sonda. A una sonda de una versión anterior solo se le entregan bases de datos: actualízala para que escanee un clúster de búsqueda.
+
+Una cadena de conexión de PostgreSQL o MySQL pide TLS e indica qué se comprueba, igual que para Observabilidad de datos: consulta [TLS a PostgreSQL, Redshift y MySQL](/docs/data-observability/connect#tls-a-postgresql-redshift-y-mysql).
 
 ### La cadena de conexión de un clúster de búsqueda
 
@@ -266,11 +268,11 @@ Nunca guarda un valor en bruto. Cada clase de valor se enmascara para que una pe
 | Una marca de documento | La marca tal como está escrita, como «Confidencial»: dice qué es el documento |
 | Cualquier otra cosa | Sus dos a cuatro últimos caracteres, con los separadores conservados, como `***-**-6789` |
 
-Desactiva **Conservar muestras enmascaradas** en los ajustes del proyecto para guardar solo recuentos: a partir del siguiente escaneo de cada almacén, los hallazgos que escriba no guardan muestras.
+Desactiva **Conservar muestras enmascaradas** en los ajustes del proyecto para guardar solo recuentos. Se eliminan entonces las muestras de todos los hallazgos del proyecto, también en almacenes que ya no se escanean, y un escaneo en curso no guarda ninguna. Si lo vuelves a activar, un hallazgo recibe muestras a partir del siguiente escaneo de su almacén.
 
 Las copias de datos entre almacenes se encuentran por huellas, no por valores: 128 números de 16 bits por cada tipo de datos, con un hash hecho con una clave propia del proyecto (consulta [Cómo se mantienen privadas las huellas](/docs/data-security/flows-access-residency#cómo-se-mantienen-privadas-las-huellas)).
 
-Un hallazgo cuenta para su almacén durante 30 días después de que un escaneo lo viera por última vez, ya que una muestra puede pasar por alto lo que sigue ahí. Uno que no se ve durante 90 días se elimina. Un almacén guarda como máximo 2.000 hallazgos.
+Un hallazgo cuenta para su almacén durante 30 días después de que un escaneo lo viera por última vez, ya que una muestra puede pasar por alto lo que sigue ahí. Si un almacén se escanea con menos frecuencia que cada 15 días, también cuenta lo que vieron sus dos últimos escaneos. Un almacén que necesita varios escaneos para leerse entero conserva sus hallazgos hasta que se haya leído entero dos veces más sin ellos. Uno que no se ve durante 90 días se elimina en cuanto deja de contar. Un almacén guarda como máximo 2.000 hallazgos.
 
 ## Ajustes
 
@@ -284,10 +286,10 @@ Los ajustes de Seguridad de datos son un único conjunto por proyecto, en la sec
 | **Detectar nombres y direcciones postales** | Activado | Lee el texto libre en busca de nombres de personas y direcciones postales con un pequeño modelo dentro del escáner. No es OneUptime AI, y el texto nunca sale del escáner. Consulta [Nombres y direcciones postales en texto libre](/docs/data-security/data-types#nombres-y-direcciones-postales-en-texto-libre). |
 | **Detectar nombres y direcciones postales en la telemetría** | Desactivado | El escaneo horario de telemetría también lee con el modelo los cuerpos de los registros, los mensajes de excepción y las conversaciones de IA, hasta un minuto cada hora. Solo mientras el ajuste anterior esté activado. |
 | **Conservar muestras enmascaradas** | Activado | Guarda hasta tres muestras enmascaradas con cada hallazgo. Desactivado, guarda solo recuentos. |
-| **Abrir casos de seguridad** | Activado | Abre un caso de seguridad, agrupado por almacén, cuando se abre un problema crítico. |
-| **Generar alertas** | Desactivado | Genera una alerta, que avisa a quien esté de guardia, cuando se abre un problema crítico. |
+| **Abrir casos de seguridad** | Activado | Abre un caso de seguridad, agrupado por almacén, cuando un problema se abre como crítico o pasa a serlo. |
+| **Generar alertas** | Desactivado | Genera una alerta, que avisa a quien esté de guardia, cuando un problema se abre como crítico o pasa a serlo. |
 | **Gravedad de la alerta** | Vacío | La gravedad de esas alertas. Vacío es la más grave del proyecto. |
-| **Declarar incidentes** | Desactivado | Declara un incidente, que se gestiona con tu proceso de incidentes, cuando se abre un problema crítico. |
+| **Declarar incidentes** | Desactivado | Declara un incidente, que se gestiona con tu proceso de incidentes, cuando un problema se abre como crítico o pasa a serlo. |
 | **Gravedad del incidente** | Vacío | La gravedad de esos incidentes. Vacío es la más grave del proyecto. |
 | **Notificar a los propietarios** | Activado | Envía un correo a los propietarios de un almacén cuando se abre un problema en él. |
 | **Objetos por escaneo** | 2.000 | El máximo de objetos que lee un escaneo de un bucket, de 10 a 50.000. |
@@ -307,7 +309,7 @@ El escaneo dice por qué: «El escaneo de contenido necesita el permiso de conte
 :::
 
 :::details Una comprobación dice que no puede saberlo
-Un dato que el lector no pudo leer (un permiso que el rol no tiene, una API que no está activada) es desconocido, nunca supuesto. Su comprobación informa de que no puede saberlo, y un problema que abrió sigue abierto: nadie puede concluir que un problema está corregido porque OneUptime no pudo mirar. Las advertencias de la lectura de la configuración dicen qué no pudo leer. Vuelve a ejecutar el comando de la conexión para conceder lo que falta.
+Un dato que el lector no pudo leer (un permiso que el rol no tiene, una API que no está activada) es desconocido, nunca supuesto. Su comprobación informa de que no puede saberlo, y un problema que abrió sigue abierto: nadie puede concluir que un problema está corregido porque OneUptime no pudo mirar. Las advertencias de la lectura de la configuración dicen qué no pudo leer, y también la **Cronología** del problema. Vuelve a ejecutar el comando de la conexión para conceder lo que falta.
 :::
 
 :::details La exposición de un almacén indica No se puede comprobar

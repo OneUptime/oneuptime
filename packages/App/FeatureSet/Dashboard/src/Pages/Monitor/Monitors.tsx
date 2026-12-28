@@ -10,10 +10,11 @@ import URL from "Common/Types/API/URL";
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useState,
 } from "react";
-import ImportAlertsModal from "../../Components/ObservabilityImport/ImportAlertsModal";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { CardButtonSchema } from "Common/UI/Components/Card/Card";
@@ -30,6 +31,17 @@ import {
 } from "../../Components/ToolImport/ToolImportOffer";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+
+/*
+ * Import Alerts downloads when it is opened (#12616): it reads Prometheus,
+ * Grafana and Datadog rules, with their parsers, which the list never
+ * needs to draw.
+ */
+const ImportAlertsModal: React.LazyExoticComponent<
+  typeof import("../../Components/ObservabilityImport/ImportAlertsModal").default
+> = lazy(() => {
+  return import("../../Components/ObservabilityImport/ImportAlertsModal");
+});
 
 const MonitorPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const translator: Translator = useTranslator();
@@ -71,16 +83,18 @@ const MonitorPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
   return (
     <Fragment>
       {showImportModal ? (
-        <ImportAlertsModal
-          onClose={() => {
-            setShowImportModal(false);
-          }}
-          onImported={(count: number) => {
-            setImportCount((current: number): number => {
-              return current + count;
-            });
-          }}
-        />
+        <Suspense fallback={<></>}>
+          <ImportAlertsModal
+            onClose={() => {
+              setShowImportModal(false);
+            }}
+            onImported={(count: number) => {
+              setImportCount((current: number): number => {
+                return current + count;
+              });
+            }}
+          />
+        </Suspense>
       ) : (
         <></>
       )}

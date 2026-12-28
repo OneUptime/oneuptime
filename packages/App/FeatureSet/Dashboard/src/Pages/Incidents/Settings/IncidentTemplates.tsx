@@ -1,5 +1,7 @@
 import ProjectUtil from "Common/UI/Utils/Project";
-import { RouteUtil } from "../../../Utils/RouteMap";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
 import PageComponentProps from "../../PageComponentProps";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -70,9 +72,9 @@ import {
 import { CustomFieldCreateSettings } from "Common/Types/CustomField/CustomFieldCreateSettings";
 import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormField";
 
-const IncidentTemplates: FunctionComponent<PageComponentProps> = (
-  props: PageComponentProps,
-): ReactElement => {
+const IncidentTemplates: FunctionComponent<
+  PageComponentProps
+> = (): ReactElement => {
   /*
    * The project's incident custom fields, so a new template can set the
    * values its incidents start with - every field, not only the ones the
@@ -640,7 +642,14 @@ const IncidentTemplates: FunctionComponent<PageComponentProps> = (
           },
         ]}
         showRefreshButton={true}
-        viewPageRoute={RouteUtil.populateRouteParams(props.pageRoute)}
+        /*
+         * The list's own route, never the page's: this list is also a tab of
+         * a settings page with a route of its own, where View would build
+         * "<that page>/<id>", a URL no route matches, and open a blank page.
+         */
+        viewPageRoute={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES] as Route,
+        )}
         filters={[
           {
             field: {

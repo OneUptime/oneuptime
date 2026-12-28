@@ -23,6 +23,8 @@ export interface ComponentProps {
   label?: string; // default: "Copy"
   copiedLabel?: string; // default: "Copied!"
   title?: string; // tooltip
+  dataTestId?: string | undefined;
+  onCopied?: (() => void) | undefined;
 }
 
 // How long "Copied!" stays on the button.
@@ -110,7 +112,10 @@ const CopyTextButton: FunctionComponent<ComponentProps> = (
   ) => {
     event.preventDefault();
     event.stopPropagation();
-    await clipboard.copy(props.textToBeCopied);
+    const didCopy: boolean = await clipboard.copy(props.textToBeCopied);
+    if (didCopy) {
+      props.onCopied?.();
+    }
   };
 
   const iconSize: string = COPY_TEXT_BUTTON_ICON_SIZES[size];
@@ -146,6 +151,7 @@ const CopyTextButton: FunctionComponent<ComponentProps> = (
       title={failed ? failedLabel : title || label}
       aria-label={title || label}
       data-copy-state={clipboard.status}
+      data-testid={props.dataTestId}
     >
       {/* Icon */}
       <span aria-hidden="true" className="flex items-center justify-center">

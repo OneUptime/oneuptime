@@ -9,12 +9,14 @@ import {
   CloudAccountCostSummary,
   CloudCostState,
 } from "../../../Types/Cloud/CloudCost";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import OneUptimeDate from "../../../Types/Date";
 import Timezone from "../../../Types/Timezone";
 import AggregationIntervalUtil from "../../../Types/BaseDatabase/AggregationIntervalUtil";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
-import { getJestSpyOn } from "../../Spy";
+import API from "../../../UI/Utils/API/API";
 import {
   CloudCostPoint,
   CloudCostScope,
@@ -68,13 +70,24 @@ function summary(
   };
 }
 
+/*
+ * What the server answers an aggregate with, as its JSON carries it: each
+ * sum a string or null, each time a string. AnalyticsModelAPI.aggregate hands
+ * it on as it came, so the reads are spied on beneath it.
+ */
+function serverAnswers(body: JSONObject): void {
+  jest
+    .spyOn(API, "fetch")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, body, {}));
+}
+
 afterEach(() => {
   jest.restoreAllMocks();
   OneUptimeDate.setUserTimezone(null);
 });
 
 describe("the sum asked for", () => {
-  test("the project's costs in one currency and the window, summed by day", () => {
+  test("the project's costs in US dollars and the window, summed by day: every cost's dollars", () => {
     const aggregateBy: AggregateBy<CloudCost> = buildCloudCostAggregateBy({
       scope: scope(),
       interval: AggregationInterval.Day,
@@ -82,7 +95,8 @@ describe("the sum asked for", () => {
 
     expect(aggregateBy).toMatchObject({
       aggregationType: AggregationType.Sum,
-      aggregateColumnName: "cost",
+      // Billed in dollars, its own figure; in another, its cloud's conversion (#12585).
+      aggregateColumnName: "costInUsd",
       aggregationTimestampColumnName: "day",
       aggregationInterval: AggregationInterval.Day,
       timezone: Timezone.UTC,
@@ -90,12 +104,26 @@ describe("the sum asked for", () => {
       endTimestamp: END,
       skip: 0,
     });
+    // No cost left out by its currency.
     expect(aggregateBy.query).toEqual({
       projectId: PROJECT,
-      currency: "USD",
       day: new InBetween<Date>(START, END),
     });
     expect(aggregateBy.groupBy).toBeUndefined();
+  });
+
+  test("in any other currency, the costs billed in it alone, as billed", () => {
+    const aggregateBy: AggregateBy<CloudCost> = buildCloudCostAggregateBy({
+      scope: scope({ currency: "EUR" }),
+      interval: AggregationInterval.Day,
+    });
+
+    expect(aggregateBy.aggregateColumnName).toBe("cost");
+    expect(aggregateBy.query).toEqual({
+      projectId: PROJECT,
+      currency: "EUR",
+      day: new InBetween<Date>(START, END),
+    });
   });
 
   test("one account as itself, several as a list, one resource by its key, and a group", () => {
@@ -199,15 +227,14 @@ describe("each day of the window", () => {
   });
 
   test("the trend is read summed by day, and filled", async () => {
-    const aggregate: jest.SpyInstance<any, any> = getJestSpyOn(
-      AnalyticsModelAPI,
-      "aggregate",
-    ).mockResolvedValue({
+    serverAnswers({
       data: [
         { timestamp: "2026-11-02T00:00:00.000Z", value: "12.5" },
         { timestamp: "2026-11-04T00:00:00.000Z", value: null },
       ],
     });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      jest.spyOn(AnalyticsModelAPI, "aggregate");
 
     const trend: Array<CloudCostPoint> = await fetchCloudCostTrend(scope());
 
@@ -250,15 +277,14 @@ describe("where the money goes", () => {
   });
 
   test("the window summed once, grouped by the dimension asked for", async () => {
-    const aggregate: jest.SpyInstance<any, any> = getJestSpyOn(
-      AnalyticsModelAPI,
-      "aggregate",
-    ).mockResolvedValue({
+    serverAnswers({
       data: [
         { service: "Amazon EC2", value: 30 },
         { service: "Amazon S3", value: 31 },
       ],
     });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      jest.spyOn(AnalyticsModelAPI, "aggregate");
 
     const shares: Array<CloudCostShare> = await fetchCloudCostShares({
       scope: scope(),
@@ -312,6 +338,58 @@ describe("where the money goes", () => {
     ).toEqual([
       { key: "Amazon EC2", amount: 350 },
       { key: "Amazon RDS", amount: 120 },
+    ]);
+  });
+
+  test("in US dollars, an account billed in another currency counts its cloud's dollars; in its own currency, its own figures", () => {
+    const azure: CloudAccountCostSummary = summary({
+      currency: "EUR",
+      topServices: [
+        { service: "Virtual Machines", amount: 460 },
+        { service: "Storage", amount: 46 },
+      ],
+      inUsd: {
+        monthToDate: 0,
+        lastMonth: 0,
+        monthFullDays: 0,
+        lastMonthToDate: 0,
+        projectedMonth: 0,
+        last30Days: 0,
+        topServices: [
+          { service: "Virtual Machines", amount: 500 },
+          { service: "Storage", amount: 50 },
+        ],
+      },
+    });
+    const aws: CloudAccountCostSummary = summary({
+      topServices: [{ service: "Amazon EC2", amount: 300 }],
+    });
+    // Billed in euros, with no dollars from its cloud: in none but euros.
+    const plain: CloudAccountCostSummary = summary({
+      currency: "EUR",
+      topServices: [{ service: "Virtual Machines", amount: 30 }],
+    });
+
+    expect(
+      mergeCloudTopServices({
+        summaries: [aws, azure, plain],
+        currency: "USD",
+        top: 5,
+      }),
+    ).toEqual([
+      { key: "Virtual Machines", amount: 500 },
+      { key: "Amazon EC2", amount: 300 },
+      { key: "Storage", amount: 50 },
+    ]);
+    expect(
+      mergeCloudTopServices({
+        summaries: [aws, azure, plain],
+        currency: "EUR",
+        top: 5,
+      }),
+    ).toEqual([
+      { key: "Virtual Machines", amount: 490 },
+      { key: "Storage", amount: 46 },
     ]);
   });
 });

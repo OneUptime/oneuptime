@@ -31,7 +31,7 @@
 
   <h3>3. Data protection</h3>
   <ul>
-    <li><strong>Encryption in transit.</strong> All traffic to and from the Service is encrypted using TLS 1.2 or higher.</li>
+    <li><strong>Encryption in transit.</strong> All traffic to and from the Service is encrypted using TLS 1.2 or TLS 1.3 (older protocols disabled). TLS 1.3 connections negotiate post-quantum hybrid key exchange (<code>X25519MLKEM768</code>) by default with automatic fallback to classical ECDHE; self-hosted ingress deployments also enable NIST-curve hybrid groups (<code>SecP256r1MLKEM768</code>, <code>SecP384r1MLKEM1024</code>) by default.</li>
     <li><strong>Encryption at rest.</strong> Customer data is encrypted at rest using AES-256 (or equivalent) on managed database and object-storage services.</li>
     <li><strong>Key management.</strong> Encryption keys are managed by our cloud providers' key management services with regular rotation and audit logging.</li>
     <li><strong>Tenant isolation.</strong> Customer data is logically segregated; access is enforced at the application and database layers.</li>

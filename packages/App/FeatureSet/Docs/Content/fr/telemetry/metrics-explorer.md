@@ -115,13 +115,13 @@ Faites glisser la souris sur un graphique pour zoomer sur un moment, et double-c
 
 ## Analyses des métriques
 
-L'onglet **Analyses** compte les métriques d'une plage de temps : **Métriques actives**, **Services émetteurs** et la moyenne par service. Il range les métriques par catégories, et liste les services qui les rapportent.
+L'onglet **Analyses** compte les métriques d'une plage de temps : **Métriques actives**, **Services émetteurs** et la moyenne par service. Il range les métriques par catégories, et liste les services qui les rapportent. Quand une plage de temps contient trop de données pour les compter en une fois, l'onglet en décrit la partie la plus récente et indique depuis quand.
 
 ## Améliorer les métriques et ajouter celles qui manquent avec l'IA
 
-Chaque heure, OneUptime parcourt les métriques que vos services ont envoyées dans la dernière heure à la recherche de celles qui enregistrent trop de valeurs, des histogrammes dont les buckets ne conviennent pas et des services chargés qui n'envoient aucune métrique pour leurs requêtes. Il enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour la corriger. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
+Chaque heure, OneUptime parcourt les métriques que vos services ont envoyées dans la dernière heure à la recherche de celles qui enregistrent trop de valeurs, des histogrammes dont les buckets ne conviennent pas et des services chargés qui n'envoient aucune métrique pour leurs requêtes. Il enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour la corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
-OneUptime lit de près les 10 métriques pour lesquelles vos services ont envoyé le plus de points de données dans l'heure, chacune avec au moins 1 000 points, et enregistre quatre sortes de constats :
+Chaque heure, OneUptime lit en détail jusqu'à 10 des métriques pour lesquelles vos services ont envoyé au moins 1 000 points de données, et enregistre quatre sortes de constats :
 
 | Constat | Quand OneUptime l'enregistre | La pull request |
 | --- | --- | --- |
@@ -130,17 +130,19 @@ OneUptime lit de près les 10 métriques pour lesquelles vos services ont envoy�
 | **Métriques manquantes** | Un service a envoyé 1 000 spans ou plus dans l'heure et n'a jamais envoyé de métrique. | Ajoute en métriques le nombre de requêtes, les erreurs et la durée de ses opérations les plus actives. |
 | **Métriques de requêtes manquantes** | Un service a envoyé 1 000 spans ou plus dans l'heure, et des métriques, mais n'a jamais envoyé de métrique de requêtes pour les requêtes HTTP, les appels RPC ou les messages qu'il traite, comme `http.server.request.duration`. | Ajoute ces métriques de requêtes, avec l'instrumentation OpenTelemetry de son framework. |
 
+Quand davantage de métriques ont autant de points de données, les heures suivantes continuent avec celles lues il y a le plus longtemps, et une métrique qui n'a pas encore été lue passe en premier. Les métriques dont les noms ne diffèrent que par un identifiant sont lues comme une seule. **Métriques manquantes** et **Métriques de requêtes manquantes** sont enregistrées chacune pour trois services au plus par heure, et les heures suivantes continuent avec les autres.
+
 Un constat ne stocke jamais les valeurs d'un attribut : seulement le nom de l'attribut, le nombre de valeurs qu'il a prises et leur forme.
 
 ### L'activer
 
-**Métriques → IA → Paramètres** contient l'interrupteur **Améliorer les métriques et ajouter celles qui manquent**, activé pour les nouveaux projets. Avec **Activer l'IA** désactivé, les problèmes de vos métriques sont toujours trouvés, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
+**Métriques → IA → Paramètres** contient deux interrupteurs : **Trouver les problèmes de métriques et les métriques manquantes**, activé par défaut pour chaque projet (en lecture seule ; ne modifie aucun code), et **Améliorer les métriques et ajouter celles qui manquent avec des pull requests**, désactivé jusqu'à ce que vous l'activiez. Avec **Activer l'IA** désactivé, les problèmes de vos métriques sont toujours trouvés, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
 
-OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), une par constat, et jamais plus que la limite de pull requests IA ouvertes d'un dépôt.
+OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), pour toute la télémétrie qu'il corrige, une par constat, et jamais plus que la limite de pull requests IA ouvertes d'un dépôt.
 
 ### Règles IA
 
-Sans règle, OneUptime AI examine immédiatement chaque problème qu'il trouve dans vos métriques et ouvre une pull request pour chacun de ceux qu'il peut corriger. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
+Sans règle, OneUptime AI examine immédiatement chaque problème dans vos métriques et ouvre une pull request pour chacun de ceux qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
 
 | Étape | Ce qu'elle décide |
 | --- | --- |
@@ -148,7 +150,7 @@ Sans règle, OneUptime AI examine immédiatement chaque problème qu'il trouve d
 | **Investiguer** | **Immédiatement**, ou **Seulement s'il est encore trouvé après une attente** : un problème qui disparaît pendant l'attente n'est pas examiné. |
 | **Correction** | **Ne pas corriger**, **Demander avant de corriger** ou **Corriger sans demander**. Demander d'abord laisse la pull request à une personne : le constat propose **Corriger avec l'IA**. |
 
-Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs MCP et le fournisseur de LLM qu'OneUptime AI peut utiliser pour elle. Si rien n'est choisi, il peut tous les utiliser, ainsi que le fournisseur de LLM par défaut du projet.
+Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs MCP et le fournisseur de LLM qu'OneUptime AI peut utiliser pour elle. Si rien n'est choisi, il peut tous les utiliser, ainsi que le fournisseur de LLM par défaut du projet. Son **Contexte IA** contient [des notes sur ce qu'elle cible](/docs/ai/ai-context#les-notes-propres-à-une-règle-ia), qu'OneUptime AI lit après celles du projet.
 
 ### Voir ce qu'il a fait
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Redémarrez le collecteur. Chaque service dont les traces le traversent envoie a
 
 ## Ce qui arrive aux métriques à leur arrivée
 
-**Métriques → Paramètres → Règles de pipeline** modifie les métriques à leur arrivée, avant leur stockage. Les règles s'exécutent dans l'ordre de la liste, que vous changez en les faisant glisser ; une règle propre à un service passe avant les règles valables pour tous les services.
+**Métriques → Paramètres → Règles de pipeline** modifie les métriques à leur arrivée, avant leur stockage. Les règles s'exécutent dans l'ordre de la liste, que vous changez en les faisant glisser ; une règle propre à un service passe avant les règles valables pour tous les services. Nommez un attribut tel qu'il est envoyé, y compris un attribut qu'envoie la ressource, comme `deployment.environment`. Précédé de `resource.`, comme dans `resource.deployment.environment`, il désigne seulement celui de la ressource.
 
 | Type de règle | Ce qu'il fait |
 | --- | --- |
 | Filtre (liste d'autorisation) | Garde seulement les points de données qui correspondent, et écarte le reste. |
 | Supprimer | Écarte les points de données qui correspondent. |
-| Renommer la métrique | Renomme la métrique. |
+| Renommer la métrique | Renomme la métrique indiquée sous **Renommer depuis**, et aucune autre. Une règle sans ce nom renomme ce qui correspond à ses filtres, et rien si elle n'en a pas. |
 | Renommer l'attribut | Renomme la clé d'un attribut sur les points de données qui correspondent. |
 | Ajouter un attribut | Ajoute un attribut aux points de données qui correspondent. |
 | Supprimer l'attribut | Retire un attribut, par exemple un attribut aux valeurs trop nombreuses pour être utile. |
@@ -198,7 +198,7 @@ Redémarrez le collecteur. Chaque service dont les traces le traversent envoie a
 
 Une règle agit sur chaque point de données, ou seulement sur ceux qui correspondent à ses filtres. Un filtre compare le nom de la métrique ou un attribut à une valeur ou à une expression régulière, ou demande avec **Correspond au type de modèle** s'il contient une adresse e-mail, un numéro de carte de crédit, un numéro de sécurité sociale, un numéro de téléphone, une adresse IP, un code postal ou une coordonnée, trouvé comme le trouve une règle de nettoyage de journaux ou de traces de ce **Type de modèle**, sous la clé de l'attribut : un numéro de téléphone national seul sous `user.phone` en est un, tout comme un code ZIP américain seul sous `address.zip`. Un attribut qui contient une liste ou une map est lu comme le texte JSON sous lequel il est stocké, par **Correspond au type de modèle** et par une expression régulière, donc un numéro de téléphone envoyé comme nombre dans `[{"system": "phone", "value": 2012345678}]` en est un. La règle **Masquer l'attribut** que [Sécurité des données](/docs/data-security/telemetry) crée pour une adresse IP, une adresse e-mail, un numéro de carte, un numéro de téléphone, un numéro de sécurité sociale, un code postal ou une localisation précise dans un attribut l'utilise. Une règle de type Supprimer, Supprimer l'attribut ou Masquer l'attribut, qui cache des données, applique aussi son expression régulière à une valeur lue comme Sécurité des données la lit : avec ses échappements en pourcentage décodés, comme un formulaire écrit la chaîne de requête d'une URL, avec un signe plus pour chaque espace, avec les chiffres de chaque écriture lus comme des chiffres ASCII, avec les signes et séparateurs pleine chasse d'un numéro et les autres tirets entre ses chiffres lus comme des caractères ASCII, et avec les lettres pleine chasse lues comme des caractères ASCII. Les autres règles comparent la valeur telle qu'elle est écrite.
 
-**Métriques → Paramètres → Règles d'enregistrement** calcule chaque minute de nouvelles métriques à partir d'autres métriques. Voir [Règles d'enregistrement de journaux](/docs/telemetry/log-recording-rules) pour le fonctionnement des règles d'enregistrement.
+**Métriques → Paramètres → Règles d'enregistrement** calcule chaque minute de nouvelles métriques à partir d'autres métriques. Voir [Règles d'enregistrement de journaux](/docs/telemetry/log-recording-rules) pour le fonctionnement des règles d'enregistrement. Une règle lit un histogramme, un histogramme exponentiel ou un summary d'après ses mesures, comme un graphique de la même métrique : **Comptage** est leur nombre, **Moyenne** est leur somme divisée par leur nombre, et **Minimum** et **Maximum** sont la plus petite et la plus grande d'entre elles, dans la mesure où les points de données les indiquent. Une règle créée via l'API peut aussi enregistrer un centile, `P50`, `P75`, `P90`, `P95` ou `P99`, calculé à partir des buckets ou des quantiles d'un summary.
 
 ## Dépannage
 

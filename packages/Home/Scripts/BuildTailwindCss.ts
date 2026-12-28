@@ -15,19 +15,40 @@
  * the browsers it made it for. The only other step is taking out whitespace
  * and comments; values and selectors are left exactly as Tailwind wrote them.
  */
-import { BlogRootPath } from "../Utils/Config";
-import {
-  TailwindStylesheet,
-  TailwindStylesheetDirectory,
-  getTailwindStylesheetFileName,
-} from "../Utils/TailwindStylesheet";
 import { createMarketingTailwindConfig } from "../tailwind.config";
 import autoprefixer from "autoprefixer";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import postcss, { ChildNode, Result, Root } from "postcss";
 import tailwindcss from "tailwindcss";
 import zlib from "zlib";
+
+const BlogRootPath: string = process.env["BLOG_ROOT_PATH"] || "/usr/src/blog";
+const TailwindStylesheetDirectory: string = path.join(
+  __dirname,
+  "..",
+  "build",
+  "tailwind",
+);
+
+export interface TailwindStylesheet {
+  fileName: string;
+  filePath: string;
+  href: string;
+}
+
+const getTailwindStylesheetFileName: (css: string) => string = (
+  css: string,
+): string => {
+  const hash: string = crypto
+    .createHash("sha256")
+    .update(css)
+    .digest("hex")
+    .slice(0, 12);
+
+  return `tailwind.${hash}.css`;
+};
 
 // The runtime's input: Tailwind's three layers, nothing else.
 export const TailwindInputCss: string =

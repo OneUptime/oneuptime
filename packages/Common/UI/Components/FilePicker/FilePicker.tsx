@@ -366,6 +366,11 @@ const FilePicker: FunctionComponent<ComponentProps> = (
             ppt: MimeType.ppt,
             pptx: MimeType.pptx,
             odp: MimeType.odp,
+            mp4: MimeType.mp4,
+            m4v: MimeType.mp4,
+            webm: MimeType.webm,
+            mov: MimeType.mov,
+            ogv: MimeType.ogv,
           };
           return map[ext];
         };

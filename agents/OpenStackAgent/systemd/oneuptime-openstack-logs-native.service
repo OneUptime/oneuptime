@@ -29,6 +29,14 @@ ExecStart=/opt/oneuptime-openstack-logs/otelcol-contrib --config=/opt/oneuptime-
 Restart=always
 RestartSec=10
 TimeoutStopSec=30
+# The memory the Docker install gives the logs collector (docker-compose.logs.yml).
+# GOMEMLIMIT, the Go runtime's soft limit, is the memory limiter's limit_mib (256) in
+# otel-collector-logs-journald.yaml, so the collector collects garbage harder as it nears
+# it. MemoryMax is a quarter above it, and counts the journalctl the receiver runs too:
+# the limiter sheds load first, and this stops a collector that cannot keep up before it
+# takes the machine's memory. Raise the three together.
+Environment=GOMEMLIMIT=256MiB
+MemoryMax=320M
 # It reads the journal and talks to OneUptime, so it runs as a throwaway unprivileged
 # user in the one group that may read the journal, and writes only its own cursor.
 DynamicUser=yes

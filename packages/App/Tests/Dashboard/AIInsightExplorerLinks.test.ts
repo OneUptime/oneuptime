@@ -31,6 +31,7 @@ let Links: LinksModule;
 const LAST_SEEN: Date = new Date("2026-08-14T10:00:00.000Z");
 const SERVICE_ID: string = "0195d6c1-0000-7000-8000-000000000001";
 const EXCEPTION_ID: string = "0195d6c1-0000-7000-8000-0000000000ff";
+const RESOURCE_ID: string = "0195d6c1-0000-7000-8000-0000000000aa";
 
 /*
  * OTel names are free-form, so any of these can arrive as a service name,
@@ -556,6 +557,90 @@ describe("buildInsightInvestigationLink — NewException / ExceptionSpike", () =
     expect(query.get("status")).toBe("all");
     expect(query.get("range")).toBeNull();
     expect(link!.dropped).toEqual([]);
+  });
+});
+
+/*
+ * An insight about something else than a service (issue #20532): its explorer
+ * opens on that resource, by its ID. The resource is called like a service
+ * throughout: no link asks for the telemetry of the service of that name.
+ */
+describe("buildInsightInvestigationLink — an insight about a resource that is no service", () => {
+  const cluster: Partial<AIInsightExplorerLinkInput> = {
+    serviceName: "checkout",
+    resourceType: "ProxmoxCluster",
+    resourceId: RESOURCE_ID,
+  };
+
+  test("a spike of error logs opens the cluster's logs", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input(cluster),
+    )!;
+
+    expect(JSON.parse(queryOf(link.route).get("filters")!)).toEqual([
+      ["severityText", ["Error", "Fatal"]],
+      ["proxmoxClusterId", [RESOURCE_ID]],
+    ]);
+    expect(link.dropped).toEqual([]);
+  });
+
+  test("a slow function opens the function's traces, its name no search of theirs", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input({
+        ...cluster,
+        insightType: AIInsightType.TraceLatencyRegression,
+        resourceType: "ServerlessFunction",
+      }),
+    )!;
+    const query: URLSearchParams = queryOf(link.route);
+
+    expect(JSON.parse(query.get("filters")!)).toEqual([
+      ["serverlessFunctionId", RESOURCE_ID],
+    ]);
+    expect(query.get("search")).toBeNull();
+    expect(link.dropped).toEqual([]);
+  });
+
+  test("an exception without its group opens the web application's exceptions", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input({
+        ...cluster,
+        insightType: AIInsightType.NewException,
+        resourceType: "RumApplication",
+      }),
+    )!;
+
+    expect(JSON.parse(queryOf(link.route).get("filters")!)).toEqual([
+      ["rumApplicationId", RESOURCE_ID],
+    ]);
+    expect(link.dropped).toEqual([]);
+  });
+
+  test("a kind the explorers have no filter for goes by its ID alone", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input({ ...cluster, resourceType: "NetworkDevice" }),
+    )!;
+
+    expect(JSON.parse(queryOf(link.route).get("filters")!)).toEqual([
+      ["severityText", ["Error", "Fatal"]],
+      ["primaryEntityId", [RESOURCE_ID]],
+    ]);
+  });
+
+  test("the service of that name keeps its own", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input({
+        serviceName: "checkout",
+        serviceId: SERVICE_ID,
+        resourceType: "Service",
+        resourceId: SERVICE_ID,
+      }),
+    )!;
+
+    expect(JSON.parse(queryOf(link.route).get("filters")!)).toEqual([
+      ["severityText", ["Error", "Fatal"]],
+      ["primaryEntityId", [SERVICE_ID]],
+    ]);
   });
 });
 
@@ -1534,6 +1619,10 @@ describe("buildInsightInvestigationLink — URL-hostile character sweep", () => 
 
           case AIInsightType.TraceLatencyRegression:
           case AIInsightType.DeployRegression:
+          case AIInsightType.LlmBadAnswerSpike:
+          case AIInsightType.LlmToolLoop:
+          case AIInsightType.LlmCostRegression:
+          case AIInsightType.FeatureFlagRegression:
           case AIInsightType.TraceSlowOperation:
           case AIInsightType.TraceFailingOperation:
           case AIInsightType.TraceMissingTracing:
@@ -1603,6 +1692,15 @@ describe("buildInsightInvestigationLink — URL-hostile character sweep", () => 
             expect(link!.label).toBe("Open in Exceptions");
             expect(link!.target).toBe("exceptions");
             expect(query.get("filters")).toBeNull();
+            expect(link!.dropped).toEqual(["serviceIds"]);
+            break;
+          }
+
+          case AIInsightType.RumFrustrationSpike:
+          case AIInsightType.RumWebVitalsRegression:
+          case AIInsightType.ProductFunnelDrop: {
+            expect(link!.label).toBe("Open in RUM");
+            expect(link!.target).toBe("rum");
             expect(link!.dropped).toEqual(["serviceIds"]);
             break;
           }
@@ -1714,5 +1812,67 @@ describe("buildMetricExplorerRoute", () => {
     expect(queries[0]!.attributes).toEqual({
       "resource.service.name": "svc~canary",
     });
+  });
+});
+
+describe("buildInsightInvestigationLink — RUM UX regression insights", () => {
+  const rumAppId: string = "7e6a3c1a-1111-4222-8333-944455556666";
+  const savedViewId: string = "8f0e1d2c-3b4a-4596-8877-665544332211";
+
+  test("RumFrustrationSpike opens the RUM application Session Replay view", () => {
+    const link: AIInsightExplorerLink | null =
+      Links.buildInsightInvestigationLink(
+        input({
+          insightType: AIInsightType.RumFrustrationSpike,
+          rumFrustration: { rumApplicationId: rumAppId, route: "/checkout" },
+        }),
+      );
+
+    expect(link).not.toBeNull();
+    expect(link!.target).toBe("rum");
+    expect(link!.label).toBe("Open in Session Replay");
+    expect(pathOf(link!.route)).toContain(`/${rumAppId}/session-replay`);
+    expect(link!.dropped).toEqual([]);
+  });
+
+  test("RumWebVitalsRegression opens the RUM application overview", () => {
+    const link: AIInsightExplorerLink | null =
+      Links.buildInsightInvestigationLink(
+        input({
+          insightType: AIInsightType.RumWebVitalsRegression,
+          rumWebVitals: {
+            rumApplicationId: rumAppId,
+            metricName: "web_vital.lcp",
+          },
+        }),
+      );
+
+    expect(link).not.toBeNull();
+    expect(link!.target).toBe("rum");
+    expect(link!.label).toBe("Open in RUM");
+    expect(pathOf(link!.route)).toContain(`/${rumAppId}`);
+    expect(link!.dropped).toEqual([]);
+  });
+
+  test("ProductFunnelDrop opens the RUM application Funnels view with saved view param when present", () => {
+    const link: AIInsightExplorerLink | null =
+      Links.buildInsightInvestigationLink(
+        input({
+          insightType: AIInsightType.ProductFunnelDrop,
+          productFunnel: {
+            rumApplicationId: rumAppId,
+            savedViewId,
+          },
+        }),
+      );
+
+    expect(link).not.toBeNull();
+    expect(link!.target).toBe("rum");
+    expect(link!.label).toBe("Open in Funnels");
+    expect(pathOf(link!.route)).toContain(
+      `/${rumAppId}/product-analytics-funnels`,
+    );
+    expect(queryOf(link!.route).get("view")).toBe(savedViewId);
+    expect(link!.dropped).toEqual([]);
   });
 });

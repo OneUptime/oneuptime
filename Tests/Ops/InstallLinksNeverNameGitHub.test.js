@@ -99,13 +99,13 @@ function agentsWithTheFallback() {
   return allowed;
 }
 
+/*
+ * diagnose.sh is no longer among them (#12817): every OneUptime serves the
+ * one of its own release at /install/diagnose, and OneUptime Cloud the
+ * latest one, for a OneUptime that is slow or down.
+ */
 const ALLOWED = {
   ...agentsWithTheFallback(),
-  "HelmChart/Public/oneuptime/docs/troubleshooting.md": {
-    times: 1,
-    reason:
-      "diagnose.sh looks into a OneUptime that is slow or down, so it cannot be downloaded from that OneUptime",
-  },
 };
 
 /*

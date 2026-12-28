@@ -74,7 +74,7 @@ Stuur een JSON-payload met een array `messages`. Zowel RFC 5424 als RFC 3164 (BS
 | Een JSON-object met één `message` | `Content-Type: application/json`. Een waarde met meerdere regels wordt als meerdere berichten gelezen. |
 | Berichten gescheiden door regeleinden | Met gzip gecomprimeerd en verstuurd met `Content-Encoding: gzip`. |
 
-Platte tekst die niet met gzip is gecomprimeerd wordt niet gelezen, en het request wordt geweigerd met `400`. Met gzip gecomprimeerde inhoud wordt altijd gelezen als berichten gescheiden door regeleinden, dus comprimeer geen JSON-inhoud. Houd elk request onder 1 MB: de ingress van OneUptime verhoogt de standaardlimiet van nginx voor de requestinhoud niet voor dit endpoint.
+Platte tekst die niet met gzip is gecomprimeerd wordt niet gelezen, en het request wordt geweigerd met `400`. Met gzip gecomprimeerde inhoud wordt altijd gelezen als berichten gescheiden door regeleinden, dus comprimeer geen JSON-inhoud. Houd elk request onder 50 MB, het meeste dat OneUptime op dit endpoint aanneemt.
 
 ## Een testbericht sturen
 
@@ -86,7 +86,7 @@ curl \
   -H "x-oneuptime-service-name: production-web" \
   -d '{
     "messages": [
-      "<34>1 2025-03-02T14:48:05.003Z web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
+      "<34>1 - web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
     ]
   }'
 ```
@@ -197,6 +197,7 @@ OneUptime voegt automatisch de volgende attributen aan elke logregel toe:
 | `syslog.structured.raw` | De gestructureerde RFC 5424-gegevens, zoals verstuurd | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Elke parameter van de gestructureerde gegevens, platgemaakt | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | Het oorspronkelijke bericht, voor herleidbaarheid | de hele regel |
+| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
 
 Deze attributen worden doorzoekbaar in de explorer **Producten → Logboeken**, bijvoorbeeld `@syslog.severity.name:error` of `@syslog.hostname:web-01`. Zie [Zoeksyntaxis](/docs/telemetry/search-syntax).
 
@@ -214,6 +215,8 @@ Het bericht zelf blijft in de inhoud van de log. Een bericht in het formaat van 
 | Geen prioriteit in het bericht | — | `Unspecified` |
 
 Een bericht zonder tijdstempel wordt opgeslagen met het moment waarop OneUptime het ontving.
+
+An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
 
 ### Service
 

@@ -150,7 +150,7 @@ Stopped after collecting 10000 records; the window holds more. Records are read 
 
 ## 将安全事件发送到 Splunk
 
-OneUptime 也可以通过 Splunk 的 HTTP Event Collector（HEC）把它发现的内容发送到 Splunk，让你的搜索和仪表板在你自己的检测结果旁边看到 OneUptime 的检测结果。每个安全事件都是一个 sourcetype 为 `oneuptime:security` 的 HEC 事件，其字段按 Splunk 的 Common Information Model 命名：`src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature` 和 `severity`。
+OneUptime 也可以通过 Splunk 的 HTTP Event Collector（HEC）把它发现的内容发送到 Splunk，让你的搜索和仪表板在你自己的检测结果旁边看到 OneUptime 的检测结果。每个安全事件都是一个 sourcetype 为 `oneuptime:security` 的 HEC 事件，其字段按 Splunk 的 Common Information Model 命名：`src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature` 和 `severity`。登录事件的 `action` 为 `success` 或 `failure`，其他所有事件的 `action` 为 `allowed` 或 `blocked`。
 
 :::steps
 ### 创建 HEC 令牌
@@ -159,7 +159,7 @@ OneUptime 也可以通过 Splunk 的 HTTP Event Collector（HEC）把它发现�
 
 ### 添加目标
 
-打开 **产品 → 安全事件 → 连接**。在 **发送到你的 SIEM** 下点击 **添加目标**，在 **SIEM** 下选择 Splunk，然后点击 **下一步**。填写 **HEC URL**，并把令牌粘贴到 **HEC 令牌** 中。**索引** 和 **源类型** 是可选的：留空时，事件会以 sourcetype `oneuptime:security` 进入令牌的默认索引。
+打开 **产品 → 安全事件 → 连接**。在 **发送到你的 SIEM** 下点击 **添加目标**，在 **SIEM** 下选择 Splunk，然后点击 **下一步**。填写 **HEC URL**，并把令牌粘贴到 **HEC 令牌** 中。**索引** 和 **源类型** 是可选的：留空时，事件会以 sourcetype `oneuptime:security` 进入令牌的默认索引。已保存的凭据只会发送到输入它时所针对的地址：更改地址时会要求再次输入。
 
 ### 发送测试事件并开始发送
 
@@ -167,7 +167,11 @@ OneUptime 也可以通过 Splunk 的 HTTP Event Collector（HEC）把它发现�
 :::
 
 - **HEC URL** 必须使用 `https`，并带有 OneUptime 信任的证书：证书检查从不跳过。
-- 事件按每批最多 500 个发送。Splunk 拒绝的事件会被略去并在 **查看错误** 中列出，繁忙的收集器（`503`）会重试，令牌或索引被拒绝时会停止发送，直到你修复它。
+- 事件按每批最多 500 个发送，繁忙的收集器（`503`）会重试。
+- Splunk 拒绝的事件会在 **查看错误** 中列出，**状态** 显示为 **部分事件未发送**。OneUptime 会在五分钟后重新发送，之后间隔逐渐加长，最长持续 7 天；同时最多有 200 个事件在等待。
+- 当 Splunk 没有响应，或者拒绝设置或所有事件时，目标会保留其位置，并在下一次运行时重试。其 **状态** 显示为 **失败**，**查看错误** 会显示 Splunk 的答复。一小时后，你的安全管理员（没有安全管理员时为项目所有者）会收到一封电子邮件。
+- 到达已超过一天但仍未能发送的事件不再发送。**查看错误** 会显示有多少个这样的事件以及它们何时到达。
+- 发生超过一天后才到达的事件不发送，例如来自曾处于离线状态的笔记本电脑的事件。**查看错误** 会显示有多少个这样的事件以及它们何时到达。
 - OneUptime 从 Splunk 导入的 notable event 永远不会被发回 Splunk。
 
 ## 故障排除

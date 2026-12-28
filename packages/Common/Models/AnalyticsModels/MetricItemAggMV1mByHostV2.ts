@@ -4,6 +4,7 @@ import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName
 import AnalyticsTableColumn from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
+import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 
 /**
  * Per-(host, minute) pre-aggregated rollup of `MetricItemV3` value
@@ -175,9 +176,16 @@ GROUP BY projectId, name, hostEntityKey, bucketTime`,
       partitionKey: "toYYYYMM(bucketTime)",
       // Align with this MV's GROUP BY (projectId, name, hostEntityKey).
       shardingKey: "cityHash64(projectId, name, hostEntityKey)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts, and the TTL rounded up to the midnight after
+       * retentionDate, as on MetricItemAggMV1m (#12222). A bucket keeps its
+       * service's metric retention, and a month's partition holds every
+       * service's: with the setting, a part went only once its longest-kept
+       * service's buckets expired, so a service keeping its metrics 15 days
+       * kept them for the rest of their month plus the longest retention.
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_DAY,
       includeBaseColumns: false,
       defaultSortColumn: "bucketTime",
     });

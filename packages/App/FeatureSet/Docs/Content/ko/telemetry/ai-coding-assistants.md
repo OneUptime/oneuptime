@@ -91,6 +91,7 @@ OneUptime은 텔레메트리가 도착할 때 호출한 사람과 그 팀을 열
 
 - **모든 키는 `resource.` 접두사가 붙은 형태로도 읽습니다.** OTLP 수집은 리소스 속성을 이 접두사 아래에 저장하므로, `OTEL_RESOURCE_ATTRIBUTES=team.id=platform`은 `resource.team.id`로 들어옵니다. 접두사 없는 키를 먼저 시도하므로, 스팬의 값이 프로세스 전체의 값보다 우선합니다.
 - **사용량 탭은 호출에 이메일이 있으면 이메일을, 없으면 ID를 표시합니다.** 같은 이메일을 표시하는 행은 합산되므로, 머신 두 대를 쓰는 엔지니어 한 명은 한 행이 됩니다.
+- **아무도 식별하지 않는 호출은 그 세션의 사용량 메트릭이 식별하는 사람의 것으로 셉니다.** Gemini CLI는 `user.email` 을 호출이 아니라 메트릭에 붙이고, 세션의 ID는 양쪽에 붙입니다. 역할이 트레이스는 읽을 수 있지만 메트릭은 읽을 수 없으면, 사용량 탭은 이런 호출을 **미지정** 으로 셉니다.
 - **정리 규칙이 숨긴 사람이나 팀에는 사용량이 할당되지 않습니다.** 규칙이 이메일을 숨긴 호출은 규칙이 ID를 그대로 남겼다면 ID로 표시됩니다. 그렇지 않으면 사용량 탭은 규칙이 삭제 처리했든, 마스크했든, 해시했든 정리 규칙이 숨긴 사용량의 한 행으로 셉니다.
 - **신원은 AI 호출에서만 읽습니다.** `user.id`, `user.email`, `team.id`는 브라우저와 백엔드 스팬도 가지는 일반적인 키입니다. 열이 채워지는 것은 이미 AI 호출로 인식된 스팬뿐입니다.
 - **로그 레코드에서는 신원을 읽지 않습니다.** 이는 `user.email`을 로그에만 넣는 Codex에 중요합니다.
@@ -185,14 +186,13 @@ Windsurf, JetBrains AI, Bedrock 모델 API, Azure OpenAI처럼 자체 내보내�
 | GitHub Copilot | 꺼짐. `captureContent`이며, 관리 설정에서 `lockCaptureContent`로 고정할 수 있음 |
 | LiteLLM | 기본 `otel` 콜백에서는 켜짐(`turn_off_message_logging`으로 끔). OpenTelemetry v2 모드에서는 꺼짐 |
 
-Codex는 기본적으로 메트릭을 OpenAI에도 보냅니다. [OpenAI Codex](/docs/telemetry/openai-codex)를 참조하세요. 의도적으로 내용을 수집하는 곳에서도 트레이스의 **스크럽 규칙** 과 **드롭 필터** 가 다른 텔레메트리처럼 적용됩니다.
+Codex는 기본적으로 메트릭을 OpenAI에도 보냅니다. [OpenAI Codex](/docs/telemetry/openai-codex)를 참조하세요. 의도적으로 내용을 수집하는 곳에서는 내용이 도착하는 곳의 규칙으로 저장 전에 마스킹하거나 버리세요. Claude Code, Cursor, Codex, Gemini CLI는 내용을 로그 이벤트로 보내므로 로그의 **스크럽 규칙** 과 **드롭 필터** 가 적용되며 둘 다 **로그 → 설정** 에 있습니다. 도구나 게이트웨이가 스팬에 넣는 내용에는 **트레이스 → 설정** 에 있는 트레이스의 규칙이 적용됩니다. 한쪽의 규칙은 다른 쪽에 적용되지 않습니다. [민감한 데이터 스크럽](/docs/telemetry/drop-filters-and-scrub-rules#민감한-데이터-스크럽)을 참고하세요.
 
 ## OneUptime이 아직 하지 않는 것
 
 - **코딩 도구의 관리 API 커넥터는 Cursor 것뿐입니다.** OneUptime은 도구 뒤에 있는 OpenAI, Anthropic, Azure, Bedrock, Vertex AI 계정과 Cursor 팀의 Admin API를 읽지만([AI 공급자 계정](/docs/telemetry/ai-provider-accounts)), GitHub의 Copilot 청구, Windsurf나 JetBrains의 API는 읽지 않습니다.
 - **도구가 보고하지 않으면 비용은 추정치입니다.** 보고된 비용은 그대로 쓰고, 그렇지 않으면 OneUptime이 정가로 토큰 가격을 계산합니다. Cursor의 `cursor.cost.usage`도 그 자체가 추정치입니다.
 - **로그 레코드의 신원은 읽지 않습니다.** Codex가 로그에만 보내는 `user.email`은 지출에 연결되지 않습니다.
-- **Cursor의 `cursor.user.email`은 아직 읽지 않으므로**, Cursor 사용자는 정수 `cursor.user.id`로 표시됩니다.
 - **Codex 스팬은 모델을 지목하지 않으므로**, OneUptime이 가격을 매길 수 없습니다. Codex는 사람별 토큰을 표시하고, 비용은 합계에만 표시합니다.
 - **도구는 빠르게 바뀝니다.** 이 페이지에 내보내기가 없다고 나온 도구라도, 게이트웨이를 중심으로 구축하기 전에 최신 문서를 확인하세요.
 

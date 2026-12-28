@@ -147,7 +147,7 @@ CrowdSec 경고에는 자체 심각도가 없으므로, OneUptime은 CrowdSec Hu
 
 - 각 차단은 `cscli decisions add`가 만드는 것과 같은 방식으로, 시나리오 `oneuptime/blocklist` 아래에 만들어지는 밴 결정 하나입니다. CrowdSec은 이를 수동 결정으로 보관하므로, 수동 결정을 공유하지 않는 한 CrowdSec의 Central API와 공유되지 않습니다. OneUptime은 자신의 밴만 읽고 제거하며, 사람이나 CrowdSec이 만든 밴은 건드리지 않습니다.
 - 종료 시각이 있는 차단은 정확히 그 시각까지의 밴이며, 그때 CrowdSec이 OneUptime의 도달 여부와 관계없이 스스로 해제합니다. 해제할 때까지 이어지는 차단은 7일짜리 밴으로, 남은 기간이 3일 이하가 되면 갱신되므로, OneUptime이 더 이상 유지하지 않는 밴은 일주일 안에 끝납니다.
-- **차단 해제**는 다음 처리 주기에 1분 안에 밴을 제거합니다. CrowdSec에서 `cscli decisions delete`나 flush로 제거된 밴은 차단이 지속되는 동안 다음 처리 주기에 다시 만들어집니다.
+- **차단 해제**는 1분 안에 밴을 제거합니다. CrowdSec에서 `cscli decisions delete`나 flush로 제거된 밴은 차단이 지속되는 동안 몇 분 안에 다시 만들어집니다.
 - CrowdSec의 허용 목록 중 하나에 있는 주소나 범위는 밴되지 않습니다. 차단에는 그곳에서 적용되지 않았다고 허용 목록의 이름과 함께 표시되며, 이미 만든 밴은 허용 목록에 주소가 들어가는 즉시 제거됩니다.
 - **신뢰할 수 있는 프록시**, 로드 밸런서, 엣지 같은 프로젝트 자체의 주소는 CrowdSec을 포함해 어디에서도 차단되지 않습니다. CrowdSec이 자체적으로 그중 하나를 밴하면 OneUptime이 알려 줍니다([CrowdSec이 내 주소 중 하나를 밴할 때](#crowdsec이-내-주소-중-하나를-밴할-때) 참고).
 - 도메인, URL, 파일은 CrowdSec으로 보내지 않습니다.
@@ -276,7 +276,7 @@ CrowdSec Console은 조직이 구독하는 차단 목록을 Raw IP List 연동�
 | **Sign in to the Local API** | `POST /v1/watchers/login`이 머신과 그 비밀번호 또는 클라이언트 인증서를 받아들이고, 로그인한 머신을 알려 줍니다. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists`가 응답하는지, 그리고 허용 목록에 주소와 범위가 몇 개 있는지. 허용 목록이 없는 1.6.8보다 오래된 Local API는 통과합니다. |
 | **Block with CrowdSec** | **CrowdSec으로 주소 차단**이 켜져 있을 때만: 머신이 OneUptime의 결정을 다시 읽을 수 있는지, 그리고 몇 개가 유효한지. 아무것도 바꾸지 않습니다. |
-| **Background workers**, **Security event storage** | OneUptime 쪽: CrowdSec이 보낸 것을 저장하는 Worker 큐의 작업을 가져가는 프로세스가 있고, 보안 이벤트 저장소가 응답하는지. |
+| **Background workers**, **Security event storage** | OneUptime 쪽: 차단을 CrowdSec에 반영하는 Worker 큐의 작업을 가져가는 프로세스가 있고, CrowdSec의 경고가 저장되는 보안 이벤트 저장소가 응답하는지. |
 | **Alerts received** | 저장된 연결의 경우: 마지막 경고가 도착한 시각. 아직 하나도 없으면 경고이며, 테스트 경고를 보내는 방법을 함께 알려 줍니다. |
 
 테스트는 아무것도 밴하거나 제거하지 않습니다. **보고서 복사**는 비밀번호나 토큰 없이 체크리스트를 JSON으로 복사합니다.
@@ -317,7 +317,7 @@ CrowdSec Console은 조직이 구독하는 차단 목록을 Raw IP List 연동�
 :::
 
 :::details CrowdSec이 경고를 보내지만 아무것도 저장되지 않음
-CrowdSec이 보낸 것은 백그라운드 워커가 저장합니다. 앱에 `DISABLE_QUEUE_WORKERS=true`가 설정되어 있고 별도의 워커 배포가 없는 자체 호스팅 설치에서는 경고를 받기만 하고 저장하지 않습니다. **연결 테스트**에서는 실패한 **Background workers** 검사로 나타납니다. 이를 `false`로 설정하거나 워커 배포를 실행하세요(Helm: `worker.enabled: true`).
+OneUptime은 CrowdSec이 보낸 것을 그것을 전달한 요청 안에서 저장합니다. 백그라운드 워커가 실행 중인지와는 상관없으며, 나중에 저장되는 것은 없습니다. 경고를 저장할 수 없으면 `Retry-After`와 함께 `503`으로 응답하고, **연결 테스트**에는 실패한 **Security event storage** 검사가 나타납니다. 자체 호스팅 설치에서는 ClickHouse가 실행 중이고 앱이 접근할 수 있는지 확인하세요.
 :::
 
 ## 다음 단계

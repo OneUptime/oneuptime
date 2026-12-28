@@ -53,17 +53,17 @@ flowchart TB
 | [Huntress](/docs/integrations/huntress) | Входящее | Вызывает дежурных по отчётам об инцидентах Huntress и устраняет инцидент, когда отчёт закрывается. |
 | [Google SecOps](/docs/integrations/google-secops) | Оба | Передаёт обнаружения и индикаторы Google SecOps в События безопасности и отправляет туда то, что находит OneUptime. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Оба | Передаёт инциденты Microsoft Sentinel в События безопасности и отправляет туда то, что находит OneUptime. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Входящее | Передаёт оповещения Microsoft Defender XDR в События безопасности. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Входящее | Передаёт оповещения CrowdStrike Falcon в События безопасности. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Оба | Передаёт оповещения Microsoft Defender XDR в События безопасности и блокирует в Defender домены, адреса и файлы из вашего списка блокировки. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Оба | Передаёт оповещения CrowdStrike Falcon в События безопасности и блокирует в CrowdStrike файлы из вашего списка блокировки. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Оба | Передаёт notable events Splunk в События безопасности и отправляет туда то, что находит OneUptime. |
 | [Elastic Security](/docs/integrations/elastic-security) | Оба | Передаёт оповещения об обнаружениях Elastic Security в События безопасности и отправляет туда то, что находит OneUptime. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | Входящее | Передаёт находки AWS Security Hub в События безопасности. |
-| [Okta System Log](/docs/integrations/okta) | Входящее | Передаёт входы, изменения учётных записей и обнаружения угроз Okta в События безопасности. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Входящее | Передаёт входы и изменения каталога Microsoft Entra ID, а также журнал аудита Microsoft 365 в События безопасности. |
-| [Google Workspace](/docs/integrations/google-workspace) | Входящее | Передаёт входы, изменения администраторов и обнаружения Google Workspace в События безопасности. |
-| [Cloudflare](/docs/integrations/cloudflare) | Входящее | Передаёт в События безопасности то, что межсетевой экран Cloudflare заблокировал, проверил и записал в журнал, рядом с тем, что дошло до вашего приложения. |
-| [CrowdSec](/docs/integrations/crowdsec) | Входящее | Передаёт оповещения CrowdSec в События безопасности и добавляет в CrowdSec бан для адресов, которые вы блокируете. |
-| [NeuVector](/docs/integrations/neuvector) | Входящее | Передаёт оповещения среды выполнения контейнеров и отчёты о сканировании CVE из NeuVector в События безопасности, а также помещает скомпрометированные контейнеры в карантин из плейбуков. |
+| [Okta System Log](/docs/integrations/okta) | Оба | Передаёт входы, изменения учётных записей и обнаружения угроз Okta в События безопасности и блокирует пользователей Okta из плейбуков. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Оба | Передаёт входы и изменения каталога Microsoft Entra ID, а также журнал аудита Microsoft 365 в События безопасности и блокирует пользователей Microsoft Entra ID из плейбуков. |
+| [Google Workspace](/docs/integrations/google-workspace) | Оба | Передаёт входы, изменения администраторов и обнаружения Google Workspace в События безопасности и блокирует пользователей Google Workspace из плейбуков. |
+| [Cloudflare](/docs/integrations/cloudflare) | Оба | Передаёт в События безопасности то, что межсетевой экран Cloudflare заблокировал, проверил и записал в журнал, рядом с тем, что дошло до вашего приложения, и блокирует в Cloudflare адреса из вашего списка блокировки. |
+| [CrowdSec](/docs/integrations/crowdsec) | Оба | Передаёт оповещения CrowdSec в События безопасности и добавляет в CrowdSec бан для адресов, которые вы блокируете. |
+| [NeuVector](/docs/integrations/neuvector) | Оба | Передаёт оповещения среды выполнения контейнеров и отчёты о сканировании CVE из NeuVector в События безопасности, а также помещает скомпрометированные контейнеры в карантин из плейбуков. |
 
 ### Тикеты и управление ИТ-услугами
 

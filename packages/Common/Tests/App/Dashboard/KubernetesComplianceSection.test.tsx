@@ -1826,6 +1826,119 @@ describe("the OneUptime agent's own workloads", () => {
 });
 
 /*
+ * THE NODE COLLECTOR NAMES WHAT ITS PODS READ FROM THE NODE (#12522). The
+ * chart has left host metrics off since #12452, so a default install's node
+ * collector mounts /var/log/pods alone: its note names pod logs alone, and
+ * offers only the value that removes them. One collecting host metrics,
+ * with the host-root, host-proc and host-sys mounts, reads as before.
+ */
+describe("the node collector's note names what its pods read from the node", () => {
+  const LOGS_VOLUME: JSONObject = {
+    name: "varlogpods",
+    hostPath: { path: "/var/log/pods" },
+  };
+  const HOST_METRICS_VOLUMES: Array<JSONObject> = [
+    { name: "host-proc", hostPath: { path: "/proc" } },
+    { name: "host-sys", hostPath: { path: "/sys" } },
+    { name: "host-root", hostPath: { path: "/" } },
+  ];
+  const POD_LOGS_WHY: string =
+    "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods through a read-only hostPath mount, which takes root where those node files belong to root.";
+  const HOST_METRICS_WHY: string =
+    "The OneUptime Kubernetes agent's node collector reads host metrics from each node's /proc and /sys through read-only hostPath mounts, which takes root where those node files belong to root.";
+  const LOGS_TURN_OFF: string =
+    "--set logs.mode=api reads pod logs through the Kubernetes API instead.";
+  const HOST_METRICS_TURN_OFF: string =
+    "--set hostMetrics.enabled=false leaves out /proc and /sys.";
+
+  // The node collector's note on Baseline's HostPath Volumes, its pods mounting these.
+  async function drawNodeCollector(
+    volumes: Array<JSONObject>,
+  ): Promise<HTMLElement> {
+    complianceSpy.mockResolvedValue(
+      answerOf({
+        snapshot: snapshotOf([
+          {
+            ...pod(
+              "oneuptime-agent",
+              "kubernetes-agent-logs-x1",
+              { kind: "DaemonSet", name: "kubernetes-agent-logs" },
+              { containers: [{ name: "otel-collector" }], volumes },
+            ),
+            agentComponent: OneUptimeAgentComponent.NodeCollector,
+          },
+        ]),
+      }),
+    );
+
+    await drawSection();
+    await pick(BASELINE);
+
+    return within(
+      screen.getByTestId(
+        `${KUBERNETES_COMPLIANCE_TEST_ID}-findings-HostPath Volumes`,
+      ),
+    ).getByTestId(`${KUBERNETES_COMPLIANCE_TEST_ID}-agent-workload`);
+  }
+
+  function whyIn(note: HTMLElement): HTMLElement {
+    return within(note).getByTestId(
+      `${KUBERNETES_COMPLIANCE_TEST_ID}-agent-workload-why`,
+    );
+  }
+
+  test("at the chart's defaults, mounting only /var/log/pods, it names pod logs alone and offers only logs.mode=api", async () => {
+    const note: HTMLElement = await drawNodeCollector([LOGS_VOLUME]);
+
+    expect(whyIn(note)).toHaveTextContent(POD_LOGS_WHY);
+    expect(note).toHaveTextContent(LOGS_TURN_OFF);
+    expect(note).not.toHaveTextContent("/proc");
+    expect(note).not.toHaveTextContent("hostMetrics");
+  });
+
+  test("Accept With This Reason fills in the reason it names", async () => {
+    await drawNodeCollector([LOGS_VOLUME]);
+    await press(
+      `${KUBERNETES_COMPLIANCE_TEST_ID}-accept-agent-HostPath Volumes-kubernetes-agent-logs`,
+    );
+
+    expect(
+      (
+        screen.getByTestId(
+          `${ACCEPT_FINDING_TEST_ID}-reason`,
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe(POD_LOGS_WHY);
+  });
+
+  test("with the host-root, host-proc and host-sys mounts, it reads as before", async () => {
+    const note: HTMLElement = await drawNodeCollector([
+      LOGS_VOLUME,
+      ...HOST_METRICS_VOLUMES,
+    ]);
+
+    expect(whyIn(note)).toHaveTextContent(
+      ONEUPTIME_AGENT_COMPONENT_WORDS[OneUptimeAgentComponent.NodeCollector]!
+        .why,
+    );
+    expect(whyIn(note)).toHaveTextContent(
+      "reads pod logs from each node's /var/log/pods, and host metrics from its /proc and /sys",
+    );
+    expect(note).toHaveTextContent(LOGS_TURN_OFF);
+    expect(note).toHaveTextContent(HOST_METRICS_TURN_OFF);
+  });
+
+  test("reading host metrics alone, its pod logs read through the Kubernetes API, it names host metrics alone", async () => {
+    const note: HTMLElement = await drawNodeCollector(HOST_METRICS_VOLUMES);
+
+    expect(whyIn(note)).toHaveTextContent(HOST_METRICS_WHY);
+    expect(note).toHaveTextContent(HOST_METRICS_TURN_OFF);
+    expect(note).not.toHaveTextContent("logs.mode");
+    expect(note).not.toHaveTextContent("/var/log/pods");
+  });
+});
+
+/*
  * THE CIS BENCHMARK'S NODE AND CONTROL PLANE CONTROLS (#9873), scored from
  * what kube-bench read on the nodes: the nodes it ran on, the controls it
  * scored by the nodes that fail them, what it marks manual, and - without

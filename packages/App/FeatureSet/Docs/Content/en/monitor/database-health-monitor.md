@@ -85,7 +85,7 @@ GRANT pg_monitor TO oneuptime_health;
 `pg_monitor` is a built-in role (PostgreSQL 10 and later) that grants read access to the statistics and monitoring views. It grants no access to your tables.
 
 > [!IMPORTANT]
-> **Why `pg_monitor` is not optional on PostgreSQL.** Without it, `pg_stat_activity` does not fail — it succeeds and returns only the monitoring session's own row. Connection counts would read `1`, blocked sessions `0`, and replication lag `0`, forever, on a server that is actually on fire. So the probe checks **before** it runs those queries that the login is a member of `pg_monitor` (or `pg_read_all_stats`), or a superuser. When it is none of these, the probe reports the Connections, Activity and Locks groups as unavailable with the `GRANT` you need. Reporting nothing is the honest answer; reporting `1` is not.
+> **Why `pg_monitor` is not optional on PostgreSQL.** Without it, `pg_stat_activity` does not fail — it succeeds and returns only the monitoring session's own row. Connection counts would read `1`, blocked sessions `0`, and replication lag `0`, forever, on a server that is actually on fire. So the probe checks **before** it runs those queries that the login is a member of `pg_monitor` (or `pg_read_all_stats`), or a superuser. When it is none of these, the probe reports the **Connections**, **Activity** and **Locks and Blocking** groups as unavailable with the `GRANT` you need. Reporting nothing is the honest answer; reporting `1` is not.
 
 On a managed service where `pg_monitor` is unavailable, `pg_read_all_stats` covers the same views. On Amazon RDS, `GRANT rds_superuser` is not needed — `GRANT pg_monitor TO oneuptime_health;` works as a member of `rds_superuser`.
 
@@ -102,7 +102,7 @@ GRANT SELECT ON mydb.* TO 'oneuptime_health'@'%';
 FLUSH PRIVILEGES;
 ```
 
-MySQL's `performance_schema` must be enabled (`performance_schema = ON`, the default since 5.6). When it is off, the Connections, Throughput and Locks groups report as unavailable and the fix is a server restart, not a grant.
+MySQL's `performance_schema` must be enabled (`performance_schema = ON`, the default since 5.6). When it is off, the **Connections**, **Throughput** and **Locks and Blocking** groups report as unavailable and the fix is a server restart, not a grant.
 
 ### Microsoft SQL Server and Azure SQL Managed Instance
 
@@ -121,7 +121,7 @@ CREATE USER oneuptime_health FOR LOGIN oneuptime_health;
 Run from any other database, `GRANT VIEW SERVER STATE` fails with Msg 4621, "Permissions at the server scope can only be granted when the current database is master".
 
 > [!WARNING]
-> **Read access to your tables is not enough.** A login that can only read data — `db_datareader`, or any other "read access" role — can connect and gets database size, and nothing else. SQL Server refuses the views the monitor reads with `The user does not have permission to perform this action.` (Msg 297). The message before it names what was refused: Msg 300 `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on 2022) for the server views, including transaction log space and tempdb free space, or Msg 262 `VIEW DATABASE STATE` (`VIEW DATABASE PERFORMANCE STATE` on 2022) for the replication view. The monitor stays online, reports the Connections, Activity, Throughput, Locks, Storage and Replication groups as missing a grant, and shows the `GRANT` above next to them. `VIEW SERVER STATE` covers all of them.
+> **Read access to your tables is not enough.** A login that can only read data — `db_datareader`, or any other "read access" role — can connect and gets database size, and nothing else. SQL Server refuses the views the monitor reads with `The user does not have permission to perform this action.` (Msg 297). The message before it names what was refused: Msg 300 `VIEW SERVER STATE` (`VIEW SERVER PERFORMANCE STATE` on 2022) for the server views, including transaction log space and tempdb free space, or Msg 262 `VIEW DATABASE STATE` (`VIEW DATABASE PERFORMANCE STATE` on 2022) for the replication view. The monitor stays online, reports the **Connections**, **Activity**, **Throughput**, **Locks and Blocking**, **Storage** and **Replication** groups as missing a grant, and shows the `GRANT` above next to them. `VIEW SERVER STATE` covers all of them.
 >
 > Two views do not refuse: without the grant, `sys.dm_exec_sessions` and `sys.dm_exec_requests` quietly show only the monitor's own session. The monitor never reads them on their own — always alongside a view that does refuse — so a missing grant can never be recorded as "1 connection".
 
@@ -151,8 +151,8 @@ A contained database user (`CREATE USER oneuptime_health WITH PASSWORD = '...'` 
 
 The probe recognises Azure SQL Database by `SERVERPROPERTY('EngineEdition')` rather than by its version — Azure SQL Database reports `12.0.2000.8` whatever it actually runs, which reads as SQL Server 2014. So the monitor's **Engine** reads `Azure SQL Database 12.0.2000.8`, and a missing grant is shown as the Azure statement above, never as `VIEW SERVER STATE`.
 
-- **Replication is not collected on Azure SQL Database.** Azure SQL Database has no `sys.dm_hadr_database_replica_states`, so the Replication group is skipped there rather than reported as failing on every check. Azure's own replica views (`sys.dm_database_replica_states`, `sys.dm_geo_replication_link_status`) are not read yet.
-- **Connections are per database.** With `VIEW DATABASE STATE`, Azure SQL Database shows only the monitored database's sessions, so Connections counts that database rather than the logical server. Monitor each database you care about.
+- **Replication is not collected on Azure SQL Database.** Azure SQL Database has no `sys.dm_hadr_database_replica_states`, so the **Replication** group is skipped there rather than reported as failing on every check. Azure's own replica views (`sys.dm_database_replica_states`, `sys.dm_geo_replication_link_status`) are not read yet.
+- **Connections are per database.** With `VIEW DATABASE STATE`, Azure SQL Database shows only the monitored database's sessions, so **Connections** counts that database rather than the logical server. Monitor each database you care about.
 - **TempDB Free Space in an elastic pool is the pool's.** The databases in a pool share one tempdb.
 
 ## Create a Database Health monitor
@@ -221,7 +221,7 @@ The secret is resolved server-side before the configuration is handed to a probe
 
 ## Metric groups
 
-A group is one unit you switch on or off, and the unit a missing grant is reported against. Groups exist so that one missing grant costs you one group rather than the whole monitor. A group's statements run one at a time, so a group can be partly collected: it then appears in both `collectedGroups` and `unavailableGroups`. SQL Server's Storage group for a login without `VIEW SERVER STATE` is the common case — database size is collected, log space and tempdb free space are not.
+A group is one unit you switch on or off, and the unit a missing grant is reported against. Groups exist so that one missing grant costs you one group rather than the whole monitor. A group's statements run one at a time, so a group can be partly collected: it then appears in both `collectedGroups` and `unavailableGroups`. SQL Server's **Storage** group for a login without `VIEW SERVER STATE` is the common case — database size is collected, log space and tempdb free space are not.
 
 | Group | What it collects | Needs |
 |---|---|---|
@@ -250,7 +250,7 @@ Clearing every group is not a way to collect nothing — an empty list is normal
 |---|---|---|
 | **The connection**, or the probe query — bad credentials, refused connection, TLS failure, connect timeout | **Offline** | `Database Is Online` is false, and whatever incident and on-call policy you attached to it fires. |
 | **A group** — a missing grant, a disabled `performance_schema`, a statement timeout | **Stays online** | The metrics that group could not read are **absent**, not zero. No chart line is drawn, no threshold on those series can match, and no incident can be raised from them. The check records one collection issue naming the group, the reason, and — where there is one — the exact `GRANT` to run, which is shown on the monitor's summary and counted in **Metric Groups Failed**. |
-| **The engine cannot produce a metric at all** — stock MySQL has no deadlock counter; SQL Server leaves its connection ceiling unlimited by default so a "used percent" would be meaningless | **Stays online** | The metric is simply absent. This is **not** a collection issue, does not count toward Metric Groups Failed, and is not something to fix. See the Engines column in [Metrics collected](#metrics-collected). |
+| **The engine cannot produce a metric at all** — stock MySQL has no deadlock counter; SQL Server leaves its connection ceiling unlimited by default so a "used percent" would be meaningless | **Stays online** | The metric is simply absent. This is **not** a collection issue, does not count toward **Metric Groups Failed**, and is not something to fix. See the Engines column in [Metrics collected](#metrics-collected). |
 
 Absent always means absent. A value that was not measured is never reported as `0`, because a chart of fabricated zeroes is worse than a gap — you can see a gap.
 
@@ -264,7 +264,7 @@ This is SQL Server's message (Msg 297) for a login that can connect but cannot r
 - **SQL Server or Azure SQL Managed Instance** — `GRANT VIEW SERVER STATE TO oneuptime_health;`, run in `master` (the monitor shows it as `GRANT VIEW SERVER STATE TO [<monitoring_login>]; -- run in master`).
 - **Azure SQL Database** — `GRANT VIEW DATABASE STATE TO oneuptime_health;`, run in the monitored database; on Basic, S0, S1 and elastic pools, `##MS_ServerStateReader##` membership instead. See [Azure SQL Database](#azure-sql-database).
 
-Database size keeps being collected in the meantime, because it is the one Storage metric any login can read.
+Database size keeps being collected in the meantime, because it is the one **Storage** metric any login can read.
 
 ## Metrics collected
 
@@ -309,7 +309,7 @@ Forty-one series across eight categories. Engines lists the engines that can act
 | **Deadlocks** | `oneuptime.monitor.database.deadlocks.total` | Locks | PostgreSQL, SQL Server |
 | **Table Lock Waits** | `oneuptime.monitor.database.table.locks.waited.total` | Locks | MySQL |
 
-Stock MySQL exposes no deadlock counter of any kind, which is why Deadlocks is PostgreSQL and SQL Server only.
+Stock MySQL exposes no deadlock counter of any kind, which is why **Deadlocks** is PostgreSQL and SQL Server only.
 
 ### Cache and I/O
 
@@ -371,7 +371,7 @@ Counters ending in `total` are cumulative since the server started. Compare two 
 | Filter type | What it checks |
 |---|---|
 | **Database Is Online** | Whether the database was reachable and the probe query succeeded. This is the offline criterion the monitor is created with, and it is the only check that reflects reachability. |
-| **Database Metric** | Pick a metric, then compare it: Greater Than, Less Than, Greater Than Or Equal To, Less Than Or Equal To, Equal To or Not Equal To. The metric picker offers only the metrics your selected engine can produce, so you cannot build a criterion that would sit permanently unmet (one exception: the Replication metrics offered for Microsoft SQL Server are never collected on Azure SQL Database). If the metric was not collected on a check — the group failed, or the engine does not report it — the filter does not match, and does not match "false" either: it is skipped. A permissions problem cannot page anyone. |
+| **Database Metric** | Pick a metric, then compare it: Greater Than, Less Than, Greater Than Or Equal To, Less Than Or Equal To, Equal To or Not Equal To. The metric picker offers only the metrics your selected engine can produce, so you cannot build a criterion that would sit permanently unmet (one exception: the **Replication** metrics offered for Microsoft SQL Server are never collected on Azure SQL Database). If the metric was not collected on a check — the group failed, or the engine does not report it — the filter does not match, and does not match "false" either: it is skipped. A permissions problem cannot page anyone. |
 | **Database Collection Error** | The collection issue summary for the check, one "group: message" per unavailable group. Alert when it is not empty to catch lost visibility, or use Contains to watch for one specific group. |
 | **JavaScript Expression** | Full control. See [JavaScript Expressions](/docs/monitor/javascript-expression). |
 
@@ -409,9 +409,9 @@ For a threshold on a single metric, reach for **Database Metric** rather than an
 | Order | Criteria | Filter |
 |---|---|---|
 | 1 | **Offline** | `Database Is Online` is `false`. |
-| 2 | **Degraded** | `Database Metric` → Connections Used is greater than `90`, evaluated over 5 minutes with All Values so a single spike does not page. |
-| 3 | **Degraded** | `Database Metric` → Transaction ID Used is greater than `80`. |
-| 4 | **Degraded** | `Database Metric` → Blocked Sessions is greater than `0`, over 5 minutes. |
+| 2 | **Degraded** | `Database Metric` → **Connections Used** is greater than `90`, evaluated over 5 minutes with All Values so a single spike does not page. |
+| 3 | **Degraded** | `Database Metric` → **Transaction ID Used** is greater than `80`. |
+| 4 | **Degraded** | `Database Metric` → **Blocked Sessions** is greater than `0`, over 5 minutes. |
 | 5 | **Online** | `Database Is Online` is `true`. |
 
 Criteria are evaluated top to bottom and the first match wins, so list the alerting criteria first and the healthy one last.
@@ -433,19 +433,19 @@ Attach an on-call policy to the offline criterion, and leave anything derived fr
 Offline means the probe could not connect, or the probe query failed: the host or port is not reachable from the probe, the login was refused, TLS failed, or the connection timed out. The monitor's summary shows the error. Check that the probe can reach the database (a OneUptime-hosted probe needs a public address; otherwise use a [custom probe](/docs/probe/custom-probe)), check the username and the password or its monitor secret, and turn off **Verify server certificate** for a self-signed certificate. Then click **Test Monitor** to check again.
 :::
 
-:::details Connections, Activity and Locks are missing on PostgreSQL
+:::details **Connections**, **Activity** and **Locks and Blocking** are missing on PostgreSQL
 The login is not a member of `pg_monitor` or `pg_read_all_stats`, and is not a superuser, so the probe skips those groups instead of recording wrong numbers. Run `GRANT pg_monitor TO oneuptime_health;` as described in [PostgreSQL](#postgresql).
 :::
 
-:::details Connections, Throughput and Locks are missing on MySQL
+:::details **Connections**, **Throughput** and **Locks and Blocking** are missing on MySQL
 Either the login lacks `SELECT` on `performance_schema`, or `performance_schema` is off on the server; the monitor's summary shows MySQL's message. For a missing grant, run the statements in [MySQL](#mysql). A disabled `performance_schema` needs `performance_schema = ON` in the server's configuration and a restart.
 :::
 
-:::details I/O Read Time and I/O Write Time are always 0 on PostgreSQL
+:::details **I/O Read Time** and **I/O Write Time** are always 0 on PostgreSQL
 PostgreSQL measures them only when `track_io_timing` is on, and it is off by default. Turn it on in the server's configuration, or in your managed service's parameter group, to see real values. It is not a missing grant.
 :::
 
-:::details Metric Groups Failed is above 0 on every check
+:::details **Metric Groups Failed** is above 0 on every check
 A group cannot be collected on any check, so the same collection issue repeats. The monitor's summary names the group, the reason and the `GRANT` that fixes it. Run the grant, or, if you cannot get it, turn that group off under **More fields → Metric Groups** so the issue stops recurring.
 :::
 

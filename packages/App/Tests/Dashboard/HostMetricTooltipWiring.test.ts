@@ -226,11 +226,15 @@ const KEYS_BY_PAGE: Record<string, Array<HostMetric>> = {
     "filesystem",
     "loadAverage",
     "processes",
+    "battery",
+    "temperature",
     "availabilityChart",
     "cpuChart",
     "memoryChart",
     "diskSpaceChart",
     "networkChart",
+    "batteryChart",
+    "temperatureChart",
     "booted",
     "processCountCached",
   ],
@@ -330,7 +334,7 @@ describe("Host overview", () => {
 
   test("uses the shared GoldenMetricTile, not a local copy", () => {
     expect(code).toContain(
-      'import GoldenMetricTile, { tileColorClasses, } from "../../../Components/Infrastructure/GoldenMetricTile";',
+      'import GoldenMetricTile, { GoldenMetricTileTone, tileColorClasses, } from "../../../Components/Infrastructure/GoldenMetricTile";',
     );
     expect(code).not.toContain("const MetricTile");
     expect(code).not.toContain("<MetricTile ");
@@ -355,6 +359,8 @@ describe("Host overview", () => {
       ["Filesystem", "filesystem"],
       ["Load avg (1m)", "loadAverage"],
       ["Processes", "processes"],
+      ["Battery", "battery"],
+      ["Temperature", "temperature"],
     ]);
   });
 
@@ -406,6 +412,8 @@ describe("Host overview", () => {
       ["Memory", "memoryChart"],
       ["Disk space", "diskSpaceChart"],
       ["Network", "networkChart"],
+      ["Battery", "batteryChart"],
+      ["Temperature", "temperatureChart"],
     ]);
   });
 

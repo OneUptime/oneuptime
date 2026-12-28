@@ -85,6 +85,9 @@ export const buildFirstLoad: (
       const { firstLoadOutputs } = require(
         path.join(commonRoot, "Scripts/first-load-budgets.js"),
       );
+      const { TIMEZONE_DATA_NAMESPACE } = require(
+        path.join(commonRoot, "UI/esbuild-timezone-data.js"),
+      );
       const config = createConfig({
         serviceName: ${JSON.stringify(options.serviceName)},
         publicPath: ${JSON.stringify(options.publicPath)},
@@ -173,11 +176,20 @@ export const buildFirstLoad: (
           loadedLater.delete(input);
         }
 
-        // What OneUptime's own modules require(): not a package's.
+        /*
+         * What OneUptime's own modules require(): not a package's, nor the
+         * module a build answers "moment-timezone" with (#12417,
+         * UI/esbuild-timezone-data.js), which requires the package's
+         * CommonJS core - wrapped as every CommonJS module is, however it
+         * is imported.
+         */
         const requiredByOwnCode = new Set();
 
         for (const [input, data] of Object.entries(result.metafile.inputs)) {
-          if (input.includes("node_modules/")) {
+          if (
+            input.includes("node_modules/") ||
+            input.startsWith(TIMEZONE_DATA_NAMESPACE + ":")
+          ) {
             continue;
           }
 

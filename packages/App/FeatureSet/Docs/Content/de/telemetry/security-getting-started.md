@@ -22,7 +22,7 @@ Zum Einrichten von Sicherheit braucht es die Rolle Projektinhaber, Projektadmini
 
 ### Einen Testangriff senden
 
-Klicken Sie auf **Testangriff senden**. Ein Dutzend fehlgeschlagener Anmeldungen von einer Dokumentationsadresse durchläuft die echte Verarbeitung: Sie werden gespeichert, die Brute-Force-Regel erkennt sie, und ein Fall wird eröffnet. Niemand wird alarmiert, und kein SIEM erhält sie.
+Klicken Sie auf **Testangriff senden**. Ein Dutzend fehlgeschlagener Anmeldungen von einer Dokumentationsadresse durchläuft die echte Verarbeitung: Sie werden gespeichert, die Brute-Force-Regel erkennt sie, und ein Fall wird eröffnet. Niemand wird alarmiert, und kein SIEM erhält sie. Diese Ereignisse gehören allein zum Test: Ihre anderen Regeln, Threat-Intelligence-Feeds und Monitore zählen sie nicht, und **Auf vergangene Ereignisse anwenden** lässt sie aus.
 
 ### Den Fall öffnen
 
@@ -72,7 +72,7 @@ Die Karte **Ihre Protokolle** oben auf **Verbindungen** braucht keine Installati
 | Fortinet FortiGate | IPS- und Antivirenfunde, abgelehnter Datenverkehr, VPN- und Administratoranmeldungen sowie Konfigurationsänderungen aus dem eigenen Syslog von FortiGate |
 | Cisco ASA | Abgelehnte Verbindungen, Funde der Bedrohungserkennung und des IPS, VPN- und Administratoranmeldungen sowie Befehle von Cisco ASA und Firepower Threat Defense |
 | Kubernetes-Audit-Logs | Änderungen am Cluster, in Pods geöffnete Shells, gelesene Secrets und abgelehnte Anfragen |
-| Webangriffe | Anfragen im Zugriffslog eines Webservers, die SQL-Injection, Path Traversal oder Log4Shell versuchen, Anfragen nach sensiblen Dateien wie `/.env` oder `/.git/config`, die Ihre Website abgelehnt hat oder gar nicht hat, sowie eine Datei mit Geheimnissen, die Ihre Website ausgeliefert hat |
+| Webangriffe | Anfragen im Zugriffslog eines Webservers oder von HAProxy, die SQL-Injection, Path Traversal oder Log4Shell versuchen, Anfragen nach sensiblen Dateien wie `/.env` oder `/.git/config`, die Ihre Website abgelehnt hat oder gar nicht hat, sowie eine Datei mit Geheimnissen, die Ihre Website ausgeliefert hat |
 
 Ihre Logs bleiben, wie sie sind. Nur die Zeilen, die für die Sicherheit zählen, werden zu Ereignissen: nie jede Seite, die ein Webserver ausgeliefert hat, oder jeder Lesezugriff auf eine API.
 

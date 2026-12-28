@@ -593,7 +593,7 @@ nova-manage placement audit --verbose --delete
 
 ### 単価
 
-単価はお客様のもので、任意です。なければ、ページには使用量が表示されます。**単価**で、通貨と、vCPU、メモリ 1 GB、ボリューム 1 GB、Floating IP、イメージ 1 GB、スナップショット 1 GB の 1 時間あたりの単価を設定します。**詳細**には、フレーバーごとのインスタンス時間あたりの単価（そのフレーバーの価格のすべてになります）、ボリュームタイプ別の単価、そしてシャットオフされたインスタンスを除外するスイッチがあります。1 か月は約 730 時間です。
+単価はお客様のもので、任意です。なければ、ページには使用量が表示されます。**単価**で、通貨と、vCPU、メモリ 1 GB、ボリューム 1 GB、Floating IP、イメージ 1 GB、スナップショット 1 GB の 1 時間あたりの単価を設定します。**その他の項目**には、フレーバーごとのインスタンス時間あたりの単価（そのフレーバーの価格のすべてになります）、ボリュームタイプ別の単価、そしてシャットオフされたインスタンスを除外するスイッチがあります。1 か月は約 730 時間です。
 
 単価がゼロの場合は、無料のクラウドではなく、単価なしを意味します。単価のないものはその旨が表示され、単価のないものを使ったプロジェクトはページ上で数えられるため、単価のあるものだけの合計がすべてであるかのように見せかけることはありません。今日の単価は、表示されるすべての期間（先月も含めて）に適用されるため、単価を変更しても、プロジェクトの使用量が動いたようには見えません。変更した単価は 15 分以内に反映されます。
 
@@ -611,7 +611,7 @@ nova-manage placement audit --verbose --delete
 
 ### 予算
 
-予算は、プロジェクトまたはクラウド全体が 1 か月に使ってよい金額を、お客様の単価の通貨で定めます。[接続したクラウドの予算](/docs/telemetry/cloud-costs)と同様に、見積もりがその各割合（指定がなければ 80% と 100%）を超えた月の最初の時点でアラートを発行し、また、今保持しているものをこのまま保持すると月末までに超過する場合にも発行します。新しい月はゼロから始まり、先月のアラートは解決されます。予算はアラートを出すだけで、何も止めません。単価も CloudKitty もなければ比較するものがないため、予算は静かなままで、その行には、まだ確認されていないと表示されます。
+予算は、プロジェクトまたはクラウド全体が 1 か月に使ってよい金額を、お客様の単価の通貨で定めます。[接続したクラウドの予算](/docs/telemetry/cloud-costs)と同様に、見積もりがその各割合（指定がなければ 80% と 100%）を超えた月の最初の時点でアラートを発行し、また、今保持しているものをこのまま保持すると月末までに超過する場合にも発行します。新しい月はゼロから始まり、先月のアラートは解決されます。予算をオフにするか削除した場合も、その予算のアラートは解決されます。月の途中で金額を変更すると、次の読み取りから新しい金額で確認されます。当てはまらなくなったアラートは解決され、新しい金額の割合を超えると、改めてアラートを発行します。予算はアラートを出すだけで、何も止めません。単価も CloudKitty もなければ比較するものがないため、予算は静かなままで、その行には、まだ確認されていないと表示されます。
 
 ### 回収できるもの
 
@@ -1536,7 +1536,11 @@ Nova はサーバーのポートも作成し、サーバーとともに削除し
 
 #### オフにする
 
-チェックをオフにすると、それ以降の実行は開始されません。それに関する名前のものがなくなるまで、プローブは janitor だけを動かし続けます。そのため、認証情報はそれまで保持されます。その後、OneUptime は認証情報とキーを破棄し、プロジェクトを削除できます。OneUptime でクラウドを削除すると、それらは即座に破棄されますが、何も後片付けされません。そのため、先にチェックをオフにして、ページが後片付け中と表示しなくなるまで待ってください。先に認証情報がなくなった場合は、残っているものを名前で探してください。
+チェックをオフにすると、それ以降の実行は開始されません。それに関する名前のものがなくなるまで、プローブは janitor だけを動かし続けます。そのため、認証情報はそれまで保持されます。その後、OneUptime は認証情報とキーを破棄し、プロジェクトを削除できます。
+
+API チェックはオンのままで、プローブがクラウドの収集に使う認証情報を使います。エージェントが収集するクラウドにはプローブに認証情報がなく、独自のアドレスやプローブを使うチェックもそれを使えないため、これらはライフサイクルチェックの認証情報を使い続け、ページにもそう表示されます。ページが後片付け中と表示しなくなったら、**API チェック**で**編集**を選び、別の認証情報を入力してください。プロジェクトの削除はその後にしてください。先に削除すると、すべてのリージョンで **Token Issue Failing** が開きます。
+
+OneUptime でクラウドを削除すると、認証情報とキーは即座に破棄されますが、何も後片付けされません。そのため、先にチェックをオフにして、ページが後片付け中と表示しなくなるまで待ってください。先に認証情報がなくなった場合は、残っているものを名前で探してください。
 
 ```bash
 openstack server list --name '^oneuptime-check-'
@@ -1547,7 +1551,7 @@ openstack volume list --name 'oneuptime-check-'
 
 ## AI エージェント
 
-エージェントの `docker-compose.yml` は、**OpenStack AI エージェント**（`oneuptime-openstack-ai-agent`、イメージ `oneuptime/resource-ai-agent:release`）も動かします。OneUptime AI がこのクラウドのインシデントやアラートを調査する間、これを通じて読み取り専用の `openstack` コマンドを実行します。`openstack compute service list --host compute-01`、`openstack server list --all-projects --limit 50 --host compute-01`、`openstack server event list ID`、`openstack network agent list`、`openstack volume service list` などで、実行したものを引用して示します。エージェントには `openstack` バイナリもシェルもありません。各コマンドは、それに答えるサービスへの 1 回の `GET` になり、エージェント自身の認証情報で実行されます。エージェントは、Collector が報告するのと同じ `OPENSTACK_CLOUD_NAME` で登録されるため、このクラウドを担当します。
+エージェントの `docker-compose.yml` は、**OpenStack AI エージェント**（`oneuptime-openstack-ai-agent`、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）も動かします。OneUptime AI がこのクラウドのインシデントやアラートを調査する間、これを通じて読み取り専用の `openstack` コマンドを実行します。`openstack compute service list --host compute-01`、`openstack server list --all-projects --limit 50 --host compute-01`、`openstack server event list ID`、`openstack network agent list`、`openstack volume service list` などで、実行したものを引用して示します。エージェントには `openstack` バイナリもシェルもありません。各コマンドは、それに答えるサービスへの 1 回の `GET` になり、エージェント自身の認証情報で実行されます。エージェントは、Collector が報告するのと同じ `OPENSTACK_CLOUD_NAME` で登録されるため、このクラウドを担当します。
 
 - **AI による調査は、既定でオンです。** エージェントが接続すると、OneUptime AI はこれを使ってこのクラウドのインシデントやアラートを調査し、クラウドの**概要**にはエージェントのステータスが表示されます。止めるには、エージェントが動作する場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定します。**AI → AI エージェント** には、エージェントのステータス、**接続をテスト**、**エージェントをリセット**、インストール手順があり、**AI → インサイト** には実行した内容、**AI → ログ** には実行したコマンドがあります。
 - **指示がない限り、読み取りのみです。** 修正は、2 回オプトインするまでオフで、専用の認証情報を使います。[修正](#修正)を参照してください。Keystone のユーザー、認証情報、ロールの割り当て、コンソール、ゲストが出力したもの、Barbican のシークレットは、読み取りも変更も禁止されています。
@@ -1741,17 +1745,17 @@ sudo userdel oneuptime-openstack
 
 | イメージ | 入手先 | 用途 |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Collector。常に必要で、[ログ](#サービスログ)と[トレース](#コントロールプレーンでリクエストをトレースする)のプロファイルも同じものを動かします |
+| `otel/opentelemetry-collector-contrib:0.167.0` | Docker Hub | Collector。常に必要で、[ログ](#サービスログ)と[トレース](#コントロールプレーンでリクエストをトレースする)のプロファイルも同じものを動かします |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | 同梱のエクスポーターと、プロジェクトクォータを読み取るもの。[独自のエクスポーターを動かす](#エージェントをインストールして起動する)場合は不要です |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | [AI エージェント](#ai-エージェント)。`docker-compose.yml` からそのサービスを外す場合は不要です。`release` タグは OneUptime のリリースごとに動くため、アップグレードのときにもう一度コピーしてください |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [AI エージェント](#ai-エージェント)。`docker-compose.yml` からそのサービスを外す場合は不要です。タグはお使いの OneUptime リリースと一致するため、アップグレードのときは新しいリリースのタグをコピーしてください |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | [データベース経路](/docs/telemetry/openstack-very-large-clouds#データベース経由)のみ |
 
 ダイジェストを指定している 2 つはダイジェストでコピーされるため、ダイジェストを保持するミラーには同じバイト列が入ります。インターネットとレジストリの両方に到達できるマシンでは、`crane copy` がそれを保持します（`skopeo copy --all --preserve-digests` でも同様です）。または、`docker save` でファイルに保存し、それを持ち込んで、エージェントのマシンで `docker load` します。
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.167.0 registry.example.com/otel/opentelemetry-collector-contrib:0.167.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 その後、エージェントのマシンで、お客様自身の OneUptime から、通常どおり[インストールスクリプト](#エージェントをインストールして起動する)を実行します。スクリプトはイメージの pull を試み、できなければその旨を伝えて、マシンにあるもので起動します。レジストリを使う場合は、`docker-compose.yml` の各 `image:` を自分のコピーに変更し、`docker compose up -d` を実行します。`install.sh` は実行のたびに `docker-compose.yml` を置き換え、編集したものを `docker-compose.yml.bak.<timestamp>` として保持するので、[アップグレード](#エージェントをアップグレードする)の後はもう一度編集してください。

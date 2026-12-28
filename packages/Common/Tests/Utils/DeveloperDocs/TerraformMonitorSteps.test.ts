@@ -320,6 +320,39 @@ describe("value coercions", () => {
     ]);
   });
 
+  test.each([
+    [true, { require_ldap_answer: true }],
+    [false, { require_ldap_answer: false }],
+    [undefined, {}],
+    [null, {}],
+  ])(
+    "the LDAP answer of a directory's port, saved as %s (#14359)",
+    (requireLdapAnswer: unknown, attribute: Record<string, unknown>) => {
+      expect(
+        convert(
+          envelope([
+            step({
+              monitorDestination: {
+                _type: "Hostname",
+                value: "dc01.corp.example.com",
+              },
+              monitorDestinationPort: { _type: "Port", value: 636 },
+              requireLdapAnswer,
+              monitorCriteria: criteriaEnvelope([]),
+            }),
+          ]),
+        ),
+      ).toEqual([
+        {
+          monitor_destination: "dc01.corp.example.com",
+          monitor_destination_type: "Hostname",
+          port: 636,
+          ...attribute,
+        },
+      ]);
+    },
+  );
+
   test("legacy filters wrapped as CriteriaFilter (TestMonitorStepsFromAPILegacyWrappedFilters)", () => {
     expect(
       convert(

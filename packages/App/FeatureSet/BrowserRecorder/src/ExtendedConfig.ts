@@ -85,6 +85,17 @@ export interface ExtendedReplayConfig {
    * value is masked as before.
    */
   readableEventPropertyKeys: Array<string>;
+
+  /*
+   * Why the server lets no session be recorded while the recorder runs for
+   * the product analytics events alone, in the words of the config
+   * response's disabledDetail: the project's plan (issue #20436) or a spent
+   * budget (issue #20653). Null when sessions may be recorded.
+   */
+  sessionReplayDisabledDetail: string | null;
+
+  /* When that budget clears. Null when it is no budget. */
+  budgetResetsAt: string | null;
 }
 
 export function readExtendedConfig(
@@ -114,7 +125,15 @@ export function readExtendedConfig(
     readableEventPropertyKeys: normalizeSessionReplayReadablePropertyKeys(
       source["readableEventPropertyKeys"],
     ),
+    sessionReplayDisabledDetail: readText(
+      source["sessionReplayDisabledDetail"],
+    ),
+    budgetResetsAt: readText(source["budgetResetsAt"]),
   };
+}
+
+function readText(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
 }
 
 /*

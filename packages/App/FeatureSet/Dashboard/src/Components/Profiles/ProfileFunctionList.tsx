@@ -3,6 +3,7 @@ import React, {
   ReactElement,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
@@ -73,6 +74,8 @@ const ProfileFunctionList: FunctionComponent<ProfileFunctionListProps> = (
   const [error, setError] = useState<string>("");
   const [rankMode, setRankMode] = useState<RankMode>("self");
   const [onlyOwnCode, setOnlyOwnCode] = useState<boolean>(false);
+  const searchInputRef: React.RefObject<HTMLInputElement> =
+    useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState<string>("");
 
   /*
@@ -291,21 +294,52 @@ const ProfileFunctionList: FunctionComponent<ProfileFunctionListProps> = (
           {translator.translateText("Only my code")}
         </label>
 
-        <div className="relative flex-1 min-w-[180px] max-w-sm ml-auto">
-          <Icon
-            icon={IconProp.Search}
-            className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400"
-          />
+        <div className="group relative flex-1 min-w-[180px] max-w-sm ms-auto">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+          >
+            <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+          </span>
           <input
+            ref={searchInputRef}
             data-unsaved-changes-ignore
             type="text"
+            aria-label={translator.translateText("Search")}
             placeholder={translator.translateText("Search…")}
-            className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+            className={`w-full ps-8 py-1.5 text-sm border border-gray-300 rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 ${
+              search ? "pe-8" : "pe-3"
+            }`}
             value={search}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
               setSearch(e.target.value);
             }}
+            onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+              if (e.key === "Escape" && search) {
+                e.preventDefault();
+                setSearch("");
+              }
+            }}
           />
+          {search ? (
+            <button
+              type="button"
+              aria-label={translator.translateText("Clear search")}
+              title={translator.translateText("Clear search")}
+              onMouseDown={(e: React.MouseEvent<HTMLButtonElement>) => {
+                e.preventDefault();
+              }}
+              onClick={() => {
+                setSearch("");
+                searchInputRef.current?.focus();
+              }}
+              className="absolute inset-y-0 end-1.5 my-auto flex h-6 w-6 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <></>
+          )}
         </div>
       </div>
 

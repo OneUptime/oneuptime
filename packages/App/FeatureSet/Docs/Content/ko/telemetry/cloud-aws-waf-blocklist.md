@@ -12,14 +12,14 @@
 
 ```mermaid title="차단에서 AWS WAF까지"
 flowchart TB
-    Block["차단 목록의 차단"] --> Pass["OneUptime의<br/>매분 처리"]
+    Block["차단 목록의 차단"] --> Pass["OneUptime의<br/>차단이 바뀔 때의 처리"]
     Pass --> Sets["OneUptime의 IP 세트<br/>웹 ACL이 있는 리전에"]
     Sets --> Rule["OneUptime의 규칙<br/>웹 ACL 안에"]
     Rule --> Requests["그 주소에서 온<br/>요청이 차단됨"]
     Pass -->|세트를 다시 읽음| Enforced["적용 위치:<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime은 선택한 웹 ACL이 있는 각 리전에 자체 IP 세트를 두고, 각 웹 ACL에는 그 세트에 있는 주소를 차단하는 규칙을 둡니다. 매분 각 세트를 차단 목록의 내용으로 한 번씩 쓴 다음 세트를 다시 읽습니다. **차단 목록** 페이지에서 차단의 **적용 위치**는 AWS WAF가 차단을 보유하고 웹 ACL의 규칙이 그 세트를 차단할 때에만 AWS WAF (prod-alb)를 표시합니다. 그 전까지는 적용되지 않은 상태입니다.
+OneUptime은 선택한 웹 ACL이 있는 각 리전에 자체 IP 세트를 두고, 각 웹 ACL에는 그 세트에 있는 주소를 차단하는 규칙을 둡니다. 차단이 만들어지거나 해제되거나 변경되면 OneUptime은 일 분 안에 각 세트를 차단 목록의 내용으로 한 번씩 쓴 다음 세트를 다시 읽습니다. 이와 별도로 몇 분마다 세트를 다시 읽으므로, AWS에서 세트로부터 제거된 차단은 다시 추가됩니다. **차단 목록** 페이지에서 차단의 **적용 위치**는 AWS WAF가 차단을 보유하고 웹 ACL의 규칙이 그 세트를 차단할 때에만 AWS WAF (prod-alb)를 표시합니다. 그 전까지는 적용되지 않은 상태입니다.
 
 ## 시작하기 전에
 

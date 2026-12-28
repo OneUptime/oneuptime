@@ -1,4 +1,5 @@
 import { JSONObject } from "../JSON";
+import StartAndEndTime from "../Time/StartAndEndTime";
 import OcsfSeverity from "./OcsfSeverity";
 import SecurityEventRequestOutcome from "./SecurityEventRequestOutcome";
 
@@ -13,8 +14,8 @@ import SecurityEventRequestOutcome from "./SecurityEventRequestOutcome";
  */
 export default interface NormalizedSecurityEvent {
   /*
-   * Event time from the source payload; ingest falls back to "now" when the
-   * source carries no usable timestamp.
+   * Event time from the source payload; "now" when the source carries no
+   * usable timestamp (sourceTimeOrNow, which says so in storedTimeRange).
    */
   time: Date;
 
@@ -29,11 +30,32 @@ export default interface NormalizedSecurityEvent {
    * Other ids the same record may already be stored under, by another way
    * that reads it or by an older reading of it: an Azure Activity Log
    * record read from the REST API was stored by its eventDataId before its
-   * id was made of what both of its shapes say (#10032). Only ever looked
-   * up, before the record is stored (SecurityEventStoreOnce): never a
-   * column of its own.
+   * id was made of what both of its shapes say (#10032), and each change
+   * of a Microsoft Entra ID risky user's risk by the user's id alone
+   * before its id said when the risk changed (#12484) - an id every change
+   * shared, so a copy under it is this record's only at this record's
+   * time. Only ever looked up, before the record is stored
+   * (SecurityEventStoreOnce): never a column of its own.
    */
   eventUidAliases?: Array<string> | undefined;
+
+  /*
+   * Where a copy of the same record stored before can have its time, when
+   * that may not be `time`. Absent when `time` is the record's own, the
+   * same each time it is read: the duplicate check (SecurityEventDedupe)
+   * then reads the project's events around `time` alone, not everything
+   * the project keeps. Only ever looked up, before the record is stored:
+   * never a column of its own.
+   *
+   *   - null: anywhere. The source gave no time, and `time` is when
+   *     OneUptime read the record (sourceTimeOrNow), or only one it moves
+   *     as the record changes (UpdatedAt, lastModifiedTimeUtc).
+   *   - from the record's own time to when it was read: `time` is when
+   *     OneUptime stored it, the record's own time kept beside it (Cloud
+   *     audit logs, Data Security), so an earlier read stored its copy
+   *     with that read's time.
+   */
+  storedTimeRange?: StartAndEndTime | null | undefined;
 
   categoryUid: number;
   categoryName: string;

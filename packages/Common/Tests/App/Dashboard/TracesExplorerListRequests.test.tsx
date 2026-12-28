@@ -9,7 +9,13 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, RenderResult } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  RenderResult,
+  screen,
+} from "@testing-library/react";
 import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
@@ -133,9 +139,17 @@ function spanReads(): Array<ListArgs> {
 }
 
 function postsTo(path: string): number {
-  return postMock.mock.calls.filter((call: Array<unknown>): boolean => {
-    return String((call[0] as { url: unknown }).url).endsWith(path);
-  }).length;
+  return bodiesTo(path).length;
+}
+
+function bodiesTo(path: string): Array<Record<string, unknown>> {
+  return postMock.mock.calls
+    .filter((call: Array<unknown>): boolean => {
+      return String((call[0] as { url: unknown }).url).endsWith(path);
+    })
+    .map((call: Array<unknown>): Record<string, unknown> => {
+      return (call[0] as { data: Record<string, unknown> }).data;
+    });
 }
 
 function readCounts(): string {
@@ -232,6 +246,116 @@ describe("a page load reads everything once (#4709)", () => {
     expect(postsTo("/telemetry/traces/facets")).toBe(1);
     expect(analyticsCountMock).toHaveBeenCalledTimes(1);
     expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+  });
+});
+
+describe("every filter on one attribute applies, to all the page shows (#18819)", () => {
+  const RANGE: Array<Record<string, unknown>> = [
+    { _type: "GreaterThanOrEqual", value: 500 },
+    { _type: "LessThanOrEqual", value: 599 },
+  ];
+
+  // The attributes the list, the chart and the counts last asked for, as they were sent.
+  function lastAskedAttributes(): Array<unknown> {
+    return [
+      spanReads().pop()!.query,
+      bodiesTo("/telemetry/traces/histogram").pop()!,
+      bodiesTo("/telemetry/traces/facets").pop()!,
+    ].map((asked: Record<string, unknown>): unknown => {
+      return JSON.parse(JSON.stringify(asked["attributes"]));
+    });
+  }
+
+  async function askedAttributes(link: {
+    search: string;
+    filters?: Array<[string, string]> | undefined;
+  }): Promise<Array<unknown>> {
+    window.history.replaceState(
+      {},
+      "",
+      `/dashboard/project/traces?${new URLSearchParams({
+        search: link.search,
+        filters: JSON.stringify(link.filters || []),
+      }).toString()}`,
+    );
+    await mount(<TracesViewer />);
+
+    return lastAskedAttributes();
+  }
+
+  test("a typed range: the list, the chart and the counts hold both halves", async () => {
+    const range: Record<string, unknown> = { "http.status_code": RANGE };
+
+    expect(
+      await askedAttributes({
+        search: "@http.status_code:>=500 @http.status_code:<=599",
+      }),
+    ).toEqual([range, range, range]);
+  });
+
+  test("half of it a chip, and half typed: the same spans", async () => {
+    const range: Record<string, unknown> = { "http.status_code": RANGE };
+
+    expect(
+      await askedAttributes({
+        search: "@http.status_code:<=599",
+        filters: [["attributes.http.status_code", ">=500"]],
+      }),
+    ).toEqual([range, range, range]);
+  });
+
+  test("an attribute named constructor is filtered by like any other", async () => {
+    const both: Record<string, unknown> = {
+      constructor: [
+        { _type: "EqualTo", value: "Checkout" },
+        { _type: "Wildcard", value: ["Check*"] },
+      ],
+    };
+
+    expect(
+      await askedAttributes({
+        search: "@constructor:Check*",
+        filters: [["attributes.constructor", "Checkout"]],
+      }),
+    ).toEqual([both, both, both]);
+  });
+
+  test("a filter typed before the one Enter makes a chip of applies as well", async () => {
+    window.history.replaceState({}, "", "/dashboard/project/traces");
+    await mount(<TracesViewer />);
+    const listsBefore: number = spanReads().length;
+
+    // What the search bar does on Enter (TelemetrySearchBar.test.tsx).
+    await act(async () => {
+      viewerProps.onSearchFieldValueSelect("http.method", "GET");
+      viewerProps.onSearchChange("@http.status_code:>=500 ");
+      viewerProps.onSearchSubmit("@http.status_code:>=500");
+    });
+    await settle();
+
+    const both: Record<string, unknown> = {
+      "http.status_code": RANGE[0],
+      "http.method": "GET",
+    };
+    expect(lastAskedAttributes()).toEqual([both, both, both]);
+    expect(spanReads()).toHaveLength(listsBefore + 1);
+  });
+
+  test("a column's value left out that only the list can leave out is named under the chart", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      `/dashboard/project/traces?filters=${encodeURIComponent(
+        JSON.stringify([["!traceId", "abc"]]),
+      )}`,
+    );
+    await mount(<TracesViewer />);
+
+    expect(
+      screen.getByText(
+        "The chart and facet counts above are not narrowed by: excluded values. The list is.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 
@@ -382,5 +506,95 @@ describe("a real change reads once", () => {
     expect(spanReads()).toHaveLength(2);
     expect(postsTo("/telemetry/traces/histogram")).toBe(1);
     expect(postsTo("/telemetry/traces/facets")).toBe(1);
+  });
+});
+
+describe("smart live mode in TracesViewer", () => {
+  test("live poll refreshes histogram silently, gates on page 1, and auto-pauses when inspecting a span", async () => {
+    const sampleSpan: Span = new Span();
+    sampleSpan.spanId = "span-live-1";
+    sampleSpan.traceId = "trace-live-1";
+    sampleSpan.name = "GET /checkout";
+    sampleSpan.startTime = NOW;
+
+    analyticsGetListMock.mockResolvedValue({
+      data: [sampleSpan],
+      count: 1,
+      skip: 0,
+      limit: 50,
+      hasMore: true,
+    } as never);
+
+    await mount(<TracesViewer disableUrlSync={true} />);
+
+    expect(spanReads()).toHaveLength(1);
+    expect(postsTo("/telemetry/traces/histogram")).toBe(1);
+    expect(viewerProps.live.isLive).toBe(false);
+    expect(viewerProps.live.isAutoPaused).toBe(false);
+
+    // Turn live mode on
+    await act(async () => {
+      viewerProps.live.onToggle(true);
+    });
+    await settle();
+    expect(viewerProps.live.isLive).toBe(true);
+
+    // Advance past one jittered live interval (±10% around 10s): both spans AND histogram refresh silently
+    await act(async () => {
+      jest.advanceTimersByTime(12000);
+    });
+    await settle();
+    expect(spanReads().length).toBeGreaterThanOrEqual(2);
+    expect(postsTo("/telemetry/traces/histogram")).toBeGreaterThanOrEqual(2);
+    expect(viewerProps.histogramLoading).toBe(false);
+
+    // Inspecting a span auto-pauses live polling
+    const spansBeforeInspect: number = spanReads().length;
+    const histBeforeInspect: number = postsTo("/telemetry/traces/histogram");
+    const rowElement: React.ReactElement = viewerProps.renderRow(sampleSpan);
+    const traceRowProps: any = rowElement.props.children[0].props;
+    await act(async () => {
+      traceRowProps.onToggle();
+    });
+    expect(viewerProps.isInspecting).toBe(true);
+    expect(viewerProps.live.isAutoPaused).toBe(true);
+
+    // Interval ticks do NOT poll while inspecting
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+    await settle();
+    expect(spanReads()).toHaveLength(spansBeforeInspect);
+    expect(postsTo("/telemetry/traces/histogram")).toBe(histBeforeInspect);
+
+    // If a refresh drops the expanded span from the visible page, pinnedDetailContent keeps it open
+    analyticsGetListMock.mockResolvedValue({
+      data: [],
+      count: 0,
+      skip: 0,
+      limit: 50,
+      hasMore: false,
+    } as never);
+    await act(async () => {
+      viewerProps.live.onResume();
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(12000);
+    });
+    await settle();
+    expect(viewerProps.pinnedDetailContent).toBeDefined();
+
+    // Navigating away from page 1 disables live mode and stops polling
+    await act(async () => {
+      viewerProps.onPageChange(2);
+    });
+    await settle();
+    expect(viewerProps.live.isLive).toBe(false);
+    const spansOnPage2: number = spanReads().length;
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+    await settle();
+    expect(spanReads()).toHaveLength(spansOnPage2);
   });
 });

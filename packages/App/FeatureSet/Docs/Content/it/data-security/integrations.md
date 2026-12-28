@@ -5,7 +5,7 @@ Sicurezza dei dati non gestisce un sistema di chiamata né una coda di sicurezza
 :::cards
 - [Security Operations](#security-operations): Un caso di sicurezza per ogni archivio con un problema Critico.
 - [È stata una violazione dei dati?](#è-stata-una-violazione-dei-dati): Ogni esposizione Critica valutata: per quanto tempo, chi poteva leggere i dati, di chi erano e le leggi sulle violazioni dei dati che possono applicarsi.
-- [Avvisi e reperibilità](#avvisi-e-reperibilità): Chiama chi è di reperibilità quando si apre un problema Critico.
+- [Avvisi e reperibilità](#avvisi-e-reperibilità): Chiama chi è di reperibilità quando un problema si apre come Critico o lo diventa.
 - [Incidenti](#incidenti): Dichiara un incidente per una violazione di cui deve occuparsi il tuo processo di gestione degli incidenti.
 - [Proprietari](#proprietari): Analizza un problema, apri una pull request che lo corregge, oppure interroga Chiedi all'IA sui tuoi dati e lasciala agire, con la tua approvazione.
 - [OneUptime AI](#oneuptime-ai): Spiega un problema, apri una pull request che lo corregge, o fai domande sui tuoi dati a Chiedi all'IA.
@@ -14,9 +14,10 @@ Sicurezza dei dati non gestisce un sistema di chiamata né una coda di sicurezza
 
 ## Come funziona
 
-```mermaid title="Cosa segue un nuovo problema"
+```mermaid title="Cosa segue un problema"
 flowchart TB
     issue["Si apre un<br/>problema,<br/>o si riapre"] --> critical{"È Critico?"}
+    worse["Un problema<br/>aperto diventa<br/>Critico"] --> critical
     critical -->|"Sì"| soc["Un caso di<br/>sicurezza<br/>sull'archivio"]
     critical -->|"Sì, se gli avvisi<br/>sono attivi"| alert["Un avviso<br/>che chiama<br/>chi è di<br/>reperibilità"]
     critical -->|"Sì, se gli incidenti<br/>sono attivi"| incident["Un incidente<br/>gestito<br/>dal tuo processo"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["I flussi di lavoro che<br/>osservano<br/>i problemi"]
 ```
 
-Ognuna di queste viene eseguita quando una valutazione apre un problema, o lo riapre. Ognuna è best effort: il problema è già aperto e nella sua cronologia, quindi un'integrazione non riuscita viene registrata e saltata, mai ritentata fino a creare un secondo caso o una seconda chiamata. Ciò che ha fatto ognuna viene scritto nella **Cronologia** del problema, e la pagina del problema rimanda al caso, all'avviso e all'incidente che ha avviato.
+Ognuna di queste viene eseguita quando una valutazione apre un problema, o lo riapre, e nessuna attende che gli altri archivi del progetto siano controllati. Un problema aperto che diventa Critico, come quello di un bucket pubblico in cui una scansione trova poi numeri di carta, avvia in quel momento il suo caso, il suo avviso e il suo incidente. Ciò che un problema avvia viene scritto insieme al problema: se proprio in quel momento il database non risponde o il server si riavvia, OneUptime riprova per un quarto d'ora. Il caso, l'avviso, l'incidente e l'email arrivano una volta a ogni apertura del problema, e non una seconda volta perché nel frattempo qualcuno ne ha risolto o eliminato uno, o perché il problema è stato meno grave per un certo periodo. L'avviso di un problema che si chiude viene risolto allo stesso modo. Ciò che ha fatto ognuna, e ciò che non è stato possibile fare, viene scritto nella **Cronologia** del problema, e la pagina del problema rimanda al caso, all'avviso e all'incidente che ha avviato.
 
 | Impostazione | Predefinito | Cosa fa |
 | --- | --- | --- |
@@ -46,6 +47,8 @@ Ogni archivio è un'entità a sé in Security Operations, di tipo **Archivio dat
 Da lì il caso si gestisce come qualsiasi altro: viene assegnato, annotato e chiuso, e i playbook del progetto vi rispondono. I rilevamenti dell'archivio contano per il suo rischio in [Rischio delle entità](/docs/telemetry/security-entity-risk), come quelli di qualsiasi entità. Vedi [Casi di sicurezza e playbook](/docs/telemetry/security-cases).
 
 Ogni caso di sicurezza, qualunque cosa l'abbia aperto, mostra i dati a rischio nel suo **Impatto**: gli archivi con dati sensibili di cui tratta il caso, e ogni archivio che i suoi utenti e ruoli possono raggiungere, il più sensibile per primo, con cosa contiene ciascuno, circa quanti record, quanto è esposto e quante identità possono raggiungerlo. Una sessione di ruolo assunto che il caso nomina conta come il suo ruolo, e un indirizzo email come gli utenti cloud a cui appartiene. Viene letto con le autorizzazioni proprie di chi legge, così un ruolo che non può leggere Sicurezza dei dati vede che quella parte è esclusa.
+
+Le modifiche ai tuoi archivi più sensibili arrivano a Security Operations come [eventi di sicurezza](/docs/telemetry/security-events). Quando il log attività di un account AWS collegato mostra una modifica di chi può accedere a un archivio con dati di livello **Ristretto** o **Confidenziale**, della sua protezione o dei suoi snapshot, la modifica diventa un evento: che cosa è stato fatto, su quale archivio, quanto è sensibile, quando e da chi, e se è stato OneUptime stesso. Quattro regole pronte, sotto **Sicurezza dei dati** nella **Libreria di regole**, trovano le modifiche su cui intervenire: un bucket reso pubblico, uno snapshot di database condiviso, un database esportato e la disattivazione della cifratura, del controllo delle versioni o della registrazione degli accessi di un bucket.
 
 ## È stata una violazione dei dati?
 
@@ -81,7 +84,7 @@ Sicurezza dei dati non risolve mai un incidente, nemmeno quando il suo problema 
 
 I proprietari di un archivio sono persone e team, nella pagina **Proprietari** dell'archivio. Sono i destinatari di un problema: ricevono l'email, e **Questo archivio sensibile non ha un proprietario** non viene superato su un archivio sensibile che non ne ha.
 
-Con **Notifica ai proprietari** attivo, ogni valutazione che apre problemi su un archivio invia ai suoi proprietari un'unica email - alle persone che lo possiedono, e ai membri dei team che lo possiedono, fino a 50 - intitolata con il numero di nuovi problemi dell'archivio, come «Data Security: 2 new issues on orders-db». Elenca la gravità e il titolo di ogni nuovo problema e la sensibilità dell'archivio, e rimanda all'archivio. Non contiene mai un campione.
+Con **Notifica ai proprietari** attivo, ogni valutazione che apre problemi su un archivio invia ai suoi proprietari un'unica email - alle persone che lo possiedono, e ai membri dei team che lo possiedono, fino a 50 - intitolata con il numero di nuovi problemi dell'archivio, come «Data Security: 2 new issues on orders-db». Elenca la gravità e il titolo di ogni nuovo problema e la sensibilità dell'archivio, e rimanda all'archivio. Non contiene mai un campione. La **Cronologia** del problema dice a quanti dei proprietari è stata inviata l'email.
 
 Finché OneUptime AI lavora da sola sui nuovi problemi, l'email attende la sua analisi, fino a 10 minuti, e dà a ogni problema analizzato due righe in più: il suo verdetto e perché, e la via più breve verso la correzione. Ogni proprietario riceve le righe che può leggere: un proprietario che non può leggere il problema non ne riceve, e una riga che si basa su qualcosa che non può leggere viene omessa.
 
@@ -107,6 +110,9 @@ Un archivio senza proprietari può riceverli da OneUptime AI. Legge ciò che ind
 - **Problema di sicurezza dei dati → Alla creazione** viene eseguito quando un problema si apre per la prima volta. Leggine la gravità in un blocco **If / Else**, e pubblica quelli Critici in un canale o apri un ticket nel tuo tracker.
 - **Problema di sicurezza dei dati → All'aggiornamento**, con **Campi da osservare** impostato sul suo stato, viene eseguito quando un problema viene risolto, accettato o si riapre.
 - **Archivio dati → Alla creazione** viene eseguito quando la discovery trova un archivio, per esempio per avvisare un team di ogni nuovo bucket.
+- **Archivio dati → All'aggiornamento**, con **Esposizione** e **Sensibilità** in **Campi da osservare**, viene eseguito quando OneUptime rileva che un archivio ora è pubblico, o che contiene dati più sensibili di prima. Osserva **Archiviato** per sapere che un archivio è sparito dal tuo cloud, o che è tornato.
+
+OneUptime esamina ogni archivio di continuo. Ciò che cambia a ogni passaggio avvia solo un flusso di lavoro che osserva proprio quel campo: quando l'archivio è stato visto, letto, scansionato o usato l'ultima volta, quando sarà scansionato di nuovo, quanto contiene, e quando le sue tabelle sono state raccolte l'ultima volta, quante erano e che cosa è stato tralasciato. Un flusso di lavoro senza **Campi da osservare** viene eseguito per ogni altra modifica.
 
 Vedi [Trigger dei flussi di lavoro](/docs/workflows/triggers) per i campi che passa ogni trigger.
 
@@ -180,35 +186,35 @@ Tutto ciò che conserva Sicurezza dei dati è un record dell'API di OneUptime, l
 | Proprietari, regole del proprietario e regole etichette | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | Ciò che OneUptime AI propone per un problema, e perché ha agito o no su uno | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-Alcune risposte vengono calcolate su richiesta invece di essere conservate. Ognuna è una `POST`:
+Alcune risposte vengono calcolate su richiesta invece di essere conservate. Ognuna è una `POST`. Una chiave API ottiene ciò che i suoi permessi e le sue etichette le lasciano leggere. Ciò che richiede una persona, come approvare una modifica proposta da OneUptime AI, rifiuta una chiave API e lo dice.
 
-| Percorso | Cosa fa |
-| --- | --- |
-| `/data-security/overview` | I dati della Panoramica: archivi per sensibilità e categoria, problemi aperti per gravità, i problemi più rischiosi e gli ultimi 30 giorni di problemi |
-| `/data-security/compliance` | Il punteggio e i requisiti di ogni framework |
-| `/data-security/resource-scope` | Gli archivi dati di una risorsa - un cluster Kubernetes, un host Docker o Podman, un database, un servizio o una risorsa cloud - e la risorsa di cui seguono gli interruttori di conformità |
-| `/data-security/resource-compliance` | I framework di una risorsa: i loro punteggi per i suoi archivi, e ciò che è disattivato per essa |
-| `/data-security/record-of-processing` | Il registro dei trattamenti del GDPR, una riga per ogni archivio che contiene dati personali. Un archivio che OneUptime conserva per la tua sicurezza ha un oggetto `declared`: la sua finalità e la sua conservazione, e chi può leggerlo |
-| `/data-store/<id>/declared` | Ciò che il registro dice di un archivio che OneUptime conserva per la tua sicurezza: cosa contiene, perché, per quanto tempo e chi può leggerlo |
-| `/data-store/<id>/scan-now` | **Scansiona ora**: campiona subito il contenuto dell'archivio |
-| `/data-store/<id>/check-now` | **Controlla ora**: rilegge la configurazione dell'archivio ed esegue i suoi controlli |
-| `/data-store-finding/<id>/scrub` | **Ripulisci** su un risultato della telemetria |
-| `/data-store-finding/<id>/drop-metric-impact` | Cosa scarterebbe **Scarta questa metrica** per un risultato nel nome di una metrica: quante metriche, e i monitor, le dashboard, gli SLO e le regole di registrazione che le leggono |
-| `/data-store-finding/<id>/drop-metric` | **Scarta questa metrica**: una regola della pipeline delle metriche che scarta per sempre i nuovi punti dati di quelle metriche del servizio. Riceve `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **Spiega con l'IA**: l'analisi di un problema da parte di OneUptime AI, come la scrive **Analizza il problema**. Restituisce l'analisi conservata sul problema quando nulla di ciò su cui si basa è cambiato, altrimenti ne scrive una nuova; `{"force": true}` ne scrive una nuova, come **Analizza di nuovo** |
-| `/data-security-issue/<id>/analysis` | L'analisi conservata sul problema, come puoi leggerla. Non chiede mai nulla a OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | **Correggi con l'IA** su un problema |
-| `/data-store/<id>/response-actions` | Quali azioni di risposta l'archivio può eseguire ora, e perché no |
-| `/data-store/<id>/respond` | Un'azione di risposta sull'archivio, come **Blocca l'accesso pubblico** o **Attiva il controllo delle versioni**, con il problema da cui è stata eseguita |
-| `/data-security-ai-proposal/<id>/approve` | **Approva** su una modifica proposta da OneUptime AI, che la fa con le tue autorizzazioni. Riceve il `expectedPlanFingerprint` della proposta che ti è stata mostrata, e rifiuta una che è cambiata da allora |
-| `/data-security-ai-proposal/<id>/dismiss` | **Ignora la proposta**, con `{"reason": "..."}`, che viene aggiunto alla cronologia del problema |
-| `/data-security-ai-proposal/<id>/undo` | **Annulla** su una modifica fatta da OneUptime AI: viene annullata, e l'archivio viene controllato di nuovo |
-| `/security-case/<id>/exposure-assessment` | La valutazione dell'esposizione di un caso di sicurezza, così come puoi leggerla: ciò che semplice codice ricava dall'archivio a cui si riferisce, e il resoconto di OneUptime AI |
-| `/security-case/<id>/exposure-assessment/assess` | **Valuta questa esposizione**: avvia la valutazione del caso, dell'archivio che `{"dataStoreId": "..."}` indica quando il caso riguarda più di un archivio |
-| `/security-case/<id>/exposure-assessment/draft` | **Redigi con OneUptime AI**: OneUptime AI redige ogni parte che nessuna persona ha modificato. Non viene inviato nulla |
-| `/security-case/<id>/exposure-assessment/edit` | Una parte con le parole di una persona, come `{"part": "regulatorNotice", "markdown": "..."}`, che non viene mai più redatta |
-| `/security-case/<id>/exposure-assessment/people` | Dove vivono le persone a cui si riferiscono i dati, come `{"places": ["EEA", "GB"]}`; una lista vuota ritira la risposta |
-| `/security-case/<id>/exposure-assessment/held-for` | Se la tua organizzazione conserva i dati per un'altra organizzazione, `{"forAnother": true}` o `false`; `null` ritira la risposta |
+| Percorso | Cosa fa | Chi può chiamarla |
+| --- | --- | --- |
+| `/data-security/overview` | I dati della Panoramica: archivi per sensibilità e categoria, problemi aperti per gravità, i problemi più rischiosi e gli ultimi 30 giorni di problemi | Una persona o una chiave API |
+| `/data-security/compliance` | Il punteggio e i requisiti di ogni framework | Una persona o una chiave API |
+| `/data-security/resource-scope` | Gli archivi dati di una risorsa - un cluster Kubernetes, un host Docker o Podman, un database, un servizio o una risorsa cloud - e la risorsa di cui seguono gli interruttori di conformità | Una persona o una chiave API |
+| `/data-security/resource-compliance` | I framework di una risorsa: i loro punteggi per i suoi archivi, e ciò che è disattivato per essa | Una persona o una chiave API |
+| `/data-security/record-of-processing` | Il registro dei trattamenti del GDPR, una riga per ogni archivio che contiene dati personali. Un archivio che OneUptime conserva per la tua sicurezza ha un oggetto `declared`: la sua finalità e la sua conservazione, e chi può leggerlo | Una persona o una chiave API |
+| `/data-store/<id>/declared` | Ciò che il registro dice di un archivio che OneUptime conserva per la tua sicurezza: cosa contiene, perché, per quanto tempo e chi può leggerlo | Una persona o una chiave API |
+| `/data-store/<id>/scan-now` | **Scansiona ora**: campiona subito il contenuto dell'archivio | Una persona o una chiave API |
+| `/data-store/<id>/check-now` | **Controlla ora**: rilegge la configurazione dell'archivio ed esegue i suoi controlli | Una persona o una chiave API |
+| `/data-store-finding/<id>/scrub` | **Ripulisci** su un risultato della telemetria | Una persona |
+| `/data-store-finding/<id>/drop-metric-impact` | Cosa scarterebbe **Scarta questa metrica** per un risultato nel nome di una metrica: quante metriche, e i monitor, le dashboard, gli SLO e le regole di registrazione che le leggono | Una persona o una chiave API |
+| `/data-store-finding/<id>/drop-metric` | **Scarta questa metrica**: una regola della pipeline delle metriche che scarta per sempre i nuovi punti dati di quelle metriche del servizio. Riceve `{"confirmDataLoss": true}` | Una persona |
+| `/data-security-issue/<id>/explain` | **Spiega con l'IA**: l'analisi di un problema da parte di OneUptime AI, come la scrive **Analizza il problema**. Restituisce l'analisi conservata sul problema quando nulla di ciò su cui si basa è cambiato, altrimenti ne scrive una nuova; `{"force": true}` ne scrive una nuova, come **Analizza di nuovo** | Una persona |
+| `/data-security-issue/<id>/analysis` | L'analisi conservata sul problema, come puoi leggerla. Non chiede mai nulla a OneUptime AI | Una persona o una chiave API |
+| `/data-security-issue/<id>/fix-with-ai` | **Correggi con l'IA** su un problema | Una persona |
+| `/data-store/<id>/response-actions` | Quali azioni di risposta l'archivio può eseguire ora, e perché no | Una persona o una chiave API |
+| `/data-store/<id>/respond` | Un'azione di risposta sull'archivio, come **Blocca l'accesso pubblico** o **Attiva il controllo delle versioni**, con il problema da cui è stata eseguita | Una persona |
+| `/data-security-ai-proposal/<id>/approve` | **Approva** su una modifica proposta da OneUptime AI, che la fa con le tue autorizzazioni. Riceve il `expectedPlanFingerprint` della proposta che ti è stata mostrata, e rifiuta una che è cambiata da allora | Una persona |
+| `/data-security-ai-proposal/<id>/dismiss` | **Ignora la proposta**, con `{"reason": "..."}`, che viene aggiunto alla cronologia del problema | Una persona |
+| `/data-security-ai-proposal/<id>/undo` | **Annulla** su una modifica fatta da OneUptime AI: viene annullata, e l'archivio viene controllato di nuovo | Una persona |
+| `/security-case/<id>/exposure-assessment` | La valutazione dell'esposizione di un caso di sicurezza, così come puoi leggerla: ciò che semplice codice ricava dall'archivio a cui si riferisce, e il resoconto di OneUptime AI | Una persona o una chiave API |
+| `/security-case/<id>/exposure-assessment/assess` | **Valuta questa esposizione**: avvia la valutazione del caso, dell'archivio che `{"dataStoreId": "..."}` indica quando il caso riguarda più di un archivio | Una persona |
+| `/security-case/<id>/exposure-assessment/draft` | **Redigi con OneUptime AI**: OneUptime AI redige ogni parte che nessuna persona ha modificato. Non viene inviato nulla | Una persona |
+| `/security-case/<id>/exposure-assessment/edit` | Una parte con le parole di una persona, come `{"part": "regulatorNotice", "markdown": "..."}`, che non viene mai più redatta | Una persona |
+| `/security-case/<id>/exposure-assessment/people` | Dove vivono le persone a cui si riferiscono i dati, come `{"places": ["EEA", "GB"]}`; una lista vuota ritira la risposta | Una persona |
+| `/security-case/<id>/exposure-assessment/held-for` | Se la tua organizzazione conserva i dati per un'altra organizzazione, `{"forAnother": true}` o `false`; `null` ritira la risposta | Una persona |
 
 Il [provider Terraform](/docs/terraform/index) ha una risorsa per ogni tipo di record che crei - archivi dati che aggiungi tu, tipi di dati personalizzati, impostazioni dei controlli, impostazioni di conformità, regole di residenza, regole del proprietario e regole etichette - che prende il nome dal record, come `oneuptime_residency_rule`.
 

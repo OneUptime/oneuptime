@@ -507,17 +507,24 @@ describe("UsersElement with showProjectMembershipStatus", () => {
   test("marks pending invitees and former members when enabled", async () => {
     jest
       .spyOn(ProjectMembershipLoaderInstance, "getMembership")
-      .mockImplementation(async (ask: { userId: string }) => {
-        if (ask.userId.toLowerCase() === USER_INVITED_ID.toLowerCase()) {
-          return ProjectMembershipStatus.Invited;
-        }
+      .mockImplementation(
+        async (ask: {
+          projectId: ObjectID | string | null | undefined;
+          userId: ObjectID | string | null | undefined;
+        }) => {
+          const userId: string = ask.userId?.toString().toLowerCase() || "";
 
-        if (ask.userId.toLowerCase() === USER_FORMER_ID.toLowerCase()) {
-          return ProjectMembershipStatus.NotMember;
-        }
+          if (userId === USER_INVITED_ID.toLowerCase()) {
+            return ProjectMembershipStatus.Invited;
+          }
 
-        return ProjectMembershipStatus.Member;
-      });
+          if (userId === USER_FORMER_ID.toLowerCase()) {
+            return ProjectMembershipStatus.NotMember;
+          }
+
+          return ProjectMembershipStatus.Member;
+        },
+      );
 
     const invited: User = new User(new ObjectID(USER_INVITED_ID));
     invited.name = new Name("Pending Approver");

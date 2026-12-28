@@ -19,7 +19,6 @@ import {
   test,
 } from "@jest/globals";
 import SecurityEvent from "../../../Models/AnalyticsModels/SecurityEvent";
-import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -31,6 +30,7 @@ import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "../../../Types/Monitor/MonitorStepExceptionMonitor";
 import API from "../../../UI/Utils/API/API";
+import RequestOptions from "../../../UI/Utils/API/RequestOptions";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -47,9 +47,10 @@ import ExceptionMonitorStepForm from "../../../../App/FeatureSet/Dashboard/src/C
  *
  *   - The security events above an exception's Overview are those whose
  *     request threw it or an exception merged into it.
- *   - The Exceptions monitor form's preview leaves out the occurrences of an
- *     exception merged into a resolved or archived one, as the monitor's
- *     own count does.
+ *   - The Exceptions monitor form's preview has the server leave out the
+ *     occurrences of an exception merged into a resolved or archived one,
+ *     as the monitor's own count does (#12661): the server's read of what
+ *     the monitor leaves out takes them in, so the form reads none of it.
  *
  * An exception nothing was merged into reads exactly as before. The server
  * is stubbed at the doors these views use.
@@ -63,14 +64,20 @@ const RESOLVED_ID: string = "90000000-0000-4000-8000-00000000000a";
 const ARCHIVED_ID: string = "90000000-0000-4000-8000-00000000000b";
 
 let previewQueries: Array<JSONObject> = [];
+// Where each drawn preview reads its rows, and what it sends beside its query.
+let previewReads: Array<RequestOptions | undefined> = [];
 
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionInstanceTable",
   () => {
     return {
       __esModule: true,
-      default: (props: { query: JSONObject }): ReactElement => {
+      default: (props: {
+        query: JSONObject;
+        fetchRequestOptions?: RequestOptions | undefined;
+      }): ReactElement => {
         previewQueries.push(props.query);
+        previewReads.push(props.fetchRequestOptions);
         return <div data-testid="exceptions-preview" />;
       },
     };
@@ -122,6 +129,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   previewQueries = [];
+  previewReads = [];
   groupRequests = [];
   groupsRefused = false;
   groups = {};
@@ -238,31 +246,19 @@ describe("the security events above an exception's Overview", () => {
 });
 
 describe("the Exceptions monitor form's preview", () => {
-  // The resolved and archived exceptions the preview's status reads find.
-  let resolved: Array<TelemetryException>;
-  let archived: Array<TelemetryException>;
-
-  function exception(id: string, fingerprint: string): TelemetryException {
-    const row: TelemetryException = new TelemetryException();
-    row._id = id;
-    row.fingerprint = fingerprint;
-    return row;
-  }
+  const SERVICE_ID: string = "90000000-0000-4000-8000-0000000000c1";
+  // Every list of the project's records the form reads: exceptions among them.
+  let recordReads: Array<Record<string, unknown>>;
 
   beforeEach(() => {
     jest.useFakeTimers();
-    resolved = [exception(RESOLVED_ID, "fp-resolved")];
-    archived = [exception(ARCHIVED_ID, "fp-archived")];
+    recordReads = [];
 
     jest.spyOn(ModelAPI, "getList").mockImplementation((async (args: {
       query: Record<string, unknown>;
     }) => {
-      const data: Array<TelemetryException> = args.query["isResolved"]
-        ? resolved
-        : args.query["isArchived"]
-          ? archived
-          : [];
-      return { data, count: data.length, skip: 0, limit: 1000 };
+      recordReads.push(args.query);
+      return { data: [], count: 0, skip: 0, limit: 0 };
     }) as never);
   });
 
@@ -290,71 +286,65 @@ describe("the Exceptions monitor form's preview", () => {
     await settle();
   }
 
-  function leftOut(): Array<string> {
-    const fingerprint: JSONObject = previewQueries[previewQueries.length - 1]![
-      "fingerprint"
-    ] as JSONObject;
+  // What the preview drawn last reads, and the settings it sends with it.
+  function lastRead(): { url: string; exceptionMonitor: JSONObject } {
+    const read: RequestOptions | undefined =
+      previewReads[previewReads.length - 1];
 
-    expect(fingerprint["_type"]).toBe("IncludesNone");
-    return fingerprint["value"] as Array<string>;
+    return {
+      url: read?.overrideRequestUrl?.toString() || "",
+      exceptionMonitor: (read?.additionalRequestBody?.["exceptionMonitor"] ||
+        {}) as JSONObject,
+    };
   }
 
-  test("leaves out the exceptions merged into a resolved or archived one, as the monitor's count does", async () => {
+  test("has the server leave out the resolved and archived exceptions, and those merged into them, as the monitor's count does", async () => {
     groups[RESOLVED_ID] = ["fp-resolved", "fp-merged-into-resolved"];
     groups[ARCHIVED_ID] = ["fp-archived", "fp-merged-into-archived"];
 
     await openPreview();
 
-    expect(leftOut().sort()).toEqual(
-      [
-        "fp-archived",
-        "fp-merged-into-archived",
-        "fp-merged-into-resolved",
-        "fp-resolved",
-      ].sort(),
+    // Read from the monitor's preview, which is told what the monitor counts.
+    expect(lastRead().url).toMatch(
+      /\/telemetry\/exceptions\/monitor-preview\/list$/,
     );
-    // One request for the exceptions read, as the viewer.
-    expect(groupRequests).toHaveLength(1);
-    expect(
-      (groupRequests[0]!.data["telemetryExceptionIds"] as Array<string>).sort(),
-    ).toEqual([ARCHIVED_ID, RESOLVED_ID].sort());
-  });
-
-  test("nothing merged into them: it leaves out what it did before", async () => {
-    groups[RESOLVED_ID] = ["fp-resolved"];
-    groups[ARCHIVED_ID] = ["fp-archived"];
-
-    await openPreview();
-
-    expect(leftOut()).toEqual(["fp-resolved", "fp-archived"]);
-  });
-
-  test("when what was merged cannot be read, the resolved and archived ones are still left out", async () => {
-    groups[RESOLVED_ID] = ["fp-resolved", "fp-merged-into-resolved"];
-    groupsRefused = true;
-
-    await openPreview();
-
-    expect(leftOut()).toEqual(["fp-resolved", "fp-archived"]);
-  });
-
-  test("a monitor that counts resolved and archived exceptions leaves nothing out, and asks for nothing", async () => {
-    groups[RESOLVED_ID] = ["fp-resolved", "fp-merged-into-resolved"];
-
-    await openPreview({ includeResolved: true, includeArchived: true });
-
-    expect(
-      previewQueries[previewQueries.length - 1]!["fingerprint"],
-    ).toBeUndefined();
+    expect(lastRead().exceptionMonitor).toMatchObject({
+      includeResolved: false,
+      includeArchived: false,
+    });
+    // No fingerprint is sent, and the form reads none: not one exception, nor what was merged.
+    expect(previewQueries[previewQueries.length - 1]).not.toHaveProperty(
+      "fingerprint",
+    );
+    expect(recordReads).toEqual([]);
     expect(groupRequests).toHaveLength(0);
   });
 
-  test("an archived exception's merged ones are left out when only archived ones are", async () => {
-    groups[RESOLVED_ID] = ["fp-resolved", "fp-merged-into-resolved"];
-    groups[ARCHIVED_ID] = ["fp-archived", "fp-merged-into-archived"];
+  test("a monitor that counts resolved and archived exceptions tells the server so", async () => {
+    await openPreview({ includeResolved: true, includeArchived: true });
 
-    await openPreview({ includeResolved: true });
+    expect(lastRead().exceptionMonitor).toMatchObject({
+      includeResolved: true,
+      includeArchived: true,
+    });
+    expect(previewQueries[previewQueries.length - 1]).not.toHaveProperty(
+      "fingerprint",
+    );
+    expect(recordReads).toEqual([]);
+  });
 
-    expect(leftOut()).toEqual(["fp-archived", "fp-merged-into-archived"]);
+  test("the services it watches are sent too: the server leaves out what is resolved of theirs", async () => {
+    await openPreview({
+      telemetryServiceIds: [new ObjectID(SERVICE_ID)],
+      includeResolved: true,
+    });
+
+    expect(
+      JSON.stringify(lastRead().exceptionMonitor["telemetryServiceIds"]),
+    ).toContain(SERVICE_ID);
+    expect(lastRead().exceptionMonitor).toMatchObject({
+      includeResolved: true,
+      includeArchived: false,
+    });
   });
 });

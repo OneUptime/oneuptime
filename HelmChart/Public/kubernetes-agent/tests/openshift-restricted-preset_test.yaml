@@ -166,6 +166,9 @@ tests:
 
   - it: reads the kubelet and cAdvisor over the network
     template: templates/configmap-daemonset.yaml
+    # cAdvisor is off by default (#12452): turned on, it needs no hostPath.
+    set:
+      cadvisor.enabled: true
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
@@ -371,7 +374,7 @@ tests:
           pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/openshift$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        - k8s_attributes$'
+          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes$'
 
   - it: names a pod's DeploymentConfig on both collectors, as the openshift preset does
     asserts:

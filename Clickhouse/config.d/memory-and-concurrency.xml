@@ -9,6 +9,15 @@
   - max_server_memory_usage_to_ram_ratio: cap server memory at 80% of available
     RAM so ClickHouse leaves 20% headroom for OS page cache and avoids sudden
     OOM kills under heavy aggregations.
+  - max_server_memory_usage: a cap in bytes beside the ratio; ClickHouse keeps
+    to the smaller of the two, and 0 (the default) leaves the ratio alone.
+    The ratio is of the container's memory limit, or of the whole server's
+    memory when the container has none, as in the stock docker-compose.yml,
+    where ClickHouse shares the server with six other services. So on a
+    server with less than 16 GB, npm start sets a cap of a third of the
+    memory (CLICKHOUSE_MAX_SERVER_MEMORY_USAGE in config.env,
+    Scripts/Install/MemoryBudget.js), which still yields to a smaller
+    container limit's ratio, such as docker-compose.low-ram.yml's (#12131).
   - uncompressed_cache_size: disable the 8 GiB default uncompressed cache
     (pointless for LZ4-compressed telemetry data and wastes gigabytes of RAM).
   - mark_cache_size / index_mark_cache_size: cap metadata caches at 512 MiB /
@@ -21,6 +30,7 @@
 -->
 <clickhouse>
     <max_concurrent_queries from_env="CLICKHOUSE_MAX_CONCURRENT_QUERIES" replace="1">10000</max_concurrent_queries>
+    <max_server_memory_usage from_env="CLICKHOUSE_MAX_SERVER_MEMORY_USAGE" replace="1">0</max_server_memory_usage>
     <max_server_memory_usage_to_ram_ratio from_env="CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO" replace="1">0.8</max_server_memory_usage_to_ram_ratio>
     <uncompressed_cache_size>0</uncompressed_cache_size>
     <mark_cache_size from_env="CLICKHOUSE_MARK_CACHE_SIZE" replace="1">536870912</mark_cache_size>

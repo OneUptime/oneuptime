@@ -8,11 +8,14 @@ package config
 // spec.forProvider says. Three kinds of field must not be treated so
 // (#9985):
 //
-//   - A field OneUptime alone writes - when a telemetry monitor was last
-//     evaluated, how many nodes a cluster's agent counted - is read only in
-//     the Terraform provider (TableColumnMetadata.serverOwned "always"), so
-//     its kind has it in status.atProvider alone: nothing to copy, nothing
-//     to put back.
+//   - A field OneUptime alone writes - the version a cluster's agent runs -
+//     is read only in the Terraform provider (TableColumnMetadata.serverOwned
+//     "always"), so its kind has it in status.atProvider alone: nothing to
+//     copy, nothing to put back. One OneUptime also rewrites as the record
+//     runs - when a telemetry monitor was last evaluated, how many nodes a
+//     cluster's agent counted - is no field of the kind at all since #12475
+//     (TableColumnMetadata.volatile), as the Terraform resource leaves it
+//     out.
 //   - A field a manifest may give to create the record, which OneUptime
 //     moves on from there - a monitor's current status - is never copied
 //     ("after-create": lateInitialization below), and the Terraform
@@ -31,6 +34,10 @@ package config
 // time OneUptime resolved it. Written in the manifest, such a field is sent
 // when the manifest's value changes, not each time OneUptime moves the
 // record's (lastapplied.go, and the Terraform provider's shared.go).
+//
+// And a fifth (#18787): a yes that is asked for - a domain is verified
+// ("once-true") - is never copied. A manifest that says true asks for it, and
+// one that says false, or nothing, leaves what the record has.
 
 import (
 	"sort"
@@ -48,11 +55,13 @@ const (
 	ServerOwnedAfterCreate = "after-create"
 	// ServerOwnedShared is a field people set and OneUptime changes too.
 	ServerOwnedShared = "shared"
+	// ServerOwnedOnceTrue is a yes a manifest may ask for, which stays.
+	ServerOwnedOnceTrue = "once-true"
 )
 
 // ServerOwned returns the fields of a resource OneUptime keeps, or changes
 // too, once its record exists, and how: ServerOwnedAlways,
-// ServerOwnedAfterCreate or ServerOwnedShared.
+// ServerOwnedAfterCreate, ServerOwnedShared or ServerOwnedOnceTrue.
 func ServerOwned(terraformName string) map[string]string {
 	fields := map[string]string{}
 	for field, kind := range generatedServerOwned[terraformName] {
@@ -83,7 +92,7 @@ func settableFields(r *ujconfig.Resource) []string {
 func lateInitialization(r *ujconfig.Resource) {
 	neverCopied := map[string]bool{}
 	for field, kind := range ServerOwned(r.Name) {
-		if kind == ServerOwnedAfterCreate || kind == ServerOwnedShared {
+		if kind != ServerOwnedAlways {
 			neverCopied[field] = true
 		}
 	}

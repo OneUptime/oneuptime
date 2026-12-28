@@ -88,6 +88,15 @@ En hændelse, en advarsel eller en episode, der oprettes allerede bekræftet ell
 
 Et niveau, der ikke har nogen at tilkalde, når det nås, springes straks over: næste niveau tilkaldes med det samme uden at vente. Det er et niveau uden modtagere, og et niveau, hvis modtagere ikke giver nogen at tilkalde i det øjeblik: et team uden medlemmer, en vagtplan, hvor ingen har vagt, eller folk, der er fraværende uden nogen til at dække, har forladt projektet eller slet ikke kan nås. Har intet niveau nogen at tilkalde, stopper politikken straks og gentages ikke.
 
+Et niveau, hvor ingen af tilkaldene blev leveret, springes også straks over. Når operatøren, push-tjenesten eller mailtjenesten melder, at hvert tilkald, et niveau sendte, fejlede (en SMS, der ikke blev leveret, et opkald, der fejlede, en push-notifikation, telefonen aldrig fik, en e-mail, der blev afvist), og de personer, det tilkaldte, ikke har mere at sende, tilkaldes næste niveau med det samme uden at vente niveauets ventetid ud. Hændelsens eller advarslens feed siger det. Niveauet venter som før, når et af dets tilkald stadig kan nå nogen:
+
+- et tilkald, der ikke er meldt endnu eller stadig er ved at blive sendt;
+- en e-mail, mailserveren tog imod, medmindre serverens egen mailtjeneste melder, at den blev afvist, hvilket den gør, når den er sat op til det: se [Læs afvisninger og spamklager](/docs/emails/email-providers#læs-afvisninger-og-spamklager). Der kommer aldrig melding om en e-mail, der er sendt gennem et projekts egen SMTP-server, så den tæller som leveret;
+- et opkald, der ringede, men ikke blev besvaret: det nåede telefonen;
+- en person, hvis regler stadig har noget at sende, f.eks. et opkald efter 5 minutter eller en notifikation, der gentages, indtil den bliver bekræftet.
+
+En besked, der ikke kan sendes, fordi udbyderen ikke svarer, tæller også som fejlet: politikken går videre, og OneUptime bliver ved med at forsøge at sende den, indtil tilkaldet er besvaret, dog højst i et døgn. Politikkens sidste niveau venter altid sin ventetid ud, før politikken starter forfra eller stopper, så en telefon, der er slukket, ikke tilkaldes igen inden for et minut. Tilkaldene stopper som sædvanlig, så snart hændelsen eller advarslen er bekræftet eller løst.
+
 For at gentage en politik skal du klikke på **Rediger** på kortet **Gentagelsespolitik**, vælge **Start forfra fra Level 1** og angive **Hvor mange gange mere?**.
 
 ### Eskaleringsoversigten
@@ -171,7 +180,7 @@ Et tilkald, der ikke sendes, siger hvorfor i personens **Vagtlogs** (Brugerindst
 
 Projektejerne får én e-mail om det, indtil saldoen er fyldt op, eller kanalen er slået til igen.
 
-Et tilkald, der ikke kunne nå OneUptimes notifikationstjeneste, siger `Could not reach the Notification service to send this (ECONNREFUSED).`, med netværksfejlens kode i parentesen. Et tilkald, hvis afsendelse aldrig blev færdig, for eksempel fordi en server genstartede under afsendelsen, siger `Sending did not finish within 15 minutes, so this notification may not have been sent.` Bliver afsendelsen alligevel færdig, erstatter resultatet den besked.
+Et tilkald, hvis afsendelse aldrig blev færdig, for eksempel fordi en server genstartede under afsendelsen, siger `Sending did not finish within 15 minutes, so this notification may not have been sent.` Bliver afsendelsen alligevel færdig, erstatter resultatet den besked.
 
 På OneUptime Cloud betales hver SMS, hvert opkald, hver WhatsApp- og Telegram-besked af projektets saldo på **Projektindstillinger > Notifikationer > Notifikationskanaler**: den præcise pris trækkes fra saldoen, når udbyderen tager imod beskeden, uanset hvor mange beskeder der går ud på én gang.
 
@@ -263,7 +272,7 @@ Hver regels kort har **Rediger regel** og en **⋯**-menu med de andre handlinge
 
 Eskaleringsregler er ressourcen `/api/on-call-duty-policy-escalation-rule`; de personer, teams og vagtplaner, en regel tilkalder, er ressourcerne `/api/on-call-duty-policy-escalation-rule-user`, `-team` og `-schedule`.
 
-- En regel, der oprettes uden `name`, opkaldes efter sit niveau, ligesom i dashboardet: **Level 3** for en regel, der bliver det tredje niveau i sin politik. Terraforms ressource for eskaleringsregler kræver stadig et navn.
+- En regel, der oprettes uden `name`, opkaldes efter sit niveau, ligesom i dashboardet: **Level 3** for en regel, der bliver det tredje niveau i sin politik.
 - `escalateAfterInMinutes` har ingen standardværdi uden for dashboardet. En regel, der oprettes uden den, venter ikke: næste niveau tilkaldes, så snart dette har kørt. Angiv den eksplicit — 30 er det, dashboardet foreslår.
 - En regel, der oprettes med `onCallSchedules`, `teams` eller `users` (lister med id'er) i sine `miscDataProps`, får de modtagere; det er sådan, dashboardets vælger **Underret** sender dem. En regel, der oprettes uden dem, tilkalder ingen, før du tilføjer modtagere via ressourcerne ovenfor.
 - En regel, der oprettes med `nextInRotationSchedules` (en liste med vagtplan-id'er) i sine `miscDataProps`, tilkalder den næste person i rotationen for hver af de vagtplaner. På ressourcen `-schedule` gør en række med `pageNextInRotation` sat til `true` det samme; værdien sættes, når rækken oprettes.

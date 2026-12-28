@@ -139,7 +139,7 @@ Den mest presise kostnaden per tur, med personen på, er loggposten `codex.turn_
 
 `log_user_prompt` og `log_agent_responses` er `false` som standard: la dem være av. Hendelsen `codex.user_prompt` kommer fortsatt inn, med prompten erstattet av `[REDACTED]`, så du beholder turen, tokens og kostnaden uten promptteksten. Personen (`user.email`, `user.account_id`) står på loggpostene uansett hva disse bryterne sier.
 
-Hvis du slår på innhold for en undersøkelse, maskerer eller dropper traces' **Scrub-regler** og **Drop-filtre** under **Spor → Innstillinger** det før det lagres.
+Hvis du slår på innhold for en undersøkelse, sender Codex det i loggposter, så det er loggenes **Scrub-regler** og **Drop-filtre** under **Logger → Innstillinger** som maskerer eller dropper det før det lagres. Reglene for traces rører ikke logger: se [Rens sensitive data](/docs/telemetry/drop-filters-and-scrub-rules#rens-sensitive-data).
 
 ## Bruke OpenAI-API-et i stedet for Codex
 

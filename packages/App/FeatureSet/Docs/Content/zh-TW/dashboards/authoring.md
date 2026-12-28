@@ -37,13 +37,13 @@
 
 | 類別 | 範本 |
 | --- | --- |
-| 監控與 APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 監控與 APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件應變 | Incident Dashboard, Alert Dashboard |
-| 基礎設施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| 基礎設施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **推薦** 包含 Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard 和 Metrics Dashboard。範本只是起點，而不是連動：儀表板建立後，你可以隨意修改。之後範本不會再更新它。
 
-每個基礎設施範本都會透過其變數的 [資源類型](/docs/dashboards/variables#telemetry-attribute) 只顯示自己那一類資源：在沒有 swarm 的專案中，Docker Swarm Dashboard 會保持空白並說明這一點，而不是顯示其他所有內容的容器和日誌。
+每個基礎設施範本都會透過其變數的 [資源類型](/docs/dashboards/variables#telemetry-attribute) 只顯示自己那一類資源：在沒有 swarm 的專案中，Docker Swarm Dashboard 會保持空白並說明這一點，而不是顯示其他所有內容的容器和日誌。例外是 Active Directory Dashboard 上的帳戶、群組和原則變更清單：它會顯示整個專案的安全性事件。
 
 ## 編輯與儲存
 
@@ -108,7 +108,7 @@ flowchart TB
 
 事件、警示、監測器和資源的清單顯示的是目前狀態，與時間範圍無關。
 
-時間範圍旁邊的自動重新整理選單會每 5 秒、10 秒、30 秒、1 分鐘、5 分鐘或 15 分鐘重新讀取每個小工具，並顯示距離下一次重新整理的倒數計時。調查問題時請把它關閉，讓畫面保持靜止。儀表板會以其預設自動重新整理開啟：除非編輯者另行設定，否則為關閉。
+時間範圍旁邊的自動重新整理選單會每 5 秒、10 秒、30 秒、1 分鐘、5 分鐘或 15 分鐘重新讀取每個小工具，並顯示距離下一次重新整理的倒數計時。捲動到視野之外的小工具，會在你捲動回來時重新讀取。如果到下一次重新整理時，上一次重新整理的讀取還沒有全部傳回（例如伺服器較慢時），儀表板會跳過這次重新整理，而不是把所有內容再要求一次。調查問題時請把它關閉，讓畫面保持靜止。儀表板會以其預設自動重新整理開啟：除非編輯者另行設定，否則為關閉。
 
 只要儀表板有一個小工具，時間範圍選擇器、變數和自動重新整理就會出現。
 

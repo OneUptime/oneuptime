@@ -94,6 +94,8 @@ Abra **Produtos → Eventos de segurança → IA → Configurações** e ligue *
 
 Os projetos novos começam com a opção ligada; um projeto criado antes a mantém desligada até que alguém a ligue. Um caso aberto à mão, e o caso do ataque de teste de **Enviar um ataque de teste**, são classificados quando alguém clica em **Classificar com IA**.
 
+Uma classificação que não pode começar quando o caso abre, porque o banco de dados não responde ou o servidor reinicia, começa em até cerca de 40 minutos. Se ainda assim não puder, a **Linha do tempo** do caso diz isso, e **Classificar com IA** a inicia.
+
 ## Trabalhar um caso de ponta a ponta
 
 Na mesma página, ligue **Trabalhar os casos de ponta a ponta**: a partir daí, o OneUptime AI assume cada caso que a classificação dele lê como Provavelmente malicioso e trabalha nele, dentro do que você permite em **O que o OneUptime AI pode fazer em um caso**. Os projetos novos começam com a opção ligada; um projeto criado antes a mantém desligada até que alguém a ligue. Proprietário do projeto e Administrador do projeto podem alterá-la.
@@ -157,7 +159,7 @@ Em **O que o OneUptime AI pode fazer em um caso**, em **Produtos → Eventos de 
 
 As configurações valem enquanto **Trabalhar os casos de ponta a ponta** está ligado, e o cartão avisa isso enquanto ele está desligado. Proprietário do projeto e Administrador do projeto podem alterá-las.
 
-Colocar **Bloquear endereços**, **Conter contas** ou **Conter hosts** em **Por conta própria** exige a autoridade de um Administrador de segurança, que Proprietários do projeto e Administradores do projeto também têm, e o OneUptime guarda quem fez isso e quando, como faz para uma etapa de playbook cuja aprovação está desativada. **Bloquear endereços** pergunta antes: **Confirmar e ativar** é a confirmação de um Administrador de segurança, e a linha passa então a dizer quando ela foi dada. Até que um Administrador de segurança confirme, o OneUptime AI pergunta antes de bloquear.
+O OneUptime guarda quem colocou **Bloquear endereços**, **Conter contas** ou **Conter hosts** em **Por conta própria** e quando, como faz para uma etapa de playbook cuja aprovação está desativada. **Bloquear endereços** pergunta antes: o Proprietário do projeto ou o Administrador do projeto que o altera escolhe **Confirmar e ativar**, e a linha passa então a dizer quando isso foi confirmado. Até que um deles confirme, o OneUptime AI pergunta antes de bloquear.
 
 Não importa o que as linhas digam, o OneUptime AI:
 
@@ -182,7 +184,9 @@ O OneUptime AI nunca se retira em silêncio. Ele entrega o caso às pessoas, diz
 - uma etapa que ele realizou não se sustenta, uma etapa que ele iniciou não terminou, ou uma pessoa recusou ou desfez uma etapa que ele realizou;
 - ele não consegue determinar o que fazer em seguida, ou tudo o que resta no caso cabe a uma pessoa.
 
-As pessoas no caso ficam sabendo na hora, ou, quando ninguém está no caso, as pessoas avisadas sobre os casos na prioridade dele: **O OneUptime AI entregou um caso de segurança às pessoas**, em **Configurações do usuário → Configurações de notificação**. Uma regra de notificação do espaço de trabalho para casos de segurança publica o aviso no canal do Slack ou do Microsoft Teams dela, em **Entregue às pessoas pelo OneUptime AI**. **Assumir** passa o caso adiante sem avisar ninguém, já que a pessoa que clicou fica com ele.
+As pessoas no caso ficam sabendo na hora, ou, quando ninguém está no caso ou nenhuma dessas pessoas pode vê-lo, as pessoas avisadas sobre os casos na prioridade dele: **O OneUptime AI entregou um caso de segurança às pessoas**, em **Configurações do usuário → Configurações de notificação**. Uma regra de notificação do espaço de trabalho para casos de segurança publica o aviso no canal do Slack ou do Microsoft Teams dela, em **Entregue às pessoas pelo OneUptime AI**. **Assumir** passa o caso adiante sem avisar ninguém, já que a pessoa que clicou fica com ele.
+
+Se o OneUptime AI não conseguir assumir um caso depois da classificação, porque o banco de dados fica muito tempo sem responder, a **Linha do tempo** do caso também diz isso: veja você mesmo o caso, ou inicie-o com **Responder com IA**.
 
 **Responder com IA** pede ao OneUptime AI que trabalhe no caso de novo, a partir de onde o caso está.
 
@@ -220,7 +224,7 @@ Um caso nunca é retido, e as pessoas são alertadas como de costume, quando:
 
 A linha do tempo do caso diz por que ele não foi retido, exceto para um caso na prioridade que você escolheu ou acima dela, um caso que uma pessoa abriu e o caso do ataque de teste. Os avisos de uma meta de resposta nunca são retidos.
 
-Bloquear endereços e conter contas e hosts perguntam antes até que você os coloque em **Por conta própria** em **O que o OneUptime AI pode fazer em um caso**, e um caso chega às pessoas assim que o OneUptime AI pergunta. Com **Bloquear endereços** em **Por conta própria**, confirmado por um Administrador de segurança, ele pode conter um scanner sem alertar ninguém.
+Bloquear endereços e conter contas e hosts perguntam antes até que você os coloque em **Por conta própria** em **O que o OneUptime AI pode fazer em um caso**, e um caso chega às pessoas assim que o OneUptime AI pergunta. Com **Bloquear endereços** em **Por conta própria**, confirmado por um Proprietário do projeto ou Administrador do projeto, ele pode conter um scanner sem alertar ninguém.
 
 ### O e-mail semanal
 
@@ -275,7 +279,7 @@ Verifique se **Trabalhar os casos de ponta a ponta** está ligado em **Produtos 
 :::
 
 :::details Ele pergunta antes de bloquear, embora Bloquear endereços esteja em Por conta própria
-**Por conta própria** para **Bloquear endereços** vale assim que um Administrador de segurança confirma: a linha diz quando, ou que ninguém confirmou ainda. Um endereço protegido, ou um dos seus, nunca é bloqueado: o OneUptime AI entrega o caso às pessoas. Enquanto nada aplica sua lista de bloqueio, ele deixa a etapa para uma pessoa.
+**Por conta própria** para **Bloquear endereços** vale assim que um Proprietário do projeto ou Administrador do projeto confirma: a linha diz quando, ou que ninguém confirmou ainda. Um endereço protegido, ou um dos seus, nunca é bloqueado: o OneUptime AI entrega o caso às pessoas. Enquanto nada aplica sua lista de bloqueio, ele deixa a etapa para uma pessoa.
 :::
 
 :::details O cartão diz que o projeto ficou sem créditos de IA, ou que atingiu o limite diário de IA

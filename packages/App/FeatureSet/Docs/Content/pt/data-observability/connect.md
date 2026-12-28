@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-A string de conexão: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. O OneUptime lê `pg_class`, `pg_stat_user_tables` e `pg_attribute`: uma tabela mudou quando os contadores de inserção, atualização ou exclusão dela se moveram, e foi lida quando os contadores de varredura se moveram.
+Requer PostgreSQL 10 ou posterior. A string de conexão: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. O OneUptime lê `pg_class`, `pg_stat_user_tables` e `pg_attribute`: uma tabela mudou quando os contadores de inserção, atualização ou exclusão dela se moveram, e foi lida quando os contadores de varredura se moveram.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` permite que o OneUptime veja escritas e leituras entre uma coleta e outra; sem ele, `information_schema.TABLES` ainda diz quando cada tabela mudou pela última vez. Informe um banco de dados para acompanhar somente ele, ou deixe-o de fora (e conceda permissões em `*.*` em vez de `orders.*`) para acompanhar todos os bancos de dados que o login pode ler, exceto os do próprio servidor.
+Requer MySQL 5.7 ou posterior, ou MariaDB 10.1 ou posterior. `performance_schema` permite que o OneUptime veja escritas e leituras entre uma coleta e outra; sem ele, `information_schema.TABLES` ainda diz quando cada tabela mudou pela última vez. Informe um banco de dados para acompanhar somente ele, ou deixe-o de fora (e conceda permissões em `*.*` em vez de `orders.*`) para acompanhar todos os bancos de dados que o login pode ler, exceto os do próprio servidor.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-O Oracle é lido pelo próprio protocolo, sem instalar um cliente Oracle: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. O usuário vê as tabelas que pode ler: conceda `READ` em cada tabela a monitorar, o que permite consultá-las sem nunca bloqueá-las ou alterá-las. `SELECT_CATALOG_ROLE` permite ao OneUptime ler o tamanho de cada tabela, e `ALL_TAB_MODIFICATIONS` dá os inserts, updates e deletes de cada tabela desde as últimas estatísticas, e quando ela mudou pela última vez.
+Requer Oracle Database 12.1 ou posterior. O Oracle é lido pelo próprio protocolo, sem instalar um cliente Oracle: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. O usuário vê as tabelas que pode ler: conceda `READ` em cada tabela a monitorar, o que permite consultá-las sem nunca bloqueá-las ou alterá-las. `SELECT_CATALOG_ROLE` permite ao OneUptime ler o tamanho de cada tabela, e `ALL_TAB_MODIFICATIONS` dá os inserts, updates e deletes de cada tabela desde as últimas estatísticas, e quando ela mudou pela última vez.
 @tab Amazon Athena
 Um banco de dados do Glue é um banco de dados. Suas tabelas e views, suas colunas e estatísticas, e o último commit de cada tabela Iceberg vêm da API do Glue Data Catalog, que não lê dados e não custa nada. As verificações são executadas como consultas do Athena no workgroup que você indicar. Conecte-se com as chaves de um usuário ou função do IAM que possa chamar `glue:GetDatabase` e `glue:GetTables` e, para as verificações, executar consultas do Athena no workgroup com acesso de leitura aos dados das tabelas:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-O MongoDB é lido pelo próprio driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, ou `mongodb://` com os hosts de um replica set. Um banco de dados no caminho é o único monitorado; sem ele, cada banco que o usuário pode ler é monitorado, e `{ role: "read", db: "orders" }` no lugar de `readAnyDatabase` o limita a um. Os documentos, o tamanho e as escritas de cada coleção vêm de `$collStats`, e quando ela recebeu o último documento, do seu `_id` mais recente. Seus campos vêm do esquema JSON do validador ou, senão, dos nomes e tipos dos campos dos seus 100 documentos mais recentes, calculados no banco para que nenhum valor saia dele. Os documentos são lidos em um secundário quando há um, e uma verificação personalizada é um pipeline de agregação, em JSON.
+Requer MongoDB 4.4 ou posterior. O MongoDB é lido pelo próprio driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, ou `mongodb://` com os hosts de um replica set. Um banco de dados no caminho é o único monitorado; sem ele, cada banco que o usuário pode ler é monitorado, e `{ role: "read", db: "orders" }` no lugar de `readAnyDatabase` o limita a um. Os documentos, o tamanho e as escritas de cada coleção vêm de `$collStats`, e quando ela recebeu o último documento, do seu `_id` mais recente. Seus campos vêm do esquema JSON do validador ou, senão, dos nomes e tipos dos campos dos seus 100 documentos mais recentes, calculados no banco para que nenhum valor saia dele. Os documentos são lidos em um secundário quando há um, e uma verificação personalizada é um pipeline de agregação, em JSON.
 @tab Microsoft Dataverse
 O OneUptime se conecta ao ambiente como um aplicativo. Registre um no Microsoft Entra ID e dê a ele um segredo do cliente. Depois, adicione-o ao ambiente como usuário de aplicativo: no Power Platform admin center, abra o ambiente e depois **Settings** > **Users + permissions** > **Application users** > **New app user**. Dê a ele uma função de segurança que possa ler as tabelas que você observa.
 
@@ -161,6 +161,20 @@ A cada cinco minutos, a Web API dá a definição de cada tabela, as linhas dela
 As verificações rodam como SQL somente leitura no endpoint TDS do ambiente, na porta 1433 ou 5558, conectadas como o mesmo aplicativo. O endpoint fica ativado, a menos que um administrador o tenha desativado. Onde o controle de acesso no nível do usuário estiver ativado para ele, a função do aplicativo precisa do privilégio **Allow user to access TDS endpoint**. O SQL dele não tem expressões regulares, nem `WITH`, nem amostra, então uma verificação ali lê todas as linhas.
 :::
 
+## TLS para PostgreSQL, Redshift e MySQL
+
+A string de conexão diz se o OneUptime usa TLS e o que ele verifica. Sempre que uma string do PostgreSQL ou do Redshift pede TLS, o OneUptime verifica o certificado e o host que ele nomeia; por isso `sslmode=require` é tão rigoroso quanto `sslmode=verify-full`, diferente do que acontece no `psql`.
+
+| PostgreSQL e Redshift | MySQL e MariaDB | O que faz |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` ou `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Conecta com TLS, e só a um banco de dados cujo certificado é confiável e nomeia o host da string de conexão. |
+| | `ssl-mode=VERIFY_CA` com `ssl-ca` | Conecta com TLS, e só a um banco de dados cujo certificado foi assinado pela autoridade em `ssl-ca`, seja qual for o host que ele nomeia. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Conecta com TLS e aceita qualquer certificado. Alguém entre o OneUptime e o banco de dados poderia ler a senha e os dados, então use isto só em uma rede em que você confia. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Conecta sem TLS. |
+| Nenhum destes | Nenhum destes | Usa TLS onde o banco de dados o oferece, com qualquer certificado, e conecta sem TLS nos demais casos. |
+
+Um certificado é confiável quando uma autoridade certificadora pública o assinou. Para um assinado pela sua própria autoridade, conecte por meio de uma sonda e informe o arquivo que contém o certificado da autoridade, pelo caminho dele na sonda: adicione `sslrootcert=/path/to/ca.pem` a uma string do PostgreSQL ou do Redshift, ou `ssl-ca=/path/to/ca.pem` a uma do MySQL. Se você mesmo opera o OneUptime, pode em vez disso [confiar na sua própria autoridade certificadora](/docs/self-hosted/private-network-access#confiar-na-sua-própria-autoridade-certificadora) para todas as conexões de uma vez.
+
 ## O que é lido, e com que frequência
 
 | O quê | Quando |
@@ -177,7 +191,7 @@ Cada banco de dados tem uma página **Configurações**: escolha **Configuraçõ
 
 - **Editar detalhes** o renomeia. A Segurança de dados mostra o mesmo nome.
 - **Alterar conexão** dá a ele um novo login, outra sonda ou um Database Agent. Uma string de conexão salva nunca mais é exibida: deixe o campo vazio para mantê-la. Passar um banco de dados para um Database Agent exclui a string de conexão salva dele, a menos que a Segurança de dados amostre o conteúdo do banco de dados com ela.
-- **Parar de monitorar**, na **Visão geral** dele, deixa de lê-lo por um tempo e mantém as tabelas e o histórico delas. **Monitorar novamente** recomeça.
+- **Parar de monitorar**, na **Visão geral** dele, deixa de lê-lo por um tempo e mantém as tabelas e o histórico delas. **Monitorar novamente** recomeça. Até ser lido de novo, as tabelas dele mostram **Não monitorada** no lugar da atualidade delas: nenhuma é dada como atrasada, e um produto de dados é julgado pelas suas outras tabelas.
 - **Remover da Observabilidade de dados** deixa de lê-lo e esquece as tabelas dele, as verificações delas e o histórico delas. A Segurança de dados mantém o banco de dados, a conexão dele e o que as varreduras encontraram, e ele volta a ser oferecido em **Bancos de dados que você pode conectar**.
 - **Excluir banco de dados** o exclui do OneUptime, com o que a Observabilidade de dados e a Segurança de dados guardam dele. A confirmação lista antes o que será excluído.
 

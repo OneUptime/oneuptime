@@ -97,11 +97,11 @@ Une grande trace charge 500 spans à la fois. Cliquez sur le bouton en bas de la
 
 Le graphique au-dessus de la liste trace le nombre de spans dans le temps, réparti par statut. Choisissez une autre mesure dans l'en-tête du graphique pour tracer à la place leur temps de réponse moyen, médian (P50) ou P95.
 
-Pour aller plus loin, passez la liste de **Spans** à **Analytique**. Choisissez une série temporelle, un classement ou un tableau ; mesurez des nombres de requêtes, des nombres d'erreurs ou des temps de réponse (moyenne, P50, P90, P95, P99, minimum ou maximum) ; et regroupez par nom de span, service, statut, type de span ou n'importe quel attribut, puis par un second champ. Un classement ou un tableau montre les 5 à 100 premiers groupes.
+Pour aller plus loin, passez la liste de **Spans** à **Analytique**. Choisissez une série temporelle, un classement ou un tableau ; mesurez des nombres de requêtes, des nombres d'erreurs ou des temps de réponse (moyenne, P50, P90, P95, P99, minimum ou maximum) ; et regroupez par nom de span, service, statut, type de span ou n'importe quel attribut. Dans une série temporelle ou un tableau, vous pouvez aussi regrouper par un second champ. Un classement ou un tableau montre les 5 à 100 premiers groupes.
 
 ## Suivre, enregistrer et partager
 
-- Cliquez sur **En pause** au-dessus de la liste pour activer les mises à jour en direct. Le bouton affiche alors **En direct**, et la liste cherche de nouveaux spans toutes les 10 secondes. Cliquez de nouveau pour mettre en pause.
+- Cliquez sur **En direct** au-dessus de la liste pour activer les mises à jour en direct. La liste cherche de nouveaux spans toutes les 10 secondes, se met automatiquement en pause (en affichant **En pause**) pendant que vous inspectez un span ou faites défiler la liste, et s'arrête lorsque vous cliquez de nouveau sur le bouton.
 - **Vues enregistrées** garde une recherche, ses filtres et la plage de temps sous un nom, pour tout le projet. Les vues enregistrées fonctionnent comme dans l'[Explorateur de journaux](/docs/telemetry/logs-explorer#enregistrer-une-vue).
 - Les boutons **Journaux** et **Métriques** ouvrent ces explorateurs sur la même fenêtre de temps, avec autant de votre filtrage qu'ils peuvent en utiliser. Pointez un bouton pour voir ce qu'il ne peut pas reprendre.
 
@@ -113,11 +113,11 @@ L'onglet **Analyses** résume les requêtes d'une plage de temps :
 - un tableau de santé de vos services, trié par taux d'erreur, pour que les services qui demandent de l'attention viennent en premier ;
 - les requêtes en échec les plus récentes, et les plus lentes.
 
-Limitez-le à certains services avec la liste déroulante à côté du sélecteur de temps.
+Limitez-le à certains services avec la liste déroulante à côté du sélecteur de temps. Quand une plage de temps contient trop de données pour les compter en une fois, l'onglet en décrit la partie la plus récente et indique depuis quand.
 
 ## Trouver et corriger les opérations lentes ou en échec avec l'IA
 
-Chaque heure, OneUptime parcourt les traces de la dernière heure de chaque service à la recherche d'opérations lentes, qui échouent ou dont les traces ne disent pas pourquoi, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour la corriger. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
+Chaque heure, OneUptime parcourt les traces de la dernière heure de chaque service à la recherche d'opérations lentes, qui échouent ou dont les traces ne disent pas pourquoi, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune de celles qui durent et ouvre une pull request pour la corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
 Une opération, ce sont les spans d'un même nom dans un service, comme `GET /orders`. OneUptime lit un service dès qu'il a envoyé au moins 100 spans dans la dernière heure, et enregistre trois sortes de constats :
 
@@ -127,17 +127,19 @@ Une opération, ce sont les spans d'un même nom dans un service, comme `GET /or
 | **Opération en échec** | Au moins 20 spans de l'opération ont échoué, 5 % ou plus d'entre eux, et les échecs les plus récents disent pourquoi, avec une exception ou un message d'erreur. | Corrige la cause de l'échec. |
 | **Traçage manquant** | Les traces ne disent pas pourquoi : chacun des 500 spans ou plus d'un service était la racine de sa trace, sans aucun span du service en dessous, une requête lente a passé 60 % ou plus de son temps (et 500 ms ou plus) dans un span sous lequel rien n'est tracé, ou les échecs d'une opération n'ont enregistré ni message d'erreur ni exception. | Ajoute le traçage qui manque. |
 
+Chaque heure, OneUptime lit en détail jusqu'à trois services pour chaque sorte de problème : trois avec des opérations lentes, trois avec des opérations en échec et trois sans spans à l'intérieur de leurs requêtes. Dans chacun, il regarde les deux opérations les plus lentes et les deux qui échouent le plus. Quand davantage de services ont un problème, les heures suivantes continuent avec ceux lus il y a le plus longtemps, et un service qui n'a pas encore été lu passe en premier.
+
 OneUptime AI n'ouvre de lui-même la pull request d'une opération en échec qu'une fois qu'il a trouvé le code en cause. Un échec qui vient d'ailleurs, comme une dépendance en panne, n'obtient aucune pull request, sauf si quelqu'un en demande une avec **Corriger avec l'IA**.
 
 ### L'activer
 
-**Traces → IA → Paramètres** contient l'interrupteur **Trouver et corriger les opérations lentes ou en échec**, activé pour les nouveaux projets. Avec **Activer l'IA** désactivé, les opérations lentes ou en échec sont toujours trouvées, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
+**Traces → IA → Paramètres** contient deux interrupteurs : **Trouver les opérations lentes ou en échec**, activé par défaut pour chaque projet (en lecture seule ; ne modifie aucun code), et **Corriger les opérations lentes ou en échec avec des pull requests**, désactivé jusqu'à ce que vous l'activiez. Avec **Activer l'IA** désactivé, les opérations lentes ou en échec sont toujours trouvées, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
 
-OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), une par constat, et jamais plus que la limite de pull requests IA ouvertes d'un dépôt.
+OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), pour toute la télémétrie qu'il corrige, une par constat, et jamais plus que la limite de pull requests IA ouvertes d'un dépôt.
 
 ### Règles IA
 
-Sans règle, OneUptime AI examine immédiatement chaque problème qu'il trouve dans vos traces et ouvre une pull request pour chacun de ceux qu'il peut corriger. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
+Sans règle, OneUptime AI examine chaque problème dans vos traces et ouvre une pull request pour chacun de ceux qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
 
 | Étape | Ce qu'elle décide |
 | --- | --- |
@@ -145,7 +147,7 @@ Sans règle, OneUptime AI examine immédiatement chaque problème qu'il trouve d
 | **Investiguer** | **Immédiatement**, ou **Seulement s'il est encore trouvé après une attente** : un problème qui disparaît pendant l'attente n'est pas examiné. |
 | **Correction** | **Ne pas corriger**, **Demander avant de corriger** ou **Corriger sans demander**. Demander d'abord laisse la pull request à une personne : le constat propose **Corriger avec l'IA**. |
 
-Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs MCP et le fournisseur de LLM qu'OneUptime AI peut utiliser pour elle. Si rien n'est choisi, il peut tous les utiliser, ainsi que le fournisseur de LLM par défaut du projet.
+Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs MCP et le fournisseur de LLM qu'OneUptime AI peut utiliser pour elle. Si rien n'est choisi, il peut tous les utiliser, ainsi que le fournisseur de LLM par défaut du projet. Son **Contexte IA** contient [des notes sur ce qu'elle cible](/docs/ai/ai-context#les-notes-propres-à-une-règle-ia), qu'OneUptime AI lit après celles du projet.
 
 ### Voir ce qu'il a fait
 

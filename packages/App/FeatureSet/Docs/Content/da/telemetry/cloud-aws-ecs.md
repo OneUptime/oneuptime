@@ -47,7 +47,7 @@ Miljønøglen er `aws_ecs|123456789012|us-east-1`. Opgave-ID'et navngiver en ins
 
 ## Vælg, hvordan telemetrien forlader opgaven
 
-| | Sidecar collector | SDK direct |
+| | Sidecar-collector | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | Ekstra container | `otel-collector` i hver opgave | Ingen |
 | CPU og hukommelse pr. opgave | Ja, fra receiveren `awsecscontainermetrics` | Nej |
@@ -65,7 +65,7 @@ De fleste teams bruger sidecar-collectoren: den stempler attributterne `cloud.*`
 > Tokenet er en hemmelighed. Gem det i AWS Secrets Manager, og referér til det fra opgavedefinitionen med `secrets` og `valueFrom`. Et token i en almindelig post under `environment` er synligt for alle, der kan læse opgavedefinitionen, og dukker op i hvert output fra `describe-task-definition` og hver CloudFormation-diff.
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ Hvis en kundeadministreret KMS-nøgle krypterer hemmeligheden, skal rollen også
 ### Føj indstillingerne til opgavedefinitionen
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → vælg familien → **Create new revision**.
 2. Under **Container - 1** (din applikation) skal du udfolde **Environment variables** og tilføje applikationsvariablerne nedenfor.
 3. **+ Add container**: navn `otel-collector`, image `otel/opentelemetry-collector-contrib:latest` (fastlås en version, når det virker), **Essential container: No**. Under **Docker configuration → Command** skal du angive `--config=env:OTEL_COLLECTOR_CONFIG`.
@@ -145,25 +145,28 @@ processors:
   resourcedetection:
     detectors: [env, ecs]
     timeout: 5s
-  batch: {}
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp, awsecscontainermetrics]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -278,7 +281,7 @@ Sidecar-opsætningen som en fil, du registrerer med `aws ecs register-task-defin
       "environment": [
         {
           "name": "OTEL_COLLECTOR_CONFIG",
-          "value": "receivers:\n  otlp:\n    protocols:\n      http:\n        endpoint: 0.0.0.0:4318\n      grpc:\n        endpoint: 0.0.0.0:4317\n  awsecscontainermetrics:\n    collection_interval: 20s\nprocessors:\n  resourcedetection:\n    detectors: [env, ecs]\n    timeout: 5s\n  batch: {}\nexporters:\n  otlphttp/oneuptime:\n    endpoint: https://oneuptime.com/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_TOKEN}\nservice:\n  pipelines:\n    traces:\n      receivers: [otlp]\n      processors: [resourcedetection, batch]\n      exporters: [otlphttp/oneuptime]\n    metrics:\n      receivers: [otlp, awsecscontainermetrics]\n      processors: [resourcedetection, batch]\n      exporters: [otlphttp/oneuptime]\n    logs:\n      receivers: [otlp]\n      processors: [resourcedetection, batch]\n      exporters: [otlphttp/oneuptime]\n"
+          "value": "receivers:\n  otlp:\n    protocols:\n      http:\n        endpoint: 0.0.0.0:4318\n      grpc:\n        endpoint: 0.0.0.0:4317\n  awsecscontainermetrics:\n    collection_interval: 20s\nprocessors:\n  resourcedetection:\n    detectors: [env, ecs]\n    timeout: 5s\nexporters:\n  otlphttp/oneuptime:\n    endpoint: https://oneuptime.com/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_TOKEN}\n    sending_queue:\n      sizer: items\n      queue_size: 100000\n      batch: {}\nservice:\n  pipelines:\n    traces:\n      receivers: [otlp]\n      processors: [resourcedetection]\n      exporters: [otlphttp/oneuptime]\n    metrics:\n      receivers: [otlp, awsecscontainermetrics]\n      processors: [resourcedetection]\n      exporters: [otlphttp/oneuptime]\n    logs:\n      receivers: [otlp]\n      processors: [resourcedetection]\n      exporters: [otlphttp/oneuptime]\n"
         }
       ],
       "logConfiguration": {

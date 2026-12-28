@@ -63,7 +63,7 @@ const KIND_WORDS: Record<string, StorageArrayKindWords> = {
   },
   [StorageArrayResourceKind.FileSystem]: {
     count: { one: "{{count}} file system", other: "{{count}} file systems" },
-    icon: IconProp.Folder,
+    icon: IconProp.Layers,
   },
   [StorageArrayResourceKind.Bucket]: {
     count: { one: "{{count}} bucket", other: "{{count}} buckets" },

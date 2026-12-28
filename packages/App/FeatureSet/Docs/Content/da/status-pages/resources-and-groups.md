@@ -9,6 +9,7 @@ En ressource er én række på din statusside: en monitor eller en monitorgruppe
 - [Tilføj en monitor](#tilføj-en-monitor): Sæt en monitor på siden med det navn, besøgende læser.
 - [Grupper](#grupper): Del siden op i sektioner, og indlejr dem.
 - [Monitorregler](#tilføj-monitorer-automatisk-med-monitorregler): Lad en regel tilføje alle matchende monitorer for dig.
+- [Monitorgrupperegler](#tilføj-monitorgrupper-automatisk-med-monitorgrupperegler): Lad en regel tilføje alle matchende monitorgrupper for dig.
 - [Importér grupper fra CSV](#import-af-grupper-fra-csv): Byg et dybt hierarki på én gang.
 :::
 
@@ -124,7 +125,7 @@ Sektionen **Flere felter** er den samme i formularen til én monitor og i dialog
 
 Grupper har deres egne udgaver af disse kontakter (se nedenfor), så en gruppe kan vise en samlet procent, mens monitorerne i den holder sig stille, eller omvendt.
 
-Farverne på historikdiagrammets søjler angives under **Yderligere indstillinger** på siden **Branding**, og hvilke monitorstatusser der tæller som "nede" under **Tæller som nedetid** på kortet **Hvad din statusside viser** under **Indstillinger**; begge dele er beskrevet i [Statusside – branding og domæner](/docs/status-pages/branding-and-domains).
+Farverne på historikdiagrammets søjler angives under **Yderligere indstillinger** på siden **Udseende**, og hvilke monitorstatusser der tæller som "nede" under **Tæller som nedetid** på kortet **Hvad din statusside viser** under **Indstillinger**; begge dele er beskrevet i [Statusside – branding og domæner](/docs/status-pages/branding-and-domains).
 
 Hver søjle er én dag. Peg på en søjle, eller klik på den (tryk på den på en telefon, eller tryk Enter med tastaturet), for at læse dagen: dens oppetid, hvor længe hver status varede, de hændelser, der blev erklæret den dag, og den planlagte vedligeholdelse, der kørte på den, hver med et link til sin egen side. På en side, der viser episoder, men ikke hændelser, viser dagen i stedet den episode, som hver af dens hændelser hører til, hver episode kun én gang og med et link til episodens side. En dag med planlagt vedligeholdelse har et blåt bånd øverst på sin søjle, og mens en begivenhed er i gang, står der "Under vedligeholdelse" ved navnet på hver ressource for dens monitorer. Vedligeholdelse ændrer hverken en søjles farve eller oppetiden, som kommer fra monitorens statusser. En begivenhed med en **Skift monitorstatus til** tæller sin tid som den status: for at tælle planlagt arbejde som oppe skal du give den en status, der ikke er en af sidens statusser under **Tæller som nedetid**. En begivenhed uden en udelader sin tid af søjlerne og oppetiden, ligesom tid med overvågning slået fra udelades: intet kontrollerede monitoren, så den status, den blev efterladt i, siger intet om arbejdet. En dag, som den tid fylder, viser **Sat på pause for planlagt vedligeholdelse** i stedet for **Ikke overvåget**. Se [Hvad en begivenhed påvirker](/docs/scheduled-maintenance/index#hvad-en-begivenhed-påvirker).
 
@@ -241,6 +242,30 @@ Reglen kører med det samme mod alle monitorer, der allerede findes, og listen v
 :::
 
 Derefter kører en regel igen for en monitor, hver gang en oprettes, eller når dens etiketter, navn eller beskrivelse ændres. En regel fjerner kun de ressourcer, den selv har tilføjet: at slå den fra eller slette den fjerner dem fra siden, og en monitor, du har tilføjet i hånden, røres aldrig. En monitor, der allerede er på siden, tilføjes aldrig to gange.
+
+## Tilføj monitorgrupper automatisk med monitorgrupperegler
+
+Hvor dit projekt har monitorgrupper slået til, gør en monitorgrupperegel for monitorgrupper det, som en monitorregel gør for monitorer: hver monitorgruppe, der matcher, tilføjes som én række til den gruppe, du har valgt. Du finder dem under **Regler → Monitorgrupperegler**, under Monitorregler i sidens sidemenu.
+
+:::steps
+### Åbn Monitor Group Rules
+
+Åbn statussiden, vælg **Monitorgrupperegler** i sektionen **Regler** i dens sidemenu, og klik på **Opret monitorgrupperegel**.
+
+### Angiv, hvilke monitorgrupper den matcher
+
+Under **Match** tilføjer du mindst én betingelse på **Monitorgruppeetiketter** (en monitorgruppe med en hvilken som helst af dem matcher) eller **Navn på monitorgruppe**. Navnet accepterer et regulært udtryk uden forskel på store og små bogstaver (`^team-.*`) eller et jokertegn `*` (`*checkout*`); `.*` matcher alle monitorgrupper.
+
+### Vælg, hvor monitorgrupperne skal hen
+
+Under **Gruppe** vælger du **Tilføj monitorgrupper til**, eller du lader den stå tom for at tilføje monitorgrupperne øverst på siden. Reglens **Navn** udfyldes ud fra den, f.eks. "Tilføj monitorgrupper til Websted". **Flere felter** rummer de samme visningsindstillinger som for en monitorregel.
+
+### Gem monitorgruppereglen
+
+Reglen kører med det samme mod alle monitorgrupper, der allerede findes. Hver række, den tilføjer, er navngivet efter sin monitorgruppe.
+:::
+
+Derefter kører en regel igen for en monitorgruppe, hver gang en oprettes, eller når dens etiketter eller navn ændres. Ligesom med monitorregler fjerner en regel kun de rækker, den selv har tilføjet, og en monitorgruppe, der allerede er på siden, tilføjes aldrig to gange. I Terraform er reglen ressourcen `oneuptime_status_page_monitor_group_rule`, og en række, den har tilføjet, angiver den i `status_page_monitor_group_rule_id`.
 
 ## Import af grupper fra CSV
 

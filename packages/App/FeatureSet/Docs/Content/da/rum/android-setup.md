@@ -26,7 +26,7 @@ flowchart TB
 ## Før du begynder
 
 - En Android-app, hvis `minSdk` er 23 eller højere, bygget med `compileSdk` 34 eller højere. Med en `minSdk` under 26 skal du slå [core library desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring) til, med Android Gradle Plugin 8.3.0 eller nyere og `android.useFullClasspathForDexingTransform=true` i `gradle.properties`.
-- En **Mobil**-indtagelsesnøgle, oprettet under **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler** med **Opret indtagelsesnøgle**, med din apps `service.name` som **Fastgjort tjenestenavn**. En **Browser**-nøgle afvises fra en app: Den tjekkes mod headeren `Origin`, som en app ikke sender.
+- En **Mobil**-indtagelsesnøgle, oprettet under **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler** med **Opret indtagelsesnøgle**, med din apps `service.name` som **Fastgjort tjenestenavn**. En **Browser**-nøgle afvises fra en app: Den tjekkes mod headeren `Origin`, som en app ikke sender. Til en app på enheder, du ejer og vil have i **Inventar**, opretter du i stedet en **Server**-nøgle: se [Navngiv hver enhed](#navngiv-hver-enhed).
 - Disse OTLP-indstillinger. Hvis du selv hoster OneUptime, så erstat `https://oneuptime.com` med din egen vært.
 
 | Indstilling | Værdi |
@@ -105,7 +105,7 @@ OpenTelemetry Android registrerer alt dette af sig selv. De enhedsattributter, d
 | Sessioner | `session.id` på hvert span og hver log, og hændelserne `session.start` og `session.end` | **Spor** og **Protokoller**, søgt med `@session.id:` |
 | Netværksændringer | En `network.change`-hændelse, og `network.connection.type` på hvert span og hver log | **Protokoller** |
 
-Nedbrud og ANR'er når **Undtagelser** som ikke-håndterede, grupperet efter deres stack traces, med den session, de skete i. Agenten gemmer et nedbrud på disk, mens appen dør, og sender det derfra, så et nedbrud, der sker offline, stadig kommer frem, når appen kører igen med netværk.
+Nedbrud og ANR'er når **Undtagelser** som ikke-håndterede, grupperet efter deres stack traces, med den session, de skete i. Agenten gemmer et nedbrud på disk, mens appen dør, og sender det derfra, så et nedbrud, der sker offline, stadig kommer frem, når appen kører igen med netværk. En [undtagelse-monitor](/docs/monitor/exceptions-monitor) tæller et nedbrud eller en ANR, når det ankommer, medmindre det skete mere end en dag før, og advarslen siger, hvornår det skete.
 
 Applikationens side **Oversigt** læser dem for dig: **Sessioner**, **Sessioner uden nedbrud**, **Nedbrud**, **ANR'er**, **Appstarter**, **Koldstart (p95)** og **Frosne frames**, og hvert felt åbner de undtagelser, spans eller hændelser, det tæller. Indtil appen sender appstarter eller frames, fortæller de tilhørende diagrammer, hvordan du slår dem til. Siden **Anbefalinger** tilbyder monitorer for nedbrud, ANR'er, langsomme koldstarter, frosne frames og en app eller en af dens enheder, der holder op med at rapportere.
 
@@ -211,7 +211,7 @@ I **Spor** filtrerer du på et trins navn for at se, hvor lang tid det tager, og
 
 ### Navngiv hver enhed
 
-OneUptime arkiverer en mobilapp efter applikation, aldrig efter enhed, så en app på tusindvis af telefoner aldrig viser sine brugeres telefoner. For enheder, du ejer, navngiver du hver enkelt i `host.name`. Hver enhed vises så i **Inventar** som en vært, ved siden af dine andre maskiner, med det mærke, den model og den OS-version, agenten rapporterer, det, du tilføjer nedenfor, og hvornår den sidst blev set:
+OneUptime arkiverer en mobilapp efter applikation, aldrig efter enhed, så en app på tusindvis af telefoner aldrig viser sine brugeres telefoner. For enheder, du ejer, navngiver du hver enkelt i `host.name`. En **Mobil**-nøgle er offentlig, så OneUptime gemmer intet `host.name`, der sendes med en sådan. Send med en **Server**-nøgle, som appen læser fra din MDM, som i [Konfigurer flåden fra din MDM](#konfigurer-flåden-fra-din-mdm). Hver enhed vises så i **Inventar** som en vært, ved siden af dine andre maskiner, med det mærke, den model og den OS-version, agenten rapporterer, det, du tilføjer nedenfor, og hvornår den sidst blev set:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -227,7 +227,7 @@ Appens telemetri bliver hos dens RUM-applikation, og enheden bliver ikke en vær
 
 ### Få besked, når en enhed bliver stille
 
-Applikationens side **Anbefalinger** tilbyder **Device Stopped Reporting**: en advarsel for hver enhed, der ikke sender nogen spans i en time efter at have sendt nogle i den seneste uge, skelnet fra hinanden ved det `app.installation.id`, agenten sætter. Hver enheds advarsel navngiver enheden ved det `host.name`, dens seneste spans bar, som i [Navngiv hver enhed](#navngiv-hver-enhed), og ved dens model, med dens installation ved siden af; en enhed, der ikke sender noget `host.name`, navngives kun ved sin installation. At omdøbe en enhed ændrer kun, hvad dens advarsel siger: Det er stadig én enhed med én advarsel, som løses, så snart enheden rapporterer igen. Når alle enheder bliver stille på én gang, fx når en butiks netværk går ned, advarer ingen enhed: **App Stopped Reporting** rapporterer det én gang for hele appen.
+Applikationens side **Anbefalinger** tilbyder **Device Stopped Reporting**: en advarsel for hver enhed, der ikke sender nogen spans i en time efter at have sendt nogle i den seneste uge, skelnet fra hinanden ved det `app.installation.id`, agenten sætter. Hver enheds advarsel navngiver enheden ved det `host.name`, dens seneste spans bar, som i [Navngiv hver enhed](#navngiv-hver-enhed), og ved dens model, med dens installation ved siden af; en enhed, der ikke sender noget `host.name`, navngives ved sin model, når den sender en, og ved sin installation. At omdøbe en enhed ændrer kun, hvad dens advarsel siger: Det er stadig én enhed med én advarsel, som løses, så snart enheden rapporterer igen. Når alle enheder bliver stille på én gang, fx når en butiks netværk går ned, advarer ingen enhed: **App Stopped Reporting** rapporterer det én gang for hele appen.
 
 En kiosk, der står på én skærm, sender intet, før nogen bruger den. Send et span med få minutters mellemrum, mens appen kører, så en kiosk, der ikke bruges, ikke forveksles med en, der er blevet stille:
 
@@ -311,7 +311,7 @@ Et nedbrud gemmes, mens appen dør, og en ANR, så snart hovedtråden har siddet
 :::
 
 :::details En enhed mangler i Inventar
-Kun en enhed, hvis app sætter `host.name`, vises. Tjek værdien i et spans ressourceattributter: En tom værdi navngiver ingen enhed, og to enheder med samme navn er én række.
+Kun en enhed, hvis app sætter `host.name` og sender med en **Server**-nøgle, vises. Tjek værdien i et spans ressourceattributter: En tom værdi navngiver ingen enhed, og to enheder med samme navn er én række.
 :::
 
 ## Næste skridt

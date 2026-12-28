@@ -29,7 +29,7 @@ Los chats llegan igual que las llamadas de IA de tus aplicaciones, así que las 
 
 ## Antes de empezar
 
-- El rol Propietario del proyecto o Administrador del proyecto. Solo ellos pueden conectar, cambiar o quitar una herramienta.
+- El rol Propietario del proyecto, Administrador del proyecto o Administrador de IA / LLM. Solo ellos pueden conectar, cambiar o quitar una herramienta.
 - Alguien que administre la herramienta, para crear la credencial: la sección de cada herramienta, más abajo, dice quién.
 - Tu gente avisada, y la respuesta de tu equipo legal o de RR. HH.
 
@@ -42,7 +42,7 @@ Abre **Productos → IA / LLM → Conectar**. En **Las herramientas de IA de tu 
 
 ### Pega la credencial
 
-En **Credenciales**, rellena lo que pide la herramienta. Los secretos se guardan cifrados y no se vuelven a mostrar nunca.
+En **Credenciales**, rellena lo que pide la herramienta. Los secretos se guardan cifrados y no se vuelven a mostrar nunca. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar el inquilino o su nube, se vuelve a pedir.
 
 ### Elige quién puede leer
 
@@ -139,7 +139,7 @@ Para Copilot, concede el consentimiento de administrador para los permisos de Gr
 :::
 
 :::details Alguien no puede ver las conversaciones
-**Quién puede leer las conversaciones** está en **Propietarios del proyecto y Administradores del proyecto**. Un Propietario del proyecto o un Administrador del proyecto puede cambiarlo con **Editar** en la fila de la conexión.
+**Quién puede leer las conversaciones** está en **Propietarios del proyecto y Administradores del proyecto**. Un Propietario del proyecto, un Administrador del proyecto o un Administrador de IA / LLM puede cambiarlo con **Editar** en la fila de la conexión.
 :::
 
 :::details Las conversaciones muestran quién preguntó, pero no las palabras

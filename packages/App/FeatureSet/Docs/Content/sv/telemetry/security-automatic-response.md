@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["Ärendet säger vad<br/>som blockerades, var<br/>och hur snabbt"]
 ```
 
-En policy reagerar på en detektion när den registreras i sitt ärende, några sekunder efter att regeln utlöses. Dess blockering hamnar på din [blocklista](/docs/telemetry/security-cases#blocklista) på samma sätt som playbook-steget **Blockera adressen**, med policyns namn som den som skapade den: destinationerna som upprätthåller din blocklista håller den, den syns på ärendets tidslinje och i granskningsloggen, och den går ut av sig själv. Den behöver ingens godkännande: den som slog på policyn godkände dess blockeringar.
+En policy reagerar på en detektion när den registreras i sitt ärende, några sekunder efter att regeln utlöses. Dess blockering hamnar på din [blocklista](/docs/telemetry/security-cases#blocklista) på samma sätt som playbook-steget **Blockera adressen**, med policyns namn som den som skapade den: destinationerna som upprätthåller din blocklista håller den, den syns på ärendets tidslinje och i granskningsloggen, och den går ut av sig själv. Den behöver ingens godkännande: den som slog på policyn godkände dess blockeringar. Ett beslut som inte kan fattas just då, för att databasen inte svarar eller servern startar om, görs om i omkring 40 minuter. Går det fortfarande inte säger ärendet det, och en person avgör vad som händer med adressen.
 
 ## Innan du börjar
 
@@ -67,10 +67,10 @@ För att slå på en policy utan dess veckas provperiod öppnar du **Fler instä
 
 - **Aldrig dina egna eller skyddade adresser.** Posterna i **Skyddade entiteter**, och allt som OneUptime skyddar av sig självt: dina värdar, molnresurser och sonder, de intervall som inte finns på internet, den edge som står framför din app, och Google Clouds front-ends och hälsokontroller. Se [Blocklista](/docs/telemetry/security-cases#blocklista).
 - **Aldrig en adress som kom genom en proxy som inget går i god för.** När din apps begäranden namngav adressen som den klient som en privat proxy vidarebefordrade, och den proxyn varken finns under **Betrodda proxyservrar** eller är en av dina lastbalanserare, kan den vara en TCP-proxy som skickade vidare det `X-Forwarded-For` som klienten skrev. Policyn lämnar adressen åt en person och namnger proxyn. Är den din HTTP-proxy, lista den under **Betrodda proxyservrar**. Se [Proxyservrar som arbetar på TCP-nivå](/docs/telemetry/security-events#proxyservrar-som-arbetar-på-tcp-nivå).
-- **Aldrig en adress som en inloggad användare har använt de senaste 30 dagarna.** Ett kontors nätverk, en kunds proxy eller en persons hem: OneUptime letar efter adressen i din identitetsleverantörs inloggningar och i de förfrågningar som din app besvarade för en inloggad användare, de med ett användar-ID i sina spår eller loggar. En adress som den inte kan kontrollera, eftersom de händelserna inte kunde läsas eller eftersom dina scrub-regler döljer adresser på ett sätt som den inte kan matcha, lämnas åt en person.
+- **Aldrig en adress som en inloggad användare har använt de senaste 30 dagarna.** Ett kontors nätverk, en kunds proxy eller en persons hem: OneUptime letar efter adressen i din identitetsleverantörs inloggningar och i de förfrågningar som din app besvarade för en inloggad användare, de med ett användar-ID i sina spår eller loggar. Den läser varifrån en förfrågan kom [så som den gör för en händelse](/docs/telemetry/security-events#vilken-adress-en-händelse-nämner), och räknar även förfrågans `client.address`. Efter misslyckade inloggningar räknas bara det som kom före dem: en inloggning som lyckas efter fem misslyckade inom några minuter är ett gissat lösenord, inte en användare i arbete. En adress som den inte kan kontrollera lämnas åt en person, och ärendet säger varför: de händelserna kunde inte läsas, din apps förfrågningar säger inte om de kom från den, eller dina scrub-regler döljer adresser på ett sätt som den inte kan matcha. En adress som ett lösenord just har gissats från blockeras även då.
 - **Längre blockeringar för en adress som kommer tillbaka.** Den första blockeringen varar 1 timme, sedan 24 timmar, sedan 7 dagar för en adress som blockeras igen inom 30 dagar. Kända skadliga adresser börjar på 24 timmar.
 - **Högst 50 automatiska blockeringar i timmen, eller den gräns du anger.** Därutöver slutar dina policyer blockera och larmar dina säkerhetsansvariga: en så stor attack behöver en person. Sidan säger det så länge det pågår. En Säkerhetsadministratör, Projektadministratör eller Projektägare kan ange gränsen, från 1 till 500, under **Fler inställningar** längst ned på sidan: **Timgräns**. En ny gräns gäller från och med nästa detektion.
-- **Ångra vid tvivel.** När en inloggad användare syns från en adress som en policy har blockerat, häver policyn blockeringen och meddelar dina säkerhetsansvariga.
+- **Ångra vid tvivel.** När en inloggad användare syns från en adress som en policy har blockerat, häver policyn blockeringen och meddelar dina säkerhetsansvariga. Ett konto vars lösenord gissades därifrån räknas inte.
 
 Dina säkerhetsansvariga är ditt projekts Säkerhetsadministratörer, eller dess Projektägare om det inte har några. Varje adress som ett skyddsräcke lät vara står i sitt ärende, med orsaken.
 
@@ -100,7 +100,7 @@ En egen policy börjar avstängd, kör en veckas provperiod som en färdig och h
 ## Felsökning
 
 :::details En policy är på, men blockerade inte en adress
-Titta på ärendets tidslinje: en policy som lät en adress vara säger varför, till exempel att en inloggad användare hade använt den. Kontrollera att en destination upprätthåller din blocklista, och att policyns regler visar **Realtid** på dess kort.
+Titta på ärendets tidslinje: en policy som lät en adress vara säger varför, till exempel att en inloggad användare hade använt den. Kontrollera att en destination upprätthåller din blocklista, och att policyns regler visar **Realtid** på dess kort. Om tidslinjen säger att OneUptime inte kunde läsa det som beslutet behöver blockerar du adressen själv från ärendet.
 :::
 
 :::details Sidan säger att timmens automatiska blockeringar är förbrukade

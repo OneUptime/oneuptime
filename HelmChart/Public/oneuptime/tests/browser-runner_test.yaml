@@ -1,0 +1,262 @@
+suite: probe browser-runner sidecar
+templates:
+  - templates/probe.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: runs the browser-runner sidecar beside the Rust probe by default, wired over loopback with a shared key volume
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 2
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: browser-runner
+      - equal:
+          path: spec.template.spec.containers[1].image
+          value: docker.io/oneuptime/browser-runner:release
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_URL
+            value: "http://127.0.0.1:4100"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_KEY_FILE
+            value: "/run/oneuptime-browser-runner/key"
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: BIND_HOST
+            value: "127.0.0.1"
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: PORT
+            value: "4100"
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: PROBE_BROWSER_RUNNER_KEY_FILE
+            value: "/run/oneuptime-browser-runner/key"
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: browser-runner-key
+            mountPath: /run/oneuptime-browser-runner
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content:
+            name: browser-runner-key
+            mountPath: /run/oneuptime-browser-runner
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: browser-runner-key
+            emptyDir:
+              medium: Memory
+              sizeLimit: "1Mi"
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+          value: 65532
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.allowPrivilegeEscalation
+          value: false
+
+  - it: omits the sidecar, its env vars, and its key volume when disabled
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.browserRunner.enabled: false
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 1
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_URL
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_KEY_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: browser-runner-key
+          any: true
+
+  - it: honours custom port, resources, and image override
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.overrides.browser-runner: registry.example.com/oneuptime/browser-runner:18.9.0
+      probes.one.browserRunner.port: 4200
+      probes.one.browserRunner.resources:
+        requests:
+          cpu: 200m
+          memory: 512Mi
+        limits:
+          memory: 2Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].image
+          value: registry.example.com/oneuptime/browser-runner:18.9.0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_URL
+            value: "http://127.0.0.1:4200"
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: PORT
+            value: "4200"
+      - equal:
+          path: spec.template.spec.containers[1].resources.limits.memory
+          value: 2Gi
+
+  - it: mounts ssl.trustedCaBundle into the browser-runner sidecar too
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+
+  # The browsers of the Node.js probe went through the probe's proxy, so a
+  # cluster with no other way out keeps its synthetic monitors (#16934).
+  - it: gives the browser-runner sidecar the probe's own proxy
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.proxy.httpProxyUrl: http://probe-proxy.corp.example:8080
+      probes.one.proxy.httpsProxyUrl: http://probe-proxy.corp.example:8443
+      probes.one.proxy.noProxy: .corp.example
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTP_PROXY_URL
+            value: http://probe-proxy.corp.example:8080
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY_URL
+            value: http://probe-proxy.corp.example:8443
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: NO_PROXY
+            value: .corp.example
+      - notContains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+
+  - it: gives the browser-runner sidecar the chart's outbound proxy when the probe has none of its own
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      outboundProxy.httpProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTP_PROXY
+            value: http://proxy.corp.example:3128
+
+  - it: gives the browser-runner sidecar a proxy that extraEnv takes from a Secret, and nothing else of extraEnv
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.extraEnv:
+        - name: HTTPS_PROXY_URL
+          valueFrom:
+            secretKeyRef:
+              name: probe-proxy
+              key: url
+        - name: PROBE_CUSTOM_LABEL
+          value: "eu-1"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY_URL
+            valueFrom:
+              secretKeyRef:
+                name: probe-proxy
+                key: url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_CUSTOM_LABEL
+            value: "eu-1"
+      - notContains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: PROBE_CUSTOM_LABEL
+          any: true
+
+  - it: gives the browser-runner sidecar no proxy when none is set
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY_URL
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+
+  - it: leaves runAsUser unset on browser-runner under platform.preset=openshift
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: openshift
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.capabilities.drop
+          value: ["ALL"]

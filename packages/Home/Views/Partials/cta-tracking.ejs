@@ -1,5 +1,6 @@
 <!--
-  CTA tracking is centralized in Home/Views/head-basic.ejs.
+  CTA tracking is centralized in Home/Static/js/site-analytics.js, which
+  head-basic.ejs loads on every page.
   Keep this partial as a no-op while existing templates still include it so a
   single click produces one dataLayer event instead of duplicate gtag and
   dataLayer pushes.

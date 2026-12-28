@@ -26,7 +26,9 @@
   <meta name="description"
     content="OneUptime monitors websites, APIs, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime.">
   <%- include('head', {
-    enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false
+    enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false,
+    // No header here, so none of its menus to preload (head-basic.ejs).
+    withoutNav: true
 }) -%>
     <link rel="stylesheet" href="/css/contact.css">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Source+Sans+Pro&display=swap">

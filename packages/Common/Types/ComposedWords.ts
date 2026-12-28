@@ -43,12 +43,28 @@ export const fillComposedWords: (
   template: string,
   terms: Record<string, string>,
 ) => string = (template: string, terms: Record<string, string>): string => {
+  if (typeof template !== "string") {
+    return "";
+  }
+
+  if (!terms || typeof terms !== "object") {
+    return template;
+  }
+
   return template.replace(
     PLACEHOLDER,
     (placeholder: string, name: string): string => {
-      return Object.prototype.hasOwnProperty.call(terms, name)
-        ? (terms[name] as string)
-        : placeholder;
+      if (!Object.prototype.hasOwnProperty.call(terms, name)) {
+        return placeholder;
+      }
+
+      const value: unknown = terms[name];
+
+      if (value === undefined || value === null) {
+        return "";
+      }
+
+      return typeof value === "string" ? value : String(value);
     },
   );
 };
@@ -67,12 +83,18 @@ export const composeWords: (
   terms: Record<string, string>,
   options?: ComposeWordsOptions,
 ): string => {
-  const english: string = fillComposedWords(template, terms);
+  if (typeof template !== "string") {
+    return "";
+  }
+
+  const safeTerms: Record<string, string> =
+    terms && typeof terms === "object" ? terms : {};
+  const english: string = fillComposedWords(template, safeTerms);
 
   if (english !== template && !COMPOSED.has(english)) {
     COMPOSED.set(english, {
       template: template,
-      terms: { ...terms },
+      terms: { ...safeTerms },
       inSentence: Boolean(options?.inSentence),
     });
   }

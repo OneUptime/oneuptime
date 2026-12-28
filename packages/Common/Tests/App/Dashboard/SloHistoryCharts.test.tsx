@@ -7,9 +7,15 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * SloHistoryCharts is the former Charts page body, now mounted both as the
@@ -632,5 +638,88 @@ describe("SloHistoryCharts", () => {
     rerender(<SloHistoryCharts sloId={new ObjectID(SLO_ID_STRING)} />);
 
     expect(aggregateMock.mock.calls.length).toBe(callsBefore);
+  });
+
+  /*
+   * #12441: the charts slide their window and load again every minute - six
+   * reads, three of them aggregates over SloHistory - and that minute ran on
+   * a setInterval of its own, on and on in a tab left hidden. It now ticks
+   * only while the tab is shown, and not while a load is still running.
+   */
+  describe("reading the charts again", () => {
+    const MINUTE: number = 60_000;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      tickOnTheInterval();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+      resetTabVisibility();
+    });
+
+    test("every minute while the tab is shown; hidden for an hour, not once; shown again, once at once", async () => {
+      await renderCharts();
+      expect(aggregateMock).toHaveBeenCalledTimes(3);
+
+      await advance(MINUTE);
+      expect(aggregateMock).toHaveBeenCalledTimes(6);
+
+      /*
+       * An hour, a minute at a time, as a browser lets each minute's load
+       * run before the next: in one jump React would fold the old timer's
+       * sixty ticks into one load.
+       */
+      await setTabVisibility("hidden");
+      for (let minute: number = 0; minute < 60; minute++) {
+        await advance(MINUTE);
+      }
+      expect(aggregateMock).toHaveBeenCalledTimes(6);
+
+      await setTabVisibility("visible");
+      expect(aggregateMock).toHaveBeenCalledTimes(9);
+
+      await advance(MINUTE - 1_000);
+      expect(aggregateMock).toHaveBeenCalledTimes(9);
+      await advance(1_000);
+      expect(aggregateMock).toHaveBeenCalledTimes(12);
+    });
+
+    test("a load that outlasts the minute is left to land: no minute asks its six reads again on top of it", async () => {
+      await renderCharts();
+      expect(aggregateMock).toHaveBeenCalledTimes(3);
+
+      const held: Array<() => void> = [];
+      aggregateMock.mockImplementation((args: unknown) => {
+        const metricName: string = (args as AggregateCall).aggregateBy.query
+          .metricName;
+        return new Promise((resolve: (value: unknown) => void) => {
+          held.push(() => {
+            resolve({ data: FULL_HISTORY[metricName] || [] });
+          });
+        });
+      });
+      await advance(MINUTE);
+      expect(aggregateMock).toHaveBeenCalledTimes(6);
+
+      // Three minutes go by while it runs: not a read among them.
+      await advance(3 * MINUTE);
+      expect(aggregateMock).toHaveBeenCalledTimes(6);
+
+      stubHistory(FULL_HISTORY);
+      await act(async () => {
+        for (const release of held.splice(0)) {
+          release();
+        }
+      });
+      await advance(0);
+      expect(screen.getByTestId("line-chart-Burn Rate")).toBeInTheDocument();
+
+      // The next minute loads once more, not the three it skipped.
+      await advance(MINUTE);
+      expect(aggregateMock).toHaveBeenCalledTimes(9);
+    });
   });
 });

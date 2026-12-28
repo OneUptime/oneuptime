@@ -91,7 +91,7 @@ Behold de valgte **Sonder**, eller vælg andre. En monitor uden sonder bliver al
 
 ### Vælg, hvor ofte der tjekkes
 
-Vælg et **Overvågningsinterval** fra **Hvert minut** til **Hver uge**. Monitorer af typen Syntetisk monitor, Brugerdefineret JavaScript-kode og SSL-certifikat får tilbudt intervaller på 5 minutter eller mere.
+Vælg et **Overvågningsinterval** fra **Hvert minut** til **Hver uge**. Monitorer af typen Syntetisk monitor, Brugerdefineret JavaScript-kode og SSL-certifikat får tilbudt intervaller på 5 minutter eller mere. En sonde giver hvert tjek 90 % af intervallet: et mislykket forsøg prøves kun igen, når der er tid tilbage til et lige så langt, og et forsøg i et tjek af typen Websted, API, Ping, IP, Port eller SSL-certifikat får kun den resterende tid, når dets timeout er længere. En sonde tjekker aldrig en monitor to gange på én gang: når et tjek varer ud over intervallet, begynder det næste, så snart det slutter.
 
 ### Opret monitoren
 
@@ -103,6 +103,8 @@ Alle andre typer undtagen Manual oprettes fra trinnet **Kriterier**.
 ## Start fra en skabelon eller et link
 
 En monitorskabelon og de links, der opretter en monitor andre steder i OneUptime (på et metrikdiagram, en netværksenhed eller en detektionsregel), åbner **Opret monitor** med typen valgt og resten udfyldt. Klik på **Skift** for at vælge en anden type. En skabelons formular bruger den samme typevælger: se [Monitorskabeloner](/docs/monitor/monitor-templates).
+
+For at lave en monitor magen til en, du har, klikker du på **Duplikér** i menuen på dens række under **Monitorer** eller på **Duplikér Monitor** på dens side **Indstillinger**. Kopien har originalens indstillinger, afhængigheder og sonder, hver slået til eller fra som der. Den starter med overvågningen slået fra, så den ikke advarer to gange om det samme problem. Ejere og koblingen til en skabelon bliver hos originalen, og det gør adgangen til [monitorhemmeligheder](/docs/monitor/monitor-secrets) også: vælg også kopien på hver hemmelighed, som dens tjek bruger.
 
 Hver monitortype har sin egen side med sine indstillinger, sine standardkriterier og eksempler. Gode steder at gå videre:
 

@@ -52,6 +52,9 @@ export const INVITATION_LINK_COPY: {
   notSentDescription: string;
   notSentRegisteredDescription: string;
   notSentMemberDescription: string;
+  bouncedDescription: string;
+  bouncedRegisteredDescription: string;
+  bouncedMemberDescription: string;
   notSentFailed: string;
 } = {
   // What a master admin's invite dialog says before Invite is pressed.
@@ -96,6 +99,22 @@ export const INVITATION_LINK_COPY: {
   notSentMemberDescription: translationKey(
     "The invitation email to {{email}} was not sent. They already have an account and are a member now: send them this link to sign in.",
   ),
+  /*
+   * Opened for a person whose latest invitation email bounced (#13093):
+   * the mail service sent it, and their own mail server refused it for
+   * good. It was sent, so the dialog says what their row's Email Bounced
+   * says - their mail server refused it, and to check the address - and
+   * hands the link over for a right one: it works for this address only.
+   */
+  bouncedDescription: translationKey(
+    "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.",
+  ),
+  bouncedRegisteredDescription: translationKey(
+    "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account: send them this link to sign in and accept the invitation.",
+  ),
+  bouncedMemberDescription: translationKey(
+    "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.",
+  ),
   notSentFailed: translationKey(
     "Their invitation link could not be read. They may not be invited to this project any more: invite them again from its Users page.",
   ),
@@ -134,7 +153,9 @@ export type InvitationLinkTarget = ObjectID | InvitationLinkInvitee;
  * On a server that sends email, a pending row whose latest invitation email
  * was not sent offers it too (`isEmailNotSent`, from
  * useInvitationEmailsNotSent, #9511): the mail service refused it, and the
- * person never heard. A page hands it over only for a master admin.
+ * person never heard - or their own mail server did, and the dialog says
+ * that instead (`isEmailBounced`, #13093). A page hands it over only for a
+ * master admin.
  */
 export const getInvitationLinkRowAction: <T extends TeamMember>(data: {
   isAvailable: boolean;
@@ -187,11 +208,33 @@ export interface InvitationLink {
  */
 export const getInvitationLinkDescription: (
   invitation: InvitationLink,
-  options?: { isEmailNotSent?: boolean | undefined } | undefined,
+  options?:
+    | {
+        isEmailNotSent?: boolean | undefined;
+        // Sent, and their own mail server refused it (#13093).
+        isEmailBounced?: boolean | undefined;
+      }
+    | undefined,
 ) => string = (
   invitation: InvitationLink,
-  options?: { isEmailNotSent?: boolean | undefined } | undefined,
+  options?:
+    | {
+        isEmailNotSent?: boolean | undefined;
+        isEmailBounced?: boolean | undefined;
+      }
+    | undefined,
 ): string => {
+  // An email that bounced was sent: never "was not sent" (#13093).
+  if (options?.isEmailBounced) {
+    if (!invitation.isRegistered) {
+      return INVITATION_LINK_COPY.bouncedDescription;
+    }
+
+    return invitation.isAccepted
+      ? INVITATION_LINK_COPY.bouncedMemberDescription
+      : INVITATION_LINK_COPY.bouncedRegisteredDescription;
+  }
+
   // Opened from an invitation email the server failed to send (#7169).
   if (options?.isEmailNotSent) {
     if (!invitation.isRegistered) {
@@ -277,6 +320,12 @@ export interface ComponentProps {
    * the server cannot send email. Said for an invitee whatever this is.
    */
   isEmailNotSent?: boolean | undefined;
+  /*
+   * That email bounced (#13093): the mail service sent it, and their own
+   * mail server refused it. The dialog says so, and to check the address,
+   * as their row's Email Bounced does - not that it was not sent.
+   */
+  isEmailBounced?: boolean | undefined;
   onClose: () => void;
 }
 
@@ -329,6 +378,7 @@ const InvitationLinkModal: FunctionComponent<ComponentProps> = (
           ? translator.translateTemplate(
               getInvitationLinkDescription(invitation, {
                 isEmailNotSent: isEmailNotSent,
+                isEmailBounced: Boolean(props.isEmailBounced),
               }),
               { email: invitation.email },
             )

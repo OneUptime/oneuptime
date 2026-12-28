@@ -30,7 +30,7 @@ flowchart TB
 - **La télémétrie propre à OneUptime n'est pas comptée.** Les relevés des moniteurs, des alertes, des incidents et des SLO, les relevés de l'Observabilité des données et les métriques de budget des relectures de session sont écrits par OneUptime lui-même.
 - **Sur OneUptime Cloud, c'est à partir de ces lignes que la télémétrie est facturée.** Sur une installation sans facturation, l'utilisation est comptée sans frais, et rien n'est facturé pour elle, même si la facturation est activée plus tard.
 - **Les exceptions sont facturées avec ce dans quoi elles ont été trouvées.** Sur OneUptime Cloud, une exception trouvée dans un span est facturée avec **Traces**, et une exception trouvée dans un enregistrement de journal avec **Journaux**. Les journaux et les traces coûtent le même prix par GB : chaque exception est donc facturée une seule fois, au même prix, et un projet qui n'envoie que des journaux n'est jamais facturé pour des traces. Une journée comptée avant que les exceptions trouvées dans les journaux ne passent dans **Journaux** les garde dans **Traces**.
-- **Un budget est compté à part de l'utilisation.** Un [budget d'ingestion](/docs/telemetry/ingestion-budgets) compte la télémétrie à son arrivée, décompressée, et peut donc arrêter la télémétrie d'une journée le jour même. Tant qu'un budget est défini, cette page s'ouvre sur les budgets du jour. Les exceptions n'ont pas de budget à elles : elles comptent dans le budget des traces ou des journaux dans lesquels elles arrivent.
+- **Un budget compte les mêmes octets, le jour même.** Un [budget d'ingestion](/docs/telemetry/ingestion-budgets) compte la télémétrie à la taille sous laquelle elle est stockée, dès qu'elle est stockée, et peut donc arrêter la télémétrie d'une journée le jour même. Tant qu'un budget est défini, cette page s'ouvre sur les budgets du jour. Les exceptions n'ont pas de budget à elles : elles comptent dans le budget des traces ou des journaux dans lesquels elles arrivent.
 
 ## Avant de commencer
 
@@ -96,7 +96,7 @@ Chaque point porte ces attributs :
 | `resourceId` | L'ID du service ou de la ressource. |
 | `resourceName` | Son nom au moment où le point a été écrit. |
 
-- **Comptée à son arrivée.** Chaque point est la part de la ressource dans ce qui est arrivé, décompressé, comme le comptent les budgets d'ingestion, il peut donc indiquer plus que les lignes d'utilisation, qui comptent ce qui a été stocké.
+- **Comptée telle qu'elle est stockée.** Chaque point est la taille des lignes dans lesquelles la télémétrie de la ressource a été stockée, comme la comptent les budgets d'ingestion et les lignes d'utilisation.
 - **Ce qui est compté.** Les journaux, traces, métriques et profils envoyés par OTLP sont comptés, ainsi que les journaux de Fluent Bit, Fluentd ou syslog, y compris le syslog que les équipements réseau envoient à une sonde. Les événements de sécurité et les relectures de session ne le sont pas.
 - **Chaque point appartient à sa ressource.** Quiconque peut lire la télémétrie d'un service ou d'une ressource lit ses points : un rôle limité à certaines étiquettes ne voit que les leurs.
 - **Ils ne coûtent rien.** Ces points ne sont comptés sur aucun budget ni comme utilisation, et sont conservés aussi longtemps que les métriques de moniteur : 30 jours, sauf si l'administrateur de l'instance le change. Les noms de métriques qui commencent par `oneuptime.telemetry.usage.` leur sont réservés : les métriques que vos applications envoient sous un tel nom sont abandonnées.

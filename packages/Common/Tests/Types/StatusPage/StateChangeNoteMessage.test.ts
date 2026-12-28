@@ -1,6 +1,6 @@
 import { StateListType } from "../../../Utils/StateOrder";
 import StateChangeNoteMessage from "../../../Types/StatusPage/StateChangeNoteMessage";
-import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
+import { getServerTranslator } from "../../Helpers/ServerTranslationTestHelper";
 import { Translator } from "../../../UI/Utils/TranslateTemplate";
 import { WORD_JOINER } from "../../../Utils/Markdown/MarkdownEscape";
 import { describe, expect, test } from "@jest/globals";

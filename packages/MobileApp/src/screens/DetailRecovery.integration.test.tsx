@@ -230,20 +230,24 @@ async function renderDetail(detail: DetailCase): Promise<void> {
 }
 
 /*
- * Reads of the record itself. Its labels are read from the same endpoint in
- * a request of their own (components/RecordOwnersAndLabels), which is not a
- * read of the record's detail and is not counted.
+ * Reads of the record itself. Its labels (components/RecordOwnersAndLabels)
+ * and an incident's postmortem (api/incidentPostmortem) are read from the
+ * same endpoint in requests of their own, which are not reads of the
+ * record's detail and are not counted.
  */
 function requestCount(endpoint: string): number {
   return postMock.mock.calls.filter((args: unknown[]) => {
     const select: unknown = (args[1] as { select?: unknown } | undefined)
       ?.select;
-    const readsOnlyLabels: boolean =
-      Boolean(select) &&
-      typeof select === "object" &&
-      "labels" in (select as Record<string, unknown>) &&
-      !("title" in (select as Record<string, unknown>));
-    return String(args[0]).split("/")[2] === endpoint && !readsOnlyLabels;
+    const fields: Record<string, unknown> | null =
+      select && typeof select === "object"
+        ? (select as Record<string, unknown>)
+        : null;
+    const isSideRead: boolean =
+      fields !== null &&
+      !("title" in fields) &&
+      ("labels" in fields || "postmortemNote" in fields);
+    return String(args[0]).split("/")[2] === endpoint && !isSideRead;
   }).length;
 }
 

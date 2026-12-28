@@ -79,6 +79,8 @@ Under **Permissions & events**, set these **Repository permissions**:
 | Pull requests | Read and write | Open and update pull requests, and post reviews |
 | Issues | Read and write | Post the app's comments — **including on pull requests**, whose conversation GitHub routes through the issues API |
 | Checks | Read and write | Optional. Read the CI result of fix pull requests, and add a check with each production review. Read-only reads the CI result and adds no check; without it, fix pull requests' CI status stays unverified |
+| Actions | Read-only | Optional. Read the logs of a fix pull request's failed GitHub Actions jobs, to repair its CI. Without it, a repair reads only what the failed checks report |
+| Deployments | Read-only | Optional. Receive the final status of each GitHub deployment, to record it as a deploy |
 | Metadata | Read-only | Basic repository metadata (GitHub requires it) |
 
 **Issues: Read and write is what makes the app interactive.** Without it, mentions are received and then fail silently when the app tries to answer — GitHub serves pull request conversation comments from the issues API, so this single permission gates every reply the app writes. See [Working with OneUptime from GitHub](/docs/ai/github-app).
@@ -91,19 +93,24 @@ OneUptime uses two sets of events, and they do different jobs.
 
 **Repository synchronisation** — `installation` and `installation_repositories`. GitHub Apps receive these automatically; they keep the set of connected repositories in step with what the app is installed on.
 
-**The interactive app** — these must be subscribed to explicitly, and each one enables a specific way of handing work to the app:
+**The interactive app** — these must be subscribed to explicitly, and each one enables something specific:
 
 | Event | What it enables |
 | --- | --- |
+| **Check run** | repairing a fix pull request whose CI fails: OneUptime reads what the failed check reports and pushes a fix to the pull request's branch, at most twice. GitHub offers this event only to an app with the **Checks** permission |
+| **Check suite** | reading a fix pull request's CI result as soon as its CI finishes. GitHub offers this event only to an app with the **Checks** permission |
+| **Deployment status** | recording each GitHub deployment that ends (`success`, `failure`, `error` or `inactive`) in [Deploys and Changes](/docs/telemetry/change-events). GitHub offers this event only to an app with the **Deployments** permission |
 | **Issue comment** | `@mention` commands on issues **and** on pull requests |
 | **Issues** | assigning an issue to the app, and the repository's trigger label |
 | **Pull request** | requesting a review from the app, and production reviews of pull requests as they open and change |
 | **Pull request review** | a mention written in the body of a submitted review |
 | **Pull request review comment** | a mention on an inline comment in the diff |
+| **Release** | recording each published release in [Deploys and Changes](/docs/telemetry/change-events), with its tag, its commit and the pull requests it names |
+| **Workflow run** | repairing a fix pull request whose GitHub Actions workflow fails, from its failed jobs' logs. GitHub offers this event only to an app with the **Actions** permission |
 
 If none of these are subscribed, the GitHub App still connects repositories and still opens fix pull requests from OneUptime — it simply never responds to anything written in GitHub. That is the most common cause of "the bot ignores me". See [Working with OneUptime from GitHub](/docs/ai/github-app) for what the commands are and who is allowed to issue them.
 
-Other events (**Push**, **Workflow run**) are acknowledged and ignored; subscribing to them does not enable notifications or CI/CD automation.
+Other events, such as **Push**, are acknowledged and ignored; subscribing to them enables nothing.
 
 ### Choose where the app can be installed
 
@@ -189,7 +196,7 @@ Start the connection from OneUptime, not from the app's page on GitHub: the link
 
 **When the app is already installed on the account**, for another project or straight from GitHub, installing it again does not connect it: GitHub opens the installation's settings and never sends you back. Click **Connect an existing installation**, under **Connect GitHub**, instead. You sign in to GitHub, and OneUptime connects the installation your GitHub account administers. If it administers more than one, **Code** lists them: pick the account whose repositories the project should use.
 
-**Who can connect.** Connecting imports the installation's repositories into the project, so it needs permission to add code repositories: **Project Owner**, **Project Admin**, **Project Member**, **Settings Admin**, **Settings Member**, or a team with **Create Code Repository**. A team that blocks the permission takes it away. On OneUptime Cloud, code repositories need the Growth plan or above. For anyone else, the card is locked and says what it takes. On GitHub, the account that installs or connects the app must administer the installation: the owner of a personal account, or someone with admin on every repository the installation can access, as an owner of the organization has. Read access to one of its repositories is not enough.
+**Who can connect.** Connecting imports the installation's repositories into the project, so it needs permission to add code repositories: **Project Owner**, **Project Admin**, **Project Member**, **Settings Admin**, **Settings Member**, **Code Admin**, **Code Member**, or a team with **Create Code Repository**. A team that blocks the permission takes it away. On OneUptime Cloud, code repositories need the Growth plan or above. For anyone else, the card is locked and says what it takes. On GitHub, the account that installs or connects the app must administer the installation: the owner of a personal account, or someone with admin on every repository the installation can access, as an owner of the organization has. Read access to one of its repositories is not enough.
 
 **Finish within 15 minutes, in the same browser.** The link works once, for 15 minutes, in the browser that started it. When GitHub sends you back, OneUptime checks the permission again before it imports anything.
 

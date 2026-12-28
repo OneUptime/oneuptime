@@ -640,9 +640,29 @@ describe("the AI agent helm commands", () => {
     }
   });
 
-  test("names no chart version (published charts carry the OneUptime version)", () => {
+  test("names no chart version when no release version is provided", () => {
     for (const command of allCommands()) {
       expect(command).not.toMatch(CHART_VERSION_FLAG_REGEX);
+    }
+  });
+
+  test("pins --version to the OneUptime release when serverVersion is a release, and omits it on dev builds", () => {
+    const releaseCommands: AiAgentHelmCommands = getAiAgentHelmCommands(
+      undefined,
+      "18.3.0",
+    );
+    for (const command of Object.values(releaseCommands)) {
+      expect(command).toContain("oneuptime/kubernetes-agent --version 18.3.0");
+    }
+
+    for (const nonRelease of ["1.0.0", "18.4.0-rc.1", ""]) {
+      const devCommands: AiAgentHelmCommands = getAiAgentHelmCommands(
+        undefined,
+        nonRelease,
+      );
+      for (const command of Object.values(devCommands)) {
+        expect(command).not.toMatch(CHART_VERSION_FLAG_REGEX);
+      }
     }
   });
 
@@ -696,7 +716,8 @@ describe("the AI agent helm commands", () => {
     expect(getAiAgentLogsCommand("  monitoring ")).toBe(
       "kubectl logs -n monitoring -l component=ai-agent --tail=100",
     );
-    for (const missing of [undefined, "", "   "]) {
+    // Anything but a namespace's name is left out of a command people paste.
+    for (const missing of [undefined, "", "   ", "Not a namespace", "a;b"]) {
       expect(getAiAgentLogsCommand(missing)).toBe(
         `kubectl logs -n ${KUBERNETES_AGENT_HELM_NAMESPACE} -l component=ai-agent --tail=100`,
       );

@@ -32,7 +32,10 @@ function source(...parts: Array<string>): string {
     .replace(/\s+/g, " ");
 }
 
-// Each kind's page, and the record it is about.
+/*
+ * Each kind's page, and the record it is about. Every one loads the card's
+ * code when the card draws (#12616, #12636).
+ */
 const RECORD_PAGES: ReadonlyArray<{
   kind: SecurityConnectionKind;
   page: Array<string>;
@@ -100,6 +103,9 @@ const RECORD_PAGES: ReadonlyArray<{
   },
 ];
 
+const CARD_MODULE: string =
+  '"../../../Components/SecurityConnections/ResourceSecurityCard"';
+
 describe("the way back: a Security card on each record's page", () => {
   test("every kind of record has a page that carries one", () => {
     expect(
@@ -110,7 +116,7 @@ describe("the way back: a Security card on each record's page", () => {
   });
 
   test.each(RECORD_PAGES)(
-    "the $kind page draws it about its own record",
+    "the $kind page draws it about its own record, its code loaded when it draws",
     (entry: {
       kind: SecurityConnectionKind;
       page: Array<string>;
@@ -118,18 +124,56 @@ describe("the way back: a Security card on each record's page", () => {
     }) => {
       const page: string = source(...entry.page);
 
+      /*
+       * The card's API reads the setup model, which brings the detection
+       * rule library with it: some 270 KB before compression of a record's
+       * page that downloaded with it before it could draw (#12636).
+       */
       expect(page).toContain(
-        'import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";',
+        `const ResourceSecurityCard: React.LazyExoticComponent< typeof import(${CARD_MODULE}).default > = lazy(() => { return import(${CARD_MODULE}); });`,
       );
+      expect(page).not.toContain(`import ResourceSecurityCard from`);
+      /*
+       * Under a boundary of its own that shows nothing while the code
+       * downloads, as the card shows nothing while it reads: the rest of
+       * the page stays as it is.
+       */
       expect(page).toMatch(
         new RegExp(
-          `<ResourceSecurityCard kind=\\{SecurityConnectionKind\\.${entry.kind}\\} modelId=\\{${entry.modelId}\\}`,
+          `<Suspense fallback=\\{<></>\\}> <ResourceSecurityCard kind=\\{SecurityConnectionKind\\.${entry.kind}\\} modelId=\\{${entry.modelId}\\}[^>]*/> </Suspense>`,
         ),
       );
       // Once.
       expect(page.split("<ResourceSecurityCard").length).toBe(2);
     },
   );
+
+  test("no page of the Dashboard imports the card's code with it", () => {
+    const importers: Array<string> = [];
+    const SOURCE_FILE: RegExp = /\.tsx?$/;
+    // The card imported statically: as the default, or by name.
+    const STATIC_IMPORT: RegExp =
+      /import ResourceSecurityCard from|import \{[^}]*\} from "[^"]*\/ResourceSecurityCard"/;
+
+    const walk: (directory: string) => void = (directory: string): void => {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        const full: string = path.join(directory, entry.name);
+
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (
+          SOURCE_FILE.test(entry.name) &&
+          STATIC_IMPORT.test(fs.readFileSync(full, "utf8"))
+        ) {
+          importers.push(path.relative(DASHBOARD_SRC, full));
+        }
+      }
+    };
+
+    walk(DASHBOARD_SRC);
+
+    expect(importers).toEqual([]);
+  });
 
   test("a monitor's page draws it only for a monitor that checks a host, read again on a Refresh rather than every poll, its header stacked as the side column's cards are", () => {
     const page: string = source("Pages", "Monitor", "View", "Index.tsx");
@@ -141,8 +185,13 @@ describe("the way back: a Security card on each record's page", () => {
      * Stacked: beside Open in Security Events, the one-third column would
      * squeeze its title and description into a column a word wide.
      */
+    /*
+     * Its code downloads when it draws (#12616), under a boundary of its own
+     * that shows nothing meanwhile, as the card shows nothing while it reads:
+     * the rest of the page stays as it is.
+     */
     expect(page).toContain(
-      '{getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? ( <ResourceSecurityCard kind={SecurityConnectionKind.Monitor} modelId={modelId} refreshToken={data.manualRefreshCount} headerLayout="stacked" />',
+      '{getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? ( <Suspense fallback={<></>}> <ResourceSecurityCard kind={SecurityConnectionKind.Monitor} modelId={modelId} refreshToken={data.manualRefreshCount} headerLayout="stacked" /> </Suspense> ) : ( <></> )}',
     );
     // In the side column's Details & Connections card, after Used by and before Linked Resources.
     expect(

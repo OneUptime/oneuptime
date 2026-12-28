@@ -32,9 +32,10 @@ Ett team äger ett schema när det finns på schemats sida **Ägare**. Scheman u
 | En stapel | Ett pass: vem som har jour, från när till när. En person har samma färg i alla scheman. |
 | En blekt stapel | Ett pass i det förflutna. |
 | En stapel märkt **⇄** | En åsidosättning: någon täcker upp för ett pass. Den smala banan under den nämner personen vars pass täcks, överstruken. |
-| Ett skrafferat bärnstensfärgat block | En täckningslucka: ingen har jour. Ett larm som eskalerar till det schemat larmar då ingen. |
+| En tunn stapel med namnet på en policy | Flera jourpolicyer använder det här schemat, och den policyn har en egen åsidosättning: den larmar den här personen, medan de andra larmar den som har jour på raden. |
+| Ett skrafferat bärnstensfärgat block | En täckningslucka: ingen har jour. Ett larm som eskalerar till det schemat larmar då ingen. Ett schema som bara täcker sina lagers aktiva tider har luckor bara inom de tiderna. |
 | Den röda linjen | Nu. |
-| Raden under ett schemas namn | Vem som har jour nu, eller **Ingen har jour nu**. |
+| Raden under ett schemas namn | Vem som har jour nu, eller **Ingen har jour nu**. Ett schema utanför sina [jourtider](/docs/on-call/schedules#jourtider) visar **Utanför jourtid**. |
 
 Håll pekaren över en stapel eller en lucka, eller gå till den med tangentbordet, för att se detaljerna.
 
@@ -53,7 +54,7 @@ Under rutnätet visar **Jour den här veckan** (**Jour den här månaden** i må
 
 - **Sök** hittar schemanamn, teamnamn och de personer som har jour.
 - Teamfiltret begränsar vyn till ett team eller till **Mina team**; **Scheman jag ingår i** behåller bara de scheman du ingår i.
-- Klicka på **utan jour just nu** eller **med luckor i täckningen den här veckan** (**med luckor i täckningen den här månaden** i månadsvyn) ovanför rutnätet för att bara se de schemana. Klicka igen för att se alla.
+- Klicka på **utan jour just nu** eller **med luckor i täckningen den här veckan** (**med luckor i täckningen den här månaden** i månadsvyn) ovanför rutnätet för att bara se de schemana. Klicka igen för att se alla. Ett schema utanför jourtid räknas inte i någon av dem.
 - Klicka på en person under rutnätet, eller på en av personens staplar, för att markera alla personens pass. **Ta bort markering** tar bort markeringen, och **Rensa filter** återställer sökningen och filtren.
 
 ## Vem som ser vad
@@ -61,7 +62,7 @@ Under rutnätet visar **Jour den här veckan** (**Jour den här månaden** i må
 | Gäller | Regel |
 | --- | --- |
 | Behörigheter | Samma behörigheter och etikettbegränsningar som **Jourscheman**, plus behörighet att läsa schemalager. |
-| Åsidosättningar | Vems pass en åsidosättning täcker visas bara för dem som får läsa användaråsidosättningar. Alla andra ser fortfarande vem som larmas. |
+| Åsidosättningar | Vems pass en åsidosättning täcker visas bara för dem som får läsa användaråsidosättningar. Den tunna stapeln för en policy kräver också behörighet att läsa den policyn. Alla andra ser fortfarande vem som har jour. |
 | Antal scheman | Upp till 250 scheman åt gången, sorterade efter namn. Ett teams sida **Jourscheman** begränsar det till de scheman som teamet äger. |
 | Plan | På OneUptime Cloud kräver tidslinjen planen **Growth**, liksom jourscheman. |
 

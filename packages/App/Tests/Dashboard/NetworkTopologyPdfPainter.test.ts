@@ -605,3 +605,84 @@ describe("transparency, as the live map draws it", () => {
     expect(sequence).toEqual(["gs 0.18", "gs 1", "addPage", "gs 0.18"]);
   });
 });
+
+/*
+ * A role's icon (#12555) is an open line drawing: its strokes end round, as
+ * on the live map, or every end of a screen's stand or a camera's mount
+ * prints square and the icon reads coarser on paper than on screen.
+ */
+describe("paintExportItem: a role icon's strokes end round", () => {
+  const ICON_PATH: ExportItem = {
+    type: "path",
+    tag: "node-icon:kiosk-1",
+    commands: [
+      { op: "m", points: [0, 0] },
+      { op: "l", points: [4, 0] },
+      { op: "l", points: [4, 4] },
+    ],
+    closed: false,
+    stroke: { color: "#ffffff", width: 0.5 },
+    roundCaps: true,
+  };
+
+  function capsSet(canvas: RecordingCanvas): Array<unknown> {
+    return canvas.calls
+      .filter((call: Call): boolean => {
+        return call[0] === "setLineCap";
+      })
+      .map((call: Call): unknown => {
+        return call[1];
+      });
+  }
+
+  test("a path that asks for round ends sets them, and round joins, before it is stroked", () => {
+    const canvas: RecordingCanvas = paint([ICON_PATH]);
+    const names: Array<string> = canvas.names();
+
+    expect(capsSet(canvas)).toEqual(["round"]);
+    expect(names).toContain("setLineJoin");
+    expect(names.indexOf("setLineCap")).toBeLessThan(names.indexOf("stroke"));
+    // Open: nothing closes it between its last point and the stroke.
+    expect(names).not.toContain("close");
+  });
+
+  test("a path that does not ask leaves the ends as they were", () => {
+    const canvas: RecordingCanvas = paint([
+      { ...ICON_PATH, roundCaps: undefined } as ExportItem,
+    ]);
+
+    expect(capsSet(canvas)).toEqual([]);
+  });
+
+  test("an edge drawn after an icon sets its own square ends again", () => {
+    const canvas: RecordingCanvas = paint([
+      ICON_PATH,
+      {
+        type: "line",
+        tag: "edge:a-b",
+        x1: 0,
+        y1: 0,
+        x2: 10,
+        y2: 0,
+        stroke: { color: "#16a34a", width: 1 },
+        roundCaps: false,
+      },
+    ]);
+
+    expect(capsSet(canvas)).toEqual(["round", "butt"]);
+  });
+
+  test("two icons in a row set the round ends once, and stroke twice", () => {
+    const canvas: RecordingCanvas = paint([
+      ICON_PATH,
+      { ...ICON_PATH, tag: "node-icon:kiosk-2" } as ExportItem,
+    ]);
+
+    expect(capsSet(canvas)).toEqual(["round"]);
+    expect(
+      canvas.names().filter((name: string): boolean => {
+        return name === "stroke";
+      }),
+    ).toHaveLength(2);
+  });
+});

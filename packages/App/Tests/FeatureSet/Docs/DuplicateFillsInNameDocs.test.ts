@@ -6,7 +6,8 @@ import path from "path";
 /*
  * Duplicate: the copy's name is filled in - the original's, numbered past
  * the project's names ("Checkout API 2", a copy of that one "Checkout API
- * 3") - and the copy opens once it is made.
+ * 3") - and the copy opens once it is made. The guides say what stays with
+ * the original, as the dialog does (App's Utils/DuplicatePlans).
  *
  * The dashboard guide also sent people to "the dashboards list" to find
  * Duplicate. There is none there: Duplicate Dashboard is a card on the
@@ -89,6 +90,19 @@ function duplicateWorkflowBullet(language: string): string {
   );
 }
 
+// The paragraph about making another monitor like one there is.
+function duplicateMonitorParagraph(language: string): string {
+  const card: string = `**${drawnActionLabel(language, "Duplicate Monitor")}**`;
+
+  return (
+    readPage(language, "monitor/create-monitor.md")
+      .split("\n")
+      .find((line: string): boolean => {
+        return line.includes(card);
+      }) || ""
+  );
+}
+
 describe("the Duplicate guides, in every language", () => {
   it("are read in all seventeen languages", () => {
     expect(LANGUAGES).toHaveLength(17);
@@ -109,12 +123,27 @@ describe("the Duplicate guides, in every language", () => {
   );
 
   it.each(LANGUAGES)(
-    "%s: a workflow's copy is named past the project's workflows",
+    "%s: a workflow's copy is named past the project's workflows, and runs as no more than a new one",
     (language: string) => {
       const bullet: string = duplicateWorkflowBullet(language);
 
       expect(bullet).toContain(duplicateWorkflowLabel(language));
+      expect(bullet).toContain(`**${drawnActionLabel(language, "Run As")}**`);
       expect(bullet).toContain("Nightly Sync 2");
+    },
+  );
+
+  it.each(LANGUAGES)(
+    "%s: a monitor is duplicated from its row or its Settings page, and its copy is given its secrets by hand",
+    (language: string) => {
+      const paragraph: string = duplicateMonitorParagraph(language);
+
+      for (const label of ["Duplicate", "Monitors"]) {
+        expect(paragraph).toContain(`**${drawnActionLabel(language, label)}**`);
+      }
+
+      expect(paragraph).toContain(settingsPageLabel(language));
+      expect(paragraph).toContain("(/docs/monitor/monitor-secrets)");
     },
   );
 });
@@ -140,7 +169,7 @@ describe("the English guides", () => {
 
   it("say a workflow's copy is named, opens, and starts disabled", () => {
     expect(duplicateWorkflowBullet("en")).toBe(
-      "- There's no way to duplicate a single block. **Duplicate Workflow** on the workflow's **Settings** page copies the whole thing. The copy's name is filled in, numbered past the project's workflows (\"Nightly Sync\" is copied as \"Nightly Sync 2\"), and the copy opens, disabled.",
+      "- There's no way to duplicate a single block. **Duplicate Workflow** on the workflow's **Settings** page copies the workflow, with its description and labels. Its variables, **Run As**, webhook secret and owners stay with the original. The copy's name is filled in, numbered past the project's workflows (\"Nightly Sync\" is copied as \"Nightly Sync 2\"), and the copy opens, disabled.",
     );
   });
 });

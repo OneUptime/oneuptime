@@ -173,6 +173,8 @@ export default class BackupsApi {
     includesClickhouse: boolean;
     takeBackupFirst: boolean;
     confirmation: string;
+    // The codes of the warnings the master admin acknowledged (#12874).
+    acknowledgedWarnings?: Array<string> | undefined;
   }): Promise<string> {
     const answer: JSONObject = await send({
       method: "post",

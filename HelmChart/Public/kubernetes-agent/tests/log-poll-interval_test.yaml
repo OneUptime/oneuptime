@@ -1,0 +1,99 @@
+# How often the node collector's file log receivers look for new lines
+# (#12455).
+#
+# Each look globs /var/log/pods, opens every pod log file it matches, reads
+# its fingerprint and starts a reader for it, idle or not. The collector's own
+# default is a look every 200ms: on a node with ~100 pods, 250-400 files,
+# 1,250-2,000 files opened a second, out of a 200m CPU limit that must also
+# parse every line. The logs pipeline holds lines up to 10s in its batch
+# anyway, so the chart looks once a second (logs.pollInterval), the audit
+# log's receiver too. A release whose values predate the setting
+# (--reuse-values) gets once a second as well.
+suite: the node collector's file log receivers look for new lines once a second
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.ingestionKey: ing-key-123
+templates:
+  - templates/configmap-daemonset.yaml
+tests:
+  - it: the pod log receiver looks once a second
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  file_log:\n    include:\n(?:      (?:- |# ).*\n)+    exclude:\n(?:      (?:- |# ).*\n)+    start_at: end\n    poll_interval: 1s\n    include_file_path: true\n'
+
+  - it: so does the audit log's, when auditLogs is on
+    set:
+      auditLogs.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  file_log/audit:\n    include:\n      - "/var/log/kubernetes/audit.log"\n      - "/var/log/kubernetes/audit-\*.log"\n    start_at: end\n    poll_interval: 1s\n    include_file_path: true\n'
+
+  - it: logs.pollInterval sets both
+    set:
+      auditLogs.enabled: true
+      logs.pollInterval: 500ms
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  file_log/audit:\n    include:\n(?:      - .*\n)+    start_at: end\n    poll_interval: 500ms\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  file_log:\n    include:\n(?:      (?:- |# ).*\n)+    exclude:\n(?:      (?:- |# ).*\n)+    start_at: end\n    poll_interval: 500ms\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'poll_interval: 1s'
+
+  - it: an empty logs.pollInterval keeps once a second
+    set:
+      logs.pollInterval: ""
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^    start_at: end\n    poll_interval: 1s\n    include_file_path: true\n    include_file_name: false\n'
+
+  - it: a release still on 14.0.10's values, and its collector 0.96.0, looks once a second too
+    release:
+      upgrade: true
+    values:
+      - values/reuse-values-14.0.10.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  filelog:\n    include:\n(?:      (?:- |# ).*\n)+    exclude:\n(?:      (?:- |# ).*\n)+    start_at: end\n    poll_interval: 1s\n'
+
+  - it: without pod logs on the node there is no file log receiver to look
+    set:
+      logs.enabled: false
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  (?:file_log|filelog)(?:/audit)?:$'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'poll_interval'
+
+  - it: refuses an interval that is not a duration
+    set:
+      logs.pollInterval: often
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/logs/pollInterval': 'often' does not match pattern '^$|^([1-9][0-9]*|[1-9][0-9]*\\.[0-9]+|0\\.[0-9]*[1-9][0-9]*)(ns|us|ms|s|m|h)$'
+
+  - it: refuses a zero interval, which would look without pause
+    set:
+      logs.pollInterval: 0s
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/logs/pollInterval': '0s' does not match pattern '^$|^([1-9][0-9]*|[1-9][0-9]*\\.[0-9]+|0\\.[0-9]*[1-9][0-9]*)(ns|us|ms|s|m|h)$'

@@ -1,0 +1,1378 @@
+//! Live PostgreSQL + ClickHouse + mock-backend behavioral tests covering the remaining
+//! `#16196` toolbox modules:
+//! - `record_actions/cases.rs` (`run_security_playbook`)
+//! - `toolbox/docs_tools.rs` and `toolbox/find_dashboard_page.rs` (`search_docs`, `read_docs`,
+//!   `find_dashboard_page`)
+//! - `toolbox/change_rollback.rs` (`roll_back_change`), `code_changes/actions.rs`
+//!   (`open_code_pull_request`, `commit_code_to_branch`) and `update_workflow`
+//! - `toolbox/backends.rs` (`HttpClickHouseQueryClient`, `enqueue_kubectl_job`,
+//!   `enqueue_resource_command_job`, `test_resource_ai_access`)
+//! - `toolbox/profile_tools.rs` (profiles), and the telemetry's reads shared with the MCP server.
+
+use async_trait::async_trait;
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_ai::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use ou_ai::docs_tool_reads::{
+    DocsPage, DocsSearchHit, DocsSection, DocsToolReader, DOCS_UNAVAILABLE_MESSAGE,
+    MAX_DOCS_READ_CHARS,
+};
+use ou_ai::toolbox::{
+    enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access,
+    ClickHouseQueryClient, EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest,
+    HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
+};
+use ou_code_host::kind::CodeRepositoryType;
+use ou_db_pg::{
+    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+use crate::code_host::{connect, repository, Hosts};
+use crate::shared_reads::{fields, install};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn owner_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
+    InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        user_tenant_access_permission: HashMap::from([(
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        )]),
+        ..InteractionProps::default()
+    }
+}
+
+async fn run_tool(
+    exec: &PgClickHouseToolExecutor,
+    name: &str,
+    args: Value,
+) -> ToolExecutionOutcome {
+    let map: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
+    match exec.execute_observability_tool("", name, &map).await {
+        Ok(outcome) => outcome,
+        Err(err) => ToolExecutionOutcome {
+            success: false,
+            text: String::new(),
+            row_count: None,
+            error_message: Some(err),
+            details: None,
+        },
+    }
+}
+
+#[derive(Debug)]
+struct MockDocsReader;
+
+#[async_trait]
+impl DocsToolReader for MockDocsReader {
+    async fn search(&self, _query: &str, _language: &str, _limit: usize) -> Vec<DocsSearchHit> {
+        vec![DocsSearchHit {
+            page: "monitor/website-monitor".to_string(),
+            title: "Website Monitor".to_string(),
+            group: "Monitoring".to_string(),
+            section: Some(DocsSection {
+                title: "Alerts".to_string(),
+                anchor: "alerts".to_string(),
+            }),
+            summary: "How to configure website monitors.".to_string(),
+            language: "en".to_string(),
+        }]
+    }
+
+    async fn read_page(&self, page: &str, _language: &str) -> Option<DocsPage> {
+        match page {
+            "monitor/website-monitor" => Some(DocsPage {
+                page: page.to_string(),
+                title: "Website Monitor".to_string(),
+                group: "Monitoring".to_string(),
+                language: "en".to_string(),
+                sections: vec![DocsSection {
+                    title: "Alerts".to_string(),
+                    anchor: "alerts".to_string(),
+                }],
+                markdown: "# Website Monitor\n\nIntro paragraph.\n\n## Alerts\n\nConfigure alert criteria here.\n".to_string(),
+            }),
+            "huge/page" => Some(DocsPage {
+                page: page.to_string(),
+                title: "Huge Page".to_string(),
+                group: "Reference".to_string(),
+                language: "en".to_string(),
+                sections: vec![],
+                markdown: "A".repeat(MAX_DOCS_READ_CHARS + 500),
+            }),
+            _ => None,
+        }
+    }
+}
+
+type ChQueryHandler = Arc<dyn Fn(&str) -> Result<Vec<Value>, String> + Send + Sync>;
+
+struct ScriptedChClient {
+    handler: ChQueryHandler,
+}
+
+impl std::fmt::Debug for ScriptedChClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptedChClient").finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl ClickHouseQueryClient for ScriptedChClient {
+    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+        (self.handler)(sql)
+    }
+}
+
+#[tokio::test]
+async fn a_security_playbook_runs_on_a_case_only_while_it_is_turned_on() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Playbooks', 'playbooks')"#)
+        .bind(project_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isBlocked", "isCompanyPhoneNumberAddedByAdmin", "isDisabled", "isMasterAdmin", "isPasswordGenerated", "twoFactorAuthEnabled") VALUES ($1, 1, 'alice@example.com', 'Alice Admin', 'alice-admin', FALSE, FALSE, FALSE, FALSE, FALSE, FALSE)"#)
+        .bind(user_id).execute(&pool).await?;
+
+    let prio_id = Uuid::new_v4();
+    let status_id = Uuid::new_v4();
+    let case_id = Uuid::new_v4();
+    let pb_disabled = Uuid::new_v4();
+    let pb_enabled = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'High', 'high', '#ef4444', 1)"#)
+        .bind(prio_id).bind(project_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug", "color", "order", "isNewStatus", "isAcknowledgedStatus", "isContainedStatus", "isClosedStatus") VALUES ($1, 1, $2, 'Open', 'open', '#3b82f6', 1, TRUE, FALSE, FALSE, FALSE)"#)
+        .bind(status_id).bind(project_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "SecurityCase" ("_id", "version", "projectId", "title", "securityCasePriorityId", "securityCaseStatusId", "detectionCount") VALUES ($1, 1, $2, 'Suspicious bucket', $3, $4, 1)"#)
+        .bind(case_id).bind(project_id).bind(prio_id).bind(status_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "SecurityPlaybook" ("_id", "version", "projectId", "name", "isEnabled", "runCount", "trigger") VALUES ($1, 1, $2, 'Off PB', FALSE, 0, 'Manual'), ($3, 1, $2, 'On PB', TRUE, 0, 'Manual')"#)
+        .bind(pb_disabled).bind(project_id).bind(pb_enabled).execute(&pool).await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: None,
+            allow_mutations: true,
+            shared_report_of: None,
+        },
+    )
+    .with_record_writer(pg_service, owner_props(project_id, user_id));
+
+    assert!(
+        !run_tool(&exec, "run_security_playbook", json!({}))
+            .await
+            .success
+    );
+    let r = run_tool(
+        &exec,
+        "run_security_playbook",
+        json!({ "securityCaseId": case_id, "securityPlaybookId": pb_disabled }),
+    )
+    .await;
+    assert!(
+        !r.success
+            && r.error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("turned off")
+    );
+    let r = run_tool(
+        &exec,
+        "run_security_playbook",
+        json!({ "securityCaseId": case_id, "securityPlaybookId": pb_enabled }),
+    )
+    .await;
+    assert!(
+        r.success,
+        "run_security_playbook failed: {:?}",
+        r.error_message
+    );
+    assert!(
+        r.text
+            .starts_with("Started the playbook \"On PB\" on Case Suspicious bucket (run "),
+        "{}",
+        r.text
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn toolbox_rules_docs_and_rollback_code_workflow_live_pg_ch() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let label_id = Uuid::new_v4();
+    let store_eu = Uuid::new_v4();
+    let store_us = Uuid::new_v4();
+    let store_pub = Uuid::new_v4();
+
+    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Obs Rollback', 'obs-rollback')"#)
+        .bind(project_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isBlocked", "isCompanyPhoneNumberAddedByAdmin", "isDisabled", "isMasterAdmin", "isPasswordGenerated", "twoFactorAuthEnabled") VALUES ($1, 1, 'bob@example.com', 'Bob Ops', 'bob-ops', FALSE, FALSE, FALSE, FALSE, FALSE, FALSE)"#)
+        .bind(user_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'DataEng', 'dataeng')"#)
+        .bind(team_id).bind(project_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "userId", "teamId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, TRUE)"#)
+        .bind(Uuid::new_v4()).bind(project_id).bind(user_id).bind(team_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "isArchived") VALUES ($1, 1, $2, 'PII', 'pii', '#ef4444', FALSE)"#)
+        .bind(label_id).bind(project_id).execute(&pool).await?;
+
+    sqlx::query(r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "storeKey", "name", "description", "kind", "region", "environment", "exposure", "sensitivity", "dataCategories", "subjectCountries", "cloudTags", "findingCount", "openIssueCount", "riskScore", "isAiData", "isArchived", "isContentScanEnabled", "isPublicByDesign", "isTableHealthEnabled") VALUES
+        ($1, 1, $4, 'eu-db', 'prod_orders_eu', 'Customer billing prod', 'PostgreSQL', 'eu-west-1', 'Production', 'Internal', 'Confidential', '["Personal","Financial"]'::jsonb, '["EU"]'::jsonb, '{"env":"prod"}'::jsonb, 0, 0, 10, FALSE, FALSE, TRUE, FALSE, TRUE),
+        ($2, 1, $4, 'us-db', 'prod_orders_us', 'Customer health prod', 'PostgreSQL', 'us-east-1', 'Production', 'Internal', 'Confidential', '["Personal","Health"]'::jsonb, '["EU"]'::jsonb, '{"env":"prod"}'::jsonb, 0, 0, 10, FALSE, FALSE, TRUE, FALSE, TRUE),
+        ($3, 1, $4, 'pub-db', 'public_catalog', 'Public catalog', 'PostgreSQL', 'us-west-2', 'Production', 'Public', 'Public', '["Personal"]'::jsonb, '["EU"]'::jsonb, '{}'::jsonb, 0, 0, 0, FALSE, FALSE, TRUE, TRUE, TRUE)"#)
+        .bind(store_eu).bind(store_us).bind(store_pub).bind(project_id)
+        .execute(&pool).await?;
+
+    let now = Utc::now();
+    let gh_repo = connect(&pool, project_id, CodeRepositoryType::GitHub).await?;
+    let git_repo = repository(&pool, project_id, CodeRepositoryType::Git, None, None).await?;
+    let wf_id = Uuid::new_v4();
+    let cluster_not_ready = Uuid::new_v4();
+    let cluster_ready = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled", "isArchived", "graphRevision", "isWebhookSigningSecretSet", "runAs") VALUES ($1, 1, $2, 'Notify Flow', 'notify-flow', TRUE, FALSE, 1, FALSE, 'Project')"#)
+        .bind(wf_id).bind(project_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier", "aiRemediationMode", "isAiInvestigationEnabled", "isArchived", "complianceSummaryDueAt") VALUES
+        ($1, 1, $3, 'staging-k8s', 'staging-k8s', 'staging-k8s', 'Disabled', FALSE, FALSE, $4),
+        ($2, 1, $3, 'prod-k8s', 'prod-k8s', 'prod-k8s', 'Suggest', TRUE, FALSE, $4)"#)
+        .bind(cluster_not_ready).bind(cluster_ready).bind(project_id).bind(now)
+        .execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "isDefault", "isGlobalLlm", "costPerMillionTokensInUSDCents") VALUES ($1, 1, $2, 'Test LLM', $3, 'OpenAI', TRUE, FALSE, 100)"#)
+        .bind(Uuid::new_v4()).bind(project_id).bind(format!("llm-{}", Uuid::new_v4().simple()))
+        .execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "KubernetesAiAgent" ("_id", "version", "projectId", "kubernetesClusterId", "connectionStatus", "lastAliveAt", "posture") VALUES ($1, 1, $2, $3, 'connected', $4, '{"inCluster":true,"clusterIdentifier":"prod-k8s","allowWrites":true,"writeNamespaces":["prod"],"protectedNamespaces":["kube-system"]}'::jsonb)"#)
+        .bind(Uuid::new_v4()).bind(project_id).bind(cluster_ready).bind(now)
+        .execute(&pool).await?;
+
+    let ch_change_time = (now - ChronoDuration::minutes(20)).to_rfc3339();
+    let ch_later_time = (now - ChronoDuration::minutes(5)).to_rfc3339();
+    let cluster_not_ready_str = cluster_not_ready.to_string();
+    let cluster_ready_str = cluster_ready.to_string();
+    let scripted_ch: Arc<dyn ClickHouseQueryClient> = Arc::new(ScriptedChClient {
+        handler: Arc::new(move |sql: &str| {
+            if sql.contains("_id = 'missing'") {
+                return Ok(vec![]);
+            }
+            if sql.contains("_id = 'bad-row'") {
+                return Ok(vec![json!({ "_id": "bad-row", "time": "" })]);
+            }
+            if sql.contains("_id = 'non-k8s'") {
+                return Ok(vec![json!({
+                    "_id": "non-k8s",
+                    "time": ch_change_time,
+                    "eventType": "Deployment",
+                    "title": "Plain deploy",
+                    "attributes": {}
+                })]);
+            }
+            if sql.contains("_id = 'has-later'") {
+                return Ok(vec![json!({
+                    "_id": "has-later",
+                    "time": ch_change_time,
+                    "eventType": "Deployment",
+                    "title": "Deploy v1",
+                    "attributes": {
+                        "oneuptime.kubernetes.cluster.id": cluster_ready_str,
+                        "k8s.namespace.name": "prod",
+                        "k8s.deployment.name": "api-has-later",
+                        "kubernetes.rollout.revision": "2"
+                    }
+                })]);
+            }
+            if sql.contains("_id = 'bad-cluster-uuid'") {
+                return Ok(vec![json!({
+                    "_id": "bad-cluster-uuid",
+                    "time": ch_change_time,
+                    "eventType": "Deployment",
+                    "title": "Deploy bad cluster",
+                    "attributes": {
+                        "oneuptime.kubernetes.cluster.id": "not-a-uuid",
+                        "k8s.namespace.name": "prod",
+                        "k8s.deployment.name": "api-bad-cid",
+                        "kubernetes.rollout.revision": "2"
+                    }
+                })]);
+            }
+            if sql.contains("_id = 'not-ready-cluster'") {
+                return Ok(vec![json!({
+                    "_id": "not-ready-cluster",
+                    "time": ch_change_time,
+                    "eventType": "Deployment",
+                    "title": "Deploy staging",
+                    "attributes": {
+                        "oneuptime.kubernetes.cluster.id": cluster_not_ready_str,
+                        "k8s.namespace.name": "staging",
+                        "k8s.deployment.name": "api-staging",
+                        "kubernetes.rollout.revision": "2"
+                    }
+                })]);
+            }
+            if sql.contains("_id = 'missing-cluster'") {
+                return Ok(vec![json!({
+                    "_id": "missing-cluster",
+                    "time": ch_change_time,
+                    "eventType": "Deployment",
+                    "title": "Deploy unknown cluster",
+                    "attributes": {
+                        "oneuptime.kubernetes.cluster.id": Uuid::new_v4().to_string(),
+                        "k8s.namespace.name": "prod",
+                        "k8s.deployment.name": "api-missing-cluster",
+                        "kubernetes.rollout.revision": "2"
+                    }
+                })]);
+            }
+            if sql.contains("_id = 'protected-ns'") {
+                return Ok(vec![json!({
+                    "_id": "protected-ns",
+                    "time": ch_change_time,
+                    "eventType": "Deployment",
+                    "title": "Deploy kube-system",
+                    "attributes": {
+                        "oneuptime.kubernetes.cluster.id": cluster_ready_str,
+                        "k8s.namespace.name": "kube-system",
+                        "k8s.deployment.name": "coredns",
+                        "kubernetes.rollout.revision": "2"
+                    }
+                })]);
+            }
+            if sql.contains("_id = 'ready-change'") {
+                return Ok(vec![json!({
+                    "_id": "ready-change",
+                    "time": ch_change_time,
+                    "eventType": "Deployment",
+                    "title": "Deploy prod v2",
+                    "attributes": {
+                        "oneuptime.kubernetes.cluster.id": cluster_ready_str,
+                        "k8s.namespace.name": "prod",
+                        "k8s.deployment.name": "api-ready",
+                        "kubernetes.rollout.revision": "2"
+                    }
+                })]);
+            }
+            if sql.contains("time > parseDateTime64BestEffort") {
+                return Ok(vec![json!({
+                    "_id": "later-deploy",
+                    "time": ch_later_time,
+                    "eventType": "Deployment",
+                    "title": "Deploy v3",
+                    "attributes": {
+                        "oneuptime.kubernetes.cluster.id": cluster_ready_str,
+                        "k8s.namespace.name": "prod",
+                        "k8s.deployment.name": "api-has-later",
+                        "kubernetes.rollout.revision": "3"
+                    }
+                })]);
+            }
+            Ok(vec![])
+        }),
+    });
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        Some(scripted_ch.clone()),
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: None,
+            allow_mutations: true,
+            shared_report_of: None,
+        },
+    )
+    .with_record_writer(pg_service.clone(), owner_props(project_id, user_id));
+
+    // B. search_docs, read_docs, find_dashboard_page
+    let sd_unwired = run_tool(&exec, "search_docs", json!({ "query": "monitor" })).await;
+    assert!(sd_unwired.success && sd_unwired.text == DOCS_UNAVAILABLE_MESSAGE);
+    let rd_unwired = run_tool(
+        &exec,
+        "read_docs",
+        json!({ "page": "monitor/website-monitor" }),
+    )
+    .await;
+    assert!(rd_unwired.success && rd_unwired.text == DOCS_UNAVAILABLE_MESSAGE);
+
+    let docs_exec = exec.clone().with_docs_tool_reader(Arc::new(MockDocsReader));
+    assert!(!run_tool(&docs_exec, "search_docs", json!({})).await.success);
+    let sd = run_tool(
+        &docs_exec,
+        "search_docs",
+        json!({ "query": "website", "language": "fr" }),
+    )
+    .await;
+    assert!(sd.success && sd.text.contains("writtenIn") && sd.text.contains("bestSection"));
+    assert!(!run_tool(&docs_exec, "read_docs", json!({})).await.success);
+    let rd_miss = run_tool(&docs_exec, "read_docs", json!({ "page": "does/not-exist" })).await;
+    assert!(rd_miss.success && rd_miss.text.contains("\"found\":false"));
+    let rd_sec = run_tool(
+        &docs_exec,
+        "read_docs",
+        json!({ "page": "monitor/website-monitor", "section": "Alerts" }),
+    )
+    .await;
+    assert!(rd_sec.success && rd_sec.text.contains("Configure alert criteria"));
+    let rd_bad_sec = run_tool(
+        &docs_exec,
+        "read_docs",
+        json!({ "page": "monitor/website-monitor", "section": "Nonexistent" }),
+    )
+    .await;
+    assert!(rd_bad_sec.success && rd_bad_sec.text.contains("has no section"));
+    let rd_huge = run_tool(&docs_exec, "read_docs", json!({ "page": "huge/page" })).await;
+    assert!(rd_huge.success && rd_huge.text.contains("\"isTruncated\":true"));
+
+    let fdp_rec = run_tool(
+        &docs_exec,
+        "find_dashboard_page",
+        json!({
+            "query": "Postmortem",
+            "recordType": "incidents",
+            "recordId": Uuid::new_v4().to_string(),
+        }),
+    )
+    .await;
+    assert!(
+        fdp_rec.success
+            && fdp_rec
+                .text
+                .starts_with("The person cannot open a incident")
+    );
+    let fdp_q = run_tool(
+        &docs_exec,
+        "find_dashboard_page",
+        json!({ "query": "monitors", "place": "monitoring" }),
+    )
+    .await;
+    assert!(fdp_q.success && fdp_q.text.contains("pages"));
+
+    // D. roll_back_change
+    assert!(!run_tool(&exec, "roll_back_change", json!({})).await.success);
+    assert!(
+        !run_tool(&exec, "roll_back_change", json!({ "changeId": "missing" }))
+            .await
+            .success
+    );
+    assert!(
+        !run_tool(&exec, "roll_back_change", json!({ "changeId": "bad-row" }))
+            .await
+            .success
+    );
+    assert!(
+        !run_tool(&exec, "roll_back_change", json!({ "changeId": "non-k8s" }))
+            .await
+            .success
+    );
+    let r = run_tool(
+        &exec,
+        "roll_back_change",
+        json!({ "changeId": "has-later" }),
+    )
+    .await;
+    assert!(
+        !r.success
+            && r.error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("later change")
+    );
+    let r = run_tool(
+        &exec,
+        "roll_back_change",
+        json!({ "changeId": "bad-cluster-uuid" }),
+    )
+    .await;
+    assert!(
+        !r.success
+            && r.error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("does not name a cluster")
+    );
+    let r = run_tool(
+        &exec,
+        "roll_back_change",
+        json!({ "changeId": "not-ready-cluster" }),
+    )
+    .await;
+    assert!(
+        !r.success
+            && r.error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("not ready")
+    );
+    let r = run_tool(
+        &exec,
+        "roll_back_change",
+        json!({ "changeId": "missing-cluster" }),
+    )
+    .await;
+    assert!(
+        !r.success
+            && r.error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("is not connected")
+    );
+    let r = run_tool(
+        &exec,
+        "roll_back_change",
+        json!({ "changeId": "protected-ns" }),
+    )
+    .await;
+    assert!(
+        !r.success
+            && r.error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("Nothing was rolled back")
+    );
+    let r = run_tool(
+        &exec,
+        "roll_back_change",
+        json!({ "changeId": "ready-change", "reason": "High 5xx after deploy" }),
+    )
+    .await;
+    assert!(
+        r.success && r.text.contains("\"status\":\"planned\""),
+        "ready rollback: {:?}",
+        r.error_message
+    );
+
+    // E. open_code_pull_request & commit_code_to_branch
+    let one = |path: &str, content: &str| json!([{ "filePath": path, "content": content }]);
+    let opens = |repository: Uuid, changes: Value| {
+        let args = json!({
+            "repositoryId": repository,
+            "title": "Fix config",
+            "description": "The shop did not start.",
+            "changes": changes
+        });
+        ("open_code_pull_request", args)
+    };
+    let commits = |branch: &str| {
+        let args = json!({
+            "repositoryId": gh_repo,
+            "branchName": branch,
+            "commitMessage": "Fix config",
+            "changes": one("a.txt", "ok")
+        });
+        ("commit_code_to_branch", args)
+    };
+    let refused = async |(tool, args): (&str, Value), why: &str| {
+        let outcome = run_tool(&exec, tool, args).await;
+        assert!(!outcome.success, "{tool} was made: {}", outcome.text);
+        let told = outcome.error_message.unwrap_or(outcome.text);
+        assert!(told.contains(why), "{tool}: {told}");
+    };
+    // Until the server was handed what writes to code hosts, it writes none.
+    let no_writer = "This server writes no repository's code.";
+    refused(opens(gh_repo, one("a.txt", "ok")), no_writer).await;
+    refused(commits("ai/fix-branch"), no_writer).await;
+    let hosts = Hosts::install(&pool, &pg_service).await?;
+    let github = hosts.on(CodeRepositoryType::GitHub);
+    github.branch("ai/fix-branch");
+    let too_many: Vec<Value> = (0..11)
+        .map(|i| json!({ "filePath": format!("f{i}.txt"), "content": "ok" }))
+        .collect();
+    let twice = json!([
+        { "filePath": "a.txt", "content": "1" },
+        { "filePath": "a.txt", "content": "2" }
+    ]);
+    let big = "x".repeat(260 * 1024);
+    for (changes, why) in [
+        (json!([]), "changes is required"),
+        (json!(too_many), "at most 10 files (got 11)"),
+        (json!(["bad"]), "needs a non-empty filePath"),
+        (one("", "x"), "needs a non-empty filePath"),
+        (json!([{ "filePath": "a.txt" }]), "needs a content string"),
+        (one("big.txt", &big), "larger than the 256KB per-file limit"),
+        (
+            one("img.md", "See [image omitted: PNG, 12 KB]"),
+            "in place of an image",
+        ),
+        (
+            one("../etc/passwd", "x"),
+            "not a valid repository-relative path",
+        ),
+        (twice, "appears twice in changes"),
+    ] {
+        refused(opens(gh_repo, changes), why).await;
+    }
+    for (tool, args, why) in [
+        (
+            "open_code_pull_request",
+            json!({ "changes": one("a.txt", "ok") }),
+            "title is required.",
+        ),
+        (
+            "open_code_pull_request",
+            json!({ "title": "Fix", "changes": one("a.txt", "ok") }),
+            "description is required",
+        ),
+        (
+            "commit_code_to_branch",
+            json!({ "repositoryId": gh_repo, "changes": one("a.txt", "ok") }),
+            "branchName is required.",
+        ),
+        (
+            "commit_code_to_branch",
+            json!({ "branchName": "ai/fix-branch", "changes": one("a.txt", "ok") }),
+            "commitMessage is required.",
+        ),
+    ] {
+        refused((tool, args), why).await;
+    }
+    for (call, why) in [
+        (
+            opens(Uuid::new_v4(), one("a.txt", "ok")),
+            "No readable repository with id",
+        ),
+        (
+            opens(git_repo, one("a.txt", "ok")),
+            "is a plain Git repository",
+        ),
+        (commits("-bad"), "does not exist in acme/shop"),
+        (commits("main"), "is the default branch of acme/shop"),
+    ] {
+        refused(call, why).await;
+    }
+    assert_eq!(github.branches(), ["ai/fix-branch", "main"]);
+    assert_eq!(github.text("ai/fix-branch", "a.txt"), None);
+
+    let (tool, args) = opens(gh_repo, one("/src/app.rs", "fn main() {}"));
+    let r = run_tool(&exec, tool, args).await;
+    assert!(r.success, "open PR: {:?}", r.error_message);
+    let opened = github.pull_requests();
+    let head = &opened.first().ok_or("none was opened")?.head;
+    assert_eq!(
+        github.text(head, "src/app.rs").as_deref(),
+        Some("fn main() {}")
+    );
+    let (tool, args) = commits("ai/fix-branch");
+    let r = run_tool(&exec, tool, args).await;
+    assert!(r.success, "commit: {:?}", r.error_message);
+    assert_eq!(github.text("ai/fix-branch", "a.txt").as_deref(), Some("ok"));
+
+    // F. update_workflow
+    assert!(!run_tool(&exec, "update_workflow", json!({})).await.success);
+    assert!(
+        !run_tool(
+            &exec,
+            "update_workflow",
+            json!({ "workflowId": Uuid::new_v4(), "name": "Nope" })
+        )
+        .await
+        .success
+    );
+    assert!(
+        !run_tool(&exec, "update_workflow", json!({ "workflowId": wf_id }))
+            .await
+            .success
+    );
+    assert!(
+        !run_tool(
+            &exec,
+            "update_workflow",
+            json!({ "workflowId": wf_id, "steps": [] })
+        )
+        .await
+        .success
+    );
+    let r = run_tool(&exec, "update_workflow", json!({
+        "workflowId": wf_id,
+        "name": "Updated Notify Flow",
+        "description": "Sends alert updates",
+        "steps": [
+            { "id": "t1", "componentId": "manual", "nodeType": "Trigger", "arguments": {} },
+            { "id": "a1", "componentId": "log", "nodeType": "Node", "arguments": { "value": "hi" } }
+        ],
+        "connections": [
+            { "from": "t1", "fromPort": "execute", "to": "a1", "toPort": "in" }
+        ]
+    })).await;
+    assert!(
+        r.success && r.text.contains("Updated Notify Flow"),
+        "update_workflow: {:?}",
+        r.error_message
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn toolbox_backends_http_ch_and_agent_dispatch_live_pg_ch() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, ch) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "RumSessionV1"]).await?
+    );
+
+    assert!(HttpClickHouseQueryClient::new("not a url", "u", "p", "db").is_err());
+    assert!(HttpClickHouseQueryClient::from_url("not a url", "default").is_err());
+    let server = ch_db.server();
+    let ch_client = HttpClickHouseQueryClient::new(
+        server.base_url.clone(),
+        server.username.clone(),
+        server.password.clone(),
+        ch_db.database(),
+    )?
+    .with_native_client(ch.clone());
+    assert!(ch_client.native_client().is_some());
+    let rows = ch_client
+        .query_json_rows_with_settings("SELECT 1 AS ok", &[("max_rows_to_read", "100".to_string())])
+        .await?;
+    assert_eq!(rows.len(), 1);
+
+    let from_url_client = HttpClickHouseQueryClient::from_url(
+        &format!(
+            "http://{}:{}@{}/{}",
+            server.username,
+            server.password,
+            server.base_url.trim_start_matches("http://"),
+            ch_db.database()
+        ),
+        "default",
+    )?;
+    assert_eq!(
+        from_url_client
+            .query_json_rows("SELECT 2 AS n")
+            .await?
+            .len(),
+        1
+    );
+
+    // Mock HTTP server returning 400 then invalid JSONEachRow
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv = tokio::spawn(async move {
+        for resp in [
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 10\r\nConnection: close\r\n\r\nbad syntax",
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot-json\n",
+        ] {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        }
+    });
+    let mock_ch =
+        HttpClickHouseQueryClient::new(format!("http://{addr}"), "default", "", "oneuptime")?;
+    let err_http = mock_ch.query_json_rows("SELECT 1").await;
+    assert!(err_http.err().unwrap_or_default().contains("HTTP 400"));
+    let err_json = mock_ch.query_json_rows("SELECT 1").await;
+    assert!(err_json.err().unwrap_or_default().contains("JSONEachRow"));
+    let _ = srv.await;
+
+    let project_id = Uuid::new_v4();
+    let cluster_id = Uuid::new_v4();
+    let host_id = Uuid::new_v4();
+    let ai_run_id = Uuid::new_v4();
+    let now = Utc::now();
+
+    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi") VALUES ($1, 1, 'Agent Dispatch', 'agent-dispatch', FALSE)"#)
+        .bind(project_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier", "aiRemediationMode", "isAiInvestigationEnabled", "isArchived", "complianceSummaryDueAt") VALUES ($1, 1, $2, 'k8s-a', 'k8s-a', 'k8s-a', 'Suggest', TRUE, FALSE, $3)"#)
+        .bind(cluster_id).bind(project_id).bind(now).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "DockerHost" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "aiRemediationMode", "isAiInvestigationEnabled", "isArchived") VALUES ($1, 1, $2, 'dock-a', 'dock-a', 'dock-a', 'Suggest', TRUE, FALSE)"#)
+        .bind(host_id).bind(project_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "attemptCount", "handedBackCount") VALUES ($1, 1, $2, 'Investigation', 'Running', 1, 0)"#)
+        .bind(ai_run_id).bind(project_id).execute(&pool).await?;
+
+    let kill_err = enqueue_kubectl_job(
+        &pool,
+        EnqueueKubectlJobRequest {
+            project_id,
+            cluster_id,
+            command: "kubectl get pods".to_string(),
+            origin: "AiInvestigation".to_string(),
+            ai_run_id: Some(ai_run_id),
+            suggestion_id: None,
+            timeout_in_ms: None,
+            allow_writes: false,
+        },
+    )
+    .await;
+    assert!(kill_err.is_err());
+
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+    for bad_cmd in [
+        "",
+        "kubectl get pods | grep a",
+        "sudo kubectl get pods",
+        "kubectl",
+        "kubectl get secrets",
+        "kubectl delete pod p",
+        "kubectl rollout restart deploy/x",
+        "kubectl auth reconcile",
+    ] {
+        let res = enqueue_kubectl_job(
+            &pool,
+            EnqueueKubectlJobRequest {
+                project_id,
+                cluster_id,
+                command: bad_cmd.to_string(),
+                origin: "AiInvestigation".to_string(),
+                ai_run_id: Some(ai_run_id),
+                suggestion_id: None,
+                timeout_in_ms: None,
+                allow_writes: false,
+            },
+        )
+        .await;
+        assert!(res.is_err(), "expected refusal for '{bad_cmd}'");
+    }
+
+    assert!(
+        !test_resource_ai_access(&pool, project_id, "KubernetesCluster", cluster_id)
+            .await?
+            .reachable
+    );
+    assert!(
+        !test_resource_ai_access(&pool, project_id, "DockerHost", host_id)
+            .await?
+            .reachable
+    );
+
+    assert!(enqueue_kubectl_job(
+        &pool,
+        EnqueueKubectlJobRequest {
+            project_id,
+            cluster_id,
+            command: "get pods".to_string(),
+            origin: "AiInvestigation".to_string(),
+            ai_run_id: Some(ai_run_id),
+            suggestion_id: None,
+            timeout_in_ms: None,
+            allow_writes: false,
+        }
+    )
+    .await
+    .is_err());
+    assert!(enqueue_resource_command_job(
+        &pool,
+        EnqueueResourceCommandJobRequest {
+            project_id,
+            resource_type: "DockerHost".to_string(),
+            resource_id: host_id,
+            command: "docker ps".to_string(),
+            origin: "AiInvestigation".to_string(),
+            ai_run_id: Some(ai_run_id),
+            suggestion_id: None,
+            timeout_in_ms: None,
+            allow_writes: false,
+        }
+    )
+    .await
+    .is_err());
+
+    let k8s_agent_id = Uuid::new_v4();
+    let res_agent_id = Uuid::new_v4();
+    let stale = now - ChronoDuration::minutes(30);
+    sqlx::query(r#"INSERT INTO "KubernetesAiAgent" ("_id", "version", "projectId", "kubernetesClusterId", "connectionStatus", "lastAliveAt", "agentVersion") VALUES ($1, 1, $2, $3, 'disconnected', $4, '1.2.3')"#)
+        .bind(k8s_agent_id).bind(project_id).bind(cluster_id).bind(stale).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "ResourceAiAgent" ("_id", "version", "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", "agentVersion") VALUES ($1, 1, $2, 'DockerHost', $3, 'dock-a', 'disconnected', $4, '1.2.3')"#)
+        .bind(res_agent_id).bind(project_id).bind(host_id).bind(stale).execute(&pool).await?;
+
+    let k8s_off =
+        test_resource_ai_access(&pool, project_id, "KubernetesCluster", cluster_id).await?;
+    assert!(!k8s_off.reachable && k8s_off.message.contains("offline"));
+    let dock_off = test_resource_ai_access(&pool, project_id, "DockerHost", host_id).await?;
+    assert!(!dock_off.reachable && dock_off.message.contains("offline"));
+
+    sqlx::query(r#"UPDATE "KubernetesAiAgent" SET "connectionStatus" = 'connected', "lastAliveAt" = $2 WHERE "_id" = $1"#)
+        .bind(k8s_agent_id).bind(now).execute(&pool).await?;
+    sqlx::query(r#"UPDATE "ResourceAiAgent" SET "connectionStatus" = 'connected', "lastAliveAt" = $2 WHERE "_id" = $1"#)
+        .bind(res_agent_id).bind(now).execute(&pool).await?;
+
+    assert!(
+        test_resource_ai_access(&pool, project_id, "KubernetesCluster", cluster_id)
+            .await?
+            .reachable
+    );
+    assert!(
+        test_resource_ai_access(&pool, project_id, "DockerHost", host_id)
+            .await?
+            .reachable
+    );
+
+    let k8s_job = enqueue_kubectl_job(
+        &pool,
+        EnqueueKubectlJobRequest {
+            project_id,
+            cluster_id,
+            command: "kubectl rollout status deploy/web".to_string(),
+            origin: "AiInvestigation".to_string(),
+            ai_run_id: Some(ai_run_id),
+            suggestion_id: None,
+            timeout_in_ms: Some(15_000),
+            allow_writes: false,
+        },
+    )
+    .await;
+    assert!(
+        k8s_job.is_ok(),
+        "kubectl enqueue failed: {:?}",
+        k8s_job.err()
+    );
+
+    let res_job = enqueue_resource_command_job(
+        &pool,
+        EnqueueResourceCommandJobRequest {
+            project_id,
+            resource_type: "DockerHost".to_string(),
+            resource_id: host_id,
+            command: "docker ps".to_string(),
+            origin: "AiInvestigation".to_string(),
+            ai_run_id: Some(ai_run_id),
+            suggestion_id: None,
+            timeout_in_ms: Some(15_000),
+            allow_writes: false,
+        },
+    )
+    .await;
+    assert!(
+        res_job.is_ok(),
+        "resource enqueue failed: {:?}",
+        res_job.err()
+    );
+
+    assert!(enqueue_resource_command_job(
+        &pool,
+        EnqueueResourceCommandJobRequest {
+            project_id,
+            resource_type: "DockerHost".to_string(),
+            resource_id: host_id,
+            command: "docker restart web".to_string(),
+            origin: "AiInvestigation".to_string(),
+            ai_run_id: Some(ai_run_id),
+            suggestion_id: None,
+            timeout_in_ms: None,
+            allow_writes: false,
+        }
+    )
+    .await
+    .is_err());
+
+    assert!(enqueue_resource_command_job(
+        &pool,
+        EnqueueResourceCommandJobRequest {
+            project_id,
+            resource_type: "DockerHost".to_string(),
+            resource_id: host_id,
+            command: "docker run --privileged alpine sh".to_string(),
+            origin: "AiInvestigation".to_string(),
+            ai_run_id: Some(ai_run_id),
+            suggestion_id: None,
+            timeout_in_ms: None,
+            allow_writes: true,
+        }
+    )
+    .await
+    .is_err());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn toolbox_clickhouse_profiles_security_events_and_shared_reads_live() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, ch) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&[
+            "SpanItemV3",
+            "RumSessionV1",
+            "LogItemV3",
+            "MetricItemV3",
+            "MetricItemAggMV1m",
+            "MetricItemAggMV1m_mv",
+            "ChangeEventV1",
+            "ProfileItemV3",
+            "ProfileSampleItemV3",
+            "ProfileStackV1",
+            "SecurityEventItemV1",
+        ])
+        .await?
+    );
+    let project_id = Uuid::new_v4();
+    let svc_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'CH Analytics', 'ch-analytics')"#)
+        .bind(project_id).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceColor") VALUES ($1, 1, $2, 'payments', 'payments', '#3b82f6')"#)
+        .bind(svc_id).bind(project_id).execute(&pool).await?;
+
+    let scripted: Arc<dyn ClickHouseQueryClient> = Arc::new(ScriptedChClient {
+        handler: Arc::new(|_: &str| Ok(vec![])),
+    });
+
+    let exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        Some(scripted.clone()),
+        ToolCallerContext {
+            project_id,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    );
+
+    // The reads shared with the MCP server read the store itself.
+    install();
+    let server = ch_db.server();
+    let real_ch: Arc<dyn ClickHouseQueryClient> = Arc::new(
+        HttpClickHouseQueryClient::new(
+            server.base_url.clone(),
+            server.username.clone(),
+            server.password.clone(),
+            ch_db.database(),
+        )?
+        .with_native_client(ch.clone()),
+    );
+    let real_exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        Some(real_ch),
+        ToolCallerContext {
+            project_id,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    );
+    let at = Utc::now() - ChronoDuration::minutes(10);
+    let store = async |table: &str, more: Value| {
+        let mut row = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": svc_id.to_string(),
+            "primaryEntityType": "Service",
+            "time": at.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        });
+        if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {
+            row.extend(more.clone());
+        }
+        ch.insert_json_each_row_bytes(table, row.to_string().as_bytes())
+            .await
+    };
+
+    // 1. Profiles
+    let sampled_at = Utc::now() - ChronoDuration::minutes(10);
+    let samples = [
+        (
+            400,
+            json!([
+                "hash_password@src/auth/hash.rs:42",
+                "login_handler@src/api/login.rs:18",
+                "std::rt::lang_start"
+            ]),
+        ),
+        (
+            100,
+            json!(["libc_memcpy@libc.so", "login_handler@src/api/login.rs:25"]),
+        ),
+        (0, json!(["ignored"])),
+    ]
+    .map(|(value, stacktrace)| {
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": svc_id.to_string(),
+            "profileId": "profile-1",
+            "profileType": "cpu",
+            "time": sampled_at.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+            "stacktraceHash": format!("stack-of-{value}"),
+            "stacktrace": stacktrace,
+            "frameTypes": [],
+            "value": value,
+            "retentionDate": "2099-01-01 00:00:00",
+        })
+        .to_string()
+    })
+    .join("\n");
+    ch.insert_json_each_row_bytes("ProfileSampleItemV3", samples.as_bytes())
+        .await?;
+    for pt in [
+        "cpu",
+        "wall",
+        "memory",
+        "allocations",
+        "locks",
+        "goroutines",
+        "empty_type",
+    ] {
+        let r = run_tool(&real_exec, "get_profile_hotspots", json!({ "profileType": pt, "serviceId": svc_id.to_string(), "onlyOwnCode": pt == "cpu" })).await;
+        assert!(r.success, "hotspots({pt}) failed: {:?}", r.error_message);
+        let hotspots: Value = serde_json::from_str(&r.text)?;
+        let total = if pt == "cpu" { 500 } else { 0 };
+        assert_eq!(hotspots["windowTotal"], total, "{pt}: {hotspots}");
+    }
+    let cmp = run_tool(
+        &real_exec,
+        "compare_profiles",
+        json!({ "changeTime": "2026-12-21T12:00:00Z", "windowMinutes": 30, "profileType": "cpu" }),
+    )
+    .await;
+    assert!(cmp.success && cmp.text.contains("beforeWindow"));
+    assert!(
+        !run_tool(
+            &real_exec,
+            "compare_profiles",
+            json!({ "changeTime": "bad" })
+        )
+        .await
+        .success
+    );
+    assert!(!run_tool(&real_exec, "compare_profiles", json!({ "afterStartTime": "2026-12-21T12:00:00Z", "afterEndTime": "2026-12-21T11:00:00Z" })).await.success);
+    assert!(
+        !run_tool(
+            &real_exec,
+            "compare_profiles",
+            json!({
+                "afterStartTime": "2026-12-21T11:00:00Z", "afterEndTime": "2026-12-21T12:00:00Z",
+                "beforeStartTime": "2026-12-21T11:00:00Z", "beforeEndTime": "2026-12-21T10:00:00Z"
+            })
+        )
+        .await
+        .success
+    );
+
+    assert!(
+        !run_tool(&real_exec, "get_profile_function", json!({}))
+            .await
+            .success
+    );
+    let pf_hit = run_tool(
+        &real_exec,
+        "get_profile_function",
+        json!({
+            "functionName": "login_handler",
+            "beforeStartTime": "2026-12-21T10:00:00Z",
+            "beforeEndTime": "2026-12-21T11:00:00Z"
+        }),
+    )
+    .await;
+    assert!(
+        pf_hit.success
+            && pf_hit.text.contains("\"found\":true")
+            && pf_hit.text.contains("beforeComparison")
+            && pf_hit.text.contains("\"totalSharePct\":100.0"),
+        "{}",
+        pf_hit.text
+    );
+    let pf_miss = run_tool(
+        &real_exec,
+        "get_profile_function",
+        json!({ "functionName": "missing_fn" }),
+    )
+    .await;
+    assert!(pf_miss.success && pf_miss.text.contains("\"found\":false"));
+
+    // 2. Security events
+    for (class, (severity_id, severity), more) in [
+        (
+            "Detection Finding",
+            (5, "Critical"),
+            json!({
+                "message": "SSH brute force", "ruleName": "SSH Brute Force", "processName": "sshd",
+                "processCommandLine": "sshd: auth", "principalHost": "web-01"
+            }),
+        ),
+        (
+            "Authentication",
+            (3, "Medium"),
+            json!({ "message": "Signed in" }),
+        ),
+    ] {
+        let mut event = json!({
+            "eventUid": Uuid::new_v4().to_string(),
+            "className": class,
+            "severityId": severity_id,
+            "severityName": severity,
+            "principalUser": "alice",
+            "observables": ["203.0.113.10", "alice"],
+        });
+        if let (Some(event), Some(more)) = (event.as_object_mut(), more.as_object()) {
+            event.extend(more.clone());
+        }
+        store("SecurityEventItemV1", event).await?;
+    }
+    let se = run_tool(
+        &real_exec,
+        "search_security_events",
+        json!({
+            "severityNames": ["Critical", "High"],
+            "classNames": ["Detection Finding"],
+            "messageSearchText": "ssh",
+            "principalUser": "alice",
+            "principalHost": "web-01",
+            "observable": "alice",
+            "processName": "sshd",
+            "commandLineSearchText": "auth"
+        }),
+    )
+    .await;
+    assert_eq!(fields(&se.text, "rule"), ["SSH Brute Force"], "{se:?}");
+    let ses = run_tool(
+        &real_exec,
+        "security_event_summary",
+        json!({ "observable": "alice" }),
+    )
+    .await;
+    let mut classes = fields(&ses.text, "class");
+    classes.sort_unstable();
+    assert_eq!(classes, ["Authentication", "Detection Finding"], "{ses:?}");
+    assert!(
+        !run_tool(&real_exec, "security_entity_activity", json!({}))
+            .await
+            .success
+    );
+    let sea = run_tool(
+        &real_exec,
+        "security_entity_activity",
+        json!({ "values": ["alice", "203.0.113.10", "never_seen"], "hours": 48 }),
+    )
+    .await;
+    assert_eq!(
+        fields(&sea.text, "value"),
+        ["alice", "203.0.113.10", "never_seen"],
+        "{sea:?}"
+    );
+    assert_eq!(fields(&sea.text, "worstSeverity"), ["Critical", "Critical"]);
+    assert_eq!(fields(&sea.text, "note").len(), 1, "{sea:?}");
+
+    // 3. Logs, metrics and traces
+    for agg in ["Avg", "Max", "Min", "Sum", "Count", "P95", "P99"] {
+        assert!(
+            run_tool(
+                &real_exec,
+                "query_metrics",
+                json!({ "metricName": "normal_metric", "entityId": svc_id, "aggregationType": agg })
+            )
+            .await
+            .success
+        );
+    }
+    assert!(run_tool(&real_exec, "search_logs", json!({ "bodySearchText": "err", "traceId": "abc", "serviceId": svc_id, "severityTexts": ["ERROR"] })).await.success);
+    assert!(
+        run_tool(
+            &real_exec,
+            "log_histogram",
+            json!({ "bodySearchText": "err", "serviceId": svc_id })
+        )
+        .await
+        .success
+    );
+    assert!(
+        run_tool(
+            &real_exec,
+            "query_traces",
+            json!({ "serviceId": svc_id, "nameSearchText": "GET", "hasException": true })
+        )
+        .await
+        .success
+    );
+    assert!(!run_tool(&real_exec, "get_trace", json!({})).await.success);
+    assert!(
+        run_tool(&real_exec, "get_trace", json!({ "traceId": "trace-1" }))
+            .await
+            .success
+    );
+    // Without a store of the telemetry nothing is answered as though it had been read.
+    for (tool, arguments) in [
+        ("query_metrics", json!({ "metricName": "normal_metric" })),
+        ("search_logs", json!({})),
+        ("log_histogram", json!({})),
+        ("query_traces", json!({})),
+        ("get_trace", json!({ "traceId": "trace-1" })),
+        ("get_profile_hotspots", json!({})),
+        ("compare_profiles", json!({})),
+        (
+            "get_profile_function",
+            json!({ "functionName": "login_handler" }),
+        ),
+        ("search_security_events", json!({})),
+        ("security_event_summary", json!({})),
+        (
+            "get_change_details",
+            json!({ "changeId": Uuid::new_v4().to_string() }),
+        ),
+        ("baseline_anomaly", json!({ "metricName": "normal_metric" })),
+        ("query_feature_flag_impact", json!({})),
+        (
+            "lookup_context",
+            json!({ "type": "attributeKeys", "telemetryType": "Metric" }),
+        ),
+    ] {
+        let unread = run_tool(&exec, tool, arguments).await;
+        assert!(!unread.success, "{tool}: {unread:?}");
+    }
+    for no_change in [json!({}), json!({ "changeId": "chg-1" })] {
+        let refused = run_tool(&real_exec, "get_change_details", no_change).await;
+        assert_eq!(
+            refused.error_message.as_deref(),
+            Some("changeId must be the id of a change, as recent_changes lists it.")
+        );
+    }
+    let unknown = run_tool(
+        &real_exec,
+        "get_change_details",
+        json!({ "changeId": Uuid::new_v4().to_string() }),
+    )
+    .await;
+    assert!(
+        unknown.success && unknown.text.contains("was found that you may read."),
+        "{unknown:?}"
+    );
+    // Which application, and which host, has to be said: another's are not told for it.
+    for tool in ["query_rum_web_vitals", "query_containers"] {
+        assert!(!run_tool(&real_exec, tool, json!({})).await.success);
+    }
+    assert!(
+        !run_tool(&exec, "query_network_transceivers", json!({}))
+            .await
+            .success
+    );
+
+    // query_feature_flag_impact with real native ClickHouse client
+    let ff_res = run_tool(
+        &real_exec,
+        "query_feature_flag_impact",
+        json!({ "flagKey": "checkout_v2", "onlyRegressions": true, "limit": 5 }),
+    )
+    .await;
+    assert!(
+        ff_res.success,
+        "query_feature_flag_impact failed: {:?}",
+        ff_res.error_message
+    );
+    Ok(())
+}

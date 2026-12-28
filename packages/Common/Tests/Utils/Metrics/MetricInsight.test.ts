@@ -8,14 +8,11 @@
  * service sent, so each is timed on the worst text of its kind.
  */
 
-import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import AIInsightType from "../../../Types/AI/AIInsightType";
 import { MetricInsightEvidence } from "../../../Types/AI/AIInsightEvidence";
 import {
   METRIC_INSIGHT_DOMINANT_SHAPE_SHARE,
   METRIC_INSIGHT_FINGERPRINT_PREFIXES,
-  METRIC_INSIGHT_HIGH_ATTRIBUTE_VALUES,
-  METRIC_INSIGHT_HIGH_NAME_VARIANTS,
   METRIC_INSIGHT_IGNORED_ATTRIBUTE_PREFIXES,
   METRIC_INSIGHT_MAX_FINDINGS_PER_SERVICE,
   METRIC_INSIGHT_MAX_MISSING_METRICS_SERVICES,
@@ -61,7 +58,6 @@ import {
   getHistogramValueCount,
   getMetricFixRequestTitle,
   getMetricInsightFingerprint,
-  getMetricInsightSeverity,
   getMetricInsightTitle,
   getMetricInsightWindow,
   getMetricNamePattern,
@@ -268,18 +264,7 @@ describe("the gates", () => {
     expect(METRIC_INSIGHT_MAX_OTHER_ATTRIBUTES).toBe(3);
     expect(METRIC_INSIGHT_VALUE_SAMPLE_SIZE).toBe(100);
     expect(METRIC_INSIGHT_MAX_VALUE_LENGTH).toBe(200);
-    expect(METRIC_INSIGHT_HIGH_ATTRIBUTE_VALUES).toBe(10000);
-    expect(METRIC_INSIGHT_HIGH_NAME_VARIANTS).toBe(500);
     expect(METRIC_INSIGHT_DOMINANT_SHAPE_SHARE).toBe(0.6);
-  });
-
-  test("a High finding is ten times past its gate", () => {
-    expect(METRIC_INSIGHT_HIGH_ATTRIBUTE_VALUES).toBe(
-      METRIC_INSIGHT_MIN_ATTRIBUTE_VALUES * 10,
-    );
-    expect(METRIC_INSIGHT_HIGH_NAME_VARIANTS).toBe(
-      METRIC_INSIGHT_MIN_NAME_VARIANTS * 10,
-    );
   });
 
   test("each kind is filed as its own insight type", () => {
@@ -1264,44 +1249,6 @@ describe("what a finding is called", () => {
     expect(
       getMetricInsightTitle({ evidence: missingEvidence(), serviceName: "" }),
     ).toBe("A service sends traces but no metrics");
-  });
-});
-
-describe("how severe a finding is", () => {
-  test("names with ids: High from 500 names", () => {
-    expect(getMetricInsightSeverity(nameEvidence({ nameCount: 499 }))).toBe(
-      AIInsightSeverity.Medium,
-    );
-    expect(getMetricInsightSeverity(nameEvidence({ nameCount: 500 }))).toBe(
-      AIInsightSeverity.High,
-    );
-  });
-
-  test("an attribute: High from 10,000 values, or once the SDK folds its series into one", () => {
-    expect(
-      getMetricInsightSeverity(
-        attributeEvidence({ attributeValueCount: 9999 }),
-      ),
-    ).toBe(AIInsightSeverity.Medium);
-    expect(
-      getMetricInsightSeverity(
-        attributeEvidence({ attributeValueCount: 10000 }),
-      ),
-    ).toBe(AIInsightSeverity.High);
-    expect(
-      getMetricInsightSeverity(
-        attributeEvidence({ attributeValueCount: 1000, hasOverflow: true }),
-      ),
-    ).toBe(AIInsightSeverity.High);
-  });
-
-  test("buckets that do not fit are Medium, a service with no metrics Low", () => {
-    expect(getMetricInsightSeverity(histogramEvidence())).toBe(
-      AIInsightSeverity.Medium,
-    );
-    expect(getMetricInsightSeverity(missingEvidence())).toBe(
-      AIInsightSeverity.Low,
-    );
   });
 });
 

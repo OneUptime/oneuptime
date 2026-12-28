@@ -18,7 +18,7 @@ Hver tidsseriegraf i OneUptime fungerer også som vælger af tidsinterval. Når 
 2. **Dobbeltklik på en vilkårlig graf** for at komme tilbage. Siden vender tilbage til det tidsinterval, den havde, før du begyndte at zoome.
 :::
 
-Paneler, der viser den aktuelle tilstand, bliver ved nu, ligesom når du selv vælger et interval: inventartal, helbred, de største ressourceforbrugere, seneste advarsler, åbne hændelser og alarmer og et dashboards live-lister.
+Paneler, der viser den aktuelle tilstand, bliver ved nu, ligesom når du selv vælger et interval: inventartal, helbred, de største ressourceforbrugere, seneste advarsler, åbne hændelser og advarsler og et dashboards live-lister.
 
 Mens en zoom er aktiv, vises en knap **Nulstil zoom** ved siden af sidens vælger af tidsinterval. Den gør det samme som et dobbeltklik og er vejen tilbage for tastaturbrugere og på touchskærme.
 
@@ -69,7 +69,7 @@ Zoom ændrer hele sidens interval på:
 
 Grafer med deres eget vindue zoomer kun det vindue og ændrer derfor aldrig noget andet på siden. Det gælder en metrikforhåndsvisning i en monitors formular (monitoren bliver ved med at evaluere sit eget rullende vindue), en undtagelses Occurrence Trend, en graf åbnet i et pop op-vindue eller i undersøgelsespanelet og grafer i svar fra AI-chatten. Et dobbeltklik på en af dem, eller dens knap **Nulstil zoom**, sætter dens eget vindue tilbage.
 
-Telemetrikortet på en hændelses, alarms eller episodes side har også sit eget tidsinterval, som du vælger i kortets tidsvælger, på enhver af dets faner: først intervallerne omkring hændelsen (omkring dens start, timen eller dagen før den startede, fra dens start til nu eller til dens løsning, og det, monitoren så), derefter intervaller i forhold til nu. Kortet starter på det, monitoren så, når en log-, spor- eller undtagelsesmonitor åbnede hændelsen, og på 30 minutter på hver side af dens start, når en metrikmonitor gjorde; en hændelses, en alarms eller en episodes side Grundårsag viser dens metrikker på samme måde. Et træk på kortets graf (volumengrafen for logs, spor eller undtagelser eller en metrikgraf) zoomer det interval, så fanerne Metrikker, Logs, Spor og Undtagelser alle viser det udsnit, du trak op. **Nulstil zoom** ved siden af tidsvælgeren, eller et dobbeltklik på den graf, går tilbage til det interval, du valgte, og **Nulstil** går tilbage til, hvor kortet startede.
+Telemetrikortet på en hændelses, advarsels eller episodes side har også sit eget tidsinterval, som du vælger i kortets tidsvælger, på enhver af dets faner: først intervallerne omkring hændelsen (omkring dens start, timen eller dagen før den startede, fra dens start til nu eller til dens løsning, og det, monitoren så), derefter intervaller i forhold til nu. Kortet starter på det, monitoren så, når en log-, spor- eller undtagelsesmonitor åbnede hændelsen, og på 30 minutter på hver side af dens start, når en metrikmonitor gjorde; en hændelses, en advarsels eller en episodes side Grundårsag viser dens metrikker på samme måde. Et træk på kortets graf (volumengrafen for logs, spor eller undtagelser eller en metrikgraf) zoomer det interval, så fanerne Metrikker, Logs, Spor og Undtagelser alle viser det udsnit, du trak op. **Nulstil zoom** ved siden af tidsvælgeren, eller et dobbeltklik på den graf, går tilbage til det interval, du valgte, og **Nulstil** går tilbage til, hvor kortet startede.
 
 ## Grafer uden zoom
 
@@ -86,5 +86,5 @@ Nogle få visualiseringer har ingen tidsakse at trække hen over, er for små at
 :::cards
 - [Opret et dashboard](/docs/dashboards/authoring): Zoom virker på alle grafer på et dashboard.
 - [Søgesyntaks](/docs/telemetry/search-syntax): Filtrér udforskerne, når du har fundet øjeblikket.
-- [Metrik-monitor](/docs/monitor/metrics-monitor): Få en alarm på den metrik, du kiggede på.
+- [Metrik-monitor](/docs/monitor/metrics-monitor): Få en advarsel på den metrik, du kiggede på.
 :::

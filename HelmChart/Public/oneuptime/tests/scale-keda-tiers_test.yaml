@@ -1,0 +1,106 @@
+# A scale profile split the queue-driven tiers out (worker, telemetryWriter,
+# ingest) and put them on CPU HPAs; KEDA, which scales them on queue backlog
+# and shed rate instead, took one flag per tier on top of keda.enabled. Now a
+# tier's keda.enabled left unset follows the profile: `scale` plus
+# `keda.enabled: true` puts every queue-driven tier the profile runs on KEDA,
+# and a tier's own true or false still decides it.
+suite: a scale profile puts its queue-driven tiers on KEDA
+templates:
+  - templates/keda-scaledobjects.yaml
+  - templates/worker.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: scales worker, telemetry writer and ingest with KEDA under large
+    set:
+      scale: large
+      keda.enabled: true
+      keda.install: false
+    template: templates/keda-scaledobjects.yaml
+    asserts:
+      - containsDocument:
+          kind: ScaledObject
+          apiVersion: keda.sh/v1alpha1
+          name: ou-worker-scaledobject
+          any: true
+      - containsDocument:
+          kind: ScaledObject
+          apiVersion: keda.sh/v1alpha1
+          name: ou-telemetry-writer-scaledobject
+          any: true
+      - containsDocument:
+          kind: ScaledObject
+          apiVersion: keda.sh/v1alpha1
+          name: ou-ingest-scaledobject
+          any: true
+
+  - it: drops the worker's own HPA, since KEDA now holds its replica count
+    set:
+      scale: large
+      keda.enabled: true
+      keda.install: false
+    template: templates/worker.yaml
+    asserts:
+      - containsDocument:
+          kind: HorizontalPodAutoscaler
+          apiVersion: autoscaling/v2
+          any: true
+        not: true
+
+  - it: leaves ingest alone under medium, which does not run it
+    set:
+      scale: medium
+      keda.enabled: true
+      keda.install: false
+    template: templates/keda-scaledobjects.yaml
+    asserts:
+      - containsDocument:
+          kind: ScaledObject
+          apiVersion: keda.sh/v1alpha1
+          name: ou-worker-scaledobject
+          any: true
+      - containsDocument:
+          kind: ScaledObject
+          apiVersion: keda.sh/v1alpha1
+          name: ou-ingest-scaledobject
+          any: true
+        not: true
+
+  - it: keeps a tier off KEDA when it says so
+    set:
+      scale: large
+      keda.enabled: true
+      keda.install: false
+      worker.keda.enabled: false
+    template: templates/keda-scaledobjects.yaml
+    asserts:
+      - containsDocument:
+          kind: ScaledObject
+          apiVersion: keda.sh/v1alpha1
+          name: ou-worker-scaledobject
+          any: true
+        not: true
+      - containsDocument:
+          kind: ScaledObject
+          apiVersion: keda.sh/v1alpha1
+          name: ou-telemetry-writer-scaledobject
+          any: true
+
+  - it: puts nothing on KEDA without a profile
+    set:
+      keda.enabled: true
+      keda.install: false
+      worker.enabled: true
+    template: templates/keda-scaledobjects.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing and refuses nothing under a profile while keda.enabled is off
+    set:
+      scale: large
+    template: templates/keda-scaledobjects.yaml
+    asserts:
+      - hasDocuments:
+          count: 0

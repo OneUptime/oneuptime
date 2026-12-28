@@ -4,6 +4,7 @@ import {
 } from "../OnCallDutyPolicy/OnCallPageChannel";
 import {
   OnCallTestPageNotPaged,
+  OnCallTestPageNotPagedCode,
   OnCallTestPageReachedThrough,
   OnCallTestPageRecordKind,
 } from "../OnCallDutyPolicy/OnCallTestPage";
@@ -96,6 +97,14 @@ export interface WhoIsToldOwners {
    * a status change's owners.
    */
   notReached?: Array<WhoIsToldOwnerNotReached> | undefined;
+  /*
+   * OWNERS THE READER CAN'T SEE (#20117). Set when the Created email also
+   * goes to owners of a network device, host, cluster or service that the
+   * reader may not read: the server says that there are some, and not who
+   * they are. They are in none of the lists here. Absent when there are
+   * none, and from an older server's answer.
+   */
+  hasHiddenOwners?: boolean | undefined;
 }
 
 // Whom an owner is: a person or a team.
@@ -119,6 +128,12 @@ export enum WhoIsToldOwnerAddedBy {
   Criteria = "Criteria",
   NetworkDevice = "NetworkDevice",
   OwnerRule = "OwnerRule",
+  /*
+   * What names an episode's owners (#20122): the Episode Owners of the
+   * grouping rule that opens it, and an owner rule for episodes.
+   */
+  GroupingRule = "GroupingRule",
+  EpisodeOwnerRule = "EpisodeOwnerRule",
 }
 
 export interface WhoIsToldOwnerNotReached {
@@ -131,7 +146,7 @@ export interface WhoIsToldOwnerNotReached {
   name: string;
   problem: WhoIsToldOwnerProblem;
   addedBy: WhoIsToldOwnerAddedBy;
-  // The owner rule that adds them; its name empty while the reader may not read it.
+  // The rule that names them; its name empty while the reader may not read it.
   rule?: WhoIsToldRule | undefined;
   // The network device whose owner they are.
   networkDeviceId?: string | undefined;
@@ -166,6 +181,13 @@ export enum WhoIsToldPersonProblem {
   NoVerifiedMethod = "NoVerifiedMethod",
   // Every method a page would use is switched off in the project.
   ChannelsOff = "ChannelsOff",
+  /*
+   * Every method a page would use is an SMS or WhatsApp number, or an
+   * email address, whose last pages were not delivered, which On-Call
+   * Readiness counts as reaching nobody (#12946, #13085, #13086). Pages are
+   * still sent to it.
+   */
+  PagesNotDelivered = "PagesNotDelivered",
 }
 
 // One person a policy's first level reaches right now.
@@ -279,6 +301,9 @@ export enum WhoIsToldWorkspaceEventKind {
   MonitorStatus = "MonitorStatus",
   Incident = "Incident",
   Alert = "Alert",
+  // The episode a grouping rule opens (#19183).
+  IncidentEpisode = "IncidentEpisode",
+  AlertEpisode = "AlertEpisode",
 }
 
 // A Slack, Microsoft Teams or Mattermost notification rule that will post.
@@ -290,7 +315,7 @@ export interface WhoIsToldWorkspaceRule {
   workspaceType: string;
   // Existing channel names the rule posts to; empty while unreadable.
   channelNames: Array<string>;
-  // Whether the rule creates a dedicated channel for the incident or alert.
+  // Whether the rule creates a dedicated channel for the incident, alert or episode.
   createsNewChannel: boolean;
   eventKind: WhoIsToldWorkspaceEventKind;
 }
@@ -300,6 +325,9 @@ export enum WhoIsToldWorkflowTrigger {
   MonitorStatusUpdated = "MonitorStatusUpdated",
   IncidentCreated = "IncidentCreated",
   AlertCreated = "AlertCreated",
+  // The episode a grouping rule opens for them, unless it is private (#20123).
+  IncidentEpisodeCreated = "IncidentEpisodeCreated",
+  AlertEpisodeCreated = "AlertEpisodeCreated",
 }
 
 // An enabled workflow that runs when this monitor updates or opens a record.
@@ -338,8 +366,102 @@ export interface WhoIsToldGroupingRule {
   // Empty while the caller may not read the grouping rule.
   name: string;
   kind: OnCallTestPageRecordKind;
-  // On-call policies the episode pages; a policy's name is empty when unreadable.
+  /*
+   * The grouping rule's own on-call policies, which the episode pages; a
+   * policy's name is empty when unreadable.
+   */
   episodePolicies: Array<WhoIsToldRule>;
+  /*
+   * An alert grouping rule's "Notify on episode instead of each alert"
+   * (#13248): an alert in one of its episodes runs none of its own on-call
+   * policies, emails no owners and posts nothing in chat. Left out when it is
+   * off, as it always is for incidents.
+   */
+  notifiesOnEpisodeOnly?: boolean | undefined;
+  /*
+   * The episode the rule opens, and whom it tells (#12124). Absent from an
+   * older server's answer.
+   */
+  episode?: WhoIsToldEpisode | undefined;
+}
+
+/*
+ * THE EPISODE A GROUPING RULE OPENS, AND WHOM IT TELLS (#12124). A new
+ * episode runs on-call policies of its own (AlertEpisodeService and
+ * IncidentEpisodeService .onCreateSuccess): the grouping rule's, and those
+ * of its episode on-call rules that match it - on the title and
+ * description the rule's templates give it, the severity of what opened
+ * it, and the labels the rule and its episode label rules give it. So an
+ * incident or alert that pages nobody itself is still paged through its
+ * episode. Its people are reached as an episode's page reaches them: by
+ * their on-call rules for incident or alert episodes, at that severity.
+ *
+ * It has owners of its own too, who get its Created email, and is posted by
+ * the chat notification rules for episodes that match it (#19183).
+ *
+ * The first record that matches the rule with no open episode of its group
+ * opens it; the records after it join it, and page nothing more.
+ */
+export interface WhoIsToldEpisode {
+  // The episode on-call rules that match it and page a policy, in order.
+  rules: Array<WhoIsToldRule>;
+  /*
+   * The policies it pages, each once: the grouping rule's own, then each
+   * matched rule's (their ruleIds).
+   */
+  policies: Array<WhoIsToldPolicy>;
+  /*
+   * The episode label rules whose labels change which of its on-call rules
+   * page it, as WhoIsToldEvent.labelRules are. Left out when they change
+   * nothing that pages.
+   */
+  labelRules?: Array<WhoIsToldRule> | undefined;
+  /*
+   * How many matching records of its group must be ongoing before the rule
+   * opens it (Minimum Alert Count, Minimum Incident Count: #5374). Until
+   * then, each runs only its own on-call policies. Left out when the first
+   * one opens it.
+   */
+  recordsToOpen?: number | undefined;
+  /*
+   * Whom its Created email goes to, as WhoIsToldEvent.owners: the grouping
+   * rule's Episode Owners and whom its episode owner rules add, or the
+   * Project Owners when it has none; and those of its owners the email never
+   * reaches (#20122). Absent from an older server's answer.
+   */
+  owners?: WhoIsToldOwners | undefined;
+  /*
+   * The episode owner rules that add its owners. They run before its label
+   * rules, so the labels those add change nothing here.
+   */
+  ownerRules?: Array<WhoIsToldRule> | undefined;
+  /*
+   * The status pages an incident episode shows on (#20123): those that show
+   * episodes and have the monitor on them, while the grouping rule shows its
+   * episodes there and the incident itself may show there. Left out when it
+   * shows on none.
+   */
+  statusPages?: Array<WhoIsToldStatusPage> | undefined;
+  /*
+   * True when it would show on some, but a privacy rule for episodes makes it
+   * private, whatever the incident is.
+   */
+  isPrivateOffStatusPages?: boolean | undefined;
+  // The chat notification rules that post it as it opens. Left out when none does.
+  workspaceRules?: Array<WhoIsToldWorkspaceRule> | undefined;
+  /*
+   * PRIVATE, AND NOT THE READER'S TO SEE (#20484): a privacy rule for
+   * episodes makes it private, and they are none of its owners, nor in a
+   * team of them, nor a Project Owner or Project Admin. They are told of it
+   * as of an incident or alert that is (WhoIsToldEvent.isHidden): that it
+   * opens, how bad it is and the rules that make it private, and nothing of
+   * whom it tells - `rules` and `policies` are empty, and what else is above
+   * is left out, but for recordsToOpen. The three after it come with it.
+   */
+  isHidden?: boolean | undefined;
+  isPrivate?: boolean | undefined;
+  severityName?: string | undefined;
+  privacyRules?: Array<WhoIsToldRule> | undefined;
 }
 
 // An on-call or owner rule that matches what opens.
@@ -356,7 +478,7 @@ export interface WhoIsToldMonitorGroup {
   name: string;
 }
 
-// A status page an incident from the monitor shows on.
+// A status page an incident from the monitor, or its episode, shows on.
 export interface WhoIsToldStatusPage {
   id: string;
   // Empty while the caller may not read the status page.
@@ -460,7 +582,8 @@ export interface WhoIsToldEvent {
   workspaceRules?: Array<WhoIsToldWorkspaceRule> | undefined;
   /*
    * The highest-priority enabled alert or incident grouping rule that matches
-   * this record and may group it into an episode with its own on-call routing.
+   * this record and may group it into an episode with its own on-call routing:
+   * the episode's policies page too (#12124).
    */
   groupingRule?: WhoIsToldGroupingRule | undefined;
   /*
@@ -540,6 +663,8 @@ export enum WhoIsToldBreakKind {
   NobodyPaged = "NobodyPaged",
   // An alert runs no policy, while incidents have on-call rules.
   OnlyIncidentsHaveRules = "OnlyIncidentsHaveRules",
+  // An alert's episode notifies instead of it, and runs no policy (#18921).
+  EpisodePagesNobody = "EpisodePagesNobody",
   // A policy has no escalation levels.
   PolicyHasNoLevels = "PolicyHasNoLevels",
   // A policy's first level reaches nobody right now.
@@ -554,7 +679,7 @@ export enum WhoIsToldBreakKind {
   ChannelOff = "ChannelOff",
   // OneUptime Cloud: nothing left to pay for SMS and calls.
   NoBalance = "NoBalance",
-  // Self-hosted: the server can't send email, SMS or calls yet.
+  // Self-hosted: the server can't send email, SMS or calls yet, or has push notifications turned off.
   ServerCannotSend = "ServerCannotSend",
 }
 
@@ -563,6 +688,7 @@ export enum WhoIsToldFix {
   MonitorCriteria = "MonitorCriteria",
   IncidentOnCallRules = "IncidentOnCallRules",
   AlertOnCallRules = "AlertOnCallRules",
+  AlertGroupingRules = "AlertGroupingRules",
   /*
    * The project has no on-call policy yet, so an on-call rule would have
    * nothing to page: the on-call guided setup makes the first policy, with
@@ -582,6 +708,7 @@ export enum WhoIsToldServerChannel {
   Email = "Email",
   SMS = "SMS",
   Call = "Call",
+  Push = "Push",
 }
 
 export interface WhoIsToldBreak {
@@ -609,6 +736,11 @@ export interface WhoIsToldBreak {
  */
 export interface WhoIsToldProjectFacts {
   projectHasIncidentOnCallRules: boolean;
+  /*
+   * Enabled alert on-call rules - or alert episode on-call rules, while an
+   * alert grouping rule opens episodes for them to page (#12124): alerts
+   * have rules then, not only incidents.
+   */
   projectHasAlertOnCallRules: boolean;
   projectHasOnCallPolicies: boolean;
 }
@@ -725,12 +857,23 @@ export function getChannelsSwitchedOff(
  * every verified method there said a person with an email, a number and a
  * phone was texted and called too, when a page only emails them. A channel
  * the project switched off sends nothing.
+ *
+ * And an SMS or WhatsApp number, or an email address, whose last pages
+ * were not delivered reaches nobody, as On-Call Readiness counts it
+ * (ReadinessMethod.isUndelivered, #12946, #13086): a page still goes to it,
+ * but nothing says it arrives (#13085). Somebody a page reaches only by
+ * such methods can't be paged (PagesNotDelivered); anybody else is reached
+ * by the rest, and only the rest is said.
  */
 export function getWhoIsToldPersonReach(data: {
-  // The verified and unverified methods their rules for the severity use.
+  /*
+   * The verified and unverified methods their rules for the severity use,
+   * each one whose last pages were not delivered or not.
+   */
   ruleMethods: ReadonlyArray<{
     channel: OnCallPageChannel;
     isVerified: boolean;
+    isUndelivered?: boolean | undefined;
   }>;
   hasNoRule: boolean;
   isOptedOut: boolean;
@@ -740,6 +883,12 @@ export function getWhoIsToldPersonReach(data: {
    * when no rule of theirs covers the severity.
    */
   fallbackChannels: ReadonlyArray<OnCallPageChannel>;
+  /*
+   * The channels of fallbackChannels by which it picks only methods whose
+   * last pages were not delivered (getFallbackRuleUndeliveredChannels).
+   * Left out, none.
+   */
+  undeliveredFallbackChannels?: ReadonlyArray<OnCallPageChannel> | undefined;
   /*
    * Every method of theirs that is verified, whatever rule uses it: when
    * the fallback picks nothing, a verified method on a channel the project
@@ -829,8 +978,45 @@ export function getWhoIsToldPersonReach(data: {
     };
   }
 
+  /*
+   * The channels a page still gets through by: one with a method whose
+   * last pages were delivered - of two numbers on one channel, one still
+   * delivered is enough (#13085).
+   */
+  const delivered: Array<OnCallPageChannel> = channels.filter(
+    (channel: OnCallPageChannel): boolean => {
+      if (data.hasNoRule) {
+        return !(data.undeliveredFallbackChannels || []).includes(channel);
+      }
+
+      return data.ruleMethods.some(
+        (method: {
+          channel: OnCallPageChannel;
+          isVerified: boolean;
+          isUndelivered?: boolean | undefined;
+        }): boolean => {
+          return (
+            method.channel === channel &&
+            method.isVerified &&
+            method.isUndelivered !== true
+          );
+        },
+      );
+    },
+  );
+
+  // Every method a page goes to has stopped getting it: the channels, to name.
+  if (delivered.length === 0) {
+    return {
+      channels: channels,
+      isFallback: data.hasNoRule,
+      isReachable: false,
+      problem: WhoIsToldPersonProblem.PagesNotDelivered,
+    };
+  }
+
   return {
-    channels: channels,
+    channels: delivered,
     isFallback: data.hasNoRule,
     isReachable: true,
   };
@@ -875,6 +1061,8 @@ export const WHO_IS_TOLD_PERSON_PROBLEM_CLAUSES: Readonly<
     "has no verified notification method",
   [WhoIsToldPersonProblem.ChannelsOff]:
     "is reached only by channels that are off in this project",
+  [WhoIsToldPersonProblem.PagesNotDelivered]:
+    "is paged only where their last pages were not delivered",
 };
 
 /*
@@ -898,6 +1086,8 @@ export function getWhoIsToldBreakMessage(
         : `Nobody is paged: no on-call rule matches ${recordsWord(brk.recordKind)} from this monitor, and its criteria names no on-call policy. Add an on-call rule for ${recordsWord(brk.recordKind)}.`;
     case WhoIsToldBreakKind.OnlyIncidentsHaveRules:
       return "Nobody is paged for this monitor's alerts: only incidents have on-call rules. Add an on-call rule for alerts, or have the criteria open an incident.";
+    case WhoIsToldBreakKind.EpisodePagesNobody:
+      return "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode. Add an on-call policy to the grouping rule, or an on-call rule for alert episodes.";
     case WhoIsToldBreakKind.PolicyHasNoLevels:
       return `${policy} has no escalation rules, so it pages nobody. Add people, a team or a schedule to it.`;
     case WhoIsToldBreakKind.PolicyReachesNobody:
@@ -998,6 +1188,89 @@ function getChainEvents(
   return events;
 }
 
+/*
+ * The policies the episode a grouping rule opens for what opens pages
+ * (#12124): none when no grouping rule groups it, and from an older
+ * server's answer, which says nothing of the episode.
+ */
+export function getWhoIsToldEpisodePolicies(
+  event: Pick<WhoIsToldEvent, "groupingRule">,
+): Array<WhoIsToldPolicy> {
+  return event.groupingRule?.episode?.policies || [];
+}
+
+/*
+ * THE OWNERS NO CREATED EMAIL REACHES (#7572): those of what opens, then
+ * those of the episode a grouping rule opens for it (#20122).
+ */
+export function getWhoIsToldOwnersNotReached(
+  event: Pick<WhoIsToldEvent, "owners" | "groupingRule">,
+): Array<WhoIsToldOwnerNotReached> {
+  return [
+    ...(event.owners.notReached || []),
+    ...(event.groupingRule?.episode?.owners?.notReached || []),
+  ];
+}
+
+/*
+ * EVERY POLICY WHAT OPENS RUNS (#12124): its own, then those of the episode
+ * a grouping rule opens for it. Its own page and its episode's are two
+ * pages, and a gap in either is a break.
+ */
+export function getWhoIsToldPagedPolicies(
+  event: Pick<WhoIsToldEvent, "policies" | "groupingRule">,
+): Array<WhoIsToldPolicy> {
+  return [...event.policies, ...getWhoIsToldEpisodePolicies(event)];
+}
+
+/*
+ * WHETHER AN ALERT LEAVES EVERYBODY IT WOULD TELL TO ITS EPISODE (#18921):
+ * its grouping rule notifies on the episode instead of each alert, and the
+ * first alert opens one. The answer names none of its own policies, owners
+ * and chat channels then. A rule that waits for more alerts leaves each of
+ * them its own until they are enough.
+ */
+export function isWhoIsToldLeftToEpisode(
+  event: Pick<WhoIsToldEvent, "groupingRule">,
+): boolean {
+  return (
+    Boolean(event.groupingRule?.notifiesOnEpisodeOnly) &&
+    (event.groupingRule?.episode?.recordsToOpen || 0) <= 1
+  );
+}
+
+/*
+ * Whether nobody is paged for an alert once it is in an episode: its
+ * grouping rule notifies on the episode instead of each alert, and no policy
+ * runs for the episode.
+ */
+export function isWhoIsToldSilentInItsEpisode(
+  event: Pick<WhoIsToldEvent, "groupingRule">,
+): boolean {
+  return (
+    Boolean(event.groupingRule?.notifiesOnEpisodeOnly) &&
+    getWhoIsToldEpisodePolicies(event).length === 0
+  );
+}
+
+/*
+ * Whether a level reaches nobody only because the schedules it pages are in
+ * their off hours (#12654): each target that reaches nobody is one, so
+ * nobody is meant to be on call, and a page waits for their on-call hours.
+ * Anything else that reaches nobody - an empty team, a gap - is a break.
+ */
+export function isReachingNobodyOnlyInOffHours(
+  notPagedCodes: Array<OnCallTestPageNotPaged> | null | undefined,
+): boolean {
+  return (
+    Boolean(notPagedCodes) &&
+    notPagedCodes!.length > 0 &&
+    notPagedCodes!.every((notPaged: OnCallTestPageNotPaged): boolean => {
+      return notPaged.code === OnCallTestPageNotPagedCode.OffHours;
+    })
+  );
+}
+
 // Every person a policy reaches across its first and later escalation levels.
 function getAllPolicyPeople(policy: WhoIsToldPolicy): Array<WhoIsToldPerson> {
   if (!policy.laterLevels || policy.laterLevels.length === 0) {
@@ -1021,7 +1294,7 @@ function getChannelsInUse(
   const used: Set<OnCallPageChannel> = new Set<OnCallPageChannel>();
 
   for (const event of events) {
-    for (const policy of event.policies) {
+    for (const policy of getWhoIsToldPagedPolicies(event)) {
       for (const person of getAllPolicyPeople(policy)) {
         for (const channel of person.channels) {
           used.add(channel);
@@ -1048,7 +1321,16 @@ function getChannelsInUse(
  * An alert an alert incident rule turns into an incident that pages
  * somebody is no break, though it pages nobody itself: the project meant
  * its alerts to become incidents (#7216); the incident's own policies and
- * people are its breaks. `isHidden` leaves out what a reader may not see -
+ * people are its breaks. Nor is an incident or alert grouped into an
+ * episode that pages somebody (#12124): the episode's policies and people
+ * are its breaks, beside its own - also when the grouping rule waits for
+ * more matching records before it opens the episode, as the project chose.
+ *
+ * Alerts whose grouping rule notifies on the episode instead of each alert
+ * are a break when no policy runs for the episode, whatever their own
+ * policies are (#18921): nobody is paged for one that is in it.
+ *
+ * `isHidden` leaves out what a reader may not see -
  * a private record that is not theirs (#7213): nothing it would page is
  * their break. It still counts as something the monitor does.
  *
@@ -1106,11 +1388,20 @@ export function getWhoIsToldBreaks(data: {
      */
     const declaredIncidentPages: boolean = Boolean(
       event.declares &&
-        event.declares.incident.policies.length > 0 &&
+        getWhoIsToldPagedPolicies(event.declares.incident).length > 0 &&
         !(data.isHidden && data.isHidden(event.declares.incident)),
     );
 
-    if (event.policies.length === 0) {
+    // Its own policies, then its episode's (#12124).
+    const policies: Array<WhoIsToldPolicy> = getWhoIsToldPagedPolicies(event);
+
+    const silentInItsEpisode: Omit<WhoIsToldBreak, "message"> = {
+      kind: WhoIsToldBreakKind.EpisodePagesNobody,
+      fix: WhoIsToldFix.AlertGroupingRules,
+      recordKind: event.kind,
+    };
+
+    if (policies.length === 0) {
       // Declared from an alert: the alert's break says nobody is paged.
       const isDeclaredIncident: boolean = events.some(
         (other: WhoIsToldEvent): boolean => {
@@ -1132,6 +1423,9 @@ export function getWhoIsToldBreaks(data: {
           fix: WhoIsToldFix.OnCallGuidedSetup,
           recordKind: event.kind,
         });
+      } else if (isWhoIsToldLeftToEpisode(event)) {
+        // No on-call rule for alerts would page anybody for it.
+        add(silentInItsEpisode);
       } else if (
         event.kind === OnCallTestPageRecordKind.Alert &&
         data.projectHasIncidentOnCallRules &&
@@ -1156,7 +1450,12 @@ export function getWhoIsToldBreaks(data: {
       continue;
     }
 
-    for (const policy of event.policies) {
+    // Its own policies page it only until it is in an episode.
+    if (isWhoIsToldSilentInItsEpisode(event) && !declaredIncidentPages) {
+      add(silentInItsEpisode);
+    }
+
+    for (const policy of policies) {
       // What the caller may not read, they are not told the inside of.
       if (policy.isHidden) {
         continue;
@@ -1172,7 +1471,15 @@ export function getWhoIsToldBreaks(data: {
         continue;
       }
 
-      if (policy.people.length === 0) {
+      /*
+       * Nobody now only because its schedules are in their off hours
+       * (#12654) is no break: nobody is meant to be on call, and a page
+       * waits until their on-call hours begin.
+       */
+      if (
+        policy.people.length === 0 &&
+        !isReachingNobodyOnlyInOffHours(policy.notPagedCodes)
+      ) {
         add({
           kind: WhoIsToldBreakKind.PolicyReachesNobody,
           fix: WhoIsToldFix.OnCallPolicy,
@@ -1208,6 +1515,10 @@ export function getWhoIsToldBreaks(data: {
       // Inspect escalation levels 2+ so gaps in backup tiers surface before an outage.
       for (const laterLevel of policy.laterLevels || []) {
         if (laterLevel.people.length === 0) {
+          if (isReachingNobodyOnlyInOffHours(laterLevel.notPagedCodes)) {
+            continue;
+          }
+
           add({
             kind: WhoIsToldBreakKind.PolicyLaterLevelReachesNobody,
             fix: WhoIsToldFix.OnCallPolicy,
@@ -1259,7 +1570,7 @@ export function getWhoIsToldBreaks(data: {
   const wanted: Set<OnCallPageChannel> = new Set<OnCallPageChannel>();
 
   for (const event of events) {
-    for (const policy of event.policies) {
+    for (const policy of getWhoIsToldPagedPolicies(event)) {
       for (const person of getAllPolicyPeople(policy)) {
         if (person.problem === WhoIsToldPersonProblem.ChannelsOff) {
           for (const channel of person.channels) {
@@ -1627,7 +1938,9 @@ function getHiddenEvent(data: {
  * policy's name, people and gaps are taken away, and so are the names in
  * its breaks. An on-call rule, an owner rule, a privacy, label or alert
  * incident rule, a status page or a monitor group they may not read keeps
- * its place without its name. Who an incident's or an alert's Created
+ * its place without its name, and so does an episode on-call or label
+ * rule of the episode a grouping rule opens (#12124), whose policies are
+ * told as the record's own are. Who an incident's or an alert's Created
  * email tells is worked out from the policies as they read them
  * (getWhoIsToldOwnersAsTold, #8860).
  *
@@ -1645,7 +1958,7 @@ export function redactWhoIsTold(data: {
   readablePolicyIds: ReadonlySet<string>;
   // The on-call rules (incident and alert) the caller may read.
   readableRuleIds: ReadonlySet<string>;
-  // The owner rules (incident and alert) the caller may read.
+  // The owner rules (incident, alert and their episodes') the caller may read.
   readableOwnerRuleIds: ReadonlySet<string>;
   readableStatusPageIds: ReadonlySet<string>;
   readableMonitorGroupIds?: ReadonlySet<string> | undefined;
@@ -1659,6 +1972,10 @@ export function redactWhoIsTold(data: {
   readableMonitorIds?: ReadonlySet<string> | undefined;
   readableMaintenanceIds?: ReadonlySet<string> | undefined;
   readableGroupingRuleIds?: ReadonlySet<string> | undefined;
+  // The episode on-call rules (incident and alert) the caller may read (#12124).
+  readableEpisodeRuleIds?: ReadonlySet<string> | undefined;
+  // The episode label rules (incident and alert) the caller may read.
+  readableEpisodeLabelRuleIds?: ReadonlySet<string> | undefined;
   canReadPrivateEvent?: ((event: WhoIsToldEvent) => boolean) | undefined;
 }): WhoIsToldResult {
   const none: ReadonlySet<string> = new Set<string>();
@@ -1680,6 +1997,10 @@ export function redactWhoIsTold(data: {
     data.readableMaintenanceIds || none;
   const readableGroupingRuleIds: ReadonlySet<string> =
     data.readableGroupingRuleIds || none;
+  const readableEpisodeRuleIds: ReadonlySet<string> =
+    data.readableEpisodeRuleIds || none;
+  const readableEpisodeLabelRuleIds: ReadonlySet<string> =
+    data.readableEpisodeLabelRuleIds || none;
 
   const isReadable: (policyId: string | undefined) => boolean = (
     policyId: string | undefined,
@@ -1747,6 +2068,112 @@ export function redactWhoIsTold(data: {
     });
   };
 
+  // Whom a Created email tells, and the owners it can't reach, each with the rule that names them.
+  const redactOwners: (
+    owners: WhoIsToldOwners,
+    policies: ReadonlyArray<WhoIsToldPolicy>,
+  ) => WhoIsToldOwners = (
+    owners: WhoIsToldOwners,
+    policies: ReadonlyArray<WhoIsToldPolicy>,
+  ): WhoIsToldOwners => {
+    const told: WhoIsToldOwners = getWhoIsToldOwnersAsTold({
+      owners: owners,
+      policies: policies,
+      channels: data.result.channels,
+    });
+
+    if (told.notReached) {
+      told.notReached = told.notReached.map(
+        (owner: WhoIsToldOwnerNotReached): WhoIsToldOwnerNotReached => {
+          return owner.rule
+            ? {
+                ...owner,
+                rule: withNameIfReadable(
+                  owner.rule,
+                  owner.addedBy === WhoIsToldOwnerAddedBy.GroupingRule
+                    ? readableGroupingRuleIds
+                    : data.readableOwnerRuleIds,
+                ),
+              }
+            : owner;
+        },
+      );
+    }
+
+    return told;
+  };
+
+  const redactStatusPages: (
+    pages: Array<WhoIsToldStatusPage>,
+  ) => Array<WhoIsToldStatusPage> = (
+    pages: Array<WhoIsToldStatusPage>,
+  ): Array<WhoIsToldStatusPage> => {
+    return pages.map((page: WhoIsToldStatusPage): WhoIsToldStatusPage => {
+      const named: WhoIsToldStatusPage = withNameIfReadable(
+        page,
+        data.readableStatusPageIds,
+      );
+
+      return page.groups
+        ? {
+            ...named,
+            groups: page.groups.map(
+              (group: WhoIsToldMonitorGroup): WhoIsToldMonitorGroup => {
+                return withNameIfReadable(group, readableMonitorGroupIds);
+              },
+            ),
+          }
+        : named;
+    });
+  };
+
+  const redactEpisode: (episode: WhoIsToldEpisode) => WhoIsToldEpisode = (
+    episode: WhoIsToldEpisode,
+  ): WhoIsToldEpisode => {
+    const redacted: WhoIsToldEpisode = {
+      ...episode,
+      rules: episode.rules.map((rule: WhoIsToldRule): WhoIsToldRule => {
+        return withNameIfReadable(rule, readableEpisodeRuleIds);
+      }),
+      policies: episode.policies.map(redactPolicy),
+    };
+
+    const labelRules: Array<WhoIsToldRule> | undefined = redactRules(
+      episode.labelRules,
+      readableEpisodeLabelRuleIds,
+    );
+
+    if (labelRules) {
+      redacted.labelRules = labelRules;
+    }
+
+    if (episode.owners) {
+      redacted.owners = redactOwners(episode.owners, redacted.policies);
+    }
+
+    const ownerRules: Array<WhoIsToldRule> | undefined = redactRules(
+      episode.ownerRules,
+      data.readableOwnerRuleIds,
+    );
+
+    if (ownerRules) {
+      redacted.ownerRules = ownerRules;
+    }
+
+    if (episode.statusPages) {
+      redacted.statusPages = redactStatusPages(episode.statusPages);
+    }
+
+    const workspaceRules: Array<WhoIsToldWorkspaceRule> | undefined =
+      redactWorkspaceRules(episode.workspaceRules);
+
+    if (workspaceRules) {
+      redacted.workspaceRules = workspaceRules;
+    }
+
+    return redacted;
+  };
+
   const redactEvent: (event: WhoIsToldEvent) => WhoIsToldEvent = (
     event: WhoIsToldEvent,
   ): WhoIsToldEvent => {
@@ -1761,53 +2188,17 @@ export function redactWhoIsTold(data: {
     const { declares, ...shown } = event;
     delete shown.ownerIds;
     const policies: Array<WhoIsToldPolicy> = event.policies.map(redactPolicy);
-    const owners: WhoIsToldOwners = getWhoIsToldOwnersAsTold({
-      owners: event.owners,
-      policies: policies,
-      channels: data.result.channels,
-    });
-
-    if (owners.notReached) {
-      owners.notReached = owners.notReached.map(
-        (owner: WhoIsToldOwnerNotReached): WhoIsToldOwnerNotReached => {
-          return owner.rule
-            ? {
-                ...owner,
-                rule: withNameIfReadable(owner.rule, data.readableOwnerRuleIds),
-              }
-            : owner;
-        },
-      );
-    }
 
     const redacted: WhoIsToldEvent = {
       ...shown,
-      owners: owners,
+      owners: redactOwners(event.owners, policies),
       ownerRules: event.ownerRules.map((rule: WhoIsToldRule): WhoIsToldRule => {
         return withNameIfReadable(rule, data.readableOwnerRuleIds);
       }),
       rules: event.rules.map((rule: WhoIsToldRule): WhoIsToldRule => {
         return withNameIfReadable(rule, data.readableRuleIds);
       }),
-      statusPages: event.statusPages.map(
-        (page: WhoIsToldStatusPage): WhoIsToldStatusPage => {
-          const named: WhoIsToldStatusPage = withNameIfReadable(
-            page,
-            data.readableStatusPageIds,
-          );
-
-          return page.groups
-            ? {
-                ...named,
-                groups: page.groups.map(
-                  (group: WhoIsToldMonitorGroup): WhoIsToldMonitorGroup => {
-                    return withNameIfReadable(group, readableMonitorGroupIds);
-                  },
-                ),
-              }
-            : named;
-        },
-      ),
+      statusPages: redactStatusPages(event.statusPages),
       policies: policies,
     };
 
@@ -1837,7 +2228,7 @@ export function redactWhoIsTold(data: {
     }
 
     if (event.groupingRule) {
-      redacted.groupingRule = {
+      const groupingRule: WhoIsToldGroupingRule = {
         ...event.groupingRule,
         name: readableGroupingRuleIds.has(event.groupingRule.id)
           ? event.groupingRule.name
@@ -1848,6 +2239,13 @@ export function redactWhoIsTold(data: {
           },
         ),
       };
+
+      // Its episode's rules and policies, as the record's own are (#12124).
+      if (event.groupingRule.episode) {
+        groupingRule.episode = redactEpisode(event.groupingRule.episode);
+      }
+
+      redacted.groupingRule = groupingRule;
     }
 
     if (declares) {

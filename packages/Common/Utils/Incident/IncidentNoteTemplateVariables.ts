@@ -9,6 +9,7 @@ import {
 import {
   CUSTOM_FIELD_TEMPLATE_VARIABLE_PREFIX,
   getCustomFieldTemplateVariableNames,
+  getSecondCustomFieldVariableKeys,
 } from "../../Types/CustomField/CustomFieldVariableKey";
 import OneUptimeDate from "../../Types/Date";
 import { JSONObject } from "../../Types/JSON";
@@ -275,9 +276,13 @@ export const buildIncidentNoteTemplateVariables: BuildIncidentNoteTemplateVariab
      * renamed; the value is read from the bag by the field's current name.
      * Filled under {{incident.customFields.<key>}} and, for templates saved
      * before the variables were named after the incident, under the older
-     * {{customFields.<key>}} too, with the same value.
+     * {{customFields.<key>}} too, with the same value. A field that has a
+     * second key is filled under both.
      */
     if (source.customFieldDefinitions) {
+      const secondKeys: Map<string, string> = getSecondCustomFieldVariableKeys(
+        source.customFieldDefinitions,
+      );
       const bag: JSONObject =
         source.customFields &&
         typeof source.customFields === "object" &&
@@ -287,8 +292,11 @@ export const buildIncidentNoteTemplateVariables: BuildIncidentNoteTemplateVariab
 
       for (const definition of source.customFieldDefinitions) {
         const variableKey: string = (definition.variableKey || "").trim();
-        const names: Array<string> =
-          getCustomFieldTemplateVariableNames(variableKey);
+        const secondKey: string | undefined = secondKeys.get(variableKey);
+        const names: Array<string> = [
+          ...getCustomFieldTemplateVariableNames(variableKey),
+          ...(secondKey ? getCustomFieldTemplateVariableNames(secondKey) : []),
+        ];
 
         if (
           !variableKey ||

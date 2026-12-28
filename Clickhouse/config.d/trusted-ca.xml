@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!--
+  Trust your own certificate authority for ClickHouse outbound HTTPS calls
+  (S3 / Ceph RGW / MinIO backups and cold-tier object storage) when
+  TRUSTED_CA_CERTIFICATES_FILE is set in config.env. Empty by default,
+  leaving ClickHouse trusting the system's public certificate authorities only.
+-->
+<clickhouse>
+    <openSSL>
+        <client>
+            <caConfig from_env="CLICKHOUSE_EXTRA_CA_CERTS" replace="1"></caConfig>
+            <loadDefaultCAFile>true</loadDefaultCAFile>
+        </client>
+    </openSSL>
+</clickhouse>

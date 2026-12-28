@@ -73,7 +73,7 @@ Per continuare, scrivi nella casella in fondo, che resta visibile mentre la conv
 
 Chi può leggere un repository ne legge le attività. Chiedere all'IA, rispondere e fermare un'attività richiedono il permesso di modificare il repository, e così vedere il diff di una modifica: tutti gli altri vedono quali file sono cambiati. Anche le attività che OneUptime avvia da solo (sotto) sono nel loro repository, come conversazioni in cui puoi rispondere.
 
-Un'attività su un incidente o un avviso privato, avviata dalla sua indagine o da una delle sue correzioni, la legge, con le sue risposte e la sua pull request, solo chi può leggere il record e, una volta eliminato il record, solo i Proprietari del progetto e gli Amministratori del progetto. Per tutti gli altri, gli elenchi, i filtri, le ricerche e i conteggi del repository la lasciano fuori. Vedi [Incidenti, avvisi ed episodi privati](/docs/permissions/index#incidenti-avvisi-ed-episodi-privati).
+Un'attività su un incidente o un avviso privato, avviata dalla sua indagine o da una delle sue correzioni, la legge, con le sue risposte e la sua pull request, solo chi può leggere il record e, una volta eliminato il record, solo i Proprietari del progetto e gli Amministratori del progetto. Un'attività su un'eccezione, su un insight IA oppure sui log, sulle tracce o sulle prestazioni di un servizio la legge chi può leggere il servizio o l'altra risorsa di cui si tratta e, una volta eliminati l'eccezione o l'insight, solo i Proprietari del progetto e gli Amministratori del progetto. Lo stesso vale per un'attività la cui richiesta o le cui risposte portano un'eccezione, un monitor oppure i log o un profilo di prestazioni di un servizio. Ciò che OneUptime AI fa in seguito sulla pull request di una di queste attività, come una review o una revisione, lo leggono le stesse persone. Per tutti gli altri, gli elenchi, i filtri, le ricerche e i conteggi del repository la lasciano fuori. Vedi [Incidenti, avvisi ed episodi privati](/docs/permissions/index#incidenti-avvisi-ed-episodi-privati).
 
 Lo stesso vale per un'attività che contiene un incidente o un avviso privato: una chiesta con esso come contesto, una a cui una risposta lo ha aggiunto e l'attività di un'azione da intraprendere di un post-mortem. Un'attività che ne contiene diversi la legge solo chi può leggerli tutti. La finestra di dialogo che aggiunge un incidente o un avviso a una richiesta lo dice.
 
@@ -100,7 +100,7 @@ flowchart TB
 6. Su un Runner tuo, l'agente di codice compila e testa la sua modifica come dice l'`AGENTS.md` del repository prima che venga fatto qualsiasi commit, e ripara ciò che fallisce (vedi [Verifica prima della pull request](#verifica-prima-della-pull-request)).
 7. Il Runner fa il commit, il push del branch, apre la pull request (per una richiesta, solo se ha modificato il codice) ed elimina lo spazio di lavoro.
 
-La pagina da cui è stata avviata l'attività ne mostra lo stato in tempo reale. Ogni attività è elencata nel suo repository, in **Prodotti → Codice**: la sua pagina è la sua conversazione, e il **Log** di ogni turno ha una riga per ogni file che il Runner ha letto o scritto e per ogni comando che ha eseguito.
+La pagina da cui è stata avviata l'attività ne mostra lo stato in tempo reale. Ogni attività è elencata nel suo repository, in **Prodotti → Codice**: la sua pagina è la sua conversazione, e il **Log** di ogni turno ha una riga per ogni chiamata al LLM, per ogni file che il Runner ha letto o scritto e per ogni comando che ha eseguito.
 
 Un'esecuzione fa tutte le chiamate al LLM e le query sulla telemetria di produzione di cui il suo lavoro ha bisogno, entro il suo limite di tempo: 120 minuti, a meno che il progetto non ne imposti uno proprio. Il progetto può contenere di più ogni esecuzione in **Limiti per esecuzione**, sotto **Altre impostazioni** in **Impostazioni del progetto → IA → Funzionalità IA**; un'esecuzione che raggiunge un limite termina con un riepilogo del lavoro svolto fin lì. Un Runner precedente a questa release ferma ancora un'esecuzione a 40 chiamate al LLM e 100.000 token di output: aggiornalo per eliminare questi limiti. Le esecuzioni di correzione contano anche per i limiti giornalieri di IA del progetto, quando il progetto li imposta.
 
@@ -322,7 +322,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=<your-oneuptime-url> \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 ### Sceglilo per il repository
@@ -382,7 +382,11 @@ L'attività fallisce e dice quale server ha rifiutato le credenziali con cui One
 
 ## Privacy
 
-Il clone del tuo repository vive in uno spazio di lavoro dentro il container del Runner e viene eliminato al termine dell'esecuzione, che sia riuscita o no. Il Runner non possiede mai la chiave API del tuo provider LLM: il server OneUptime effettua le chiamate al LLM per lui, ed esegue anche le query sulla telemetria di produzione. OneUptime non conserva il tuo repository e non si addestra sul tuo codice. Il log dell'attività conserva i primi 300 caratteri dell'output di ogni passaggio, così puoi controllare cosa ha fatto il Runner, e questo può includere frammenti di codice. Esegui un Runner self-hosted con il tuo provider LLM (Ollama locale compreso) e il tuo codice non lascia mai la tua infrastruttura.
+Il clone del tuo repository vive in uno spazio di lavoro dentro il container del Runner e viene eliminato al termine dell'esecuzione, che sia riuscita o no. Il Runner non possiede mai la chiave API del tuo provider LLM: il server OneUptime effettua le chiamate al LLM per lui, ed esegue anche le query sulla telemetria di produzione. OneUptime non conserva il tuo repository e non si addestra sul tuo codice.
+
+Perché tu possa controllare cosa ha fatto l'IA, il **Log** di ogni turno conserva frammenti del tuo codice: ogni messaggio inviato al modello, ciò che il modello ha risposto e ciò che ogni strumento ha ricevuto e restituito. Ne conserva fino a 20.000 caratteri ciascuno, e fino a 10.000 di ciò che uno strumento ha ricevuto. Solo i Project Owner e i Project Admin possono leggere quel testo. Chiunque altro possa aprire l'attività vede ogni passaggio senza di esso, e i log IA non lo contengono mai. Il log viene eliminato con la sua attività: 90 giorni dopo l'ultimo messaggio dell'attività, a meno che l'amministratore di un'installazione self-hosted non imposti un altro periodo. [Conservazione dei dati](/docs/telemetry/data-retention) dice cosa viene conservato più a lungo.
+
+Ospita tu stesso OneUptime, il Runner e il modello (con Ollama, per esempio), e il tuo codice non lascia mai la tua infrastruttura.
 
 ## Passi successivi
 

@@ -1,13 +1,13 @@
 # Varslingslogger
 
-Varslingslogger viser hver melding OneUptime har sendt for prosjektet ditt, med én fane per kanal, og hva som ble av hver: om den gikk ut, om den kom frem og, hvis ikke, hvorfor. Åpne dem under **Prosjektinnstillinger → Varslinger → Varslingslogger**, eller under **Varslingslogger** på en hendelse, et varsel, en vedlikeholdshendelse, en statusside eller en vaktpolicy, for det som ble sendt om den.
+Varslingslogger viser hver melding OneUptime har sendt for prosjektet ditt, med én fane per kanal, og hva som ble av hver: om den gikk ut, om den kom frem og, hvis ikke, hvorfor. Åpne dem under **Prosjektinnstillinger → Varslinger → Varslingslogger**, eller under **Varslingslogger** på en hendelse, et varsel, en vedlikeholdshendelse, en statusside eller en vaktpolicy, for det som ble sendt om den. I meldingen om en tilkalling står `[link]` i stedet for lenkene som bekrefter og eskalerer den: de er bare for personen den ble sendt til.
 
 :::cards
 - [Slik leser du en status](#slik-leser-du-en-status): Fargen viser hvor meldingen er, og peker du på den, sier den hva den betyr.
 - [SMS](#sms): Sender, så Sendt, så Levert, slik operatøren melder det.
 - [Anrop](#anrop): Ringer, og så hvordan anropet endte.
 - [WhatsApp og Telegram](#whatsapp-og-telegram): Hva hver app melder etter at den har tatt imot en melding.
-- [E-post, push, webhooks og arbeidsområder](#e-post-push-webhooks-og-arbeidsområder): Suksess, eller Feil og hvorfor.
+- [E-post, push, webhooks og arbeidsområder](#e-post-push-webhooks-og-arbeidsområder): Suksess, eller Feil og hvorfor, og om en e-post ble returnert.
 - [Når en SMS blir stående på Sendt](#når-en-sms-blir-stående-på-sendt): Operatører som aldri melder tilbake, og meldinger som aldri kommer frem.
 :::
 
@@ -23,7 +23,7 @@ Hver status er et merke der fargen viser hvor meldingen er:
 | Gul | Den nådde telefonen og ingen svarte, som **Tapt anrop**, eller den gikk ut med en advarsel. |
 | Rød | Den nådde ikke personen, som **Ikke levert**, **Mislyktes**, **Feil** eller **For lav saldo**. |
 
-Pek på en status, trykk på den, eller gå til den med Tab-tasten, så sier den hva den betyr og hva som kommer etterpå. **Vis statusmelding** i radens meny viser hva leverandøren svarte, som meldingens ID eller hvorfor den mislyktes. Filteret **Status** på hver fane viser hver status fanen kan vise, i den rekkefølgen en melding går gjennom dem.
+Pek på en status, trykk på den, eller gå til den med Tab-tasten, så sier den hva den betyr og hva som kommer etterpå. **Vis statusmelding** i radens meny viser hva leverandøren svarte, som meldingens ID eller hvorfor den mislyktes. Filteret **Status** på hver fane viser hver status fanen kan vise, i den rekkefølgen en melding går gjennom dem. Fanene for SMS, anrop, WhatsApp, Telegram og webhooks kan også vise kolonnen **Forsøk**: hvor mange forsøk det tok å levere meldingen fra seg. Et forsøk som aldri nådde leverandøren, fordi navnet ikke kunne slås opp eller leverandøren avviste tilkoblingen, gjøres på nytt et sekund eller to senere. Et forsøk som kan ha nådd den, gjøres aldri på nytt, så ingen melding sendes to ganger.
 
 Kortet **Hvem fikk beskjed** i oversikten for en hendelse eller et varsel, resultatet av et testoppkall og dine **Vaktlogger** viser statusen til hver melding på samme måte, i de samme fargene: Et anrop som fortsatt ringer, står også der som **Ringer**, aldri som **Sendt**, en SMS som operatøren har levert, står som **Levert**, og en WhatsApp-melding som er åpnet, står som **Lest**. Under en melding som mislyktes eller ikke ble besvart, forteller kortet "Hvem fikk beskjed" og resultatet av et testoppkall på språket ditt hvorfor: hva feilkoden betyr og hva du kan gjøre, med koden lenket til Twilios side, eller hvordan anropet endte.
 
@@ -83,8 +83,8 @@ En kode som ikke er Twilios, som HTTP-statusen SMS- og anropsgatewayen din svart
 
 | Status | Hva det betyr |
 | --- | --- |
-| **Ringer** | Twilio har ringt opp. Dette endres så snart Twilio melder hvordan anropet endte. |
-| **Suksess** | Anropet ble besvart, og **Vis statusmelding** forteller hvor lenge det varte. Et anrop som serverens egen SMS- og anropsgateway tok imot, er **Suksess** så snart gatewayen godtar det. |
+| **Ringer** | Leverandøren har ringt opp. Dette endres så snart leverandøren melder hvordan anropet endte. |
+| **Suksess** | Anropet ble besvart, og **Vis statusmelding** forteller hvor lenge det varte. Et anrop som serverens egen SMS- og anropsgateway tok imot, er **Suksess** så snart gatewayen godtar det, med mindre gatewayen melder hvordan anrop ender. |
 | **Tapt anrop** | Anropet ringte ut: Ingen svarte. |
 | **Opptatt** | Linjen var opptatt, eller anropet ble avvist. |
 | **Talepost** | Talepost svarte på et vaktanrop. **Vis statusmelding** forteller om det ble lagt igjen en beskjed. |
@@ -99,7 +99,11 @@ Telegram melder ingenting etter at det har tatt imot en melding, så **Sendt** e
 
 ## E-post, push, webhooks og arbeidsområder
 
-Disse fanene viser **Suksess** eller **Feil**. **Suksess** er den siste statusen: E-postserveren har godtatt e-posten, push-tjenesten varslingen, webhookens adresse har svart at den tok imot forespørselen, eller arbeidsområdet har gjort det som ble bedt om. OneUptime følger ikke en e-post etter at e-postserveren har godtatt den, og en push-varsling går til **Feil** hvis push-tjenesten senere melder at det ikke ble levert. **Vis statusmelding** forteller hvorfor en melding er **Feil**, slik **Årsak** gjør på fanen **Arbeidsområde**.
+Disse fanene viser **Suksess** eller **Feil**, og en e-post kan si mer, som nedenfor. **Suksess** betyr at e-postserveren har godtatt e-posten, push-tjenesten varslingen, webhookens adresse har svart at den tok imot forespørselen, eller arbeidsområdet har gjort det som ble bedt om, og en push-varsling går til **Feil** hvis push-tjenesten senere melder at den ikke ble levert.
+
+Der serveren leser returnerte e-poster og spamklager fra e-posttjenesten sin (se [Les returnerte e-poster og spamklager](/docs/emails/email-providers#les-returnerte-e-poster-og-spamklager)), går en e-post som ble sendt gjennom serverens egne innstillinger, videre fra **Suksess**: til **Levert** når mottakerens e-postserver tar imot den, til **Returnert** hvis den serveren avviste den for godt, eller til **Merket som spam** hvis mottakeren merket den slik. En e-post som e-posttjenesten ikke sendte, eller sluttet å prøve å levere, går til **Feil**. Andre steder, og for en e-post sendt gjennom prosjektets egen e-postserver, er **Suksess** den siste statusen.
+
+**Vis statusmelding** forteller hvorfor en melding er **Feil** eller **Returnert**, slik **Årsak** gjør på fanen **Arbeidsområde**.
 
 ## Når en SMS blir stående på Sendt
 

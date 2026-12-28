@@ -56,7 +56,7 @@ import useShowcaseCreateForm, {
 import DATABASE_SHOWCASE from "../../Components/DatabaseServer/DatabaseShowcase";
 import DatabaseAddedModal from "../../Components/DatabaseServer/DatabaseAddedModal";
 import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
-import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
+import { findFirstWithFleetBaselines } from "../../Components/Recommendations/FleetBaselineDetection";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import DatabaseServerSummaryStrip from "../../Components/DatabaseServer/DatabaseServerSummaryStrip";
 import DatabaseRunsOnLink from "../../Components/DatabaseServer/DatabaseRunsOnLink";
@@ -347,24 +347,28 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
         }}
         onFetchSuccess={(data: Array<DatabaseServer>) => {
           onResourcesFetched(data);
-          const supportedEngine: string | undefined = data.find(
-            (row: DatabaseServer): boolean => {
-              return Boolean(
-                row.dbSystem &&
-                  FleetAlertPolicyBuilder.getBaselineRecommendations({
-                    resourceType:
-                      MonitorRecommendationResourceType.DatabaseServer,
-                    context: {
-                      databaseEngine: row.dbSystem,
-                      databaseEngineMetricsReported: true,
-                    },
-                  }).length > 0,
-              );
+          // Which engine's alerts to offer, asked once the rows are in (#12704).
+          void findFirstWithFleetBaselines<DatabaseServer>({
+            resourceType: MonitorRecommendationResourceType.DatabaseServer,
+            rows: data,
+            contextOf: (row: DatabaseServer) => {
+              return row.dbSystem
+                ? {
+                    databaseEngine: row.dbSystem,
+                    databaseEngineMetricsReported: true,
+                  }
+                : null;
             },
-          )?.dbSystem;
-          if (supportedEngine && supportedEngine !== detectedEngine) {
-            setDetectedEngine(supportedEngine);
-          }
+          })
+            .then((row: DatabaseServer | undefined) => {
+              const supportedEngine: string | undefined = row?.dbSystem;
+              if (supportedEngine && supportedEngine !== detectedEngine) {
+                setDetectedEngine(supportedEngine);
+              }
+            })
+            .catch(() => {
+              // No banner: the list works without it.
+            });
           if (
             isDatabaseFleetSummaryStale({
               lastRefreshedAt: summaryRefreshedAtRef.current,

@@ -96,7 +96,7 @@ Elke gebeurtenis draagt ook:
 Elke sonde luistert naar syslog op poort 5140, via UDP en via TCP. Via TCP is een bericht een regel, of wordt het voorafgegaan door zijn lengte, zoals RFC 6587 beschrijft. De sonde stuurt om de paar seconden door naar OneUptime wat hij hoort, en OneUptime koppelt elk bericht aan een apparaat op basis van het adres waar het vandaan kwam:
 
 1. een apparaat dat de sonde bevraagt en waarvan de hostnaam dat adres is (of ernaar resolvet), of dat het vermeldt onder **Overige adressen** op zijn **Instellingen**-pagina;
-2. op je eigen (aangepaste) sonde, elk apparaat in het project met dat adres, of met de hostnaam die het bericht draagt als precies één apparaat die naam heeft;
+2. op je eigen (aangepaste) sonde, elk apparaat in het project met dat adres (nummeren locaties hun netwerken hetzelfde, dan alleen een apparaat op een locatie waar de sonde apparaten bevraagt of de standaardsonde is), of met de hostnaam die het bericht draagt als precies één apparaat die naam heeft;
 3. anders wordt het bericht op je eigen sonde bewaard voor de Gebeurtenissen-pagina van het netwerk, onder **Stuurt syslog of SNMP-traps, nog geen apparaat**, tot je zegt bij welk apparaat het hoort. Een globale sonde gooit het weg.
 
 Een regel van een onbekend adres die geen syslog-prioriteit heeft en geen gebeurtenis is, wordt voor ruis gehouden en weggegooid.
@@ -121,6 +121,8 @@ De syslog-ontvanger staat standaard aan. De instellingen zijn omgevingsvariabele
 | `PROBE_SYSLOG_RECEIVER_ENABLED` | Zet op `false` om de syslog-ontvanger uit te zetten | `true` |
 | `PROBE_SYSLOG_RECEIVER_PORT` | De poort, voor UDP en TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | Doorgestuurde berichten per minuut, over alle apparaten samen | `600` |
+
+Stel op `probe-1`, de sonde die een zelf gehoste OneUptime met Docker Compose draait, de eerste twee in `config.env` in als `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` en `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT`, en voer daarna `npm start` uit. Ze gebruikt het eigen netwerk van de server en mag ook op een poort onder 1024 luisteren, zoals 514.
 
 Voorbij de limiet stuurt de sonde nog steeds de berichten door die hij als netwerkgebeurtenis leest, tot nog eens zoveel, zodat een vloed van routineregels niet die ene kan verdringen die zegt dat een link uitviel. Een sonde die ouder is dan deze functie luistert alleen als hij met `PROBE_SYSLOG_RECEIVER_ENABLED=true` wordt gestart, en alleen via UDP: werk hem bij.
 
@@ -246,7 +248,7 @@ Een pipeline hoort bij zijn project. Om er een in een ander project te gebruiken
 
 - **Syslog over TLS** (RFC 5425). De sonde neemt gewone UDP en TCP aan; houd het pad tussen de apparaten en de sonde op een netwerk dat je vertrouwt.
 - **Parsers delen tussen projecten.** Een pipeline kan nog niet geëxporteerd en geïmporteerd worden.
-- **Gebeurtenissen uit andere SNMP-traps dan de vier standaardtraps.** De eigen traps van een leverancier worden als logs opgeslagen, en waarschuwingen daarop maak je met het criterium **SNMP-trap ontvangen (trap-OID)** van de [netwerkapparaat-monitor](/docs/monitor/network-device-monitor).
+- **Gebeurtenissen uit andere SNMP-traps dan de vier standaardtraps.** De eigen traps van een leverancier worden als logs opgeslagen, en waarschuwingen daarop maak je met het criterium **SNMP-trap ontvangen (trap-OID)** van de [netwerkapparaat-monitor](/docs/monitor/network-device-monitor). Wil je zo'n trap op de gebeurtenissenpagina's, geef zijn gebeurtenis dan een naam in een [logboekpipeline](/docs/telemetry/log-pipelines) waarvan het filter overeenkomt met `attributes.snmpTrap.oid`.
 - **Cambium cnMatrix-switches, Aruba mobility controllers en FortiGate in CEF-modus.** Hun berichten worden opgeslagen en zijn doorzoekbaar; er worden nog geen gebeurtenissen uit gelezen.
 - **Een live weergave.** De Gebeurtenissen-pagina toont wat er binnen was toen ze geopend werd; gebruik haar vernieuwknop, of de live weergave van **Logboeken**.
 
@@ -256,6 +258,6 @@ Als een Gebeurtenissen-pagina nog steeds de installatiestappen toont:
 
 - **Ontvangt de sonde iets?** De Gebeurtenissen-pagina van het netwerk vermeldt onder **Stuurt syslog of SNMP-traps, nog geen apparaat** elk adres dat in de periode syslog of SNMP-traps stuurde. Staat het apparaat daar, dan verstuurt het vanaf een adres dat niet zijn hostnaam is: voeg dat adres toe aan zijn **Overige adressen**.
 - **Firewalls en Docker.** Sta poort 5140 toe van het apparaat naar de sonde, en publiceer de poort als de sonde in Docker draait. Veel apparaten sturen naar poort 514 tenzij je iets anders opgeeft.
-- **De log van de sonde.** Bij het opstarten logt de sonde op welke poort hij luistert, of dat hij die niet kon openen. Als hij berichten weggooit boven `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, logt hij één keer per minuut hoeveel.
+- **De log van de sonde.** Bij het opstarten logt de sonde op welke poort hij luistert, of dat hij die niet kon openen. Als hij berichten weggooit boven `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, logt hij één keer per minuut hoeveel, en welk adres de meeste stuurde.
 - **Een globale sonde.** Een apparaat dat door een globale sonde wordt bevraagd, kan er vanuit een privénetwerk geen syslog naartoe sturen. Draai een aangepaste sonde in het netwerk van het apparaat en kies die in de instellingen van het apparaat.
 - **Er komen berichten binnen, maar geen gebeurtenissen.** De pagina zegt dat, en elk bericht staat op het tabblad **Logboeken** van het apparaat. Controleer of het apparaat informatieve berichten stuurt, niet alleen fouten, en of het product een van de producten onder [Wat OneUptime leest](#wat-oneuptime-leest) is; geef anders zijn gebeurtenissen een naam in een logboekpipeline.

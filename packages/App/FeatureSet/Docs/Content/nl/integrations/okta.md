@@ -1,11 +1,11 @@
 # Okta-systeemlogboek
 
-Importeer de [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) in de beveiligingsgebeurtenissen van OneUptime: aanmeldingen, MFA-uitdagingen, account- en groepswijzigingen en de eigen dreigingsdetecties van Okta. Daar doorzoek je ze naast je logs, traces en metrics, correleer je ze met elke andere bron en roep je de dienstdoende op voor de gebeurtenissen die ertoe doen. OneUptime leest ze met een API-token dat je zelf maakt, en wijzigt niets in Okta.
+Importeer de [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) in de beveiligingsgebeurtenissen van OneUptime: aanmeldingen, MFA-uitdagingen, account- en groepswijzigingen en de eigen dreigingsdetecties van Okta. Daar doorzoek je ze naast je logs, traces en metrics, correleer je ze met elke andere bron en roep je de dienstdoende op voor de gebeurtenissen die ertoe doen. OneUptime leest ze met een API-token dat je zelf maakt, en wijzigt niets in Okta, tenzij je je [playbooks](/docs/telemetry/security-cases#inperking) daar gebruikers laat opschorten en afmelden.
 
 :::cards
 - [De verbinding instellen](#de-verbinding-instellen): Een API-token en het formulier van de verbinding.
 - [Wat er wordt geïmporteerd](#wat-er-wordt-geïmporteerd): Welke gebeurtenissen, en hoe elke gebeurtenis een beveiligingsgebeurtenis wordt.
-- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 15 minuten met het vorige overlapt.
+- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 5 minuten met het vorige overlapt.
 - [Problemen oplossen](#problemen-oplossen): Wat elke fout betekent en wat je moet wijzigen.
 :::
 
@@ -24,7 +24,7 @@ Elke minuut pollt OneUptime elke ingeschakelde verbinding waarvan het pollinterv
 ## Voordat je begint
 
 - In OneUptime de rol Projecteigenaar, Projectbeheerder of Beveiligingsbeheerder. Beveiligingslid en Beveiligingskijker zien verbindingen en hun runhistorie, maar kunnen ze niet wijzigen.
-- Een Okta-beheerder die de System Log mag bekijken, om het token te maken. Een token kan wat zijn beheerder kan, dus gebruik een Read-only Administrator: die leest de System Log en wijzigt niets. Een alleen-lezenbeheerder ziet ook gebruikers, groepen, apps en instellingen, dus bewaar het token zo veilig als een wachtwoord.
+- Een Okta-beheerder die de System Log mag bekijken, om het token te maken. Een token kan wat zijn beheerder kan, dus gebruik een Read-only Administrator: die leest de System Log en wijzigt niets. Een alleen-lezenbeheerder ziet ook gebruikers, groepen, apps en instellingen, dus bewaar het token zo veilig als een wachtwoord. Om playbooks gebruikers te laten opschorten, de opschorting te laten opheffen en af te laten melden (zie [Inperking](/docs/telemetry/security-cases#inperking)), gebruik je een beheerder die die gebruikers beheert.
 - Bij voorkeur een serviceaccount voor die beheerder. Okta deactiveert een token wanneer zijn beheerder wordt gedeactiveerd, en wanneer het 30 dagen ongebruikt blijft. Het pollen gebruikt het om de paar minuten, dus het blijft in gebruik zolang de verbinding is ingeschakeld.
 - Als je organisatie API-aanroepen alleen vanuit een netwerkzone accepteert, een zone met de adressen waarvandaan OneUptime aanroept: op OneUptime Cloud de uitgaande adressen ervan, en op een zelf gehoste installatie het openbare adres van je app- en workerhosts.
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **De publicatietijd is de cursor.** Een System Log-gebeurtenis is de activiteit zelf, dus `published` is zowel wanneer ze plaatsvond als wat het pollen leest.
 - **De eerste poll kijkt 24 uur terug**, zodat een nieuwe verbinding meteen haar recente gebeurtenissen toont.
-- **Elke volgende poll begint 15 minuten voor de opgeslagen cursor.** Okta waarschuwt dat een verzoek met een eindtijd vertraagde gebeurtenissen kan weglaten, wat het zelden noemt. De overlap leest ze bij de volgende poll. Een gebeurtenis die meer dan 15 minuten is vertraagd, kan achter de cursor vallen: importeer haar tijdsbereik om haar terug te halen.
+- **Elke volgende poll begint 5 minuten voor de opgeslagen cursor.** Okta waarschuwt dat een verzoek met een eindtijd vertraagde gebeurtenissen kan weglaten, wat het zelden noemt. De overlap leest ze bij de volgende poll. Een gebeurtenis die meer dan 5 minuten is vertraagd, kan achter de cursor vallen: importeer haar tijdsbereik om haar terug te halen.
 - **Een poll leest hooguit 24 uur voorbij de cursor.** Een verbinding waarvan de cursor achterliep, haalt de achterstand in met een reeks vensters van 24 uur, en haar **Gezondheid** toont **Bezig met inhalen**.
 - **Duplicaten worden verwijderd op `uuid`** binnen het project, zodat de overlap, een herhaald venster en een import een gebeurtenis nooit twee keer opslaan.
 
@@ -129,9 +129,9 @@ Een poll leest hooguit 10.000 gebeurtenissen, in hooguit 20 verzoeken. Wanneer e
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Gebeurtenissen worden de oudste eerst gelezen, dus OneUptime zet de cursor op de publicatietijd van de laatst gelezen gebeurtenis, en de volgende poll begint daar, zonder de overlap van 15 minuten, met dezelfde vensterlengte. Een drukke organisatie haalt zo 10.000 gebeurtenissen per poll in, in plaats van steeds dezelfde opnieuw te lezen. De overlap komt terug zodra de cursor 15 minuten voorbij dat punt is.
+Gebeurtenissen worden de oudste eerst gelezen, dus OneUptime zet de cursor op de publicatietijd van de laatst gelezen gebeurtenis, en de volgende poll begint daar, zonder de overlap van 5 minuten, met dezelfde vensterlengte. Een drukke organisatie haalt zo 10.000 gebeurtenissen per poll in, in plaats van steeds dezelfde opnieuw te lezen. De overlap komt terug zodra de cursor 5 minuten voorbij dat punt is.
 
-Wanneer een run helemaal niet voorbij de opgeslagen cursor komt, bijvoorbeeld omdat de 15 minuten overlap alleen al meer dan 10.000 gebeurtenissen bevatten, maakt OneUptime het venster in plaats daarvan korter:
+Wanneer een run helemaal niet voorbij de opgeslagen cursor komt, bijvoorbeeld omdat de 5 minuten overlap alleen al meer dan 10.000 gebeurtenissen bevatten, maakt OneUptime het venster in plaats daarvan korter:
 
 1. **Verkleinen.** De volgende poll leest een venster dat half zo lang is, vanaf hetzelfde beginpunt, en blijft halveren tot een venster volledig wordt gelezen, tot één minuut. De waarschuwing van de run zegt het: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Weer groeien.** Nadat een venster volledig is gelezen, is het volgende weer twee keer zo lang, tot 24 uur.

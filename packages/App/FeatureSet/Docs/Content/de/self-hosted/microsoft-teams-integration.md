@@ -102,6 +102,8 @@ Haben Sie das App-Manifest hochgeladen, bevor es diese Berechtigungen gab, laden
 > [!IMPORTANT]
 > Kopieren Sie den **Value** des Secrets, nicht seine **Secret ID**. Der Wert ist die längere Zeichenfolge.
 
+Notieren Sie, wann das Secret abläuft, und erstellen Sie das nächste vorher: Ein abgelaufenes Secret hindert den Bot daran, in irgendeinem Projekt zu posten. OneUptime-Zustand meldet das innerhalb eines Tages, siehe [Wenn OneUptime-Zustand meldet, dass die Microsoft-Teams-App nicht funktioniert](#wenn-oneuptime-zustand-meldet-dass-die-microsoft-teams-app-nicht-funktioniert).
+
 ### Schritt 4: Einen Bot Service erstellen
 
 Erstellen Sie im Azure-Portal eine Ressource **Azure Bot**:
@@ -390,6 +392,26 @@ Zwei oder mehr OneUptime-Projekte sind mit derselben Microsoft-365-Organisation 
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 **App-Manifest-Zip herunterladen** weigert sich, ein Paket zu erstellen, wenn `MICROSOFT_TEAMS_APP_CLIENT_ID` keine GUID ist, denn Teams verlangt eine für die App- und Bot-ID. Kopieren Sie die **Application (client) ID** erneut aus der Übersicht der App-Registrierung, setzen Sie sie und wenden Sie die Konfiguration an.
+
+### Wenn OneUptime-Zustand meldet, dass die Microsoft-Teams-App nicht funktioniert
+
+Bevor der Bot für ein Projekt postet, meldet er sich mit `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` und `MICROSOFT_TEAMS_APP_TENANT_ID` bei Microsoft Entra ID an. Lehnt Entra diese Anmeldung ab, schlagen die Teams-Posts aller Projekte gleichzeitig fehl. OneUptime bemerkt das beim ersten Post, der fehlschlägt, und prüft die App außerdem selbst einmal am Tag und, solange sie fehlschlägt, einmal pro Stunde, sodass **OneUptime-Zustand** und **Server-Einrichtung** im Admin Dashboard es innerhalb eines Tages melden, auch wenn nichts gepostet wird. `npm run doctor` gibt denselben Befund aus, mit dem Code von Entra.
+
+| Code von Entra | Was er bedeutet | Was zu tun ist |
+| --- | --- | --- |
+| `AADSTS7000222` | Das Client Secret ist abgelaufen. | Öffnen Sie in der App-Registrierung **Certificates & secrets** und erstellen Sie ein neues Client Secret, wie in [Schritt 3](#schritt-3-client-secret-erstellen). Setzen Sie `MICROSOFT_TEAMS_APP_CLIENT_SECRET` auf seinen **Value** und wenden Sie die Konfiguration an, wie in [Schritt 6](#schritt-6-umgebungsvariablen-von-oneuptime-konfigurieren). |
+| `AADSTS7000215` | Das Secret ist keines der App: Oft wurde seine **Secret ID** statt seines **Value** kopiert. | Setzen Sie `MICROSOFT_TEAMS_APP_CLIENT_SECRET` auf den **Value** des Secrets. |
+| `AADSTS700016` | Der Tenant hat keine App mit dieser Client-ID. | Setzen Sie `MICROSOFT_TEAMS_APP_CLIENT_ID` auf die **Application (client) ID** und `MICROSOFT_TEAMS_APP_TENANT_ID` auf die **Directory (tenant) ID**, beide aus der **Overview** der App. |
+| `AADSTS90002` oder `AADSTS900023` | Entra kennt keinen Tenant mit dieser ID. | Setzen Sie `MICROSOFT_TEAMS_APP_TENANT_ID` auf die **Directory (tenant) ID** in der **Overview** der App. |
+| `AADSTS7000112` | Die App ist deaktiviert. | Öffnen Sie unter **Enterprise applications** die **Properties** der App und setzen Sie **Enabled for users to sign-in?** auf Yes. |
+
+Jeder andere Code wird mit dem ersten Satz von Entra selbst angezeigt. Der Befund verschwindet bei der nächsten Anmeldung, die funktioniert: beim nächsten Post oder bei der nächsten stündlichen Prüfung.
+
+Meldet OneUptime-Zustand, dass das Bot Framework den Microsoft-Teams-Bot ablehnt, hat Entra den Bot angemeldet, aber das Bot Framework lehnt seine Posts mit `401` oder `BotNotRegistered` ab: Der Azure Bot nimmt die App, die diese Einstellungen nennen, nicht an. Öffnen Sie den Azure Bot im Azure Portal: Seine **Configuration** muss `MICROSOFT_TEAMS_APP_CLIENT_ID` als **Microsoft App ID** und `MICROSOFT_TEAMS_APP_TENANT_ID` als **App Tenant ID** zeigen, und sein App-Typ muss **Single Tenant** sein, wie in [Schritt 4](#schritt-4-einen-bot-service-erstellen); unter **Channels** muss **Microsoft Teams** stehen, wie in [Schritt 5](#schritt-5-microsoft-teams-kanal-zum-bot-hinzufügen). Jedes Projekt postet als dieser eine Bot, daher wird dafür keine Microsoft-Teams-Karte eines Projekts markiert: Erneutes Verbinden würde nicht helfen. Der Befund verschwindet beim nächsten Post, der durchgeht.
+
+Meldet OneUptime-Zustand, dass Microsoft Teams diesem Server Nachrichten für eine andere App-ID oder vom Bot Framework einer anderen Azure-Cloud sendet, lehnt der Bot alles, was Teams ihm sendet, mit `401` ab: einen Klick auf eine Schaltfläche einer Karte, eine Nachricht an den Bot, das Hinzufügen des Bots zu einem Chat. Entra meldet den Bot weiterhin an, daher zeigt die Prüfung der App allein das nicht. OneUptime zählt nur Nachrichten, die das Bot Framework signiert hat, aus einer Microsoft-365-Organisation, mit der hier ein Projekt verbunden ist, und meldet es, sobald drei abgelehnt wurden und seitdem keine angenommen wurde. Bei einer anderen App-ID öffnen Sie den Azure Bot, dessen **Messaging endpoint** dieser Server ist: Seine **Configuration** zeigt die **Microsoft App ID**, für die die Nachrichten bestimmt sind und die der Befund nennt. Setzen Sie `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` und `MICROSOFT_TEAMS_APP_TENANT_ID` auf die Registrierung dieser App und wenden Sie die Konfiguration an, wie in [Schritt 6](#schritt-6-umgebungsvariablen-von-oneuptime-konfigurieren). Bei einer anderen Cloud setzen Sie `MICROSOFT_TEAMS_CLOUD` auf die Cloud, in der Ihr Azure Bot liegt, wie in [US-Government-Clouds](#us-government-clouds). Der Befund verschwindet bei der nächsten Nachricht aus Teams, die der Bot annimmt: Senden Sie dem Bot eine.
+
+Meldet die Server-Einrichtung, dass OneUptime die Microsoft-Teams-App nicht prüfen konnte, kam keine Antwort von Entra: Der ausgehende Proxy oder das Netzwerk hat die Anfrage abgelehnt, oder Entra war nicht verfügbar. Das sagt nichts über die Zugangsdaten. Prüfen Sie, ob der Server `login.microsoftonline.com` erreichen kann (`login.microsoftonline.us` in einer US-Government-Cloud), und zwar über den ausgehenden Proxy, wenn er einen hat: Der Bot fordert seine Tokens auf dem Weg über den Proxy an.
 
 ### Das Verbinden wurde nicht abgeschlossen
 

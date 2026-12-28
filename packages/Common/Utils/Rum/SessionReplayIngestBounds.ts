@@ -4,6 +4,23 @@ import {
 } from "../../Types/Rum/SessionReplay";
 
 /*
+ * The instants a DateTime64(9) column stores, as unix milliseconds: from
+ * 1900-01-01 00:00:00 UTC, the earliest ClickHouse documents, to
+ * 2262-04-11 23:47:16 UTC, the last whole second its nanoseconds reach in
+ * an Int64. ClickHouse refuses an insert carrying a time past 2262 (or
+ * before 1677) with DECIMAL_OVERFLOW, every other row in it with it.
+ */
+export const STORABLE_DATE_TIME64_MIN_UNIX_MS: number = Date.UTC(1900, 0, 1);
+export const STORABLE_DATE_TIME64_MAX_UNIX_MS: number = Date.UTC(
+  2262,
+  3,
+  11,
+  23,
+  47,
+  16,
+);
+
+/*
  * The bounds session replay ingest puts on what a recorder claims: when its
  * session started, how long a chunk waited on the device, how far its
  * clock is off, and how long a recording is kept.
@@ -99,7 +116,11 @@ export default class SessionReplayIngestBounds {
    * engineer can see "this recording's timings are 40 minutes off"
    * instead of being quietly misled by them.
    *
-   * Positive means the client clock runs ahead of the server.
+   * Positive means the client clock runs ahead of the server. Held within
+   * Number.MAX_SAFE_INTEGER either way: the header writes it as digits into
+   * an Int64, and a send stamp of 1e300 made it "1e+300", which ClickHouse
+   * will not read as an integer, so the header's insert failed. No real
+   * clock is anywhere near that far off.
    */
   public static getClockSkewMs(
     clientSendUnixMs: number,
@@ -112,7 +133,32 @@ export default class SessionReplayIngestBounds {
       return 0;
     }
 
-    return clientSendUnixMs - serverReceiveUnixMs;
+    return Math.min(
+      Math.max(
+        clientSendUnixMs - serverReceiveUnixMs,
+        -Number.MAX_SAFE_INTEGER,
+      ),
+      Number.MAX_SAFE_INTEGER,
+    );
+  }
+
+  /*
+   * A device's own clock reading, held inside what a DateTime64(9) column
+   * stores (STORABLE_DATE_TIME64_MIN_UNIX_MS to _MAX_). The header keeps
+   * the raw start a client reported so a skewed recording is diagnosable,
+   * and a reading of the year 2300 was a header ClickHouse refused. Held at
+   * the end of the range instead, it still reads as plainly wrong. NaN, no
+   * reading at all, is held at the minimum, as plainly wrong.
+   */
+  public static clampToStorableUnixMs(unixMs: number): number {
+    if (Number.isNaN(unixMs)) {
+      return STORABLE_DATE_TIME64_MIN_UNIX_MS;
+    }
+
+    return Math.min(
+      Math.max(unixMs, STORABLE_DATE_TIME64_MIN_UNIX_MS),
+      STORABLE_DATE_TIME64_MAX_UNIX_MS,
+    );
   }
 
   /*

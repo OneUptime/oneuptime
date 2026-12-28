@@ -25,11 +25,11 @@ flowchart TB
     calls --> tabs["Samtaler,<br/>kald og alarmer"]
 ```
 
-Chattene kommer ind på samme måde som dine apps' AI-kald, så scrub-regler, drop-filtre, opbevaring og AI-alarmerne gælder for dem. Værktøjerne betales pr. licens, så disse kald har hverken tokens eller omkostninger. Et spørgsmål uden svar i en time kommer ind for sig selv, så også en chat, AI'en aldrig besvarede, vises.
+Chattene kommer ind på samme måde som dine apps' AI-kald, så scrub-regler, drop-filtre, opbevaring og AI-advarslerne gælder for dem. Værktøjerne betales pr. licens, så disse kald har hverken tokens eller omkostninger. Et spørgsmål uden svar i en time kommer ind for sig selv, så også en chat, AI'en aldrig besvarede, vises.
 
 ## Før du begynder
 
-- Rollen Projektejer eller Projektadministrator. Kun de kan forbinde, ændre eller fjerne et værktøj.
+- Rollen Projektejer, Projektadministrator eller AI-/LLM-administrator. Kun de kan forbinde, ændre eller fjerne et værktøj.
 - En administrator af værktøjet til at oprette legitimationsoplysningerne: hvert værktøjs afsnit nedenfor fortæller hvem.
 - Dine folk informeret og svaret fra jeres juridiske afdeling eller HR.
 
@@ -42,7 +42,7 @@ Chattene kommer ind på samme måde som dine apps' AI-kald, så scrub-regler, dr
 
 ### Indsæt legitimationsoplysningerne
 
-Under **Loginoplysninger** udfylder du det, værktøjet beder om. Hemmeligheder gemmes krypteret og vises aldrig igen.
+Under **Loginoplysninger** udfylder du det, værktøjet beder om. Hemmeligheder gemmes krypteret og vises aldrig igen. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres lejeren eller dens cloud, skal den indtastes igen.
 
 ### Vælg, hvem der må læse
 
@@ -139,7 +139,7 @@ For Copilot giver du administratorsamtykke til appens Graph-tilladelser, og ogs�
 :::
 
 :::details Nogen kan ikke se samtalerne
-**Hvem der kan læse samtaler** står på **Projektejere og Projektadministratorer**. En Projektejer eller Projektadministrator kan ændre det med **Rediger** i forbindelsens række.
+**Hvem der kan læse samtaler** står på **Projektejere og Projektadministratorer**. En Projektejer, Projektadministrator eller AI-/LLM-administrator kan ændre det med **Rediger** i forbindelsens række.
 :::
 
 :::details Samtalerne viser, hvem der spurgte, men ingen ord

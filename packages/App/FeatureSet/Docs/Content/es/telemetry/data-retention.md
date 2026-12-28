@@ -86,7 +86,7 @@ Los servicios, los hosts, los clústeres de Kubernetes, los hosts de Docker y Po
 ### Cuando el plan o la licencia ya no incluye anulaciones
 
 - **En una instalación autoalojada**, las anulaciones dejan de aplicarse cuando termina la prueba Enterprise o el periodo de gracia sin una licencia. La telemetría nueva se conserva según el valor predeterminado del proyecto, las tarjetas pasan a ser de solo lectura y no se elimina nada de lo que definió: active una licencia y vuelven a aplicarse. Consulte [Edición Enterprise](/docs/self-hosted/enterprise#cuando-una-licencia-caduca-o-falta).
-- **En OneUptime Cloud**, una anulación que dejó definida una prueba sigue aplicándose por debajo del plan Scale. Su página la muestra bajo la tarjeta de mejora de plan, con un botón **Quitar anulación** que funciona en todos los planes. Volver a definir una anulación requiere el plan Scale.
+- **En OneUptime Cloud**, una anulación que dejó definida una prueba o un plan superior sigue aplicándose por debajo del plan Scale, y la telemetría se factura por los días que fija. Puede quitarla en todos los planes: haga clic en **Quitar anulación** bajo la tarjeta de mejora de plan. La del proyecto está en **Más ajustes** de **Retención de datos**, y la de un servicio o recurso, en **Más ajustes** de su página **Ajustes**. Mediante la API, ponga `telemetryRetentionConfig` en `null` y, en un servicio o recurso, también `retainTelemetryDataForDays`. Volver a definir una anulación, también con menos días, requiere el plan Scale.
 
 ## Otros datos con su propia retención
 
@@ -97,10 +97,24 @@ Los servicios, los hosts, los clústeres de Kubernetes, los hosts de Docker y Po
 | Métricas de monitores, y las métricas que registran los SLO | 30 días, salvo que lo cambie | En una instalación autoalojada, **Retención de métricas del monitor (días)** en el Admin Dashboard |
 | [Uso de telemetría](/docs/telemetry/usage), un recuento por recurso, señal y día | 120 días, salvo que lo cambie | En una instalación autoalojada, **Retención del uso de telemetría (días)** en el Admin Dashboard |
 | Incidentes y alertas resueltos, con sus cronologías, notas y archivos | Hasta que el proyecto elija una duración | **Incidentes → Ajustes → Retención de datos** y **Alertas → Ajustes → Retención de datos**: consulte [Retención de datos](/docs/incidents/settings#retención-de-datos). En una instalación autoalojada, **Conservar como máximo** en el Admin Dashboard somete todos los proyectos a un límite |
+| Registros de notificación: correos electrónicos, SMS, llamadas, notificaciones push, webhooks y mensajes de WhatsApp, Telegram y del espacio de trabajo | 30 días, salvo que lo cambie; 3 días en OneUptime Cloud | En una instalación autoalojada, **Registros de notificación** en el Admin Dashboard |
+| Registros de ejecución: ejecuciones de flujos de trabajo, ejecuciones de políticas de guardia y los avisos que enviaron, ejecuciones de canalizaciones de datos y registros de IA | 90 días, salvo que lo cambie; en OneUptime Cloud, 30 días, y 90 para las ejecuciones de canalizaciones de datos | En una instalación autoalojada, **Registros de ejecución** en el Admin Dashboard |
+| La comprobación detrás de cada incidente, alerta y cambio de estado de un monitor, tal como la muestra **Ver registros** | Completa durante 90 días, salvo que lo cambie, 90 días en OneUptime Cloud; después, solo su resumen: el código de estado, el tiempo de respuesta y los criterios que cumplió | En una instalación autoalojada, **Comprobaciones completas** en el Admin Dashboard |
+| Las tareas de código, las investigaciones de incidentes y alertas y los chats de OneUptime AI, con cada paso que dio la IA | 90 días, salvo que lo cambie, 90 días en OneUptime Cloud, contados desde el último mensaje de una tarea o un chat; lo que sigue en curso se conserva, y también una tarea cuya solicitud de extracción está abierta o cuya corrección fusionada aún se está comprobando en producción | En una instalación autoalojada, **Tareas, investigaciones y chats** en el Admin Dashboard |
+| Los cambios de estado de cada monitor, con la comprobación detrás de cada uno, y su feed | Todos, salvo que lo cambie; en OneUptime Cloud, los elementos del feed durante 3 años | En una instalación autoalojada, **Cambios de estado** en el Admin Dashboard |
+
+### Historial de estado de los monitores
+
+El tiempo de actividad, las páginas de estado y los SLO se calculan a partir de los cambios de estado de cada monitor, por lo que todos se conservan hasta que un administrador elige una duración en **Historial de estado de los monitores** en el Admin Dashboard: 400 días, o 2, 3 o 5 años. Después, cada día:
+
+- Cada cambio de estado que terminó hace más tiempo que eso se elimina, con la comprobación que lo originó, y también cada elemento del feed de un monitor más antiguo que eso.
+- El estado actual de un monitor y cada cambio que cubre parte de los últimos 90 días siempre se conservan, para que las páginas de estado, los resúmenes de monitores y los grupos de monitores nunca pierdan un día que muestran.
+- Cada duración es mayor que los 366 días que un SLO puede mirar hacia atrás, así que un SLO mide lo mismo.
+- El tiempo de actividad de un rango que empieza antes del cambio más antiguo conservado cuenta solo el tiempo que cubren los cambios conservados, y la línea de tiempo de estado de un monitor empieza en ese cambio.
 
 ## Lo que cuesta la retención
 
-- **En OneUptime Cloud**, la telemetría se factura por GB ingerido, y el precio por GB incluye 15 días de retención. Una retención más larga cuesta proporcionalmente más: 30 días cuestan el doble por GB que 15. Una retención más corta cuesta proporcionalmente menos, pero una retención de menos de 7 días se factura como 7 días. **Ajustes del proyecto → Telemetría y APM → Uso** muestra, día a día, cuánto envió cada servicio y cuánto tiempo se conserva.
+- **En OneUptime Cloud**, la telemetría se factura por GB ingerido, y el precio por GB incluye 15 días de retención. Una retención más larga cuesta proporcionalmente más: 30 días cuestan el doble por GB que 15. Una retención más corta cuesta proporcionalmente menos, pero una retención de menos de 7 días se factura como 7 días. Cada entrada se factura por los días que se conserva: un tipo de telemetría, una gravedad de registro, un estado de span o un servicio que conserve más tiempo cuesta más que el resto, y lo que conserve menos tiempo cuesta menos. Una excepción no cuesta más cuando se conserva más tiempo junto con el registro o el span del que salió. Una anulación que dejó definida una prueba o un plan superior también cuenta, hasta que [la quite](#cuando-el-plan-o-la-licencia-ya-no-incluye-anulaciones). **Ajustes del proyecto → Telemetría y APM → Uso** muestra, día a día, cuánto envió cada servicio y cuánto tiempo se conserva.
 - **Si usa autoalojamiento**, la telemetría vive en ClickHouse, y la retención multiplica su disco. Consulte [Dimensionamiento](/docs/installation/sizing#la-retención-y-cómo-afecta-al-almacenamiento).
 
 La telemetría que no necesita no cuesta nada si nunca se guarda: los [Filtros de descarte y reglas de depuración](/docs/telemetry/drop-filters-and-scrub-rules) la descartan al llegar.
@@ -116,7 +130,7 @@ Las anulaciones de retención requieren la Edición Enterprise en una instalaci�
 :::
 
 :::details El espacio en disco vuelve un día después de que caduquen los datos
-Las entradas caducadas dejan de aparecer en las búsquedas, los gráficos y las listas en cuanto caducan. En el disco, los registros y las métricas se eliminan en la primera medianoche siguiente, así que su espacio vuelve hasta un día después.
+Las entradas caducadas dejan de aparecer en las búsquedas, los gráficos y las listas en cuanto caducan. En el disco, los registros, las métricas, las trazas, las excepciones y los perfiles se eliminan en la primera medianoche siguiente, así que su espacio vuelve hasta un día después.
 :::
 
 ## Próximos pasos

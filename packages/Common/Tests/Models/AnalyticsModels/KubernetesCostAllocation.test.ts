@@ -1,4 +1,5 @@
 import KubernetesCostAllocation from "../../../Models/AnalyticsModels/KubernetesCostAllocation";
+import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn from "../../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import Permission from "../../../Types/Permission";
@@ -25,8 +26,15 @@ describe("Analytics KubernetesCostAllocation model", () => {
     );
   });
 
-  test("expires rows via the retentionDate TTL", () => {
-    expect(model.ttlExpression).toBe("retentionDate DELETE");
+  test("expires rows via the retentionDate TTL, rounded up to the day, one at a time", () => {
+    /*
+     * retentionDate counts from windowStart, the partition's time, so the
+     * day rounding lines a day's windows of one retention up with no
+     * shift. And no ttl_only_drop_parts: retention is per cluster, so the
+     * longest-lived cluster would keep the whole day on disk (#12219).
+     */
+    expect(model.ttlExpression).toBe(RETENTION_TTL_ROUNDED_UP_TO_DAY);
+    expect(model.tableSettings).not.toContain("ttl_only_drop_parts");
     const retentionDate: AnalyticsTableColumn | null =
       model.getTableColumn("retentionDate");
     expect(retentionDate?.type).toBe(TableColumnType.Date);

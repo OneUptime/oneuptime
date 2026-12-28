@@ -8,7 +8,7 @@ import {
 import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
 import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
-import { debugLog, debugWarn, setEnabled } from "./Debug";
+import { debugLog, debugWarn, fetchServerRefusal, setEnabled } from "./Debug";
 
 /*
  * Init options and the policy fetch.
@@ -548,9 +548,16 @@ export default class Config {
    * error, timeout, non-2xx, unparseable body, or a body missing required
    * fields. Failing closed is the point; a recorder that guesses its
    * masking policy is a data breach with extra steps.
+   *
+   * The browser may answer from its own cache: the server lets it keep a
+   * policy for a minute when the page names no visitor. `revalidate` asks
+   * the server past that copy (If-None-Match), and replaces it, for the
+   * loader's one retry after the artifact a kept policy named would not
+   * load.
    */
   public static async fetchConfig(
     options: RecorderInitOptions,
+    revalidate?: boolean,
   ): Promise<LoaderConfig | null> {
     const controller: AbortController = new AbortController();
 
@@ -605,6 +612,7 @@ export default class Config {
          */
         credentials: "omit",
         mode: "cors",
+        cache: revalidate ? "no-cache" : "default",
       });
 
       if (!response.ok) {
@@ -612,11 +620,18 @@ export default class Config {
          * The three statuses that account for nearly every report, named
          * because the fix for each is somewhere completely different: a
          * key in Project Settings, an nginx route, a header on the tag.
+         * The server's own words beside it say which of a status's causes
+         * it is: a 403 is a key that is switched off, or one that does not
+         * list this page's origin.
          */
         debugWarn(
           "config-fetch-rejected",
           "The config endpoint refused the request. Nothing will be recorded.",
-          { url: url, status: response.status },
+          {
+            url: url,
+            status: response.status,
+            ...(await fetchServerRefusal(response)),
+          },
         );
 
         return null;

@@ -149,6 +149,7 @@ I record e i conteggi vanno sullo standard output, e gli errori e gli avvisi sul
 | Un `list` che non trova nulla | `No results found.` | `[]` |
 | Un `get` o un `create` | Una riga per campo | Il record |
 | Un `count` | Il numero | Il numero |
+| Un `count-by-group` | Una riga per gruppo, con il suo conteggio | `groups` e `hasMore` |
 | Un `update` | Una riga vuota | `{}` |
 | Un `delete` | `Monitor <id> deleted successfully.` | L'`_id` del record e `"deleted": true` |
 | Un `acknowledge`, `resolve`, `start` o `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | L'`_id` del record, l'`action`, se è cambiato (`changed`) e il suo `state` |

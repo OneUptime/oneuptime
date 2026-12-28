@@ -34,6 +34,7 @@ export enum OwnerNotificationKind {
   AlertReminder = "AlertReminder",
   IncidentEpisodeCreated = "IncidentEpisodeCreated",
   IncidentEpisodeStateChanged = "IncidentEpisodeStateChanged",
+  IncidentEpisodePublicNotePosted = "IncidentEpisodePublicNotePosted",
   IncidentEpisodeInternalNotePosted = "IncidentEpisodeInternalNotePosted",
   IncidentEpisodeIncidentAdded = "IncidentEpisodeIncidentAdded",
   IncidentEpisodeOwnerAdded = "IncidentEpisodeOwnerAdded",

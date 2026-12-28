@@ -30,7 +30,7 @@ flowchart TB
 | Dónde aparece | **Monitoreo de usuarios reales**, **Trazas** y **Excepciones** | **Hosts**, **Inventario**, **Registros** y **Excepciones** |
 | Cómo se instala | En el código de tu aplicación | Como aplicación, a través de tu gestor de dispositivos |
 
-En los dispositivos que son tuyos, usa ambos y da al dispositivo el mismo nombre en los dos: en el ajuste `device_name` del agente y en el `host.name` que define tu aplicación. El dispositivo es entonces un único elemento en **Inventario**, que reúne la telemetría de la aplicación y la del dispositivo.
+En los dispositivos que son tuyos, usa ambos y da al dispositivo el mismo nombre en los dos: en el ajuste `device_name` del agente y en el `host.name` que define tu aplicación. El dispositivo es entonces un único elemento en **Inventario**, que reúne la telemetría de la aplicación y la del dispositivo. Para ello, la aplicación envía con una clave de **Servidor**: consulta [Nombrar cada dispositivo](/docs/rum/android-setup#nombrar-cada-dispositivo).
 
 ## Antes de empezar
 

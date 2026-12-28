@@ -115,13 +115,13 @@ Ziehen Sie über ein Diagramm, um in einen Moment hineinzuzoomen, und doppelklic
 
 ## Metrik-Einblicke
 
-Der Tab **Einblicke** zählt die Metriken eines Zeitraums: **Aktive Metriken**, **Meldende Dienste** und den Durchschnitt pro Dienst. Er ordnet die Metriken Kategorien zu und listet die Dienste, die sie melden.
+Der Tab **Einblicke** zählt die Metriken eines Zeitraums: **Aktive Metriken**, **Meldende Dienste** und den Durchschnitt pro Dienst. Er ordnet die Metriken Kategorien zu und listet die Dienste, die sie melden. Enthält ein Zeitraum zu viel, um auf einmal gezählt zu werden, beschreibt der Tab seinen neuesten Teil und gibt an, ab wann.
 
 ## Metriken mit KI verbessern und fehlende ergänzen
 
-Jede Stunde durchsucht OneUptime die Metriken, die Ihre Dienste in der letzten Stunde gesendet haben, nach solchen, die zu viele Werte erfassen, nach Histogrammen, deren Buckets nicht passen, und nach ausgelasteten Diensten, die keine Metriken für ihre Anfragen senden. Seine Befunde legt es mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der ihn behebt. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
+Jede Stunde durchsucht OneUptime die Metriken, die Ihre Dienste in der letzten Stunde gesendet haben, nach solchen, die zu viele Werte erfassen, nach Histogrammen, deren Buckets nicht passen, und nach ausgelasteten Diensten, die keine Metriken für ihre Anfragen senden. Seine Befunde legt es mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der ihn behebt, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
-OneUptime liest die 10 Metriken genau, für die Ihre Dienste in der Stunde die meisten Datenpunkte gesendet haben, jede mit mindestens 1.000 davon, und legt vier Arten von Befunden an:
+Jede Stunde liest OneUptime bis zu 10 der Metriken genau, für die Ihre Dienste mindestens 1.000 Datenpunkte gesendet haben, und legt vier Arten von Befunden an:
 
 | Befund | Wann OneUptime ihn anlegt | Der Pull Request |
 | --- | --- | --- |
@@ -130,17 +130,19 @@ OneUptime liest die 10 Metriken genau, für die Ihre Dienste in der Stunde die m
 | **Fehlende Metriken** | Ein Dienst hat in der Stunde 1.000 oder mehr Spans gesendet und noch nie eine Metrik. | Ergänzt die Anzahl der Anfragen, die Fehler und die Dauer seiner meistgenutzten Vorgänge als Metriken. |
 | **Fehlende Anfragemetriken** | Ein Dienst hat in der Stunde 1.000 oder mehr Spans und auch Metriken gesendet, aber noch nie eine Anfragemetrik für die HTTP-Anfragen, RPC-Aufrufe oder Nachrichten, die er verarbeitet, etwa `http.server.request.duration`. | Ergänzt diese Anfragemetriken mit der OpenTelemetry-Instrumentierung seines Frameworks. |
 
+Haben mehr Metriken so viele Datenpunkte, geht es in den nächsten Stunden mit denen weiter, die am längsten nicht gelesen wurden, und eine noch nicht gelesene Metrik kommt zuerst. Metriken, deren Namen sich nur in einer ID unterscheiden, werden als eine gelesen. **Fehlende Metriken** und **Fehlende Anfragemetriken** werden jeweils für bis zu drei Dienste pro Stunde angelegt, und in den nächsten Stunden geht es mit den übrigen weiter.
+
 Ein Befund speichert nie die Werte eines Attributs: nur den Namen des Attributs, wie viele Werte es hatte und wie sie aussehen.
 
 ### Einschalten
 
-**Metriken → KI → Einstellungen** enthält den Schalter **Metriken verbessern und fehlende ergänzen**, der für neue Projekte eingeschaltet ist. Ist **KI aktivieren** aus, werden Probleme in Ihren Metriken weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
+**Metriken → KI → Einstellungen** enthält zwei Schalter: **Metrikprobleme und fehlende Metriken finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Metriken verbessern und fehlende mit Pull Requests ergänzen**, ausgeschaltet, bis Sie ihn einschalten. Ist **KI aktivieren** aus, werden Probleme in Ihren Metriken weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
-OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
+OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für alle Telemetrie, die es behebt, zusammen, einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
 ### KI-Regeln
 
-Ohne Regel untersucht OneUptime AI jedes Problem, das es in Ihren Metriken findet, sofort und öffnet für jedes, das es beheben kann, einen Pull Request. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
+Ohne Regel untersucht OneUptime AI jedes Problem in Ihren Metriken sofort und öffnet für jedes, das es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
 
 | Schritt | Was er entscheidet |
 | --- | --- |
@@ -148,7 +150,7 @@ Ohne Regel untersucht OneUptime AI jedes Problem, das es in Ihren Metriken finde
 | **Untersuchen** | **Sofort** oder **Nur falls nach einer Wartezeit noch gefunden**: Ein Problem, das während der Wartezeit verschwindet, wird nicht untersucht. |
 | **Behebung** | **Nicht beheben**, **Vor dem Beheben fragen** oder **Ohne Nachfrage beheben**. Wer zuerst fragt, überlässt den Pull Request einer Person: Der Befund bietet **Mit KI beheben** an. |
 
-Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts.
+Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts. Ihr **KI-Kontext** enthält [Notizen zu dem, was sie erfasst](/docs/ai/ai-context#die-eigenen-notizen-einer-ki-regel), die OneUptime AI nach denen des Projekts liest.
 
 ### Sehen, was es getan hat
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Starten Sie den Collector neu. Jeder Dienst, dessen Traces durch ihn laufen, sen
 
 ## Was mit Metriken beim Eintreffen geschieht
 
-**Metriken → Einstellungen → Pipeline-Regeln** ändert Metriken beim Eintreffen, bevor sie gespeichert werden. Regeln laufen in der Reihenfolge der Liste, die Sie durch Ziehen ändern; eine Regel für einen Dienst läuft vor den Regeln für alle Dienste.
+**Metriken → Einstellungen → Pipeline-Regeln** ändert Metriken beim Eintreffen, bevor sie gespeichert werden. Regeln laufen in der Reihenfolge der Liste, die Sie durch Ziehen ändern; eine Regel für einen Dienst läuft vor den Regeln für alle Dienste. Nennen Sie ein Attribut so, wie es gesendet wird, auch eines, das die Ressource sendet, etwa `deployment.environment`. Mit `resource.` davor, wie in `resource.deployment.environment`, ist nur das der Ressource gemeint.
 
 | Regeltyp | Was er tut |
 | --- | --- |
 | Filter (Zulassungsliste) | Behält nur die passenden Datenpunkte und verwirft den Rest. |
 | Verwerfen | Verwirft die passenden Datenpunkte. |
-| Metrik umbenennen | Benennt die Metrik um. |
+| Metrik umbenennen | Benennt die unter **Umbenennen von** eingetragene Metrik um und keine andere. Eine Regel ohne diesen Namen benennt um, worauf ihre Filter passen, und nichts, wenn sie keine hat. |
 | Attribut umbenennen | Benennt den Schlüssel eines Attributs auf passenden Datenpunkten um. |
 | Attribut hinzufügen | Fügt passenden Datenpunkten ein Attribut hinzu. |
 | Attribut entfernen | Entfernt ein Attribut, etwa eines mit zu vielen Werten, um nützlich zu sein. |
@@ -198,7 +198,7 @@ Starten Sie den Collector neu. Jeder Dienst, dessen Traces durch ihn laufen, sen
 
 Eine Regel wirkt auf jeden Datenpunkt oder nur auf die, auf die ihre Filter passen. Ein Filter vergleicht den Namen der Metrik oder ein Attribut mit einem Wert oder einem regulären Ausdruck, oder er fragt mit **Entspricht Mustertyp**, ob er eine E-Mail-Adresse, eine Kreditkartennummer, eine Sozialversicherungsnummer, eine Telefonnummer, eine IP-Adresse, eine Postleitzahl oder eine Koordinate enthält, so gefunden, wie eine Bereinigungsregel für Logs oder Traces mit diesem **Mustertyp** sie findet, unter dem Schlüssel des Attributs: Eine nationale Telefonnummer allein unter `user.phone` ist eine solche, und ebenso ein US-ZIP-Code allein unter `address.zip`. Ein Attribut, das eine Liste oder eine Map enthält, wird als der JSON-Text gelesen, als der es gespeichert ist, von **Entspricht Mustertyp** und von einem regulären Ausdruck, sodass eine als Zahl gesendete Telefonnummer in `[{"system": "phone", "value": 2012345678}]` eine solche ist. Die Regel **Attribut schwärzen**, die [Datensicherheit](/docs/data-security/telemetry) für eine IP-Adresse, eine E-Mail-Adresse, eine Kartennummer, eine Telefonnummer, eine Sozialversicherungsnummer, eine Postleitzahl oder einen genauen Standort in einem Attribut erstellt, verwendet ihn. Eine Regel vom Typ Verwerfen, Attribut entfernen oder Attribut schwärzen, die Daten verbirgt, gleicht ihren regulären Ausdruck außerdem mit einem Wert ab, der so gelesen wird, wie Datensicherheit ihn liest: mit dekodierten Prozent-Escapes, so, wie ein Formular den Query-String einer URL schreibt, mit einem Pluszeichen für jedes Leerzeichen, mit den als ASCII-Ziffern gelesenen Ziffern jeder Schrift, mit den als ASCII-Zeichen gelesenen Vorzeichen und Trennzeichen voller Breite einer Nummer und den anderen Strichen zwischen ihren Ziffern und mit den als ASCII-Zeichen gelesenen Buchstaben voller Breite. Die anderen Regeln gleichen den Wert so ab, wie er geschrieben ist.
 
-**Metriken → Einstellungen → Aufzeichnungsregeln** berechnet jede Minute neue Metriken aus anderen Metriken. Siehe [Aufzeichnungsregeln für Protokolle](/docs/telemetry/log-recording-rules) dazu, wie Aufzeichnungsregeln funktionieren.
+**Metriken → Einstellungen → Aufzeichnungsregeln** berechnet jede Minute neue Metriken aus anderen Metriken. Siehe [Aufzeichnungsregeln für Protokolle](/docs/telemetry/log-recording-rules) dazu, wie Aufzeichnungsregeln funktionieren. Eine Regel liest ein Histogramm, ein exponentielles Histogramm oder eine Summary nach den einzelnen Messungen, wie ein Diagramm derselben Metrik: **Anzahl** gibt an, wie viele es waren, **Durchschnitt** ist ihre Summe geteilt durch ihre Anzahl, und **Minimum** und **Maximum** sind die kleinste und die größte von ihnen, soweit die Datenpunkte sie nennen. Eine über die API erstellte Regel kann auch ein Perzentil aufzeichnen, `P50`, `P75`, `P90`, `P95` oder `P99`, das aus den Buckets oder aus den Quantilen einer Summary berechnet wird.
 
 ## Fehlerbehebung
 

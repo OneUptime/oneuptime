@@ -26,7 +26,7 @@ AWS 계정, Azure 구독 또는 Google Cloud 프로젝트는 조사에 에이전
 ```mermaid title="명령이 리소스에 도달하는 방식"
 flowchart TB
     A["OneUptime AI에<br/>명령이 필요함"] --> Q["OneUptime이 확인하고<br/>큐에 넣음"]
-    Q --> G["에이전트가 3초마다<br/>작업을 요청함"]
+    Q --> G["작업을 기다리던<br/>에이전트가 가져감"]
     G --> C{"에이전트 자체 정책이<br/>허용하는가?"}
     C -->|"예"| R["자체 자격 증명으로<br/>프로그램을 실행함"]
     C -->|"아니요"| X["아무것도 실행되기<br/>전에 거부됨"]
@@ -93,7 +93,7 @@ Docker Swarm 워커에서는 `docker node ls` 가 실패합니다. Docker Swarm 
 
 ## AI 에이전트 설치
 
-모든 리소스 AI 에이전트는 같은 이미지인 `oneuptime/resource-ai-agent:release` 입니다. 수집기 옆이나 호스트에서는 대시보드에서 설정할 것이 없습니다. 실행되면 OneUptime에 등록되고 1분 안에 리소스의 AI 에이전트 페이지에 나타납니다. 클라우드 계정의 에이전트는 계정 페이지가 작성해 주는 명령 하나로 계정 안에서 실행됩니다([클라우드 계정에서](#클라우드-계정에서) 참조).
+모든 리소스 AI 에이전트는 같은 이미지인 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` 입니다. 수집기 옆이나 호스트에서는 대시보드에서 설정할 것이 없습니다. 실행되면 OneUptime에 등록되고 1분 안에 리소스의 AI 에이전트 페이지에 나타납니다. 클라우드 계정의 에이전트는 계정 페이지가 작성해 주는 명령 하나로 계정 안에서 실행됩니다([클라우드 계정에서](#클라우드-계정에서) 참조).
 
 ### 수집기 옆에서
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` 은 Docker 에이전트가 보고하는 이름이어야 합니다. Docker와 Podman 설치 프로그램은 AI 에이전트를 제외하는 `--no-ai-agent`(또는 `ONEUPTIME_INSTALL_AI_AGENT=false`)를 받으며, Docker Swarm 설치 프로그램도 마찬가지입니다. 나중에 에이전트 없이 수집기를 실행하려면 `docker-compose.yml` 에서 AI 에이전트 서비스를 삭제하거나 `docker rm -f` 로 그 컨테이너를 제거하세요.
@@ -180,7 +180,7 @@ AWS 계정, Azure 구독 또는 Google Cloud 프로젝트에는 에이전트를 
 
 수집기가 여전히 기본 이름(`docker-host`, `podman-host`, `docker-swarm`, `proxmox-cluster`, `vmware-vcenter`, `ceph`, `openstack`)을 사용하면, 그 기본값으로 설치한 모든 리소스가 OneUptime의 같은 리소스로 보고하며, 그 리소스를 위한 명령이 그중 어느 것에든 도달할 수 있습니다. 에이전트는 로그에서 이를 경고합니다. 수집기와 에이전트 모두에서 각 리소스에 고유한 이름을 지정하세요.
 
-에이전트는 `ONEUPTIME_AI_AGENT_KEY`, `ONEUPTIME_INGESTION_KEY`, `ONEUPTIME_API_KEY`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `ONEUPTIME_SERVICE_TOKEN` 중 처음으로 설정된 것(클라우드 AI 에이전트라면 설정 명령이 설정하는 전용 키, 그 밖에는 수집기가 이미 설정한 프로젝트의 텔레메트리 수집 키)으로 인증하고 자신만의 키를 받습니다. 모든 호출은 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 로 보내는 HTTPS `POST` 입니다. 시작할 때 한 번 등록하고, 30초마다 하트비트를 보내며(마지막 하트비트 후 5분 동안 온라인으로 간주됨), 3초마다 작업을 요청하고, 멈출 때 로그오프합니다. 같은 식별자를 가진 두 번째 에이전트는 첫 번째 에이전트가 온라인인 동안 거부됩니다. 정상적으로 멈춘 컨테이너는 로그오프하므로 대체 에이전트가 바로 허용되고, 충돌이나 kill 이후에는 첫 거부 후 이전 에이전트가 40초 동안 아무것도 보내지 않으면 대체 에이전트가 자리를 넘겨받습니다. 10분 후에도 계속 거부되면 실행 중인 다른 에이전트가 같은 식별자를 사용하는 것입니다. 에이전트는 그렇게 알리는 오류를 기록하고, 각 리소스에 고유한 이름을 지정하거나 다른 에이전트를 멈출 때까지 5분마다만 요청합니다. 프로젝트 하나에는 리소스 AI 에이전트를 최대 250개까지 둘 수 있으며, 시간당 새로 등록되는 것은 최대 30개입니다. 250개에 도달하면 7일 동안 소식이 없는 에이전트가 제거되어 새 에이전트를 위한 자리가 생깁니다(리소스는 AI 설정을 유지하며, 그런 에이전트가 돌아오면 그냥 다시 등록됩니다).
+에이전트는 `ONEUPTIME_AI_AGENT_KEY`, `ONEUPTIME_INGESTION_KEY`, `ONEUPTIME_API_KEY`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `ONEUPTIME_SERVICE_TOKEN` 중 처음으로 설정된 것(클라우드 AI 에이전트라면 설정 명령이 설정하는 전용 키, 그 밖에는 수집기가 이미 설정한 프로젝트의 텔레메트리 수집 키)으로 인증하고 자신만의 키를 받습니다. 모든 호출은 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 로 보내는 HTTPS `POST` 입니다. 시작할 때 한 번 등록하고, 30초마다 하트비트를 보내며(마지막 하트비트 후 5분 동안 온라인으로 간주됨), 작업을 요청한 뒤 기다리고(OneUptime은 각 요청을 최대 25초 동안 붙잡아 두다가 에이전트에 보낼 명령이 대기열에 들어오는 즉시 응답하므로, 유휴 에이전트는 1분에 두 번쯤 요청합니다. 요청을 더 일찍 닫는 프록시 뒤에서는 에이전트가 더 짧게 기다리거나 3초마다 요청합니다), 멈출 때 로그오프합니다. 같은 식별자를 가진 두 번째 에이전트는 첫 번째 에이전트가 온라인인 동안 거부됩니다. 정상적으로 멈춘 컨테이너는 로그오프하므로 대체 에이전트가 바로 허용되고, 충돌이나 kill 이후에는 첫 거부 후 이전 에이전트가 40초 동안 아무것도 보내지 않으면 대체 에이전트가 자리를 넘겨받습니다. 10분 후에도 계속 거부되면 실행 중인 다른 에이전트가 같은 식별자를 사용하는 것입니다. 에이전트는 그렇게 알리는 오류를 기록하고, 각 리소스에 고유한 이름을 지정하거나 다른 에이전트를 멈출 때까지 5분마다만 요청합니다. 프로젝트 하나에는 리소스 AI 에이전트를 최대 250개까지 둘 수 있으며, 시간당 새로 등록되는 것은 최대 30개입니다. 250개에 도달하면 7일 동안 소식이 없는 에이전트가 제거되어 새 에이전트를 위한 자리가 생깁니다(리소스는 AI 설정을 유지하며, 그런 에이전트가 돌아오면 그냥 다시 등록됩니다).
 
 **조사** 는 모든 리소스에서 처음부터 켜져 있으므로, OneUptime AI는 에이전트가 연결되자마자 에이전트로 조사합니다. 그 밖에 AI가 리소스에서 할 수 있는 일은 에이전트 자체의 설정입니다([AI가 할 수 있는 일, 에이전트가 설정](#ai가-할-수-있는-일-에이전트가-설정) 참조). 두 설정 중 어느 것도 지정하지 않은 에이전트는 기본값을 사용합니다. 자신의 리소스에 대해 **조사** 를 켜고, 쓰기를 허용하면(`ONEUPTIME_AI_ALLOW_WRITES=true`) **수정** 을 **승인 요청** 으로, 아니면 **꺼짐** 으로 설정합니다. 이 기본값은 AI 에이전트 페이지에서 아무도 AI 설정을 선택하지 않은 리소스에만 적용됩니다. 누군가 그곳에 저장한 설정은 에이전트 구성에서 지정할 때까지 그대로 유지되므로, 누군가 **조사** 스위치를 끈 리소스는 계속 꺼져 있습니다. 이 설정들보다 오래된 에이전트는 둘 다 보고하지 않으며, 이전처럼 AI 에이전트 페이지에서 설정합니다.
 
@@ -466,6 +466,8 @@ OneUptime은 AWS 계정, Azure 구독 또는 Google Cloud 프로젝트를 계정
 
 ### 클라우드 계정의 수정
 
+계정 **설정**의 **환경**은 수정이 실행되는 방식을 정하지 않습니다. [근무 시간 외 스케줄](/docs/telemetry/cloud-costs#근무-시간-외-스케줄)과 [절감 AI 규칙](/docs/telemetry/cloud-costs#절감-ai-규칙)만 막습니다. **프로덕션**으로 표시된 계정의 수정은 그 계정의 **AI 에이전트** 페이지를 따릅니다. 사람이 수정을 하나하나 승인하게 하려면 거기서 **승인 요청**을 고르세요.
+
 변경은 읽기와 마찬가지로 ID로 리소스 하나를 지정하며, 계정의 인벤토리가 나열하는 리소스에서만 실행되므로, OneUptime AI는 OneUptime이 존재를 모르는 것을 절대 변경하지 않습니다. 변경하기 전에 에이전트는 변경이 대체할 값(예: 스케일 전의 개수나 롤백 전의 버전)을 읽고, OneUptime은 그 값으로 변경의 실행 취소를 작성하므로, 도움이 되지 않은 수정은 정확히 되돌려집니다. 태그를 보면 코드가 선언한 리소스(CloudFormation 스택, Terraform, Pulumi 등)는 다음 apply가 이전 값으로 되돌릴 것이므로 어떤 모드에서든 수정이 승인을 위한 제안으로만 올라가며, 계획에는 그 리소스를 소유한 코드가 표시됩니다. 변경의 단계는 변경하는 리소스의 종류에 따라 다릅니다:
 
 | 변경 | AWS | Azure | Google Cloud |
@@ -643,7 +645,7 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | 수정이 `outside the targets` 로, 또는 에이전트가 대상을 보호해서(`protects`) 거부됨 | `ONEUPTIME_AI_WRITE_TARGETS` 나 `ONEUPTIME_AI_PROTECTED_TARGETS` 를 조정하거나 그 변경을 사람에게 맡깁니다. |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | 에이전트와 OneUptime의 버전이 다릅니다. 서버에 맞는 버전의 에이전트 이미지를 실행합니다. |
 | `pipes and redirects are not supported; run one command` | 예상된 동작입니다. 명령은 셸을 거쳐 실행되지 않습니다. 이 거부는 OneUptime AI에게 명령을 하나씩 실행하라고 알립니다. |
-| `Killed (timeout …)` | 리소스가 제때 응답하지 않았습니다. 출력이 전혀 없다면 에이전트가 리소스에 도달하지 못하는 것이니 둘 사이의 네트워크를 확인합니다. |
+| `Killed (timeout …)` | 리소스가 제때 응답하지 않았습니다. 출력이 전혀 없다면 에이전트가 리소스에 도달하지 못하는 것이니 둘 사이의 네트워크를 확인합니다. 변경은 그래도 실행될 수 있으며, 확인하는 방법은 메시지에 나와 있습니다. |
 | 권한, 역할, cap이 없다는 Proxmox, vCenter, Ceph, 데이터베이스 오류 | 자격 증명이 넘을 수 없는 한계입니다. 메시지가 가리키는 것을 부여하거나([자격 증명과 최소 권한](#자격-증명과-최소-권한) 참조) 그 변경을 사람에게 맡깁니다. |
 | XCP-ng 풀의 에이전트가 아무것도 실행하지 않음. 읽기 토큰이 Xen Orchestra 관리자의 것(`belongs to a Xen Orchestra administrator`)이거나, 역할이 변경을 허용하는 사용자의 것이기 때문 | 토큰의 사용자에게 기본 제공 **Read only** 역할의 사본만 주세요. 수정에는 다른 사용자의 토큰인 `ONEUPTIME_AI_XO_WRITE_TOKEN` 를 씁니다. |
 | XCP-ng 풀의 에이전트가 Xen Orchestra에 연결하지 못함. 인증서에 주소가 없기 때문(`the certificate names no address`) | Xen Orchestra는 스스로 만든 인증서를 쓰는데, 고정 여부와 관계없이 어떤 TLS 클라이언트도 이를 검사할 수 없습니다. 주소를 명시한 인증서를 주고([Xen Orchestra의 인증서](/docs/telemetry/xcp-ng#xen-orchestra의-인증서)) XCP-ng 에이전트의 `install.sh` 를 다시 실행하세요. |

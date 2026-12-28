@@ -52,12 +52,12 @@ flowchart TB
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_INGRESS_PORT=3875 \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 بدون `--network host`، پورت را با `-p 3875:3875` منتشر کنید.
@@ -65,7 +65,7 @@ docker run --name oneuptime-probe --network host \
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -73,7 +73,7 @@ services:
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_INGRESS_PORT=3875
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 بدون `network_mode: host`، پورت را زیر `ports:` به شکل `"3875:3875"` منتشر کنید.
@@ -94,7 +94,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -160,10 +160,10 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 
 | چه | پراب چگونه با آن برخورد می‌کند |
 | --- | --- |
-| پاسخ | `200` با یک شیء JSON خالی (`{}`)، که پیش از جلو فرستادن درخواست ارسال می‌شود. مثل OneUptime، هر چه پس از آن پیش بیاید فرستاده می‌شود: یک کلید مخفی نادرست هم آن را می‌گیرد. بررسی نشانی توسط یک سرویس هم همین را می‌گیرد، در حالی که خود OneUptime به آن همان‌طور پاسخ می‌دهد که سرویس انتظار دارد: ‏Slack، Microsoft Graph، Okta و Azure Event Grid را به نشانی خود OneUptime بفرستید. |
+| پاسخ | `200` با یک شیء JSON خالی (`{}`)، که پیش از جلو فرستادن درخواست ارسال می‌شود. مثل OneUptime، هر چه پس از آن پیش بیاید فرستاده می‌شود: یک کلید مخفی نادرست هم آن را می‌گیرد. بررسی نشانی توسط یک سرویس هم همین را می‌گیرد، در حالی که خود OneUptime به آن همان‌طور پاسخ می‌دهد که سرویس انتظار دارد: ‏Slack، Microsoft Graph، Okta و Azure Event Grid را به نشانی خود OneUptime بفرستید. تا وقتی درخواست‌های زیادی در انتظار جلو فرستادن هستند، مثلاً چون OneUptime در دسترس نیست، درخواست‌های بعدی `503` می‌گیرند و جلو فرستاده نمی‌شوند؛ لاگ پراب هر دقیقه یک بار می‌گوید چند تا بوده‌اند. |
 | متدها | `POST` به‌صورت `POST` جلو فرستاده می‌شود. `GET`، و `HEAD`، به‌صورت `GET` جلو فرستاده می‌شوند. متدهای دیگر از پراب `404` می‌گیرند. |
 | سرآیندها | همهٔ آن‌ها جز سرآیندهای hop-by-hop (`Host`، `Connection`، `Content-Length`، `Transfer-Encoding`، `Keep-Alive`، `Proxy-Authenticate`، `Proxy-Authorization`، `TE`، `Trailer`، `Upgrade`) و `Content-Encoding`، چون پراب بدنه را فشرده‌نشده ارسال می‌کند. پراب `OneUptime-Probe-Id` را می‌افزاید. |
-| بدنه | بدنه‌های JSON، فرم، متن ساده و `+json` تا ۵۰ مگابایت، همان‌طور که وقتی مستقیم به OneUptime می‌فرستید: بدنهٔ متن ساده یا `+json` همان‌گونه که رسیده، با `Content-Type` خودش، جلو فرستاده می‌شود. مثل آنجا، هر بدنهٔ دیگری خالی به مانیتور می‌رسد. بدنهٔ یک درخواست امضاشده، از هر نوعی که باشد، بایت به بایت جلو فرستاده می‌شود تا وقتی OneUptime امضای آن را بررسی می‌کند، امضا همچنان درست باشد. |
+| بدنه | بدنه‌های JSON، فرم، متن ساده و `+json` تا ۵۰ مگابایت، همان‌طور که وقتی مستقیم به OneUptime می‌فرستید: بدنهٔ متن ساده یا `+json` همان‌گونه که رسیده، با `Content-Type` خودش، جلو فرستاده می‌شود. مثل آنجا، هر بدنهٔ دیگری خالی به مانیتور می‌رسد. بدنهٔ یک درخواست امضاشده، از هر نوعی که باشد، بایت به بایت جلو فرستاده می‌شود تا وقتی OneUptime امضای آن را بررسی می‌کند، امضا همچنان درست باشد. بدنه‌ای را که OneUptime رد می‌کند، پراب هم رد می‌کند و جلو نمی‌فرستد، و `error` در پاسخ می‌گوید چرا: `413` وقتی بزرگ‌تر از ۵۰ مگابایت باشد یا فیلدهایی بیش از آنچه OneUptime می‌خواند داشته باشد، `400` وقتی آن JSON نباشد که `Content-Type` آن می‌گوید یا از حالت فشرده خارج نشود، و `415` وقتی در مجموعه نویسه‌ای باشد که OneUptime نمی‌خواند. |
 | تلاش دوباره | وقتی جلو فرستادن شکست بخورد، پراب تا `PROBE_INGRESS_FORWARD_RETRY_LIMIT` بار دوباره تلاش می‌کند و ۲ ثانیه، سپس ۴ ثانیه، سپس ۸ ثانیه صبر می‌کند، و هرگز بیش از ۱۵ ثانیه نه. سپس شکست را ثبت می‌کند و درخواست را کنار می‌گذارد. |
 | پراکسی‌ها | وقتی `HTTP_PROXY_URL` یا `HTTPS_PROXY_URL` تنظیم شده باشد، جلو فرستادن از پراکسی پراب می‌گذرد. |
 | به کجا می‌رود | `ONEUPTIME_URL` و پس از آن `/incoming-request-ingest/incoming-request/<secret-key>`. |

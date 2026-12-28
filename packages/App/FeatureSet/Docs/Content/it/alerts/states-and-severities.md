@@ -48,7 +48,7 @@ Ogni nuovo progetto parte con tre stati di avviso, in quest'ordine:
 | **Riconosciuto** | `2`     | `isAcknowledgedState` | `#ffbf53` | Qualcuno se ne sta occupando, e le chiamate si fermano. |
 | **Risolto**      | `3`     | `isResolvedState`     | `#2ab57d` | L'avviso è concluso e non conta più come attivo.  |
 
-I tre stati con flag portano l'etichetta **Integrato** nella pagina delle impostazioni. Potete rinominarli, ricolorarli e trascinarli, ma mantengono il loro ordine, creazione prima di riconoscimento prima di risoluzione, e non possono essere eliminati: il loro **Elimina** resta bloccato e ne spiega il motivo.
+I tre stati con flag portano l'etichetta **Integrato** nella pagina delle impostazioni. Potete rinominarli, ricolorarli e trascinarli, ma mantengono il loro ordine, creazione prima di riconoscimento prima di risoluzione, e non possono essere eliminati: il loro **Elimina** resta bloccato e ne spiega il motivo. Mantengono anche i loro flag: una modifica inviata tramite l'API, Terraform o un flusso di lavoro che toglierebbe un flag, o lo darebbe a un secondo stato, viene rifiutata, spiegando il perché.
 
 ## Che cosa fa ogni flag
 
@@ -65,7 +65,7 @@ Uno stato che aggiungete è un passaggio che il vostro team attraversa e che i t
 :::steps
 ### Aprire l'elenco degli stati
 
-Andate in **Avvisi → Impostazioni → Stato avviso**. La scheda **Stati avviso** elenca i vostri stati nel loro ordine. Ogni riga mostra il suo colore e il suo nome, come **Conta come** un avviso che vi si trova, e la sua descrizione.
+Andate in **Avvisi → Impostazioni → Stati e gravità → Stato avviso**. La scheda **Stati avviso** elenca i vostri stati nel loro ordine. Ogni riga mostra il suo colore e il suo nome, come **Conta come** un avviso che vi si trova, e la sua descrizione.
 
 ### Creare lo stato
 
@@ -91,7 +91,7 @@ Ogni cambio di stato di un avviso viene confrontato con l'elenco, chiunque lo fa
 - **Passare allo stato in cui si trova già viene rifiutato**: «Alert state cannot be same as previous state.»
 - **I selettori offrono solo gli stati successivi a quello attuale**, così a nessuno viene proposto un cambio che verrebbe rifiutato.
 
-Gli episodi di avvisi seguono lo stesso elenco, con i propri messaggi («Episode cannot transition to …»). L'unico passo indietro lungo l'elenco è di OneUptime stesso: una regola di raggruppamento che riapre un episodio risolto di recente. Per correggere uno stato impostato per errore, eliminate la sua riga nella pagina **Cronologia stato** dell'avviso; l'avviso torna allo stato della sua riga più recente rimasta.
+Gli episodi di avvisi seguono lo stesso elenco, con i propri messaggi («Episode cannot transition to …»). L'unico passo indietro lungo l'elenco è di OneUptime stesso: una regola di raggruppamento che riapre un episodio risolto di recente. Per correggere uno stato impostato per errore, eliminate la sua riga nella pagina **Cronologia stato** dell'avviso; l'avviso torna allo stato della sua riga più recente rimasta. Se a quel punto l'avviso non è più riconosciuto, OneUptime riprende da dove si era fermato: ogni policy di reperibilità avvisa il suo livello successivo, e le persone le cui regole hanno ancora qualcosa da inviare lo ricevono.
 
 ## Le gravità predefinite
 
@@ -106,7 +106,7 @@ Gli incidenti partono con tre gravità e gli avvisi con due. Quando il modello d
 
 ## Modificare le gravità
 
-Andate in **Avvisi → Impostazioni → Gravità avviso**. La scheda **Gravità degli avvisi** le elenca dalla più grave; trascinate una riga per cambiarne il grado. **Crea: Gravità avviso** ne aggiunge una in fondo all'elenco, la meno grave, con gli stessi **Nome**, **Descrizione** e **Colore** di uno stato.
+Andate in **Avvisi → Impostazioni → Stati e gravità → Gravità avviso**. La scheda **Gravità degli avvisi** le elenca dalla più grave; trascinate una riga per cambiarne il grado. **Crea: Gravità avviso** ne aggiunge una in fondo all'elenco, la meno grave, con gli stessi **Nome**, **Descrizione** e **Colore** di uno stato.
 
 Il grado decide quale gravità prevale dove OneUptime le confronta: la gravità di un episodio sale fino a quella dell'avviso più grave che vi entra. Le gravità non hanno flag né blocco di eliminazione: qualsiasi gravità può essere eliminata, comprese le due predefinite.
 
@@ -142,7 +142,7 @@ L'intestazione offre **Riconosci** e **Risolvi** finché l'avviso non è ancora 
 Un avviso è riconosciuto dal momento in cui passa al vostro stato riconosciuto, o a qualsiasi stato successivo, compreso uno risolto. A quel punto:
 
 - **La reperibilità smette di chiamare per esso.** Le sue policy di reperibilità non chiamano il livello successivo.
-- **Riconosci non viene più offerto**, né nell'intestazione né in Slack e Microsoft Teams, dove un nuovo riconoscimento viene rifiutato con «Alert is already acknowledged.» o «Alert is already resolved.» Chi risponde alla propria chiamata dopo quel momento vede la chiamata riconosciuta, e l'avviso resta dov'è.
+- **Riconosci non viene più offerto**, né nell'intestazione né in Slack e Microsoft Teams, dove un pulsante premuto troppo tardi dice chi è arrivato prima e quando, come «Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM.» Chi risponde alla propria chiamata dopo quel momento vede la chiamata riconosciuta, e l'avviso resta dov'è.
 - **Il tempo di riconoscimento viene fissato**, dal primo di questi passaggi: il primo riquadro della **Panoramica**, e una misurazione che termina quando **L'avviso viene riconosciuto**.
 
 ## Che cosa fa la risoluzione
@@ -167,7 +167,7 @@ Scriverla richiede il permesso di modificare l'avviso, oltre a quello di cambiar
 La pagina **Cronologia stato** dell'avviso è il registro di ogni stato in cui è stato. La sua scheda li disegna come una cronologia: una banda con ogni stato lungo quanto è durato e, sotto, ogni cambio, dal più recente. **Tabella**, nell'intestazione della scheda, li elenca invece in righe, con **Stato dell'avviso**, **Inizia il**, **Termina il** e **Durata**.
 
 - **Visualizza causa** mostra la causa principale registrata con quel cambio.
-- **Visualizza log** mostra che cosa ha registrato OneUptime quando l'avviso è cambiato, come il controllo del monitor che lo ha provocato.
+- **Visualizza log** mostra che cosa ha registrato OneUptime quando l'avviso è cambiato, come il controllo del monitor che lo ha provocato. Quando il cambiamento ha più di 90 giorni, mostra solo il riepilogo di quel controllo, a meno che un server self-hosted non conservi i controlli completi più a lungo: vedete [Conservazione dei dati](/docs/telemetry/data-retention).
 
 Le righe possono essere aggiunte ed eliminate, ma non modificate, e un avviso ne conserva sempre almeno una. Eliminare la riga più recente riporta l'avviso allo stato della riga precedente.
 

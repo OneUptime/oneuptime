@@ -4,7 +4,10 @@ import { DataStoreKind } from "../../../Types/DataSecurity/DataStoreKind";
 import { JSONObject } from "../../../Types/JSON";
 import Field from "../../../UI/Components/Forms/Types/Field";
 import Fields from "../../../UI/Components/Forms/Types/Fields";
-import { Translator } from "../../../UI/Utils/TranslateTemplate";
+import {
+  createTranslator,
+  Translator,
+} from "../../../UI/Utils/TranslateTemplate";
 import {
   COLLECTOR_FIELD,
   getDatabaseConnectionFields,
@@ -12,22 +15,7 @@ import {
   readDatabaseConnection,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/DatabaseConnectionFields";
 
-const identityTranslator: Translator = {
-  translateText: (text: string): string => {
-    return text;
-  },
-  translateTemplate: (
-    template: string,
-    values: Record<string, string>,
-  ): string => {
-    return Object.entries(values).reduce(
-      (result: string, [key, value]: [string, string]): string => {
-        return result.replace(`{{${key}}}`, value);
-      },
-      template,
-    );
-  },
-};
+const identityTranslator: Translator = createTranslator(undefined, "en");
 
 function findDatabaseNameField(fields: Fields<JSONObject>): Field<JSONObject> {
   const field: Field<JSONObject> | undefined = fields.find(

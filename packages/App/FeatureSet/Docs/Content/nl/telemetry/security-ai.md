@@ -94,6 +94,8 @@ Open **Producten → Beveiligingsgebeurtenissen → AI → Instellingen** en zet
 
 Nieuwe projecten beginnen met de optie aan; een eerder aangemaakt project houdt hem uit tot iemand hem aanzet. Een met de hand geopende zaak, en de zaak van de testaanval uit **Testaanval sturen**, worden beoordeeld als iemand op **Beoordelen met AI** klikt.
 
+Een beoordeling die bij het openen van de zaak niet kan starten, omdat de database niet antwoordt of de server opnieuw start, start binnen ongeveer 40 minuten. Lukt het dan nog niet, dan zegt de **Tijdlijn** van de zaak dat, en start je haar met **Beoordelen met AI**.
+
 ## Een zaak van begin tot eind behandelen
 
 Zet op dezelfde pagina **Zaken van begin tot eind behandelen** aan: OneUptime AI neemt dan elke zaak over die de beoordeling als Waarschijnlijk kwaadaardig leest en behandelt die, binnen wat je toestaat onder **Wat OneUptime AI mag doen op een zaak**. Nieuwe projecten beginnen met de optie aan; een eerder aangemaakt project houdt hem uit tot iemand hem aanzet. Projecteigenaar en Projectbeheerder kunnen hem wijzigen.
@@ -157,7 +159,7 @@ Onder **Wat OneUptime AI mag doen op een zaak**, op **Producten → Beveiligings
 
 De instellingen gelden zolang **Zaken van begin tot eind behandelen** aan staat, en de kaart zegt dat zolang het uit staat. Projecteigenaar en Projectbeheerder kunnen ze wijzigen.
 
-**Adressen blokkeren**, **Accounts indammen** of **Hosts indammen** op **Zelfstandig** zetten vraagt de bevoegdheid van een Beveiligingsbeheerder, die Projecteigenaren en Projectbeheerders ook hebben, en OneUptime legt vast wie het deed en wanneer, zoals bij een playbookstap waarvan de goedkeuring is uitgeschakeld. **Adressen blokkeren** vraagt het eerst: **Bevestigen en inschakelen** is de bevestiging van een Beveiligingsbeheerder, en de rij zegt daarna wanneer die werd gegeven. Tot een Beveiligingsbeheerder het bevestigt, vraagt OneUptime AI het eerst voordat het blokkeert.
+OneUptime legt vast wie **Adressen blokkeren**, **Accounts indammen** of **Hosts indammen** op **Zelfstandig** heeft gezet en wanneer, zoals bij een playbookstap waarvan de goedkeuring is uitgeschakeld. **Adressen blokkeren** vraagt het eerst: de Projecteigenaar of Projectbeheerder die het instelt, kiest **Bevestigen en inschakelen**, en de rij zegt daarna wanneer het is bevestigd. Tot een van hen het bevestigt, vraagt OneUptime AI het eerst voordat het blokkeert.
 
 Wat de rijen ook zeggen, OneUptime AI:
 
@@ -182,7 +184,9 @@ OneUptime AI trekt zich nooit stilletjes terug. Het draagt de zaak over aan mens
 - een stap die het zette geen stand houdt, een stap die het startte niet is voltooid, of iemand een stap die het zette heeft geweigerd of ongedaan gemaakt;
 - het niet kan bepalen wat het nu moet doen, of alles wat nog op de zaak staat door een persoon moet worden gedaan.
 
-De mensen op de zaak horen het meteen, of, als niemand aan de zaak werkt, de mensen die over zaken met die prioriteit worden geïnformeerd: **OneUptime AI heeft een beveiligingszaak aan mensen overgedragen**, onder **Gebruikersinstellingen → Meldingsinstellingen**. Een meldingsregel van de werkruimte voor beveiligingszaken plaatst het in zijn Slack- of Microsoft Teams-kanaal onder **Door OneUptime AI aan mensen overgedragen**. **Overnemen** draagt de zaak over zonder iemand te informeren, omdat degene die erop drukte de zaak al heeft.
+De mensen op de zaak horen het meteen, of, als niemand aan de zaak werkt of niemand van hen haar kan zien, de mensen die over zaken met die prioriteit worden geïnformeerd: **OneUptime AI heeft een beveiligingszaak aan mensen overgedragen**, onder **Gebruikersinstellingen → Meldingsinstellingen**. Een meldingsregel van de werkruimte voor beveiligingszaken plaatst het in zijn Slack- of Microsoft Teams-kanaal onder **Door OneUptime AI aan mensen overgedragen**. **Overnemen** draagt de zaak over zonder iemand te informeren, omdat degene die erop drukte de zaak al heeft.
+
+Kan OneUptime AI een zaak na de beoordeling niet oppakken, omdat de database lang niet antwoordt, dan zegt de **Tijdlijn** van de zaak dat ook: bekijk de zaak zelf, of start het met **Reageren met AI**.
 
 **Reageren met AI** vraagt OneUptime AI de zaak opnieuw te behandelen, vanaf waar de zaak nu staat.
 
@@ -220,7 +224,7 @@ Een zaak wordt nooit tegengehouden, en mensen worden zoals gewoonlijk gewaarschu
 
 De tijdlijn van de zaak zegt waarom ze niet werd tegengehouden, behalve bij een zaak met de prioriteit die je koos of hoger, een zaak die een persoon opende en de zaak van de testaanval. De meldingen van een reactiedoel worden nooit tegengehouden.
 
-Adressen blokkeren en accounts en hosts indammen vragen het eerst, tot je ze onder **Wat OneUptime AI mag doen op een zaak** op **Zelfstandig** zet, en een zaak bereikt mensen zodra OneUptime AI iets vraagt. Met **Adressen blokkeren** op **Zelfstandig**, bevestigd door een Beveiligingsbeheerder, kan het een scanner indammen zonder dat iemand wordt gewaarschuwd.
+Adressen blokkeren en accounts en hosts indammen vragen het eerst, tot je ze onder **Wat OneUptime AI mag doen op een zaak** op **Zelfstandig** zet, en een zaak bereikt mensen zodra OneUptime AI iets vraagt. Met **Adressen blokkeren** op **Zelfstandig**, bevestigd door een Projecteigenaar of Projectbeheerder, kan het een scanner indammen zonder dat iemand wordt gewaarschuwd.
 
 ### De wekelijkse e-mail
 
@@ -275,7 +279,7 @@ Controleer of **Zaken van begin tot eind behandelen** aan staat onder **Producte
 :::
 
 :::details Het vraagt het eerst voordat het blokkeert, ook al staat Adressen blokkeren op Zelfstandig
-**Zelfstandig** voor **Adressen blokkeren** telt pas zodra een Beveiligingsbeheerder het heeft bevestigd: de rij zegt wanneer, of dat nog niemand dat heeft gedaan. Een adres dat beschermd is, of een van je eigen adressen, wordt nooit geblokkeerd: OneUptime AI draagt de zaak over aan mensen. Zolang niets je blokkeerlijst toepast, laat het de stap aan een mens over.
+**Zelfstandig** voor **Adressen blokkeren** telt pas zodra een Projecteigenaar of Projectbeheerder het heeft bevestigd: de rij zegt wanneer, of dat nog niemand dat heeft gedaan. Een adres dat beschermd is, of een van je eigen adressen, wordt nooit geblokkeerd: OneUptime AI draagt de zaak over aan mensen. Zolang niets je blokkeerlijst toepast, laat het de stap aan een mens over.
 :::
 
 :::details De kaart zegt dat het project geen AI-tegoed meer heeft, of zijn dagelijkse AI-limiet heeft bereikt

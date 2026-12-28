@@ -11,6 +11,11 @@ L'analyse produit compte les personnes qui utilisent une application RUM, le dé
 - [Rétention des utilisateurs](#rétention-des-utilisateurs): Qui est revenu, cohorte par cohorte.
 :::
 
+## Avant de commencer
+
+- Une application RUM avec la [Relecture de session](/docs/telemetry/session-replay) : son enregistreur enregistre les sessions que ces pages comptent et envoie les événements.
+- **Le forfait Growth, sur OneUptime Cloud.** Avec un forfait inférieur, ces pages ne s'ouvrent pas et aucune session n'est enregistrée. Les événements que votre app envoie sont toujours acceptés et sont ici dès que le projet est sur ce forfait. Un serveur auto-hébergé n'a besoin d'aucun forfait.
+
 ## Comment les personnes sont comptées
 
 Le menu latéral d'une application a une section **Analyse produit** : **Utilisateurs**, **Sessions**, **Événements**, **Entonnoirs**, **Rétention des utilisateurs**, **Parcours utilisateur** et **Paramètres d'analyse**. **Utilisateurs** et **Sessions** comptent les sessions que la Relecture de session enregistre : elles commencent donc quand l'enregistreur de l'application commence, et une session que la politique de relecture n'enregistre pas n'est pas comptée. Sur une installation mise à niveau depuis une version sans Analyse produit, la mise à niveau y copie les sessions que la Relecture de session conservait encore, si bien qu'elles commencent au plus ancien enregistrement conservé. Chaque session compte pour une personne, ou pour personne :

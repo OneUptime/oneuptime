@@ -9,6 +9,7 @@ import {
   test,
 } from "@jest/globals";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -19,6 +20,7 @@ import {
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import TelemetryDocumentation, {
+  PROFILES_VERIFY_POLL_MS,
   TELEMETRY_LANGUAGES,
   TelemetryType,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/Documentation";
@@ -36,6 +38,12 @@ import {
   getDrawnMark,
   preloadProviderLogoMarks,
 } from "../../Helpers/ProviderLogoMarks";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The telemetry ingestion guides (logs, metrics, traces, exceptions,
@@ -735,6 +743,105 @@ describe("TelemetryDocumentation", () => {
       expect(
         screen.queryByTestId("telemetry-guide-advanced"),
       ).not.toBeInTheDocument();
+    });
+
+    /*
+     * #12692: the guide looks for the first profile every five seconds
+     * only while its tab is shown - none while it is hidden, one on coming
+     * back - and never starts a look on top of one still running.
+     */
+    describe("its looks for the first profile, while the tab is hidden", () => {
+      const HOUR: number = 60 * 60 * 1000;
+
+      // The guide's looks so far: each asks which services sent profiles.
+      function looks(): number {
+        return (
+          API.post as unknown as {
+            mock: { calls: Array<[{ url: { toString: () => string } }]> };
+          }
+        ).mock.calls.filter(
+          (call: [{ url: { toString: () => string } }]): boolean => {
+            return call[0].url
+              .toString()
+              .endsWith("/telemetry/profiles/service-activity");
+          },
+        ).length;
+      }
+
+      async function drawGuide(): Promise<void> {
+        await act(async () => {
+          renderGuide("profiles");
+        });
+        await advance(0);
+      }
+
+      beforeEach(() => {
+        jest.useFakeTimers();
+        tickOnTheInterval();
+      });
+
+      afterEach(() => {
+        cleanup();
+        jest.useRealTimers();
+        resetTabVisibility();
+      });
+
+      test("hidden for an hour it looks for nothing; shown again, once at once, and again five seconds later", async () => {
+        await drawGuide();
+        expect(looks()).toBe(1);
+
+        await setTabVisibility("hidden");
+        await advance(HOUR);
+        expect(looks()).toBe(1);
+
+        await setTabVisibility("visible");
+        expect(looks()).toBe(2);
+
+        await advance(PROFILES_VERIFY_POLL_MS - 1);
+        expect(looks()).toBe(2);
+        await advance(1);
+        expect(looks()).toBe(3);
+        expect(PROFILES_VERIFY_POLL_MS).toBe(5000);
+      });
+
+      test("a look that outlasts five seconds is left to land: no look starts on top of it", async () => {
+        await drawGuide();
+
+        const answers: Array<() => void> = [];
+        jest.spyOn(API, "post").mockImplementation((() => {
+          return new Promise((resolve: (value: unknown) => void) => {
+            answers.push(() => {
+              resolve({ data: { activity: [] } });
+            });
+          });
+        }) as never);
+
+        await advance(PROFILES_VERIFY_POLL_MS);
+        expect(looks()).toBe(2);
+
+        // Half a minute goes by while it runs: not a look among them.
+        await advance(6 * PROFILES_VERIFY_POLL_MS);
+        expect(looks()).toBe(2);
+
+        await act(async () => {
+          for (const answer of answers.splice(0)) {
+            answer();
+          }
+        });
+
+        // The next look comes on the next tick, not the six it skipped.
+        await advance(PROFILES_VERIFY_POLL_MS);
+        expect(looks()).toBe(3);
+      });
+
+      test("a guide of any other telemetry looks for nothing", async () => {
+        await act(async () => {
+          renderGuide("logs");
+        });
+        await advance(PROFILES_VERIFY_POLL_MS * 4);
+
+        expect(looks()).toBe(0);
+      });
     });
   });
 

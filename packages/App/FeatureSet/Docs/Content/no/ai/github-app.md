@@ -144,6 +144,7 @@ I innstillingene **Permissions & events** for GitHub App-en din abonnerer du på
 
 | Hendelse | Trengs for |
 | --- | --- |
+| **Check suite** | CI-resultatet for en rettings pull request så snart CI-en er ferdig. GitHub tilbyr bare denne hendelsen til en app med tillatelsen **Checks** |
 | **Issue comment** | `@mention`-kommandoer i issues og pull requests |
 | **Issues** | å tildele en issue til appen, og utløseretiketten |
 | **Pull request** | en gjennomgang som er bedt om fra appen, og produksjonsgjennomganger av pull requests når de åpnes og endres |

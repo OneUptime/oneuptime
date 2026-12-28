@@ -4,19 +4,26 @@ import DeviceStatusUtil, {
   DEVICE_MIN_STALE_WINDOW_IN_MINUTES,
   DEVICE_MISSED_POLL_ALLOWANCE,
   DEVICE_STATUS_SELECT,
+  DeviceInterfaceCountsRow,
   DeviceReachabilityResult,
+  INTERFACES_NOT_COUNTED_YET,
+  INTERFACES_NOT_READ,
+  InterfacesNotCounted,
   MONITORING_OFF_QUALIFIER,
   MONITOR_ARCHIVED_QUALIFIER,
+  MONITOR_BACKED_INTERFACES,
   NO_MONITOR_QUALIFIER,
   NO_PROBE_QUALIFIER,
-  NO_SNMP_INTERFACES_LABEL,
+  NO_SNMP_INTERFACES,
   NetworkDeviceStatus,
+  NotCheckedQualifier,
+  POLLING_OFF_QUALIFIER,
   SNMP_FAILING_QUALIFIER,
   getBoundMonitorNotCheckedQualifier,
-  hasNoSnmpInventory,
+  getInterfacesNotCounted,
+  getNotPolledQualifier,
   isSnmpFailing,
   isUnboundMonitorBackedDevice,
-  isUnpolledProbeDevice,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceStatusUtil";
 import ObjectID from "Common/Types/ObjectID";
 
@@ -26,12 +33,12 @@ import ObjectID from "Common/Types/ObjectID";
  * exhaustive matrix). What is pinned here is the part the dashboard owns:
  * that the door delegates rather than re-deciding, that it accepts a
  * NetworkDevice row as-is, and that DEVICE_STATUS_SELECT names every column
- * the rule reads — a page that selects a subset silently falls back to the
- * legacy freshness path and puts the bug back.
+ * the rule reads — a page that selects a subset draws a wrong answer without
+ * a word.
  *
- * The dashboard also owns the QUALIFIERS: "No monitor", "No probe" and
- * "SNMP failing" are second pills beside the verdict, never a fourth
- * verdict, because the tiles and the Status chip are SQL over one column and
+ * The dashboard also owns the QUALIFIERS: "No monitor", "Polling off", "No
+ * probe" and "SNMP failing" are second pills beside the verdict, never a
+ * fourth verdict, because the tiles and the Status chip are SQL over one column and
  * a fourth word would return rows whose pill disagreed with the chip that
  * fetched them. Their predicates live in this module and are pinned below,
  * along with the rule they all obey: a device is polled by PING first and
@@ -58,9 +65,10 @@ describe("DEVICE_STATUS_SELECT", () => {
    * asserted whole, not key by key.
    *
    * The qualifier columns are in the same select on purpose. A row already
-   * carries its verdict; whether the same device also has a failing SNMP walk
-   * or no probe at all is decided from `isSnmpReachable` / `probeId` /
-   * `isPollingEnabled`, and a list that had to go back to the server for them
+   * carries its verdict; whether the same device also has a failing SNMP walk,
+   * no probe at all or ports that nothing reads is decided from
+   * `isSnmpReachable` / `probeId` / `isPollingEnabled` / `walkInterfaces`, and
+   * a list that had to go back to the server for them
    * would either issue a second query per page of rows or — far more likely —
    * drop the pill and leave "Up" standing alone on a device whose interfaces
    * and inventory stopped refreshing a week ago.
@@ -76,6 +84,7 @@ describe("DEVICE_STATUS_SELECT", () => {
       lastSnmpSeenAt: true,
       probeId: true,
       isPollingEnabled: true,
+      walkInterfaces: true,
       currentMonitorStatus: {
         name: true,
         color: true,
@@ -99,11 +108,11 @@ describe("DEVICE_STATUS_SELECT", () => {
   });
 
   /*
-   * ...and the columns behind "No probe". A probe-polled device with no probe
-   * assigned, or with polling switched off, is Pending forever and nothing on
-   * the row explains why — these two are the explanation.
+   * ...and the columns behind "Polling off" and "No probe". A probe-polled
+   * device with polling switched off, or with no probe assigned, is Pending
+   * until somebody changes that, and nothing else on the row explains why.
    */
-  test("names the columns the No probe qualifier is decided from", () => {
+  test("names the columns the Polling off and No probe qualifiers are decided from", () => {
     expect(DEVICE_STATUS_SELECT.probeId).toBe(true);
     expect(DEVICE_STATUS_SELECT.isPollingEnabled).toBe(true);
   });
@@ -237,16 +246,20 @@ describe("DeviceStatusUtil.getStatus", () => {
   });
 
   /*
-   * A row written without isReachable falls back to the shared staleness
-   * window: recent contact stays Up, older contact reads Down.
+   * Issue #20642: the server takes the last verdict away from a device that
+   * nobody polls any more. When it was seen last says nothing about now.
    */
-  test("a row with only lastSeenAt still falls back to freshness", () => {
-    expect(DeviceStatusUtil.getStatus({ lastSeenAt: minutesAgo(14) })).toBe(
-      NetworkDeviceStatus.Up,
-    );
-    expect(DeviceStatusUtil.getStatus({ lastSeenAt: minutesAgo(180) })).toBe(
-      NetworkDeviceStatus.Down,
-    );
+  test("a device without a verdict is Pending, whenever it was seen last", () => {
+    for (const minutes of [1, 14, 180]) {
+      expect(
+        DeviceStatusUtil.getStatus({
+          isReachable: null,
+          lastPolledAt: minutesAgo(minutes),
+          lastSeenAt: minutesAgo(minutes),
+          isPollingEnabled: false,
+        }),
+      ).toBe(NetworkDeviceStatus.Pending);
+    }
   });
 });
 
@@ -679,136 +692,178 @@ describe("isSnmpFailing", () => {
   });
 });
 
+const PROBE_ID: ObjectID = new ObjectID("55555555-5555-4555-8555-555555555555");
+
 /*
- * The "No probe" qualifier's predicate: a probe-polled device nothing CAN
- * poll. Both ways of getting there — no probe assigned, or polling switched
- * off — leave the device on its current verdict forever, and the pill is the
- * only thing on the row that says so.
+ * Why nobody polls a device (issue #20642): its polling is switched off, or
+ * no probe is assigned. Either way it has no verdict, and the pill is the
+ * only thing on the row that says why, and what ends it.
  */
-describe("isUnpolledProbeDevice", () => {
-  const PROBE_ID: ObjectID = new ObjectID(
-    "55555555-5555-4555-8555-555555555555",
-  );
-
-  test("is true for a probe-polled device with no probe assigned", () => {
-    expect(isUnpolledProbeDevice({ probeId: null })).toBe(true);
-    expect(isUnpolledProbeDevice({ probeId: undefined })).toBe(true);
+describe("getNotPolledQualifier", () => {
+  test("a device whose polling is switched off says so, with a probe or without", () => {
+    for (const probeId of [PROBE_ID, null, undefined]) {
+      expect(
+        getNotPolledQualifier({ probeId: probeId, isPollingEnabled: false }),
+      ).toBe(POLLING_OFF_QUALIFIER);
+    }
   });
 
-  test("is true for a device whose polling has been switched off", () => {
-    expect(
-      isUnpolledProbeDevice({ probeId: PROBE_ID, isPollingEnabled: false }),
-    ).toBe(true);
-  });
-
-  test("is false once a probe is assigned and polling is on", () => {
-    expect(
-      isUnpolledProbeDevice({ probeId: PROBE_ID, isPollingEnabled: true }),
-    ).toBe(false);
-    // The id arrives as a string on a row that came back from the API.
-    expect(
-      isUnpolledProbeDevice({
-        probeId: PROBE_ID.toString(),
-        isPollingEnabled: true,
-      }),
-    ).toBe(false);
+  test("a device with no probe assigned says so", () => {
+    for (const probeId of [null, undefined]) {
+      expect(
+        getNotPolledQualifier({ probeId: probeId, isPollingEnabled: true }),
+      ).toBe(NO_PROBE_QUALIFIER);
+    }
   });
 
   /*
    * The column is non-nullable with a default of true, so anything that is
    * not an explicit `false` is a row the page did not select it on — and a
-   * missing column must not put "No probe" on every device in the list.
+   * missing column must not put "Polling off" on every device in the list.
    */
-  test("only an explicit false reads as polling switched off", () => {
-    expect(isUnpolledProbeDevice({ probeId: PROBE_ID })).toBe(false);
-    expect(
-      isUnpolledProbeDevice({ probeId: PROBE_ID, isPollingEnabled: null }),
-    ).toBe(false);
+  test("a device that a probe polls says nothing", () => {
+    for (const isPollingEnabled of [true, null, undefined]) {
+      // The id arrives as a string on a row that came back from the API.
+      for (const probeId of [PROBE_ID, PROBE_ID.toString()]) {
+        expect(
+          getNotPolledQualifier({
+            probeId: probeId,
+            isPollingEnabled: isPollingEnabled,
+          }),
+        ).toBeNull();
+      }
+    }
   });
 
   /*
    * A monitor-backed device has no probe BY DESIGN — its bound monitor is
-   * what reports it — so "No probe" would be an instruction to fix something
-   * that is not broken. Its own qualifier is "No monitor".
+   * what reports it. Its own qualifier is "No monitor".
    */
-  test("is false for a monitor-backed device, which has no probe by design", () => {
+  test("a monitor-backed device says nothing", () => {
     expect(
-      isUnpolledProbeDevice({
+      getNotPolledQualifier({
         monitoringMethod: "Monitor",
         probeId: null,
         isPollingEnabled: false,
       }),
-    ).toBe(false);
+    ).toBeNull();
+  });
+
+  // Each says what has to change, and why the device has no status.
+  test("the sentences name the switch, the probe and the site", () => {
+    expect(POLLING_OFF_QUALIFIER.tooltip).toContain("Polling Enabled");
+    expect(POLLING_OFF_QUALIFIER.tooltip).toContain("its site leaves it out");
+    expect(NO_PROBE_QUALIFIER.tooltip).toContain("Assign a probe");
+
+    const sentences: Array<string> = [
+      POLLING_OFF_QUALIFIER,
+      NO_PROBE_QUALIFIER,
+    ].map((qualifier: NotCheckedQualifier): string => {
+      return qualifier.pendingTooltip;
+    });
+
+    expect(new Set<string>(sentences).size).toBe(2);
+    for (const sentence of sentences) {
+      expect(sentence).toMatch(/^Nothing checks this device — /);
+    }
   });
 });
 
 /*
- * The Interfaces column's "No SNMP" label. Interface counts are written by a
- * successful walk and by nothing else, so a pinged-only device has none —
- * and "0 / 0" there would claim it has no working ports, which is a
- * different and wrong statement (#3447).
+ * Interface counts are written by a successful walk that reads the ports and
+ * by nothing else, so a device without one has none — and "0 / 0" there
+ * would claim it has no working ports, which is a different and wrong
+ * statement (#3447).
  */
-describe("hasNoSnmpInventory", () => {
-  test("is true for a polled device that has never had a walk attempted", () => {
-    expect(
-      hasNoSnmpInventory({
-        isReachable: true,
-        isSnmpReachable: null,
-        lastPolledAt: minutesAgo(1),
-        lastSeenAt: minutesAgo(1),
-      }),
-    ).toBe(true);
+describe("getInterfacesNotCounted", () => {
+  const WALKED: DeviceInterfaceCountsRow = {
+    probeId: PROBE_ID,
+    isPollingEnabled: true,
+    walkInterfaces: true,
+    isReachable: true,
+    isSnmpReachable: true,
+    lastPolledAt: minutesAgo(1),
+    lastSeenAt: minutesAgo(1),
+    lastSnmpSeenAt: minutesAgo(1),
+    interfacesUp: 4,
+  };
+
+  test("a device whose ports the last walk read has its counts", () => {
+    expect(getInterfacesNotCounted(WALKED)).toBeNull();
+    expect(getInterfacesNotCounted({ ...WALKED, interfacesUp: 0 })).toBeNull();
   });
 
   /*
-   * A failing walk is a different row: it HAS collected counts, they are
-   * just frozen at whatever the last successful walk found. "No SNMP" would
-   * hide that; the "SNMP failing" pill is what that device gets.
+   * It HAS collected counts, they are just frozen at whatever the last
+   * successful walk found: the "SNMP failing" pill is what it gets.
    */
-  test("is false for a device whose walk is failing", () => {
+  test("a walk that fails keeps the counts of the last one that did not", () => {
     expect(
-      hasNoSnmpInventory({
-        isReachable: true,
-        isSnmpReachable: false,
-        lastPolledAt: minutesAgo(1),
-        lastSeenAt: minutesAgo(1),
-      }),
-    ).toBe(false);
+      getInterfacesNotCounted({ ...WALKED, isSnmpReachable: false }),
+    ).toBeNull();
   });
 
-  test("is false for a device whose walk is succeeding", () => {
-    expect(
-      hasNoSnmpInventory({
-        isReachable: true,
-        isSnmpReachable: true,
-        lastPolledAt: minutesAgo(1),
-        lastSeenAt: minutesAgo(1),
-      }),
-    ).toBe(false);
-  });
+  const NOT_COUNTED: Array<
+    [string, DeviceInterfaceCountsRow, InterfacesNotCounted]
+  > = [
+    [
+      "a monitor-backed device is never walked",
+      { monitoringMethod: "Monitor", isSnmpReachable: null },
+      MONITOR_BACKED_INTERFACES,
+    ],
+    [
+      "its polling is off, whatever the last walk counted",
+      { isPollingEnabled: false },
+      { text: null, tooltip: POLLING_OFF_QUALIFIER.pendingTooltip },
+    ],
+    [
+      "it has no probe",
+      { probeId: null },
+      { text: null, tooltip: NO_PROBE_QUALIFIER.pendingTooltip },
+    ],
+    [
+      "polled for the first time, or again, and not yet reported",
+      { isReachable: null, isSnmpReachable: null, interfacesUp: 0 },
+      INTERFACES_NOT_COUNTED_YET,
+    ],
+    [
+      "polled without a walk: it is pinged only",
+      { isSnmpReachable: null, interfacesUp: null },
+      NO_SNMP_INTERFACES,
+    ],
+    [
+      "Walk Interfaces is off, whatever the last walk counted",
+      { walkInterfaces: false },
+      INTERFACES_NOT_READ,
+    ],
+    [
+      "no walk has succeeded yet",
+      { isSnmpReachable: false, lastSnmpSeenAt: null, interfacesUp: 0 },
+      INTERFACES_NOT_COUNTED_YET,
+    ],
+    [
+      "its ports are read again, and no walk has counted them yet",
+      { interfacesUp: null },
+      INTERFACES_NOT_COUNTED_YET,
+    ],
+  ];
 
-  /*
-   * Before the first poll nothing is known either way — NULL means "no walk
-   * attempted" here too, but the honest label is "—", not a claim that the
-   * device is pinged only.
-   */
-  test("is false for a device that has never been polled", () => {
-    expect(hasNoSnmpInventory({ isSnmpReachable: null })).toBe(false);
-  });
-
-  test("is false for a monitor-backed device, which is never walked", () => {
-    expect(
-      hasNoSnmpInventory({
-        monitoringMethod: "Monitor",
-        isSnmpReachable: null,
-        lastPolledAt: minutesAgo(1),
-      }),
-    ).toBe(false);
-  });
+  test.each(NOT_COUNTED)(
+    "%s",
+    (
+      _name: string,
+      device: DeviceInterfaceCountsRow,
+      expected: InterfacesNotCounted,
+    ) => {
+      expect(getInterfacesNotCounted({ ...WALKED, ...device })).toEqual(
+        expected,
+      );
+    },
+  );
 });
 
 /*
- * The three qualifiers are pills BESIDE the verdict, never a fourth word in
+ * The qualifiers are pills BESIDE the verdict, never a fourth word in
  * place of it. The tiles and the Status chip partition the fleet into
  * exactly Up / Down / Pending, so a qualifier that reused one of those words
  * — or that read as a verdict of its own — would make "Status is Pending"
@@ -823,14 +878,16 @@ describe("the qualifier vocabulary", () => {
 
   test.each([
     ["No monitor", NO_MONITOR_QUALIFIER],
+    ["Polling off", POLLING_OFF_QUALIFIER],
     ["No probe", NO_PROBE_QUALIFIER],
     ["SNMP failing", SNMP_FAILING_QUALIFIER],
-    ["No SNMP", NO_SNMP_INTERFACES_LABEL],
+    ["No SNMP", NO_SNMP_INTERFACES],
+    ["Not read", INTERFACES_NOT_READ],
     ["Monitoring off", MONITORING_OFF_QUALIFIER],
     ["Monitor archived", MONITOR_ARCHIVED_QUALIFIER],
   ])(
     "%s is its own word, and explains what to do about it",
-    (expected: string, qualifier: { text: string; tooltip: string }) => {
+    (expected: string, qualifier: { text: string | null; tooltip: string }) => {
       expect(qualifier.text).toBe(expected);
       expect(VERDICT_WORDS).not.toContain(qualifier.text);
       expect(qualifier.tooltip.length).toBeGreaterThan(0);
@@ -855,9 +912,7 @@ describe("the qualifier vocabulary", () => {
    * sentence must not read as "nothing is watching this device".
    */
   test("the No SNMP label says the device is still pinged", () => {
-    expect(NO_SNMP_INTERFACES_LABEL.tooltip.toLowerCase()).toContain(
-      "pinged only",
-    );
+    expect(NO_SNMP_INTERFACES.tooltip.toLowerCase()).toContain("pinged only");
   });
 });
 

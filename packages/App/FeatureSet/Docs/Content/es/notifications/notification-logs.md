@@ -1,13 +1,13 @@
 # Registros de notificación
 
-Los registros de notificación listan cada mensaje que OneUptime envió para tu proyecto, una pestaña por canal, y qué fue de cada uno: si salió, si llegó y, si no, por qué. Ábrelos en **Ajustes del proyecto → Notificaciones → Registros de notificación**, o en **Registros de notificación** de un incidente, una alerta, un evento de mantenimiento, una página de estado o una política de guardia, para ver lo que se envió sobre ellos.
+Los registros de notificación listan cada mensaje que OneUptime envió para tu proyecto, una pestaña por canal, y qué fue de cada uno: si salió, si llegó y, si no, por qué. Ábrelos en **Ajustes del proyecto → Notificaciones → Registros de notificación**, o en **Registros de notificación** de un incidente, una alerta, un evento de mantenimiento, una página de estado o una política de guardia, para ver lo que se envió sobre ellos. En el mensaje de un aviso, `[link]` ocupa el lugar de los enlaces que lo reconocen y lo escalan, que son solo para la persona a la que se envió.
 
 :::cards
 - [Cómo leer un estado](#cómo-leer-un-estado): Su color dice dónde está el mensaje, y al señalarlo dice qué significa.
 - [SMS](#sms): Enviando, luego Enviado, luego Entregados, según informa el operador.
 - [Llamadas](#llamadas): Llamando, y luego cómo terminó la llamada.
 - [WhatsApp y Telegram](#whatsapp-y-telegram): Lo que informa cada aplicación después de aceptar un mensaje.
-- [Correo, push, webhooks y espacios de trabajo](#correo-push-webhooks-y-espacios-de-trabajo): Éxito, o Error y por qué.
+- [Correo, push, webhooks y espacios de trabajo](#correo-push-webhooks-y-espacios-de-trabajo): Éxito, o Error y el motivo, y si un correo rebotó.
 - [Cuando un SMS se queda en Enviado](#cuando-un-sms-se-queda-en-enviado): Operadores que nunca responden, e informes que nunca llegan.
 :::
 
@@ -23,7 +23,7 @@ Cada estado es una etiqueta cuyo color dice dónde está el mensaje:
 | Amarillo | Llegó al teléfono y nadie contestó, como **Llamada perdida**, o salió con una advertencia. |
 | Rojo | No llegó a la persona, como **No entregado**, **Fallido**, **Error** o **Saldo insuficiente**. |
 
-Señala un estado, tócalo o llega a él con la tecla Tab, y dirá qué significa y qué viene después. **Ver mensaje de estado**, en el menú de la fila, muestra lo que respondió el proveedor, como el ID del mensaje o por qué falló. El filtro **Estado** de cada pestaña lista todos los estados que puede mostrar la pestaña, en el orden en que un mensaje pasa por ellos.
+Señala un estado, tócalo o llega a él con la tecla Tab, y dirá qué significa y qué viene después. **Ver mensaje de estado**, en el menú de la fila, muestra lo que respondió el proveedor, como el ID del mensaje o por qué falló. El filtro **Estado** de cada pestaña lista todos los estados que puede mostrar la pestaña, en el orden en que un mensaje pasa por ellos. Las pestañas de SMS, llamadas, WhatsApp, Telegram y webhooks también pueden mostrar una columna **Intentos**: cuántos intentos hicieron falta para entregar el mensaje. Un intento que nunca llegó al proveedor, porque su nombre no se resolvió o porque rechazó la conexión, se repite uno o dos segundos después. Un intento que puede haber llegado no se repite nunca, así que ningún mensaje se envía dos veces.
 
 La tarjeta **A quién se avisó**, en la vista general de un incidente o una alerta, el resultado de un aviso de prueba y tus **Registros de guardia** muestran el estado de cada mensaje de la misma manera y con los mismos colores: una llamada que aún está sonando aparece también allí como **Llamando**, nunca como **Enviado**, un SMS que su operador entregó aparece como **Entregados**, y un mensaje de WhatsApp que se abrió aparece como **Leído**. Debajo de un mensaje que falló o no se contestó, la tarjeta «A quién se avisó» y el resultado de un aviso de prueba dicen por qué en tu idioma: qué significa su código de error y qué hacer, con el código enlazado a la página de Twilio, o cómo terminó la llamada.
 
@@ -83,8 +83,8 @@ Un código que no es de Twilio, como el estado HTTP con el que respondió tu pas
 
 | Estado | Qué significa |
 | --- | --- |
-| **Llamando** | Twilio realizó la llamada. Cambia en cuanto Twilio informa de cómo terminó la llamada. |
-| **Éxito** | Se contestó la llamada, y **Ver mensaje de estado** indica cuánto duró. Una llamada que aceptó la pasarela de SMS y llamadas del propio servidor queda en **Éxito** en cuanto la pasarela la acepta. |
+| **Llamando** | El proveedor realizó la llamada. Cambia en cuanto el proveedor informa de cómo terminó la llamada. |
+| **Éxito** | Se contestó la llamada, y **Ver mensaje de estado** indica cuánto duró. Una llamada que aceptó la pasarela de SMS y llamadas del propio servidor queda en **Éxito** en cuanto la pasarela la acepta, salvo que la pasarela informe de cómo terminan las llamadas. |
 | **Llamada perdida** | La llamada sonó sin respuesta: nadie contestó. |
 | **Ocupado** | La línea estaba ocupada, o se rechazó la llamada. |
 | **Buzón de voz** | El buzón de voz contestó una llamada de guardia. **Ver mensaje de estado** indica si se dejó un mensaje. |
@@ -99,7 +99,11 @@ Telegram no informa de nada después de aceptar un mensaje, así que el estado *
 
 ## Correo, push, webhooks y espacios de trabajo
 
-Estas pestañas dicen **Éxito** o **Error**. **Éxito** es el último estado: el servidor de correo aceptó el correo electrónico, el servicio push aceptó la notificación, la dirección del webhook respondió que recibió la solicitud, o el espacio de trabajo hizo lo que se le pidió. OneUptime no sigue un correo electrónico después de que el servidor de correo lo acepta, y una notificación push pasa a **Error** si el servicio push informa más tarde de que no se entregó. **Ver mensaje de estado** indica por qué un mensaje está en **Error**, como lo hace **Motivo** en la pestaña **Espacio de trabajo**.
+Estas pestañas dicen **Éxito** o **Error**, y un correo puede decir más, como se ve abajo. **Éxito** significa que el servidor de correo aceptó el correo, que el servicio push aceptó la notificación, que la dirección del webhook respondió que recibió la solicitud o que el espacio de trabajo hizo lo que se pidió, y una notificación push cambia a **Error** si el servicio push informa más tarde de que no se entregó.
+
+Donde el servidor lee los rebotes y las quejas de spam de su servicio de correo (consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#leer-los-rebotes-y-las-quejas-de-spam)), un correo enviado con los ajustes del propio servidor pasa de **Éxito** a **Entregados** en cuanto el servidor de correo del destinatario lo acepta, a **Rebotado** si ese servidor lo rechazó de forma definitiva, o a **Marcado como spam** si el destinatario lo marcó así. Un correo que el servicio de correo no envió, o que dejó de intentar entregar, pasa a **Error**. En los demás casos, y para un correo enviado a través del servidor de correo propio de tu proyecto, **Éxito** es su último estado.
+
+**Ver mensaje de estado** indica por qué un mensaje está en **Error** o **Rebotado**, como hace **Motivo** en la pestaña **Espacio de trabajo**.
 
 ## Cuando un SMS se queda en Enviado
 

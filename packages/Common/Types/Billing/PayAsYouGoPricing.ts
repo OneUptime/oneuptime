@@ -18,9 +18,9 @@ export const TELEMETRY_PRICE_IN_USD_PER_GB: number = 0.1;
 /*
  * Session replay recordings travel on the same ingestion key as the rest of
  * telemetry but are priced well above it, on purpose - see
- * SessionReplayDataIngestMeteredPlan. Anything that quotes "what this key
- * costs" has to say both numbers, or it is quoting a rate 20x below what a
- * replay-heavy project will actually be invoiced.
+ * SessionReplayDataIngestMeteredPlan. They come with the Growth plan and the
+ * plans above it: a project below is neither recorded nor billed for them, so
+ * what quotes this price to one says which plan it belongs to.
  */
 export const SESSION_REPLAY_PRICE_IN_USD_PER_GB: number = 2;
 

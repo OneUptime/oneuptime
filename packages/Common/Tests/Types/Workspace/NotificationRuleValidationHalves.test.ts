@@ -5,6 +5,7 @@ import NotificationRuleCondition, {
   NotificationRuleConditionCheckOn,
   NotificationRuleConditionUtil,
 } from "../../../Types/Workspace/NotificationRules/NotificationRuleCondition";
+import { canRuleCreateChannel } from "../../../Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
 import IncidentNotificationRule from "../../../Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import { describe, expect, test } from "@jest/globals";
@@ -143,6 +144,25 @@ describe("the Destination step's check", () => {
   test("passes a rule that creates a channel without a prefix", () => {
     expect(destinationError(rule({ shouldCreateNewChannel: true }))).toBeNull();
   });
+
+  test.each(Object.values(NotificationRuleEventType))(
+    "asks a rule for %s for one, with a channel of its own where it can have one",
+    (eventType: NotificationRuleEventType) => {
+      const canCreate: boolean = canRuleCreateChannel(eventType);
+      const nowhere: string = canCreate
+        ? NO_DESTINATION
+        : "Please select a destination: post to an existing Slack channel";
+      const createsOne: IncidentNotificationRule = rule({
+        shouldCreateNewChannel: true,
+      });
+
+      expect(destinationError(rule(), eventType)).toBe(nowhere);
+      expect(destinationError(createsOne, eventType)).toBe(
+        canCreate ? null : nowhere,
+      );
+      expect(destinationError(rule(POSTS_TO_CHANNEL), eventType)).toBeNull();
+    },
+  );
 
   test("offers Microsoft Teams chats as a destination too", () => {
     expect(

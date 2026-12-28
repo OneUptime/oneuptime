@@ -118,7 +118,7 @@ flowchart TB
 | Cluster Health Error | 重大 | `ceph_health_status`、Max、直近 1 分 | 2 以上: `HEALTH_ERR` | 1.8 未満: `HEALTH_WARN` またはそれより良い状態 |
 | Cluster Health Warning | 警告 | `ceph_health_status`、Max | 1 以上: `HEALTH_WARN` またはそれより悪い状態 | 0.9 未満: `HEALTH_OK` |
 | Monitor Quorum Degraded | 重大 | `ceph_mon_quorum_status`、`ceph_daemon` ごとの Min、直近 1 分 | モニターが 1 を下回り、クォーラムから外れる。モニターごとに 1 件のインシデント | 1 に戻る |
-| Slow Operations | 警告 | `ceph_healthcheck_slow_ops`、Max | 0 を超える: クラスターの `SLOW_OPS` チェックがアクティブ | 0 になる |
+| Slow Operations | 警告 | `ceph_healthcheck_slow_ops`、Max | 0 を超える: クラスターの `SLOW_OPS` チェックがアクティブ | At 0 or the check clears |
 | Daemon Slow Operations | 警告 | `type = SLOW_OPS` の `ceph_daemon_health_metrics`、`ceph_daemon` ごとの Max | 0 を超える。OSD またはモニターごとに 1 件のインシデント | 系列が消える |
 | Daemon Crash | 重大 | `name = RECENT_CRASH` の `ceph_health_detail`、Max | チェックがアクティブ: アーカイブされていないデーモンのクラッシュがある。mgr には `ceph_crash_*` メトリクスがないため、これが唯一のクラッシュのシグナル | クラッシュがアーカイブされる |
 | Monitor Clock Skew | 警告 | `name = MON_CLOCK_SKEW` の `ceph_health_detail`、Max | チェックがアクティブ: モニターの時計のずれが許容値（デフォルト 0.05 秒）を超えている | チェックが消える |
@@ -248,7 +248,7 @@ flowchart TB
 | 2 | _モニター名_ がオンラインか確認 | 最初のクエリにデータがある | モニターを **稼働中** にします。 |
 
 > [!IMPORTANT]
-> `0` という値もデータです。再起動やエラーのように 0 であることが多いメトリクスで、モニターがオフラインになることはありません。値でアラートを出すには、テンプレートから始めるか、しきい値付きの条件を追加してください。データがまったく届かず、どの条件にも一致しない間、モニターはステータスを保ち、未解決のインシデントも開いたままです。沈黙は回復ではありません。OneUptime 自体がデータを受信していなかった時間は、データなしとは見なされません。その時間を含むウィンドウのチェックは代わりに待機します。詳しくは [OneUptime がデータを受信していないとき](/docs/monitor/when-oneuptime-is-not-receiving) を参照してください。
+> `0` という値もデータです。再起動やエラーのように 0 であることが多いメトリクスで、モニターがオフラインになることはありません。値でアラートを出すには、テンプレートから始めるか、しきい値付きの条件を追加してください。データがまったく届かず、どの条件にも一致しない間、モニターはステータスを保ち、未解決のインシデントも開いたままです。沈黙は回復ではありません。ほかのリソースが報告を続ける中で 1 つのリソースが沈黙した場合も同じで、再び報告するか、アーカイブされるか、24 時間沈黙が続くまで変わりません。OneUptime 自体がデータを受信していなかった時間は、データなしとは見なされません。その時間を含むウィンドウのチェックは代わりに待機します。詳しくは [OneUptime がデータを受信していないとき](/docs/monitor/when-oneuptime-is-not-receiving) を参照してください。
 
 ## トラブルシューティング
 

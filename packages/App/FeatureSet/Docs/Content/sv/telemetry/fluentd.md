@@ -102,7 +102,7 @@ Lägg till ett `<match>`-avsnitt som skickar poster till OneUptime. Ersätt `YOU
 </label>
 ```
 
-`json_array true` skickar varje chunk i bufferten som en enda JSON-array, och `flush_interval 10s` skickar bufferten var 10:e sekund. `chunk_limit_size 900k` håller varje request under 1 MB, det mesta OneUptime tar emot på den här endpointen.
+`json_array true` skickar varje chunk i bufferten som en enda JSON-array, och `flush_interval 10s` skickar bufferten var 10:e sekund. `chunk_limit_size 900k` håller varje request långt under 50 MB, det mesta OneUptime tar emot på den här endpointen.
 
 Även Fluentds standardinställning fungerar: utan `content_type` och `json_array true` skickar Fluentd radavgränsad JSON, en post per rad, och OneUptime läser varje rad som den post den är, med `compress gzip` eller utan.
 
@@ -272,7 +272,7 @@ Intagningsnyckeln saknas, är okänd eller har gått ut. Kontrollera värdet på
 :::
 
 :::details Fluentd loggar `413`
-Requesten är större än 1 MB, det mesta OneUptime tar emot på den här endpointen. Ange `chunk_limit_size 900k` i avsnittet `<buffer>`, som i konfigurationen ovan.
+Requesten är större än 50 MB, det mesta OneUptime tar emot på den här endpointen. Ange `chunk_limit_size 900k` i avsnittet `<buffer>`, som i konfigurationen ovan.
 :::
 
 :::details Fluentd loggar `429`, `502`, `503` eller `504`

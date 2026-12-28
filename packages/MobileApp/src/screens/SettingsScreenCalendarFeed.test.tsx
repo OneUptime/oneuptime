@@ -105,7 +105,7 @@ describe("SettingsScreen calendar feed row", () => {
     await render(<SettingsScreen />);
 
     expect(screen.getByTestId("settings-section-oncall")).toBeTruthy();
-    expect(screen.getByText("Calendar feed")).toBeTruthy();
+    expect(screen.getByText("Calendar Feed")).toBeTruthy();
     expect(screen.getByText(/Subscribe to your on-call shifts/)).toBeTruthy();
   });
 
@@ -124,7 +124,7 @@ describe("SettingsScreen calendar feed row", () => {
 
     expect(screen.getByTestId("settings-section-oncall")).toBeTruthy();
     expect(screen.getByTestId("settings-row-get-ready")).toBeTruthy();
-    expect(screen.queryByText("Calendar feed")).toBeNull();
+    expect(screen.queryByText("Calendar Feed")).toBeNull();
 
     /* The neighbouring sections are still there. */
     expect(screen.getByText("Manage Projects")).toBeTruthy();

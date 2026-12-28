@@ -24,7 +24,7 @@ flowchart TB
 
 - عامل Kubernetes در OneUptime در خوشه اجرا شود. [عامل Kubernetes (نصب با Helm)](/docs/monitor/kubernetes-agent) را ببینید؛ چند دقیقه پس از نصب، خوشه زیر **Kubernetes** پدیدار می‌شود.
 - برای الگوهای صفحه کنترل (**etcd No Leader**، **API Server Request Saturation**، **Scheduler Backlog**): جمع‌آوری صفحه کنترل توسط عامل، یعنی `controlPlane.enabled`، که سرور API را بی‌درنگ می‌خواند؛ etcd و زمان‌بند به فهرست شدن نقطه‌های پایانی‌شان هم نیاز دارند (نگاه کنید به [روشن کردن پایش صفحه کنترل](/docs/telemetry/kubernetes-agent#روشن-کردن-پایش-صفحه-کنترل)). خوشه‌های مدیریت‌شده (EKS، GKE، AKS) این نقطه‌های پایانی را در دسترس نمی‌گذارند، پس آنجا این مانیتورها هرگز داده‌ای نمی‌گیرند.
-- برای الگوهای هزینه (**Cluster Daily Cost Over Budget**، **Namespace Daily Cost Over Budget**، **High Idle Spend**): پایش هزینه توسط عامل، که به‌طور پیش‌فرض روشن است جز با پیش‌تنظیم‌های `gke-autopilot` و `eks-fargate` (نگاه کنید به [مشاهده‌پذیری هزینه Kubernetes](/docs/telemetry/kubernetes-cost)).
+- برای الگوهای هزینه (**Cluster Daily Cost Over Budget**، **Namespace Daily Cost Over Budget**، **High Idle Spend**): پایش هزینه توسط عامل، که خاموش است تا آن را با `--set cost.enabled=true` روشن کنید (نگاه کنید به [مشاهده‌پذیری هزینه Kubernetes](/docs/telemetry/kubernetes-cost)).
 
 ## ساخت یک مانیتور Kubernetes
 

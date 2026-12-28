@@ -79,7 +79,7 @@ Inom en minut eller två visar flödets rad **Senast hämtad**, och **Sammanfatt
 | **Incidentallvar** | Som **Larmallvar**, för incidenter. |
 | **Skriv Detection Finding vid matchning** | På som standard: varje träff skriver ett fynd i händelseflödet. |
 
-Ett flödes tokens, nycklar och lösenord krypteras och visas aldrig igen efter att du har sparat dem. För att ändra dem väljer du **Uppdatera inloggningsuppgifter** i flödets rad och sedan **Bearer-token**, **Användarnamn och lösenord** eller **Ingen inloggning**, som rensar det sparade: ditt val ersätter flödets inloggning, så att spara en token rensar ett sparat lösenord, och tvärtom. En lista erbjuder ingen token. För ett CrowdSec-flöde frågar **Uppdatera inloggningsuppgifter** bara efter en ny **Bouncer-API-nyckel**, och flödets nästa hämtning läser alla beslut igen.
+Ett flödes tokens, nycklar och lösenord krypteras och visas aldrig igen efter att du har sparat dem. För att ändra dem väljer du **Uppdatera inloggningsuppgifter** i flödets rad och sedan **Bearer-token**, **Användarnamn och lösenord** eller **Ingen inloggning**, som rensar det sparade: ditt val ersätter flödets inloggning, så att spara en token rensar ett sparat lösenord, och tvärtom. En lista erbjuder ingen token. För ett CrowdSec-flöde frågar **Uppdatera inloggningsuppgifter** bara efter en ny **Bouncer-API-nyckel**, och flödets nästa hämtning läser alla beslut igen. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras adressen måste den anges igen.
 
 ### Så hämtas ett flöde
 
@@ -87,7 +87,7 @@ Varje hämtning ber om objekten som lagts till sedan den föregående, via TAXII
 
 Hämtningarna presenterar sig med användaragenten `OneUptime/<version> (+https://oneuptime.com)`. Om leverantörens brandvägg svarar `403`, be dem att tillåta den: många brandväggar blockerar begäranden som ser ut som ett namnlöst skript.
 
-Ett inaktiverat flöde varken hämtas eller matchas. Indikatorerna som det redan har fortsätter att märka nya händelser tills de löper ut.
+Ett inaktiverat flöde varken hämtas eller matchas. Indikatorerna som det redan har fortsätter att märka nya händelser tills de löper ut. När du tar bort ett flöde slutar även dess indikatorer att träffa.
 
 ### Så läses en lista
 
@@ -154,6 +154,7 @@ En indikator kan ange ett intervall av IPv4- eller IPv6-adresser: en listas `198
 
 - En indikator träffar från sin `valid_from` till sin `valid_until`. Utan `valid_until` är den aktiv i 365 dagar från `valid_from`, och en ny hämtning förlänger inte det.
 - En återkallad indikator, eller en som uppdaterats med en `valid_until` i det förflutna, slutar träffa så snart uppdateringen har hämtats. Detsamma gäller ett värde som leverantören tar bort från ett uppdaterat mönster.
+- När du ändrar ett flödes **Lägsta konfidens** eller **Konfidens** läser det sin källa igen från början, och det nya värdet gäller alla dess indikatorer. De som ligger under det nya minimumet slutar träffa.
 - Värden lagras med gemener och träffar oavsett versaler och gemener.
 
 Tabellen **Indikatorer** listar indikatorerna som de är lagrade, med en **Status** som är **Aktiv**, **Utgången** eller **Återkallad**. En indikator som hämtats på nytt kan visas två gånger en stund, och en utgången eller återkallad rad ligger kvar i listan tills lagringsrensningen tar bort den, upp till ungefär en månad efter att den löpt ut. Matchningen kontrollerar alltid giltighet och återkallelse, så en sådan rad träffar aldrig.
@@ -192,11 +193,13 @@ Märkningen känner bara till indikatorerna som finns när en händelse kommer i
 
 ### Matchade varje minut
 
-Varje minut matchas varje aktiverat flödes aktiva indikatorer mot händelserna vars händelsetid infaller efter flödets föregående kontroll. Det fångar underrättelser som kom in efter att en händelse märktes.
+Varje minut matchas varje aktiverat flödes aktiva indikatorer mot händelserna som har kommit in sedan flödets föregående kontroll, fram till för en halv minut sedan, även om de inträffade upp till ett dygn tidigare. Det fångar underrättelser som kom in efter att en händelse märktes.
 
-- Den första kontrollen täcker de senaste 15 minuterna. Efter ett avbrott tar nästa kontroll igen högst de senaste 24 timmarna.
-- Varje fönster kontrolleras en gång. Underrättelser som kommer in efter att deras fönster har kontrollerats gäller bara senare händelser.
-- En händelse som kommer sent, med en tid från före den föregående kontrollen, märks fortfarande när den kommer in, men matchas inte.
+- Den första kontrollen täcker de senaste 15 minuterna. Efter ett avbrott tar kontrollerna igen högst de senaste 24 timmarna.
+- Varje händelse kontrolleras en gång. Underrättelser som kommer in därefter gäller bara senare händelser.
+- En kontroll som misslyckas, för att dess händelser inte kan läsas eller för att ett ärende, ett larm eller en incident inte kan skrivas, görs om varje minut och öppnar inget två gånger. Det som avvisas tre gånger, eller fortfarande misslyckas efter en timme, ges upp, och flödets **Senaste matchningsfel** säger i ett dygn vad som saknas.
+- En händelse som kommer in mer än ett dygn efter att den inträffade märks när den kommer in, men matchas inte.
+- Medan händelser som har kommit in väntar på att sparas väntar kontrollerna med dem, som detekteringsreglernas körningar gör: se [Säkerhetshändelser](/docs/telemetry/security-events).
 - Varje kontroll registrerar varje indikatorvärde som träffade som ett Detection Finding, upp till 10 000 per flöde. Larm, incidenter och ärenden öppnas för de 100 värden som förekommer i flest händelser; resten delar ett ärende om flödet, och flödets **Senaste matchningsfel** säger hur många som träffade.
 
 ### Vad en träff gör

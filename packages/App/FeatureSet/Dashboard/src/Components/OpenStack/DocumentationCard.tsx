@@ -29,6 +29,7 @@ import {
 } from "../../Pages/OpenStack/Utils/OpenStackDeploymentGuides";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { AppVersion } from "Common/UI/Config";
 
 export interface ComponentProps extends SetupGuideFrameProps {
   title: string;
@@ -108,6 +109,7 @@ const OpenStackDocumentationCard: FunctionComponent<ComponentProps> = (
             method: method,
             cloudName: props.cloudName,
             tool: resolveOpenStackDeploymentTool(context.option),
+            serverVersion: AppVersion,
           });
         }}
         translations={OPENSTACK_DOCUMENTATION_TRANSLATIONS}

@@ -378,6 +378,8 @@ func TestMonitorStepsDrift_WhatMeansUnsetIsNoChangeAndItsOppositeIs(t *testing.T
 		{"a count of more than 1", windows, func(_, c map[string]interface{}) { windowOf(c, 1)["countValue"] = float64(1) }, false},
 		{"a body in JSON", api, func(s, _ map[string]interface{}) { s["requestBodyFormat"] = "json" }, true},
 		{"a body as text", api, func(s, _ map[string]interface{}) { s["requestBodyFormat"] = "text" }, false},
+		{"an open port enough", api, func(s, _ map[string]interface{}) { s["requireLdapAnswer"] = false }, true},
+		{"an LDAP answer required", api, func(s, _ map[string]interface{}) { s["requireLdapAnswer"] = true }, false},
 		{"redirects followed", api, func(s, _ map[string]interface{}) { s["doNotFollowRedirects"] = false }, true},
 		{"redirects not followed", api, func(s, _ map[string]interface{}) { s["doNotFollowRedirects"] = true }, false},
 		{"self-signed certificates refused", api, func(s, _ map[string]interface{}) { s["allowSelfSignedCertificates"] = false }, true},

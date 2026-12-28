@@ -4,7 +4,7 @@ En värdmonitor övervakar en maskin – dess CPU, minne, diskar, belastning och
 
 :::cards
 - [Skapa monitorn](#skapa-en-värdmonitor): Sex steg i instrumentpanelen.
-- [Mallar](#färdiga-larmmallar): Tio färdiga larm för en tyst eller omstartad värd, CPU, minne, swap, disk, inoder, belastning, processer och misslyckade systemd-enheter.
+- [Mallar](#färdiga-larmmallar): Elva färdiga larm för en tyst eller omstartad värd, CPU, minne, swap, disk, inoder, belastning, processer, misslyckade systemd-enheter och stoppade Windows-tjänster.
 - [Mätvärden](#insamlade-mätvärden): De värdmätvärden som du kan varna på, och deras enheter.
 - [Värd eller Server / VM?](#värdmonitor-eller-server-vm-monitor): Vilken av de två maskinmonitorerna du ska använda.
 - [Flera diskar](#värdar-med-flera-diskar): En monitor för alla diskar, en incident per disk.
@@ -96,7 +96,7 @@ Klicka på **Skapa monitor**. OneUptime öppnar monitorns sida och utvärderar d
 
 ## Färdiga larmmallar
 
-Listan under **Vad som ska larmas om** erbjuder tio mallar. Varje mall bygger en komplett monitor: en fråga, ett kriterium som utlöses och ett som återställer. Trösklarna är utgångspunkter som du kan redigera.
+Listan under **Vad som ska larmas om** erbjuder elva mallar. Varje mall bygger en komplett monitor: en fråga, ett kriterium som utlöses och ett som återställer. Trösklarna är utgångspunkter som du kan redigera.
 
 Ett kriterium utlöses bara när villkoret gäller varje minut i fönstret, och det återställs 10 % förbi tröskeln, så att ett värde som pendlar vid gränsen inte fladdrar.
 
@@ -112,10 +112,11 @@ Ett kriterium utlöses bara när villkoret gäller varje minut i fönstret, och 
 | High Load Average (1m) | Varning | `system.cpu.load_average.1m`, Avg, senaste 5 minuterna | Över 4 | Vid eller under 3,6 |
 | High Process Count | Varning | `system.processes.count`, Max, senaste 5 minuterna | Över 2000 | Vid eller under 1800 |
 | Systemd Unit Failed | Varning | `systemd.unit.state` med `systemd.unit.active_state = failed`, Max per `resource.systemd.unit.name`, senaste 5 minuterna | Över 0 | Vid eller under 0 |
+| Windows Service Stopped | Varning | `windows.service.status` med `startup_mode = auto_start`, Max per `name`, senaste 5 minuterna | Inte 4 (körs) | Vid 4 |
 
 **Allvarlighetsgrad** är etiketten som väljaren visar. Incidenten och larmet som en mall skapar börjar på projektets allvarligaste incident- och larmgrad; ändra dem i kriterierna.
 
-- **Host Stopped Reporting** utlöses när ingenting kommer från värden på tio minuter: maskinen är nere eller onåbar, eller dess collector har stoppat, tappat sin väg till OneUptime eller fått sin token återkallad. Den återställs när data kommer tillbaka. När data upphör har de andra mallarna inget att jämföra och behåller sin senaste status, så det är den här mallen som säger till.
+- **Host Stopped Reporting** utlöses när ingenting kommer från värden på tio minuter: maskinen är nere eller onåbar, eller dess collector har stoppat, tappat sin väg till OneUptime eller fått sin token återkallad. Den återställs när data kommer tillbaka. När data upphör har de andra mallarna inget att jämföra och behåller sin senaste status, så det är den här mallen som säger till. För en värd som en [sond läser](/docs/telemetry/hosts-agentless) mer sällan än var 5:e minut utlöses den när två mätningar i rad saknas, och en kontroll mellan två mätningar ändrar ingenting.
 - **Host Restarted** utlöses vid den första rapporten efter en uppstart: värden har varit uppe i mindre än tio minuter. Den läser `system.uptime` från collectorns skrapa `system`, som OneUptimes standardkonfigurationer slår på, och återställs av sig själv ungefär en kvart efter uppstarten, när varje värde i dess femminutersfönster är minst elva minuter. En värd som är nere utlöser i stället **Host Stopped Reporting**.
 - **CPU** är upptagen tid (`user` plus `system`), samma siffra som värdens **Översikt** visar i diagram. Iowait och steal är utelämnade.
 - **Minne** utesluter buffertar och sidcache, så att en värd som mest innehåller cache inte utlöser den.
@@ -125,6 +126,7 @@ Ett kriterium utlöses bara när villkoret gäller varje minut i fönstret, och 
 - **Belastningsmedelvärde** är en rå längd på körkön, inte delad med antalet kärnor: 4 är mättnad på en värd med 2 kärnor och rutin på en med 32, så höj den på stora värdar.
 - **Antal processer** jämför det största enskilda processtillståndet (`running`, `sleeping`, …), inte värdens totala antal, så det stämmer inte med en processlista. Skraparen för processer rapporterar på Linux, macOS och BSD, inte på Windows.
 - **Systemd Unit Failed** öppnar ett larm per systemd-tjänst i tillståndet `failed`, från collectorns mottagare `systemd`, som OneUptimes standardkonfiguration läser på Linux-värdar med systemd. Den återställs när enheten körs igen, eller när `systemctl reset-failed` rensar den.
+- **Windows Service Stopped** öppnar ett larm per tjänst med starttypen **Automatiskt** som inte har körts på fem minuter, från collectorns mottagare `windows_service`, som OneUptimes standardkonfiguration läser på Windows-värdar. Det återställs när tjänsten körs igen, eller ställs in på **Manuell** eller **Inaktiverad**. Tjänster som stoppar av sig själva, till exempel uppdaterare, är undantagna: monitorns filter på `name` räknar upp dem, och du kan lägga till andra som du inte vill höra om.
 
 ## Android-enheter
 
@@ -220,7 +222,7 @@ En monitor som du inte bygger från en mall börjar med två kriterier:
 | 2 | Kontrollera om _monitornamn_ är online | Den första frågan har data | Markerar monitorn som **Fungerar**. |
 
 > [!IMPORTANT]
-> Ett värde på `0` är data, så ett mätvärde som ofta är noll, som omstarter eller fel, gör inte monitorn offline. För att larma på ett värde, börja från en mall eller lägg till ett kriterium med ett tröskelvärde. När inga data alls kommer och inget kriterium stämmer behåller monitorn sin status, och öppna incidenter förblir öppna: tystnad är ingen återhämtning. Tid då OneUptime självt inte tog emot data räknas aldrig som saknade data: en kontroll vars fönster innehåller sådan tid väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
+> Ett värde på `0` är data, så ett mätvärde som ofta är noll, som omstarter eller fel, gör inte monitorn offline. För att larma på ett värde, börja från en mall eller lägg till ett kriterium med ett tröskelvärde. När inga data alls kommer och inget kriterium stämmer behåller monitorn sin status, och öppna incidenter förblir öppna: tystnad är ingen återhämtning. Detsamma gäller en enskild resurs som tystnar medan andra rapporterar, tills den rapporterar igen, arkiveras eller har varit tyst i 24 timmar. Tid då OneUptime självt inte tog emot data räknas aldrig som saknade data: en kontroll vars fönster innehåller sådan tid väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
 
 ## Värdar med flera diskar
 
@@ -268,6 +270,7 @@ Frågan har ingen gruppering under **Gruppera efter**. Varje kontroll läser då
 ## Nästa steg
 
 :::cards
+- [Värdar utan agent](/docs/telemetry/hosts-agentless): Övervaka Linux-, Windows-, SNMP- eller bare-metal BMC-värdar från en sond utan agent.
 - [OpenTelemetry-collector på värden](/docs/telemetry/host-otel-collector): Installera och konfigurera collectorn som den här monitorn läser.
 - [Server- / VM-övervakning](/docs/monitor/server-monitor): Monitorn för maskiner som en agent skickar till.
 - [Metrikövervakning](/docs/monitor/metrics-monitor): Varna på vilket mätvärde som helst, över värdar och tjänster.

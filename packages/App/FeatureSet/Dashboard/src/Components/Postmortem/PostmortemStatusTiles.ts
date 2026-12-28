@@ -9,6 +9,13 @@ import {
   resolveFacetOperator,
 } from "../ResourceOwners/FacetSelectionState";
 import { FilterOperator } from "../ResourceOwners/FilterChipDropdownTypes";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import Query from "Common/Types/BaseDatabase/Query";
+import {
+  CountByGroupRow,
+  CountByGroupValue,
+} from "Common/Types/Database/CountByGroup";
+import ObjectID from "Common/Types/ObjectID";
 import { PostmortemProgress } from "Common/Utils/Incident/PostmortemStatus";
 import { PostmortemStatusChoice } from "./PostmortemStatusChoices";
 import { POSTMORTEM_STATUS_FACET_KEY } from "./PostmortemListFacetKeys";
@@ -54,6 +61,79 @@ export const getPostmortemStatusTiles: (
         progress: choice.progress,
       };
     });
+};
+
+/*
+ * THE STRIP'S NUMBERS IN ONE READ (#12442).
+ *
+ * Each tile asked a count of its own: the project's incidents in its
+ * status (getPostmortemStatusTileQuery), one request a status. The strip
+ * asks one grouped count instead, of the project's incidents by postmortem
+ * status, and reads each tile's number out of it
+ * (countPostmortemStatusTiles). The server leaves out the private
+ * incidents the reader does not own, as each count did.
+ */
+export const POSTMORTEM_STATUS_SUMMARY_GROUP_BY: Array<"postmortemStatusId"> = [
+  "postmortemStatusId",
+];
+
+// The incidents the strip counts: the project's. Each tile is a part of them.
+export const getPostmortemStatusSummaryQuery: (
+  projectId: ObjectID,
+) => Query<Incident> = (projectId: ObjectID): Query<Incident> => {
+  return {
+    projectId: projectId,
+  };
+};
+
+// What one tile counts, as a count of its own asked it.
+export const getPostmortemStatusTileQuery: (data: {
+  tile: PostmortemStatusTile;
+  projectId: ObjectID;
+}) => Query<Incident> = (data: {
+  tile: PostmortemStatusTile;
+  projectId: ObjectID;
+}): Query<Incident> => {
+  return {
+    ...getPostmortemStatusSummaryQuery(data.projectId),
+    postmortemStatusId: new ObjectID(data.tile.statusId),
+  };
+};
+
+/*
+ * Each tile's number, by its status's id, out of the incidents counted by
+ * postmortem status (POSTMORTEM_STATUS_SUMMARY_GROUP_BY). Incidents in no
+ * status, or in one that has no tile (an archived one), are in none of
+ * them, as no tile's count counted them. An id is read in any case.
+ */
+export const countPostmortemStatusTiles: (data: {
+  groups: ReadonlyArray<CountByGroupRow>;
+  tiles: ReadonlyArray<PostmortemStatusTile>;
+}) => Record<string, number> = (data: {
+  groups: ReadonlyArray<CountByGroupRow>;
+  tiles: ReadonlyArray<PostmortemStatusTile>;
+}): Record<string, number> => {
+  const byStatusId: Map<string, number> = new Map();
+
+  for (const group of data.groups) {
+    const statusId: CountByGroupValue | undefined =
+      group.values["postmortemStatusId"];
+
+    if (typeof statusId !== "string") {
+      continue;
+    }
+
+    const key: string = statusId.toLowerCase();
+    byStatusId.set(key, (byStatusId.get(key) || 0) + group.count);
+  }
+
+  const counts: Record<string, number> = {};
+
+  for (const tile of data.tiles) {
+    counts[tile.statusId] = byStatusId.get(tile.statusId.toLowerCase()) || 0;
+  }
+
+  return counts;
 };
 
 // What the tile's click sets: the Postmortem Status chip, on that one status.

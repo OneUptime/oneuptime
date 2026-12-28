@@ -1,11 +1,11 @@
 # Okta System Log
 
-Import the [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) into OneUptime's Security Events: sign-ins, MFA challenges, account and group changes, and Okta's own threat detections. There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with an API token you create, and changes nothing in Okta.
+Import the [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) into OneUptime's Security Events: sign-ins, MFA challenges, account and group changes, and Okta's own threat detections. There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with an API token you create, and changes nothing in Okta unless you let your [playbooks](/docs/telemetry/security-cases#containment) suspend users and sign them out there.
 
 :::cards
 - [Set up the connection](#set-up-the-connection): An API token, and the connection's form.
 - [What is imported](#what-is-imported): Which events, and how each becomes a security event.
-- [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 15 minutes.
+- [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 5 minutes.
 - [Troubleshooting](#troubleshooting): What each error means, and what to change.
 :::
 
@@ -24,7 +24,7 @@ Every minute, OneUptime polls each enabled connection whose poll interval has pa
 ## Before you begin
 
 - In OneUptime, the Project Owner, Project Admin or Security Admin role. Security Members and Security Viewers can see connections and their run history, but cannot change them.
-- An Okta administrator who can view the System Log, to create the token. A token can do what its administrator can, so use a Read-only Administrator: it reads the System Log and changes nothing. A read-only administrator also sees users, groups, apps and settings, so keep the token as safe as a password.
+- An Okta administrator who can view the System Log, to create the token. A token can do what its administrator can, so use a Read-only Administrator: it reads the System Log and changes nothing. A read-only administrator also sees users, groups, apps and settings, so keep the token as safe as a password. To let playbooks suspend, unsuspend and sign out users (see [Containment](/docs/telemetry/security-cases#containment)), use an administrator who manages those users.
 - Ideally, a service account for that administrator. Okta deactivates a token when its administrator is deactivated, and when it goes 30 days unused. Polling uses it every few minutes, so it stays in use while the connection is enabled.
 - If your org only takes API calls from a network zone, a zone that holds the addresses OneUptime calls from: on OneUptime Cloud, its outbound addresses, and on a self-hosted install, the public address of your app and worker hosts.
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **Publish time is the cursor.** A System Log event is the activity itself, so `published` is both when it happened and what polling reads.
 - **The first poll looks back 24 hours**, so a new connection shows its recent events at once.
-- **Every later poll starts 15 minutes before the saved cursor.** Okta warns that a request with an end time may leave out events that are delayed, which it calls rare. The overlap reads them on the next poll. One delayed by more than 15 minutes can fall behind the cursor: import its time range to recover it.
+- **Every later poll starts 5 minutes before the saved cursor.** Okta warns that a request with an end time may leave out events that are delayed, which it calls rare. The overlap reads them on the next poll. One delayed by more than 5 minutes can fall behind the cursor: import its time range to recover it.
 - **A poll reads at most 24 hours past the cursor.** A connection whose cursor fell behind catches up in a row of 24 hour windows, and its **Health** reads **Catching up**.
 - **Duplicates are dropped by `uuid`** within the project, so the overlap, a retried window and an import never store an event twice.
 
@@ -129,9 +129,9 @@ A poll reads at most 10,000 events, in at most 20 requests. When a window holds 
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Events are read oldest first, so OneUptime moves the cursor to the publish time of the last event it read, and the next poll starts there, without the 15 minute overlap, with the same window length. A busy org catches up 10,000 events a poll, instead of reading the same ones again. The overlap comes back once the cursor has moved 15 minutes past that point.
+Events are read oldest first, so OneUptime moves the cursor to the publish time of the last event it read, and the next poll starts there, without the 5 minute overlap, with the same window length. A busy org catches up 10,000 events a poll, instead of reading the same ones again. The overlap comes back once the cursor has moved 5 minutes past that point.
 
-When a run cannot get past the saved cursor at all, for example because the 15 minutes of overlap alone hold more than 10,000 events, OneUptime shortens the window instead:
+When a run cannot get past the saved cursor at all, for example because the 5 minutes of overlap alone hold more than 10,000 events, OneUptime shortens the window instead:
 
 1. **Narrow.** The next poll reads a window half as long, from the same starting point, and halves again until a window reads completely, down to one minute. The run's warning says so: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Grow back.** After a window reads completely, the next one is twice as long again, up to 24 hours.

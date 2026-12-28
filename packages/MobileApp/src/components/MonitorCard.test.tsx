@@ -592,6 +592,7 @@ describe("A monitor no check stands behind (#8961)", () => {
   test.each([
     ["No Probe Enabled", { isNoProbeEnabledOnThisMonitor: true }],
     ["Probes Disconnected", { isAllProbesDisconnectedFromThisMonitor: true }],
+    ["No Probe Can Check", { noProbeCanCheckReason: "It has no browser." }],
   ])(
     "says %s in the error tone, measured or not",
     async (words: string, flags: Partial<MonitorItem>) => {

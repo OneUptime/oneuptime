@@ -36,6 +36,7 @@ import {
   TAILWIND_BREAKPOINTS_IN_PX,
   resolveDisplay,
 } from "Common/Tests/ResponsiveVisibility";
+import { withPageScriptInline } from "Common/Tests/App/Docs/DocsPageScript";
 import { beforeAll, describe, expect, it } from "@jest/globals";
 import ejs from "ejs";
 import fs from "fs";
@@ -399,7 +400,7 @@ describe("the on-this-page panel on Index.ejs", () => {
 
   it("is put on screen by nothing but its class", () => {
     /*
-     * Scripts.ejs fills the list from the article's headings and, when there
+     * The page script fills the list from the article's headings and, when there
      * are fewer than two, hides the panel with an inline style. It never
      * shows it, so from xl up the class attribute alone keeps the panel on
      * screen - which is why that class must not carry the bare `hidden`, and
@@ -413,8 +414,9 @@ describe("the on-this-page panel on Index.ejs", () => {
         return attributeOf(element, "id") === PANEL_ID;
       },
     );
+    // The page with the page script it links, where the panel's code is (#12600).
     const writes: ElementScriptWrites = scriptWritesToElement(
-      page.html,
+      withPageScriptInline(page.html),
       PANEL_ID,
     );
 
@@ -426,8 +428,9 @@ describe("the on-this-page panel on Index.ejs", () => {
   });
 
   it("control: a script that toggles `hidden` on the panel is caught, and nothing else is", () => {
+    // The page script names the panel `tocPanel`, so the code is read with it.
     const withScript: (code: string) => string = (code: string): string => {
-      return `${page.html}<script>${code}</script>`;
+      return `${withPageScriptInline(page.html)}<script>${code}</script>`;
     };
 
     // Unrelated reads and classes on the panel, and `hidden` on something else.

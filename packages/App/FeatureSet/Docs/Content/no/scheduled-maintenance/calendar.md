@@ -24,7 +24,7 @@ flowchart TB
 Åpne **Planlagt vedlikehold → Vedlikeholdskalender** i delen **Oversikt** i sidemenyen. **Alle vedlikeholdshendelser** viser de samme hendelsene som en liste.
 
 - Kalenderen åpner på denne måneden, med dagen i dag markert. **Måned**, **Uke** og **Dag** endrer hvor mye den viser; bla med pilene, og gå tilbake med **I dag**. Tidene står i din egen tidssone.
-- Hver hendelse er en blokk i fargen til tilstanden sin, og fargene til tilstandene er navngitt under kalenderen. Klikk på en hendelse for å åpne den.
+- Hver hendelse er en blokk i fargen til tilstanden sin, og fargene til tilstandene er navngitt under kalenderen. Klikk på en hendelse for å se en oversikt over den og åpne den derfra. Hvis du kan endre tilstanden dens, kan du også merke den som **Pågående** eller **Avsluttet** der.
 - Filtrene over kalenderen virker som på listen: velg en tilstand, en etikett eller en eier for å se bare de hendelsene.
 - En dag som ennå ikke har kommet, viser et **+** når du peker på uken dens. Det åpner **Opprett vedlikeholdshendelse** med **Begynner den** på den dagen, i den timen skjemaet ville valgt i dag. Du ser det bare hvis du kan opprette hendelser.
 - En visning viser opptil 500 hendelser. En travlere måned sier ifra: snevre den inn med filtrene, eller se på en uke.
@@ -38,7 +38,7 @@ Kalendersiden kan også vise hendelsene fra kalendere utenfor prosjektet: hellig
 :::steps
 ### Legg til kalenderen
 
-Velg **Legg til ekstern kalender** i kalenderens **⋯**-meny, eller åpne **Planlagt vedlikehold → Kalenderinnstillinger** i delen **Innstillinger** i sidemenyen, og klikk på **Legg til ekstern kalender**. Fyll ut **Navn**, og lim inn lenken i **Kalenderlenke**. **Flere felt** har **Farge** og **Oppdater**, hvor ofte den leses: **Hver time** med mindre du velger noe annet.
+Velg **Legg til ekstern kalender** i kalenderens **⋯**-meny, eller åpne **Planlagt vedlikehold → Innstillinger → Kalenderinnstillinger** i delen **Innstillinger** i sidemenyen, og klikk på **Legg til ekstern kalender**. Fyll ut **Navn**, og lim inn lenken i **Kalenderlenke**. **Flere felt** har **Farge** og **Oppdater**, hvor ofte den leses: **Hver time** med mindre du velger noe annet.
 
 ### Sjekk at den ble lest
 

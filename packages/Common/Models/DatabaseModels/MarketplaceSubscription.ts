@@ -2,8 +2,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -14,7 +12,6 @@ import { JSONObject } from "../../Types/JSON";
 import CloudMarketplace from "../../Types/Marketplace/CloudMarketplace";
 import MarketplaceSubscriptionStatus from "../../Types/Marketplace/MarketplaceSubscriptionStatus";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * One purchase of OneUptime Cloud on a cloud marketplace - AWS Marketplace,
@@ -60,10 +57,6 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "Purchases of OneUptime Cloud made on AWS Marketplace, Microsoft Marketplace or Google Cloud Marketplace, and the projects they pay for.",
 })
-@Entity({
-  name: "MarketplaceSubscription",
-})
-@Index(["marketplace", "externalSubscriptionId"], { unique: true })
 export default class MarketplaceSubscription extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -77,11 +70,6 @@ export default class MarketplaceSubscription extends BaseModel {
     title: "Marketplace",
     description: "The cloud marketplace the purchase was made on.",
     example: "AWS",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public marketplace?: CloudMarketplace = undefined;
 
@@ -98,11 +86,6 @@ export default class MarketplaceSubscription extends BaseModel {
       "What the marketplace identifies the purchase by: the Azure SaaS subscription ID, the AWS license ARN, or the Google Cloud procurement account ID.",
     example: "arn:aws:license-manager::123456789012:license:l-0123456789abcdef",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public externalSubscriptionId?: string = undefined;
 
   @ColumnAccessControl({
@@ -110,7 +93,6 @@ export default class MarketplaceSubscription extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
@@ -119,11 +101,6 @@ export default class MarketplaceSubscription extends BaseModel {
       "Who bought it, as the marketplace names them: the buyer's Microsoft Entra tenant ID, AWS account ID, or Google Cloud procurement account ID.",
     example: "123456789012",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public externalCustomerId?: string = undefined;
 
   @ColumnAccessControl({
@@ -131,7 +108,6 @@ export default class MarketplaceSubscription extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.LongText,
@@ -139,11 +115,6 @@ export default class MarketplaceSubscription extends BaseModel {
     description:
       "The AWS agreement ID, or the Google Cloud entitlement (order) that is currently billed. Not used for Azure.",
     example: "agmt-4mwg1nevbokzw95eca5797ixs",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public externalEntitlementId?: string = undefined;
 
@@ -160,11 +131,6 @@ export default class MarketplaceSubscription extends BaseModel {
       "The offer or product bought: the Azure offer ID, the AWS offer ID (the public offer or a private one), or the Google Cloud product.",
     example: "oneuptime",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public externalOfferId?: string = undefined;
 
   @ColumnAccessControl({
@@ -179,11 +145,6 @@ export default class MarketplaceSubscription extends BaseModel {
     description:
       "The plan bought on the marketplace (Azure plan ID, Google Cloud plan). AWS has none.",
     example: "pay-as-you-go",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public externalPlanId?: string = undefined;
 
@@ -200,10 +161,6 @@ export default class MarketplaceSubscription extends BaseModel {
       "How many seats were bought, for a marketplace plan priced per user. Empty otherwise.",
     example: 10,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public quantity?: number = undefined;
 
   @ColumnAccessControl({
@@ -219,11 +176,6 @@ export default class MarketplaceSubscription extends BaseModel {
       "Google Cloud only: the entitlement's usage reporting ID, which usage is reported against (Service Control consumer ID).",
     example: "project_number:123456789012",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public usageReportingId?: string = undefined;
 
   @ColumnAccessControl({
@@ -231,7 +183,6 @@ export default class MarketplaceSubscription extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -240,11 +191,6 @@ export default class MarketplaceSubscription extends BaseModel {
     description:
       "Pending (bought, not yet set up), Active (billed through the marketplace), Suspended (the marketplace paused billing) or Cancelled.",
     example: "Active",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public status?: MarketplaceSubscriptionStatus = undefined;
 
@@ -261,11 +207,6 @@ export default class MarketplaceSubscription extends BaseModel {
       "The marketplace's own word for where the purchase stands, as last read (Subscribed, ACTIVE, ENTITLEMENT_PENDING_CANCELLATION...).",
     example: "Subscribed",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public externalState?: string = undefined;
 
   @ColumnAccessControl({
@@ -273,7 +214,6 @@ export default class MarketplaceSubscription extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ObjectID,
@@ -281,11 +221,6 @@ export default class MarketplaceSubscription extends BaseModel {
     description:
       "The project this purchase pays for, once the buyer has linked one.",
     example: "5f8b9c0d-e1f2-3a4b-5c6d-7e8f9a0b1c2d",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ObjectID,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -301,11 +236,6 @@ export default class MarketplaceSubscription extends BaseModel {
     description: "The user who linked the purchase to the project.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ObjectID,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public linkedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -319,10 +249,6 @@ export default class MarketplaceSubscription extends BaseModel {
     title: "Linked At",
     description: "When the purchase was linked to the project.",
     example: "2026-10-16T09:30:00.000Z",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public linkedAt?: Date = undefined;
 
@@ -338,11 +264,6 @@ export default class MarketplaceSubscription extends BaseModel {
     description:
       "The email address the marketplace gave for the buyer, where it gives one (Azure).",
     example: "buyer@example.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
   })
   public purchaserEmail?: string = undefined;
 
@@ -360,11 +281,6 @@ export default class MarketplaceSubscription extends BaseModel {
     example: false,
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isFreeTrial?: boolean = undefined;
 
@@ -389,11 +305,6 @@ export default class MarketplaceSubscription extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public isUsageMetered?: boolean = undefined;
 
   /*
@@ -406,7 +317,6 @@ export default class MarketplaceSubscription extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.HashedString,
@@ -414,11 +324,6 @@ export default class MarketplaceSubscription extends BaseModel {
     description:
       "SHA-256 of the token that lets the buyer link this purchase to a project.",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
   })
   public claimTokenHash?: string = undefined;
 
@@ -433,10 +338,6 @@ export default class MarketplaceSubscription extends BaseModel {
     title: "Claim Token Expires At",
     description: "When the token that links this purchase stops working.",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public claimTokenExpiresAt?: Date = undefined;
 
@@ -456,10 +357,6 @@ export default class MarketplaceSubscription extends BaseModel {
     description:
       "The end of the last period whose usage was reported to the marketplace.",
     example: "2026-10-16T09:00:00.000Z",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public usageReportedUntil?: Date = undefined;
 
@@ -481,11 +378,6 @@ export default class MarketplaceSubscription extends BaseModel {
       "The fraction of a usage unit not yet reported, carried into the next report.",
     example: 0.0042,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: Decimal.getDatabaseTransformer(),
-  })
   public unreportedUsageInUSD?: Decimal = undefined;
 
   @ColumnAccessControl({
@@ -500,10 +392,6 @@ export default class MarketplaceSubscription extends BaseModel {
     description:
       "When OneUptime last heard from, or read from, the marketplace about this purchase.",
     example: "2026-10-16T09:30:00.000Z",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastSyncedAt?: Date = undefined;
 
@@ -523,10 +411,6 @@ export default class MarketplaceSubscription extends BaseModel {
     title: "Details",
     description:
       "What the marketplace last reported about the purchase (plan, term, buyer, offer).",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public details?: JSONObject = undefined;
 }

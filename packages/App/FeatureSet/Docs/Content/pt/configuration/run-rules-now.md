@@ -17,6 +17,7 @@ flowchart TB
 - **Regras de Rótulos** e **Regras de proprietário**, para cada recurso que as tem: monitores, incidentes, episódios de incidente, alertas, episódios de alerta, eventos de manutenção, páginas de status, serviços, hosts, clusters Kubernetes, hosts Docker, clusters Docker Swarm, hosts Podman, clusters Proxmox, nuvens OpenStack, vCenters VMware, pools do XCP-ng, clusters Ceph, storage arrays, bancos de dados, repositórios de dados, tabelas, pipelines, filas, frotas de IoT, funções serverless, recursos de nuvem, aplicações RUM, dashboards, políticas de plantão, escalas de plantão, políticas de chamadas recebidas, workflows, runbooks, dispositivos de rede e SLOs.
 - **Regras de privacidade**, para incidentes, alertas, episódios de incidente e episódios de alerta.
 - **Regras de monitor** numa página de status. Elas já ressincronizam a página sempre que uma regra é salva; executar uma ressincroniza a página na hora.
+- **Regras de grupos de monitores** numa página de status, quando o projeto tem os grupos de monitores ativados. Assim como as regras de monitor, elas ressincronizam a página sempre que uma regra é salva; executar uma ressincroniza a página na hora.
 - **Regras de monitor** num SLO. Elas já ressincronizam o SLO sempre que uma regra é salva; executar uma ressincroniza na hora os monitores do SLO. Veja [Monitores e regras de monitor](/docs/slo/monitor-rules).
 
 As regras que executam uma ação em vez de descrever um recurso (**Regras de plantão**, **Regras de runbook**, **Regras de IA** e **Regras de agrupamento**) não podem ser executadas sobre registros existentes. Executá-las acionaria pessoas, rodaria runbooks, iniciaria correções ou reorganizaria episódios de incidentes que já terminaram.
@@ -70,7 +71,7 @@ Selecione regras na tabela, abra o menu de ações em massa e escolha **Executar
 - **A regra é aplicada da mesma forma que na criação**, inclusive os rótulos e proprietários herdados dos monitores, hosts e serviços de um incidente. Quando o recurso tem um feed de atividade, o feed registra qual regra o alterou.
 - **Regras desabilitadas não são executadas.** Habilite a regra primeiro.
 - **As regras de monitores das páginas de status** adicionam os monitores com que correspondem e removem os que adicionaram antes e com que não correspondem mais. Os monitores adicionados à mão à página nunca são alterados.
-- **Uma única execução abrange até 100.000 recursos.** Num projeto maior, a execução para e avisa; execute a regra de novo para continuar.
+- **Uma única execução abrange até 100.000 recursos.** Num projeto maior, a execução para ali e avisa: escolha **Continuar** na caixa de diálogo para seguir com o restante. As regras executadas pelo menu de ações em massa percorrem o projeto inteiro.
 
 ## Próximos passos
 

@@ -65,6 +65,20 @@ export const WORKSPACE_CONNECTION_COPY: Readonly<
       "Connect your Mattermost server to this project, then choose here which notifications are posted to which channels.",
     ),
   },
+  [WorkspaceType.Matrix]: {
+    name: "Matrix",
+    icon: IconProp.Matrix,
+    logo: ProviderLogo.Matrix,
+    description: translationKey(
+      "Post notifications to your Matrix rooms and act on them from Matrix.",
+    ),
+    settingsPage: PageMap.SETTINGS_MATRIX_INTEGRATION,
+    connectTitle: translationKey("Connect Matrix"),
+    notConnectedTitle: translationKey("Matrix is not connected yet!"),
+    notConnectedDescription: translationKey(
+      "Connect your Matrix homeserver to this project, then choose here which notifications are posted to which rooms.",
+    ),
+  },
 };
 
 export const WORKSPACE_CONNECTIONS_PAGE_COPY: Readonly<{
@@ -74,7 +88,7 @@ export const WORKSPACE_CONNECTIONS_PAGE_COPY: Readonly<{
   notConnected: string;
   setUpNotifications: string;
 }> = {
-  title: "Slack, Microsoft Teams and Mattermost",
+  title: "Slack, Microsoft Teams, Mattermost and Matrix",
   description:
     "Send notifications to the chat tool your team already uses. Connect it once for the whole project and it appears in this menu, where you choose which notifications are posted to which channels.",
   connected: "Connected",

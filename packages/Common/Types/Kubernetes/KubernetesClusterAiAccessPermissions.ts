@@ -1,4 +1,5 @@
-import Permission, { PermissionHelper } from "../Permission";
+import Permission from "../Permission";
+import { PermissionHelper } from "../PermissionHelper";
 
 /*
  * Who may change what OneUptime AI is allowed to do on a Kubernetes cluster.

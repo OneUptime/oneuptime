@@ -193,6 +193,66 @@ describe("which refusals speak for an application", () => {
     expect(isIngestRefusalForRumApp(shared, MOBILE_APP)).toBe(false);
   });
 
+  /*
+   * A Browser key with a Pinned Service Name records only the application of
+   * that name (#20412). The refusal does not say which one the recorder named.
+   */
+  test("another app's recorder refused over a key's Pinned Service Name: it may be any browser app's but that one's, and is nobody's own", () => {
+    const pinnedElsewhere: IngestRefusalFact = fact({
+      pinnedServiceName: "storefront-web",
+      reason: TelemetryIngestRefusalReason.KeyPinnedToAnotherApp,
+      surface: TelemetryIngestSurface.SessionReplay,
+    });
+    const otherApp: RumRefusalApp = {
+      client: "browser",
+      appIdentifier: "checkout-web",
+    };
+
+    expect(isIngestRefusalForRumApp(pinnedElsewhere, otherApp)).toBe(true);
+    expect(isIngestRefusalForRumApp(pinnedElsewhere, BROWSER_APP)).toBe(false);
+    expect(isIngestRefusalForRumApp(pinnedElsewhere, MOBILE_APP)).toBe(false);
+
+    for (const app of [otherApp, BROWSER_APP, MOBILE_APP]) {
+      expect(isIngestRefusalOwnedByRumApp(pinnedElsewhere, app)).toBe(false);
+    }
+
+    // It explains recordings that are missing, not ones that arrive.
+    expect(
+      refusalOf({
+        refusals: [pinnedElsewhere],
+        lastArrivalAt: null,
+        app: otherApp,
+        kind: "sessionReplay",
+      }),
+    ).toEqual({ state: "refused", refusal: pinnedElsewhere });
+    expect(
+      refusalOf({
+        refusals: [pinnedElsewhere],
+        lastArrivalAt: ago(25 * MINUTE),
+        app: otherApp,
+        kind: "sessionReplay",
+      }),
+    ).toBeNull();
+  });
+
+  test("a Pinned Service Name is an app's whatever its case and the spaces around it, as the server compares them", () => {
+    const pinned: IngestRefusalFact = fact({
+      pinnedServiceName: " Storefront-Web ",
+    });
+
+    expect(isIngestRefusalForRumApp(pinned, BROWSER_APP)).toBe(true);
+    expect(isIngestRefusalOwnedByRumApp(pinned, BROWSER_APP)).toBe(true);
+    expect(
+      isIngestRefusalForRumApp(
+        {
+          ...pinned,
+          reason: TelemetryIngestRefusalReason.KeyPinnedToAnotherApp,
+        },
+        BROWSER_APP,
+      ),
+    ).toBe(false);
+  });
+
   test("an unpinned Server key, or one whose type could not be read, speaks for no app: backends send with it too", () => {
     for (const keyType of [TelemetryIngestionKeyType.Server, null]) {
       const unpinned: IngestRefusalFact = fact({ keyType });
@@ -460,6 +520,8 @@ describe("what a refusal says", () => {
       [TelemetryIngestRefusalReason.OriginNotAllowed]: "open-key",
       [TelemetryIngestRefusalReason.BrowserKeyNotAllowedHere]: null,
       [TelemetryIngestRefusalReason.PinnedKeyNotAllowedHere]: null,
+      // The key records one application: another key records this one (#20412).
+      [TelemetryIngestRefusalReason.KeyPinnedToAnotherApp]: "pick-key",
       // Another kind of key is the fix, as for a Browser key (#6457).
       [TelemetryIngestRefusalReason.MobileKeyNotAllowedHere]: null,
       [TelemetryIngestRefusalReason.KeyRequestsPerMinute]: "open-key",
@@ -473,6 +535,40 @@ describe("what a refusal says", () => {
       [TelemetryIngestRefusalReason.QueueBacklogged]: null,
       [TelemetryIngestRefusalReason.QueueFull]: null,
     });
+  });
+
+  test("a key pinned to another application is said with both ways to put it right, in every language of the Dashboard", () => {
+    const pinnedElsewhere: IngestRefusalFact = fact({
+      pinnedServiceName: "storefront-web",
+      reason: TelemetryIngestRefusalReason.KeyPinnedToAnotherApp,
+    });
+
+    expect(getIngestRefusalReasonText(pinnedElsewhere, ENGLISH)).toBe(
+      'The key "Storefront browser key" is pinned to one application, and the recorder named another.',
+    );
+    expect(getIngestRefusalReasonLabel(pinnedElsewhere.reason, ENGLISH)).toBe(
+      "Pinned to another application",
+    );
+    expect(getKeyPageRefusalFixText(pinnedElsewhere.reason, ENGLISH)).toBe(
+      "Give the recorder this key's Pinned Service Name above as its appIdentifier, or send with a key of the application it records.",
+    );
+
+    for (const language of ["da", "de", "fa", "ja", "zh-CN"]) {
+      const translator: Translator = localeTranslator(language);
+      const reason: string = getIngestRefusalReasonText(
+        pinnedElsewhere,
+        translator,
+      );
+      const fix: string = getKeyPageRefusalFixText(
+        pinnedElsewhere.reason,
+        translator,
+      );
+
+      expect(reason).toContain("Storefront browser key");
+      expect(reason).not.toContain("is pinned to one application");
+      expect(fix).toContain("appIdentifier");
+      expect(fix).not.toContain("Give the recorder");
+    }
   });
 
   test("a refusal of the telemetry queue is said as OneUptime catching up, the key's page saying nothing on it needs changing", () => {

@@ -14,6 +14,7 @@ import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
   LINK_STATE_COLORS,
   NetworkLinkState,
+  formatLinkSpeed,
   formatMbps,
   formatUtilization,
   linkStateForEdge,
@@ -29,7 +30,7 @@ import {
 /*
  * Drill-down for one network link: state, discovery protocols, and the
  * operational detail of the interface at each end (name, oper/admin
- * status, utilization, in/out rates, errors). Data is whatever the
+ * status, speed, utilization, in/out rates, errors). Data is whatever the
  * topology endpoint could resolve — ends without a matched interface row
  * show just the advertised port id.
  */
@@ -95,6 +96,17 @@ const EndpointSection: FunctionComponent<EndpointSectionProps> = (
         : translateString("Down")) as string,
     });
   }
+  /*
+   * The speed the port negotiated, before the utilization that is a share
+   * of it: a port at 100 Mbps where 1 Gbps was expected is read here.
+   */
+  const speed: string | undefined = formatLinkSpeed(endpoint?.speedInMbps);
+  if (speed) {
+    rows.push({
+      label: translateString("Speed") || "",
+      value: speed,
+    });
+  }
   if (endpoint?.utilizationPercent !== undefined) {
     rows.push({
       label: translateString("Utilization") || "",
@@ -122,7 +134,7 @@ const EndpointSection: FunctionComponent<EndpointSectionProps> = (
   }
 
   return (
-    <div>
+    <div data-testid="network-topology-link-end">
       <h3 className="text-sm font-semibold text-gray-900">
         {props.deviceName}
       </h3>

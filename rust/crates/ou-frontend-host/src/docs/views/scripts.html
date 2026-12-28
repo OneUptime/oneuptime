@@ -1,0 +1,36 @@
+{#
+    The page script (Static/js/docs.js), at an address that names its
+    content (Utils/DocsStaticAssets.ts, #12600): a browser keeps it a year
+    rather than reading it again in every page.
+#}
+<script>
+    /*
+     * Strings the client-side code needs, injected from the server-side
+     * translations so this page does not need its own i18n bundle.
+     */
+    window.__docsI18n = {
+        typeToSearch: {{ t("ui.searchTypeToSearch")|tojson }},
+        noResults: {{ t("ui.searchNoResults")|tojson }},
+        searching: {{ t("ui.searchSearching")|tojson }},
+        copy: {{ t("ui.copy")|tojson }},
+        copied: {{ t("ui.copied")|tojson }},
+        copyFailed: {{ t("ui.copyFailed")|tojson }},
+        copyCode: {{ t("ui.copyCode")|tojson }},
+        copyPage: {{ t("ui.copyPage")|tojson }},
+        themeLight: {{ t("ui.themeLight")|tojson }},
+        themeDark: {{ t("ui.themeDark")|tojson }},
+        themeSystem: {{ t("ui.themeSystem")|tojson }},
+        toggleWrap: {{ t("ui.toggleWrap")|tojson }},
+        linkCopied: {{ t("ui.linkCopied")|tojson }},
+        zoomImage: {{ t("ui.zoomImage")|tojson }},
+        closePreview: {{ t("ui.closePreview")|tojson }},
+        searchRecent: {{ t("ui.searchRecent")|tojson }},
+        searchClearRecent: {{ t("ui.searchClearRecent")|tojson }},
+        searchQuickStarts: {{ t("ui.searchQuickStarts")|tojson }},
+        searchApiBadge: {{ t("ui.searchApiBadge")|tojson }},
+        docsLabel: {{ t("ui.documentation")|tojson }},
+        apiReferenceLabel: {{ t("ui.apiReference")|tojson }}
+    };
+    window.__docsLang = {{ (lang if lang else "en")|tojson }};
+</script>
+<script src="{{ docs_static("/js/docs.js") }}"></script>

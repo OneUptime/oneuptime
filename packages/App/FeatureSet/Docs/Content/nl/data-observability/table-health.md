@@ -63,7 +63,7 @@ Elke rij heeft `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneuptim
 
 ## Ongebruikte tabellen
 
-Elke engine die leesacties telt, zegt wanneer elke tabel voor het laatst is gelezen: de scans van PostgreSQL, het performance_schema van MySQL, de seeks, scans en lookups van SQL Server, en de querygeschiedenis van Redshift, ClickHouse en Databricks. Een leesactie die in de databasespans van je services is gezien, telt ook mee.
+Elke engine die leesacties telt, zegt wanneer elke tabel voor het laatst is gelezen: de scans van PostgreSQL, het performance_schema van MySQL, de seeks, scans en lookups van SQL Server, en de querygeschiedenis van Redshift, ClickHouse en Databricks. Een leesactie die in de databasespans van je services is gezien, telt ook mee. De steekproeven die Gegevensbeveiliging uit een tabel neemt, tellen niet mee.
 
 **Ongebruikte tabellen** toont de tabellen die 90 dagen door niemand zijn gelezen, de grootste eerst, met wanneer er voor het laatst naar elke tabel is geschreven: een tabel waarnaar nog wordt geschreven maar die nooit wordt gelezen, kost haar schrijfacties en haar opslag. Een teller van 0 bij de eerste verzamelronde van een tabel betekent dat ze niet is gelezen sinds de statistieken van de engine begonnen, dus een ongebruikte tabel wordt vanaf het begin als ongebruikt getoond.
 
@@ -87,7 +87,7 @@ Het tabblad **Eigenaren** van een tabel noemt de mensen en teams waartoe ze beho
 
 Je zou dit niet honderden keren moeten hoeven doen. **Eigenaarsregels** en **Labelregels** gelden voor elke tabel zodra ze voor het eerst verschijnt, gekoppeld op haar labels, of op een reguliere expressie op haar naam, schema of database: alles in `finance` gaat naar het financeteam, en alles met de naam `*_pii` krijgt een label.
 
-Een machtiging beperkt tot `Owned` bereikt alleen de tabellen waarvan de houder of diens teams eigenaar zijn, met hun controles, activiteit en gemelde problemen. Eigenaar zijn van een database maakt je geen eigenaar van de tabellen: gebruik een eigenaarsregel om een hele database aan een team te geven. Het **Overzicht**, **Problemen** en het getal naast **Overzicht** tellen en tonen alleen de tabellen die zo'n machtiging bereikt, zoals **Tabellen** en **Controles** dat doen.
+Een machtiging beperkt tot `Owned` bereikt alleen de tabellen waarvan de houder of diens teams eigenaar zijn, met hun controles, activiteit en gemelde problemen. Eigenaar zijn van een database maakt je geen eigenaar van de tabellen: gebruik een eigenaarsregel om een hele database aan een team te geven. Een machtiging beperkt tot `Owned` of tot labels bereikt de databases met een tabel die ze bereikt: die toont, opent, verzamelt en wijzigt ze en daarvan stopt ze de bewaking, en elke andere antwoordt als een database die het project niet heeft. Als je een database weghaalt of verwijdert, gaan al haar tabellen mee, dus daarvoor is een machtiging nodig die ze allemaal bereikt. Het **Overzicht**, **Problemen** en het getal naast **Overzicht** tellen en tonen alleen de tabellen die zo'n machtiging bereikt, zoals **Tabellen** en **Controles** dat doen.
 
 ## Wanneer een waarschuwing opent
 

@@ -6,6 +6,7 @@ import {
   MIN_INTERACTIVE_IMAGE_WIDTH_PX,
   parseMarkdownImageWidth,
 } from "../../../Utils/Markdown/MarkdownImageSize";
+import { MARKDOWN_VIDEO_ATTR } from "../../../Utils/Markdown/MarkdownVideo";
 import { formatReaderFigure } from "../../../Types/DateLanguage";
 import {
   PluralTemplate,
@@ -48,16 +49,19 @@ import React, {
  */
 
 export const IMAGE_RESIZE_HANDLE_NAME: string = translationKey("Resize image");
+export const VIDEO_RESIZE_HANDLE_NAME: string = translationKey("Resize video");
 export const IMAGE_RESIZE_HANDLE_HINT: string = translationKey(
   "Drag to resize. Double-click to reset.",
 );
 export const IMAGE_RESIZE_TOOLBAR_LABEL: string = translationKey("Image size");
+export const VIDEO_RESIZE_TOOLBAR_LABEL: string = translationKey("Video size");
 export const IMAGE_RESIZE_ORIGINAL_LABEL: string =
   translationKey("Original size");
 export const IMAGE_RESIZE_ORIGINAL_HINT: string = translationKey(
   "Reset to original size",
 );
 export const IMAGE_REMOVE_LABEL: string = translationKey("Remove image");
+export const VIDEO_REMOVE_LABEL: string = translationKey("Remove video");
 export const IMAGE_RESIZE_WIDTH_TEMPLATE: PluralTemplate = {
   one: "{{count}} pixel wide",
   other: "{{count}} pixels wide",
@@ -169,18 +173,41 @@ const isElementRightToLeft: (element: HTMLElement | null) => boolean = (
   return window.getComputedStyle(element).direction === "rtl";
 };
 
+const getNaturalMediaSize: (element: HTMLElement) => {
+  naturalWidth: number;
+  naturalHeight: number;
+} = (element: HTMLElement): { naturalWidth: number; naturalHeight: number } => {
+  if (element instanceof HTMLImageElement) {
+    return {
+      naturalWidth: element.naturalWidth || 0,
+      naturalHeight: element.naturalHeight || 0,
+    };
+  }
+
+  const video: HTMLVideoElement | null = element.querySelector("video");
+
+  if (video) {
+    return {
+      naturalWidth: video.videoWidth || 0,
+      naturalHeight: video.videoHeight || 0,
+    };
+  }
+
+  return { naturalWidth: 0, naturalHeight: 0 };
+};
+
 export interface MarkdownImageResizerProps {
-  image: HTMLImageElement;
+  image: HTMLElement;
   editableRef: React.RefObject<HTMLDivElement>;
   containerRef: React.RefObject<HTMLDivElement>;
   // Ref populated with the portaled size-preset toolbar element so outside-click logic recognises it.
   toolbarRef: React.MutableRefObject<HTMLDivElement | null>;
   onCommitWidth: (
-    image: HTMLImageElement,
+    image: HTMLElement,
     previousWidth: number | null,
     nextWidth: number | null,
   ) => void;
-  onRemove?: ((image: HTMLImageElement) => void) | undefined;
+  onRemove?: ((image: HTMLElement) => void) | undefined;
   onUndo?: (() => boolean) | undefined;
   onRedo?: (() => boolean) | undefined;
   onDeselect: () => void;
@@ -264,18 +291,19 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
     const attrWidth: number | null = parseMarkdownImageWidth(
       image.getAttribute(MARKDOWN_IMAGE_WIDTH_ATTR),
     );
+    const { naturalWidth, naturalHeight } = getNaturalMediaSize(image);
     const width: number =
       imageRect.width > 0
         ? imageRect.width
         : image.offsetWidth > 0
           ? image.offsetWidth
-          : attrWidth ?? image.naturalWidth ?? 0;
+          : attrWidth ?? naturalWidth ?? 0;
     const height: number =
       imageRect.height > 0
         ? imageRect.height
         : image.offsetHeight > 0
           ? image.offsetHeight
-          : image.naturalHeight ?? 0;
+          : naturalHeight ?? 0;
 
     setRect({
       top: imageRect.top - containerRect.top,
@@ -292,7 +320,8 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
   }, [props.image, measure]);
 
   useEffect(() => {
-    const image: HTMLImageElement = props.image;
+    const image: HTMLElement = props.image;
+    const video: HTMLVideoElement | null = image.querySelector("video");
     const editable: HTMLDivElement | null = props.editableRef.current;
 
     const handleLayoutChange: () => void = (): void => {
@@ -300,6 +329,7 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
     };
 
     image.addEventListener("load", handleLayoutChange);
+    video?.addEventListener("loadedmetadata", handleLayoutChange);
     window.addEventListener("resize", handleLayoutChange);
     window.addEventListener("scroll", handleLayoutChange, true);
 
@@ -326,6 +356,7 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
 
     return () => {
       image.removeEventListener("load", handleLayoutChange);
+      video?.removeEventListener("loadedmetadata", handleLayoutChange);
       window.removeEventListener("resize", handleLayoutChange);
       window.removeEventListener("scroll", handleLayoutChange, true);
       observer?.disconnect();
@@ -381,13 +412,13 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
     );
     const previousInlineWidth: string = image.style.width;
     const imageRect: DOMRect = image.getBoundingClientRect();
+    const { naturalWidth, naturalHeight } = getNaturalMediaSize(image);
     const startWidth: number =
       imageRect.width > 0
         ? imageRect.width
         : image.offsetWidth > 0
           ? image.offsetWidth
-          : previousWidth ??
-            (image.naturalWidth > 0 ? image.naturalWidth : 320);
+          : previousWidth ?? (naturalWidth > 0 ? naturalWidth : 320);
     const startHeight: number =
       imageRect.height > 0 ? imageRect.height : image.offsetHeight;
     const maxWidth: number = Math.max(
@@ -466,8 +497,8 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
 
       const liveHeight: number | null = computeLiveHeight({
         width: currentWidth,
-        naturalWidth: image.naturalWidth,
-        naturalHeight: image.naturalHeight,
+        naturalWidth: naturalWidth,
+        naturalHeight: naturalHeight,
         fallbackWidth: startWidth,
         fallbackHeight: startHeight,
       });
@@ -613,10 +644,11 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
       MIN_INTERACTIVE_IMAGE_WIDTH_PX,
       getInnerContentWidth(editableRef.current),
     );
+    const { naturalWidth } = getNaturalMediaSize(image);
     const currentWidth: number =
       rect.width > 0
         ? Math.round(rect.width)
-        : explicitWidth ?? (image.naturalWidth > 0 ? image.naturalWidth : 320);
+        : explicitWidth ?? (naturalWidth > 0 ? naturalWidth : 320);
 
     const result: KeyboardImageResizeResult = computeKeyboardResizedWidth({
       currentWidth: currentWidth,
@@ -665,15 +697,25 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
     1,
     Math.round(liveDimensions?.width ?? (rect.width || explicitWidth || 0)),
   );
+  const isVideo: boolean =
+    props.image.getAttribute(MARKDOWN_VIDEO_ATTR) === "true";
+  const handleNameKey: string = isVideo
+    ? VIDEO_RESIZE_HANDLE_NAME
+    : IMAGE_RESIZE_HANDLE_NAME;
+  const toolbarLabelKey: string = isVideo
+    ? VIDEO_RESIZE_TOOLBAR_LABEL
+    : IMAGE_RESIZE_TOOLBAR_LABEL;
+  const removeLabelKey: string = isVideo
+    ? VIDEO_REMOVE_LABEL
+    : IMAGE_REMOVE_LABEL;
+
   const handleName: string =
-    translator.translateText(IMAGE_RESIZE_HANDLE_NAME) ||
-    IMAGE_RESIZE_HANDLE_NAME;
+    translator.translateText(handleNameKey) || handleNameKey;
   const handleHint: string =
     translator.translateText(IMAGE_RESIZE_HANDLE_HINT) ||
     IMAGE_RESIZE_HANDLE_HINT;
   const toolbarLabel: string =
-    translator.translateText(IMAGE_RESIZE_TOOLBAR_LABEL) ||
-    IMAGE_RESIZE_TOOLBAR_LABEL;
+    translator.translateText(toolbarLabelKey) || toolbarLabelKey;
   const originalLabel: string =
     translator.translateText(IMAGE_RESIZE_ORIGINAL_LABEL) ||
     IMAGE_RESIZE_ORIGINAL_LABEL;
@@ -681,7 +723,7 @@ const MarkdownImageResizer: FunctionComponent<MarkdownImageResizerProps> = (
     translator.translateText(IMAGE_RESIZE_ORIGINAL_HINT) ||
     IMAGE_RESIZE_ORIGINAL_HINT;
   const removeLabel: string =
-    translator.translateText(IMAGE_REMOVE_LABEL) || IMAGE_REMOVE_LABEL;
+    translator.translateText(removeLabelKey) || removeLabelKey;
   const widthAnnouncement: string =
     shownWidthPx > 0
       ? translator.translatePlural(IMAGE_RESIZE_WIDTH_TEMPLATE, shownWidthPx, {

@@ -18,6 +18,12 @@ export interface ComponentProps {
   uptimeLabel?: string | undefined;
   uptimeCaption?: string | undefined;
   badgeText?: string | undefined;
+  /*
+   * Optional in-page anchor (e.g. "#incidents-list" or
+   * "#scheduled-events-list") turning the hero status badge into a keyboard-
+   * accessible jump link that scrolls straight to the active event list.
+   */
+  badgeHref?: string | undefined;
   color?: Color | undefined;
   kind: StatusHeroBannerKind;
 }
@@ -114,10 +120,6 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
   const heroStyle: HeroStyle = {
     "--ou-hero-accent": accentColor,
   };
-  const shouldPulse: boolean =
-    props.kind === StatusHeroBannerKind.Operational ||
-    props.kind === StatusHeroBannerKind.Degraded;
-
   return (
     <div
       id={props.id}
@@ -127,35 +129,45 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
       style={heroStyle}
       className="status-hero-banner relative overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
     >
-      <div className="status-hero-inner relative flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-7 sm:py-6">
+      {/*
+       * Decoration a visual theme can draw on (Bold's sheen, Compact's top
+       * line). The default Modern theme leaves both empty: the status colour
+       * is carried by the emblem alone, on a plain card.
+       */}
+      <span
+        aria-hidden="true"
+        className="status-hero-accent-rail pointer-events-none absolute inset-x-0 top-0 h-[3px]"
+      />
+      <span
+        aria-hidden="true"
+        className="status-hero-mesh pointer-events-none absolute inset-0"
+      />
+      <div className="status-hero-inner relative flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-7 sm:py-7">
         <div className="flex min-w-0 items-center gap-4">
           <div
             aria-hidden="true"
-            className="status-hero-emblem relative flex h-12 w-12 flex-none items-center justify-center rounded-full sm:h-[52px] sm:w-[52px]"
+            className="status-hero-emblem relative flex h-11 w-11 flex-none items-center justify-center rounded-full sm:h-12 sm:w-12"
           >
-            {shouldPulse ? (
-              <span className="status-hero-pulse absolute inset-0 rounded-full" />
-            ) : null}
             <span
-              className={`status-hero-core relative flex h-8 w-8 items-center justify-center rounded-full shadow-sm sm:h-9 sm:w-9 ${inkClassName}`}
+              className={`status-hero-core relative flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 ${inkClassName}`}
               style={{ backgroundColor: accentColor }}
             >
               <Icon
                 icon={getIconForKind(props.kind)}
-                className="h-4 w-4 sm:h-5 sm:w-5"
+                className="h-4 w-4 sm:h-[18px] sm:w-[18px]"
                 thick={ThickProp.Thick}
               />
             </span>
           </div>
 
           <div className="min-w-0 flex-1">
-            <h2 className="status-hero-title min-w-0 break-words text-lg font-semibold tracking-tight text-gray-900 sm:text-[22px] sm:leading-tight">
+            <h2 className="status-hero-title min-w-0 break-words text-lg font-semibold leading-snug tracking-[-0.02em] text-gray-900 sm:text-2xl sm:leading-tight">
               {props.title}
             </h2>
             {props.subtitle ? (
               <p
                 data-testid="status-hero-subtitle"
-                className="status-hero-subtitle mt-1 text-xs font-medium text-gray-600 sm:text-sm"
+                className="status-hero-subtitle mt-0.5 text-[13px] text-gray-500 sm:text-sm"
               >
                 {props.subtitle}
               </p>
@@ -164,31 +176,73 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
         </div>
 
         {props.uptimeLabel ? (
-          <div className="status-hero-stat flex flex-none items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 sm:flex-col sm:items-end sm:justify-center sm:gap-0.5 sm:px-4 sm:py-2.5">
+          <div className="status-hero-stat flex w-full flex-none items-center justify-between gap-3 self-end rounded-xl border border-gray-200 bg-white px-4 py-2.5 sm:w-auto sm:flex-col sm:items-end sm:justify-center sm:gap-0.5 sm:self-auto sm:px-0 sm:py-0">
             {props.uptimeCaption ? (
               <span className="status-hero-stat-label text-xs font-medium text-gray-500">
                 {props.uptimeCaption}
               </span>
             ) : null}
-            <span
-              data-testid="status-hero-uptime"
-              className="status-hero-stat-value text-sm font-semibold tabular-nums text-gray-900 sm:text-base"
-            >
-              {props.uptimeLabel}
+            <span className="inline-flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="status-hero-stat-dot h-2 w-2 flex-none rounded-full"
+                style={{ backgroundColor: accentColor }}
+              />
+              <span
+                data-testid="status-hero-uptime"
+                className="status-hero-stat-value text-base font-semibold tracking-[-0.01em] tabular-nums text-gray-900 sm:text-xl"
+              >
+                {props.uptimeLabel}
+              </span>
             </span>
           </div>
         ) : props.badgeText ? (
-          <div
-            data-testid="status-hero-badge"
-            className="status-hero-badge inline-flex flex-none items-center gap-2 self-start rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold tabular-nums text-gray-900 sm:self-center sm:text-sm"
-          >
-            <span
-              aria-hidden="true"
-              className="status-hero-badge-dot h-2 w-2 flex-none rounded-full"
-              style={{ backgroundColor: accentColor }}
-            />
-            <span>{props.badgeText}</span>
-          </div>
+          props.badgeHref ? (
+            <a
+              href={props.badgeHref}
+              data-testid="status-hero-badge"
+              onClick={(event: React.MouseEvent<HTMLAnchorElement>) => {
+                if (props.badgeHref?.startsWith("#")) {
+                  const targetElement: HTMLElement | null =
+                    document.getElementById(props.badgeHref.slice(1));
+                  if (
+                    targetElement &&
+                    typeof targetElement.scrollIntoView === "function"
+                  ) {
+                    event.preventDefault();
+                    targetElement.scrollIntoView({
+                      behavior: "smooth",
+                      block: "start",
+                    });
+                  }
+                }
+              }}
+              className="status-hero-badge group inline-flex flex-none items-center gap-2 self-end rounded-full border border-gray-200 bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums text-gray-900 transition-colors duration-150 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:self-center sm:text-sm"
+            >
+              <span
+                aria-hidden="true"
+                className="status-hero-badge-dot h-2 w-2 flex-none rounded-full"
+                style={{ backgroundColor: accentColor }}
+              />
+              <span>{props.badgeText}</span>
+              <Icon
+                icon={IconProp.ChevronDown}
+                className="status-hero-badge-chevron h-3.5 w-3.5 flex-none text-gray-500 transition-transform duration-150 group-hover:translate-y-0.5"
+              />
+            </a>
+          ) : (
+            <div
+              data-testid="status-hero-badge"
+              className="status-hero-badge inline-flex flex-none items-center gap-2 self-end rounded-full border border-gray-200 bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums text-gray-900 sm:self-center sm:text-sm"
+            >
+              <span
+                aria-hidden="true"
+                className="status-hero-badge-dot h-2 w-2 flex-none rounded-full"
+                style={{ backgroundColor: accentColor }}
+              />
+              <span>{props.badgeText}</span>
+            </div>
+          )
         ) : null}
       </div>
     </div>

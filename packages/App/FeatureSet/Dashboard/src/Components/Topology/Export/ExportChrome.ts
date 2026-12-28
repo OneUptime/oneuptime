@@ -1,5 +1,8 @@
 import { NetworkTopologyNodeStatus } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
-import { geometryForShape } from "../../NetworkDevice/TopologyNodeShape";
+import {
+  TopologyShapeGeometry,
+  geometryForShape,
+} from "../../NetworkDevice/TopologyNodeShape";
 import {
   LINK_STATE_COLORS,
   NODE_STATUS_COLORS,
@@ -15,7 +18,7 @@ import {
   baselineFor,
   textItem,
 } from "./ExportItems";
-import { shapeItems } from "./ExportShapes";
+import { roleIconItems, shapeItems } from "./ExportShapes";
 import {
   TextMeasure,
   formatCount,
@@ -361,6 +364,12 @@ export function layoutHeader(
  */
 export const LEGEND_SWATCH_WIDTH: number = 14;
 const LEGEND_SHAPE_BASE_RADIUS: number = 3.6;
+/*
+ * A role with an icon is drawn larger, as on the live legend (#12555): the
+ * largest shape that still fits the 14-point swatch and the legend's
+ * 13-point row with its outline.
+ */
+const LEGEND_ICON_SHAPE_BASE_RADIUS: number = 5.4;
 
 function legendSwatch(
   entry: TopologyLegendEntry,
@@ -401,6 +410,26 @@ function legendSwatch(
         radius: 1.5,
         fill: color,
       },
+    ];
+  }
+  if (entry.swatch === "shape" && entry.shape && entry.icon) {
+    const geometry: TopologyShapeGeometry = geometryForShape(
+      entry.shape,
+      LEGEND_ICON_SHAPE_BASE_RADIUS,
+    );
+    return [
+      ...shapeItems(tag, geometry, cx, cy, 1, {
+        fill: undefined,
+        stroke: { color: color, width: 0.8 },
+      }),
+      ...roleIconItems(
+        `${tag}:icon`,
+        entry.icon,
+        cx,
+        cy + geometry.iconOffsetY,
+        geometry.iconSize,
+        color,
+      ),
     ];
   }
   if (entry.swatch === "shape" && entry.shape) {

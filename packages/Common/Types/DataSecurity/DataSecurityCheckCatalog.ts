@@ -91,6 +91,7 @@ export interface DataStoreCheckInput {
   posture: DataStorePostureFacts;
   isPublicByDesign: boolean;
   hasOwner: boolean;
+  // When a service was last seen using the store, when that can be told.
   lastActivityAt?: Date | null | undefined;
   // How many identities can read the store, when access was read.
   readerCount?: number | null | undefined;
@@ -796,11 +797,15 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
       default: { steps: ["Stop sharing the snapshot with outside accounts."] },
     },
     evaluate: (input: DataStoreCheckInput): DataSecurityCheckResult => {
-      const shared: ReadonlyArray<string> =
-        input.posture.snapshotSharedWith || [];
+      const shared: ReadonlyArray<string> | null | undefined =
+        input.posture.snapshotSharedWith;
 
-      if (input.posture.snapshotSharedWith === undefined) {
+      if (shared === undefined) {
         return NOT_APPLICABLE;
+      }
+
+      if (shared === null) {
+        return UNKNOWN;
       }
 
       return shared.length > 0
@@ -832,11 +837,16 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
       },
     },
     evaluate: (input: DataStoreCheckInput): DataSecurityCheckResult => {
-      if (input.posture.sharedWithExternal === undefined) {
+      const shared: ReadonlyArray<string> | null | undefined =
+        input.posture.sharedWithExternal;
+
+      if (shared === undefined) {
         return NOT_APPLICABLE;
       }
 
-      const shared: ReadonlyArray<string> = input.posture.sharedWithExternal;
+      if (shared === null) {
+        return UNKNOWN;
+      }
 
       return shared.length > 0
         ? fail(`Shared with ${shared.slice(0, 5).join(", ")}.`)
@@ -1541,7 +1551,7 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
     group: G.Hygiene,
     title: "Sensitive data nobody has used in 90 days",
     description:
-      "The store holds sensitive data and has had no reads or writes for 90 days.",
+      "The store holds sensitive data, and no service has been seen using it for 90 days.",
     whyItMatters:
       "Data you no longer use is pure risk; GDPR's storage limitation principle says to delete it.",
     severityBySensitivity: severities(S.Medium, S.Low, null, null),
@@ -1564,7 +1574,9 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
         (now.getTime() - input.lastActivityAt.getTime()) / 86_400_000,
       );
 
-      return idleDays >= 90 ? fail(`No activity for ${idleDays} days.`) : PASS;
+      return idleDays >= 90
+        ? fail(`No service was seen using it for ${idleDays} days.`)
+        : PASS;
     },
   },
   {

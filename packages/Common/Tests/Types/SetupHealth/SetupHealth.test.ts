@@ -32,18 +32,24 @@ import {
   SETUP_HEALTH_RECORD_KINDS_WITH_A_PAGE,
   SETUP_HEALTH_RESPONDER_REASON_ORDER,
   SETUP_HEALTH_WORDS,
+  SetupHealthCertificateEndingReason,
   SetupHealthCertificateReason,
   SetupHealthCheck,
+  SetupHealthCollectorResourceFact,
+  SetupHealthConditionWithoutQuery,
+  SetupHealthDashboardDomainFact,
   SetupHealthDismissal,
   SetupHealthDomainFact,
   SetupHealthEventKind,
   SetupHealthFacts,
   SetupHealthFinding,
   SetupHealthFix,
+  SetupHealthFormDomainFact,
   SetupHealthIngestionKeyFact,
   SetupHealthLevel,
   SetupHealthMonitorFact,
   SetupHealthMonitorReason,
+  SetupHealthMonitorWatch,
   SetupHealthOwnerSubject,
   SetupHealthReadable,
   SetupHealthRecord,
@@ -53,11 +59,13 @@ import {
   applySetupHealthDismissals,
   compareSetupHealthFindings,
   doesSetupHealthFindingConcernRecord,
+  doesSetupHealthWatchCover,
   findSetupHealthDismissal,
   formatEnglishTime,
   formatEnglishUsd,
   getChainFindings,
   getDomainCertificateReason,
+  getResourceNotWatchedFindings,
   getSetupHealthCounts,
   getSetupHealthDismissalId,
   getSetupHealthFactsForReader,
@@ -444,6 +452,46 @@ describe("the monitors' chains, as findings", () => {
     );
   });
 
+  // Their grouping rule notifies on the episode instead of each alert (#18921).
+  test("a monitor whose alerts are left to an episode that pages nobody is worth fixing in the grouping rules, beside its other alerts", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        policies: [{ id: PRIMARY, name: "Primary" }],
+        policyIdsRunByRules: [PRIMARY],
+        chains: [
+          chain({
+            breaks: [
+              brk({
+                kind: WhoIsToldBreakKind.EpisodePagesNobody,
+                recordKind: OnCallTestPageRecordKind.Alert,
+              }),
+              brk({
+                kind: WhoIsToldBreakKind.NobodyPaged,
+                recordKind: OnCallTestPageRecordKind.Alert,
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    const ofEpisode: SetupHealthFinding | undefined = findings.find(
+      (finding: SetupHealthFinding): boolean => {
+        return finding.fix === SetupHealthFix.AlertGroupingRules;
+      },
+    );
+
+    expect(findings).toHaveLength(2);
+    expect(ofEpisode).toMatchObject({
+      check: SetupHealthCheck.MonitorPagesNobody,
+      level: SetupHealthLevel.WorthFixing,
+      record: { kind: SetupHealthRecordKind.Monitor, id: CHECKOUT },
+      fixRecordId: "",
+    });
+    expect(ofEpisode!.sentence).toBe(
+      "Nobody is paged for the alerts of Checkout API once they are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+    );
+  });
+
   test("a policy with no escalation rules is the policy's finding, said once with every monitor that runs it", () => {
     const noLevels: WhoIsToldBreak = brk({
       kind: WhoIsToldBreakKind.PolicyHasNoLevels,
@@ -535,12 +583,18 @@ describe("the monitors' chains, as findings", () => {
     [
       WhoIsToldPersonProblem.NoRuleNoFallback,
       SetupHealthResponderReason.NoRuleNoFallback,
-      "Ana Lopez has no on-call rule for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",
+      "Ana Lopez has no on-call rule that works for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",
     ],
     [
       WhoIsToldPersonProblem.OptedOut,
       SetupHealthResponderReason.OptedOut,
       "Ana Lopez opted out of some pages an on-call policy sends them.",
+    ],
+    // Paged only where their last pages were not delivered (#13085, #13086), as Readiness says it (#12946).
+    [
+      WhoIsToldPersonProblem.PagesNotDelivered,
+      SetupHealthResponderReason.PagesNotDelivered,
+      "The last pages sent to Ana Lopez were not delivered, so pages don't reach them.",
     ],
   ])(
     "a person a policy can't page (%s) is the person's finding, on Readiness",
@@ -961,6 +1015,16 @@ describe("responders, from Readiness", () => {
     [
       SetupHealthResponderReason.NoVerifiedMethod,
       "Ben Ito has no verified notification method, so pages don't reach them.",
+    ],
+    // Their methods are verified, and every channel of them is off (#18293).
+    [
+      SetupHealthResponderReason.ChannelsOff,
+      "Ben Ito can be reached only by channels that are switched off, so pages don't reach them.",
+    ],
+    // Their methods are verified, and the last pages sent to them were not delivered (#12946).
+    [
+      SetupHealthResponderReason.PagesNotDelivered,
+      "The last pages sent to Ben Ito were not delivered, so pages don't reach them.",
     ],
   ])(
     "somebody nothing reaches (%s), on any policy, can't be paged",
@@ -1506,6 +1570,39 @@ describe("the balance on OneUptime Cloud", () => {
     ).toBe(false);
   });
 
+  test("a page that goes out only through the episode a grouping rule opens is paid from the balance too (#12124)", () => {
+    // The incident pages nobody itself: its episode pages Ana, by SMS.
+    const item: WhoIsToldCriteria = criteriaPaging({
+      policyId: PRIMARY,
+      personChannels: [OnCallPageChannel.SMS],
+    });
+    const event: WhoIsToldEvent = item.events[0]!;
+
+    event.groupingRule = {
+      id: "68120000-1111-4000-8000-0000000000b8",
+      name: "Checkout outages",
+      kind: OnCallTestPageRecordKind.Incident,
+      episodePolicies: [],
+      episode: { rules: [], policies: event.policies },
+    };
+    event.policies = [];
+
+    const paging: SetupHealthFacts = facts({
+      chains: [chain({ criteria: [item] })],
+      channels: channels(),
+      balance: {
+        balanceInUSDCents: 420,
+        isAutoRechargeOn: false,
+        lowBalanceInUSDCents: 1000,
+      },
+    });
+
+    expect(usesPaidMessages(paging)).toBe(true);
+    expect(
+      only(getSetupHealthFindings(paging), SetupHealthCheck.LowBalance),
+    ).toHaveLength(1);
+  });
+
   test("a low balance nothing pays from is no finding", () => {
     expect(
       only(
@@ -1597,6 +1694,37 @@ describe("monitors that are not checked, or off for long", () => {
         SetupHealthCheck.MonitorNotChecked,
       ),
     ).toEqual([]);
+  });
+
+  test("a condition whose query is gone is worth fixing, on the monitor's Criteria", () => {
+    const conditionWithoutQuery: SetupHealthConditionWithoutQuery = {
+      criteria: "High error rate",
+      name: "b",
+      judgedBy: "a",
+    };
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        monitors: [
+          monitorFact({ conditionWithoutQuery }),
+          monitorFact({
+            id: BILLING,
+            conditionWithoutQuery,
+            isTurnedOff: true,
+          }),
+        ],
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      check: SetupHealthCheck.MonitorConditionWithoutQuery,
+      level: SetupHealthLevel.WorthFixing,
+      fix: SetupHealthFix.MonitorCriteria,
+      fixRecordId: CHECKOUT,
+    });
+    expect(findings[0]!.sentence).toBe(
+      'Checkout API has no query or formula "b", which its criteria "High error rate" compares. It is judged by "a" instead.',
+    );
   });
 
   test("a monitor off and unchanged for more than 30 days is a suggestion, on its overview", () => {
@@ -1862,6 +1990,175 @@ describe("a custom domain's certificate", () => {
       expect(findingsFor(verified(overrides))).toEqual([]);
     },
   );
+
+  /*
+   * #12972: a certificate its owner uploaded, by when it expires - worth
+   * fixing from 30 days before, with the day it does, in the reader's way.
+   */
+  test("an uploaded certificate that expires in 20 days is worth fixing, with the day it does", () => {
+    const expiresAt: string = daysAgo(-20);
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        isCustomCertificate: true,
+        uploadedCertificateExpiresAt: expiresAt,
+        certificate: null,
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      check: SetupHealthCheck.StatusPageDomainCertificateFailed,
+      level: SetupHealthLevel.WorthFixing,
+      reason: SetupHealthCertificateReason.UploadedExpiring,
+      fix: SetupHealthFix.StatusPageDomains,
+      fixRecordId: STATUS_PAGE,
+      startsAt: expiresAt,
+    });
+    expect(findings[0]!.sentence).toBe(
+      `The SSL certificate uploaded for status.acme.com expires on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate before then, or status page Acme Status stops opening over HTTPS on it.`,
+    );
+  });
+
+  test("an uploaded certificate that has expired says so, and to upload a renewed one", () => {
+    const expiresAt: string = daysAgo(1);
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        isCustomCertificate: true,
+        uploadedCertificateExpiresAt: expiresAt,
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.reason).toBe(
+      SetupHealthCertificateReason.UploadedExpired,
+    );
+    expect(findings[0]!.sentence).toBe(
+      `status.acme.com doesn't open status page Acme Status over HTTPS: the SSL certificate uploaded for it expired on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate.`,
+    );
+  });
+
+  test.each([
+    ["with 40 days left", daysAgo(-40)],
+    ["whose expiry could not be read", null],
+    ["from before its expiry was kept", undefined],
+  ])(
+    "an uploaded certificate %s is no finding",
+    (_name: string, expiresAt: string | null | undefined) => {
+      expect(
+        findingsFor(
+          verified({
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiresAt,
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  test("an unverified domain's uploaded certificate is no finding: the CNAME record comes first", () => {
+    expect(
+      findingsFor(
+        verified({
+          isCnameVerified: false,
+          isCustomCertificate: true,
+          uploadedCertificateExpiresAt: daysAgo(-3),
+        }),
+      ).map((finding: SetupHealthFinding): SetupHealthCheck => {
+        return finding.check;
+      }),
+    ).toEqual([SetupHealthCheck.StatusPageDomainNotVerified]);
+  });
+
+  /*
+   * #12983: what the daily run found about to stop a free certificate
+   * working, and emailed the project's owners of - at the top of the page,
+   * with the day it stops working, in the reader's way.
+   */
+  test("a domain whose CNAME record was removed, 20 days before its certificate expires, is at the top, with the day", () => {
+    const stopsWorkingAt: string = daysAgo(-20);
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        certificate: { expiresAt: stopsWorkingAt, hasOrderFailed: true },
+        certificateNotice: {
+          reason: SetupHealthCertificateEndingReason.CnameRemoved,
+          why: "We could not renew the certificate of status.acme.com because its CNAME record could not be verified.",
+          stopsWorkingAt: stopsWorkingAt,
+        },
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      check: SetupHealthCheck.StatusPageDomainCertificateEnding,
+      level: SetupHealthLevel.WorthFixing,
+      reason: SetupHealthCertificateEndingReason.CnameRemoved,
+      fix: SetupHealthFix.StatusPageDomains,
+      fixRecordId: STATUS_PAGE,
+      startsAt: stopsWorkingAt,
+    });
+    expect(findings[0]!.sentence).toBe(
+      `status.acme.com no longer points to OneUptime, so its SSL certificate can't be renewed. Point its CNAME record back to OneUptime before ${formatEnglishTime(stopsWorkingAt)}, when status page Acme Status stops opening over HTTPS on it.`,
+    );
+    expect(SETUP_HEALTH_CHECK_ORDER[0]).toBe(
+      SetupHealthCheck.StatusPageDomainCertificateEnding,
+    );
+  });
+
+  test("a renewal failing for a day says Let's Encrypt's reason", () => {
+    const stopsWorkingAt: string = daysAgo(-10);
+    const why: string =
+      "Let's Encrypt refused the certificate for status.acme.com: CAA record for acme.com prevents issuance.";
+
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        certificate: { expiresAt: stopsWorkingAt, hasOrderFailed: true },
+        certificateNotice: {
+          reason: SetupHealthCertificateEndingReason.RenewalFailing,
+          why: why,
+          stopsWorkingAt: stopsWorkingAt,
+        },
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.sentence).toBe(
+      `The SSL certificate of status.acme.com has failed to renew for more than a day: ${why} Status page Acme Status stops opening over HTTPS on it on ${formatEnglishTime(stopsWorkingAt)}.`,
+    );
+  });
+
+  test("a certificate renewed since, one past its date, or an uploaded one is no such finding", () => {
+    const stopsWorkingAt: string = daysAgo(-10);
+    const notice: SetupHealthDomainFact["certificateNotice"] = {
+      reason: SetupHealthCertificateEndingReason.CnameRemoved,
+      why: "We could not renew the certificate of status.acme.com.",
+      stopsWorkingAt: stopsWorkingAt,
+    };
+
+    for (const domain of [
+      verified({
+        certificate: { expiresAt: daysAgo(-89), hasOrderFailed: false },
+        certificateNotice: notice,
+      }),
+      verified({
+        certificate: { expiresAt: daysAgo(1), hasOrderFailed: true },
+        certificateNotice: { ...notice, stopsWorkingAt: daysAgo(1) },
+      }),
+      verified({
+        isCustomCertificate: true,
+        uploadedCertificateExpiresAt: daysAgo(-90),
+        certificate: null,
+        certificateNotice: notice,
+      }),
+    ]) {
+      expect(
+        findingsFor(domain).filter((finding: SetupHealthFinding): boolean => {
+          return (
+            finding.check === SetupHealthCheck.StatusPageDomainCertificateEnding
+          );
+        }),
+      ).toEqual([]);
+    }
+  });
 
   test("a domain an hour and more after it was added, or with no date, is past the grace", () => {
     expect(
@@ -2604,6 +2901,7 @@ describe("owners no Created email reaches", () => {
   const DAN: string = "68120000-0000-4000-8000-0000000000c4";
   const OWNER_RULE: string = "68120000-0000-4000-8000-0000000000f7";
   const DEVICE: string = "68120000-0000-4000-8000-0000000000f8";
+  const GROUPING_RULE: string = "68120000-0000-4000-8000-0000000000fa";
 
   function owner(
     data: Partial<WhoIsToldOwnerNotReached> & {
@@ -2630,6 +2928,8 @@ describe("owners no Created email reaches", () => {
     notReached: Array<WhoIsToldOwnerNotReached>;
     isPrivate?: boolean;
     declares?: Array<WhoIsToldOwnerNotReached>;
+    // Of the episode a grouping rule opens for it (#20122).
+    episode?: Array<WhoIsToldOwnerNotReached>;
   }): WhoIsToldEvent {
     const made: WhoIsToldEvent = {
       kind: data.kind || OnCallTestPageRecordKind.Incident,
@@ -2657,6 +2957,25 @@ describe("owners no Created email reaches", () => {
         rule: { id: "68120000-0000-4000-8000-0000000000f9", name: "Declare" },
         waitInMinutes: 0,
         incident: event({ notReached: data.declares }),
+      };
+    }
+
+    if (data.episode) {
+      made.groupingRule = {
+        id: GROUPING_RULE,
+        name: "Checkout outages",
+        kind: made.kind,
+        episodePolicies: [],
+        episode: {
+          rules: [],
+          policies: [],
+          owners: {
+            source: WhoIsToldOwnersSource.ProjectOwners,
+            userNames: [],
+            teamNames: [],
+            notReached: data.episode,
+          },
+        },
       };
     }
 
@@ -2963,6 +3282,85 @@ describe("owners no Created email reaches", () => {
     ]);
   });
 
+  test("an episode's owner: about the grouping rule that names them, or the owner rule for episodes that adds them, each opened on its own page", () => {
+    const inGroupingRule: WhoIsToldOwnerNotReached = owner({
+      problem: WhoIsToldOwnerProblem.NotInProject,
+      addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
+      rule: { id: GROUPING_RULE, name: "Checkout outages" },
+    });
+    const byEpisodeOwnerRule: WhoIsToldOwnerNotReached = owner({
+      id: ELSEWHERE,
+      problem: WhoIsToldOwnerProblem.TeamOfAnotherProject,
+      addedBy: WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+      rule: { id: OWNER_RULE, name: "Episode routes" },
+    });
+
+    const findings: Array<SetupHealthFinding> = ownerFindings([
+      ownersChain({
+        events: [
+          event({
+            notReached: [],
+            episode: [inGroupingRule, byEpisodeOwnerRule],
+          }),
+        ],
+      }),
+      ownersChain({
+        monitorId: BILLING,
+        monitorName: "Billing API",
+        events: [
+          event({
+            kind: OnCallTestPageRecordKind.Alert,
+            notReached: [],
+            episode: [inGroupingRule, byEpisodeOwnerRule],
+          }),
+          event({ notReached: [], episode: [inGroupingRule] }),
+        ],
+      }),
+    ]);
+
+    const about: (
+      kind: SetupHealthRecordKind,
+    ) => SetupHealthFinding | undefined = (
+      kind: SetupHealthRecordKind,
+    ): SetupHealthFinding | undefined => {
+      return findings.find((finding: SetupHealthFinding): boolean => {
+        return finding.record.kind === kind;
+      });
+    };
+
+    expect(findings).toHaveLength(4);
+    expect(about(SetupHealthRecordKind.IncidentGroupingRule)).toMatchObject({
+      level: SetupHealthLevel.WorthFixing,
+      subject: SetupHealthOwnerSubject.GroupingRuleNotInProject,
+      record: { id: GROUPING_RULE, name: "Checkout outages" },
+      related: [
+        { kind: SetupHealthRecordKind.Monitor, id: CHECKOUT },
+        { kind: SetupHealthRecordKind.Monitor, id: BILLING },
+      ],
+      fix: SetupHealthFix.IncidentGroupingRules,
+      fixRecordId: "",
+      sentence:
+        "Grouping rule Checkout outages names someone who isn't a member of this project as an episode owner, so they aren't emailed.",
+    });
+    expect(about(SetupHealthRecordKind.AlertGroupingRule)).toMatchObject({
+      subject: SetupHealthOwnerSubject.GroupingRuleNotInProject,
+      related: [{ kind: SetupHealthRecordKind.Monitor, id: BILLING }],
+      fix: SetupHealthFix.AlertGroupingRules,
+    });
+    expect(about(SetupHealthRecordKind.IncidentEpisodeOwnerRule)).toMatchObject(
+      {
+        subject: SetupHealthOwnerSubject.EpisodeOwnerRuleTeamOfAnotherProject,
+        record: { id: OWNER_RULE, name: "Episode routes" },
+        fix: SetupHealthFix.IncidentEpisodeOwnerRules,
+        sentence:
+          "Episode owner rule Episode routes adds a team of another project as an owner, so nobody is emailed through it.",
+      },
+    );
+    expect(about(SetupHealthRecordKind.AlertEpisodeOwnerRule)).toMatchObject({
+      fix: SetupHealthFix.AlertEpisodeOwnerRules,
+    });
+  });
+
   test("an owner the card links no page for is not listed: a device's with no device, a rule's with no rule", () => {
     expect(
       ownerFindings([
@@ -2977,6 +3375,12 @@ describe("owners no Created email reaches", () => {
                 owner({
                   problem: WhoIsToldOwnerProblem.NotInProject,
                   addedBy: WhoIsToldOwnerAddedBy.OwnerRule,
+                }),
+              ],
+              episode: [
+                owner({
+                  problem: WhoIsToldOwnerProblem.NotInProject,
+                  addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
                 }),
               ],
             }),
@@ -3077,7 +3481,19 @@ describe("owners no Created email reaches", () => {
     });
   });
 
-  test("a team, an owner rule: each shown only to whoever may read it", () => {
+  test("a team, an owner rule, a grouping rule: each shown only to whoever may read it", () => {
+    const episodeOwners: Array<WhoIsToldOwnerNotReached> = [
+      owner({
+        problem: WhoIsToldOwnerProblem.NotInProject,
+        addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
+        rule: { id: GROUPING_RULE, name: "Checkout outages" },
+      }),
+      owner({
+        problem: WhoIsToldOwnerProblem.NotInProject,
+        addedBy: WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+        rule: { id: OWNER_RULE, name: "Episode routes" },
+      }),
+    ];
     const findings: Array<SetupHealthFinding> = ownerFindings([
       ownersChain({
         events: [
@@ -3093,6 +3509,7 @@ describe("owners no Created email reaches", () => {
                 rule: { id: OWNER_RULE, name: "Checkout routes" },
               }),
             ],
+            episode: episodeOwners,
           }),
           event({
             kind: OnCallTestPageRecordKind.Alert,
@@ -3103,6 +3520,7 @@ describe("owners no Created email reaches", () => {
                 rule: { id: OWNER_RULE, name: "Alert routes" },
               }),
             ],
+            episode: episodeOwners,
           }),
         ],
       }),
@@ -3134,6 +3552,18 @@ describe("owners no Created email reaches", () => {
     expect(seen({ alertOwnerRuleIds: new Set<string>([OWNER_RULE]) })).toEqual([
       SetupHealthRecordKind.AlertOwnerRule,
     ]);
+    expect(
+      seen({ incidentGroupingRuleIds: new Set<string>([GROUPING_RULE]) }),
+    ).toEqual([SetupHealthRecordKind.IncidentGroupingRule]);
+    expect(
+      seen({ alertGroupingRuleIds: new Set<string>([GROUPING_RULE]) }),
+    ).toEqual([SetupHealthRecordKind.AlertGroupingRule]);
+    expect(
+      seen({ incidentEpisodeOwnerRuleIds: new Set<string>([OWNER_RULE]) }),
+    ).toEqual([SetupHealthRecordKind.IncidentEpisodeOwnerRule]);
+    expect(
+      seen({ alertEpisodeOwnerRuleIds: new Set<string>([OWNER_RULE]) }),
+    ).toEqual([SetupHealthRecordKind.AlertEpisodeOwnerRule]);
   });
 
   test("they are worth fixing, listed after a monitor's own breaks", () => {
@@ -3187,9 +3617,28 @@ describe("owners no Created email reaches", () => {
         rule: { id: OWNER_RULE, name: "Checkout routes" },
       }),
     ];
+    const ofItsEpisode: Array<WhoIsToldOwnerNotReached> = [
+      WhoIsToldOwnerAddedBy.GroupingRule,
+      WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+    ].flatMap(
+      (addedBy: WhoIsToldOwnerAddedBy): Array<WhoIsToldOwnerNotReached> => {
+        return [
+          WhoIsToldOwnerProblem.NotInProject,
+          WhoIsToldOwnerProblem.TeamOfAnotherProject,
+        ].map((problem: WhoIsToldOwnerProblem): WhoIsToldOwnerNotReached => {
+          return owner({
+            problem: problem,
+            addedBy: addedBy,
+            rule: { id: GROUPING_RULE, name: "Checkout outages" },
+          });
+        });
+      },
+    );
 
     const findings: Array<SetupHealthFinding> = ownerFindings([
-      ownersChain({ events: [event({ notReached: subjects })] }),
+      ownersChain({
+        events: [event({ notReached: subjects, episode: ofItsEpisode })],
+      }),
     ]);
 
     expect(
@@ -3645,6 +4094,13 @@ describe("fleet health findings (#11670)", () => {
               lastError: "401 Unauthorized",
             },
             {
+              kind: SetupHealthRecordKind.SecurityEventDestination,
+              id: "11670000-0000-4000-8000-000000000009",
+              name: "Splunk",
+              isEnabled: true,
+              lastError: "Splunk refused 1 event",
+            },
+            {
               kind: SetupHealthRecordKind.DataBiConnection,
               id: DATA_ID,
               name: "Snowflake",
@@ -3678,6 +4134,7 @@ describe("fleet health findings (#11670)", () => {
     expect(checks).toContain(SetupHealthCheck.DockerHostDisconnected);
     expect(checks).toContain(SetupHealthCheck.CloudConnectionFailed);
     expect(checks).toContain(SetupHealthCheck.SecurityEventConnectionFailed);
+    expect(checks).toContain(SetupHealthCheck.SecurityEventDestinationFailed);
     expect(checks).toContain(SetupHealthCheck.DataConnectionFailed);
     expect(
       findings.filter((f: SetupHealthFinding): boolean => {
@@ -3767,5 +4224,1143 @@ describe("fleet health findings (#11670)", () => {
         },
       ),
     ).toEqual([SetupHealthRecordKind.Probe, SetupHealthRecordKind.Host]);
+  });
+});
+
+/*
+ * WHAT NO MONITOR ALERTS ON (#12553): each host, Kubernetes cluster and
+ * Docker host that reports to OneUptime while no monitor that is on
+ * watches it - by the id its step is bound to, by its value, or as one of
+ * a fleet monitor's kind - is a suggestion of its own, about it, fixed on
+ * its Recommendations page.
+ */
+describe("what no monitor alerts on (#12553)", () => {
+  const WEB: string = "12553000-0000-4000-8000-000000000001";
+  const API_HOST: string = "12553000-0000-4000-8000-000000000002";
+  const CLUSTER: string = "12553000-0000-4000-8000-000000000003";
+  const DOCKER: string = "12553000-0000-4000-8000-000000000004";
+  const HOST_MONITOR: string = "12553000-0000-4000-8000-0000000000a1";
+
+  const WEB_HOST: SetupHealthCollectorResourceFact = {
+    id: WEB,
+    kind: SetupHealthRecordKind.Host,
+    name: "web-01",
+    identifier: "web-01",
+    isDisconnected: false,
+  };
+  const API: SetupHealthCollectorResourceFact = {
+    id: API_HOST,
+    kind: SetupHealthRecordKind.Host,
+    name: "api-01",
+    identifier: "api-01",
+    isDisconnected: false,
+  };
+  // A cluster's name is its own; its monitors name it by its identifier.
+  const PRODUCTION: SetupHealthCollectorResourceFact = {
+    id: CLUSTER,
+    kind: SetupHealthRecordKind.KubernetesCluster,
+    name: "Production",
+    identifier: "prod-eks",
+    isDisconnected: false,
+  };
+  const DOCKER_HOST: SetupHealthCollectorResourceFact = {
+    id: DOCKER,
+    kind: SetupHealthRecordKind.DockerHost,
+    name: "docker-01",
+    identifier: "docker-01",
+    isDisconnected: false,
+  };
+
+  function fleetOf(
+    resources: Array<SetupHealthCollectorResourceFact>,
+  ): SetupHealthFacts["fleet"] {
+    return {
+      serverVersion: null,
+      probes: [],
+      runners: [],
+      resources: resources,
+      connections: [],
+    };
+  }
+
+  function watch(
+    kind: SetupHealthMonitorWatch["kind"],
+    resourceId: string = "",
+    identifier: string = "",
+  ): SetupHealthMonitorWatch {
+    return { kind, resourceId, identifier };
+  }
+
+  function watching(
+    watches: Array<SetupHealthMonitorWatch>,
+    overrides: Partial<SetupHealthMonitorFact> = {},
+  ): SetupHealthMonitorFact {
+    return monitorFact({
+      id: HOST_MONITOR,
+      name: "Host CPU",
+      isCheckedByProbes: false,
+      isTelemetryMonitor: true,
+      watches: watches,
+      ...overrides,
+    });
+  }
+
+  // The ids of the resources said to be unwatched, in the order listed.
+  function unwatched(projectFacts: SetupHealthFacts): Array<string> {
+    return getResourceNotWatchedFindings(projectFacts).map(
+      (finding: SetupHealthFinding): string => {
+        return finding.record.id;
+      },
+    );
+  }
+
+  const NOT_WATCHED_CHECKS: Array<SetupHealthCheck> = [
+    SetupHealthCheck.HostNotWatched,
+    SetupHealthCheck.KubernetesClusterNotWatched,
+    SetupHealthCheck.DockerHostNotWatched,
+  ];
+
+  test("a host, a cluster and a Docker host nothing watches: a suggestion each, about it, fixed on its Recommendations page", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({ fleet: fleetOf([WEB_HOST, PRODUCTION, DOCKER_HOST]) }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding) => {
+        return {
+          check: finding.check,
+          level: finding.level,
+          record: finding.record,
+          fix: finding.fix,
+          fixRecordId: finding.fixRecordId,
+          sentence: finding.sentence,
+        };
+      }),
+    ).toEqual([
+      {
+        check: SetupHealthCheck.HostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        record: { kind: SetupHealthRecordKind.Host, id: WEB, name: "web-01" },
+        fix: SetupHealthFix.HostRecommendations,
+        fixRecordId: WEB,
+        sentence:
+          "Host web-01 reports to OneUptime, but no monitor alerts on it.",
+      },
+      {
+        check: SetupHealthCheck.KubernetesClusterNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        record: {
+          kind: SetupHealthRecordKind.KubernetesCluster,
+          id: CLUSTER,
+          name: "Production",
+        },
+        fix: SetupHealthFix.KubernetesClusterRecommendations,
+        fixRecordId: CLUSTER,
+        sentence:
+          "Kubernetes cluster Production reports to OneUptime, but no monitor alerts on it.",
+      },
+      {
+        check: SetupHealthCheck.DockerHostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        record: {
+          kind: SetupHealthRecordKind.DockerHost,
+          id: DOCKER,
+          name: "docker-01",
+        },
+        fix: SetupHealthFix.DockerHostRecommendations,
+        fixRecordId: DOCKER,
+        sentence:
+          "Docker host docker-01 reports to OneUptime, but no monitor alerts on it.",
+      },
+    ]);
+
+    // A suggestion: Home's "Needs attention" never counts it.
+    expect(getSetupHealthCounts(findings)).toEqual({
+      pagesWillNotArrive: 0,
+      worthFixing: 0,
+      suggestion: 3,
+      needsALook: 0,
+    });
+    expect(SETUP_HEALTH_LEVELS_ON_HOME).not.toContain(
+      SetupHealthLevel.Suggestion,
+    );
+
+    // Each its own finding, its name the value the words set in.
+    expect(
+      new Set(
+        findings.map((finding: SetupHealthFinding): string => {
+          return finding.key;
+        }),
+      ).size,
+    ).toBe(3);
+    expect(findings[0]!.values).toEqual({ host: "web-01" });
+    expect(findings[1]!.values).toEqual({ cluster: "Production" });
+    expect(findings[2]!.values).toEqual({ host: "docker-01" });
+  });
+
+  test("a monitor watches the host its step is bound to, or the one its value names, case and spaces aside", () => {
+    const withWatches: (
+      watches: Array<SetupHealthMonitorWatch>,
+    ) => SetupHealthFacts = (
+      watches: Array<SetupHealthMonitorWatch>,
+    ): SetupHealthFacts => {
+      return facts({
+        fleet: fleetOf([WEB_HOST, API]),
+        monitors: [watching(watches)],
+      });
+    };
+
+    expect(
+      unwatched(withWatches([watch(SetupHealthRecordKind.Host, WEB)])),
+    ).toEqual([API_HOST]);
+    expect(
+      unwatched(
+        withWatches([watch(SetupHealthRecordKind.Host, "", "  WEB-01 ")]),
+      ),
+    ).toEqual([API_HOST]);
+    // Two steps, a host each: both are watched.
+    expect(
+      unwatched(
+        withWatches([
+          watch(SetupHealthRecordKind.Host, WEB),
+          watch(SetupHealthRecordKind.Host, "", "api-01"),
+        ]),
+      ),
+    ).toEqual([]);
+    // A value that names no host of the project watches none.
+    expect(
+      unwatched(withWatches([watch(SetupHealthRecordKind.Host, "", "web-02")])),
+    ).toEqual([WEB, API_HOST]);
+    // A cluster is named by its identifier, never by its name.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([PRODUCTION]),
+          monitors: [
+            watching([
+              watch(SetupHealthRecordKind.KubernetesCluster, "", "Production"),
+            ]),
+          ],
+        }),
+      ),
+    ).toEqual([CLUSTER]);
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([PRODUCTION]),
+          monitors: [
+            watching([
+              watch(SetupHealthRecordKind.KubernetesCluster, "", "prod-eks"),
+            ]),
+          ],
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a fleet monitor, whose step names no resource, watches every resource of its kind and no other", () => {
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST, API, PRODUCTION, DOCKER_HOST]),
+          monitors: [watching([watch(SetupHealthRecordKind.Host)])],
+        }),
+      ),
+    ).toEqual([CLUSTER, DOCKER]);
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST, API, PRODUCTION, DOCKER_HOST]),
+          monitors: [
+            watching([
+              watch(SetupHealthRecordKind.KubernetesCluster),
+              watch(SetupHealthRecordKind.DockerHost),
+            ]),
+          ],
+        }),
+      ),
+    ).toEqual([WEB, API_HOST]);
+    // Spaces alone name nothing: still the whole fleet.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST, API]),
+          monitors: [watching([watch(SetupHealthRecordKind.Host, "", "   ")])],
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a monitor turned off watches nothing, and a monitor of anything else watches no host", () => {
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST]),
+          monitors: [
+            watching([watch(SetupHealthRecordKind.Host, WEB)], {
+              isTurnedOff: true,
+            }),
+          ],
+        }),
+      ),
+    ).toEqual([WEB]);
+    // A logs or website monitor has no watches.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST]),
+          monitors: [
+            monitorFact({ isTelemetryMonitor: true }),
+            monitorFact({ id: CHECKOUT }),
+          ],
+        }),
+      ),
+    ).toEqual([WEB]);
+    // A Docker monitor of the Docker host web-01 does not watch the host web-01.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST]),
+          monitors: [
+            watching([watch(SetupHealthRecordKind.DockerHost, "", "web-01")]),
+          ],
+        }),
+      ),
+    ).toEqual([WEB]);
+    // Nor does a host monitor bound to another host's id.
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([WEB_HOST]),
+          monitors: [watching([watch(SetupHealthRecordKind.Host, API_HOST)])],
+        }),
+      ),
+    ).toEqual([WEB]);
+  });
+
+  test("one that stopped reporting is said to have stopped, not to be unwatched; with no fleet read, nothing is said", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({ fleet: fleetOf([{ ...WEB_HOST, isDisconnected: true }]) }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding): SetupHealthCheck => {
+        return finding.check;
+      }),
+    ).toEqual([SetupHealthCheck.HostDisconnected]);
+    expect(getResourceNotWatchedFindings(facts())).toEqual([]);
+    expect(
+      getResourceNotWatchedFindings(facts({ fleet: fleetOf([]) })),
+    ).toEqual([]);
+    // A resource with no id is never a finding: nothing could open it.
+    expect(
+      getResourceNotWatchedFindings(
+        facts({ fleet: fleetOf([{ ...WEB_HOST, id: "" }]) }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a resource read without its value is watched only by a step bound to its id; one with no name is named by its value", () => {
+    const withoutValue: SetupHealthCollectorResourceFact = {
+      ...WEB_HOST,
+      identifier: null,
+    };
+
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([withoutValue]),
+          monitors: [
+            watching([watch(SetupHealthRecordKind.Host, "", "web-01")]),
+          ],
+        }),
+      ),
+    ).toEqual([WEB]);
+    expect(
+      unwatched(
+        facts({
+          fleet: fleetOf([withoutValue]),
+          monitors: [watching([watch(SetupHealthRecordKind.Host, WEB)])],
+        }),
+      ),
+    ).toEqual([]);
+
+    const unnamed: Array<SetupHealthFinding> = getResourceNotWatchedFindings(
+      facts({ fleet: fleetOf([{ ...WEB_HOST, name: "" }]) }),
+    );
+
+    expect(unnamed[0]!.sentence).toBe(
+      "Host web-01 reports to OneUptime, but no monitor alerts on it.",
+    );
+    expect(unnamed[0]!.record.name).toBe("web-01");
+  });
+
+  test("each is dismissed on its own: a host left unwatched on purpose hides itself alone, and a new one is still said", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({ fleet: fleetOf([WEB_HOST, API]) }),
+    );
+    const web: SetupHealthFinding = findings.find(
+      (finding: SetupHealthFinding): boolean => {
+        return finding.record.id === WEB;
+      },
+    )!;
+    const dismissal: SetupHealthDismissal = {
+      id: "12553000-0000-4000-8000-0000000000d1",
+      recommendationId: getSetupHealthDismissalId(web),
+      resourceType: web.record.kind,
+      resourceId: web.record.id,
+      reason: "A build box: its charts are enough.",
+      dismissedByName: "Ana Lopez",
+      dismissedAt: NOW,
+    };
+
+    expect(getSetupHealthDismissalId(web)).toBe("host_not_watched");
+
+    const applied: ReturnType<typeof applySetupHealthDismissals> =
+      applySetupHealthDismissals(findings, [dismissal]);
+
+    expect(
+      applied.findings.map((finding: SetupHealthFinding): string => {
+        return finding.record.id;
+      }),
+    ).toEqual([API_HOST]);
+    expect(applied.dismissed).toHaveLength(1);
+    expect(applied.dismissed[0]!.finding.record.id).toBe(WEB);
+  });
+
+  test("a reader is told only of the hosts, clusters and Docker hosts they may read", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({ fleet: fleetOf([WEB_HOST, PRODUCTION, DOCKER_HOST]) }),
+    );
+    const readable: SetupHealthReadable = {
+      monitorIds: new Set<string>(),
+      policyIds: new Set<string>(),
+      scheduleIds: new Set<string>(),
+      statusPageIds: new Set<string>(),
+      ingestionKeyIds: new Set<string>(),
+      canReadResponders: true,
+    };
+
+    expect(redactSetupHealthFindings(findings, readable)).toEqual([]);
+    expect(
+      redactSetupHealthFindings(findings, {
+        ...readable,
+        hostIds: new Set<string>([WEB]),
+        dockerHostIds: new Set<string>([DOCKER]),
+      }).map((finding: SetupHealthFinding): SetupHealthCheck => {
+        return finding.check;
+      }),
+    ).toEqual([
+      SetupHealthCheck.HostNotWatched,
+      SetupHealthCheck.DockerHostNotWatched,
+    ]);
+  });
+
+  test("listed after what is worth fixing, each host before the telemetry no monitor alerts on", () => {
+    for (const check of NOT_WATCHED_CHECKS) {
+      expect(SETUP_HEALTH_CHECK_ORDER.indexOf(check)).toBeGreaterThan(-1);
+      expect(SETUP_HEALTH_CHECK_ORDER.indexOf(check)).toBeLessThan(
+        SETUP_HEALTH_CHECK_ORDER.indexOf(SetupHealthCheck.TelemetryNotWatched),
+      );
+    }
+
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        telemetry: { receivesTelemetry: true },
+        fleet: fleetOf([{ ...API, isDisconnected: true }, WEB_HOST]),
+      }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding): SetupHealthCheck => {
+        return finding.check;
+      }),
+    ).toEqual([
+      SetupHealthCheck.HostDisconnected,
+      SetupHealthCheck.HostNotWatched,
+      SetupHealthCheck.TelemetryNotWatched,
+    ]);
+  });
+
+  test("whether one step watches a resource, on its own", () => {
+    const cases: Array<{
+      watch: SetupHealthMonitorWatch;
+      resource: SetupHealthCollectorResourceFact;
+      covers: boolean;
+    }> = [
+      // The whole fleet of its kind.
+      {
+        watch: watch(SetupHealthRecordKind.Host),
+        resource: WEB_HOST,
+        covers: true,
+      },
+      // Another kind's fleet.
+      {
+        watch: watch(SetupHealthRecordKind.DockerHost),
+        resource: WEB_HOST,
+        covers: false,
+      },
+      // By its id, whatever its value says.
+      {
+        watch: watch(SetupHealthRecordKind.Host, WEB, "old-name"),
+        resource: WEB_HOST,
+        covers: true,
+      },
+      // By its value, case and spaces aside.
+      {
+        watch: watch(SetupHealthRecordKind.Host, "", " Web-01"),
+        resource: WEB_HOST,
+        covers: true,
+      },
+      {
+        watch: watch(SetupHealthRecordKind.Host, API_HOST),
+        resource: WEB_HOST,
+        covers: false,
+      },
+      {
+        watch: watch(SetupHealthRecordKind.Host, "", "web-02"),
+        resource: WEB_HOST,
+        covers: false,
+      },
+      {
+        watch: watch(SetupHealthRecordKind.Host, "", "web-01"),
+        resource: { ...WEB_HOST, identifier: undefined },
+        covers: false,
+      },
+    ];
+
+    for (const item of cases) {
+      expect({
+        ...item,
+        covers: doesSetupHealthWatchCover({
+          watch: item.watch,
+          resource: item.resource,
+        }),
+      }).toEqual(item);
+    }
+  });
+});
+
+describe("dashboard and form custom domains (#13012)", () => {
+  const DASHBOARD_ID: string = "13012000-0000-4000-8000-0000000000d1";
+  const DASHBOARD_DOMAIN_ID: string = "13012000-0000-4000-8000-0000000000d2";
+  const FORM_ID: string = "13012000-0000-4000-8000-0000000000f1";
+  const FORM_DOMAIN_ID: string = "13012000-0000-4000-8000-0000000000f2";
+
+  test("flags expired, failed, and unverified custom domains for dashboards and forms while ignoring healthy or uploaded certificates", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        dashboardDomains: [
+          {
+            id: DASHBOARD_DOMAIN_ID,
+            fullDomain: "dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            isCustomCertificate: false,
+            certificate: {
+              expiresAt: "2026-11-01T00:00:00.000Z",
+              hasOrderFailed: true,
+            },
+          },
+          {
+            id: "13012000-0000-4000-8000-0000000000d3",
+            fullDomain: "unverified-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: false,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          },
+          {
+            id: "13012000-0000-4000-8000-0000000000d4",
+            fullDomain: "healthy-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            certificate: {
+              expiresAt: "2027-02-01T00:00:00.000Z",
+              hasOrderFailed: false,
+            },
+          },
+          {
+            id: "13012000-0000-4000-8000-0000000000d5",
+            fullDomain: "uploaded-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            isCustomCertificate: true,
+            certificate: {
+              expiresAt: "2026-10-02T00:00:00.000Z",
+              hasOrderFailed: true,
+            },
+          },
+        ],
+        formDomains: [
+          {
+            id: FORM_DOMAIN_ID,
+            fullDomain: "intake.acme.com",
+            formId: FORM_ID,
+            formName: "Incident Intake",
+            isCnameVerified: true,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            isCustomCertificate: false,
+            certificate: {
+              expiresAt: null,
+              hasOrderFailed: true,
+            },
+          },
+          {
+            id: "13012000-0000-4000-8000-0000000000f3",
+            fullDomain: "unverified-form.acme.com",
+            formId: FORM_ID,
+            formName: "Incident Intake",
+            isCnameVerified: false,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding) => {
+        return {
+          check: finding.check,
+          reason: finding.reason,
+          level: finding.level,
+          record: finding.record,
+          related: finding.related,
+          fix: finding.fix,
+          fixRecordId: finding.fixRecordId,
+          sentence: finding.sentence,
+        };
+      }),
+    ).toEqual([
+      {
+        check: SetupHealthCheck.DashboardDomainNotVerified,
+        reason: "",
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: "13012000-0000-4000-8000-0000000000d3",
+          name: "unverified-dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Executive Overview",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        sentence:
+          "unverified-dash.acme.com doesn't open dashboard Executive Overview yet: its CNAME record isn't verified.",
+      },
+      {
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        reason: SetupHealthCertificateReason.Expired,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: DASHBOARD_DOMAIN_ID,
+          name: "dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Executive Overview",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        sentence:
+          "dash.acme.com doesn't open dashboard Executive Overview over HTTPS: its SSL certificate expired and couldn't be renewed.",
+      },
+      {
+        check: SetupHealthCheck.FormDomainNotVerified,
+        reason: "",
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: "13012000-0000-4000-8000-0000000000f3",
+          name: "unverified-form.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        sentence:
+          "unverified-form.acme.com doesn't open form Incident Intake yet: its CNAME record isn't verified.",
+      },
+      {
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        reason: SetupHealthCertificateReason.NotIssued,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: FORM_DOMAIN_ID,
+          name: "intake.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        sentence:
+          "intake.acme.com doesn't open form Incident Intake over HTTPS yet: its free SSL certificate couldn't be issued.",
+      },
+    ]);
+
+    // Readability follows the parent dashboard or form.
+    const visibleToDashboardReader: Array<SetupHealthFinding> =
+      redactSetupHealthFindings(findings, {
+        monitorIds: new Set<string>(),
+        policyIds: new Set<string>(),
+        scheduleIds: new Set<string>(),
+        statusPageIds: new Set<string>(),
+        dashboardIds: new Set<string>([DASHBOARD_ID]),
+        formIds: new Set<string>(),
+        ingestionKeyIds: new Set<string>(),
+        canReadResponders: false,
+      });
+
+    expect(
+      visibleToDashboardReader.map((finding: SetupHealthFinding) => {
+        return finding.check;
+      }),
+    ).toEqual([
+      SetupHealthCheck.DashboardDomainNotVerified,
+      SetupHealthCheck.DashboardDomainCertificateFailed,
+    ]);
+
+    expect(
+      doesSetupHealthFindingConcernRecord(findings[1]!, {
+        kind: SetupHealthRecordKind.Dashboard,
+        id: DASHBOARD_ID,
+      }),
+    ).toBe(true);
+    expect(
+      doesSetupHealthFindingConcernRecord(findings[3]!, {
+        kind: SetupHealthRecordKind.Form,
+        id: FORM_ID,
+      }),
+    ).toBe(true);
+  });
+
+  /*
+   * #13241: a dashboard's or form's uploaded certificate, by when it expires -
+   * worth fixing from 30 days before, and once expired, with the day in the
+   * reader's way, just as for a status page's custom domain (#12972).
+   */
+  describe("a dashboard's uploaded certificate (#13241)", () => {
+    const verifiedDashboard: (
+      overrides: Partial<SetupHealthDashboardDomainFact>,
+    ) => SetupHealthDashboardDomainFact = (
+      overrides: Partial<SetupHealthDashboardDomainFact>,
+    ): SetupHealthDashboardDomainFact => {
+      return {
+        id: DASHBOARD_DOMAIN_ID,
+        fullDomain: "dash.acme.com",
+        dashboardId: DASHBOARD_ID,
+        dashboardName: "Executive Overview",
+        isCnameVerified: true,
+        createdAt: daysAgo(10),
+        isCustomCertificate: true,
+        certificate: null,
+        ...overrides,
+      };
+    };
+
+    function findingsForDashboard(
+      domain: SetupHealthDashboardDomainFact,
+    ): Array<SetupHealthFinding> {
+      return getSetupHealthFindings(facts({ dashboardDomains: [domain] }));
+    }
+
+    test("an uploaded certificate that expires in 20 days is worth fixing, with the day it does", () => {
+      const expiresAt: string = daysAgo(-20);
+      const findings: Array<SetupHealthFinding> = findingsForDashboard(
+        verifiedDashboard({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: DASHBOARD_DOMAIN_ID,
+          name: "dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Executive Overview",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        startsAt: expiresAt,
+      });
+      expect(findings[0]!.sentence).toBe(
+        `The SSL certificate uploaded for dash.acme.com expires on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate before then, or dashboard Executive Overview stops opening over HTTPS on it.`,
+      );
+    });
+
+    test("an uploaded certificate that expires within 7 days is worth fixing with UploadedExpiring", () => {
+      const expiresAt: string = daysAgo(-5);
+      const findings: Array<SetupHealthFinding> = findingsForDashboard(
+        verifiedDashboard({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        startsAt: expiresAt,
+      });
+    });
+
+    test("an uploaded certificate that has expired says so, and to upload a renewed one", () => {
+      const expiresAt: string = daysAgo(1);
+      const findings: Array<SetupHealthFinding> = findingsForDashboard(
+        verifiedDashboard({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpired,
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        startsAt: expiresAt,
+      });
+      expect(findings[0]!.sentence).toBe(
+        `dash.acme.com doesn't open dashboard Executive Overview over HTTPS: the SSL certificate uploaded for it expired on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate.`,
+      );
+    });
+
+    test.each([
+      ["with 40 days left", daysAgo(-40)],
+      ["whose expiry could not be read", null],
+      ["from before its expiry was kept", undefined],
+      ["with an invalid expiry date string", "not-a-date"],
+    ])(
+      "an uploaded certificate %s is no finding",
+      (_name: string, expiresAt: string | null | undefined) => {
+        expect(
+          findingsForDashboard(
+            verifiedDashboard({
+              uploadedCertificateExpiresAt: expiresAt,
+            }),
+          ),
+        ).toEqual([]);
+      },
+    );
+
+    test("a non-uploaded ACME domain ignores uploadedCertificateExpiresAt", () => {
+      expect(
+        findingsForDashboard(
+          verifiedDashboard({
+            isCustomCertificate: false,
+            uploadedCertificateExpiresAt: daysAgo(1),
+            certificate: { expiresAt: daysAgo(-60), hasOrderFailed: false },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("an unverified dashboard domain's uploaded certificate is no finding: the CNAME record comes first", () => {
+      expect(
+        findingsForDashboard(
+          verifiedDashboard({
+            isCnameVerified: false,
+            uploadedCertificateExpiresAt: daysAgo(-3),
+          }),
+        ).map((finding: SetupHealthFinding): SetupHealthCheck => {
+          return finding.check;
+        }),
+      ).toEqual([SetupHealthCheck.DashboardDomainNotVerified]);
+    });
+  });
+
+  describe("a form's uploaded certificate (#13241)", () => {
+    const verifiedForm: (
+      overrides: Partial<SetupHealthFormDomainFact>,
+    ) => SetupHealthFormDomainFact = (
+      overrides: Partial<SetupHealthFormDomainFact>,
+    ): SetupHealthFormDomainFact => {
+      return {
+        id: FORM_DOMAIN_ID,
+        fullDomain: "intake.acme.com",
+        formId: FORM_ID,
+        formName: "Incident Intake",
+        isCnameVerified: true,
+        createdAt: daysAgo(10),
+        isCustomCertificate: true,
+        certificate: null,
+        ...overrides,
+      };
+    };
+
+    function findingsForForm(
+      domain: SetupHealthFormDomainFact,
+    ): Array<SetupHealthFinding> {
+      return getSetupHealthFindings(facts({ formDomains: [domain] }));
+    }
+
+    test("an uploaded certificate that expires in 20 days is worth fixing, with the day it does", () => {
+      const expiresAt: string = daysAgo(-20);
+      const findings: Array<SetupHealthFinding> = findingsForForm(
+        verifiedForm({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: FORM_DOMAIN_ID,
+          name: "intake.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        startsAt: expiresAt,
+      });
+      expect(findings[0]!.sentence).toBe(
+        `The SSL certificate uploaded for intake.acme.com expires on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate before then, or form Incident Intake stops opening over HTTPS on it.`,
+      );
+    });
+
+    test("an uploaded certificate that expires within 7 days is worth fixing with UploadedExpiring", () => {
+      const expiresAt: string = daysAgo(-5);
+      const findings: Array<SetupHealthFinding> = findingsForForm(
+        verifiedForm({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        startsAt: expiresAt,
+      });
+    });
+
+    test("an uploaded certificate that has expired says so, and to upload a renewed one", () => {
+      const expiresAt: string = daysAgo(1);
+      const findings: Array<SetupHealthFinding> = findingsForForm(
+        verifiedForm({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpired,
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        startsAt: expiresAt,
+      });
+      expect(findings[0]!.sentence).toBe(
+        `intake.acme.com doesn't open form Incident Intake over HTTPS: the SSL certificate uploaded for it expired on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate.`,
+      );
+    });
+
+    test.each([
+      ["with 40 days left", daysAgo(-40)],
+      ["whose expiry could not be read", null],
+      ["from before its expiry was kept", undefined],
+      ["with an invalid expiry date string", "not-a-date"],
+    ])(
+      "an uploaded certificate %s is no finding",
+      (_name: string, expiresAt: string | null | undefined) => {
+        expect(
+          findingsForForm(
+            verifiedForm({
+              uploadedCertificateExpiresAt: expiresAt,
+            }),
+          ),
+        ).toEqual([]);
+      },
+    );
+
+    test("a non-uploaded ACME domain ignores uploadedCertificateExpiresAt", () => {
+      expect(
+        findingsForForm(
+          verifiedForm({
+            isCustomCertificate: false,
+            uploadedCertificateExpiresAt: daysAgo(1),
+            certificate: { expiresAt: daysAgo(-60), hasOrderFailed: false },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("an unverified form domain's uploaded certificate is no finding: the CNAME record comes first", () => {
+      expect(
+        findingsForForm(
+          verifiedForm({
+            isCnameVerified: false,
+            uploadedCertificateExpiresAt: daysAgo(-3),
+          }),
+        ).map((finding: SetupHealthFinding): SetupHealthCheck => {
+          return finding.check;
+        }),
+      ).toEqual([SetupHealthCheck.FormDomainNotVerified]);
+    });
+  });
+
+  test("mixed project with status page, dashboard, and form uploaded certificates preserves ordering, counts, placeholders, and readability (#13241)", () => {
+    const expiringSoon: string = daysAgo(-15);
+    const expiredYesterday: string = daysAgo(1);
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        statusPageDomains: [
+          {
+            id: DOMAIN,
+            fullDomain: "status.acme.com",
+            statusPageId: STATUS_PAGE,
+            statusPageName: "Acme Status",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiringSoon,
+            certificate: null,
+          },
+        ],
+        dashboardDomains: [
+          {
+            id: "13241000-0000-4000-8000-0000000000d2",
+            fullDomain: "z-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiringSoon,
+            certificate: null,
+          },
+          {
+            id: "13241000-0000-4000-8000-0000000000d1",
+            fullDomain: "a-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiredYesterday,
+            certificate: null,
+          },
+        ],
+        formDomains: [
+          {
+            id: "13241000-0000-4000-8000-0000000000f2",
+            fullDomain: "z-form.acme.com",
+            formId: FORM_ID,
+            formName: "Incident Intake",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiringSoon,
+            certificate: null,
+          },
+          {
+            id: "13241000-0000-4000-8000-0000000000f1",
+            fullDomain: "a-form.acme.com",
+            formId: FORM_ID,
+            formName: "Incident Intake",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiredYesterday,
+            certificate: null,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding): string => {
+        return `${finding.check}:${finding.record.name}:${finding.reason}`;
+      }),
+    ).toEqual([
+      `${SetupHealthCheck.StatusPageDomainCertificateFailed}:status.acme.com:${SetupHealthCertificateReason.UploadedExpiring}`,
+      `${SetupHealthCheck.DashboardDomainCertificateFailed}:a-dash.acme.com:${SetupHealthCertificateReason.UploadedExpired}`,
+      `${SetupHealthCheck.DashboardDomainCertificateFailed}:z-dash.acme.com:${SetupHealthCertificateReason.UploadedExpiring}`,
+      `${SetupHealthCheck.FormDomainCertificateFailed}:a-form.acme.com:${SetupHealthCertificateReason.UploadedExpired}`,
+      `${SetupHealthCheck.FormDomainCertificateFailed}:z-form.acme.com:${SetupHealthCertificateReason.UploadedExpiring}`,
+    ]);
+
+    expect(getSetupHealthCounts(findings)).toEqual({
+      pagesWillNotArrive: 0,
+      worthFixing: 5,
+      suggestion: 0,
+      needsALook: 5,
+    });
+
+    for (const finding of findings) {
+      for (const placeholder of getTemplatePlaceholders(finding.words)) {
+        expect(finding.values[placeholder]).toBeTruthy();
+      }
+      expect(finding.sentence).not.toContain("{{");
+      expect(finding.startsAt).toBeTruthy();
+    }
+
+    const formOnlyReader: Array<SetupHealthFinding> = redactSetupHealthFindings(
+      findings,
+      {
+        monitorIds: new Set<string>(),
+        policyIds: new Set<string>(),
+        scheduleIds: new Set<string>(),
+        statusPageIds: new Set<string>(),
+        dashboardIds: new Set<string>(),
+        formIds: new Set<string>([FORM_ID]),
+        ingestionKeyIds: new Set<string>(),
+        canReadResponders: false,
+      },
+    );
+
+    expect(
+      formOnlyReader.map((finding: SetupHealthFinding): string => {
+        return finding.record.name;
+      }),
+    ).toEqual(["a-form.acme.com", "z-form.acme.com"]);
   });
 });

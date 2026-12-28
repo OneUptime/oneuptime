@@ -1,5 +1,5 @@
 import IP from "../../../Types/IP/IP";
-import { ObjectType } from "../../../Types/JSON";
+import { JSONObject, ObjectType } from "../../../Types/JSON";
 
 describe("IP()", () => {
   test("expect ip to be defined", () => {
@@ -60,24 +60,22 @@ describe("IP()", () => {
     ).toBeTruthy();
   });
 
-  test("should create an IP of type IPv4 through the transformer", () => {
-    expect(IP.getDatabaseTransformer().from("127.0.0.1").isIPv4()).toBeTruthy();
+  test("should create an IP of type IPv4 from fromDatabase", () => {
+    expect(IP.fromDatabase("127.0.0.1")?.isIPv4()).toBeTruthy();
   });
 
-  test("should create an IP of type IPv6 through the transformer", () => {
+  test("should create an IP of type IPv6 from fromDatabase", () => {
     expect(
-      IP.getDatabaseTransformer()
-        .from("2001:0db8:85a3:0000:0000:8a2e:0370:7334")
-        .isIPv6(),
+      IP.fromDatabase("2001:0db8:85a3:0000:0000:8a2e:0370:7334")?.isIPv6(),
     ).toBeTruthy();
   });
 
-  test("should return a string from the transformers to function", () => {
-    expect(IP.getDatabaseTransformer().to("127.0.0.1")).toBe("127.0.0.1");
+  test("should return a string from toDatabase for a raw IP string", () => {
+    expect(IP.toDatabase("127.0.0.1" as unknown as IP)).toBe("127.0.0.1");
   });
 
-  test("should return null from the transformers to function", () => {
-    expect(IP.getDatabaseTransformer().to("")).toBe(null);
+  test("should return null from toDatabase for an empty string", () => {
+    expect(IP.toDatabase("" as unknown as IP)).toBe(null);
   });
 });
 
@@ -226,17 +224,34 @@ describe("IP.isIP() anchoring", () => {
   });
 });
 
-describe("IP deserialization rejects invalid addresses", () => {
+describe("IP deserialization", () => {
   test("fromDatabase throws for an address-shaped substring", () => {
     expect(() => {
       return IP.fromDatabase("[2001:db8::1]:443");
     }).toThrow("IP is not a valid address");
   });
 
-  test("fromJSON throws for an address-shaped substring", () => {
+  /*
+   * An answer that holds an address that is none is still read, so that the
+   * monitor it is of can be opened and corrected (#18166).
+   */
+  test.each(["10.0.0.300", "evil ::1 evil", ""])(
+    "fromJSON keeps %p, which is none, as it is written",
+    (value: string) => {
+      const json: JSONObject = { _type: ObjectType.IP, value: value };
+      const ip: IP = IP.fromJSON(json);
+
+      expect(ip.toString()).toBe(value);
+      expect(ip.isIPv4()).toBe(false);
+      expect(ip.isIPv6()).toBe(false);
+      expect(ip.toJSON()).toEqual(json);
+    },
+  );
+
+  test("fromJSON refuses what is of another type", () => {
     expect(() => {
-      return IP.fromJSON({ _type: ObjectType.IP, value: "evil ::1 evil" });
-    }).toThrow("IP is not a valid address");
+      return IP.fromJSON({ _type: ObjectType.Hostname, value: "10.0.0.7" });
+    }).toThrow("Invalid JSON for IP");
   });
 
   test("fromJSON round-trips a valid address", () => {
@@ -244,9 +259,9 @@ describe("IP deserialization rejects invalid addresses", () => {
     expect(IP.fromJSON(ip.toJSON()).toString()).toBe("2001:db8::1");
   });
 
-  test("the database transformer throws for an address-shaped substring", () => {
+  test("fromDatabase throws for an address-shaped substring with surrounding text", () => {
     expect(() => {
-      return IP.getDatabaseTransformer().from("evil 2001:db8::1 evil");
+      return IP.fromDatabase("evil 2001:db8::1 evil");
     }).toThrow("IP is not a valid address");
   });
 });

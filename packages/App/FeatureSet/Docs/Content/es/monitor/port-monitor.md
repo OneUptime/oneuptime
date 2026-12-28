@@ -27,6 +27,8 @@ sequenceDiagram
 
 La sonda solo abre conexiones TCP: un servicio que escucha únicamente en UDP, como un agente SNMP, no se puede comprobar con un monitor de puerto.
 
+Un servidor de directorio colgado sigue aceptando conexiones. Con Active Directory, OpenLDAP y otros directorios, el monitor puede además [exigir una respuesta LDAP](#servidores-de-directorio).
+
 Cuando una comprobación falla, la sonda también traza la ruta hasta el host y busca su nombre, y adjunta lo que encontró al resultado como **Ruta de red en el momento del fallo**, para que vea dónde se cortó la ruta. Una sonda que ha perdido su propia conexión de red no informa de ningún resultado, así que no puede marcar su servicio como sin conexión.
 
 ## Antes de empezar
@@ -68,6 +70,7 @@ Conserve o cambie las **Sondas** y el **Intervalo de monitoreo** (empieza en **C
 | --- | --- | --- |
 | **Nombre de host o dirección IP** | Ninguno | El host, como `example.com`, `192.168.1.1` o `2001:db8::1`. Introduzca solo el host, sin `http://`. |
 | **Puerto** | Ninguno | El puerto TCP al que conectarse, de `1` a `65535`. |
+| **Exigir una respuesta LDAP** | Desactivado | Si el [directorio que hay detrás del puerto](#servidores-de-directorio) tiene que responder. Se muestra con los puertos `389`, `636`, `3268` y `3269`. |
 | **Tiempo de espera de la solicitud (segundos)** (en **Más campos**) | `60` | Cuánto puede durar un intento, la resolución DNS y la conexión TCP juntas. El máximo es de 60 segundos. |
 | **Reintentos en caso de fallo** (en **Más campos**) | El predeterminado de la sonda, normalmente `3` | Cuántas veces reintentar un intento fallido. El máximo es 3. |
 
@@ -80,14 +83,30 @@ Puertos habituales:
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP sobre TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Muchos proveedores de hosting bloquean el SMTP saliente. En una sonda que no puede enviar pings, que es como una sonda nota que se ejecuta en un proveedor así, una comprobación del puerto `25` que agota el tiempo de espera cuenta como en línea. Para comprobar de forma fiable el puerto `25` de un servidor de correo, ejecute el monitor en una [sonda personalizada](/docs/probe/custom-probe) que tenga permiso para conectarse a él.
+> Muchos proveedores de hosting bloquean el SMTP saliente, y detrás de un bloqueo así cualquier servidor de correo parece caído. Por eso, cuando una comprobación del puerto `25` de una dirección pública agota el tiempo de espera en una sonda que no puede enviar pings, la sonda prueba con los servidores de correo de Google, Microsoft y Apple. La comprobación cuenta como en línea solo si tampoco responde ninguno de ellos y la sonda no ha llegado a ningún servidor de correo público desde que arrancó. Para comprobar de forma fiable el puerto `25` de un servidor de correo, ejecute el monitor en una [sonda personalizada](/docs/probe/custom-probe) que tenga permiso para conectarse a él.
+
+## Servidores de directorio
+
+Un servidor de directorio colgado sigue aceptando conexiones, así que su puerto parece en línea mientras nadie puede iniciar sesión. Con **Exigir una respuesta LDAP** activado, el puerto solo está en línea cuando el directorio que hay detrás ha respondido. La casilla aparece bajo el puerto con `389` y `636`, y con `3268` y `3269`, los puertos del catálogo global de un Active Directory.
+
+Cuando el puerto ha aceptado la conexión, la sonda pide la entrada raíz del directorio, para lo que no hace falta iniciar sesión. Una negativa también cuenta como respuesta, por ejemplo la de un directorio que no muestra nada antes de iniciar sesión. La comprobación falla cuando:
+
+- No llega ninguna respuesta dentro de **Tiempo de espera de la solicitud (segundos)**, que abarca la resolución DNS, la conexión y la respuesta juntas. Entonces **Tiempo de espera de la solicitud agotado** también es verdadero.
+- El servidor cierra la conexión sin responder, o envía algo que no es LDAP.
+- El directorio responde que está demasiado ocupado o no disponible.
+
+En los puertos `636` y `3269` la sonda pregunta por TLS 1.2 o posterior, y en cualquier otro puerto sin TLS. No comprueba el certificado: de eso se encarga un [monitor de certificado SSL](/docs/monitor/ssl-certificate-monitor). Los [tiempos de conexión](#tiempos-de-conexión) no incluyen la respuesta.
+
+Una sonda personalizada demasiado antigua para preguntar falla la comprobación y lo dice: [actualícela](/docs/probe/custom-probe#actualizar-una-sonda).
 
 ## Tiempos de conexión
 
@@ -108,7 +127,7 @@ Los criterios deciden cuándo el puerto cuenta como en línea, degradado o sin c
 
 | Filtro | Condiciones | Qué comprueba |
 | --- | --- | --- |
-| **En línea** | **Verdadero**, **Falso** | Si el puerto aceptó una conexión. |
+| **En línea** | **Verdadero**, **Falso** | Si el puerto aceptó una conexión y el directorio que hay detrás respondió, cuando el monitor [lo exige](#servidores-de-directorio). |
 | **Tiempo de conexión total (DNS + TCP) (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | El tiempo de conexión completo, incluida la resolución DNS de un nombre de host. |
 | **Tiempo de resolución DNS del puerto (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | La resolución DNS antes del primer intento TCP. No tiene valor cuando el destino es una dirección IP. |
 | **Tiempo de conexión TCP del puerto (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | Desde el primer intento TCP hasta que se acepta la conexión, incluida la alternancia entre IPv6 e IPv4. |

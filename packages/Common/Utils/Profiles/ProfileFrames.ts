@@ -159,6 +159,28 @@ const NATIVE_PATH_PREFIXES: ReadonlyArray<string> = [
 // Frame kinds the OpenTelemetry eBPF profiler stamps on system frames.
 const NATIVE_FRAME_TYPES: ReadonlyArray<string> = ["kernel", "native"];
 
+export interface ProfileFrameOriginRules {
+  dependencyPathMarkers: ReadonlyArray<string>;
+  runtimePathPrefixes: ReadonlyArray<string>;
+  runtimeFunctionPrefixes: ReadonlyArray<string>;
+  nativePathPrefixes: ReadonlyArray<string>;
+  nativeFrameTypes: ReadonlyArray<string>;
+}
+
+/*
+ * The lists getProfileFrameOrigin reads. The function list statement
+ * (Server/Utils/Profile/ProfileFunctionsStatement, #12518) tells a frame
+ * of the application's own code in ClickHouse by the same lists and the
+ * same steps: a change to either is a change to both.
+ */
+export const PROFILE_FRAME_ORIGIN_RULES: ProfileFrameOriginRules = {
+  dependencyPathMarkers: DEPENDENCY_PATH_MARKERS,
+  runtimePathPrefixes: RUNTIME_PATH_PREFIXES,
+  runtimeFunctionPrefixes: RUNTIME_FUNCTION_PREFIXES,
+  nativePathPrefixes: NATIVE_PATH_PREFIXES,
+  nativeFrameTypes: NATIVE_FRAME_TYPES,
+};
+
 export function getProfileFrameOrigin(
   fileName: string | null | undefined,
   functionName?: string | null | undefined,

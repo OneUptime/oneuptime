@@ -44,6 +44,9 @@ const IRON_BANK_DOCKERFILE = "IronBank/Ingress/Dockerfile";
  * 1.30, the stable line, and 1.31 is the mainline. A line newer than both
  * started after these fixes and has them.
  *
+ *   1.30.9 and 1.31.11 (2026-12-09): CVE-2026-137663, CVE-2026-141128,
+ *   CVE-2026-141132, CVE-2026-141133, CVE-2026-141135, and CVE-2026-141138.
+ *   1.30.8 and 1.31.10 (2026-11-23): CVE-2026-132779.
  *   1.30.7 and 1.31.9 (2026-11-18): CVE-2026-123007 and CVE-2026-123633 in
  *   HTTP/2, CVE-2026-118899 (TLS 1.3), CVE-2026-121810, CVE-2026-123634,
  *   CVE-2026-113425, CVE-2026-120967, CVE-2026-123640, CVE-2026-125283, and
@@ -54,19 +57,16 @@ const IRON_BANK_DOCKERFILE = "IronBank/Ingress/Dockerfile";
  * When nginx publishes another advisory, move the ingress to its fixed
  * release, and these entries with it.
  */
-const FIRST_FIXED = Object.freeze(["1.30.7", "1.31.9"]);
+const FIRST_FIXED = Object.freeze(["1.30.9", "1.31.11"]);
 
 /*
  * Iron Bank's nginx-alpine on Repo1 (dsop/opensource/nginx/1.30/nginx-alpine)
- * was still at 1.30.3 on 2026-11-19, and no Alpine nginx on Iron Bank had the
- * fixes yet. So the Iron Bank ingress stays on it until Iron Bank publishes
- * one, which #9844 tracks. Once BASE_TAG reaches FIRST_FIXED, this suite
- * fails until this is null.
+ * published 1.30.9 (Alpine 3.24, covering every CVE fixed in FIRST_FIXED
+ * 1.30.7), so the Iron Bank ingress is no longer waiting on Iron Bank (#9844,
+ * #16432). Set this to `{ tag, issue }` only if nginx publishes a newer
+ * advisory before Iron Bank publishes a patched release.
  */
-const IRON_BANK_NGINX_WAITING = Object.freeze({
-  tag: "1.30.3",
-  issue: "https://github.com/OneUptime/oneuptime/issues/9844",
-});
+const IRON_BANK_NGINX_WAITING = null;
 
 /*
  * An nginx image pinned to an exact release, however its reference is
@@ -216,12 +216,12 @@ function ironBankBaseTag() {
 
 describe("how a release is judged", () => {
   test("a release is fixed at or past its line's fix, compared as numbers", () => {
-    expect(isFixed("1.30.5")).toBe(false);
-    expect(isFixed("1.30.6")).toBe(false);
-    expect(isFixed("1.30.7")).toBe(true);
+    expect(isFixed("1.30.7")).toBe(false);
+    expect(isFixed("1.30.8")).toBe(false);
+    expect(isFixed("1.30.9")).toBe(true);
     expect(isFixed("1.30.10")).toBe(true);
-    expect(isFixed("1.31.8")).toBe(false);
-    expect(isFixed("1.31.9")).toBe(true);
+    expect(isFixed("1.31.10")).toBe(false);
+    expect(isFixed("1.31.11")).toBe(true);
   });
 
   test("a line older than the ones listed is not fixed, and one newer is", () => {
@@ -359,6 +359,13 @@ describe("Iron Bank's nginx", () => {
 
   test("is on the ingress's nginx line", () => {
     expect(lineOf(baseTag)).toBe(lineOf(ingress.version));
+  });
+
+  test("does not lag the release ingress's nginx patch version unless waiting on Iron Bank", () => {
+    if (IRON_BANK_NGINX_WAITING !== null) {
+      return;
+    }
+    expect(compareVersions(baseTag, ingress.version)).toBeGreaterThanOrEqual(0);
   });
 
   test("fixes nginx's published vulnerabilities, or waits for Iron Bank with an issue that tracks it", () => {

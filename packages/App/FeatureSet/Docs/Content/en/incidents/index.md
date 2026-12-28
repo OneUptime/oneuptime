@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Acknowledged** | 2     | Yellow (`#ffbf53`) | Somebody has picked the incident up and is working on it.                 |
 | **Resolved**     | 3     | Green (`#2ab57d`)  | The incident is over. Resolving it is what takes it off your status page. |
 
-The names are just labels — what actually drives behavior are three booleans on the state row: `isCreatedState`, `isAcknowledgedState` and `isResolvedState`. Only one state per project is expected to hold each flag.
+The names are just labels — what actually drives behavior are three booleans on the state row: `isCreatedState`, `isAcknowledgedState` and `isResolvedState`. A project has one state with each flag.
 
 That distinction matters more than it sounds:
 
@@ -133,7 +133,7 @@ That distinction matters more than it sounds:
 > [!NOTE]
 > The first seeded state is named **Identified**, even though several descriptions inside the product still call it the created state. If you are looking for "Created" in your project's state list, it is the row named **Identified**.
 
-You can add your own states at **Incidents → Settings → Incident State**. A new state is added just above the resolved state, and you drag the rows to reorder them; the **Counts as** column shows what an incident in each state counts as — not acknowledged, acknowledged or resolved. The three flagged states are tagged **Built-in**: they keep their order and cannot be deleted, but you can rename, recolor and move them, which is why the UI reads state names dynamically.
+You can add your own states at **Incidents → Settings → States & Severities → Incident State**. A new state is added just above the resolved state, and you drag the rows to reorder them; the **Counts as** column shows what an incident in each state counts as — not acknowledged, acknowledged or resolved. The three flagged states are tagged **Built-in**: they keep their order and cannot be deleted, but you can rename, recolor and move them, which is why the UI reads state names dynamically.
 
 Order is enforced, not cosmetic: an incident cannot move to a state that sits earlier in the order than its current one. Full detail lives in [Incident States & Severities](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Every new project also gets three severities:
 
 Severities have `name`, `description`, `color` and `order` and nothing else. There are no flags, and no code path treats "Critical Incident" differently from any other row. Severity is how humans triage, and it is available as a match criterion when you write on-call rules — but choosing a severity does not, on its own, page anyone.
 
-Edit or add severities at **Incidents → Settings → Incident Severity**. The full seeded descriptions are in [Incident States & Severities](/docs/incidents/states-and-severities).
+Edit or add severities at **Incidents → Settings → States & Severities → Incident Severity**. The full seeded descriptions are in [Incident States & Severities](/docs/incidents/states-and-severities).
 
 ## Where incidents live in the dashboard
 
@@ -160,13 +160,13 @@ Open **Incidents** from the **Products** menu in the top bar. Its side menu is o
 | **Overview**  | **All Incidents**, **Active Incidents**, **Postmortems** and **Action Items** — the second carries a red badge with the count of incidents in a state above the resolved state, the third lists every incident's postmortem, to filter by owner, severity or status, and the fourth lists every postmortem's action items, soonest due first. See [Postmortems](/docs/incidents/postmortems#see-every-action-item). |
 | **Episodes**  | Incident episodes, a separate grouping feature with its own pages.                                                                                                         |
 | **AI**        | **Insights**, **Activity**, **Settings**: what OneUptime AI learned from your incidents and everything it did for them, and what it may do on its own — with the rules for which incidents it investigates and fixes. See [AI SRE](/docs/ai/ai-sre). |
-| **Workspace** | The chat workspaces this project has connected: **Slack**, **Microsoft Teams** and **Mattermost**, each with its notification rules for incidents. With none connected, it holds **Connect a workspace**, a page showing all three and how to connect them. |
+| **Workspace** | The chat workspaces this project has connected: **Slack**, **Microsoft Teams**, **Mattermost** and **Matrix**, each with its notification rules for incidents. With none connected, it holds **Connect a workspace**, a page that shows each chat workspace and how to connect it. |
 | **Rules**     | The rule engines: **All Rules**, **Grouping Rules**, **On-Call Rules**, **Owner Rules**, **Runbook Rules**, **Privacy Rules**, **Label Rules**, **SLA Rules**, **Reminder Rules**, then **Audit Logs**: who created, changed or deleted any of them, and when. |
 | **Settings** | **States & Severities**, **Templates & Notes**, **Fields & Workflow**, **Numbering**, **Data Retention**. |
 
 **Overview** and **Episodes** are open; **AI**, **Workspace**, **Rules**, **Settings** and **Developer** are collapsed by default, so the menu opens on the lists you use every day. Click a section's title to expand it and find the pages the rest of these docs refer to; a section also opens by itself whenever you are on one of its pages. Incident configuration is not under Project Settings; it all lives here.
 
-The incidents list itself shows **Incident Number**, **Title**, **State**, **Severity**, **Affected Resources**, **Declared**, **Duration**, **Labels** and **Owners**. Each incident's **⋯** menu, at the end of its row, offers **Acknowledge** and **Resolve** while the incident can make that move, **Change State**, **Change Severity**, **Assign to Me** until you own it, and **Add Owner** to hand it to someone else. Select several incidents to do the same to all of them at once.
+The incidents list itself shows **Incident Number**, **Title**, **State**, **Severity**, **Affected Resources**, **Declared**, **Resolved** (when it was resolved, off until you turn it on under **Columns** in the list's **⋯** menu), **Duration**, **Labels** and **Owners**. Each incident's **⋯** menu, at the end of its row, offers **Acknowledge** and **Resolve** while the incident can make that move, **Change State**, **Change Severity**, **Assign to Me** until you own it, and **Add Owner** to hand it to someone else. Select several incidents to do the same to all of them at once.
 
 ## What each page on an incident shows
 
@@ -189,7 +189,7 @@ What each one holds:
 - **SLA** — SLA tracking for this incident.
 - **Description**, **Root Cause**, **Remediation** — three markdown pages. The description is the one that shows on your status page. The Root Cause page also charts the metrics behind the incident, as the Overview's telemetry card does, so you can read them over any time range around it while you write down why it happened. When the incident kept no snapshot of a metric check (one declared by hand on a metrics monitor, say), it charts that monitor's metrics as the monitor reads them now, and says so.
 - **Runbooks** — runbook executions attached to this incident.
-- **Postmortem** — the write-up and its attachments, which you can optionally publish to the status page. **Edit Postmortem Note** asks for the note and attachments, then **Publish on Status Page**; only while that is on does it ask **Notify Subscribers** and **Postmortem Published At**, which turning publishing on sets to now. **Generate with AI** drafts the note for you, and **Apply Template** — shown once the project has a postmortem template — starts it from one. Subscribers are told once, when the postmortem is published: the first time the status page shows it, which takes **Publish on Status Page** on and a note written. Saving it again, or editing it while it is published, updates the status page and tells nobody; publishing it again after taking it off the status page tells them again. One published while the incident is hidden is sent when the incident is made visible. See [The postmortem](/docs/status-pages/subscribers#the-postmortem). The card also shows where the postmortem stands, such as **Not Started**, **Draft** or **Completed**, and who owns it, and **Write Postmortem** starts one nobody has written yet: see [Postmortems](/docs/incidents/postmortems).
+- **Postmortem** — the write-up and its attachments, which you can optionally publish to the status page. Your team writes it together, on the page: everyone who has it open sees each edit as it is typed, and can comment on its words and mention the people it needs. There is no Save button, and **Version History** keeps its earlier versions. **Generate with AI** drafts it for you, and **Apply Template** — shown once the project has a postmortem template — starts it from one. Its attachments and the status page are on the **Publishing** card, under it: **Edit Publishing** asks for the **Postmortem Attachments**, then **Publish on Status Page**; only while that is on does it ask **Notify Subscribers** and **Postmortem Published At**, which turning publishing on sets to now. Subscribers are told once, when the postmortem is published: the first time the status page shows it, which takes **Publish on Status Page** on and a note written. Saving it again, or editing it while it is published, updates the status page and tells nobody; publishing it again after taking it off the status page tells them again. One published while the incident is hidden is sent when the incident is made visible. See [The postmortem](/docs/status-pages/subscribers#the-postmortem). The **Postmortem** card also shows where the postmortem stands, such as **Not Started**, **Draft** or **Completed**, and who owns it: see [Postmortems](/docs/incidents/postmortems).
 - **Linked Alerts** — the alerts linked to this incident, with each alert's current state, and who linked it and when. Alerts have a matching **Linked Incidents** page. See [Linked Alerts](/docs/incidents/linked-alerts).
 - **Roles**, **On-Call Executions**, **Owners** — who is on it, which policies fired, and who gets notified.
 - **Notification Logs**, **AI Activity**, **Audit Logs** — what was sent and what changed.
@@ -203,7 +203,7 @@ The incident's **Overview** has a **Who Was Told** card. It says who OneUptime t
 - Its first words count the people and channels told, say who acknowledged the incident and how long after the first page, and how many notifications failed.
 - Each person gets one line: how the page reached them (the on-call policy, the level, the team or schedule), by what, and where they stand: **Acknowledged**, **Notified**, **Sending**, **Failed** or **Not paged**. **Show details** lists each page and notification in order of time, with why one failed or why someone was not paged.
 - A team or schedule that reached nobody, a policy that has not paged yet (one waiting for working hours, say), the channels posted to and the status page subscribers each get a line too. A busy incident lists its first people, with the rest one click away.
-- While the incident is open, the card reads again every few seconds.
+- While the incident is open, the card reads again every few seconds in the incident's first five minutes, then once a minute.
 - It shows only what you can already read: a private incident's card is for those who can open the incident, and notifications or on-call policy runs you can't open are counted under the list, never named. **Notification Logs** has every message in full.
 
 ## How incidents fit with the rest of OneUptime

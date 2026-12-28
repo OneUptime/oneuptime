@@ -1,0 +1,309 @@
+//! The steps saved and refused are the ones TypeScript reads and refuses: the cases of
+//! `tests/fixtures/monitor_steps_values.json`, which `RustMonitorStepsGuard.test.ts` writes
+//! with the code the Dashboard's form uses (#17033).
+
+use super::*;
+use serde_json::json;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const FIRST_STEP: &str = "/value/monitorStepsInstanceArray/0/value";
+const FIRST_CRITERIA: &str =
+    "/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/monitorCriteriaInstanceArray/0/value";
+
+fn fixture() -> Result<Value, serde_json::Error> {
+    serde_json::from_str(include_str!(
+        "../../tests/fixtures/monitor_steps_values.json"
+    ))
+}
+
+fn list<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
+    value[key].as_array().ok_or(format!("no list of {key}"))
+}
+
+/// Steps of one step and one criteria that read, with parts of each written otherwise.
+fn steps_with(fixture: &Value, step: &Value, criteria: &Value) -> Value {
+    let over = |healthy: &Value, changes: &Value| -> Map<String, Value> {
+        [healthy, changes]
+            .into_iter()
+            .filter_map(Value::as_object)
+            .flatten()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    };
+    let mut step = over(&fixture["step"], step);
+    step.insert(
+        "monitorCriteria".to_string(),
+        json!({ "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [
+            { "_type": "MonitorCriteriaInstance", "value": over(&fixture["criteria"], criteria) },
+        ] } }),
+    );
+    json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [
+        { "_type": "MonitorStep", "value": step },
+    ] } })
+}
+
+/// Why steps are refused, once read; `None` when they are saved.
+fn refusal_of(monitor_type: &str, steps: &mut Value) -> Result<Option<String>, DbError> {
+    let monitor_type = Some(monitor_type);
+    match read_steps(steps).and_then(|()| check_runs_somewhere(monitor_type, steps)) {
+        Ok(()) => Ok(unreadable_value(monitor_type, steps)
+            .or_else(|| metric_names::problem(monitor_type, steps, &[]))),
+        Err(DbError::BadData(refusal)) => Ok(Some(refusal)),
+        Err(other) => Err(other),
+    }
+}
+
+#[test]
+fn a_value_written_another_way_is_saved_as_the_one_it_means() -> TestResult {
+    let fixture = fixture()?;
+    // Where each field is written, but for its own key: in the criteria, or in a filter of it.
+    let places = [
+        ("checkOn", FIRST_CRITERIA, "/filters/0/checkOn"),
+        ("filterType", FIRST_CRITERIA, "/filters/0/filterType"),
+        (
+            "filterType",
+            FIRST_CRITERIA,
+            "/filters/0/evaluateOverTimeOptions/countFilterType",
+        ),
+        (
+            "filterType",
+            FIRST_CRITERIA,
+            "/recoveryFilters/0/filterType",
+        ),
+        ("filterCondition", FIRST_CRITERIA, "/filterCondition"),
+        (
+            "filterCondition",
+            FIRST_CRITERIA,
+            "/recoveryFilterCondition",
+        ),
+        (
+            "evaluateOverTimeType",
+            FIRST_CRITERIA,
+            "/filters/0/metricMonitorOptions/metricAggregationType",
+        ),
+        (
+            "evaluateOverTimeType",
+            FIRST_CRITERIA,
+            "/filters/0/evaluateOverTimeOptions/evaluateOverTimeType",
+        ),
+        (
+            "onNoDataPolicy",
+            FIRST_CRITERIA,
+            "/filters/0/metricMonitorOptions/onNoDataPolicy",
+        ),
+        (
+            "onNoDataPolicy",
+            FIRST_CRITERIA,
+            "/filters/0/evaluateOverTimeOptions/onNoDataPolicy",
+        ),
+        (
+            "changeType",
+            FIRST_CRITERIA,
+            "/filters/0/evaluateOverTimeOptions/changeType",
+        ),
+        ("rollingTime", FIRST_STEP, "/metricMonitor/rollingTime"),
+    ];
+    let filter = json!({
+        "checkOn": "Metric Value",
+        "metricMonitorOptions": { "metricAggregationType": "", "onNoDataPolicy": "" },
+        "evaluateOverTimeOptions": {
+            "evaluateOverTimeType": "", "onNoDataPolicy": "", "countFilterType": "", "changeType": "",
+        },
+    });
+    let healthy = steps_with(
+        &fixture,
+        &json!({ "metricMonitor": { "rollingTime": "" } }),
+        &json!({ "filters": [filter], "recoveryFilters": [filter], "recoveryFilterCondition": "All" }),
+    );
+    let fields = fixture["read"].as_object().ok_or("no fields")?;
+    for field in fields.keys() {
+        assert!(places.iter().any(|(name, ..)| name == field), "{field}");
+    }
+    for (field, part, key) in places {
+        let place = format!("{part}{key}");
+        for (meaning, spellings) in fixture["read"][field].as_object().ok_or(field)? {
+            for written in spellings.as_array().ok_or("no spellings")? {
+                let mut steps = healthy.clone();
+                if let Some((parent, key)) = place.rsplit_once('/') {
+                    steps.pointer_mut(parent).ok_or("no parent")?[key] = written.clone();
+                }
+                if key == "/filterCondition" && js::is_falsy(Some(written)) {
+                    // A criteria that says none has no condition to read.
+                    assert!(read_steps(&mut steps).is_err(), "{written}");
+                    continue;
+                }
+                let refusal = refusal_of("Metrics", &mut steps)?;
+                let saved = steps.pointer(&place).ok_or("nothing saved")?;
+                if !meaning.is_empty() {
+                    assert_eq!(
+                        (saved, refusal),
+                        (&json!(meaning), None),
+                        "{place} {written}"
+                    );
+                } else if !values::is_absent(written) {
+                    let refusal = refusal.ok_or(format!("{place} {written} is saved"))?;
+                    let told = key.rsplit('/').next().unwrap_or(key);
+                    assert!(refusal.contains(told), "{refusal}");
+                    assert_eq!(saved, written, "{place}");
+                } else {
+                    assert_eq!(refusal, None, "{place} {written}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_number_of_a_window_and_a_body_are_saved_as_a_probe_reads_them() -> TestResult {
+    let fixture = fixture()?;
+    for case in list(&fixture, "numbers")? {
+        for key in ["countValue", "percentile", "changeValue"] {
+            let filter = json!({ "evaluateOverTimeOptions": { key: case[0] } });
+            let mut steps = steps_with(&fixture, &json!({}), &json!({ "filters": [filter] }));
+            read_steps(&mut steps)?;
+            let place = format!("{FIRST_CRITERIA}/filters/0/evaluateOverTimeOptions/{key}");
+            assert_eq!(steps.pointer(&place), Some(&case[1]), "{key}");
+        }
+    }
+    for case in list(&fixture, "bodies")? {
+        let mut steps = steps_with(&fixture, &json!({ "requestBody": case[0] }), &json!({}));
+        read_steps(&mut steps)?;
+        let place = format!("{FIRST_STEP}/requestBody");
+        assert_eq!(steps.pointer(&place), Some(&case[1]));
+    }
+    Ok(())
+}
+
+/// What is saved at `key` of a step that is written with it, or why the step is refused.
+fn read_at(
+    key: &str,
+    written: &Value,
+) -> Result<(Option<Value>, Option<String>), Box<dyn std::error::Error>> {
+    let mut steps = steps_with(&fixture()?, &json!({ key: written }), &json!({}));
+    let refusal = refusal_of("Port", &mut steps)?;
+    let saved = steps.pointer(&format!("{FIRST_STEP}/{key}")).cloned();
+    Ok((saved.filter(|_| refusal.is_none()), refusal))
+}
+
+#[test]
+fn an_address_and_a_port_are_the_ones_the_form_takes() -> TestResult {
+    let fixture = fixture()?;
+    for (cases, key) in [
+        ("addresses", "monitorDestination"),
+        ("ports", "monitorDestinationPort"),
+    ] {
+        for case in list(&fixture, cases)? {
+            let (saved, refusal) = read_at(key, &case["written"])?;
+            assert_eq!(json!(refusal), case["refusal"], "{case}");
+            assert_eq!(json!(saved), case["saved"], "{case}");
+        }
+    }
+    Ok(())
+}
+
+/// A secret is filled in when a probe is given the monitor: until then nobody knows the host.
+#[test]
+fn an_address_written_another_way_is_saved_as_the_one_it_means() -> TestResult {
+    let host = |value: &str| json!({ "_type": "Hostname", "value": value });
+    let ip = |value: &str| json!({ "_type": "IP", "value": value });
+    let url = |value: &str| json!({ "_type": "URL", "value": value });
+    for (written, saved) in [
+        (json!("db.example.com"), host("db.example.com")),
+        (json!(" 192.0.2.7 "), ip("192.0.2.7")),
+        (json!({ "value": "2001:db8::7" }), ip("2001:db8::7")),
+        (json!({ "_type": "Host", "value": "db" }), host("db")),
+        (json!("https://example.com"), url("https://example.com")),
+        (
+            host("{{monitorSecrets.Host}}"),
+            host("{{monitorSecrets.Host}}"),
+        ),
+        (
+            ip(" {{monitorSecrets.Host}} "),
+            ip("{{monitorSecrets.Host}}"),
+        ),
+        (
+            url("https://{{monitorSecrets.Host}}/a//b"),
+            url("https://{{monitorSecrets.Host}}/a//b"),
+        ),
+        // No address at all.
+        (json!(null), json!(null)),
+        (json!({}), json!({})),
+        (json!({ "_type": "Hostname", "value": null }), host("")),
+        (url(""), url("")),
+    ] {
+        let read = read_at("monitorDestination", &written)?;
+        assert_eq!(read, (Some(saved), None), "{written}");
+    }
+    for (written, refusal) in [
+        (
+            json!("my server"),
+            "Hostname my server is not in valid format.",
+        ),
+        (
+            host("{{Host}}"),
+            "Hostname {{Host}} is not in valid format.",
+        ),
+        (
+            json!({ "_type": "Hostname", "value": 7 }),
+            "Hostname 7 is not in valid format.",
+        ),
+        (
+            json!({ "_type": "IP", "value": 7 }),
+            "IP is not a valid address",
+        ),
+        (json!({ "_type": "IP" }), "IP is not a valid address"),
+    ] {
+        let read = read_at("monitorDestination", &written)?;
+        assert_eq!(read, (None, Some(refusal.to_string())), "{written}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bare_port_is_saved_as_the_object_the_dashboard_reads() -> TestResult {
+    for written in [
+        json!(443),
+        json!(443.0),
+        json!("443"),
+        json!({ "value": 443 }),
+    ] {
+        let saved = json!({ "_type": "Port", "value": 443 });
+        let read = read_at("monitorDestinationPort", &written)?;
+        assert_eq!(read, (Some(saved), None), "{written}");
+    }
+    for none in [json!(null), json!(0), json!("")] {
+        assert_eq!(read_at("monitorDestinationPort", &none)?, (None, None));
+    }
+    for written in [
+        json!(70000),
+        json!(443.5),
+        json!(1e21),
+        json!(true),
+        json!([443]),
+        json!({ "_type": "Port", "value": 0 }),
+    ] {
+        let refusal = "Port is not in valid format.".to_string();
+        let read = read_at("monitorDestinationPort", &written)?;
+        assert_eq!(read, (None, Some(refusal)), "{written}");
+    }
+    Ok(())
+}
+
+#[test]
+fn steps_no_check_could_read_are_refused_in_the_forms_words() -> TestResult {
+    let fixture = fixture()?;
+    for case in list(&fixture, "cases")? {
+        let monitor_type = case["monitorType"].as_str().ok_or("no type")?;
+        let mut steps = steps_with(&fixture, &case["step"], &case["criteria"]);
+        let refusal = refusal_of(monitor_type, &mut steps)?;
+        assert_eq!(json!(refusal), case["refusal"], "{case}");
+    }
+    for case in list(&fixture, "shapes")? {
+        let mut steps = case["steps"].clone();
+        let refusal = refusal_of("Website", &mut steps)?;
+        assert_eq!(json!(refusal), case["refusal"], "{case}");
+    }
+    Ok(())
+}

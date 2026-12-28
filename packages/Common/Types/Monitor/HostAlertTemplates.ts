@@ -1,3 +1,4 @@
+import NotWildcard from "../BaseDatabase/NotWildcard";
 import ObjectID from "../ObjectID";
 import MonitorStep from "./MonitorStep";
 import MonitorCriteria from "./MonitorCriteria";
@@ -9,9 +10,16 @@ import {
   buildUnhealthyCriteriaInstance,
 } from "./Recommendation/RecommendationCriteriaBuilder";
 import { FilterType, EvaluateOverTimeType } from "./CriteriaFilter";
+import {
+  HOST_SERVICE_STATES,
+  HostServiceKind,
+  HostServiceStateDefinition,
+} from "./HostServiceMonitors";
 import MonitorStepHostMonitor from "./MonitorStepHostMonitor";
 import RollingTime from "../RollingTime/RollingTime";
 import MetricsAggregationType from "../Metrics/MetricsAggregationType";
+import MetricsQuery from "../Metrics/MetricsQuery";
+import { ANDROID_HOST_OS_TYPE } from "../../Utils/Host/HostOperatingSystem";
 import { ANDROID_SECURITY_PATCH_MAX_AGE_DAYS } from "../Host/AndroidSecurityPatch";
 
 export { ANDROID_SECURITY_PATCH_MAX_AGE_DAYS };
@@ -148,7 +156,7 @@ export function buildHostMonitorConfig(args: {
   metricAlias: string;
   rollingTime: RollingTime;
   aggregationType: MetricsAggregationType;
-  attributes?: Record<string, string>;
+  attributes?: MetricsQuery["attributes"];
   /**
    * Attributes to split the metric by, one alert per group.
    *
@@ -943,6 +951,93 @@ const systemdUnitFailedTemplate: HostAlertTemplate = {
 };
 
 /*
+ * Services with the startup type Automatic that stop by themselves, once
+ * they are done or nobody needs them: a healthy Windows has them stopped, so
+ * nobody is told.
+ */
+const WINDOWS_SERVICES_THAT_STOP_BY_THEMSELVES: Array<string> = [
+  // Updates and licences, of Windows and of other programs.
+  "AppXSvc",
+  "BITS",
+  "DoSvc",
+  "TrustedInstaller",
+  "UsoSvc",
+  "clr_optimization_v*",
+  "edgeupdate",
+  "GoogleUpdater*",
+  "gupdate",
+  "sppsvc",
+  "wuauserv",
+  // Started when something needs them.
+  "CDPSvc",
+  "MapsBroker",
+  "RemoteRegistry",
+  "ShellHWDetection",
+  "TabletInputService",
+  "WbioSrvc",
+  "gpsvc",
+  // A signed-in user's own: Windows ends the name, differently each time.
+  "CDPUserSvc_*",
+  "OneSyncSvc_*",
+  "WpnUserService_*",
+  "cbdhsvc_*",
+  "webthreatdefusersvc_*",
+];
+
+const windowsServiceStoppedTemplate: HostAlertTemplate = {
+  id: "host-windows-service-stopped",
+  name: "Windows Service Stopped",
+  summary:
+    "A service that starts with Windows has not run for 5 minutes. Windows only.",
+  description:
+    "Alert when a Windows service with the startup type Automatic is not running for the whole evaluation window: it crashed, was stopped, or could not start. Reads windows.service.status for startup_mode auto_start, from the collector's windows_service receiver (OneUptime's default config on Windows turns it on). One alert per service; it resolves when the service runs again, or is no longer Automatic. Services that stop by themselves, such as updaters, are left out by name: the filter on name holds the list, and takes any other service you do not want to hear of.",
+  category: "Host",
+  severity: "Warning",
+  getMonitorStep: (args: HostAlertTemplateArgs): MonitorStep => {
+    // One point per service: its Win32 state, one number while it runs.
+    const state: HostServiceStateDefinition =
+      HOST_SERVICE_STATES[HostServiceKind.WindowsService];
+
+    return buildHostMonitorStep({
+      hostMonitor: buildHostMonitorConfig({
+        hostIdentifier: args.hostIdentifier,
+        metricName: state.metricName,
+        metricAlias: state.metricAlias,
+        attributes: {
+          startup_mode: "auto_start",
+          [state.nameAttribute]: new NotWildcard<string>(
+            WINDOWS_SERVICES_THAT_STOP_BY_THEMSELVES,
+          ),
+        },
+        rollingTime: RollingTime.Past5Minutes,
+        aggregationType: MetricsAggregationType.Max,
+        groupByAttributeKeys: [state.nameAttribute],
+      }),
+      offlineCriteriaInstance: buildHostOfflineCriteriaInstance({
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        incidentSeverityId: args.defaultIncidentSeverityId,
+        alertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+        metricAlias: state.metricAlias,
+        filterType: FilterType.NotEqualTo,
+        value: state.runningValue,
+        incidentTitle: `[Host] Windows Service Stopped${hostTitleSuffix(args)}`,
+        incidentDescription: `A service that starts with Windows has not been running on this host for the whole evaluation window: it crashed, was stopped, or could not start. The service is named above. On the host, Get-Service <name> says what state it is in, and the System event log, from the source Service Control Manager, when it stopped and why. The alert resolves once the service runs again. One that is not meant to run can be set to Manual or Disabled, or added to the names this monitor leaves out.`,
+        criteriaName: "Windows Service Stopped - Not running",
+        criteriaDescription:
+          "Triggers when a service that starts with Windows is not running for every sample in the monitoring window.",
+      }),
+      onlineCriteriaInstance: buildHostOnlineCriteriaInstance({
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        metricAlias: state.metricAlias,
+        filterType: FilterType.EqualTo,
+        value: state.runningValue,
+      }),
+    });
+  },
+};
+
+/*
  * --- Android devices (#9802) ---
  *
  * What only an Android device reports, from the metrics the OneUptime
@@ -1352,6 +1447,203 @@ export function getAndroidHostAlertTemplates(): Array<HostAlertTemplate> {
 }
 
 /*
+ * --- Out-of-band bare-metal BMC hardware templates (Redfish, #13574) ---
+ *
+ * Emitted by RedfishHostCollector from Dell iDRAC, HPE iLO, Supermicro, and
+ * Lenovo XCC BMCs. Health gauges follow 0=OK, 1=Warning, 2=Critical;
+ * power_state follows 1=On, 0=Off.
+ */
+const bareMetalPowerSupplyFailedTemplate: HostAlertTemplate = {
+  id: "bmc-power-supply-failed",
+  name: "Power Supply Failed or Degraded",
+  summary: "A server power supply reports Warning or Critical health.",
+  description:
+    "Alert when a bare-metal server power supply reports Warning (1) or Critical (2) health via Redfish BMC telemetry (hw.power_supply.status). One alert per power supply.",
+  category: "Host",
+  severity: "Critical",
+  getMonitorStep: (args: HostAlertTemplateArgs): MonitorStep => {
+    const metricAlias: string = "bmc_psu_status";
+
+    return buildHostMonitorStep({
+      hostMonitor: buildHostMonitorConfig({
+        hostIdentifier: args.hostIdentifier,
+        metricName: "hw.power_supply.status",
+        metricAlias,
+        rollingTime: RollingTime.Past5Minutes,
+        aggregationType: MetricsAggregationType.Max,
+        groupByAttributeKeys: ["hw.id"],
+      }),
+      offlineCriteriaInstance: buildHostOfflineCriteriaInstance({
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        incidentSeverityId: args.defaultIncidentSeverityId,
+        alertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+        metricAlias,
+        filterType: FilterType.GreaterThan,
+        value: 0,
+        incidentTitle: `[BMC] Power Supply Failed or Degraded${hostTitleSuffix(args)}`,
+        incidentDescription:
+          "A power supply unit reported Warning or Critical health via Redfish BMC telemetry. Check power cabling, PDU breaker, and PSU seating before redundancy is lost.",
+        criteriaName: "BMC Power Supply - Health Warning or Critical",
+        criteriaDescription:
+          "Triggers when hw.power_supply.status exceeds 0 (OK) for every sample in the monitoring window.",
+      }),
+      onlineCriteriaInstance: buildHostOnlineCriteriaInstance({
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        metricAlias,
+        filterType: FilterType.LessThanOrEqualTo,
+        value: 0,
+      }),
+    });
+  },
+};
+
+const bareMetalDriveDegradedTemplate: HostAlertTemplate = {
+  id: "bmc-drive-degraded",
+  name: "Physical Drive Degraded or Failed",
+  summary: "A physical disk drive reports Warning or Critical health.",
+  description:
+    "Alert when a physical drive reports Warning (1) or Critical (2) health via Redfish Storage telemetry (hw.disk.status). One alert per drive.",
+  category: "Host",
+  severity: "Critical",
+  getMonitorStep: (args: HostAlertTemplateArgs): MonitorStep => {
+    const metricAlias: string = "bmc_drive_status";
+
+    return buildHostMonitorStep({
+      hostMonitor: buildHostMonitorConfig({
+        hostIdentifier: args.hostIdentifier,
+        metricName: "hw.disk.status",
+        metricAlias,
+        rollingTime: RollingTime.Past5Minutes,
+        aggregationType: MetricsAggregationType.Max,
+        groupByAttributeKeys: ["hw.id"],
+      }),
+      offlineCriteriaInstance: buildHostOfflineCriteriaInstance({
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        incidentSeverityId: args.defaultIncidentSeverityId,
+        alertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+        metricAlias,
+        filterType: FilterType.GreaterThan,
+        value: 0,
+        incidentTitle: `[BMC] Physical Drive Degraded or Failed${hostTitleSuffix(args)}`,
+        incidentDescription:
+          "A physical disk drive reported Warning or Critical health via Redfish BMC telemetry. Replace the drive before RAID redundancy is lost.",
+        criteriaName: "BMC Physical Drive - Health Warning or Critical",
+        criteriaDescription:
+          "Triggers when hw.disk.status exceeds 0 (OK) for every sample in the monitoring window.",
+      }),
+      onlineCriteriaInstance: buildHostOnlineCriteriaInstance({
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        metricAlias,
+        filterType: FilterType.LessThanOrEqualTo,
+        value: 0,
+      }),
+    });
+  },
+};
+
+const bareMetalThermalCriticalTemplate: HostAlertTemplate = {
+  id: "bmc-thermal-critical",
+  name: "Thermal Sensor Critical",
+  summary: "A chassis temperature sensor reports Critical health.",
+  description:
+    "Alert when a chassis temperature sensor reports Critical (2) health via Redfish Thermal telemetry (hw.temperature.status). One alert per sensor.",
+  category: "Resource",
+  severity: "Critical",
+  getMonitorStep: (args: HostAlertTemplateArgs): MonitorStep => {
+    const metricAlias: string = "bmc_thermal_status";
+
+    return buildHostMonitorStep({
+      hostMonitor: buildHostMonitorConfig({
+        hostIdentifier: args.hostIdentifier,
+        metricName: "hw.temperature.status",
+        metricAlias,
+        rollingTime: RollingTime.Past5Minutes,
+        aggregationType: MetricsAggregationType.Max,
+        groupByAttributeKeys: ["hw.id"],
+      }),
+      offlineCriteriaInstance: buildHostOfflineCriteriaInstance({
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        incidentSeverityId: args.defaultIncidentSeverityId,
+        alertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+        metricAlias,
+        filterType: FilterType.GreaterThanOrEqualTo,
+        value: 2,
+        incidentTitle: `[BMC] Thermal Sensor Critical${hostTitleSuffix(args)}`,
+        incidentDescription:
+          "A chassis temperature sensor reported Critical health via Redfish BMC telemetry. Check rack airflow, fan failures, and ambient cooling immediately.",
+        criteriaName: "BMC Thermal - Critical Health",
+        criteriaDescription:
+          "Triggers when hw.temperature.status is 2 (Critical) for every sample in the monitoring window.",
+      }),
+      onlineCriteriaInstance: buildHostOnlineCriteriaInstance({
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        metricAlias,
+        filterType: FilterType.LessThan,
+        value: 2,
+      }),
+    });
+  },
+};
+
+const bareMetalServerPoweredOffTemplate: HostAlertTemplate = {
+  id: "bmc-server-powered-off",
+  name: "Server Powered Off",
+  summary: "The BMC reports the bare-metal server is powered off.",
+  description:
+    "Alert when the Redfish BMC reports the server power state is Off (hw.host.power_state < 1).",
+  category: "Availability",
+  severity: "Critical",
+  getMonitorStep: (args: HostAlertTemplateArgs): MonitorStep => {
+    const metricAlias: string = "bmc_power_state";
+
+    return buildHostMonitorStep({
+      hostMonitor: buildHostMonitorConfig({
+        hostIdentifier: args.hostIdentifier,
+        metricName: "hw.host.power_state",
+        metricAlias,
+        rollingTime: RollingTime.Past5Minutes,
+        aggregationType: MetricsAggregationType.Min,
+      }),
+      offlineCriteriaInstance: buildHostOfflineCriteriaInstance({
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        incidentSeverityId: args.defaultIncidentSeverityId,
+        alertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+        metricAlias,
+        filterType: FilterType.LessThan,
+        value: 1,
+        incidentTitle: `[BMC] Server Powered Off${hostTitleSuffix(args)}`,
+        incidentDescription:
+          "The bare-metal server's BMC reports PowerState=Off. Check whether this was planned maintenance or an unexpected power/hardware event.",
+        criteriaName: "BMC Server Power - Off",
+        criteriaDescription:
+          "Triggers when hw.host.power_state is 0 (Off) for every sample in the monitoring window.",
+      }),
+      onlineCriteriaInstance: buildHostOnlineCriteriaInstance({
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        metricAlias,
+        filterType: FilterType.GreaterThanOrEqualTo,
+        value: 1,
+        isBinaryMetric: true,
+      }),
+    });
+  },
+};
+
+/** Hardware alert templates for bare-metal servers monitored out-of-band via Redfish BMC. */
+export function getBareMetalHostAlertTemplates(): Array<HostAlertTemplate> {
+  return [
+    bareMetalPowerSupplyFailedTemplate,
+    bareMetalDriveDegradedTemplate,
+    bareMetalThermalCriticalTemplate,
+    bareMetalServerPoweredOffTemplate,
+  ];
+}
+
+/*
  * The server templates an Android device also answers: it sends the metrics
  * they read. The rest read what a device never sends (swap, inodes, load,
  * processes, systemd units), or are replaced by an Android one that reads
@@ -1363,17 +1655,47 @@ const SERVER_TEMPLATES_FOR_ANDROID: ReadonlyArray<string> = [
   "host-high-memory",
 ];
 
+/*
+ * Whether a server sends what a template reads, by its `os.type`: on another
+ * system the alert would never fire. systemd is Linux's, and Windows has
+ * services instead, and neither inodes nor a count of processes by state.
+ */
+function isAnsweredBy(template: HostAlertTemplate, osType: string): boolean {
+  switch (template) {
+    case systemdUnitFailedTemplate:
+      return osType === "linux";
+    case windowsServiceStoppedTemplate:
+      return osType === "windows";
+    case lowInodesTemplate:
+    case highProcessCountTemplate:
+      return osType !== "windows";
+    default:
+      return true;
+  }
+}
+
 /**
- * The templates to offer for one host: every server template, or, for an
- * Android device, the ones it answers and its own. Its CPU template only
- * when it reports CPU use, which most Android devices do not.
+ * The templates to offer for one host: the server ones its system answers,
+ * all of them while the host has not said which it runs, or, for an Android
+ * device, the ones it answers and its own. Its CPU template only when it
+ * reports CPU use, which most Android devices do not.
  */
 export function getHostAlertTemplatesFor(host: {
-  isAndroid?: boolean | null | undefined;
+  // As the Host keeps it (HostOperatingSystem).
+  osType?: string | null | undefined;
   reportsCpu?: boolean | null | undefined;
+  isBareMetalBmc?: boolean | null | undefined;
 }): Array<HostAlertTemplate> {
-  if (!host.isAndroid) {
-    return getAllHostAlertTemplates();
+  if (host.isBareMetalBmc) {
+    return [hostStoppedReportingTemplate, ...getBareMetalHostAlertTemplates()];
+  }
+
+  const osType: string = (host.osType || "").trim().toLowerCase();
+
+  if (osType !== ANDROID_HOST_OS_TYPE) {
+    return getAllHostAlertTemplates().filter((template: HostAlertTemplate) => {
+      return !osType || isAnsweredBy(template, osType);
+    });
   }
 
   return [
@@ -1398,6 +1720,7 @@ export function getAllHostAlertTemplates(): Array<HostAlertTemplate> {
     highLoadAverageTemplate,
     highProcessCountTemplate,
     systemdUnitFailedTemplate,
+    windowsServiceStoppedTemplate,
   ];
 }
 
@@ -1415,6 +1738,7 @@ export function getHostAlertTemplateById(
   return [
     ...getAllHostAlertTemplates(),
     ...getAndroidHostAlertTemplates(),
+    ...getBareMetalHostAlertTemplates(),
   ].find((template: HostAlertTemplate) => {
     return template.id === id;
   });

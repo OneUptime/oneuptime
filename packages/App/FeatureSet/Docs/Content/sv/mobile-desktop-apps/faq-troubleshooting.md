@@ -20,7 +20,7 @@ iPhone och iPad med iOS eller iPadOS 16.4 eller senare, och Android-telefoner oc
 :::
 
 :::details Fungerar den med ett OneUptime i egen drift?
-Ja. Ange `https://`-adressen till ditt OneUptime när appen startar, eller tryck på **Change Server** på inloggningsskärmen. Som standard skickar din server larm till telefoner genom OneUptimes push-relä, så den behöver inget konto hos Apple, Google eller Expo: se [Push-aviseringar](/docs/self-hosted/push-notifications).
+Ja. Tryck på **Using self-hosted? Change server** på inloggningsskärmen, och ange `https://`-adressen till ditt OneUptime. Som standard skickar din server larm till telefoner genom OneUptimes push-relä, så den behöver inget konto hos Apple, Google eller Expo: se [Push-aviseringar](/docs/self-hosted/push-notifications).
 :::
 
 :::details Kan jag använda den med flera projekt?

@@ -29,11 +29,11 @@ Cliquez sur **Créer : Runbook**, saisissez un **Nom** et, si vous le souhaitez,
 
 ### Ajouter des étapes
 
-Sous **Commencez votre runbook**, choisissez le type de la première étape ; sous la dernière étape, **Ajouter une autre étape** propose les mêmes sept types. Chaque étape s'ouvre avec son **Titre** et ce dont son type a besoin ; le reste, comme sa **Description** et ses délais, est replié sous **Plus de champs**. Dès que le runbook a une étape, **Ajouter une étape**, en haut de la carte, ajoute une étape Manual.
+Sous **Commencez votre runbook**, choisissez le type de la première étape. Dès que le runbook a une étape, **Ajouter une étape**, sous la dernière, ouvre les mêmes sept types, chacun avec ce qu'il fait : choisissez-en un pour l'ajouter à la fin. Chaque étape s'ouvre avec son **Titre** et ce dont son type a besoin ; le reste, comme sa **Description** et ses délais, est replié sous **Plus de champs**.
 
 ### Ordonner les étapes
 
-Les étapes s'exécutent **dans l'ordre**. Pour changer l'ordre, faites glisser une étape par la poignée à gauche de son en-tête ; au clavier, placez le focus sur la poignée, appuyez sur Espace, déplacez l'étape avec les flèches et appuyez de nouveau sur Espace.
+Les étapes s'exécutent **dans l'ordre**. Pour changer l'ordre, utilisez les boutons **Monter** et **Descendre** dans l'en-tête d'une étape, ou faites glisser une étape par la poignée à gauche de son en-tête ; au clavier, placez le focus sur la poignée, appuyez sur Espace, déplacez l'étape avec les flèches et appuyez de nouveau sur Espace.
 
 ### Enregistrer les étapes
 
@@ -74,7 +74,7 @@ Utilisez-la pour ce que seul un humain peut vérifier ou faire : « Confirmer da
 
 ### JavaScript
 
-Un extrait de JavaScript, exécuté dans un bac à sable `isolated-vm` sur un [agent Runbook](/docs/runbooks/agents), pas sur le Worker OneUptime : sur l'un des vôtres, ou sur un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) quand l'étape n'en choisit aucun.
+Un extrait de JavaScript, exécuté dans le bac à sable JavaScript d'un [agent Runbook](/docs/runbooks/agents), pas sur le Worker OneUptime : sur l'un des vôtres, ou sur un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) quand l'étape n'en choisit aucun.
 
 | Champ | Ce qu'il fait | Valeur par défaut |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ Un serveur dont le certificat est auto-signé, ou signé par votre propre AC, es
 Quand de nombreuses étapes appellent des services que votre propre AC a signés, gardez son certificat dans une [variable de runbook](/docs/runbooks/variables) et écrivez seulement `{{global.variables.INTERNAL_CA}}` dans **Certificat de l'AC**. L'étape lit la variable à chacune de ses exécutions, donc quand l'AC change, vous ne changez la variable qu'une fois. Une variable ordinaire suffit, car un certificat n'est pas un secret ; une variable secrète fonctionne aussi, et elle est masquée dans ce que l'étape enregistre. Une variable qui n'existe pas, ou qui ne contient aucun certificat, fait échouer l'étape avant tout envoi, et l'erreur nomme la variable. Tant que **Autoriser les certificats auto-signés** est activé, l'étape ne lit pas la variable.
 
 > [!TIP]
-> Pour faire plutôt confiance à votre propre AC pour toutes les requêtes à la fois, moniteurs compris, une installation auto-hébergée définit `NODE_EXTRA_CA_CERTS` sur ses conteneurs.
+> Pour faire plutôt confiance à votre propre AC pour toutes les requêtes à la fois, moniteurs compris, une installation auto-hébergée définit `TRUSTED_CA_CERTIFICATES_FILE` sous Docker Compose, ou `ssl.trustedCaBundle` sous Kubernetes. Voir [Faire confiance à votre propre autorité de certification](/docs/self-hosted/private-network-access#faire-confiance-à-votre-propre-autorité-de-certification).
 
 Par l'API et Terraform, l'interrupteur est le `allowSelfSignedCertificates` de la configuration de l'étape, `true` ou `false`, et le certificat de l'AC son `caCertificate` : le PEM en texte, ou une seule référence de variable. Un enregistrement est refusé quand `caCertificate` n'est ni l'un ni l'autre, ou contient une clé privée.
 
@@ -144,7 +144,7 @@ Un script bash, exécuté avec `bash -c <script>` sur un [agent Runbook](/docs/r
 | **Délai d'exécution** | Combien de temps l'agent Runbook laisse tourner le script avant de le tuer avec `SIGKILL`. Augmentez-le pour les étapes qui prennent légitimement des minutes. | 30 secondes |
 | **Délai de prise en charge** | Combien de temps le Worker attend que l'agent Runbook prenne la tâche en charge. | 2 minutes |
 
-Le script s'exécute dans le conteneur de l'agent Runbook, avec les outils que fournit son image, comme `curl`, `wget` et le client `ssh`, et avec l'accès réseau de l'hôte sur lequel il tourne. Par exemple, pour vérifier un service que seul votre réseau peut joindre :
+Le script s'exécute dans le conteneur de l'agent Runbook, avec l'accès réseau de l'hôte sur lequel il tourne. Par exemple, pour vérifier un service que seul votre réseau peut joindre :
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Une étape s'exécute sous l'utilisateur `node` (UID 1000) de l'image, dont le dossier personnel est `/home/node` : montez les clés et le kubeconfig qu'utilisent vos étapes dans `/home/node/.ssh` et `/home/node/.kube`, lisibles par cet utilisateur. L'image contient les commandes de base de Debian, ainsi que `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` et `xz`.
 
 Si l'agent Runbook choisi est hors ligne quand l'exécution atteint cette étape, l'étape attend jusqu'au **délai de prise en charge** (2 minutes par défaut) puis échoue pour dépassement de délai. Ajoutez un agent sous **Runbooks → Agents de runbook** avant de compter sur une étape Bash.
 
@@ -220,6 +222,8 @@ Demandez à l'IA d'analyser, de résumer ou de décider quelque chose en cours d
 | **Inclure le contexte du déclencheur** | Si activé, l'IA voit ce qui a lancé l'exécution : l'incident, l'alerte ou l'événement de maintenance lié (sa description, sa gravité, son état actuel, les moniteurs touchés, la cause racine, la chronologie des états et les notes publiques), ou la personne qui a lancé le runbook à la main. |
 
 Pour garder une personne dans la boucle, activez **Exiger une approbation** sur l'étape qui suit une étape IA : l'IA analyse, une personne lit sa réponse, et l'étape de remédiation ne s'exécute qu'une fois que cette personne l'a approuvée.
+
+Quand le projet dispose de [Serveurs MCP externes](/docs/ai/external-mcp-servers) activés, une étape IA peut lister et appeler leurs outils en lecture seule — aussi bien ceux que le serveur indique en lecture seule que ceux qu'un Administrateur du projet a marqués en lecture seule — pendant l'exécution. Les outils pouvant modifier quelque chose ne sont jamais appelés dans une étape IA car il n'y a pas de carte d'approbation par appel ; placez les changements dans une étape ultérieure avec **Exiger une approbation** activé, ou approuvez-les dans Demander à l'IA.
 
 **Ce que l'IA ne voit jamais.** La réponse d'une étape IA est stockée comme sortie d'étape sur l'exécution, et les exécutions sont lisibles par toute personne ayant le droit de lire les runbooks, un public plus large que celui de l'incident. Le contexte du déclencheur laisse donc de côté les **notes internes privées** et les **messages des canaux Slack et Microsoft Teams**. La sortie des étapes précédentes est analysée à la recherche de secrets (jetons, clés, identifiants), qui sont masqués avant l'envoi au modèle. Les images intégrées et les longues données encodées, comme une capture d'écran collée dans la description d'un incident, sont aussi laissées de côté, avec une courte note à leur place.
 

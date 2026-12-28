@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Ce qu'elle porte"]
         direction LR
-        label["Règles<br/>d'étiquettes"] --> oncall["Règles<br/>d'astreinte"]
+        label["Règles<br/>d'étiquettes"] --> oncall["Règles<br/>d'astreinte"] --> grouping["Règles de<br/>regroupement"]
     end
     subgraph page["Ce qu'elle lance"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Ensuite"]
         direction LR
-        grouping["Règles de<br/>regroupement"] --> reminder["Règles de<br/>rappel"]
+        reminder["Règles de<br/>rappel"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ Les règles diffèrent dans la façon dont plusieurs correspondances se résolve
 
 **Règles d'astreinte**, **Règles de propriétaire**, **Règles d'étiquettes** et **Règles de confidentialité** ont deux onglets : **Règles d'alerte**, pour les alertes, et **Règles d'épisode**, qui agissent de la même façon sur chaque nouvel épisode d'alerte. Une nouvelle règle commence activée ; désactivez **Activé** dans son formulaire de modification pour la mettre en pause, et la liste affiche un **Activé** vert ou un **Désactivé** gris pour chaque règle.
 
-La plupart des règles agissent sur les alertes et les épisodes créés après leur enregistrement. Pour appliquer une règle de propriétaire, d'étiquettes ou de confidentialité à ceux que vous avez déjà, utilisez **Exécuter maintenant** : voir [Exécuter des règles sur les ressources existantes](/docs/configuration/run-rules-now). Les règles de rappel font exception : en enregistrer une fait correspondre à nouveau chaque alerte ouverte.
+La plupart des règles agissent sur les alertes et les épisodes créés après leur enregistrement. Pour appliquer une règle de propriétaire, d'étiquettes ou de confidentialité à ceux que vous avez déjà, utilisez **Exécuter maintenant** : voir [Exécuter des règles sur les ressources existantes](/docs/configuration/run-rules-now). Les règles de rappel font exception : en enregistrer une fait correspondre à nouveau chaque alerte ouverte. Ne changer que son nom ou sa description laisse les prochains rappels tels quels.
 
 ### Conditions
 
@@ -92,6 +92,8 @@ Une gravité n'alerte personne à elle seule : une règle d'astreinte qui porte 
 Une règle d'astreinte peut aussi porter sur le propriétaire de l'alerte. **Propriétaire de l'alerte** avec **Est l'un de** est vrai quand l'une des personnes et équipes que vous choisissez fait partie des propriétaires de l'alerte, et avec **N'est aucun de** quand aucune n'en fait partie. Seules comptent les personnes et équipes ajoutées comme propriétaires : être membre d'une équipe propriétaire ne compte pas. Les propriétaires sont souvent ajoutés après la création d'une alerte, à la main, par un flux de travail ou depuis Slack. Quand un propriétaire est ajouté à une alerte non résolue ou en est retiré, les règles avec une condition **Propriétaire de l'alerte** sont vérifiées à nouveau : une règle à laquelle l'alerte correspond désormais appelle ses politiques, une fois, et le fil de l'alerte dit pourquoi. **Quand il tombe en panne** évalue ces règles sur les propriétaires qu'aura une alerte ouverte par un moniteur : les personnes et équipes que ses critères désignent, les propriétaires de l'équipement réseau qu'il surveille et ceux qu'ajoutent les règles de propriétaire.
 
 Une règle alerte dès qu'une alerte lui correspond. Pour qu'elle attende plutôt les heures ouvrées, répondez **Uniquement pendant les heures ouvrées** à **Quand cette règle doit-elle alerter ?** sous **Plus de champs**. Les **Heures ouvrées** commencent du lundi au vendredi, de 09:00 à 17:00, dans votre propre fuseau horaire : choisissez d'autres jours, une autre **Heure de début** ou **Heure de fin**, ou un autre **Fuseau horaire**, et une phrase sous le choix indique ce qui se passera. Dans la liste, la règle affiche ses heures sous son nom. Une alerte qui correspond en dehors de ces heures reçoit une exécution qui attend et n'alerte personne ; quand les heures commencent, la politique déclenche sa première règle d'escalade et escalade comme d'habitude. Si l'alerte est prise en compte ou résolue avant, personne n'est alerté. Si l'alerte change pendant qu'elle attend et correspond désormais à une règle qui alerte immédiatement, par exemple parce que sa gravité a été relevée, l'exécution commence aussitôt à alerter, et le fil d'activité de l'alerte indique pourquoi. Deux règles qui déclenchent la même politique la déclenchent dès que l'une d'elles le permet : une règle pour vos gravités les plus hautes qui alerte immédiatement, à côté d'une règle pour le reste qui attend les heures ouvrées, garde les nuits calmes.
+
+Les heures ouvrées peuvent aussi exclure les jours fériés d'une équipe : choisissez un calendrier de jours fériés sous **Jours fériés**, en dessous des heures (voir [Plannings d'astreinte](/docs/on-call/schedules)), et une alerte qui correspond à la règle l'un de ces jours fériés attend le jour ouvré suivant. Avec des heures ouvrées du lundi au vendredi, de 08:00 à 16:00, en Europe/Copenhagen et un calendrier qui contient le 25 décembre, une alerte arrivée à 17:00 le jeudi 24 décembre attend 08:00 le lundi 28 décembre pour alerter. Dans la liste, la règle indique sous son nom qu'elle n'alerte pas les jours fériés. Dans l'API, le calendrier est le `workingHoursHolidayCalendarId` de la règle.
 
 Les heures ouvrées écrites avec l'API, Terraform ou le serveur MCP tombent les jours qu'elles nomment : les `startTime` et `endTime` de chaque plage hebdomadaire doivent tomber sur ses `startDay` et `endDay` dans le `workingHoursTimezone` de la règle, sinon l'écriture est refusée avec un `400` qui nomme la plage et donne une heure du jour nommé à envoyer. Un jour omis est déduit de son heure, et un nouveau `workingHoursTimezone` écrit sans les heures les garde sur son horloge, comme le fait le formulaire. La mise à niveau de OneUptime a déplacé chaque plage enregistrée dont les heures tombaient sur un autre jour que celui qu'elle nommait, et ne tombaient sur ce jour dans aucun fuseau horaire, vers le jour qu'elle nomme, à la même heure de la journée, et l'a indiqué dans le fil d'activité de chaque politique d'astreinte que la règle déclenche. Une plage qu'un fuseau horaire pouvait expliquer a été laissée telle quelle, alertant comme avant : la règle affiche **Heures ouvrées à vérifier** sous son nom, et son formulaire indique comment la plage a été enregistrée. Choisissez les jours voulus, puis enregistrez la règle.
 
@@ -151,21 +153,21 @@ Les propriétaires reçoivent chaque rappel sous la forme **Rappel d'alerte**, a
 
 ### Modèles de notes
 
-**Alertes → Paramètres → Modèles de notes** contient du texte prêt à l'emploi pour les notes privées. La carte **Modèles de notes privées pour les alertes** les liste ; **Créer : Modèle de note d'alerte** demande un **Nom du modèle**, une **Description du modèle** et la **Note**. Un modèle est proposé quand quelqu'un écrit une note privée sur une alerte ou un épisode, et quand il en prend un en compte ou en résout un, et son texte peut être modifié avant publication. Les modèles de notes d'alerte sont du texte brut : contrairement aux modèles de notes d'incident, ils ne remplissent aucune variable.
+**Alertes → Paramètres → Modèles et champs → Modèles de notes** contient du texte prêt à l'emploi pour les notes privées. La carte **Modèles de notes privées pour les alertes** les liste ; **Créer : Modèle de note d'alerte** demande un **Nom du modèle**, une **Description du modèle** et la **Note**. Un modèle est proposé quand quelqu'un écrit une note privée sur une alerte ou un épisode, et quand il en prend un en compte ou en résout un, et son texte peut être modifié avant publication. Les modèles de notes d'alerte sont du texte brut : contrairement aux modèles de notes d'incident, ils ne remplissent aucune variable.
 
 ### Champs personnalisés
 
-**Alertes → Paramètres → Champs personnalisés** ajoute vos propres champs à chaque alerte, comme un niveau de client ou une référence de ticket. Remplissez-les sur la page **Champs personnalisés** d'une alerte, ou via l'API sous `customFields`. Un champ peut copier sa valeur d'un champ personnalisé du moniteur au lieu d'être saisi : voir [Champs copiés d'un moniteur](/docs/incidents/settings#champs-copiés-dun-moniteur), qui fonctionne de la même façon pour les alertes.
+**Alertes → Paramètres → Modèles et champs → Champs personnalisés** ajoute vos propres champs à chaque alerte, comme un niveau de client ou une référence de ticket. Remplissez-les sur la page **Champs personnalisés** d'une alerte, ou via l'API sous `customFields`. Un champ peut copier sa valeur d'un champ personnalisé du moniteur au lieu d'être saisi : voir [Champs copiés d'un moniteur](/docs/incidents/settings#champs-copiés-dun-moniteur), qui fonctionne de la même façon pour les alertes.
 
 ### Mesures
 
-**Alertes → Paramètres → Mesures** chronomètre le temps que prennent les choses sur chaque alerte. Choisissez **Délai de prise en compte** ou **Délai de résolution**, ou deux moments à vous, comme quand **L'alerte est créée** et quand elle entre dans un état que vous choisissez. Chaque mesure s'affiche sur la page de l'alerte et figure dans les graphiques sous `oneuptime.alert.measurement.<key>`. Voir [Mesures](/docs/incidents/settings#mesures), qui fonctionne de la même façon pour les alertes.
+**Alertes → Paramètres → Modèles et champs → Mesures** chronomètre le temps que prennent les choses sur chaque alerte. Choisissez **Délai de prise en compte** ou **Délai de résolution**, ou deux moments à vous, comme quand **L'alerte est créée** et quand elle entre dans un état que vous choisissez. Chaque mesure s'affiche sur la page de l'alerte et figure dans les graphiques sous `oneuptime.alert.measurement.<key>`. Voir [Mesures](/docs/incidents/settings#mesures), qui fonctionne de la même façon pour les alertes.
 
 La mesure **Délai de prise en compte après l'alerte** compte à partir de **Quelqu'un est alerté pour la première fois**, quand une politique d'astreinte ou un appel direct a alerté quelqu'un pour la première fois au sujet de l'alerte, plutôt qu'à partir de sa création : une alerte levée la nuit, pour laquelle personne n'est alerté avant le matin, ne se voit pas compter la nuit. Une alerte pour laquelle personne n'a été alerté n'a pas de valeur. Voir [Délai de prise en compte après l'alerte](/docs/incidents/settings#délai-de-prise-en-compte-après-lalerte).
 
 ### Appartenance aux épisodes
 
-**Alertes → Paramètres → Appartenance aux épisodes** décide si une alerte peut faire partie de plusieurs épisodes. Activez **Une alerte ne peut faire partie que d'un seul épisode**, et une alerte qui fait partie d'un épisode n'est ajoutée à aucun autre, ni depuis le tableau de bord, ni par l'API, un flux de travail ou une règle de regroupement, si elle n'est pas d'abord retirée de cet épisode. L'interrupteur est désactivé tant que vous ne l'activez pas, et seuls les Propriétaires du projet et les Administrateurs du projet peuvent le changer. L'activer ne retire aucune alerte d'un épisode. Voir [Un seul épisode par incident](/docs/incidents/episodes#un-seul-épisode-par-incident), qui fonctionne de la même façon pour les alertes.
+**Alertes → Paramètres → Modèles et champs → Appartenance aux épisodes** décide si une alerte peut faire partie de plusieurs épisodes. Activez **Une alerte ne peut faire partie que d'un seul épisode**, et une alerte qui fait partie d'un épisode n'est ajoutée à aucun autre, ni depuis le tableau de bord, ni par l'API, un flux de travail ou une règle de regroupement, si elle n'est pas d'abord retirée de cet épisode. L'interrupteur est désactivé tant que vous ne l'activez pas, et seuls les Propriétaires du projet et les Administrateurs du projet peuvent le changer. L'activer ne retire aucune alerte d'un épisode. Voir [Un seul épisode par incident](/docs/incidents/episodes#un-seul-épisode-par-incident), qui fonctionne de la même façon pour les alertes.
 
 ### Numérotation
 

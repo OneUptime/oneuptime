@@ -145,7 +145,7 @@ Kibana의 오류로 실행이 완전히 실패하면, 커서와 구간 길이는
 
 ## Elastic Security로 보안 이벤트 보내기
 
-OneUptime은 찾은 것을 데이터 스트림 안의 Elastic Common Schema(ECS) 문서로 Elasticsearch에도 보낼 수 있어, Elastic Security의 경고, 타임라인, 탐지 규칙에서 OneUptime의 탐지를 여러분의 탐지와 나란히 볼 수 있습니다. 탐지는 `event.kind` 가 `alert` 인 문서이고, 그 밖의 모든 이벤트는 `event.kind` 가 `event` 입니다.
+OneUptime은 찾은 것을 데이터 스트림 안의 Elastic Common Schema(ECS) 문서로 Elasticsearch에도 보낼 수 있어, Elastic Security의 경고, 타임라인, 탐지 규칙에서 OneUptime의 탐지를 여러분의 탐지와 나란히 볼 수 있습니다. 탐지는 `event.kind` 가 `alert` 인 문서이고, 그 밖의 모든 이벤트는 `event.kind` 가 `event` 입니다. `event.category` 가 있는 이벤트에는 `event.type` 도 있습니다. 예를 들어 로그인은 `start`, 로그아웃은 `end`, 네트워크 연결은 `connection`, 차단된 연결은 `denied` 입니다.
 
 :::steps
 ### 쓸 수 있는 API 키 만들기
@@ -154,7 +154,7 @@ Kibana에서 **Stack Management → API keys** 를 열고 **Create API key** 를
 
 ### 대상 추가하기
 
-**제품 → 보안 이벤트 → 연결**을 엽니다. **SIEM으로 보내기**에서 **대상 추가**를 클릭하고, **SIEM** 에서 Elastic Security를 고른 뒤 **다음** 을 클릭합니다. **Elasticsearch URL** 에 Kibana가 아니라 배포의 Elasticsearch 엔드포인트를 입력하고, 키를 **API 키** 에 붙여 넣습니다. **데이터 스트림** 은 선택 사항입니다. 비워 두면 문서는 `logs-oneuptime.security-default` 로 가며, Elasticsearch가 처음 쓸 때 이를 만듭니다.
+**제품 → 보안 이벤트 → 연결**을 엽니다. **SIEM으로 보내기**에서 **대상 추가**를 클릭하고, **SIEM** 에서 Elastic Security를 고른 뒤 **다음** 을 클릭합니다. **Elasticsearch URL** 에 Kibana가 아니라 배포의 Elasticsearch 엔드포인트를 입력하고, 키를 **API 키** 에 붙여 넣습니다. **데이터 스트림** 은 선택 사항입니다. 비워 두면 문서는 `logs-oneuptime.security-default` 로 가며, Elasticsearch가 처음 쓸 때 이를 만듭니다. 저장된 자격 증명은 입력할 때 지정한 주소로만 전송됩니다. 주소를 변경하면 다시 입력해야 합니다.
 
 ### 테스트 이벤트를 보내고 전송 시작하기
 
@@ -182,7 +182,11 @@ Kibana에서 **Stack Management → API keys** 를 열고 **Create API key** 를
 ```
 
 - 문서는 최대 500개씩 배치로 가며, 각 문서에는 그 이벤트의 고유 ID가 붙으므로 두 번 보낸 이벤트도 한 번만 저장됩니다.
-- Elasticsearch가 매핑할 수 없는 문서는 빠지고 **오류 보기** 에 이름이 나오며, 지금 받을 수 없는 문서(`429`)는 다시 보냅니다.
+- Elasticsearch가 지금 받을 수 없는 문서(`429`)는 다시 시도합니다.
+- Elasticsearch가 매핑할 수 없는 문서는 **오류 보기**에 이름이 나오고, **상태**는 **일부 이벤트 전송 안 됨**으로 표시됩니다. OneUptime은 5분 뒤에 다시 보내고, 그다음에는 간격을 늘려 가며 최대 7일 동안 다시 보냅니다. 한 번에 최대 200개의 이벤트가 기다립니다.
+- Elasticsearch가 응답하지 않거나 설정 또는 모든 이벤트를 거부하면 대상은 위치를 유지한 채 다음 실행에서 다시 시도합니다. **상태**는 **실패 중**으로 표시되고, **오류 보기**에서 Elasticsearch의 응답을 확인할 수 있습니다. 한 시간이 지나면 보안 관리자(없으면 프로젝트 소유자)에게 이메일이 전송됩니다.
+- 들어온 지 하루가 넘도록 보내지 못한 것은 더 이상 보내지 않습니다. **오류 보기**에 그런 이벤트가 몇 개이고 언제 들어왔는지 나옵니다.
+- 일어나고 하루가 넘게 지나서 들어온 이벤트(예: 오프라인이던 노트북에서 온 이벤트)는 보내지 않습니다. **오류 보기**에 그런 이벤트가 몇 개이고 언제 들어왔는지 나옵니다.
 - OneUptime이 Elastic Security에서 가져온 경고는 절대 Elastic Security로 다시 보내지 않습니다.
 
 ## 문제 해결

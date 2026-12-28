@@ -68,10 +68,8 @@ import Project from "../../../Models/DatabaseModels/Project";
 import ProjectSCIM from "../../../Models/DatabaseModels/ProjectSCIM";
 import { HeldPermissions } from "../../../Types/HeldPermissions";
 import { WORKFLOW_RUN_PERMISSIONS } from "../../../Types/Workflow/WorkflowRunPermissions";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { isProductLevelPermission } from "../../../Types/Product/ProductLevels";
 import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 

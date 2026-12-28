@@ -1,6 +1,10 @@
 import OneUptimeDate from "../Date";
 import DayOfWeek from "../Day/DayOfWeek";
 import { JSONObject } from "../JSON";
+import HolidayCalendarUtil, {
+  HolidayDates,
+  HolidayPeriod,
+} from "./HolidayCalendar";
 import RestrictionTimes, {
   RestrictionType,
   WeeklyResctriction,
@@ -45,6 +49,11 @@ import moment from "moment-timezone";
  * time zone nobody knows - hold nothing: getNextStart says so with null, and
  * whoever asked pages straight away. A page held for hours that never come
  * is a page lost.
+ *
+ * A rule's hours can leave out holidays (HolidayCalendar, #12639): a holiday
+ * is outside them, from midnight to midnight on the zone's clock, so a page
+ * held on Thursday 24 December at 17:00 for Monday to Friday 08:00 to 16:00,
+ * with 25 December a holiday, waits for 08:00 on Monday 28 December.
  */
 
 export const MINUTES_IN_A_DAY: number = 24 * 60;
@@ -73,6 +82,16 @@ export interface WorkingHoursInput {
   hours: RestrictionTimes | JSONObject | null | undefined;
   // An IANA time zone: "Europe/London".
   timezone: string | null | undefined;
+}
+
+/*
+ * A moment to ask the hours about, and the holidays they leave out: the days
+ * of the rule's holiday calendar (HolidayCalendar). None, and every day is a
+ * working day.
+ */
+export interface WorkingHoursMoment {
+  at: Date;
+  holidays?: Array<HolidayDates> | null | undefined;
 }
 
 /*
@@ -328,27 +347,56 @@ export default class WorkingHours {
     );
   }
 
-  // Whether the moment is inside the hours, on the zone's clock.
-  public static isWithin(input: WorkingHoursInput & { at: Date }): boolean {
+  /*
+   * Whether the moment is inside the hours, on the zone's clock: never on a
+   * holiday.
+   */
+  public static isWithin(
+    input: WorkingHoursInput & WorkingHoursMoment,
+  ): boolean {
     const windows: Array<WorkingHoursWindow> = this.getWindows(input);
 
     if (windows.length === 0) {
       return false;
     }
 
+    const timezone: string = input.timezone!.trim();
+    const at: Date = OneUptimeDate.fromString(input.at);
+
+    if (isNaN(at.getTime())) {
+      return false;
+    }
+
+    const holidays: Array<HolidayPeriod> = HolidayCalendarUtil.getPeriods({
+      holidays: input.holidays,
+      timezone: timezone,
+      from: at,
+      until: new Date(at.getTime() + 1),
+    });
+
+    if (HolidayCalendarUtil.getPeriodAt(at, holidays)) {
+      return false;
+    }
+
     return this.isWithinWindows({
       windows: windows,
-      timezone: input.timezone!.trim(),
-      at: input.at,
+      timezone: timezone,
+      at: at,
     });
   }
 
   /*
    * The first moment, from `at` on, that is inside the hours: `at` itself
    * when it is inside already. Null when the hours never open.
+   *
+   * A holiday is skipped: when the hours next begin on one, they begin
+   * again at the first moment after it that is inside them - its end, when
+   * a window is open then, or the next window's opening. Each skip moves
+   * past one stretch of holidays, so there are never more skips than there
+   * are holidays ahead.
    */
   public static getNextStart(
-    input: WorkingHoursInput & { at: Date },
+    input: WorkingHoursInput & WorkingHoursMoment,
   ): Date | null {
     const windows: Array<WorkingHoursWindow> = this.getWindows(input);
 
@@ -362,6 +410,50 @@ export default class WorkingHours {
     if (isNaN(at.getTime())) {
       return null;
     }
+
+    const holidays: Array<HolidayPeriod> = HolidayCalendarUtil.getPeriods({
+      holidays: input.holidays,
+      timezone: timezone,
+      from: at,
+    });
+
+    let from: Date = at;
+
+    for (let skips: number = 0; skips <= holidays.length; skips++) {
+      const start: Date | null = this.getNextStartOfWindows({
+        windows: windows,
+        timezone: timezone,
+        at: from,
+      });
+
+      if (!start) {
+        return null;
+      }
+
+      const holiday: HolidayPeriod | null = HolidayCalendarUtil.getPeriodAt(
+        start,
+        holidays,
+      );
+
+      if (!holiday) {
+        return start;
+      }
+
+      from = holiday.endsAt;
+    }
+
+    return null;
+  }
+
+  // The first moment, from `at` on, that is inside the windows.
+  private static getNextStartOfWindows(data: {
+    windows: Array<WorkingHoursWindow>;
+    timezone: string;
+    at: Date;
+  }): Date | null {
+    const windows: Array<WorkingHoursWindow> = data.windows;
+    const timezone: string = data.timezone;
+    const at: Date = data.at;
 
     if (
       this.isWithinWindows({

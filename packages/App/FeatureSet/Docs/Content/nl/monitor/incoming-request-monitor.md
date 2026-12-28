@@ -89,7 +89,7 @@ Stuur **GET**- of **POST**-verzoeken naar deze URL. HEAD wordt geaccepteerd en a
 
 ### Een verzoeklichaam sturen
 
-Wilt u velden in de body aanspreken (`{{requestBody.status}}` in een incidenttitel, een JSON-pad bij het groeperen van incidenten of een criterium met een JavaScript-expressie), stuur dan `Content-Type: application/json`. Daar gaan deze pagina's overal van uit. De body moet een JSON-object of -array zijn: ongeldige JSON, of een losse waarde zoals `"error"`, wordt geweigerd met een `500`.
+Wilt u velden in de body aanspreken (`{{requestBody.status}}` in een incidenttitel, een JSON-pad bij het groeperen van incidenten of een criterium met een JavaScript-expressie), stuur dan `Content-Type: application/json`. Daar gaan deze pagina's overal van uit. De body moet een JSON-object of -array zijn: ongeldige JSON, of een losse waarde zoals `"error"`, wordt geweigerd met een `400`.
 
 | Contenttype | Wat criteria en sjablonen zien |
 | --- | --- |
@@ -359,13 +359,15 @@ flowchart TB
 | Waarde die hersteld betekent | `resolved` | De exacte waarde die het herstel markeert |
 | Max. incidenten per verzoek | `100` (standaard) | Veiligheidsgrens, zodat een veld met veel waarden geen onbegrensd aantal incidenten kan openen |
 
+**Max. incidenten per verzoek** begrenst hoeveel waarden van één verzoek worden gelezen. Wanneer er meer dan 50 tegelijk een nieuw incident nodig hebben, krijgen de eerste 50 hun eigen, en opent er voor de rest nog één incident: de titel zegt voor hoeveel waarden het staat, de beschrijving noemt ze, en het wordt opgelost zodra de laatste ervan is hersteld. Voor waarschuwingen geldt hetzelfde.
+
 Groepering hoort bij het criterium waarin ze is ingeschakeld. De andere criteria van de monitor groeperen niet: als een ervan overeenkomt met een verzoek, opent het zijn incident en waarschuwing zoals op een monitor waarop geen enkel criterium groepeert.
 
 ### Syntaxis van paden
 
 Paden moeten beginnen met het letterlijke voorvoegsel `requestBody.`. Een pad zonder dit voorvoegsel, zoals `alerts[*].labels.alertname`, vindt in geen enkel verzoek een waarde. De omhulling `{{ }}` is optioneel: `requestBody.status` en `{{requestBody.status}}` gedragen zich hetzelfde.
 
-- `[*]` waaiert uit over een array: één incident per **afwijkende** waarde. Twee elementen met dezelfde waarde vallen samen tot één incident, en de status daarvan (actief/opgelost) komt van het **eerste** overeenkomende element. **Alleen de eerste `[*]` in een pad is een jokerteken**; `requestBody.groups[*].alerts[*].name` komt nergens mee overeen.
+- `[*]` waaiert uit over een array: één incident per **afwijkende** waarde. Elementen met dezelfde waarde delen één incident: het gaat open en blijft open zolang **een** van hen nog actief is, en wordt opgelost zodra **alle** in de payload hersteld zijn. **Alleen de eerste `[*]` in een pad is een jokerteken**; `requestBody.groups[*].alerts[*].name` komt nergens mee overeen.
 - `[0]` en `[last]` selecteren één element, en mogen na een `[*]` komen.
 - Object- en arraywaarden, lege tekenreeksen en null-waarden worden overgeslagen. `0` en `false` zijn geldige sleutels.
 - De body moet een JSON-object zijn; een payload waarvan het hoogste niveau een array is, wordt niet gegroepeerd.
@@ -391,7 +393,7 @@ Ook bij een waarschuwing die u zelf aan een criterium toevoegt, staat **Waarschu
 
 Een herstel lost alleen de incidenten en waarschuwingen op van het criterium dat het leest: het criterium waarvan **Veld dat herstel aangeeft** en **Waarde die hersteld betekent** overeenkomen met de payload. De incidenten en waarschuwingen van een ander criterium voor dezelfde waarde blijven open, en die van een criterium dat deze velden leeg laat, los je met de hand op.
 
-**Max. incidenten per verzoek** begrenst het uitlezen, niet alleen het aanmaken. Sleutels voorbij de grens zijn ook onzichtbaar voor het herstel, dus in een payload met meer verschillende sleutels dan de grens sluit een waarschuwing die voorbij die grens `resolved` meldt, haar incident niet.
+**Max. incidenten per verzoek** begrenst hoeveel waarden van één payload een incident kunnen openen: de eerste die actief zijn, in de volgorde van de payload. Een waarde telt één keer, hoeveel elementen haar ook hebben. Waarden die hersteld zijn tellen niet mee, en hun incidenten worden opgelost waar ze ook in de payload staan. Zijn er meer waarden actief, dan gaat voor de overige niets nieuws open, en de kaart **Monitorsamenvatting** meldt hoeveel het er zijn.
 
 > [!NOTE]
 > Een monitor met een criterium dat groepeert op een veld van de payload toetst elk verzoek dat hij krijgt, één tegelijk en in de volgorde van binnenkomst, dus een vlaag waarschuwingen en herstellen opent en lost het incident en de waarschuwing van elke waarde op. Tot 1.000 verzoeken, of 16 MB ervan, wachten op hun toetsing; daarboven worden de oudste wachtende overgeslagen, en de kaart **Monitorsamenvatting** zegt hoeveel. Ze noemt ook de grens die werd bereikt, en een zelf gehoste installatie kan beide wijzigen: zie [Opmerkingen voor zelfhosting](#opmerkingen-voor-zelfhosting). Een monitor zonder groepering toetst alleen het nieuwste van de verzoeken die op hem wachten.
@@ -431,7 +433,7 @@ Voor een monitor waar andere systemen hun waarschuwingen naartoe sturen, zou een
 
 ## In Slack plaatsen zonder iemand op te roepen
 
-Een stagingomgeving, of een product waarvan de problemen kunnen wachten, wil een verzoek misschien in een chatkanaal plaatsen zonder iemand op te roepen. Een waarschuwing die geen bereikbaarheidsbeleid noemt doet dat: ze wordt via de werkruimteregels van het project in Slack, Microsoft Teams of Mattermost geplaatst en start geen escalatie.
+Een stagingomgeving, of een product waarvan de problemen kunnen wachten, wil een verzoek misschien in een chatkanaal plaatsen zonder iemand op te roepen. Een waarschuwing die geen bereikbaarheidsbeleid noemt doet dat: ze wordt via de werkruimteregels van het project in Slack, Microsoft Teams, Mattermost of Matrix geplaatst en start geen escalatie.
 
 :::steps
 1. Open het criterium en zet onder **Acties** de optie **Wanneer filters overeenkomen, maak een waarschuwing aan.** aan. Laat het **Bereikbaarheidsbeleid** ervan leeg.
@@ -556,13 +558,13 @@ Headernamen en -waarden worden in hun geheel vergeleken. Geef de volledige waard
 Klik op **Abonnement bevestigen** in de kaart **Monitorsamenvatting** op het **Overzicht** van de monitor. Zijn er intussen nieuwere verzoeken binnengekomen, open dan **Monitoringlogboeken** en klik op **Samenvatting bekijken** in de rij van de bevestiging. Staat **Verzoekinhoud bewaren** uit, dan bewaart de monitor geen body, en dus ook geen link: zet het aan in de **Instellingen** van de monitor, dan wordt het laatste verzoek weer met zijn link getoond.
 :::
 
-:::details De afzender krijgt een 500
+:::details De afzender krijgt een 400
 Het verzoek zegt `Content-Type: application/json`, maar de body is geen JSON-object of -array. Stuur geldige JSON, of een ander contenttype.
 :::
 
 ## Opmerkingen voor zelfhosting
 
-Een monitor die groepeert op een veld van de payload houdt elk verzoek in Valkey tot het aan de beurt is. Op een zelf gehoste installatie begrenzen drie instellingen dat. Met Docker Compose zet u ze in `config.env`; met Helm onder `incomingRequests` in de waarden van de chart, die de app- en workerpods dezelfde geeft:
+Een monitor die groepeert op een veld van de payload houdt elk verzoek in PostgreSQL tot het aan de beurt is. Op een zelf gehoste installatie begrenzen drie instellingen dat. Met Docker Compose zet u ze in `config.env`; met Helm onder `incomingRequests` in de waarden van de chart, die de app- en workerpods dezelfde geeft:
 
 | Instelling | Helm-waarde | Standaard | Bereik | Wat het begrenst |
 | --- | --- | --- | --- | --- |
@@ -570,7 +572,7 @@ Een monitor die groepeert op een veld van de payload houdt elk verzoek in Valkey
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` tot `512` | De megabytes aan verzoeken die één monitor laat wachten. Daarboven worden de oudste wachtende overgeslagen. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` tot `1000` | De verzoeken die één job toetst voordat de job van de monitor opnieuw in de wachtrij komt, achter elke job die al wacht. |
 
-Verhoog de eerste twee voor afzenders die in hardere vlagen sturen, zoals een core-switch die uitvalt en in één keer duizenden waarschuwingen afvuurt, en verlaag de tweede voor een kleine Valkey. Als verzoeken worden overgeslagen, zegt de kaart **Monitorsamenvatting** welke grens werd bereikt. Een waarde die geen geheel getal binnen het bereik is, wordt niet gebruikt: de standaard wel, en de app schrijft een melding in het log die de instelling noemt.
+Verhoog de eerste twee voor afzenders die in hardere vlagen sturen, zoals een core-switch die uitvalt en in één keer duizenden waarschuwingen afvuurt, en verlaag de tweede voor een kleine database. Als verzoeken worden overgeslagen, zegt de kaart **Monitorsamenvatting** welke grens werd bereikt. Een waarde die geen geheel getal binnen het bereik is, wordt niet gebruikt: de standaard wel, en de app schrijft een waarschuwing in het log die de instelling noemt.
 
 ## Volgende stappen
 

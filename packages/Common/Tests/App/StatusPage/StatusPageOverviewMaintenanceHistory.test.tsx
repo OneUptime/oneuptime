@@ -91,9 +91,9 @@ const PATCH_EVENT_ID: string = "69000000-0000-4000-8000-000000000001";
 const UPGRADE_EVENT_ID: string = "69000000-0000-4000-8000-000000000002";
 const EDGE_EVENT_ID: string = "69000000-0000-4000-8000-000000000003";
 
-let mockRespondToPost: () => HTTPResponse<JSONObject> =
+let mockRespondToRead: () => HTTPResponse<JSONObject> =
   (): HTTPResponse<JSONObject> => {
-    throw new Error("mockRespondToPost was not set by the test");
+    throw new Error("mockRespondToRead was not set by the test");
   };
 
 let mockLocale: Record<string, unknown> = {};
@@ -116,8 +116,8 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: () => {
-        return Promise.resolve(mockRespondToPost());
+      get: () => {
+        return Promise.resolve(mockRespondToRead());
       },
       getDefaultHeaders: () => {
         return {};
@@ -488,7 +488,7 @@ beforeEach(() => {
     .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")
     .mockReturnValue(false);
   OneUptimeDate.setUserTimezone("Europe/Paris" as Timezone);
-  mockRespondToPost = (): HTTPResponse<JSONObject> => {
+  mockRespondToRead = (): HTTPResponse<JSONObject> => {
     return new HTTPResponse<JSONObject>(
       200,
       overviewPayload({
@@ -546,7 +546,7 @@ describe("Status page overview - each resource carries its own monitors' mainten
   });
 
   test("a server that sends no maintenance draws the page it always drew", async () => {
-    mockRespondToPost = (): HTTPResponse<JSONObject> => {
+    mockRespondToRead = (): HTTPResponse<JSONObject> => {
       return new HTTPResponse<JSONObject>(200, overviewPayload({}), {});
     };
 
@@ -638,7 +638,7 @@ describe("Status page overview - a resource under maintenance says so", () => {
   });
 
   test("an event that is over puts nothing under maintenance", async () => {
-    mockRespondToPost = (): HTTPResponse<JSONObject> => {
+    mockRespondToRead = (): HTTPResponse<JSONObject> => {
       return new HTTPResponse<JSONObject>(
         200,
         overviewPayload({

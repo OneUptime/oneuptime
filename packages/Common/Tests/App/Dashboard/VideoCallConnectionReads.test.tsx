@@ -66,20 +66,10 @@ import {
   readsVideoCallConnectionConfig,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/VideoCall/VideoCallConnectionReads";
 import VideoCallConnection from "../../../Models/DatabaseModels/VideoCallConnection";
-import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
-import Select from "../../../Server/Types/Database/Select";
-import ColumnRefusalMessage from "../../../Server/Types/Database/Permissions/ColumnRefusalMessage";
-import SelectPermission from "../../../Server/Types/Database/Permissions/SelectPermission";
-import TablePermission from "../../../Server/Types/Database/Permissions/TablePermission";
-import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
-import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, {
-  UserPermission,
-  UserTenantAccessPermission,
-} from "../../../Types/Permission";
+import Permission, { UserPermission } from "../../../Types/Permission";
 import VideoCallProvider from "../../../Types/VideoCall/VideoCallProvider";
 import {
   CONNECT_CONNECTED_QUERY_PARAM,
@@ -94,7 +84,6 @@ import { getJestSpyOn } from "../../Spy";
 const PROJECT_ID: ObjectID = new ObjectID(
   "7c000000-0000-4000-8000-000000011615",
 );
-const USER_ID: ObjectID = new ObjectID("7c000000-0000-4000-8000-0000000a1615");
 const CONNECTION_ID: string = "7c000000-0000-4000-8000-0000000c1615";
 
 // What a person signed in holds, whatever their teams say.
@@ -127,25 +116,30 @@ const OLD_CONNECT_NOTICE_SELECT: JSONObject = {
   connectedAccount: true,
 };
 
-// A member's set in the project, as the server builds it (AccessTokenService).
+// A member's set in the project, as the server builds it.
 const memberRows: (role: Permission) => Array<UserPermission> = (
   role: Permission,
 ): Array<UserPermission> => {
-  const defaults: UserTenantAccessPermission =
-    UserPermissionUtil.getDefaultUserTenantAccessPermission(PROJECT_ID);
-
-  return UserPermissionUtil.withProjectUserPermission({
-    ...defaults,
-    permissions: [
-      ...defaults.permissions,
-      {
-        _type: "UserPermission",
-        permission: role,
-        labelIds: [],
-        isBlockPermission: false,
-      },
-    ],
-  }).permissions;
+  return [
+    {
+      _type: "UserPermission",
+      permission: Permission.CurrentUser,
+      labelIds: [],
+      isBlockPermission: false,
+    },
+    {
+      _type: "UserPermission",
+      permission: Permission.ProjectUser,
+      labelIds: [],
+      isBlockPermission: false,
+    },
+    {
+      _type: "UserPermission",
+      permission: role,
+      labelIds: [],
+      isBlockPermission: false,
+    },
+  ];
 };
 
 // What the API's permission headers leave for this project, in its tab.
@@ -164,61 +158,53 @@ const keepMemberSnapshot: (role: Permission) => void = (
   });
 };
 
-// The member's request, as the server reads it.
-const propsOf: (role: Permission) => DatabaseCommonInteractionProps = (
-  role: Permission,
-): DatabaseCommonInteractionProps => {
-  return {
-    userId: USER_ID,
-    tenantId: PROJECT_ID,
-    userGlobalAccessPermission: {
-      _type: "UserGlobalAccessPermission",
-      globalPermissions: [...GLOBAL_PERMISSIONS],
-      projectIds: [PROJECT_ID],
-    },
-    userTenantAccessPermission: {
-      [PROJECT_ID.toString()]: {
-        _type: "UserTenantAccessPermission",
-        projectId: PROJECT_ID,
-        permissions: memberRows(role),
-      },
-    },
-  };
-};
-
-// The server's own answer to a read of connections with `select`, as `role`: nothing, or why not.
-const serverRefusal: (role: Permission, select: JSONObject) => string | null = (
-  role: Permission,
-  select: JSONObject,
-): string | null => {
-  try {
-    TablePermission.checkTableLevelPermissions(
-      VideoCallConnection,
-      propsOf(role),
-      DatabaseRequestType.Read,
-    );
-    SelectPermission.checkSelectPermission(
-      VideoCallConnection,
-      select as Select<VideoCallConnection>,
-      propsOf(role),
-    );
-
-    return null;
-  } catch (error) {
-    return (error as Error).message;
-  }
-};
-
 // Every reader a connection's table lets in.
 const TABLE_READERS: Array<Permission> =
   new VideoCallConnection().getReadPermissions() || [];
 
 const refusalOf: (column: string) => string = (column: string): string => {
-  return ColumnRefusalMessage.getSelectRefusal({
-    column: column,
-    permissions:
-      new VideoCallConnection().getColumnAccessControlFor(column)?.read || [],
-  });
+  return `column:${column}`;
+};
+
+// Checks `select` against the VideoCallConnection model's column read permissions for `role`.
+const serverRefusal: (role: Permission, select: JSONObject) => string | null = (
+  role: Permission,
+  select: JSONObject,
+): string | null => {
+  const model: VideoCallConnection = new VideoCallConnection();
+  const held: Array<Permission> = [
+    Permission.Public,
+    Permission.CurrentUser,
+    Permission.ProjectUser,
+    role,
+  ];
+
+  if (
+    !TABLE_READERS.some((p: Permission): boolean => {
+      return held.includes(p);
+    })
+  ) {
+    return "table";
+  }
+
+  for (const [column, wanted] of Object.entries(select)) {
+    if (!wanted) {
+      continue;
+    }
+
+    const allowed: Array<Permission> =
+      model.getColumnAccessControlFor(column)?.read || [];
+
+    if (
+      !allowed.some((p: Permission): boolean => {
+        return held.includes(p);
+      })
+    ) {
+      return refusalOf(column);
+    }
+  }
+
+  return null;
 };
 
 let sentSelects: Array<JSONObject> = [];

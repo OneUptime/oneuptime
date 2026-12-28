@@ -24,6 +24,9 @@ const path = require("path");
 const yaml = require("js-yaml");
 
 const V = require("../../Scripts/Security/ImageVulnerabilities");
+const {
+  bundledOpenSsl: readBundledOpenSsl,
+} = require("../../Scripts/Security/AddBundledOpenSsl");
 const { needsOf, readBashArray } = require("./Utils/ReleaseWorkflow");
 const { stepCommand } = require("./Utils/WorkflowStep");
 
@@ -80,6 +83,23 @@ function match({
       upstreams: upstream ? [{ name: upstream }] : [],
       locations: [{ path: location }],
     },
+  };
+}
+
+/*
+ * What Grype makes of the entry Scripts/Security/AddBundledOpenSsl.js adds to
+ * an SBOM: a package of no type, at no place.
+ */
+function bundledOpenSsl() {
+  const found = match({
+    id: "CVE-2026-120665",
+    name: "openssl",
+    version: "4.0.3",
+    versions: ["4.0.4", "4.1.1"],
+  });
+  return {
+    ...found,
+    artifact: { ...found.artifact, type: "UnknownPackage", locations: null },
   };
 }
 
@@ -323,6 +343,17 @@ describe("what an exception accepts", () => {
     expect(result.stale).toEqual([]);
   });
 
+  test("nothing, while the list is empty: every finding fails", () => {
+    const { exceptions, errors } = exceptionsOf([]);
+    const result = V.classify(findings, exceptions, TODAY);
+
+    expect(errors).toEqual([]);
+    expect(result.failing).toHaveLength(3);
+    expect(result.accepted).toEqual([]);
+    expect(result.expired).toEqual([]);
+    expect(result.stale).toEqual([]);
+  });
+
   test("not once it has expired: the finding fails, and says which entry accepted it", () => {
     const { exceptions } = exceptionsOf([
       entry({ ids: ["CVE-2026-0001"], expires: "2026-11-18" }),
@@ -543,9 +574,9 @@ describe("the lines that pin it", () => {
   });
 
   test("an install command that names the package, and go.mod's module and go lines", () => {
-    const resource = group(
+    const alpineImage = group(
       V.actionableFindings([
-        report("resource-ai-agent.grype.json", [
+        report("docker-agent.grype.json", [
           match({ name: "openssl", version: "3.5.9-r0", type: "apk" }),
         ]),
       ]),
@@ -554,7 +585,7 @@ describe("the lines that pin it", () => {
     expect(
       V.hintLines(
         "RUN apk add --no-cache bash openssl \\\n  && echo opensslish",
-        resource,
+        alpineImage,
       ).named,
     ).toEqual([{ line: 1, text: "RUN apk add --no-cache bash openssl \\" }]);
 
@@ -593,6 +624,27 @@ describe("the lines that pin it", () => {
         return hint.line;
       }),
     ).toEqual([2, 4]);
+  });
+
+  test("rust/Cargo.lock, for the OpenSSL compiled into our own programs", () => {
+    const [bundled] = V.groupsOf(
+      V.actionableFindings([report("probe.grype.json", [bundledOpenSsl()])]),
+    );
+    const { version, line } = readBundledOpenSsl(read("rust/Cargo.lock"));
+
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(V.sourceHints(bundled)).toEqual([
+      {
+        file: "rust/Cargo.lock",
+        named: [
+          {
+            line,
+            text: expect.stringMatching(`^openssl-src, .*\\+${version}"$`),
+          },
+        ],
+        bases: [],
+      },
+    ]);
   });
 
   test("versionCore reads three-part versions only", () => {
@@ -644,6 +696,33 @@ describe("the issue", () => {
     expect(rendered.body).toContain(
       '"issue": "https://github.com/OneUptime/oneuptime/issues/42"',
     );
+  });
+
+  test("for the OpenSSL compiled into our own programs, says how to update that", () => {
+    const [bundled] = V.groupsOf(
+      V.actionableFindings([
+        report("probe-19.0.0-linux-amd64.grype.json", [bundledOpenSsl()]),
+        report("runner-19.0.0-linux-amd64.grype.json", [bundledOpenSsl()]),
+      ]),
+    );
+    const { title, body } = V.renderIssue(bundled, {
+      release: "19.0.0",
+      today: TODAY,
+    });
+
+    expect(bundled.key).toBe("bundled:openssl");
+    expect(title).toBe(
+      "Security: upgrade the OpenSSL compiled into OneUptime's own programs",
+    );
+    expect(body).toContain(
+      "ships the OpenSSL compiled into OneUptime's own programs, in probe and runner, with 1 vulnerability (1 critical)",
+    );
+    expect(body).toContain("blob/main/rust/Cargo.lock#L");
+    expect(body).toContain("`cargo update -p openssl-src` in `rust/`");
+    expect(body).toContain(
+      "   node Scripts/Security/AddBundledOpenSsl.js probe probe.cdx.json\n   grype sbom:probe.cdx.json --only-fixed --fail-on high",
+    );
+    expect(body).not.toContain("IronBank");
   });
 
   test("links the advisories and never quotes them", () => {
@@ -811,7 +890,9 @@ describe("the gate's summary", () => {
     expect(result.passed).toBe(false);
     expect(result.errors).toEqual([
       'exceptions[0] needs "reason".',
-      expect.stringMatching(/^No report for app, app-enterprise, runner/),
+      expect.stringMatching(
+        /^No report for app, app-enterprise, browser-runner, runner/,
+      ),
     ]);
   });
 });
@@ -950,7 +1031,7 @@ describe("what the nightly run does with the issues", () => {
     return { gh, calls };
   }
 
-  test("creates the label when it is missing, then the issues, labelled", () => {
+  test("creates the labels that are missing, then the issues, labelled with their priority", () => {
     const { gh, calls } = fakeGh([]);
     const actions = V.syncIssues({
       groups,
@@ -962,26 +1043,100 @@ describe("what the nightly run does with the issues", () => {
 
     expect(
       calls.map((args) => {
-        return args.slice(0, 2).join(" ");
+        return args.slice(0, 3).join(" ");
       }),
     ).toEqual([
-      "issue list",
-      "label list",
-      "label create",
-      "issue create",
-      "issue create",
+      "issue list --label",
+      "label list --limit",
+      "label create security",
+      "label create p0",
+      "issue create --title",
+      "issue create --title",
     ]);
-    const create = calls[3];
+    const create = calls[4];
     expect(create).toEqual(
       expect.arrayContaining(["--label", "security", "--label", "bug"]),
     );
+    expect(create).toEqual(expect.arrayContaining(["--label", "p0"]));
+    expect(create).not.toContain("--assignee");
     expect(V.markerOf(create[create.length - 1])).toBe("apk:nginx");
     expect(actions[0].url).toBe(
       "https://github.com/OneUptime/oneuptime/issues/100",
     );
   });
 
-  test("rewrites an open issue only when its text changed, and closes one no longer found", () => {
+  test("assigns each issue it opens to the assignee, and creates no label the repository has", () => {
+    const { gh, calls } = fakeGh(
+      [],
+      [{ name: "bug" }, { name: "security" }, { name: "P0" }],
+    );
+    V.syncIssues({
+      groups,
+      release: "16.0.0",
+      publishedAt: PUBLISHED,
+      today: TODAY,
+      gh,
+      assignee: "octocat",
+    });
+
+    const creates = calls.filter((args) => {
+      return args[0] === "issue" && args[1] === "create";
+    });
+    expect(creates).toHaveLength(2);
+    for (const create of creates) {
+      expect(create).toEqual(
+        expect.arrayContaining(["--label", "p0", "--assignee", "octocat"]),
+      );
+    }
+    expect(
+      calls.some((args) => {
+        return args[0] === "label" && args[1] === "create";
+      }),
+    ).toBe(false);
+  });
+
+  test("gives an open issue whose text is current only the priority and owner it lacks", () => {
+    const current = V.renderIssue(groups[0], {
+      release: "16.0.0",
+      today: TODAY,
+      issueUrl: "https://github.com/OneUptime/oneuptime/issues/5",
+    });
+    const { gh, calls } = fakeGh(
+      [
+        {
+          number: 5,
+          state: "OPEN",
+          title: current.title,
+          body: current.body,
+          url: "https://github.com/OneUptime/oneuptime/issues/5",
+          labels: [{ name: "security" }, { name: "bug" }],
+          assignees: [],
+        },
+      ],
+      [{ name: "security" }, { name: "p0" }],
+    );
+    const actions = V.syncIssues({
+      groups: [groups[0]],
+      release: "16.0.0",
+      publishedAt: PUBLISHED,
+      today: TODAY,
+      gh,
+      assignee: "octocat",
+    });
+
+    expect(actions[0].type).toBe("triage");
+    expect(calls[calls.length - 1]).toEqual([
+      "issue",
+      "edit",
+      "5",
+      "--add-label",
+      "p0",
+      "--add-assignee",
+      "octocat",
+    ]);
+  });
+
+  test("leaves the priority and the owner someone gave an issue", () => {
     const current = V.renderIssue(groups[0], {
       release: "16.0.0",
       today: TODAY,
@@ -994,16 +1149,91 @@ describe("what the nightly run does with the issues", () => {
         title: current.title,
         body: current.body,
         url: "https://github.com/OneUptime/oneuptime/issues/5",
+        labels: [{ name: "security" }, { name: "p2" }],
+        assignees: [{ login: "someone-else" }],
       },
-      {
-        number: 6,
-        state: "OPEN",
-        title: "old",
-        body: marked("binary:/usr/local/bin/kubectl"),
-        url: "https://github.com/OneUptime/oneuptime/issues/6",
-      },
-      { number: 7, state: "OPEN", title: "gone", body: marked("apk:openssl") },
     ]);
+    const actions = V.syncIssues({
+      groups: [groups[0]],
+      release: "16.0.0",
+      publishedAt: PUBLISHED,
+      today: TODAY,
+      gh,
+      assignee: "octocat",
+    });
+
+    expect(actions[0].type).toBe("unchanged");
+    expect(calls).toHaveLength(1);
+  });
+
+  test("adds what an issue lacks to the rewrite of its text", () => {
+    const { gh, calls } = fakeGh(
+      [
+        {
+          number: 6,
+          state: "OPEN",
+          title: "old",
+          body: marked("apk:nginx"),
+          labels: [{ name: "security" }],
+          assignees: [],
+        },
+      ],
+      [{ name: "security" }, { name: "p0" }],
+    );
+    V.syncIssues({
+      groups: [groups[0]],
+      release: "16.0.0",
+      publishedAt: PUBLISHED,
+      today: TODAY,
+      gh,
+      assignee: "octocat",
+    });
+
+    const edit = calls[calls.length - 1];
+    expect(edit.slice(0, 3)).toEqual(["issue", "edit", "6"]);
+    expect(edit).toEqual(
+      expect.arrayContaining([
+        "--body-file",
+        "--add-label",
+        "p0",
+        "--add-assignee",
+        "octocat",
+      ]),
+    );
+  });
+
+  test("rewrites an open issue only when its text changed, and closes one no longer found", () => {
+    const current = V.renderIssue(groups[0], {
+      release: "16.0.0",
+      today: TODAY,
+      issueUrl: "https://github.com/OneUptime/oneuptime/issues/5",
+    });
+    const { gh, calls } = fakeGh(
+      [
+        {
+          number: 5,
+          state: "OPEN",
+          title: current.title,
+          body: current.body,
+          url: "https://github.com/OneUptime/oneuptime/issues/5",
+          labels: [{ name: "p1" }],
+        },
+        {
+          number: 6,
+          state: "OPEN",
+          title: "old",
+          body: marked("binary:/usr/local/bin/kubectl"),
+          url: "https://github.com/OneUptime/oneuptime/issues/6",
+        },
+        {
+          number: 7,
+          state: "OPEN",
+          title: "gone",
+          body: marked("apk:openssl"),
+        },
+      ],
+      [{ name: "p0" }],
+    );
     const actions = V.syncIssues({
       groups,
       release: "16.0.0",
@@ -1021,7 +1251,12 @@ describe("what the nightly run does with the issues", () => {
       calls.map((args) => {
         return args.slice(0, 3).join(" ");
       }),
-    ).toEqual(["issue list --label", "issue edit 6", "issue close 7"]);
+    ).toEqual([
+      "issue list --label",
+      "label list --limit",
+      "issue edit 6",
+      "issue close 7",
+    ]);
   });
 
   test("with dryRun, reads and writes nothing else", () => {
@@ -1037,6 +1272,34 @@ describe("what the nightly run does with the issues", () => {
 
     expect(calls).toHaveLength(1);
     expect(calls[0].slice(0, 2)).toEqual(["issue", "list"]);
+  });
+
+  test("with dryRun, gives no issue its missing priority or owner", () => {
+    const current = V.renderIssue(groups[0], {
+      release: "16.0.0",
+      today: TODAY,
+      issueUrl: "https://github.com/OneUptime/oneuptime/issues/5",
+    });
+    const { gh, calls } = fakeGh([
+      {
+        number: 5,
+        state: "OPEN",
+        title: current.title,
+        body: current.body,
+        url: "https://github.com/OneUptime/oneuptime/issues/5",
+      },
+    ]);
+    V.syncIssues({
+      groups: [groups[0]],
+      release: "16.0.0",
+      publishedAt: PUBLISHED,
+      today: TODAY,
+      gh,
+      dryRun: true,
+      assignee: "octocat",
+    });
+
+    expect(calls).toHaveLength(1);
   });
 
   /*
@@ -1136,6 +1399,10 @@ describe("what the nightly run does with the issues", () => {
             },
           });
         }
+        // No pull request was squashed into `release`: ReleaseHistory.test.js has those.
+        if (args[1].includes("/commits?")) {
+          return "[]\n";
+        }
         return `${status}\n`;
       };
       return { gh, calls };
@@ -1152,7 +1419,7 @@ describe("what the nightly run does with the issues", () => {
         calls,
         compared: calls
           .filter((args) => {
-            return args[1] !== "graphql";
+            return args[1].includes("/compare/");
           })
           .map((args) => {
             return args[1];
@@ -1205,6 +1472,8 @@ describe("what the nightly run does with the issues", () => {
           "--jq",
           ".status",
         ],
+        // Then what was squashed into the release.
+        ["api", "repos/OneUptime/oneuptime/commits?sha=17.0.0&per_page=100"],
       ]);
     });
 
@@ -1634,6 +1903,71 @@ describe("build.yml: the Vulnerability gate", () => {
   });
 });
 
+/*
+ * Vanta reads p0-p3 as a security issue's priority and fails its tests while
+ * an open one has none, so every issue the nightly run opens gets one.
+ */
+describe("the priority an issue gets", () => {
+  function groupWith(severityCounts, knownExploited = []) {
+    return { severityCounts, knownExploited };
+  }
+
+  test("p0 for a critical or known exploited vulnerability, p1 for a high one", () => {
+    expect(V.priorityOf(groupWith({ critical: 1, high: 3 }))).toBe("p0");
+    expect(V.priorityOf(groupWith({ low: 1 }, ["CVE-2026-0004"]))).toBe("p0");
+    expect(V.priorityOf(groupWith({ high: 2 }))).toBe("p1");
+    expect(V.priorityOf(groupWith({ medium: 1 }))).toBe("p2");
+    expect(V.priorityOf(groupWith({ low: 1 }))).toBe("p3");
+    expect(V.priorityOf({})).toBe("p3");
+  });
+
+  test("every priority it gives is a label it knows how to create", () => {
+    for (const name of ["p0", "p1", "p2", "p3"]) {
+      expect(V.PRIORITY_LABELS[name].color).toMatch(/^[0-9a-f]{6}$/);
+      expect(V.PRIORITY_LABELS[name].description).toContain(
+        "Vanta reads p0-p3",
+      );
+    }
+  });
+
+  test("an issue lacks only what nobody gave it", () => {
+    const group = groupWith({ high: 1 });
+    expect(V.missingTriage({}, group, "octocat")).toEqual({
+      label: "p1",
+      assignee: "octocat",
+    });
+    expect(
+      V.missingTriage(
+        { labels: [{ name: "P3" }], assignees: [{ login: "someone" }] },
+        group,
+        "octocat",
+      ),
+    ).toEqual({ label: null, assignee: null });
+    expect(V.missingTriage({ labels: [] }, group, "")).toEqual({
+      label: "p1",
+      assignee: null,
+    });
+  });
+
+  test("--assignee takes a GitHub login and nothing else", () => {
+    const base = ["issues", "--reports", "r", "--release", "16.0.0"];
+    expect(
+      V.parseArgs([...base, "--assignee", "nawaz-dhandala"]).assignee,
+    ).toBe("nawaz-dhandala");
+    for (const bad of [
+      "-leading",
+      "two--hyphens",
+      "@octocat",
+      "a b",
+      "x".repeat(40),
+    ]) {
+      expect(() => {
+        return V.parseArgs([...base, "--assignee", bad]);
+      }).toThrow("--assignee must be a GitHub login");
+    }
+  });
+});
+
 describe("the nightly Vulnerability Re-scan", () => {
   const workflow = readYaml(RESCAN_WORKFLOW);
   const [jobName, job] = Object.entries(workflow.jobs)[0];
@@ -1663,6 +1997,16 @@ describe("the nightly Vulnerability Re-scan", () => {
     expect(commands).toContain("Scripts/GHA/scan_sbom_vulnerabilities.sh");
     expect(commands).toContain("ImageVulnerabilities.js issues");
     expect(commands).toContain('--published-at "$PUBLISHED_AT"');
+  });
+
+  test("assigns the issues to the login in the VULNERABILITY_ISSUE_ASSIGNEE variable, when it is set", () => {
+    const step = job.steps.find((candidate) => {
+      return stepCommand(candidate).includes("ImageVulnerabilities.js issues");
+    });
+    expect(step.env.ASSIGNEE).toBe("${{ vars.VULNERABILITY_ISSUE_ASSIGNEE }}");
+    expect(step.run).toContain('if [ -n "${ASSIGNEE}" ]; then');
+    expect(step.run).toContain('assignee=(--assignee "$ASSIGNEE")');
+    expect(step.run).toContain('"${assignee[@]}"');
   });
 
   test("PrioritizeReleaseRuns.sh never cancels its scheduled runs", () => {
@@ -1815,6 +2159,10 @@ describe("PrioritizeReleaseRuns.sh", () => {
         "  printf '4\\tmain\\tschedule\\tIron Bank Preflight\\n'",
         "  printf '5\\tfix-thing\\tpull_request\\tDependency Audit\\n'",
         "  printf '6\\trelease-17.0.1\\tpull_request\\tBuild\\n'",
+        "  printf '7\\tmain\\tschedule\\tCodeQL Advanced\\n'",
+        "  printf '8\\tmain\\tworkflow_dispatch\\tCodeQL Advanced\\n'",
+        "  printf '9\\tfix-thing\\tpull_request\\tCodeQL Advanced\\n'",
+        "  printf '10\\trefs/pull/6573/merge\\tpull_request\\tCodeQL Advanced\\n'",
         "fi",
         "",
       ].join("\n"),
@@ -1826,7 +2174,7 @@ describe("PrioritizeReleaseRuns.sh", () => {
     fs.rmSync(bin, { recursive: true, force: true });
   });
 
-  test("cancels everything but the release's own runs and the scheduled scans of what shipped", () => {
+  test("cancels everything but the release's own runs and the kept scheduled scans", () => {
     const result = childProcess.spawnSync(
       "bash",
       [path.join(REPO_ROOT, PRIORITIZE), "release-17.0.1", "--once"],
@@ -1844,6 +2192,7 @@ describe("PrioritizeReleaseRuns.sh", () => {
     expect(result.stdout.trim().split("\n")).toEqual([
       "would cancel 4 (main, schedule): Iron Bank Preflight",
       "would cancel 5 (fix-thing, pull_request): Dependency Audit",
+      "would cancel 9 (fix-thing, pull_request): CodeQL Advanced",
     ]);
   });
 });

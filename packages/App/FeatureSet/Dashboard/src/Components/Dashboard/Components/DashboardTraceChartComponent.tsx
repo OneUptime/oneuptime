@@ -39,6 +39,7 @@ import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEnd
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import DashboardResourceList from "../Utils/DashboardResourceList";
+import useTraceServiceLabels from "../Utils/UseTraceServiceLabels";
 import { HistogramRangeSelectionState } from "Common/UI/Components/Charts/Utils/useHistogramRangeSelection";
 import DashboardWidgetTimeRangeZoom, {
   DashboardHistogramWindow,
@@ -184,6 +185,13 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
     return pivotTimeseries(rows, metric);
   }, [rows, metric]);
 
+  // The lines of a chart by service are their IDs, and read as their names.
+  const serviceLabels: Map<string, string> = useTraceServiceLabels({
+    groupByAttribute,
+    values: seriesKeys,
+    translator,
+  });
+
   /*
    * Drag-to-zoom retimes the whole board, the gesture every time-series
    * panel on it answers to: the window goes up to the dashboard shell and
@@ -223,6 +231,12 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
   const labelForSeries: (seriesKey: string) => string = (
     seriesKey: string,
   ): string => {
+    const serviceLabel: string | undefined = serviceLabels.get(seriesKey);
+
+    if (serviceLabel) {
+      return serviceLabel;
+    }
+
     return formatTraceSeriesLabel(seriesKey, groupByAttribute, translator);
   };
 
@@ -248,6 +262,10 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
       minWidthInPx: 56,
     });
   }, [pivotedData, seriesKeys, isDuration, valueFormatter]);
+
+  const syncProps: { syncId?: string } = props.chartSyncId
+    ? { syncId: props.chartSyncId }
+    : {};
 
   const renderChart: () => ReactElement = (): ReactElement => {
     const sharedAxes: ReactElement = (
@@ -276,6 +294,15 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
           tickFormatter={valueFormatter}
         />
         <Tooltip
+          cursor={
+            isDuration
+              ? {
+                  stroke: "rgba(99,102,241,0.45)",
+                  strokeWidth: 1,
+                  strokeDasharray: "3 3",
+                }
+              : { fill: "rgba(99,102,241,0.06)" }
+          }
           formatter={(value: unknown): string => {
             return valueFormatter(Number(value));
           }}
@@ -324,6 +351,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
           <AreaChart
             data={pivotedData}
             margin={{ top: 6, right: 12, bottom: 2, left: 0 }}
+            {...syncProps}
             onMouseDown={selection.onMouseDown}
             {...selection.chartRootProps}
             onMouseMove={selection.onMouseMove}
@@ -349,6 +377,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
         <LineChart
           data={pivotedData}
           margin={{ top: 6, right: 12, bottom: 2, left: 0 }}
+          {...syncProps}
           onMouseDown={selection.onMouseDown}
           {...selection.chartRootProps}
           onMouseMove={selection.onMouseMove}
@@ -381,6 +410,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
         margin={{ top: 6, right: 12, bottom: 2, left: 0 }}
         barCategoryGap="18%"
         barGap={0}
+        {...syncProps}
         onMouseDown={selection.onMouseDown}
         {...selection.chartRootProps}
         onMouseMove={selection.onMouseMove}
@@ -529,6 +559,7 @@ function arePropsEqual(prev: ComponentProps, next: ComponentProps): boolean {
     prev.refreshTick !== next.refreshTick ||
     prev.isEditMode !== next.isEditMode ||
     prev.isSelected !== next.isSelected ||
+    prev.chartSyncId !== next.chartSyncId ||
     !DashboardWidgetTimeRangeZoom.isSameZoom(prev, next) ||
     prev.dashboardComponentWidthInPx !== next.dashboardComponentWidthInPx ||
     prev.dashboardComponentHeightInPx !== next.dashboardComponentHeightInPx

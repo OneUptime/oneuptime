@@ -34,7 +34,7 @@ Inicia sesión como administrador maestro y elige **Panel de administración** e
 :::tabs
 @tab SAML
 - Haz clic en **Añadir proveedor SAML**.
-- Introduce un **Nombre**, la **URL de inicio de sesión** y el **Emisor** de tu proveedor de identidad, y pega el **Certificado público**. Todo lo demás ya está completado en **Más campos**: el **Método de firma** (`RSA-SHA256`), el **Método de resumen** (`SHA256`) y una descripción (`Sign in with` y el nombre). Cámbialos solo si tu IdP lo requiere. Al guardar se abre la página del proveedor.
+- Introduce un **Nombre**, la **URL de inicio de sesión** y el **Emisor** de tu proveedor de identidad, y pega el **Certificado público**. Todo lo demás ya está completado en **Más campos**: el **Método de firma** (`RSA-SHA256`), el **Método de resumen** (`SHA256`) y una descripción (`Sign in with` y el nombre). Los dos métodos son solo una nota para ti: cada respuesta dice cómo está firmada y OneUptime la comprueba con el certificado. Al guardar se abre la página del proveedor.
 @tab OpenID Connect
 - Haz clic en **Añadir proveedor OIDC**.
 - Introduce un **Nombre**, la **URL del emisor**, el **ID de cliente** y el **Secreto de cliente** de la aplicación que registraste en tu IdP. También funciona pegar la URL de descubrimiento del IdP en **URL del emisor**. Todo lo demás ya está completado en **Más campos**: la **URL de descubrimiento** (el emisor seguido de `/.well-known/openid-configuration`), los **Alcances** (`openid email profile`), los nombres de notificación `email` y `name`, y una descripción (`Sign in with` y el nombre). Cámbialos solo si tu IdP lo requiere. Al guardar se abre la página del proveedor.

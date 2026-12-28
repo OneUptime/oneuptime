@@ -162,6 +162,7 @@ Varje element i `monitor_steps` är en sak att kontrollera:
 | `monitor_destination` | string | Webbplats, API, Ping, IP, Port, SSL-certifikat, NTP | URL:en, värdnamnet eller IP-adressen som ska kontrolleras. Kräver `monitor_destination_type`. |
 | `monitor_destination_type` | string | samma | `URL`, `Hostname` eller `IP`, efter vad monitortypen tar: en URL för webbplats-, API- och SSL-certifikatmonitorer; ett värdnamn eller en IP-adress för Ping-, IP-, Port- och NTP-monitorer. |
 | `port` | number | Port, NTP | TCP-porten som ska kontrolleras, till exempel `443`. För NTP den UDP-port som tidsservern svarar på: `123` när den inte är angiven. |
+| `require_ldap_answer` | bool | Port | Kräv ett [LDAP-svar](/docs/monitor/port-monitor#katalogservrar) när porten har tagit emot anslutningen. |
 | `request_type` | string | Webbplats, API | HTTP-metoden: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` eller `PATCH`. Servern använder `GET` när den inte är angiven. |
 | `request_headers` | map(string) | Webbplats, API | Headrar som ska skickas: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | Begärans body, som text. |
@@ -380,7 +381,7 @@ De `check_on`-värden som varje monitortyp använder mest. Instrumentpanelens kr
 | Webbplats / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | Port | `Is Online`, `Response Time (in ms)` (instrumentpanelens totala anslutningstid), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL-certifikat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL-certifikat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Supports Post-Quantum Key Exchange`, `Expires In Days`, `Expires In Hours` |
 | Inkommande förfrågan | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | Inkommande e-post | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | Server | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (med `disk_path`), `Server Process Name` |

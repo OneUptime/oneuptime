@@ -1,3 +1,4 @@
+import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
@@ -135,6 +136,34 @@ export const getMonitorDestinationFieldCopy: (
 export const MONITOR_PORT_FIELD_DESCRIPTION: string = translationKey(
   "The TCP or UDP port to check, like 443.",
 );
+
+/*
+ * The Port monitor's switch that asks the directory behind the port (#14359),
+ * in the form and on the monitor's page.
+ */
+export const REQUIRE_LDAP_ANSWER_COPY: Readonly<{
+  title: string;
+  description: string;
+}> = {
+  title: translationKey("Require an LDAP answer"),
+  description: translationKey(
+    "An open port is not enough: the check fails when the directory behind it does not answer. Works without a sign-in.",
+  ),
+};
+
+// LDAP and LDAPS, and the same of an Active Directory's global catalog.
+const DIRECTORY_PORTS: ReadonlyArray<number> = [389, 636, 3268, 3269];
+
+// The switch shows on a directory's ports, and wherever it is on, to turn it off again.
+export function isLdapAnswerOffered(monitorStep: MonitorStep): boolean {
+  const port: number | undefined =
+    monitorStep.data?.monitorDestinationPort?.toNumber();
+
+  return (
+    monitorStep.data?.requireLdapAnswer === true ||
+    (port !== undefined && DIRECTORY_PORTS.includes(port))
+  );
+}
 
 // The NTP monitor's port, under More fields.
 export const NTP_PORT_FIELD_DESCRIPTION: string = translationKey(

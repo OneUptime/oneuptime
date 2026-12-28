@@ -3,13 +3,30 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { cleanup, render, screen } from "@testing-library/react";
 
 /*
- * The shape esbuild hands the components an imported SVG in: a data: URL
- * (see HeaderImageAssets.test.tsx). Its text is #121212, the colour the
- * dark-theme variant recolours. Common's jest maps every image to one stub
- * module, so this stands in for each of them in this file.
+ * The shape esbuild hands the components a small imported SVG in: a data:
+ * URL (see HeaderImageAssets.test.tsx). Common's jest maps every image to
+ * one stub module, so this stands in for each of them in this file.
  */
 jest.mock("../../../UI/Images/logos/OneUptimeSVG/3-transparent.svg", () => {
   return "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjx0ZXh0IGZpbGw9IiMxMjEyMTIiPk9uZVVwdGltZTwvdGV4dD48L3N2Zz4=";
+});
+
+/*
+ * OneUptime's wordmark and mark, each with its file for a dark background,
+ * as a production build hands them to the components: the address of a
+ * file of its own (#12421). The stub above would make all four the same.
+ */
+jest.mock("../../../UI/Components/ProductLogo/OneUptimeLogoImages", () => {
+  return {
+    ONEUPTIME_LOGO: {
+      light: "/accounts/dist/assets/3-transparent-LOGOLITE.svg",
+      dark: "/accounts/dist/assets/3-transparent-dark-LOGODARK.svg",
+    },
+    ONEUPTIME_MARK: {
+      light: "/accounts/dist/assets/mark-transparent-MARKLITE.svg",
+      dark: "/accounts/dist/assets/mark-transparent-dark-MARKDARK.svg",
+    },
+  };
 });
 import i18next, { i18n as I18nInstance } from "i18next";
 import React from "react";
@@ -21,6 +38,7 @@ import ProductLogo, {
   PAGE_LOGO_CLASS_NAME,
   PAGE_PRODUCT_NAME_CLASS_NAME,
 } from "../../../UI/Components/ProductLogo/ProductLogo";
+import { ONEUPTIME_LOGO } from "../../../UI/Components/ProductLogo/OneUptimeLogoImages";
 import { declaredValue } from "../Styles/ThemeStylesheet";
 import PublicFormLogo from "../../../UI/Components/PublicForm/PublicFormLogo";
 import Container from "../../../UI/Container";
@@ -67,9 +85,6 @@ const setBranding: (value: string | null) => void = (
     browserWindow.process.env["PRODUCT_BRANDING"] = value;
   }
 };
-
-// The wordmark's data: URL, as the mock above hands it out.
-const SVG_DATA_URL: RegExp = /^data:image\/svg\+xml;base64,/;
 
 const ACME: string = JSON.stringify({
   productName: "Acme",
@@ -232,7 +247,7 @@ describe("ProductLogo", () => {
     const logo: HTMLElement = screen.getByRole("img", { name: "OneUptime" });
 
     expect(logo.getAttribute("src")).toBe(getProductLogoSource(Theme.Light));
-    expect(logo.getAttribute("src")).toMatch(SVG_DATA_URL);
+    expect(logo.getAttribute("src")).toBe(ONEUPTIME_LOGO.light);
     expect(logo.getAttribute("src")).not.toContain("/api/branding");
     // Sized for the top of a sign-in page, and never wider than it.
     expect(logo.getAttribute("class")).toBe(PAGE_LOGO_CLASS_NAME);
@@ -272,10 +287,10 @@ describe("ProductLogo", () => {
     ThemeUtil.setTheme(Theme.Light);
   });
 
-  test("OneUptime's own logo is recoloured for a dark background", () => {
-    expect(getProductLogoSource(Theme.Dark)).not.toBe(
-      getProductLogoSource(Theme.Light),
-    );
+  test("OneUptime's own logo is its file for a dark background in the dark theme", () => {
+    expect(getProductLogoSource(Theme.Light)).toBe(ONEUPTIME_LOGO.light);
+    expect(getProductLogoSource(Theme.Dark)).toBe(ONEUPTIME_LOGO.dark);
+    expect(ONEUPTIME_LOGO.dark).not.toBe(ONEUPTIME_LOGO.light);
   });
 
   test("the alt text of a name with quotes and ampersands in it is that text", () => {
@@ -419,14 +434,14 @@ describe("ProductLogo on a dark sign-in page", () => {
     expect(isLightLogoOnDarkPage(Theme.Dark)).toBe(false);
   });
 
-  test("OneUptime's own wordmark is recoloured, never plated", () => {
+  test("OneUptime's own wordmark is drawn from its file for a dark background, never plated", () => {
     ThemeUtil.applyTheme(Theme.Dark, false);
 
     render(<ProductLogo />);
 
     const logo: HTMLElement = screen.getByRole("img", { name: "OneUptime" });
 
-    expect(logo.getAttribute("src")).toBe(getProductLogoSource(Theme.Dark));
+    expect(logo.getAttribute("src")).toBe(ONEUPTIME_LOGO.dark);
     expect(logo).not.toHaveAttribute(LOGO_PLATE_ATTRIBUTE);
   });
 

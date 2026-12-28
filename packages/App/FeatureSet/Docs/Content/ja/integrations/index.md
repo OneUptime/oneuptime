@@ -53,17 +53,17 @@ Jira や Dynamics 365 のような双方向のインテグレーションは、�
 | [Huntress](/docs/integrations/huntress) | インバウンド | Huntress のインシデントレポートでオンコールを呼び出し、レポートがクローズされるとインシデントを解決します。 |
 | [Google SecOps](/docs/integrations/google-secops) | 双方向 | Google SecOps の検出とインジケーターをセキュリティイベントに取り込み、OneUptime が見つけたものを Google SecOps に送ります。 |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | 双方向 | Microsoft Sentinel のインシデントをセキュリティイベントに取り込み、OneUptime が見つけたものを Microsoft Sentinel に送ります。 |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | インバウンド | Microsoft Defender XDR のアラートをセキュリティイベントに取り込みます。 |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | インバウンド | CrowdStrike Falcon のアラートをセキュリティイベントに取り込みます。 |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | 双方向 | Microsoft Defender XDR のアラートをセキュリティイベントに取り込み、ブロックリストのドメイン、アドレス、ファイルを Defender でブロックします。 |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | 双方向 | CrowdStrike Falcon のアラートをセキュリティイベントに取り込み、ブロックリストのファイルを CrowdStrike でブロックします。 |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | 双方向 | Splunk の notable event をセキュリティイベントに取り込み、OneUptime が見つけたものを Splunk に送ります。 |
 | [Elastic Security](/docs/integrations/elastic-security) | 双方向 | Elastic Security の検出アラートをセキュリティイベントに取り込み、OneUptime が見つけたものを Elastic Security に送ります。 |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | インバウンド | AWS Security Hub の検出結果をセキュリティイベントに取り込みます。 |
-| [Okta System Log](/docs/integrations/okta) | インバウンド | Okta のサインイン、アカウントの変更、脅威の検出をセキュリティイベントに取り込みます。 |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | インバウンド | Microsoft Entra ID のサインインとディレクトリの変更、Microsoft 365 監査ログをセキュリティイベントに取り込みます。 |
-| [Google Workspace](/docs/integrations/google-workspace) | インバウンド | Google Workspace のサインイン、管理者による変更、Google 自身の検出をセキュリティイベントに取り込みます。 |
-| [Cloudflare](/docs/integrations/cloudflare) | インバウンド | Cloudflare のファイアウォールがブロック、チャレンジ、ログ記録したものを、アプリに到達したものと並べてセキュリティイベントに取り込みます。 |
-| [CrowdSec](/docs/integrations/crowdsec) | インバウンド | CrowdSec のアラートをセキュリティイベントに取り込み、ブロックしたアドレスを CrowdSec で BAN します。 |
-| [NeuVector](/docs/integrations/neuvector) | インバウンド | NeuVector のコンテナランタイムアラートと CVE スキャンレポートをセキュリティイベントに取り込み、プレイブックから侵害されたコンテナを隔離します。 |
+| [Okta System Log](/docs/integrations/okta) | 双方向 | Okta のサインイン、アカウントの変更、脅威の検出をセキュリティイベントに取り込み、プレイブックから Okta のユーザーを停止します。 |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | 双方向 | Microsoft Entra ID のサインインとディレクトリの変更、Microsoft 365 監査ログをセキュリティイベントに取り込み、プレイブックから Microsoft Entra ID のユーザーを停止します。 |
+| [Google Workspace](/docs/integrations/google-workspace) | 双方向 | Google Workspace のサインイン、管理者による変更、Google 自身の検出をセキュリティイベントに取り込み、プレイブックから Google Workspace のユーザーを停止します。 |
+| [Cloudflare](/docs/integrations/cloudflare) | 双方向 | Cloudflare のファイアウォールがブロック、チャレンジ、ログ記録したものを、アプリに到達したものと並べてセキュリティイベントに取り込み、ブロックリストのアドレスを Cloudflare でブロックします。 |
+| [CrowdSec](/docs/integrations/crowdsec) | 双方向 | CrowdSec のアラートをセキュリティイベントに取り込み、ブロックしたアドレスを CrowdSec で BAN します。 |
+| [NeuVector](/docs/integrations/neuvector) | 双方向 | NeuVector のコンテナランタイムアラートと CVE スキャンレポートをセキュリティイベントに取り込み、プレイブックから侵害されたコンテナを隔離します。 |
 
 ### チケットと IT サービス管理
 

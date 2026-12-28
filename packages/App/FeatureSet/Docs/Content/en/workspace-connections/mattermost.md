@@ -108,6 +108,8 @@ A notification rule says which events post to Mattermost, and where. Each produc
 
 A channel a rule creates is named after its record: incident INC-42 gets `inc-42`. Mattermost takes lowercase letters, numbers, `-` and `_`, up to 64 characters, starting and ending with a letter or a number, and the rule form shows the name as you type. If a channel by that name already exists, such as an archived one, OneUptime adds `-2`, `-3` and so on. A private incident, alert or episode gets a private channel.
 
+A channel a rule creates for an incident, alert, episode or maintenance event says where the record stands in its header, as a Slack channel says it in its topic: see [Channel topics](/docs/workspace-connections/slack#channel-topics). Mattermost notes each change of the header in the channel. To leave the header to people, turn off **Keep the channel header up to date** under **More fields** in the rule's **Destination** step.
+
 To post to an existing channel, enter its name as it appears in its address, such as `incidents` for `chat.example.com/team/channels/incidents`, or its display name. OneUptime joins a public channel by itself the first time it posts there. Add the bot to a private channel in Mattermost before a rule posts to it. When the bot is in more than one team, a rule also picks the team its channels are in: see [More than one team](#more-than-one-team).
 
 People join a rule's channel by the Mattermost account they connected, or else by the Mattermost account with their email address, when your server shows email addresses to the bot (**System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address**). OneUptime names whoever it could not add in one message in the channel, with a link to connect their account.
@@ -169,6 +171,8 @@ Every button OneUptime posts carries a signature, checked when it is pressed, fo
 | What you see | What to do |
 | --- | --- |
 | **Mattermost did not accept the access token** | Copy the bot's token again. Mattermost shows it only once: create a new one under **Integrations** > **Bot Accounts** if you need to. |
+| The project's Mattermost card says **Not working** | Mattermost refuses every post OneUptime makes for the project: the bot's access token was revoked, or the bot account was deactivated (`401`). The card says since when and what Mattermost said, the Project Owners and Project Admins are emailed once each time it happens, and **Setup Health** lists it. Create a new access token for the bot under **Integrations** > **Bot Accounts**, then press **Connect Again** on the card and paste it: the notification rules are kept, and post again once Mattermost is connected. |
+| A rule says **Not working** | Mattermost refuses its posts to its channel: the channel was archived or deleted, it is private and the bot is not in it, or the bot was taken out of its team. The rule says it on its card and in **Notification Rules**, with what Mattermost said. Unarchive the channel, add the bot to it or to its team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Mattermost being busy (`429`, `503`) marks nothing. |
 | **The bot account is not a member of any team** | Add the bot to your team in Mattermost, then connect again. |
 | A team you added the bot to is not on the **Mattermost teams** card | Click **Refresh** on the card. |
 | **OneUptime's bot is not a member of this Mattermost team** | You chose a team the bot has left. Add the bot to it in Mattermost, then click **Refresh**. |

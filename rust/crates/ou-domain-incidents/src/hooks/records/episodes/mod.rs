@@ -1,0 +1,1252 @@
+//! `IncidentEpisode`, `AlertEpisode`, and episode state timeline hooks.
+
+use super::*;
+use crate::grouping::{episode_in_the_way, new_episode_refusal};
+use chrono::TimeDelta;
+use ou_model_hooks::record_entries::{display_number, RecordEntry};
+use std::collections::HashMap;
+
+mod timelines;
+
+pub(super) use timelines::{go_on_with_paging, EpisodeTimelineHooks};
+
+/// The type of the entries that the feed of an episode opens with.
+const EPISODE_CREATED: &str = "EpisodeCreated";
+
+/// The two episode record kinds (`IncidentEpisode`, `AlertEpisode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EpisodeRecord {
+    Incident,
+    Alert,
+}
+
+impl EpisodeRecord {
+    pub(super) const fn names(self) -> &'static EpisodeNames {
+        match self {
+            Self::Incident => &INCIDENT_EPISODE,
+            Self::Alert => &ALERT_EPISODE,
+        }
+    }
+
+    /// Which records it holds.
+    const fn kind(self) -> EpisodeKind {
+        match self {
+            Self::Incident => EpisodeKind::Incident,
+            Self::Alert => EpisodeKind::Alert,
+        }
+    }
+
+    /// The episode as its channels know it.
+    fn workspace(self, project_id: &str, episode_id: &str) -> WorkspaceRecord {
+        let kind = match self {
+            Self::Incident => WorkspaceEventType::IncidentEpisode,
+            Self::Alert => WorkspaceEventType::AlertEpisode,
+        };
+        WorkspaceRecord::new(project_id, kind, episode_id)
+    }
+
+    /// Its feed and its project's rules about it.
+    const fn feed_and_rules(self) -> (FeedRecordKind, RuleRecordKind) {
+        match self {
+            Self::Incident => (
+                FeedRecordKind::IncidentEpisode,
+                RuleRecordKind::IncidentEpisode,
+            ),
+            Self::Alert => (FeedRecordKind::AlertEpisode, RuleRecordKind::AlertEpisode),
+        }
+    }
+
+    /// Its current state, as an update writes it.
+    const fn state_written_by_update(self) -> &'static StateWrittenByUpdate {
+        match self {
+            Self::Incident => &INCIDENT_EPISODE_STATE,
+            Self::Alert => &ALERT_EPISODE_STATE,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct EpisodeNames {
+    pub(super) table: &'static str,
+    noun: &'static str,
+    service: &'static str,
+    state_keys: [&'static str; 2],
+    state_title: &'static str,
+    state_table: &'static str,
+    invalid_state_message: &'static str,
+    no_created_state_message: &'static str,
+    pub(super) timeline_table: &'static str,
+    record_column: &'static str,
+    timeline_state_keys: [&'static str; 2],
+    kind: StateTimelineRecordKind,
+    triggered_kind: TriggeredRecordKind,
+    owner_user_table: &'static str,
+    owner_team_table: &'static str,
+    counter_column: &'static str,
+    starts_at_column: &'static str,
+    prefix_column: &'static str,
+    ids_to_add_key: &'static str,
+    member_table: &'static str,
+    member_record_table: &'static str,
+    member_record_column: &'static str,
+    severity_keys: [&'static str; 2],
+    severity_title: &'static str,
+    count_column: &'static str,
+    /// When its last alert or incident was added.
+    last_added_column: &'static str,
+    owners_notified_column: &'static str,
+    number_column: &'static str,
+    number_with_prefix_column: &'static str,
+    member_singular: &'static str,
+    member_plural: &'static str,
+    member_privacy_kind: PrivateRecordKind,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EpisodeCreateCarry {
+    member_ids: Vec<String>,
+}
+
+impl EpisodeNames {
+    const fn owner_picks(&self) -> OwnerPicks<'static> {
+        OwnerPicks {
+            owner_user_table: self.owner_user_table,
+            owner_team_table: self.owner_team_table,
+            record_column: self.record_column,
+        }
+    }
+
+    pub(super) const fn timeline(&self) -> TimelineSpec {
+        TimelineSpec {
+            timeline_table: self.timeline_table,
+            record_column: self.record_column,
+            state_keys: self.timeline_state_keys,
+            state_title: self.state_title,
+            parent_table: self.table,
+            parent_state_column: self.state_keys[0],
+            state_table: self.state_table,
+            kind: self.kind,
+            updates_resolved_at: true,
+        }
+    }
+}
+
+pub(super) const INCIDENT_EPISODE: EpisodeNames = EpisodeNames {
+    table: "IncidentEpisode",
+    noun: "incident episode",
+    service: "IncidentEpisodeService",
+    state_keys: ["currentIncidentStateId", "currentIncidentState"],
+    state_title: "Incident State",
+    state_table: "IncidentState",
+    invalid_state_message: INVALID_INCIDENT_STATE_MESSAGE,
+    no_created_state_message: NO_CREATED_INCIDENT_STATE_MESSAGE,
+    timeline_table: "IncidentEpisodeStateTimeline",
+    record_column: "incidentEpisodeId",
+    timeline_state_keys: ["incidentStateId", "incidentState"],
+    kind: StateTimelineRecordKind::IncidentEpisode,
+    triggered_kind: TriggeredRecordKind::IncidentEpisode,
+    owner_user_table: "IncidentEpisodeOwnerUser",
+    owner_team_table: "IncidentEpisodeOwnerTeam",
+    counter_column: "incidentEpisodeCounter",
+    starts_at_column: "incidentEpisodeNumbersStartAt",
+    prefix_column: "incidentEpisodeNumberPrefix",
+    ids_to_add_key: "incidentIdsToAdd",
+    member_table: "IncidentEpisodeMember",
+    member_record_table: "Incident",
+    member_record_column: "incidentId",
+    severity_keys: ["incidentSeverityId", "incidentSeverity"],
+    severity_title: "Incident Severity",
+    count_column: "incidentCount",
+    last_added_column: "lastIncidentAddedAt",
+    owners_notified_column: "isOwnerNotifiedOfIncidentAdded",
+    number_column: "incidentNumber",
+    number_with_prefix_column: "incidentNumberWithPrefix",
+    member_singular: "incident",
+    member_plural: "incidents",
+    member_privacy_kind: PRIV_INCIDENT,
+};
+
+pub(super) const ALERT_EPISODE: EpisodeNames = EpisodeNames {
+    table: "AlertEpisode",
+    noun: "alert episode",
+    service: "AlertEpisodeService",
+    state_keys: ["currentAlertStateId", "currentAlertState"],
+    state_title: "Alert State",
+    state_table: "AlertState",
+    invalid_state_message:
+        "Invalid alert state provided. The state does not exist or does not belong to this project.",
+    no_created_state_message: NO_CREATED_ALERT_STATE_MESSAGE,
+    timeline_table: "AlertEpisodeStateTimeline",
+    record_column: "alertEpisodeId",
+    timeline_state_keys: ["alertStateId", "alertState"],
+    kind: StateTimelineRecordKind::AlertEpisode,
+    triggered_kind: TriggeredRecordKind::AlertEpisode,
+    owner_user_table: "AlertEpisodeOwnerUser",
+    owner_team_table: "AlertEpisodeOwnerTeam",
+    counter_column: "alertEpisodeCounter",
+    starts_at_column: "alertEpisodeNumbersStartAt",
+    prefix_column: "alertEpisodeNumberPrefix",
+    ids_to_add_key: "alertIdsToAdd",
+    member_table: "AlertEpisodeMember",
+    member_record_table: "Alert",
+    member_record_column: "alertId",
+    severity_keys: ["alertSeverityId", "alertSeverity"],
+    severity_title: "Alert Severity",
+    count_column: "alertCount",
+    last_added_column: "lastAlertAddedAt",
+    owners_notified_column: "isOwnerNotifiedOfAlertAdded",
+    number_column: "alertNumber",
+    number_with_prefix_column: "alertNumberWithPrefix",
+    member_singular: "alert",
+    member_plural: "alerts",
+    member_privacy_kind: PRIV_ALERT,
+};
+
+/// Parses `miscDataProps.incidentIdsToAdd` / `miscDataProps.alertIdsToAdd` with exact Node
+/// `EpisodeMembersAdd.parseIds` validation rules.
+fn parse_ids_to_add(value: &Value, names: &EpisodeNames) -> Result<Vec<String>, DbError> {
+    let key = names.ids_to_add_key;
+    let singular = names.member_singular;
+    let plural = names.member_plural;
+    let items = value
+        .as_array()
+        .ok_or_else(|| DbError::BadData(format!("{key} must be an array of {singular} IDs.")))?;
+    let invalid = format!("{key} must only contain {singular} IDs.");
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for item in items {
+        let raw = item
+            .as_str()
+            .or_else(|| {
+                let obj = item.as_object()?;
+                if obj.get("_type").and_then(Value::as_str) == Some("ObjectID") {
+                    obj.get("value").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| DbError::BadData(invalid.clone()))?;
+        let parsed = Uuid::parse_str(raw.trim())
+            .map_err(|_| DbError::BadData(invalid.clone()))?
+            .to_string();
+        if seen.insert(parsed.clone()) {
+            ids.push(parsed);
+        }
+    }
+    if ids.is_empty() {
+        return Err(DbError::BadData(format!(
+            "Please select at least one {singular} to add to the episode."
+        )));
+    }
+    if ids.len() > MAX_EPISODE_MEMBERS_PER_ADD {
+        return Err(DbError::BadData(format!(
+            "You can add at most {MAX_EPISODE_MEMBERS_PER_ADD} {plural} to an episode at a time. {} were selected.",
+            ids.len()
+        )));
+    }
+    Ok(ids)
+}
+
+/// Validates `miscDataProps.incidentIdsToAdd` / `alertIdsToAdd` before episode creation
+/// (matching Node's `IncidentEpisodeMemberService.validateIncidentsForNewEpisode` /
+/// `AlertEpisodeMemberService.validateAlertsForNewEpisode`), returning the deduplicated IDs and
+/// optional most severe severity ID among them.
+async fn validate_members_for_new_episode(
+    ctx: HookContext<'_>,
+    postgres: Option<&PgPool>,
+    episode: EpisodeRecord,
+    project_id: &str,
+    ids_raw: &Value,
+    episode_data: &PgRow,
+    props: &InteractionProps,
+) -> Result<(Vec<String>, Option<Uuid>), DbError> {
+    let names = episode.names();
+    let ids = parse_ids_to_add(ids_raw, names)?;
+    let member_table = find_table(names.member_table)
+        .ok_or_else(|| DbError::Database(format!("No table is named {}.", names.member_table)))?;
+    let record_table = find_table(names.member_record_table).ok_or_else(|| {
+        DbError::Database(format!("No table is named {}.", names.member_record_table))
+    })?;
+
+    // 1. Check caller has create permission on IncidentEpisodeMember / AlertEpisodeMember.
+    let pending_ep_id = Uuid::new_v4();
+    if !props.is_root {
+        let mut perm_probe = PgRow::new();
+        perm_probe.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
+        perm_probe.insert(
+            names.record_column.to_string(),
+            Value::String(pending_ep_id.to_string()),
+        );
+        perm_probe.insert(
+            names.member_record_column.to_string(),
+            Value::String(ids[0].clone()),
+        );
+        perm_probe.insert(
+            "addedBy".to_string(),
+            Value::String(if props.user_id.is_some() {
+                "manual".to_string()
+            } else {
+                "api".to_string()
+            }),
+        );
+        ctx.service
+            .rbac()
+            .check_create_permission(member_table, &perm_probe, props, Vec::new())?;
+    }
+
+    // 2. Read requested incidents/alerts as the caller (enforces project scoping, privacy, labels, ownership).
+    let mut query = Map::new();
+    query.insert(
+        "_id".to_string(),
+        json!({ "_type": "Includes", "value": ids }),
+    );
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    let mut select = Map::new();
+    for col in [
+        "_id",
+        names.severity_keys[0],
+        names.number_column,
+        names.number_with_prefix_column,
+        "isPrivate",
+    ] {
+        select.insert(col.to_string(), Value::Bool(true));
+    }
+    let found = match ctx
+        .service
+        .find_by(
+            record_table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1000,
+            props,
+            false,
+        )
+        .await
+    {
+        Ok(res) => res.rows,
+        Err(DbError::NotAuthorized(_)) => Vec::new(),
+        Err(err) => return Err(err),
+    };
+
+    let mut row_by_id: std::collections::HashMap<String, PgRow> =
+        std::collections::HashMap::with_capacity(found.len());
+    for row in found {
+        let id = id_of(&row, "_id").to_ascii_lowercase();
+        if !id.is_empty() {
+            row_by_id.insert(id, row);
+        }
+    }
+    let all_visible = ids
+        .iter()
+        .all(|id| row_by_id.contains_key(&id.to_ascii_lowercase()));
+    if !all_visible {
+        return Err(DbError::BadData(format!(
+            "Some of the {} to add to the episode do not exist in this project, or you do not have access to them.",
+            names.member_plural
+        )));
+    }
+
+    // 3. Check private-record write reach & create scope against the pending episode.
+    if !props.is_root && !props.is_master_admin {
+        let mut unreachable_private = false;
+        for id in &ids {
+            let key = id.to_ascii_lowercase();
+            let is_private = row_by_id
+                .get(&key)
+                .and_then(|r| to_stored_boolean(r.get("isPrivate")))
+                .unwrap_or(false);
+            if is_private {
+                if let Ok(rec_uuid) = Uuid::parse_str(id) {
+                    let reached = ctx
+                        .service
+                        .private_record_reached(
+                            member_table,
+                            DatabaseRequestType::Create,
+                            rec_uuid,
+                            names.member_privacy_kind,
+                            props,
+                        )
+                        .await?;
+                    if !reached {
+                        unreachable_private = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if unreachable_private {
+            return Err(DbError::NotAuthorized(format!(
+                "Some of the {} to add to the episode are private, and none of the teams of yours that own them may add them to an episode.",
+                names.member_plural
+            )));
+        }
+
+        let label_ids = ctx
+            .table
+            .access_control_column
+            .and_then(|col| episode_data.get(col))
+            .map(resolve_reference_ids)
+            .unwrap_or_default();
+        let pending = PendingRecord {
+            table_name: ctx.table.table_name,
+            id: pending_ep_id,
+            label_ids: label_ids
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect(),
+            owned_by_creator: props.user_id.is_some()
+                && OwnerTableRegistry::has_owner_tables(ctx.table.table_name),
+        };
+        for id in &ids {
+            let mut probe = PgRow::new();
+            probe.insert(
+                "projectId".to_string(),
+                Value::String(project_id.to_string()),
+            );
+            probe.insert(
+                names.record_column.to_string(),
+                Value::String(pending_ep_id.to_string()),
+            );
+            probe.insert(
+                names.member_record_column.to_string(),
+                Value::String(id.clone()),
+            );
+            ctx.service
+                .check_create_scope_of(member_table, &probe, props, Some(&pending))
+                .await?;
+        }
+    }
+
+    // 4. None that is in an episode already, where the project allows one for each.
+    let id_uuids: Vec<Uuid> = ids
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    if let (Some(pool), Ok(proj_uuid)) = (postgres, Uuid::parse_str(project_id)) {
+        let kind = episode.kind();
+        let mut held = Vec::new();
+        for id in &id_uuids {
+            let in_the_way = episode_in_the_way(pool, kind, (proj_uuid, *id), None)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+            if in_the_way.is_some() {
+                let row = row_by_id.get(&id.to_string());
+                let number = row.map(|row| display_number(row, names.number_column));
+                held.push(number.unwrap_or_default());
+            }
+        }
+        if !held.is_empty() {
+            return refuse(new_episode_refusal(kind, &held));
+        }
+
+        // 5. Find most severe severity among validated members.
+        let most_severe =
+            most_severe_severity_of_records(pool, episode == EpisodeRecord::Incident, &id_uuids)
+                .await?;
+        return Ok((ids, most_severe));
+    }
+
+    Ok((ids, None))
+}
+
+/// An incident episode's or alert episode's own record (`IncidentEpisodeService`,
+/// `AlertEpisodeService`): defaults starting state & episode number, records initial state
+/// timeline, adds picked owners, and schedules real on-call policy executions (`#14413`).
+pub(super) struct EpisodeHooks {
+    pub(super) episode: EpisodeRecord,
+    pub(super) postgres: Option<PgPool>,
+    pub(super) feeds: RecordFeeds,
+    pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    /// What pages the first level of the on-call runs an episode starts.
+    pub(super) run_starter: RunStarterRelay,
+}
+
+impl EpisodeHooks {
+    /// Counts an episode just created, which notifies people, for whoever runs OneUptime
+    /// (`recordTrigger`): a grouping rule opens most of them, a person the rest.
+    fn count_trigger(&self, created: &PgRow, create_by: &CreateBy) {
+        let is_by_hand = to_stored_boolean(
+            created
+                .get("isManuallyCreated")
+                .or_else(|| create_by.data.get("isManuallyCreated")),
+        )
+        .unwrap_or(false);
+        notification::count_trigger(
+            match self.episode {
+                EpisodeRecord::Incident => TriggerType::IncidentEpisode,
+                EpisodeRecord::Alert => TriggerType::AlertEpisode,
+            },
+            !is_by_hand,
+            None,
+        );
+    }
+
+    /// Adds the records an episode was created with (`miscDataProps.incidentIdsToAdd` /
+    /// `alertIdsToAdd`), once it exists and its privacy rules have settled (`addIncidentsCreatedWith`
+    /// / `addAlertsCreatedWith`): those that are in it now. Each is marked already owner-notified,
+    /// so the episode-created notification is not duplicated. One that fails is left to the
+    /// episode's follow-up job.
+    async fn add_founding_members(
+        &self,
+        ctx: HookContext<'_>,
+        episode: &WorkspaceRecord,
+        on_create: &OnCreate,
+        member_ids: Vec<String>,
+        added_by: Option<&str>,
+        created: &mut PgRow,
+    ) -> Vec<String> {
+        let names = self.episode.names();
+        let (create_by, left) = (&on_create.create_by, &on_create.steps_left);
+        let member_table = find_table(names.member_table).filter(|_| !member_ids.is_empty());
+        let Some(member_table) = member_table else {
+            return Vec::new();
+        };
+        let there = if on_create.resumed.is_some() {
+            members_of_episode(ctx, names, &episode.id).await
+        } else {
+            Ok(HashMap::new())
+        };
+        let there = match there {
+            Ok(there) => there,
+            Err(error) => {
+                tracing::error!(
+                    episode_id = %episode.id,
+                    %error,
+                    "Which founding members an episode has could not be read"
+                );
+                left.leave();
+                return Vec::new();
+            }
+        };
+        let added_at = now_text();
+        let mut added = Vec::new();
+        for member_id in member_ids {
+            if let Some(says_so) = there.get(&member_id.to_ascii_lowercase()) {
+                if !says_so {
+                    self.name_episode_on_member(ctx, episode, &member_id, on_create)
+                        .await;
+                }
+                added.push(member_id);
+                continue;
+            }
+            let mut row = object([
+                ("projectId", json!(episode.project_id)),
+                (names.record_column, json!(episode.id)),
+                (names.member_record_column, json!(member_id)),
+                (
+                    "addedBy",
+                    json!(if added_by.is_some() { "manual" } else { "api" }),
+                ),
+                ("addedAt", json!(added_at)),
+                (names.owners_notified_column, json!(true)),
+            ]);
+            if let Some(added_by) = added_by {
+                row.insert("addedByUserId".to_string(), json!(added_by));
+                row.insert("createdByUserId".to_string(), json!(added_by));
+            }
+            let mut root_props = actor_root_props(&episode.project_id, &create_by.props);
+            root_props.user_id = added_by.map(str::to_string);
+            let mut member_create = CreateBy::new(row, root_props);
+            member_create
+                .misc_data_props
+                .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
+            match ctx.service.create_with(member_table, member_create).await {
+                Ok(_) => added.push(member_id),
+                Err(error) => {
+                    tracing::error!(
+                        project_id = %episode.project_id,
+                        episode_id = %episode.id,
+                        %member_id,
+                        %error,
+                        "Adding founding member failed in {}.onCreateSuccess",
+                        names.service
+                    );
+                    left.leave_unless_refused(&error);
+                }
+            }
+        }
+        let (Some(pool), Ok(project_id), Ok(episode_id), false) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&episode.project_id),
+            Uuid::parse_str(&episode.id),
+            added.is_empty(),
+        ) else {
+            return added;
+        };
+        let is_incident = self.episode == EpisodeRecord::Incident;
+        let count =
+            sync_episode_count_and_templates(pool, is_incident, project_id, episode_id).await;
+        let count = left.or_left(
+            count.map(Some),
+            None,
+            "Updating episode count after adding founding members failed",
+        );
+        if let Some(count) = count {
+            created.insert(names.count_column.to_string(), json!(count));
+        }
+        added
+    }
+
+    /// Says on a founding member's record which episode it is in, where the create ended before it
+    /// did.
+    async fn name_episode_on_member(
+        &self,
+        ctx: HookContext<'_>,
+        episode: &WorkspaceRecord,
+        member_id: &str,
+        on_create: &OnCreate,
+    ) {
+        let (Ok(member), Ok(episode_id)) =
+            (Uuid::parse_str(member_id), Uuid::parse_str(&episode.id))
+        else {
+            return;
+        };
+        let named = update_record_episode_pointer_via_service(
+            ctx.service,
+            self.episode == EpisodeRecord::Incident,
+            &episode.project_id,
+            member,
+            Some(episode_id),
+            &on_create.create_by.props,
+        );
+        if let Err(error) = named.await {
+            tracing::error!("Naming the episode on a founding member failed: {error}");
+            on_create.steps_left.leave_unless_refused(&error);
+        }
+    }
+}
+
+/// The records an episode has by now, for a create that goes on, and whether each says that this is
+/// its episode.
+async fn members_of_episode(
+    ctx: HookContext<'_>,
+    names: &EpisodeNames,
+    episode_id: &str,
+) -> Result<HashMap<String, bool>, DbError> {
+    let of_episode = object([(names.record_column, json!(episode_id))]);
+    let members = read(
+        ctx,
+        names.member_table,
+        of_episode.clone(),
+        &[names.member_record_column],
+        None,
+    )
+    .await?;
+    let saying_so = read(ctx, names.member_record_table, of_episode, &["_id"], None).await?;
+    let saying_so: HashSet<String> = saying_so
+        .iter()
+        .map(|record| id_of(record, "_id").to_ascii_lowercase())
+        .collect();
+    Ok(members
+        .iter()
+        .map(|member| id_of(member, names.member_record_column).to_ascii_lowercase())
+        .map(|id| {
+            let says_so = saying_so.contains(&id);
+            (id, says_so)
+        })
+        .collect())
+}
+
+#[async_trait]
+impl ModelHooks for EpisodeHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let names = self.episode.names();
+        let props = &create_by.props;
+        let project = props
+            .tenant_id
+            .clone()
+            .or_else(|| create_by.data.get("projectId").and_then(read_id));
+        let project_id = match project {
+            Some(project) if props.is_root || props.tenant_id.is_some() => project,
+            _ => return refuse(format!("ProjectId required to create {}.", names.noun)),
+        };
+
+        let data = &mut create_by.data;
+        if !is_set(data, names.last_added_column) {
+            data.insert(names.last_added_column.to_string(), json!(now_text()));
+        }
+        if self.episode == EpisodeRecord::Incident {
+            let is_private = data.get("isPrivate").filter(|value| !value.is_null());
+            if is_private.is_some_and(|value| to_stored_boolean(Some(value)) != Some(false)) {
+                data.insert("isVisibleOnStatusPage".to_string(), json!(false));
+                data.insert(
+                    NOTIFIES_SUBSCRIBERS_ON_EPISODE_CREATE.to_string(),
+                    json!(false),
+                );
+            }
+            if !is_set(data, "declaredAt") {
+                data.insert("declaredAt".to_string(), json!(now_text()));
+            }
+            decide_subscribers(
+                data,
+                NOTIFIES_SUBSCRIBERS_ON_EPISODE_CREATE,
+                "subscriberNotificationStatusOnEpisodeCreated",
+                SUBSCRIBERS_SKIPPED_ON_EPISODE_CREATE_MESSAGE,
+                false,
+            );
+        }
+
+        // Validate `miscDataProps.incidentIdsToAdd` / `alertIdsToAdd` before taking an episode
+        // number (`IncidentEpisodeService.onBeforeCreate` / `AlertEpisodeService.onBeforeCreate`).
+        // If no severity was supplied, default from the most severe founding member.
+        let mut member_ids_to_add = Vec::new();
+        if let Some(ids_raw) = create_by
+            .misc_data_props
+            .get(names.ids_to_add_key)
+            .filter(|v| !v.is_null())
+            .cloned()
+        {
+            let (validated_ids, most_severe_sev) = validate_members_for_new_episode(
+                ctx,
+                self.postgres.as_ref(),
+                self.episode,
+                &project_id,
+                &ids_raw,
+                &create_by.data,
+                &create_by.props,
+            )
+            .await?;
+            member_ids_to_add = validated_ids;
+            if let Some(sev_id) = most_severe_sev {
+                if read_consistent(&create_by.data, &names.severity_keys, names.severity_title)?
+                    .is_none()
+                {
+                    stamp(
+                        &mut create_by.data,
+                        &names.severity_keys,
+                        Some(&sev_id.to_string()),
+                    );
+                }
+            }
+        }
+
+        let data = &mut create_by.data;
+        let picked = read_consistent(data, &names.state_keys, names.state_title)?;
+        let state_id = match picked {
+            Some(picked) => {
+                let states = project_states_for_table(ctx, names.state_table, &project_id).await?;
+                if starting_stage(&states, &picked).is_none() {
+                    return refuse(names.invalid_state_message);
+                }
+                picked
+            }
+            None => {
+                created_state_id_for_table(
+                    ctx,
+                    names.state_table,
+                    names.no_created_state_message,
+                    &project_id,
+                )
+                .await?
+            }
+        };
+
+        check_owners_picked_on_create(
+            ctx,
+            names.owner_picks(),
+            &create_by.data,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )
+        .await?;
+
+        stamp(&mut create_by.data, &names.state_keys, Some(&state_id));
+
+        if !is_set(&create_by.data, "episodeNumber") && self.postgres.is_some() {
+            let (number, prefix) = take_next_number_for_columns(
+                self.postgres.as_ref(),
+                names.counter_column,
+                names.starts_at_column,
+                names.prefix_column,
+                &project_id,
+            )
+            .await?;
+            create_by
+                .data
+                .insert("episodeNumber".to_string(), json!(number));
+            create_by.data.insert(
+                "episodeNumberWithPrefix".to_string(),
+                json!(NumberPrefixUtil::format_number(prefix.as_deref(), number)),
+            );
+        }
+
+        if member_ids_to_add.is_empty() {
+            Ok(OnCreate::new(create_by))
+        } else {
+            Ok(OnCreate::with_carry_forward(
+                create_by,
+                CarryForward::new(EpisodeCreateCarry {
+                    member_ids: member_ids_to_add,
+                }),
+            ))
+        }
+    }
+
+    /// The project's privacy rules say whether the episode is private before it is there
+    /// (`IncidentEpisodePrivacyRuleEngineService`, `AlertEpisodePrivacyRuleEngineService`). Its
+    /// follow-up job goes with it, in one write, and goes on with the create should this server
+    /// stop, or a step of the create fail.
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let (_, rule_kind) = self.episode.feed_and_rules();
+        ask_privacy_rules(self.postgres.as_ref(), rule_kind, &mut on_create.create_by).await;
+        let carried = on_create.carry_forward.get::<EpisodeCreateCarry>();
+        let handed_on = carried.map_or(Value::Null, |members| json!(members));
+        let kind = self.episode.workspace("", "").event_type;
+        queue_follow_up_with_record(on_create, kind, handed_on);
+        Ok(())
+    }
+
+    /// A step that fails is left to the episode's follow-up job, and the others are done. In a
+    /// create that goes on, each step does what is left of it.
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        mut created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let names = self.episode.names();
+        let carried_member_ids = on_create
+            .take_handed_on::<EpisodeCreateCarry>()
+            .map(|carried| carried.member_ids)
+            .unwrap_or_default();
+        let is_resumed = on_create.resumed.is_some();
+        let record_id = id_of(&created, "_id");
+        let project_id = id_of(&created, "projectId");
+        if !is_resumed {
+            self.count_trigger(&created, &on_create.create_by);
+        }
+        let record = self.episode.workspace(&project_id, &record_id);
+        // What the create says about the episode waits for its Created message in its channels.
+        let kept = record_follow_up::keep(self.postgres.as_ref(), &record);
+        settle_privacy(
+            ctx,
+            self.postgres.as_ref(),
+            self.episode.feed_and_rules(),
+            &record,
+            on_create,
+            &mut created,
+        )
+        .await;
+        let (create_by, left) = (&on_create.create_by, &on_create.steps_left);
+
+        let creating_user_id: Option<String> = if create_by.props.is_root {
+            created
+                .get("createdByUserId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        } else {
+            create_by.props.user_id.clone()
+        };
+        let added_member_ids = self
+            .add_founding_members(
+                ctx,
+                &record,
+                on_create,
+                carried_member_ids,
+                creating_user_id.as_deref(),
+                &mut created,
+            )
+            .await;
+
+        let first_tl = episode_first_state(
+            ctx,
+            self.episode,
+            &created,
+            &create_by.props,
+            is_resumed.then_some(&self.feeds),
+        )
+        .await;
+        left.or_left(
+            first_tl,
+            (),
+            &format!(
+                "Handle {} state change failed in {}.onCreateSuccess",
+                names.noun, names.service
+            ),
+        );
+
+        let misc = &create_by.misc_data_props;
+        let notifies = create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
+        let owners = add_owners(
+            ctx,
+            names.owner_picks(),
+            &record_id,
+            &project_id,
+            misc,
+            &create_by.props,
+            Some(!notifies),
+        )
+        .await;
+        if let Err(error) = owners {
+            tracing::error!(
+                "Add owners failed in {}.onCreateSuccess: {error}",
+                names.service
+            );
+            left.leave_unless_refused(&error);
+        }
+
+        write_grouping_rule_entry(ctx, &self.feeds, &record, &created, on_create).await;
+
+        if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&record_id),
+        ) {
+            let (_, rule_kind) = self.episode.feed_and_rules();
+            left.or_left(
+                apply_owner_rules(
+                    pool,
+                    ctx.service,
+                    rule_kind,
+                    proj_uuid,
+                    rec_uuid,
+                    Some(misc),
+                )
+                .await,
+                0,
+                &format!("Owner rules failed in {}.onCreateSuccess", names.service),
+            );
+            left.or_left(
+                apply_label_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
+                0,
+                &format!("Label rules failed in {}.onCreateSuccess", names.service),
+            );
+        }
+
+        let has_created_entry = if is_resumed {
+            let written = self.feeds.has_created_entry(ctx.service, &record).await;
+            left.or_left(written, true, WHAT_FEED_SAYS_UNREAD)
+        } else {
+            false
+        };
+        if !has_created_entry {
+            self.feeds
+                .write_created(ctx.service, &record, &create_by.props)
+                .await;
+        }
+
+        let are_members_told = if added_member_ids.is_empty() {
+            true
+        } else if is_resumed {
+            let told = self
+                .feeds
+                .has_told_members_added(ctx.service, &record, &added_member_ids)
+                .await;
+            left.or_left(told, true, WHAT_FEED_SAYS_UNREAD)
+        } else {
+            false
+        };
+        if !are_members_told {
+            let is_told = self
+                .feeds
+                .tell_members_added(
+                    ctx.service,
+                    &record,
+                    &added_member_ids,
+                    creating_user_id.as_deref(),
+                    &create_by.props,
+                )
+                .await;
+            if !is_told {
+                left.leave();
+            }
+        }
+
+        if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&record_id),
+        ) {
+            let scheduled = schedule_on_call_policies_for_record(
+                pool,
+                names.triggered_kind,
+                proj_uuid,
+                rec_uuid,
+            )
+            .await;
+            if let Ok(scheduled) = &scheduled {
+                let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                let episode = (names.triggered_kind, proj_uuid, rec_uuid);
+                start_runs(feed, &self.run_starter, episode, &created, scheduled).await;
+            }
+            or_logged(
+                scheduled.map(|_| ()),
+                (),
+                &format!(
+                    "On-call policy scheduling failed in {}.onCreateSuccess",
+                    names.service
+                ),
+            );
+        }
+        on_create.carry_forward = CarryForward::new(StepsDone {
+            kept,
+            is_quiet: false,
+        });
+        Ok(created)
+    }
+
+    async fn on_create_end(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: &PgRow,
+    ) {
+        let record = self
+            .episode
+            .workspace(&id_of(created, "projectId"), &id_of(created, "_id"));
+        record_follow_up::let_go_when_done(self.postgres.as_ref(), &record, on_create).await;
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if self.episode == EpisodeRecord::Incident {
+            apply_status_page_visibility_on_update(&mut update_by);
+        }
+        // A state the update writes moves the episode: held to its timeline's rule before
+        // anything is written.
+        self.episode
+            .state_written_by_update()
+            .check_move(ctx, &mut update_by)
+            .await?;
+        let names = self.episode.names();
+        let record_type = self.episode.workspace("", "").event_type;
+        let told = select_to_tell(record_type, &update_by.data);
+        let is_rule_input_written = writes_rule_input(&update_by.data, &names.severity_keys);
+        if told.is_none() && !is_rule_input_written {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let mut select = told.unwrap_or_default();
+        select.extend(columns(&["_id", "projectId"]));
+        let before = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        if is_rule_input_written && self.postgres.is_some() {
+            queue_pages_with_update(&mut update_by, names.triggered_kind, &before, |_, _| {
+                Some(Changed::Details)
+            });
+        }
+        let owed = OwedLines::of_edits(record_type, &update_by.data, &before, &update_by.props)
+            .queue_with(&mut update_by);
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(EditedEpisodes { before, owed }),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        // A state the update wrote is a change of the episode's state, recorded on its
+        // timeline, which moves its members as every change of its state does.
+        self.episode
+            .state_written_by_update()
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
+        let data = &on_update.update_by.data;
+        let props = &on_update.update_by.props;
+        let (before, owed) = on_update
+            .carry_forward
+            .take::<EditedEpisodes>()
+            .map(|edited| (edited.before, edited.owed))
+            .unwrap_or_default();
+        for row in &before {
+            let id = id_of(row, "_id");
+            let is_updated = updated_ids
+                .iter()
+                .any(|updated| updated.to_string().eq_ignore_ascii_case(&id));
+            if is_updated {
+                let record = self.episode.workspace(&id_of(row, "projectId"), &id);
+                owed.tell(ctx.service, &self.feeds, &id).await;
+                topic_follows_edit(&self.feeds, &record, data).await;
+            }
+        }
+
+        let names = self.episode.names();
+        if writes_rule_input(data, &names.severity_keys) {
+            if let Some(ref pool) = self.postgres {
+                for &rec_id in updated_ids {
+                    let rec_id_str = rec_id.to_string();
+                    let project_id = before
+                        .iter()
+                        .find(|row| id_of(row, "_id").eq_ignore_ascii_case(&rec_id_str))
+                        .map(|row| id_of(row, "projectId"))
+                        .or_else(|| props.tenant_id.clone());
+                    if let Some(proj_uuid) = project_id.and_then(|id| Uuid::parse_str(&id).ok()) {
+                        let change = RecordChange {
+                            kind: names.triggered_kind,
+                            project_id: proj_uuid,
+                            record_id: rec_id,
+                            changed: Changed::Details,
+                        };
+                        let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                        page_for_update(feed, &self.run_starter, change, &on_update.update_by)
+                            .await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The "Episode Created by grouping rule" entry a grouping rule hands over with the episode it
+/// opens, written once and dated right after the entry that says the episode was created
+/// (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode` and `applyToAlertEpisode`). Only
+/// OneUptime's own create hands one over.
+async fn write_grouping_rule_entry(
+    ctx: HookContext<'_>,
+    feeds: &RecordFeeds,
+    episode: &WorkspaceRecord,
+    created: &PgRow,
+    on_create: &OnCreate,
+) {
+    let create_by = &on_create.create_by;
+    if !create_by.props.is_root {
+        return;
+    }
+    let entry = create_by
+        .misc_data_props
+        .get(GROUPING_RULE_ADDITIONS_KEY)
+        .and_then(|additions| additions.get("createdEntry"));
+    let text = |key: &str| {
+        entry
+            .and_then(|entry| entry.get(key))
+            .and_then(Value::as_str)
+    };
+    let (Some(feed_info), Some(more_info)) = (
+        text("feedInfoInMarkdown").filter(|text| !text.is_empty()),
+        text("moreInformationInMarkdown"),
+    ) else {
+        return;
+    };
+    let written = async {
+        let is_written = feeds
+            .has_entry(ctx.service, episode, EPISODE_CREATED, |said| {
+                said == feed_info
+            })
+            .await?;
+        if is_written {
+            return Ok(());
+        }
+        let mut entry = RecordEntry::new(EPISODE_CREATED, feed_info)
+            .color(GREEN_500)
+            .more_information(Some(more_info.to_string()));
+        if let Some(created_at) = created.get("createdAt").and_then(moment_of) {
+            entry = entry.at(created_at + TimeDelta::milliseconds(OPENING_ENTRIES_APART_MS));
+        }
+        feeds
+            .write_checked(ctx.service, episode, entry)
+            .await
+            .map(drop)
+    };
+    on_create.steps_left.or_left(
+        written.await,
+        (),
+        "Error creating episode feed for episode creation",
+    );
+}
+
+/// The first row of a new episode's state timeline ([`first_state`]).
+pub(super) async fn episode_first_state(
+    ctx: HookContext<'_>,
+    episode: EpisodeRecord,
+    created: &PgRow,
+    by: &InteractionProps,
+    feeds: Option<&RecordFeeds>,
+) -> Result<(), DbError> {
+    let names = episode.names();
+    let [state_column, _] = names.timeline_state_keys;
+    let record_id = id_of(created, "_id");
+    let project_id = id_of(created, "projectId");
+    let state_id = id_of(created, names.state_keys[0]);
+    if record_id.is_empty() || project_id.is_empty() || state_id.is_empty() {
+        return Ok(());
+    }
+    let last = find_rows(
+        ctx,
+        names.timeline_table,
+        object([
+            (names.record_column, json!(record_id)),
+            ("projectId", json!(project_id)),
+        ]),
+        columns(&["_id", state_column]),
+        Some(("createdAt", "DESC")),
+        1,
+    )
+    .await?;
+    let in_state_already = last
+        .first()
+        .is_some_and(|row| id_of(row, state_column) == state_id);
+    let mut props = InteractionProps::root();
+    if episode == EpisodeRecord::Incident {
+        written_by_api_key(&mut props, by);
+    }
+    if !in_state_already {
+        let mut row = object([
+            (names.record_column, json!(record_id)),
+            (state_column, json!(state_id)),
+            ("projectId", json!(project_id)),
+            ("isOwnerNotified", json!(true)),
+        ]);
+        if episode == EpisodeRecord::Incident {
+            if let Some(declared_at) = last
+                .is_empty()
+                .then(|| created.get("declaredAt"))
+                .flatten()
+                .filter(|at| !js::is_falsy(Some(at)))
+            {
+                row.insert("startsAt".to_string(), declared_at.clone());
+            }
+            row.insert(
+                "shouldStatusPageSubscribersBeNotified".to_string(),
+                json!(false),
+            );
+            row.insert("subscriberNotificationStatus".to_string(), json!("Skipped"));
+            row.insert(
+                "subscriberNotificationStatusMessage".to_string(),
+                json!(
+                    "The episode's first state is part of its created notification, so it is not sent to subscribers on its own."
+                ),
+            );
+        }
+        if let Some(root_cause) = created
+            .get("rootCause")
+            .filter(|value| !js::is_falsy(Some(value)))
+        {
+            row.insert("rootCause".to_string(), root_cause.clone());
+        }
+        ctx.service
+            .create(table(names.timeline_table)?, row, &props, Vec::new())
+            .await?;
+    } else if let Some(feeds) = feeds {
+        let record = episode.workspace(&project_id, &record_id);
+        feeds
+            .go_on_with_first_state(ctx.service, &record, props)
+            .await?;
+    }
+    Ok(())
+}

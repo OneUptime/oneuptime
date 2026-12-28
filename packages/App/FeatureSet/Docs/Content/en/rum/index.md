@@ -27,7 +27,7 @@ flowchart TB
 
 - **One application per app.** Its identity is the `service.name` your SDK reports, and OneUptime creates the application on its first batch of telemetry.
 - **Never counted twice.** Client telemetry belongs to its RUM application only; it is not also listed as a backend service.
-- **Session Replay is a separate, optional layer.** It has its own snippet and privacy controls: see [Session Replay](/docs/telemetry/session-replay).
+- **Session Replay is a separate, optional layer.** It has its own snippet and privacy controls: see [Session Replay](/docs/telemetry/session-replay). On OneUptime Cloud, it and [Product Analytics](/docs/rum/product-analytics) need the Growth plan.
 
 ## Where to find it
 
@@ -36,7 +36,7 @@ Open **Products → Resources → Real User Monitoring**. **All Applications** l
 - **Settings**: **Owner Rules**, **Label Rules** and the project-wide **Session Replay** switch.
 - **Advanced**: **Archived**, the applications you archived.
 
-An application's own side menu groups its pages like this; **Developer** and **Advanced** start folded:
+An application's own side menu groups its pages like this. Only **Basic** and **Observability** start open. Every other section starts folded, and opens by itself whenever you are on one of its pages:
 
 | Section | Pages |
 | --- | --- |
@@ -52,9 +52,10 @@ An application's own side menu groups its pages like this; **Developer** and **A
 Most "my app does not show up" questions end here. Everything a **Browser** key sends is browser RUM, and everything a **Mobile** key sends is mobile RUM, whatever its resource says. With any other key, OneUptime decides, for each batch of telemetry when it arrives, from the batch's **resource attributes**:
 
 1. A batch whose resource has `browser.platform`, `browser.language` or a non-empty `browser.brands` is **browser** RUM.
-2. Otherwise, a batch with `device.id` or `device.model.identifier` is **mobile** RUM.
-3. Otherwise, a batch with `device.manufacturer` and no host identity (`host.name`, `host.id` or `k8s.node.name`) is **mobile** RUM too.
-4. Anything else is a backend service.
+2. Otherwise, a batch with `iot.fleet.name` comes from a device of that [IoT fleet](/docs/telemetry/iot-devices), not from a mobile app, whatever else it names.
+3. Otherwise, a batch with `device.id` or `device.model.identifier` is **mobile** RUM.
+4. Otherwise, a batch with `device.manufacturer` and no host identity (`host.name`, `host.id` or `k8s.node.name`) is **mobile** RUM too.
+5. Anything else is a backend service.
 
 Backend SDKs never set `browser.*`, `device.id` or `device.model.identifier`, so those are clean signals. `device.manufacturer` is the exception: a host's inventory reports the make of a machine with it too, so it counts only on a resource with no host identity. See [Inventory attributes](/docs/telemetry/host-otel-collector#inventory-attributes-ip-mac-serial-number-make-model-firmware).
 

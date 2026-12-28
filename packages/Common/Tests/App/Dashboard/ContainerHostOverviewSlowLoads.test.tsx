@@ -109,6 +109,9 @@ import {
   Backlog,
   expectRefreshSettled,
   expectRefreshSpinning,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
 } from "./SlowLoadHarness";
 import {
   Deferred,
@@ -393,6 +396,7 @@ async function mountPainted(runtimeCase: RuntimeCase): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  tickOnTheInterval();
   window.localStorage.clear();
   backlog.clear();
   slow = true;
@@ -417,9 +421,73 @@ afterEach(() => {
   jest.useRealTimers();
   jest.restoreAllMocks();
   window.localStorage.clear();
+  resetTabVisibility();
   // Last, so a test that fails here still leaves the next one a clean page.
   expect(requestsThatLeft).toEqual([]);
 });
+
+// Every read the page has made: its host, the analytics, and the app API's.
+function readsSoFar(): number {
+  return [
+    ModelAPI.getItem,
+    ModelAPI.getList,
+    AnalyticsModelAPI.getList,
+    AnalyticsModelAPI.aggregate,
+    API.post,
+  ].reduce((sum: number, read: unknown): number => {
+    return sum + (read as jest.Mock).mock.calls.length;
+  }, 0);
+}
+
+/*
+ * The overview shares useAutoRefresh (#12426): a tab left hidden asks for
+ * nothing - the details card included - and catches up with one fetch the
+ * moment it is shown again.
+ */
+describe.each(RUNTIME_CASES)(
+  "%s host overview in a hidden tab",
+  (_name: string, runtimeCase: RuntimeCase) => {
+    test("hidden for ten minutes it reads nothing; shown again, one fetch at once, and the details card reads again", async () => {
+      await mountPainted(runtimeCase);
+      const reads: number = readsSoFar();
+      const details: string = detailsRefresher();
+
+      await advance(10_000);
+      await setTabVisibility("hidden");
+      await advance(10 * 60_000);
+
+      expect(readsSoFar()).toBe(reads);
+      expect(detailsRefresher()).toBe(details);
+
+      await setTabVisibility("visible");
+      expect(backlog.calls()).toHaveLength(FETCHES);
+      expect(backlog.calls().every(endsAt(at("12:10:10")))).toBe(true);
+      expect(detailsRefresher()).not.toBe(details);
+
+      await backlog.release(endsAt(at("12:10:10")));
+      expect(pageWindow()).toBe(windowText(at("11:40:10"), at("12:10:10")));
+      expectRefreshSettled();
+
+      // The next fetch a whole interval later, not before.
+      await advance(AUTO_REFRESH_MS - 1_000);
+      expect(backlog.calls()).toHaveLength(0);
+      await advance(1_000);
+      expect(backlog.calls()).toHaveLength(FETCHES);
+      expect(backlog.calls().every(endsAt(at("12:10:40")))).toBe(true);
+    });
+
+    test("a remembered interval survives a reload of the page, under its own key", async () => {
+      window.localStorage.setItem(runtimeCase.refreshStorageKey, "10s");
+      await mountPainted(runtimeCase);
+
+      await advance(9_000);
+      expect(backlog.calls()).toHaveLength(0);
+      await advance(1_000);
+      expect(backlog.calls()).toHaveLength(FETCHES);
+      expect(backlog.calls().every(endsAt(at("12:00:10")))).toBe(true);
+    });
+  },
+);
 
 describe("this suite's network", () => {
   test("a request that would leave is refused at once and listed, so the test that made it fails", () => {

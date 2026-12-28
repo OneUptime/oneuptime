@@ -10,14 +10,26 @@ import {
   getCoverageGaps,
   getSelfAddressedConsequence,
   getSettingsPageForRuleType,
+  getUndeliveredMethods,
   getVerifiedMethods,
 } from "../../OnCallPolicy/Readiness/ReadinessTypes";
 import { getChannelWordOfLabel } from "../../NotificationSettings/NotificationChannelWords";
+import {
+  NotificationMethodsTab,
+  getNotificationMethodsTabForChannel,
+  getNotificationMethodsTabQuery,
+} from "../../NotificationMethods/NotificationMethodsTabQuery";
+import NotificationSettingsTab, {
+  getNotificationSettingsTabQuery,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
+import { ReadinessMethodType } from "Common/Types/OnCallDutyPolicy/OnCallReadiness";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import ProviderLogo from "Common/Types/ProviderLogo/ProviderLogo";
 import { formatNameList } from "Common/UI/Utils/NameList";
+import NotificationMethodUtil from "Common/UI/Utils/NotificationMethodUtil";
 import {
   composedValue,
   createTranslator,
@@ -362,12 +374,18 @@ export interface SetupStepDetailWords {
 
 interface SetupStepDetailCopyShape {
   unverifiedMethods: PluralTemplate;
+  // The methods whose last pages were not delivered, by name and number (#12946).
+  undeliveredMethods: string;
   // A gap whose severity has no name on the wire: counted, not named.
   unnamedSeveritiesWithoutRule: PluralTemplate;
   // Up to three severities, by name: counted by the names.
   severitiesWithoutRule: PluralTemplate;
   // The first three by name, and how many more.
   moreSeveritiesWithoutRule: PluralTemplate;
+  // Severities with rules, none of which can page the person now (#18293).
+  severitiesWithoutWorkingRule: string;
+  // The same, with the channels of those rules that are switched off.
+  severitiesWithChannelsOff: string;
   undeliverableChannels: string;
   emptyFields: PluralTemplate;
 }
@@ -378,6 +396,9 @@ export const SetupStepDetailCopy: SetupStepDetailCopyShape = {
     one: "{{count}} method is still waiting to be verified.",
     other: "{{count}} methods are still waiting to be verified.",
   },
+  undeliveredMethods: translationKey(
+    "The last pages sent to {{methods}} were not delivered.",
+  ),
   unnamedSeveritiesWithoutRule: {
     one: "{{count}} severity has no rule.",
     other: "{{count}} severities have no rule.",
@@ -390,6 +411,10 @@ export const SetupStepDetailCopy: SetupStepDetailCopyShape = {
     one: "{{names}} and {{count}} more have no rule.",
     other: "{{names}} and {{count}} more have no rule.",
   },
+  severitiesWithoutWorkingRule: translationKey("{{names}}: no rule works now."),
+  severitiesWithChannelsOff: translationKey(
+    "{{names}}: no rule works now. Switched off: {{channels}}.",
+  ),
   undeliverableChannels: translationKey(
     "You switched on {{channels}}, but have no verified method there, so those updates are not sent.",
   ),
@@ -603,6 +628,101 @@ const describeGapSeverities: DescribeGapsFunction = (
   };
 };
 
+/*
+ * The severities whose rules cannot page the person now (#18293): the first
+ * three by name, and the channels of those rules that are switched off.
+ */
+const describeUnusableRules: DescribeGapsFunction = (
+  gaps: Array<ReadinessCoverageCellWire>,
+  severityTable: StateListType,
+): SetupStepDetailWords => {
+  const channels: Array<string> = Array.from(
+    new Set<string>(
+      gaps.flatMap((gap: ReadinessCoverageCellWire): Array<string> => {
+        return gap.channelsOff || [];
+      }),
+    ),
+  );
+
+  return {
+    sentence:
+      channels.length > 0
+        ? SetupStepDetailCopy.severitiesWithChannelsOff
+        : SetupStepDetailCopy.severitiesWithoutWorkingRule,
+    values: {
+      names: composedValue((translator: Translator): string => {
+        const names: Array<string> = gaps
+          .slice(0, MAX_NAMED_SEVERITIES)
+          .map((gap: ReadinessCoverageCellWire): string => {
+            return translateRecordName(
+              translator,
+              severityTable,
+              gap.severityName || "",
+            );
+          });
+
+        return formatList(
+          gaps.length > MAX_NAMED_SEVERITIES ? [...names, "…"] : names,
+          translator,
+        );
+      }),
+      channels: composedValue((translator: Translator): string => {
+        return formatList(
+          channels.map((channel: string): string => {
+            return NotificationMethodUtil.getMethodName(translator, channel);
+          }),
+          translator,
+        );
+      }),
+    },
+  };
+};
+
+// What a rule step has left: the severities with no rule, then those with none that works.
+const describeGaps: DescribeGapsFunction = (
+  gaps: Array<ReadinessCoverageCellWire>,
+  severityTable: StateListType,
+): SetupStepDetailWords => {
+  const isUnusable: (gap: ReadinessCoverageCellWire) => boolean = (
+    gap: ReadinessCoverageCellWire,
+  ): boolean => {
+    return Boolean(gap.hasUnusableRule && gap.severityName);
+  };
+  const unusable: Array<ReadinessCoverageCellWire> = gaps.filter(isUnusable);
+
+  if (unusable.length === 0) {
+    return describeGapSeverities(gaps, severityTable);
+  }
+
+  const second: SetupStepDetailWords = describeUnusableRules(
+    unusable,
+    severityTable,
+  );
+
+  if (unusable.length === gaps.length) {
+    return second;
+  }
+
+  const first: SetupStepDetailWords = describeGapSeverities(
+    gaps.filter((gap: ReadinessCoverageCellWire): boolean => {
+      return !isUnusable(gap);
+    }),
+    severityTable,
+  );
+
+  return {
+    sentence: "{{first}} {{second}}",
+    values: {
+      first: composedValue((translator: Translator): string => {
+        return getSetupStepDetailText(first, translator);
+      }),
+      second: composedValue((translator: Translator): string => {
+        return getSetupStepDetailText(second, translator);
+      }),
+    },
+  };
+};
+
 type CountMethodsFunction = (readiness: UserReadinessWire) => number;
 
 const countUnverifiedMethods: CountMethodsFunction = (
@@ -623,7 +743,8 @@ type BuildStepsFunction = (input: SetupChecklistInput) => Array<SetupStep>;
  * a verified method on a channel the project has switched off is the trap that
  * catches SMS-first users, because all four paid channels default to off on a
  * project and readiness will call them unreachable while their settings page
- * shows a green verified tick.
+ * shows a green verified tick; and a verified method on a channel that is on
+ * whose last pages were not delivered (#12946) shows that tick too.
  */
 const buildReachabilitySteps: BuildStepsFunction = (
   input: SetupChecklistInput,
@@ -634,6 +755,9 @@ const buildReachabilitySteps: BuildStepsFunction = (
   const unverifiedCount: number = countUnverifiedMethods(readiness);
   const isNotReachable: boolean =
     readiness.status === READINESS_STATUS_NOT_REACHABLE;
+  // Whose last pages were not delivered (#12946).
+  const undeliveredMethods: Array<ReadinessMethodWire> =
+    getUndeliveredMethods(readiness);
 
   const steps: Array<SetupStep> = [];
 
@@ -666,6 +790,17 @@ const buildReachabilitySteps: BuildStepsFunction = (
    * action, and it makes the list look longer than the work.
    */
   if (readiness.methods.length > 0) {
+    const firstUnverifiedMethod: ReadinessMethodWire | undefined =
+      readiness.methods.find((method: ReadinessMethodWire): boolean => {
+        return !method.isVerified;
+      });
+    const unverifiedTab: NotificationMethodsTab | null = firstUnverifiedMethod
+      ? getNotificationMethodsTabForChannel(firstUnverifiedMethod.methodType)
+      : null;
+    const unverifiedQuery: Dictionary<string> = unverifiedTab
+      ? getNotificationMethodsTabQuery(unverifiedTab)
+      : {};
+
     steps.push({
       key: "verify-methods",
       title: "Verify every method you added",
@@ -687,6 +822,9 @@ const buildReachabilitySteps: BuildStepsFunction = (
       icon: IconProp.CheckCircle,
       iconBackgroundClassName: "bg-emerald-500",
       pageMap: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+      ...(Object.keys(unverifiedQuery).length > 0
+        ? { pageQuery: unverifiedQuery }
+        : {}),
       actionTitle: "Verify your methods",
     });
   }
@@ -703,7 +841,16 @@ const buildReachabilitySteps: BuildStepsFunction = (
    * no link, and names who can.
    */
   if (verifiedMethods.length > 0) {
-    const isChannelOff: boolean = isNotReachable;
+    /*
+     * Nothing reaches them, and a verified method of theirs is not one whose
+     * last pages were not delivered (#12946): it is on a channel that is off.
+     * Every one of them such is the step below's, not this one's.
+     */
+    const isChannelOff: boolean =
+      isNotReachable &&
+      verifiedMethods.some((method: ReadinessMethodWire): boolean => {
+        return method.isUndelivered !== true;
+      });
     const canTurnOn: boolean = input.canTurnOnProjectChannels === true;
 
     /*
@@ -755,6 +902,75 @@ const buildReachabilitySteps: BuildStepsFunction = (
         : canTurnOn
           ? ChannelStepCopy.canTurnOnAction
           : ChannelStepCopy.whoCanTurnOnAction,
+    });
+  }
+
+  /*
+   * The last pages sent to a method of theirs were not delivered, for a
+   * reason that is theirs: a number that changed hands, a phone off for
+   * days, a STOP sent back (#12946), an email address whose mailbox is
+   * gone or full (#13086). Verified and on a channel that is on, so no
+   * step above catches it, and pages are still sent to it.
+   *
+   * Asked only while it is so. This page cannot know that the next page
+   * will arrive, only that the last ones did not, so it never says a
+   * method's pages are delivered. The next page delivered to it ends it.
+   */
+  if (undeliveredMethods.length > 0) {
+    // What to check: the number, the email address, or each when both are among them.
+    const emailCount: number = undeliveredMethods.filter(
+      (method: ReadinessMethodWire): boolean => {
+        return method.methodType === ReadinessMethodType.Email;
+      },
+    ).length;
+
+    steps.push({
+      key: "pages-delivered",
+      title: "Check the methods your pages did not reach",
+      description:
+        emailCount === 0
+          ? translationKey(
+              "Pages are still sent there, but the last ones were not delivered. Check that the number is yours and can get messages, or add another method.",
+            )
+          : emailCount === undeliveredMethods.length
+            ? translationKey(
+                "Pages are still sent there, but the last ones bounced. Check that the address is yours and can get email, or add another method.",
+              )
+            : translationKey(
+                "Pages are still sent there, but the last ones were not delivered. Check that each of them is yours and can get messages, or add another method.",
+              ),
+      ...stepDetail({
+        sentence: SetupStepDetailCopy.undeliveredMethods,
+        values: {
+          methods: composedValue((translator: Translator): string => {
+            return formatList(
+              undeliveredMethods.map((method: ReadinessMethodWire): string => {
+                const name: string = NotificationMethodUtil.getMethodName(
+                  translator,
+                  method.methodType,
+                );
+                // A number reads +1 •••• 4821 on a Persian page too (#6605).
+                const identifier: string =
+                  NotificationMethodUtil.isPhoneNumberMethod(method.methodType)
+                    ? phoneNumberInLine(
+                        method.maskedIdentifier,
+                        translator.language,
+                      )
+                    : method.maskedIdentifier;
+
+                return identifier ? `${name} · ${identifier}` : name;
+              }),
+              translator,
+            );
+          }),
+        },
+      }),
+      status: SetupStepStatus.Incomplete,
+      importance: SetupStepImportance.Required,
+      icon: IconProp.SignalSlash,
+      iconBackgroundClassName: "bg-red-500",
+      pageMap: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+      actionTitle: "Check your methods",
     });
   }
 
@@ -814,7 +1030,7 @@ const buildRuleSteps: BuildStepsFunction = (
         status === SetupStepStatus.NotApplicable
           ? fixedDetail(definition.noSeveritiesDetail)
           : status === SetupStepStatus.Incomplete
-            ? describeGapSeverities(gapsForType, definition.severityTable)
+            ? describeGaps(gapsForType, definition.severityTable)
             : null;
 
       const fixPage: SettingsPageLink = getSettingsPageForRuleType(
@@ -888,6 +1104,9 @@ const buildAwarenessSteps: BuildStepsFunction = (
       icon: IconProp.Clock,
       iconBackgroundClassName: "bg-sky-500",
       pageMap: PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS,
+      pageQuery: getNotificationSettingsTabQuery(
+        NotificationSettingsTab.OnCall,
+      ),
       actionTitle: "Open notification settings",
     });
   }
@@ -895,6 +1114,13 @@ const buildAwarenessSteps: BuildStepsFunction = (
   if (input.deliverableSettings.isKnown) {
     const undeliverable: Array<string> =
       input.deliverableSettings.undeliverableChannels;
+    const missingMethodTab: NotificationMethodsTab | null =
+      undeliverable.length > 0
+        ? getNotificationMethodsTabForChannel(undeliverable[0])
+        : null;
+    const missingMethodQuery: Dictionary<string> = missingMethodTab
+      ? getNotificationMethodsTabQuery(missingMethodTab)
+      : {};
 
     steps.push({
       key: "deliverable-settings",
@@ -939,6 +1165,9 @@ const buildAwarenessSteps: BuildStepsFunction = (
       icon: IconProp.Info,
       iconBackgroundClassName: "bg-violet-500",
       pageMap: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+      ...(Object.keys(missingMethodQuery).length > 0
+        ? { pageQuery: missingMethodQuery }
+        : {}),
       actionTitle: "Add the missing method",
     });
   }

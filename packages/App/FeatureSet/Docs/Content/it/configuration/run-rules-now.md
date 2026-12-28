@@ -17,6 +17,7 @@ flowchart TB
 - **Regole etichette** e **Regole del proprietario**, per ogni risorsa che le ha: monitor, incidenti, episodi di incidente, avvisi, episodi di avviso, eventi di manutenzione, pagine di stato, servizi, host, cluster Kubernetes, host Docker, cluster Docker Swarm, host Podman, cluster Proxmox, cloud OpenStack, vCenter VMware, pool XCP-ng, cluster Ceph, storage array, database, archivi dati, tabelle, pipeline, code, flotte IoT, funzioni serverless, risorse cloud, applicazioni RUM, dashboard, policy di reperibilità, turni di reperibilità, policy per le chiamate in arrivo, flussi di lavoro, runbook, dispositivi di rete e SLO.
 - **Regole di privacy**, per incidenti, avvisi, episodi di incidente ed episodi di avviso.
 - **Regole dei monitor** su una pagina di stato. Risincronizzano già la pagina ogni volta che si salva una regola; eseguirne una la risincronizza subito.
+- **Regole dei gruppi di monitor** su una pagina di stato, se nel progetto i gruppi di monitor sono attivi. Come le regole dei monitor, risincronizzano la pagina ogni volta che si salva una regola; eseguirne una la risincronizza subito.
 - **Regole dei monitor** su uno SLO. Risincronizzano già lo SLO ogni volta che si salva una regola; eseguirne una risincronizza subito i monitor dello SLO. Vedi [Monitor e regole dei monitor](/docs/slo/monitor-rules).
 
 Le regole che compiono un'azione invece di descrivere una risorsa (**Regole di reperibilità**, **Regole di runbook**, **Regole IA** e **Regole di raggruppamento**) non si possono eseguire sui record esistenti. Eseguirle chiamerebbe persone, avvierebbe runbook, lancerebbe correzioni o riorganizzerebbe episodi per incidenti già conclusi.
@@ -70,7 +71,7 @@ Seleziona le regole nella tabella, apri il menu delle azioni di gruppo e scegli 
 - **La regola viene applicata come alla creazione**, comprese le etichette e i proprietari ereditati dai monitor, dagli host e dai servizi di un incidente. Se la risorsa ha un feed delle attività, il feed registra quale regola l'ha cambiata.
 - **Le regole disabilitate non vengono eseguite.** Abilita prima la regola.
 - **Le regole dei monitor delle pagine di stato** aggiungono i monitor a cui corrispondono e tolgono quelli che avevano aggiunto e a cui non corrispondono più. I monitor aggiunti a mano alla pagina non vengono mai toccati.
-- **Una singola esecuzione copre fino a 100.000 risorse.** In un progetto più grande l'esecuzione si ferma e lo dice; esegui di nuovo la regola per continuare.
+- **Una singola esecuzione copre fino a 100.000 risorse.** In un progetto più grande l'esecuzione si ferma lì e lo dice: scegli **Continua** nella finestra di dialogo per proseguire con il resto. Le regole eseguite dal menu delle azioni di gruppo percorrono tutto il progetto.
 
 ## Passaggi successivi
 

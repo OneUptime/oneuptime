@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-Anslutningssträngen: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime läser `pg_class`, `pg_stat_user_tables` och `pg_attribute`: en tabell har ändrats när dess räknare för insert, update eller delete har rört sig, och lästs när dess skanningsräknare har gjort det.
+Kräver PostgreSQL 10 eller senare. Anslutningssträngen: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime läser `pg_class`, `pg_stat_user_tables` och `pg_attribute`: en tabell har ändrats när dess räknare för insert, update eller delete har rört sig, och lästs när dess skanningsräknare har gjort det.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` låter OneUptime se skrivningar och läsningar mellan insamlingarna; utan den visar `information_schema.TABLES` ändå när varje tabell senast ändrades. Ange en databas för att bara övervaka den, eller utelämna den (och ge behörighet på `*.*` i stället för `orders.*`) för att övervaka alla databaser som inloggningen kan läsa utom serverns egna.
+Kräver MySQL 5.7 eller senare, eller MariaDB 10.1 eller senare. `performance_schema` låter OneUptime se skrivningar och läsningar mellan insamlingarna; utan den visar `information_schema.TABLES` ändå när varje tabell senast ändrades. Ange en databas för att bara övervaka den, eller utelämna den (och ge behörighet på `*.*` i stället för `orders.*`) för att övervaka alla databaser som inloggningen kan läsa utom serverns egna.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle läses över sitt eget protokoll, utan någon Oracle-klient att installera: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. Inloggningen ser de tabeller den får läsa: ge `READ` på varje tabell som ska bevakas, vilket låter den fråga mot dem men aldrig låsa eller ändra dem. `SELECT_CATALOG_ROLE` låter OneUptime läsa varje tabells storlek, och `ALL_TAB_MODIFICATIONS` ger varje tabells inserts, updates och deletes sedan dess senaste statistik, och när den senast ändrades.
+Kräver Oracle Database 12.1 eller senare. Oracle läses över sitt eget protokoll, utan någon Oracle-klient att installera: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. Inloggningen ser de tabeller den får läsa: ge `READ` på varje tabell som ska bevakas, vilket låter den fråga mot dem men aldrig låsa eller ändra dem. `SELECT_CATALOG_ROLE` låter OneUptime läsa varje tabells storlek, och `ALL_TAB_MODIFICATIONS` ger varje tabells inserts, updates och deletes sedan dess senaste statistik, och när den senast ändrades.
 @tab Amazon Athena
 En Glue-databas är en databas. Dess tabeller och vyer, deras kolumner och statistik och varje Iceberg-tabells senaste commit kommer från Glue Data Catalogs API, som inte läser några data och inte kostar något. Kontroller körs som Athena-frågor i den workgroup du anger. Anslut med nycklarna för en IAM-användare eller -roll som får anropa `glue:GetDatabase` och `glue:GetTables` och för kontroller köra Athena-frågor i workgroupen med läsåtkomst till tabellernas data:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB läses med sin egen drivrutin: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` eller `mongodb://` med ett replica sets värdar. En databas i sökvägen är den enda som bevakas; utan en bevakas varje databas som inloggningen får läsa, och `{ role: "read", db: "orders" }` i stället för `readAnyDatabase` begränsar den till en. Varje samlings dokument, storlek och skrivningar kommer från `$collStats`, och när den senast fick ett dokument från dess nyaste `_id`. Dess fält kommer från validatorns JSON-schema, annars från namnen och typerna på fälten i dess 100 nyaste dokument, beräknade i databasen så att inget värde lämnar den. Dokument läses på en sekundär där det finns en, och en anpassad kontroll är en aggregeringspipeline som JSON.
+Kräver MongoDB 4.4 eller senare. MongoDB läses med sin egen drivrutin: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` eller `mongodb://` med ett replica sets värdar. En databas i sökvägen är den enda som bevakas; utan en bevakas varje databas som inloggningen får läsa, och `{ role: "read", db: "orders" }` i stället för `readAnyDatabase` begränsar den till en. Varje samlings dokument, storlek och skrivningar kommer från `$collStats`, och när den senast fick ett dokument från dess nyaste `_id`. Dess fält kommer från validatorns JSON-schema, annars från namnen och typerna på fälten i dess 100 nyaste dokument, beräknade i databasen så att inget värde lämnar den. Dokument läses på en sekundär där det finns en, och en anpassad kontroll är en aggregeringspipeline som JSON.
 @tab Microsoft Dataverse
 OneUptime loggar in i miljön som en app. Registrera en i Microsoft Entra ID och ge den en klienthemlighet. Lägg sedan till den i miljön som en programanvändare: i Power Platform admin center öppnar du miljön och sedan **Settings** > **Users + permissions** > **Application users** > **New app user**. Ge den en säkerhetsroll som får läsa de tabeller som du bevakar.
 
@@ -161,6 +161,20 @@ Var femte minut ger Web API varje tabells definition, dess rader och dess nyaste
 Kontroller körs som SQL med enbart läsbehörighet mot miljöns TDS-endpoint, på port 1433 eller 5558, inloggade som samma app. Den är påslagen om inte en administratör har stängt av den. Där åtkomstkontroll på användarnivå är påslagen för den behöver appens roll behörigheten **Allow user to access TDS endpoint**. Dess SQL har inga reguljära uttryck, inget `WITH` och inget stickprov, så en kontroll där läser varje rad.
 :::
 
+## TLS till PostgreSQL, Redshift och MySQL
+
+Anslutningssträngen säger om OneUptime använder TLS och vad som kontrolleras. Överallt där en PostgreSQL- eller Redshift-sträng begär TLS kontrollerar OneUptime certifikatet och den värd det anger, så `sslmode=require` är lika strängt som `sslmode=verify-full`, till skillnad från i `psql`.
+
+| PostgreSQL och Redshift | MySQL och MariaDB | Vad det gör |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` eller `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Ansluter över TLS, och bara till en databas vars certifikat är betrott och anger värden i anslutningssträngen. |
+| | `ssl-mode=VERIFY_CA` med `ssl-ca` | Ansluter över TLS, och bara till en databas vars certifikat är signerat av utfärdaren i `ssl-ca`, vilken värd det än anger. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Ansluter över TLS och godtar vilket certifikat som helst. Någon mellan OneUptime och databasen skulle kunna läsa lösenordet och datan, så använd det bara i ett nätverk du litar på. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Ansluter utan TLS. |
+| Inget av dessa | Inget av dessa | Använder TLS där databasen erbjuder det, med vilket certifikat som helst, och ansluter annars utan TLS. |
+
+Ett certifikat är betrott när en offentlig certifikatutfärdare har signerat det. För ett som din egen utfärdare har signerat ansluter du via en sond och anger filen med utfärdarens certifikat, med dess sökväg på sonden: lägg till `sslrootcert=/path/to/ca.pem` i en PostgreSQL- eller Redshift-sträng, eller `ssl-ca=/path/to/ca.pem` i en MySQL-sträng. Om du driver OneUptime själv kan du i stället [lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#lita-på-din-egen-certifikatutfärdare) för alla anslutningar på en gång.
+
 ## Vad som läses, och hur ofta
 
 | Vad | När |
@@ -177,7 +191,7 @@ Varje databas har en sida **Inställningar**: välj **Inställningar** på dess 
 
 - **Redigera detaljer** byter namn på den. Datasäkerhet visar samma namn.
 - **Ändra anslutning** ger den en ny inloggning, en annan sond eller en Database Agent. En sparad anslutningssträng visas aldrig igen: lämna fältet tomt för att behålla den. Om du flyttar en databas till en Database Agent raderas dess sparade anslutningssträng, om inte Datasäkerhet tar stickprov av databasens innehåll med den.
-- **Sluta bevaka**, på dess **Översikt**, slutar läsa den ett tag och behåller dess tabeller och deras historik. **Bevaka igen** börjar igen.
+- **Sluta bevaka**, på dess **Översikt**, slutar läsa den ett tag och behåller dess tabeller och deras historik. **Bevaka igen** börjar igen. Tills den har lästs igen visar dess tabeller **Bevakas inte** i stället för hur färska de är: ingen av dem kallas sen, och en dataprodukt bedöms efter sina andra tabeller.
 - **Ta bort från Dataobserverbarhet** slutar läsa den och glömmer dess tabeller, deras kontroller och deras historik. Datasäkerhet behåller databasen, dess anslutning och det som skanningarna hittade, och den erbjuds igen under **Databaser du kan ansluta**.
 - **Ta bort databas** raderar den från OneUptime, tillsammans med det som Dataobserverbarhet och Datasäkerhet har sparat om den. Bekräftelsen listar först vad som försvinner.
 

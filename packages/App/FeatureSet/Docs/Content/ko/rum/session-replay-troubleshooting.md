@@ -154,7 +154,7 @@ OneUptimeReplay.captureSession("installation test");
 | 코드 | 의미 |
 | --- | --- |
 | `config-fetch-start` | 정책을 요청하려는 참입니다. 세부 정보의 `url`이 정확한 URL이니, 브라우저에서 응답하는지 확인하세요. |
-| `config-fetch-rejected` | 엔드포인트가 2xx가 아닌 상태로 응답했습니다. 아래의 [구성 가져오기 상태](#구성-가져오기-상태)를 참고하세요. |
+| `config-fetch-rejected` | 엔드포인트가 2xx가 아닌 상태로 응답했습니다. `reason`과 `message`가 무엇이 잘못되었는지 서버의 말로 알려 줍니다. 아래의 [구성 가져오기 상태](#구성-가져오기-상태)를 참고하세요. |
 | `config-fetch-failed` | 요청이 끝나지 않았습니다. CSP의 `connect-src`, 광고 차단기, DNS, TLS, 연결 없음, 또는 5초 시간 초과입니다. 보통 브라우저도 이 옆에 자체 줄을 남깁니다. |
 | `config-body-unparseable` | 엔드포인트가 2xx로 응답했지만 본문이 전혀 JSON이 아닙니다. `config-fetch-failed`와 달리 요청은 *끝났으므로*, 경로상의 무언가(프록시, 종속 포털, SSO 중간 페이지)가 OneUptime 대신 응답한 것입니다. |
 | `config-unparseable` | 본문은 유효한 JSON*이었지만* 객체가 아닙니다. `null`, 문자열, 배열입니다. 내용을 고쳐 쓰는 프록시이거나, 다른 경로에서 응답하는 서버입니다. |
@@ -163,7 +163,7 @@ OneUptimeReplay.captureSession("installation test");
 | `config-accepted` | 정책이 받아들여졌습니다. 세부 정보는 정책 전체입니다. `captureTrigger`, `samplePercentage`, `consentMode`, `maskingMode`. |
 | `config-field-defaulted` | 서버가 정책 필드(세부 정보에 표시됨)의 값을 보내지 않아, 이 레코더가 제품 기본값을 사용했습니다. 참고용이며, 보통 서버가 레코더보다 오래된 경우입니다. 대시보드에 그 필드의 다른 값이 표시된다면 OneUptime을 업데이트하세요. |
 | `config-value-unrecognised` | 서버가 이 레코더 빌드가 모르는 값을 보내서 가장 안전한 값으로 대체했으며, 이는 대시보드에 표시된 값과 다를 수 있습니다. 보통은 이전 배포의 레코더가 아직 실행 중인 페이지입니다. |
-| `directive-stop` | 서버가 이 레코더에 물러나라고 지시했습니다. 예산, 속도 제한, 킬 스위치가 있는지 애플리케이션의 녹화 상태를 확인하세요. |
+| `directive-stop` | 서버가 이 레코더에 물러나라고 지시했습니다. 예산, 속도 제한, 꺼져 있는 스위치가 있는지 애플리케이션의 녹화 상태를 확인하세요. |
 
 #### 구성 가져오기 상태
 
@@ -171,7 +171,10 @@ OneUptimeReplay.captureSession("installation test");
 | --- | --- |
 | `401` | 수집 토큰이 잘못되었거나, 취소되었거나, 만료되었거나, 다른 프로젝트의 것입니다. **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**에서 하나 만들고 `GET /session-replay/v1/validate`로 확인하세요. 레코더처럼 키를 보내고 `x-oneuptime-app-identifier` 헤더를 추가하면, 응답에 해당 애플리케이션의 `isSessionReplayEnabled`, 켜져 있지 않을 때 꺼진 스위치를 알려 주는 `sessionReplayDisabledDetail`, `isIngestEnabledOnThisInstance`, `keyType`도 들어 있습니다. |
 | `400` | `data-oneuptime-app-identifier`가 없습니다. |
-| `403` | 페이지의 출처가 수집 키의 **허용된 출처**에 없습니다. 추가하거나, 허용 목록이 이 페이지를 포함하는 키를 사용하세요. |
+| `403`과 `origin-not-allowed` | 페이지의 출처가 수집 키의 **허용된 출처**에 없습니다. 추가하거나, 허용 목록이 이 페이지를 포함하는 키를 사용하세요. |
+| `403`과 `key-disabled` | 수집 키가 꺼져 있습니다. 키 페이지의 **수집 키 편집**에서 **활성화됨**을 다시 켜거나, 다른 키를 사용하세요. |
+| `403`과 `key-pinned-to-another-app` | 수집 키가 **고정된 서비스 이름** 값이 있는 브라우저 키인데, `data-oneuptime-app-identifier`가 다른 애플리케이션을 가리킵니다. 둘을 같게 하거나, 이 페이지가 녹화하는 애플리케이션의 키를 사용하세요. |
+| `403`과 `mobile-key-not-allowed-here` | **모바일** 키는 고정된 React Native 앱만 녹화합니다. 웹 페이지에서는 브라우저 키를 사용하세요. |
 | `404` | OneUptime 출처에서 경로를 찾을 수 없습니다. 거의 항상 `data-oneuptime-host`가 잘못되었거나, `/telemetry/*`를 전달하지 않는 OneUptime 앞의 리버스 프록시입니다. |
 | `5xx` | 서버 측 오류입니다. OneUptime 앱의 로그를 확인하세요. |
 
@@ -179,11 +182,11 @@ OneUptimeReplay.captureSession("installation test");
 
 | 값 | 할 일 |
 | --- | --- |
-| `not-enabled-for-application` | 이 RUM 애플리케이션에서 세션 리플레이가 꺼져 있거나, 식별자가 어느 것과도 일치하지 않거나, 프로젝트가 리플레이를 사용할 수 없습니다. `disabledDetail`이 어느 쪽인지 알려 줍니다. `application-not-enabled`(이 애플리케이션의 스위치), `project-not-allowed`(**실제 사용자 모니터링 → 설정 → 세션 리플레이**에 있는 프로젝트 전체 스위치), `application-unknown`(이 `appIdentifier`를 가진 애플리케이션이 없음. 애플리케이션의 **리플레이 정책** 페이지에서 철자를 확인하세요), 또는 `project-killed`(이 배포에서 운영자의 킬 스위치)입니다. |
-| `budget-exhausted` | 프로젝트의 일일 바이트 예산이나 애플리케이션의 월간 예산을 이미 다 써서, 거부될 청크를 업로드하는 대신 녹화하지 말라고 레코더에 지시합니다. `disabledDetail`은 `project-daily-budget-exhausted` 또는 `app-monthly-budget-exhausted`이며, `budgetResetsAt`이 언제 풀리는지 알려 줍니다. **리플레이 정책** 페이지에서 예산을 올리거나 초기화를 기다리세요. |
+| `not-enabled-for-application` | 이 RUM 애플리케이션에서 세션 리플레이가 꺼져 있거나, 식별자가 어느 것과도 일치하지 않거나, 프로젝트가 리플레이를 사용할 수 없습니다. `disabledDetail`이 어느 쪽인지 알려 줍니다. `application-not-enabled`(이 애플리케이션의 스위치), `project-not-allowed`(**실제 사용자 모니터링 → 설정 → 세션 리플레이**에 있는 프로젝트 전체 스위치), 또는 `application-unknown`(이 `appIdentifier`를 가진 애플리케이션이 없음. 애플리케이션의 **리플레이 정책** 페이지에서 철자를 확인하세요)입니다. `plan-not-included`는 OneUptime Cloud에서의 프로젝트 요금제를 뜻합니다. 세션 리플레이에는 Growth 요금제가 필요하며, 그보다 낮으면 아무것도 녹화되거나 청구되지 않지만 제품 분석 이벤트는 계속 수집됩니다. 프로젝트가 이 요금제로 바뀌면 녹화가 저절로 시작됩니다. |
+| `budget-exhausted` | 프로젝트의 일일 바이트 예산이나 애플리케이션의 월간 예산을 이미 다 써서, 거부될 청크를 업로드하는 대신 녹화하지 말라고 레코더에 지시합니다. 제품 분석 이벤트는 계속 수집됩니다. `disabledDetail`은 `project-daily-budget-exhausted` 또는 `app-monthly-budget-exhausted`이며, `budgetResetsAt`이 언제 풀리는지 알려 줍니다. **리플레이 정책** 페이지에서 예산을 올리거나 초기화를 기다리세요. |
 | `recorder-not-built` | **배포에 레코더 아티팩트가 없습니다.** 고객 측에서는 아무것도 고칠 수 없습니다. `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json`을 만드는 빌드가 실행되지 않았거나, 그 결과가 실행 중인 이미지에 들어가지 않았습니다. OneUptime 앱을 다시 빌드하고 다시 배포하세요. 리플레이가 한 번도 작동한 적 없는 자체 호스팅 설치에서 전형적인 답입니다. |
-| `disabled-by-default` | 이 배포에서 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false`입니다. `true`로 설정하세요. 자체 호스팅이라면 리플레이가 가장 무거운 테이블이므로 먼저 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`를 설정하세요. |
-| `ingest-disabled` | 이 배포에서 `SESSION_REPLAY_INGEST_ENABLED=false`입니다. |
+| `disabled-by-default` | 자체 호스팅 서버의 기본값대로 이 배포에서는 세션 리플레이가 꺼져 있습니다(`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`). Docker Compose에서는 `config.env`에서 `true`로 설정하고, Helm에서는 values에서 `sessionReplay.enabledByDefault: true`를 설정하세요. 리플레이는 가장 무거운 테이블이므로 그 전에 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`를 먼저 설정하세요. [자체 호스팅 참고 사항](/docs/telemetry/session-replay#자체-호스팅-참고-사항)을 참고하세요. |
+| `ingest-disabled` | 이 배포에서 `SESSION_REPLAY_INGEST_ENABLED=false`입니다(Helm values에서는 `sessionReplay.ingestEnabled: false`). |
 | `policy-unavailable` | 서버가 정책을 결정할 수 없었습니다. 보통 Redis나 Postgres 때문입니다. 의도적으로 닫힌 쪽으로 실패합니다. OneUptime 앱의 로그를 확인하세요. |
 | `not-reported` | 서버가 이 필드보다 오래되었습니다. 대신 대시보드의 **리플레이 정책** 페이지에 있는 **설치 테스트** 패널을 사용하세요. |
 
@@ -192,7 +195,7 @@ OneUptimeReplay.captureSession("installation test");
 | 코드 | 의미 |
 | --- | --- |
 | `artifact-requested` | 최신 레코더 번들을 주입하고 있습니다. `url`이 정확한 주소입니다. |
-| `artifact-load-failed` | 로드되지 않았습니다. 가능성이 높은 순서로, OneUptime 출처를 허용하지 않는 CSP의 `script-src`, SRI 불일치(번들을 고쳐 쓰는 프록시), 또는 이 배포가 레코더를 빌드하지 않아서 생긴 404입니다. |
+| `artifact-load-failed` | 로드되지 않았습니다. 가능성이 높은 순서로, OneUptime 출처를 허용하지 않는 CSP의 `script-src`, SRI 불일치(번들을 고쳐 쓰는 프록시), 또는 이 배포가 레코더를 빌드하지 않아서 생긴 404입니다. OneUptime을 업그레이드한 직후에는 브라우저가 보관한 정책이 지정한 업그레이드 이전 빌드일 수도 있습니다. 이때 로더는 정책을 한 번 더 가져와 그 정책이 지정한 빌드를 로드하므로, `artifact-requested`가 한 번 더 이어집니다. |
 | `artifact-url-invalid` | 정책이 소문자 `latest`를 정확히 지정하지 않아 URL을 만들지 않았습니다. 변조되었거나 프록시가 바꾼 구성 응답입니다. |
 | `artifact-api-missing` | 번들은 로드되었지만 `window.OneUptimeReplay`를 공개하지 않았습니다. 페이지의 다른 스크립트가 덮어썼습니다. |
 | `bootstrap` | 레코더 아티팩트가 시작되고 있습니다. |
@@ -239,9 +242,9 @@ OneUptimeReplay.captureSession("installation test");
 | `envelope-trimmed` | 청크의 헤더 JSON이 서버의 8 KB 봉투 한도를 넘어, 맞을 때까지 선택적 필드를 이 순서로 덜어 냈습니다. 트레이스 ID, 경로, 특성, 태그, 충실도 알림입니다(`shed`가 사라진 것을 나열). 녹화는 영향을 받지 않으며, 세션에서 일부 연관 데이터나 태그 데이터가 빠질 수 있습니다. 보통 한 세션에 최대 길이의 태그 20개와 특성 20개가 있을 때입니다. |
 | `final-chunk-too-large` | 페이지가 사라질 때 보낸 청크가, 페이지가 숨겨질 때 비우면서 레코더가 스스로 허용하는 56 KB를 넘었습니다. 이는 의도적으로 브라우저의 keepalive 전체 할당량 64 KB보다 작습니다. `sealed: true`라면 마지막 청크였습니다. 그 이벤트는 버려져 녹화가 몇 초 일찍 끝나고, 대신 빈 마지막 청크를 보내 세션이 탭과 함께 끝나며 청크 순서에 공백이 생기지 않습니다. `sealed: false`라면 마지막 청크가 아니었습니다. 청크 전체가 버려지고, 아무것도 봉인되지 않으며, 세션은 청크가 있던 자리에 공백을 남긴 채 열린 상태로 남습니다. 어느 경우든 잃는 것은 그 청크의 이벤트이며, 같은 요청에 들어가지 못한 대기열의 청크는 `final-flush-partial`이 따로 보고합니다. |
 | `upload-blocked-transport` | 이 페이지의 업로드가 이미 꺼진 뒤에 트리거가 발생했습니다. 이유는 위의 `transport-disabled` 줄이 알려 줍니다. |
-| `chunk-rejected-terminal` | 업로드가 완전히 멈췄습니다. `status: 401`은 잘못된 토큰, `status: 403`은 애플리케이션이나 키의 허용 목록에 없는 출처, `status: 404`는 잘못된 호스트입니다. 고치고 새로고침하세요. 레코더가 스스로 재시도하지는 않습니다. 먼저 `answeredBy`를 읽으세요. `"not-oneuptime"`은 거부가 OneUptime에서 온 것이 아니라는 뜻입니다. 앞에 있는 웹 애플리케이션 방화벽, CDN, 프록시가 응답했거나, 호스트가 OneUptime이 아닙니다. [OneUptime 앞의 방화벽이 청크를 거부함](#oneuptime-앞의-방화벽이-청크를-거부함)을 참고하세요. |
+| `chunk-rejected-terminal` | 업로드가 완전히 멈췄습니다. `status: 401`은 잘못된 토큰, `status: 403`은 꺼져 있거나 다른 애플리케이션에 고정된 키, 또는 애플리케이션이나 키의 허용 목록에 없는 출처, `status: 404`는 잘못된 호스트입니다. 고치고 새로고침하세요. 레코더가 스스로 재시도하지는 않습니다. `message`가 무엇이 잘못되었는지 서버의 말로 알려 줍니다. 먼저 `answeredBy`를 읽으세요. `"not-oneuptime"`은 거부가 OneUptime에서 온 것이 아니라는 뜻입니다. 앞에 있는 웹 애플리케이션 방화벽, CDN, 프록시가 응답했거나, 호스트가 OneUptime이 아닙니다. [OneUptime 앞의 방화벽이 청크를 거부함](#oneuptime-앞의-방화벽이-청크를-거부함)을 참고하세요. |
 | `chunk-refused` | 청크가 거부되었고(너무 크거나 읽을 수 없음), 녹화는 그것 없이 계속되었습니다. |
-| `chunk-refused-terminal` | 서버가 이 레코더의 모든 청크를 거부할 것이므로 업로드가 멈췄습니다. 세부 정보의 `error`가 서버가 항상 같은 답을 주는 것이거나(`unsupported-wire-version`은 서버가 더 이상 받지 않는 레코더, `app-identifier-mismatch` 또는 `missing-app-identifier`는 정책을 가져온 애플리케이션과 다른 애플리케이션을 가리키는 청크, `malformed-body` / `malformed-envelope` / `missing-envelope`는 요청을 고쳐 쓰는 프록시), 최근 청크가 모두 잘못된 형식으로 거부된 경우입니다. 게시된 레코더가 서버와 맞도록 OneUptime을 업데이트하고, 계속되면 진단과 함께 보고하세요. |
+| `chunk-refused-terminal` | 레코더에게 멈추라고 하지 않는 `400`으로 청크가 거부되었고, 그래도 업로드가 멈췄습니다. 세부 정보의 `error`가 어느 청크든 받게 될 것이거나, 청크가 세 번 연속 거부된 경우입니다. 현재의 OneUptime 서버는 모든 `400`에서 `stop`을 지시하며, 레코더는 이를 `server-directive`와 `recorder-stopped-by-server`로 기록합니다. 따라서 이 기록은 더 오래된 OneUptime 서버나, 페이지와 OneUptime 사이의 무언가가 응답했다는 뜻입니다. OneUptime을 업데이트하거나, 청크 URL에서 무엇이 응답하는지 알아보세요. |
 | `chunk-throttled` | 속도 제한에 걸렸습니다. 업로드가 일시 중지되었다가 스스로 다시 시작됩니다. |
 | `transport-disabled` | 실패가 반복되어 서킷 브레이커가 작동했습니다. `reason`이 어떤 실패인지 알려 줍니다. |
 | `server-directive` | 서버가 세션 도중에 레코더가 할 일을 바꿨습니다. `reason`은 닫힌 어휘에서 옵니다. 아래의 [청크 POST 상태](#청크-post-상태)를 참고하세요. |
@@ -255,6 +258,8 @@ OneUptimeReplay.captureSession("installation test");
 | `recording-paused-page` | 페이지가 `OneUptimeReplay.pause()`로 녹화를 일시 중지했습니다. 페이지가 `OneUptimeReplay.resume()`을 호출할 때까지 아무것도 캡처하지 않습니다. 방문자의 입력은 세션을 열어 두지만 녹화를 다시 시작하지는 않습니다. 이 페이지를 녹화해야 한다면 `OneUptimeReplay.pause()`를 호출하는 곳을 찾으세요. |
 | `recording-resumed-page` | 페이지가 `OneUptimeReplay.resume()`으로 녹화를 다시 시작했습니다. 녹화는 같은 세션에서 새 스냅샷으로 이어지거나, 일시 중지 중에 그 세션이 끝났다면 새 세션에서 이어집니다. |
 | `recording-paused-page-rule` | 이 애플리케이션의 리플레이 정책이 이 페이지를 녹화하지 않으므로(**리플레이 정책** 페이지의 **이 페이지만 녹화** 또는 **이 페이지는 녹화하지 않음**) 녹화를 일시 중지했으며, 페이지 내용도 주소도 녹화하지 않습니다. 정책이 녹화하는 다음 페이지에서 같은 세션으로 녹화를 이어 갑니다. 이 페이지를 녹화해야 한다면 이 두 목록을 확인하세요. |
+| `mask-selector-unreadable` | 이 브라우저는 애플리케이션의 **리플레이 정책** 페이지에 있는 **추가 마스킹 선택자** 중 하나를 읽을 수 없어 모든 텍스트를 마스킹합니다. 그 선택자가 무엇을 숨겨야 하는지 알 수 없기 때문입니다. `selector`가 그 선택자를 알려 줍니다. 선택자를 고치거나, 오래된 브라우저가 모르는 CSS 없이 작성하세요. |
+| `block-selector-unreadable` | 이 브라우저는 애플리케이션의 **리플레이 정책** 페이지에 있는 **차단 선택자** 중 하나, 또는 초기화 전역 객체의 `blockSelectors` 중 하나를 읽을 수 없어 어떤 페이지도 녹화하지 않습니다. 그 선택자가 무엇을 제외해야 하는지 알 수 없기 때문입니다. `selector`가 그 선택자를 알려 줍니다. 선택자를 고치거나, 오래된 브라우저가 모르는 CSS 없이 작성하세요. |
 | `session-rotated` | 새 세션이 시작되었습니다(사용자가 30분 유휴 후 돌아왔거나, 세션이 4시간에 도달했거나, `identify()`가 세션의 사용자와 다른 사용자를 지정했거나 — `rotationReason: "identity-change"` — 같은 방문자의 다른 탭이 먼저 새 세션을 시작한 경우 — `rotationReason: "adopted"`). 녹화는 새 ID로 계속되고, `onSessionChange` 리스너에 알림이 가며, 그 이후 자신의 출처로 가는 요청에는 새 ID가 붙습니다. |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue`가 배열이 아니어서 대기열의 모든 명령이 무시되었습니다. `[command, ...arguments]` 항목의 배열이어야 합니다. |
 | `command-queue-unknown-command` | 대기열의 명령 이름을 인식하지 못했습니다. [JavaScript API](/docs/telemetry/session-replay#javascript-api)와 철자를 대조해 보세요. |
@@ -267,12 +272,16 @@ OneUptimeReplay.captureSession("installation test");
 | 상태 | 의미 |
 | --- | --- |
 | `202` | 받아들여져 저장을 위해 대기열에 들어갔습니다. 이유가 `session-chunk-cap`인 `directive: "stop"`도 함께 오면, 이 요청의 청크 중 세션당 한도 안에 드는 것은 도착했고 그 뒤로는 아무것도 오지 않습니다. 오래 열려 있던 탭이 세션이 담을 수 있는 끝에 도달한 것이며, 오류가 아닙니다. |
-| `204` | 받았지만 의도적으로 저장하지 않았습니다. 204에는 본문이 없으므로 지시는 헤더로 전달됩니다. 레코더가 물러나야 할 때(리플레이 꺼짐, 샘플링 제외, 예산 초과, 한도 도달)는 `x-oneuptime-replay-directive`가 `stop`이고, 이 요청만 거부되었을 때는 `continue`이며, `x-oneuptime-replay-reason`이 이유를 담습니다. `continue`와 함께 돌아오는 것은 `consent-required`입니다. 동의 모드가 _Require explicit_ 상태이고 페이지가 아직 `grantConsent()`를 호출하지 않았으므로, 레코더는 계속 녹화하며 다시 시도합니다. 이유 어휘는 `ingest-disabled`, `instance-not-offering-replay`, `policy-unavailable`, `not-enabled`, `origin-not-allowed`, `session-chunk-cap`, `not-sampled`, `rate-limited`, `rate-counter-unavailable`, `budget-exhausted`, `budget-counter-unavailable`, `app-monthly-budget-exhausted`, `consent-required`이며, **상태** 페이지가 이름별로 집계합니다. |
-| `400` | 프레임을 처리할 수 없었고 같은 빌드의 다음 프레임도 마찬가지이므로, 본문에 `directive: "stop"`과 안정적인 `error` 코드가 담깁니다. `empty-body`, `missing-envelope`, `envelope-too-large`, `malformed-envelope`, `malformed-body`, `unsupported-wire-version`, `truncated-payload`, `too-many-frames`, `app-identifier-mismatch`, `missing-app-identifier`, 또는 `chunk-index-malformed`(`chunkIndex`가 없거나, 음수이거나, 소수이거나, 말이 안 되는 값)입니다. 그중 여섯 개 — `unsupported-wire-version`, `app-identifier-mismatch`, `missing-app-identifier`, `malformed-body`, `malformed-envelope`, `missing-envelope` — 는 업로드를 즉시 멈춥니다(`chunk-refused-terminal`). 다른 400은 한 번은 넘어가고, 세 번 연속되면 업로드를 멈춥니다. 거의 항상 요청을 고쳐 쓰는 프록시이거나, 버전이 다른 레코더와 서버입니다. |
+| `204` | 받았지만 의도적으로 저장하지 않았습니다. 204에는 본문이 없으므로 지시는 헤더로 전달됩니다. 레코더가 물러나야 할 때(리플레이 꺼짐, 샘플링 제외, 예산 초과, 한도 도달)는 `x-oneuptime-replay-directive`가 `stop`이고, 이 요청만 거부되었을 때는 `continue`이며, `x-oneuptime-replay-reason`이 이유를 담습니다. `continue`와 함께 돌아오는 것은 `consent-required`입니다. 동의 모드가 _Require explicit_ 상태이고 페이지가 아직 `grantConsent()`를 호출하지 않았으므로, 레코더는 계속 녹화하며 다시 시도합니다. 이유 어휘는 `ingest-disabled`, `instance-not-offering-replay`, `policy-unavailable`, `application-not-enabled` (`not-enabled`로 집계됨), `origin-not-allowed`, `session-chunk-cap`, `not-sampled`, `rate-limited`, `rate-counter-unavailable`, `budget-exhausted`, `budget-counter-unavailable`, `app-monthly-budget-exhausted`, `consent-required`이며, **상태** 페이지가 이름별로 집계합니다. 그 밖의 세 가지는 `stop`과 함께 오며 그곳에서 집계되지 않습니다. `project-not-allowed`(프로젝트 전체 스위치가 꺼져 있음), `application-unknown`(페이지가 열려 있는 동안 애플리케이션이 삭제됨), `plan-not-included`(프로젝트의 요금제에 세션 리플레이가 포함되지 않으며, **상태** 페이지는 대신 그 사실을 알려 줍니다)입니다. [disabledReason](#disabledreason)을 참고하세요. |
+| `400` | 프레임을 처리할 수 없었고 같은 빌드의 다음 프레임도 마찬가지이므로, 본문에 `directive: "stop"`, `message`, 안정적인 `error` 코드가 담깁니다. `empty-body`, `missing-envelope`, `envelope-too-large`, `malformed-envelope`, `unsupported-wire-version`, `truncated-payload`, `too-many-frames`, `app-identifier-mismatch`, `missing-app-identifier`, `invalid-mobile-app-identifier`, `unsupported-recorder-kind`, `recorder-kind-mismatch`, 또는 `chunk-index-malformed`(`chunkIndex`가 없거나, 음수이거나, 소수이거나, 말이 안 되는 값)입니다. 이들은 모두 녹화를 즉시 끝내며, `server-directive`와 `recorder-stopped-by-server`로 기록됩니다. 거의 항상 요청을 고쳐 쓰는 프록시이거나, 버전이 다른 레코더와 서버입니다. |
 | `401` | 수집 키가 잘못되었거나, 취소되었거나, 만료되었거나, 다른 프로젝트의 것입니다. |
-| `403` | 페이지의 출처가 수집 키나 애플리케이션의 허용 목록에 없습니다. 최종적이며, 레코더는 재시도하지 않습니다. 본문이 HTML 페이지이거나 비어 있는 403은 OneUptime에서 온 것이 아닙니다. 웹 애플리케이션 방화벽이 요청을 거부한 것입니다. [OneUptime 앞의 방화벽이 청크를 거부함](#oneuptime-앞의-방화벽이-청크를-거부함)을 참고하세요. |
-| `413` | 본문이 요청당 한도를 넘었습니다. 레코더는 청크를 이 한도보다 훨씬 작게 나누므로, 압축된 본문을 풀어 버린 프록시가 있다는 뜻입니다. 그 청크는 버려지고 세션은 계속됩니다. |
-| `422` | `snapshot-too-large`: 프레임이 한도를 넘는 페이로드를 선언했습니다. 들어가지 않는, 나눌 수 없는 전체 페이지 스냅샷입니다. 청크 단위이며 최종적이지 않습니다. 세션은 그 스냅샷이 없다는 충실도 알림과 함께 유지되고, 재생은 다음 스냅샷부터 이어집니다. DOM을 가볍게 하거나, 그 페이지 로드에 공백이 생길 것을 예상하세요. |
+| `403`과 `origin-not-allowed` | 페이지의 출처가 수집 키나 애플리케이션의 허용 목록에 없습니다. 둘 중 어느 쪽인지는 `message`가 알려 줍니다. 최종적이며, 레코더는 재시도하지 않습니다. |
+| `403`과 `key-disabled` | 수집 키가 꺼졌습니다. 최종적입니다. 열려 있는 모든 페이지가 다음 청크에서 녹화를 멈추고, 키를 켜고 페이지를 새로고침하면 다시 녹화합니다. |
+| `403`과 `key-pinned-to-another-app` | **고정된 서비스 이름** 값이 있는 브라우저 키가 다른 애플리케이션의 녹화와 함께 전송되었습니다. 최종적입니다. |
+| `403`과 `mobile-key-not-allowed-here` | 모바일 키가 웹 페이지에서, 또는 자기 앱이 아닌 앱의 녹화와 함께 전송되었습니다. 최종적입니다. |
+| `403`과 HTML 페이지 또는 빈 본문 | OneUptime에서 온 것이 아닙니다. 웹 애플리케이션 방화벽이 요청을 거부한 것입니다. [OneUptime 앞의 방화벽이 청크를 거부함](#oneuptime-앞의-방화벽이-청크를-거부함)을 참고하세요. |
+| `413` | `payload-too-large`: 본문이 요청당 한도를 넘었습니다. 레코더는 청크를 이 한도보다 훨씬 작게 나누므로, 압축된 본문을 풀어 버린 프록시가 있다는 뜻입니다. 그 청크는 버려지고 세션은 계속됩니다. |
+| `422` | `snapshot-too-large`: 프레임이 한도를 넘는 페이로드를 선언했습니다. 들어가지 않는, 나눌 수 없는 전체 페이지 스냅샷입니다. 청크 단위이며 최종적이지 않습니다. 세션은 그 스냅샷이 없다는 충실도 알림과 함께 유지되고, 재생은 다음 스냅샷부터 이어집니다. DOM을 가볍게 하거나, 그 페이지 로드에 공백이 생길 것을 예상하세요. `chunk-offset-out-of-bounds`도 청크 단위입니다. 청크가 세션이 시작된 지 3일 4시간이 넘은 뒤에 시작하거나 끝난다고 말하는데, 어떤 세션도 그렇게 오래 이어지지 않습니다. 보통 페이지가 열려 있는 동안 기기 시계가 건너뛴 경우입니다. 같은 요청에 다른 청크도 있었다면 대신 `202`로 응답합니다. 그 청크들은 저장되고, 이 청크는 **상태** 페이지에 이유가 `chunk-offset-out-of-bounds`인 버려진 청크로 나타납니다. |
 | `429` | 속도 제한에 걸렸습니다. `Retry-After`가 얼마나 기다릴지 알려 주며, 업로드는 일시 중지되었다가 스스로 다시 시작됩니다. |
 | `503` | 청크 저장소에 연결할 수 없었습니다. 레코더가 재시도합니다. |
 
@@ -295,7 +304,7 @@ OneUptimeReplay.captureSession("installation test");
 | 코드 | 의미 |
 | --- | --- |
 | `analytics-started` | 애플리케이션에서 제품 분석 이벤트가 켜져 있으므로 레코더가 각 세션의 시작, 페이지 조회, `track()`과 `metric()` 호출을 보냅니다. `userPropertyKeys`는 보관하는 사용자 속성의 수를 알려 줍니다. |
-| `analytics-stopped` | 서버가 이 페이지의 이벤트를 받지 않으므로 이 페이지에서는 더 이상 보내지 않습니다. `status`가 204이면 애플리케이션에서 이벤트나 세션 리플레이가 꺼져 있다는 뜻이고, 403이면 페이지의 출처가 허용되지 않았다는 뜻이며, 400이면 이 레코더가 서버가 읽을 수 없는 배치를 보냈다는 뜻입니다. `reason`이 어느 쪽인지 알려 줍니다. |
+| `analytics-stopped` | 서버가 이 페이지의 이벤트를 받지 않으므로 이 페이지에서는 더 이상 보내지 않습니다. `status`가 204이면 애플리케이션에서 이벤트나 세션 리플레이가 꺼져 있다는 뜻이고, 400이면 이 레코더가 서버가 읽을 수 없는 배치를 보냈다는 뜻이며, 401이면 수집 키가 잘못되었거나 만료되었다는 뜻이고, 404이면 호스트가 잘못되었다는 뜻입니다. 403이면 키가 꺼져 있거나, 페이지의 출처를 허용하지 않거나, 다른 애플리케이션에 고정되어 있거나, 애플리케이션이 그 출처를 허용하지 않는다는 뜻입니다. `reason`과 `message`가 어느 쪽인지 알려 줍니다. |
 | `metric-analytics-off` | 애플리케이션에서 제품 분석 이벤트가 꺼져 있는 동안 `metric()`이 호출되었습니다. 아무것도 보내지 않았습니다. **분석 설정**에서 켜세요. |
 | `metric-name-refused` | `metric()`에 보낼 수 없는 이름이 전달되었습니다. 이름은 문자로 시작하고, 문자, 숫자, `_`, `.`, `-`, `/`만 포함하며, 100자 이하이고, `oneuptime.`로 시작하지 않습니다. |
 | `metric-value-refused` | `metric()`에 유한한 숫자가 아닌 값이 전달되었습니다. 아무것도 보내지 않았습니다. |

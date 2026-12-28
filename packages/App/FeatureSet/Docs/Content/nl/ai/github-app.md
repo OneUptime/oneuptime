@@ -144,6 +144,7 @@ Abonneer je in de instellingen **Permissions & events** van je GitHub App op:
 
 | Event | Nodig voor |
 | --- | --- |
+| **Check suite** | het CI-resultaat van een fix-pull-request, zodra de CI ervan klaar is. GitHub biedt dit event alleen aan een app met de permissie **Checks** |
 | **Issue comment** | `@mention`-opdrachten in issues en pull requests |
 | **Issues** | een issue aan de app toewijzen, en het triggerlabel |
 | **Pull request** | een review die bij de app is aangevraagd, en productiebeoordelingen van pull requests wanneer ze openen en veranderen |

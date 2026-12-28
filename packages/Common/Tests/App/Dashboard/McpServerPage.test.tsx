@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import {
   cleanup,
   fireEvent,
@@ -1519,7 +1520,8 @@ describe("a client's setup", () => {
   });
 
   test("live health check button calls /mcp/health and displays Healthy or Unreachable status", async () => {
-    const fetchMock: jest.Mock = jest.fn();
+    const fetchMock: Mock<(...args: Array<unknown>) => Promise<unknown>> =
+      jest.fn<(...args: Array<unknown>) => Promise<unknown>>();
     const originalFetch: typeof globalThis.fetch = globalThis.fetch;
     globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
 
@@ -1578,12 +1580,14 @@ describe("a client's setup", () => {
     createdKey.name = "MCP Agent Key";
     createdKey.apiKey = new HashedString("ou-created-secret-98765");
 
-    const createSpy: jest.SpyInstance = jest
-      .spyOn(ModelAPI, "create")
-      .mockResolvedValue({
-        data: createdKey,
-      } as never);
-    const giveRoleSpy: jest.SpyInstance = jest
+    const createSpy: SpyInstance<
+      (
+        ...args: Parameters<typeof ModelAPI.create>
+      ) => ReturnType<typeof ModelAPI.create>
+    > = jest.spyOn(ModelAPI, "create").mockResolvedValue({
+      data: createdKey,
+    } as never);
+    const giveRoleSpy: SpyInstance<typeof RoleAccess.giveRoleAccess> = jest
       .spyOn(RoleAccess, "giveRoleAccess")
       .mockResolvedValue(undefined);
 
@@ -1617,6 +1621,43 @@ describe("a client's setup", () => {
     fireEvent.click(screen.getByTestId("mcp-hide-created-key-btn"));
     expect(snippets(setup())[0]).toContain("your-api-key-here");
     expect(snippets(setup())[0]).not.toContain("ou-created-secret-98765");
+  });
+
+  test("inline Create MCP API Key shows role assignment errors through ErrorSentence while still revealing the key", async () => {
+    const createdKey: ApiKey = new ApiKey();
+    createdKey._id = ObjectID.generate().toString();
+    createdKey.name = "MCP Agent Key";
+    createdKey.apiKey = new HashedString("ou-created-secret-role-warn");
+
+    jest.spyOn(ModelAPI, "create").mockResolvedValue({
+      data: createdKey,
+    } as never);
+    jest
+      .spyOn(RoleAccess, "giveRoleAccess")
+      .mockRejectedValue(new Error("Missing permission to assign roles"));
+
+    renderPage();
+    pickSignIn("API key");
+
+    fireEvent.click(screen.getByTestId("mcp-create-api-key-toggle"));
+    fireEvent.click(screen.getByTestId("mcp-create-api-key-submit"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("mcp-created-api-key-banner"),
+      ).toBeInTheDocument();
+    });
+
+    const warning: HTMLElement = screen.getByTestId(
+      "mcp-created-api-key-role-warning",
+    );
+    expect(warning).toHaveTextContent(
+      "The key was created, but its role could not be added (Missing permission to assign roles). Add permissions on the API Keys page.",
+    );
+    expect(snippets(setup())[0]).toContain("ou-created-secret-role-warn");
+
+    fireEvent.click(screen.getByTestId("mcp-hide-created-key-btn"));
+    expect(screen.queryByTestId("mcp-created-api-key-role-warning")).toBeNull();
   });
 });
 

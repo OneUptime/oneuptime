@@ -29,6 +29,7 @@ import TimeRange from "../../../Types/Time/TimeRange";
 import Search from "../../../Types/BaseDatabase/Search";
 import Wildcard from "../../../Types/BaseDatabase/Wildcard";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
+import LessThanOrEqual from "../../../Types/BaseDatabase/LessThanOrEqual";
 import DashboardChartComponentUtil from "../../../Utils/Dashboard/Components/DashboardChartComponent";
 import DashboardTextComponentUtil from "../../../Utils/Dashboard/Components/DashboardTextComponent";
 import {
@@ -44,6 +45,7 @@ import {
   validatePromQLSyntax,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/PromQLQueryHelper";
 import {
+  joinAttributeFilters,
   parseLogFilterExpression,
   parseTraceFilterExpression,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/TelemetryFilterExpression";
@@ -499,6 +501,48 @@ describe("LogChartQueryEditor, TraceChartQueryEditor & TraceChartData operators"
     expect(parsedTrace.attributeFilters["service.name"]).toBeInstanceOf(
       Wildcard,
     );
+  });
+
+  test("every filter that an expression puts on one attribute is kept", () => {
+    /*
+     * A log widget kept the first one and a trace widget the last, so a range
+     * filtered by one of its ends.
+     */
+    const range: string = "@http.status_code:>=500 @http.status_code:<=599";
+    const both: Array<unknown> = [
+      new GreaterThanOrEqual(500),
+      new LessThanOrEqual(599),
+    ];
+
+    expect(parseLogFilterExpression(range).attributeFilters).toEqual({
+      "http.status_code": both,
+    });
+    expect(parseTraceFilterExpression(range).attributeFilters).toEqual({
+      "http.status_code": both,
+    });
+  });
+
+  test("an expression's filters go beside those the widget has", () => {
+    expect(
+      joinAttributeFilters(
+        {
+          "http.status_code": new GreaterThanOrEqual(500),
+          "service.name": "api",
+        },
+        {
+          "http.status_code": new LessThanOrEqual(599),
+          "service.name": "api",
+          "http.method": "GET",
+        },
+      ),
+    ).toEqual({
+      "http.status_code": [
+        new GreaterThanOrEqual(500),
+        new LessThanOrEqual(599),
+      ],
+      "service.name": "api",
+      "http.method": "GET",
+    });
   });
 
   test("TraceChartData.resolveTraceAttributeFilters serializes QueryOperator instances for the backend", () => {

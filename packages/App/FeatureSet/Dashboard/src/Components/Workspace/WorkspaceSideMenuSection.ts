@@ -41,6 +41,7 @@ export enum WorkspaceMenuEntry {
   Slack = "Slack",
   MicrosoftTeams = "MicrosoftTeams",
   Mattermost = "Mattermost",
+  Matrix = "Matrix",
   Connect = "Connect",
 }
 
@@ -49,6 +50,7 @@ export const WORKSPACE_MENU_ENTRY_ORDER: ReadonlyArray<WorkspaceMenuEntry> = [
   WorkspaceMenuEntry.Slack,
   WorkspaceMenuEntry.MicrosoftTeams,
   WorkspaceMenuEntry.Mattermost,
+  WorkspaceMenuEntry.Matrix,
   WorkspaceMenuEntry.Connect,
 ];
 
@@ -58,6 +60,7 @@ export const WORKSPACE_MENU_ENTRY_TITLES: Readonly<
   [WorkspaceMenuEntry.Slack]: "Slack",
   [WorkspaceMenuEntry.MicrosoftTeams]: "Microsoft Teams",
   [WorkspaceMenuEntry.Mattermost]: "Mattermost",
+  [WorkspaceMenuEntry.Matrix]: "Matrix",
   [WorkspaceMenuEntry.Connect]: "Connect a workspace",
 };
 
@@ -67,6 +70,7 @@ export const WORKSPACE_MENU_ENTRY_ICONS: Readonly<
   [WorkspaceMenuEntry.Slack]: IconProp.Slack,
   [WorkspaceMenuEntry.MicrosoftTeams]: IconProp.MicrosoftTeams,
   [WorkspaceMenuEntry.Mattermost]: IconProp.Mattermost,
+  [WorkspaceMenuEntry.Matrix]: IconProp.Matrix,
   [WorkspaceMenuEntry.Connect]: IconProp.ChatBubbleLeftRight,
 };
 
@@ -75,12 +79,14 @@ const ENTRY_FOR_WORKSPACE: Readonly<Record<WorkspaceType, WorkspaceMenuEntry>> =
     [WorkspaceType.Slack]: WorkspaceMenuEntry.Slack,
     [WorkspaceType.MicrosoftTeams]: WorkspaceMenuEntry.MicrosoftTeams,
     [WorkspaceType.Mattermost]: WorkspaceMenuEntry.Mattermost,
+    [WorkspaceType.Matrix]: WorkspaceMenuEntry.Matrix,
   };
 
 export interface WorkspaceMenuPages {
   slack: PageMap;
   microsoftTeams: PageMap;
   mattermost: PageMap;
+  matrix: PageMap;
   /*
    * The page a project with nothing connected is sent to. Left out, a menu
    * with nothing connected has no Workspace section.
@@ -124,6 +130,7 @@ export function getWorkspaceMenuEntries(
     listed.add(WorkspaceMenuEntry.Slack);
     listed.add(WorkspaceMenuEntry.MicrosoftTeams);
     listed.add(WorkspaceMenuEntry.Mattermost);
+    listed.add(WorkspaceMenuEntry.Matrix);
   } else if (listed.size === 0 && input.hasConnectPage) {
     listed.add(WorkspaceMenuEntry.Connect);
   }
@@ -171,6 +178,10 @@ export function getWorkspaceSideMenuSection(
 
     if (entry === WorkspaceMenuEntry.Mattermost) {
       return input.pages.mattermost;
+    }
+
+    if (entry === WorkspaceMenuEntry.Matrix) {
+      return input.pages.matrix;
     }
 
     return input.pages.connect || null;

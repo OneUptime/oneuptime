@@ -186,7 +186,7 @@ Stopped after 20 alerts requests (the per-run request limit) before reading the 
 - `Microsoft Defender XDR alerts request failed (HTTP ...)`: Graph가 경고 나열을 거부했습니다. 메시지에는 Graph의 오류 코드와 힌트가 담겨 있습니다:
   - `403` (`Authorization_RequestDenied`): `SecurityAlert.Read.All`이나 그 관리자 동의가 없거나, 테넌트에 Defender XDR 라이선스가 없습니다. 동의가 적용되기까지 몇 분 걸립니다.
   - 토큰이 발급된 뒤의 `401` (`InvalidAuthenticationToken`): 대개 **클라우드**가 테넌트와 맞지 않습니다.
-  - `429` (`TooManyRequests`): Graph가 앱의 요청을 제한하고 있으며, 다음 폴링이 같은 구간을 다시 읽습니다. OneUptime의 HTTP 클라이언트는 오류 시 응답 헤더를 보관하지 않으므로, 메시지에 Graph의 `Retry-After`를 인용할 수 없습니다. 계속 발생하면 **폴링 간격(분)** 값을 늘리세요.
+  - `429` (`TooManyRequests`): Graph가 앱의 요청을 제한하고 있으며, 다음 폴링이 같은 구간을 다시 읽습니다. Graph가 얼마나 기다려야 하는지 알려 주면 메시지에도 `it asked to retry after ... seconds`로 나옵니다. 계속 발생하면 **폴링 간격(분)** 값을 늘리세요.
   - `5xx`: Graph 쪽 문제입니다. 다음 폴링이 다시 시도합니다.
   - `400`: Graph가 쿼리를 실행하지 않았습니다. 그 쿼리는 설정이 아니라 OneUptime이 만듭니다. 메시지를 복사해 OneUptime 지원팀에 보내세요.
 - `Microsoft Defender XDR alerts request returned ...`: Graph가 `200`으로 응답했지만 커넥터가 쓸 수 없는 내용이었습니다. JSON이 아닌 본문, `value` 목록이 없는 응답, 또는 클라우드의 Graph 호스트를 가리키는 `https://` 링크가 아닌 `@odata.nextLink`입니다. 그런 링크는 거부되므로 토큰이 다른 곳으로 보내지는 일은 없습니다. 이는 빈 구간으로 간주되지 않고 보고되므로, 커서가 아무도 읽지 않은 경고를 건너뛰는 일은 없습니다.

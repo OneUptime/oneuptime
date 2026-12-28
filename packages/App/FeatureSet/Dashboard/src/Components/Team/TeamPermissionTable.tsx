@@ -2,7 +2,8 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
 import PermissionScopeNarrowing from "Common/Types/Database/AccessControl/PermissionScopeNarrowing";
 import { FormProps } from "Common/UI/Components/Forms/BasicForm";
@@ -250,11 +251,9 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
             extraRow.isBlockPermission = isBlock;
 
             const allowedScopes: Array<PermissionScope> =
-              PermissionScopeNarrowing.getScopes(extraPermission).filter(
-                (scope: PermissionScope): boolean => {
-                  return !isBlock || scope !== PermissionScope.Owned;
-                },
-              );
+              PermissionScopeNarrowing.getScopes(extraPermission, {
+                isBlockPermission: isBlock,
+              });
             const chosenScope: PermissionScope =
               createdItem.scope && allowedScopes.includes(createdItem.scope)
                 ? createdItem.scope
@@ -428,7 +427,9 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
                */
               ...getPermissionScopeFields<TeamPermission>({
                 isScopeShown: (values: FormValues<TeamPermission>): boolean => {
-                  return isScopeShownForPermission(values["permission"]);
+                  return isScopeShownForPermission(values["permission"], {
+                    isBlock: isBlock,
+                  });
                 },
                 getScopes: (
                   values: FormValues<TeamPermission>,
@@ -497,6 +498,8 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
             // In the Scope choice's words, with the labels that narrow it.
             return (
               <PermissionScopeCell
+                permission={item["permission"]}
+                isBlock={isBlock}
                 scope={item["scope"]}
                 labels={(item["labels"] || []) as Array<Label>}
               />

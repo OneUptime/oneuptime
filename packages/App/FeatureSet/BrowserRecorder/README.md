@@ -177,8 +177,9 @@ live in `Common/Types/Rum/ProductAnalyticsEvents.ts`.
 - **Batches, not beacons.** A batch goes every 5 seconds and when the tab is
   hidden (a keepalive `fetch`, under the 64 KB those share), at most 100
   events and 100 metric points each. A failed batch is retried with backoff
-  up to 5 minutes (a `Retry-After` is honoured up to 300 seconds); a 204, 400
-  or 403 stops the channel for the page, with `analytics-stopped` saying why.
+  up to 5 minutes (a `Retry-After` is honoured up to 300 seconds); a 204, 400,
+  401, 403 or 404 stops the channel for the page, with `analytics-stopped`
+  saying why.
 - **The app's version.** `data-oneuptime-app-version` on the tag, or
   `appVersion` on the global (issue #6625), names the web app's version.
   It is trimmed, held to 64 characters and dropped if it holds a control
@@ -238,54 +239,74 @@ does not put OneUptime's own output into the customer's session.
 
 ## Two-stage load
 
-`/telemetry/session-replay/v1/recorder.js` is a **~1.9 KB gzip loader stub**
-served with `Cache-Control: max-age=300`. It fetches the policy, honours
-`enabled` / consent / DNT / GPC, and only then injects the mutable artifact at
-`/telemetry/session-replay/latest/recorder.js`. The recorder response is
-`Cache-Control: no-store` and carries the SRI hash returned by config.
+`/telemetry/session-replay/v1/recorder.js` is a **~6 KB gzip loader stub**
+served with `Cache-Control: public, max-age=300`. It fetches the policy,
+honours `enabled` / consent / DNT / GPC and the sample percentage, and only
+then injects the recorder build the policy names:
+`/telemetry/session-replay/latest/recorder.<hash>.js`, where `<hash>` is the
+config's `recorderArtifactHash` (16 base64url characters of the bundle's
+SHA-384). That URL serves exactly those bytes or a `no-store` 404, so it is
+`Cache-Control: public, max-age=31536000, immutable`, and the script tag
+carries the SRI hash returned by config. A config without a hash makes the
+loader fall back to the mutable `/telemetry/session-replay/latest/recorder.js`.
 
 This split is the whole reason a bad masking release is recoverable. Without
 it, a regression is live in every customer's browser for the full cache TTL
 with no remedy — they are third parties, and we cannot reach their end users.
-With it, deploying replacement bytes changes what `latest` serves immediately,
-and the kill switch stops **recording** rather than merely stopping ingest.
+With it, deploying replacement bytes changes the build the policy names, and
+the kill switch stops **recording** rather than merely stopping ingest.
 
 `public/dist/manifest.json` carries the literal recorder label `latest`, the
 gzip sizes and the SHA-384 integrity hashes. It is the **single source of
-truth** for whether the artifact was built and which integrity value config
-must return: read it through `Manifest.ts` (`getRecorderVersion()`,
-`getRecorderIntegrity()`, `getLatestRecorderPath()`), never from an
-independently-defaulted env var.
+truth** for whether the artifact was built and which integrity value and
+content hash config must return: read it through `Manifest.ts`
+(`getRecorderVersion()`, `getRecorderIntegrity()`, `getRecorderContentHash()`,
+`getImmutableRecorderPath()`), never from an independently-defaulted env var.
 
-`src/Config.ts` accepts only exact lowercase `latest` and builds the fixed URL
-above. Any other value is rejected before it can become a script URL.
+`src/Config.ts` accepts only exact lowercase `latest` and a hash matching
+`IMMUTABLE_RECORDER_HASH_PATTERN`, and builds the URLs above from them. Any
+other value is rejected before it can become a script URL.
 
-The transition from the former versioned contract has one bounded compatibility
-window: the v1 loader itself is cached for five minutes, so a browser still
-running that older loader will reject `latest` until its loader cache expires.
-Subsequent recorder replacements keep the same contract and do not repeat this
-transition.
+`no-store` on the mutable `latest/recorder.js` is intentional. Reusing old
+bytes at that URL while config advertises a new SRI value would make the
+browser reject the recorder — the original failure mode.
 
-`no-store` is intentional. Reusing old bytes at this mutable URL while config
-advertises a new SRI value would make the browser reject the recorder — the
-original failure mode. The trade-off is that `recorder.js` is downloaded on
-each page load rather than held in a long-lived browser cache.
+### The policy a browser keeps
+
+`GET /telemetry/session-replay/v1/config` is `no-store`, with one exception:
+a live answer to a web page that names no visitor (no user-ref header) and
+names its build by hash is `private, max-age=60` with a weak `ETag`, and a
+revalidation of an unchanged policy is a `304`. A multi-page site asks for
+the same policy on every page load; this keeps a visitor's next pages from
+asking again within the minute. `getSessionReplayConfigCacheControl` in
+`Common/Types/Rum/SessionReplayConfigCaching.ts` holds the rule and why each
+other answer stays `no-store`: a targeting answer is one-shot, a stop must
+not outlive its cause, and a policy without a hash would pin the mutable
+URL's SRI.
+
+After an upgrade within that minute a kept policy names a build the server no
+longer has, and its URL is a 404. The loader then asks for the policy once
+more with `cache: "no-cache"`, which revalidates and replaces the kept copy,
+and loads the build that answer names (`loadWithPolicy` in `src/Loader.ts`).
+`Tests/RealBrowserPolicyCache.test.ts` shows both in a real Chromium.
 
 ### The route the artifacts need
 
 Not mounted by this package — it has no server. Whatever mounts it must serve:
 
-| path                                           | file                      | headers                              |
-| ---------------------------------------------- | ------------------------- | ------------------------------------ |
-| `/telemetry/session-replay/v1/recorder.js`     | `public/dist/loader.js`   | `Cache-Control: public, max-age=300` |
-| `/telemetry/session-replay/latest/recorder.js` | `public/dist/recorder.js` | `Cache-Control: no-store`            |
+| path                                                  | file                      | headers                                                                   |
+| ----------------------------------------------------- | ------------------------- | ------------------------------------------------------------------------- |
+| `/telemetry/session-replay/v1/recorder.js`            | `public/dist/loader.js`   | `Cache-Control: public, max-age=300`                                      |
+| `/telemetry/session-replay/latest/recorder.<hash>.js` | `public/dist/recorder.js` | `Cache-Control: public, max-age=31536000, immutable`; any other hash: 404 |
+| `/telemetry/session-replay/latest/recorder.js`        | `public/dist/recorder.js` | `Cache-Control: no-store`                                                 |
 
-Both need `Content-Type: application/javascript; charset=utf-8`,
+All need `Content-Type: application/javascript; charset=utf-8`,
 `Access-Control-Allow-Origin: *` (the artifact is loaded cross-origin with
 `crossorigin="anonymous"`, which SRI requires), and no cookies. The config
 endpoint must return the manifest's `recorder.js` integrity hash as
-`recorderIntegrity`, or the loader injects a script tag with no integrity
-attribute and the SRI pin is inert.
+`recorderIntegrity` and its content hash as `recorderArtifactHash`, or the
+loader injects a script tag with no integrity attribute and the SRI pin is
+inert, or falls back to the mutable URL.
 
 ## Privacy model
 
@@ -313,6 +334,7 @@ attribute and the SRI pin is inert.
 | `.oneuptime-ignore`                          | element's input events dropped                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `.oneuptime-unmask`                          | under `MaskAllText` only, text inside it is recorded as written - for a page's own interface words. A closer `.oneuptime-mask` or mask selector masks again, form controls stay masked, attributes keep their masking (`Masking.UNMASK_CLASS_NAME`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | init global `maskAllText` / `blockSelectors` | a page can ask for more masking than its policy gives, never less: `MaskAllText` whatever the policy says, and block selectors added to the policy's (`src/PageMasking.ts`, artifact-only)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| a selector the browser cannot read           | the rest of its list still works, and all it could have meant is hidden: every text for a mask selector, every page for a block selector, the page's own `blockSelectors` included. The diagnostics name it (`mask-selector-unreadable`, `block-selector-unreadable`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 **Anonymous visitor id.** A session id lives for one visit (it rotates after
 30 minutes idle or four hours), so two visits from the same browser would
@@ -836,10 +858,13 @@ not the transport - and a chunk still over the 2 MB request cap after gzip is
 posted as its SIZE with an empty body, which the parser answers 422 so the
 session survives with a `snapshot-too-large` notice, instead of spending
 megabytes of the visitor's uplink on a request nginx will refuse with a 413). What stops the recorder outright, without retries: 401 /
-403 / 404, a 400 whose body names something about the recorder itself
+403 / 404 (a key that is switched off, does not list the page's origin or is
+pinned to another application is a 403 here, though the other ingest routes
+answer it 422), every 400 with `directive: "stop"`, which is each one this server
+sends, a 400 without it that names something about the recorder itself
 (`unsupported-wire-version`, `app-identifier-mismatch`, `missing-app-identifier`,
-`malformed-body`...), three unexplained 400s in a row, and any body carrying
-`directive: "stop"`. No `Content-Encoding` header is ever sent: the body is
+`malformed-envelope`...), three unexplained 400s in a row, and a `stop` in an
+answer that took the chunk. No `Content-Encoding` header is ever sent: the body is
 `<envelope JSON>\n<payload>` and only the payload is gzipped, which the
 envelope's `payloadEncoding` declares.
 
@@ -976,7 +1001,7 @@ defend in an incident review.
 | `src/PerformanceRecorder.ts`  | web vitals, timed as `web-vitals` times them, and the performance trigger (LCP, long tasks, slow requests)                                      |
 | `src/EarlyErrors.ts`          | the stub's pre-load error buffer, replayed through masking at start                                                                             |
 | `src/ExtendedConfig.ts`       | artifact-side normalisation of fields the stub passes through unvalidated                                                                       |
-| `src/PageMasking.ts`          | the init global's `maskAllText` and `blockSelectors`: more masking than the policy gives, never less; artifact-only                             |
+| `src/PageMasking.ts`          | what the page's init global asks of masking on top of the policy, and what a selector the browser cannot read hides; artifact-only              |
 | `src/Debug.ts`                | the diagnostics switch, the record ring, and the redaction that keeps page content out of it                                                    |
 | `Manifest.ts`                 | **server-side**, not bundled: reads `public/dist/manifest.json` and is the one place the published version, SRI hash and route policy come from |
 

@@ -29,9 +29,9 @@ flowchart TB
 | --- | --- |
 | Ein Twilio-Konto mit seiner Account SID und seinem Auth Token | Die Nummern und Anrufe der Richtlinie laufen darüber, und Twilio rechnet sie darüber ab. |
 | Den Tarif **Growth** in OneUptime Cloud | Ein Projekt braucht ihn für eine eigene Twilio-Konfiguration. |
-| Einen OneUptime-Server, den Twilio erreicht, wenn Sie selbst hosten | Twilio sendet jeden Anruf an `https://<your host>/notification/incoming-call/voice` und das Ergebnis jedes Klingelns an `https://<your host>/notification/incoming-call/dial-status/...`. |
+| Einen OneUptime-Server, den Twilio erreicht, wenn Sie selbst hosten | Twilio sendet jeden Anruf an `https://<your host>/notification/incoming-call/voice`, das Ergebnis jedes Klingelns an `https://<your host>/notification/incoming-call/dial-status/...` und das Ende eines Anrufs an `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** im Projekt eingeschaltet | Die Nummer jeder Person wird mit einem per SMS gesendeten Code verifiziert. |
-| Eine verifizierte Nummer für jede Person | Eine Regel lässt nur bei Personen klingeln, die im Projekt eine Nummer für eingehende Anrufe hinzugefügt und verifiziert haben. |
+| Eine verifizierte Nummer für jede Person | Eine Regel lässt bei einer Person auf der Nummer klingeln, die sie im Projekt für eingehende Anrufe verifiziert hat, sonst auf der, die sie für Bereitschaftsanrufe verifiziert hat. Wer keine von beiden hat, wird übersprungen. |
 
 ## Eine Richtlinie einrichten
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Stellt den<br/>Anrufer durch
 ```
 
-Eine Regel wird übersprungen, ohne dass es klingelt, wenn für sie gerade niemand angerufen werden kann: Ihr Plan hat niemanden in Bereitschaft, die Person hat in diesem Projekt keine verifizierte Nummer für eingehende Anrufe, oder sie ist nicht mehr Mitglied des Projekts. Hat keine Regel jemanden, bei dem es klingeln kann, hört der Anrufer die **Niemand-verfügbar-Nachricht**. Ist **Anrufe annehmen** ausgeschaltet, beantwortet die Richtlinie jeden Anruf mit „Sorry, this service is currently disabled.“ und legt auf.
+Eine Regel wird übersprungen, ohne dass es klingelt, wenn für sie gerade niemand angerufen werden kann: Ihr Plan hat niemanden in Bereitschaft, die Person hat in diesem Projekt keine verifizierte Nummer, weder für eingehende Anrufe noch für Bereitschaftsanrufe, oder sie ist nicht mehr Mitglied des Projekts. Hat keine Regel jemanden, bei dem es klingeln kann, hört der Anrufer die **Niemand-verfügbar-Nachricht**. Ist **Anrufe annehmen** ausgeschaltet, beantwortet die Richtlinie jeden Anruf mit „Sorry, this service is currently disabled.“ und legt auf.
 
 OneUptime prüft bei jeder Anfrage die Signatur von Twilio mit dem Auth Token der Twilio-Konfiguration und lehnt eine Anfrage ab, die es nicht verifizieren kann.
 
@@ -142,7 +142,7 @@ Eine Nummer, deren Anrufe schon woandershin gehen, sagt „Currently has a webho
 3. Klicken Sie neben einer Nummer auf **Reservieren** und bestätigen Sie mit **Reservieren**. Twilio berechnet die Nummer Ihrem Twilio-Konto.
 :::
 
-OneUptime setzt den Sprach-Webhook der Nummer auf `https://<your host>/notification/incoming-call/voice`, bei einer selbst gehosteten Installation gebildet aus `HOST` und `HTTP_PROTOCOL`. Um eine Richtlinie auf ein anderes Twilio-Konto umzustellen, geben Sie zuerst ihre Nummern frei: Das Konto lässt sich nur ändern, solange die Richtlinie keine hat.
+OneUptime setzt den Sprach-Webhook der Nummer auf `https://<your host>/notification/incoming-call/voice` und ihren Webhook für Änderungen des Anrufstatus auf `https://<your host>/notification/incoming-call/ended`, bei einer selbst gehosteten Installation beide gebildet aus `HOST` und `HTTP_PROTOCOL`. Um eine Richtlinie auf ein anderes Twilio-Konto umzustellen, geben Sie zuerst ihre Nummern frei: Das Konto lässt sich nur ändern, solange die Richtlinie keine hat.
 
 Um eine Nummer freizugeben, klicken Sie daneben auf **Nummer freigeben** und bestätigen mit **Nummer freigeben**.
 
@@ -151,12 +151,12 @@ Um eine Nummer freizugeben, klicken Sie daneben auf **Nummer freigeben** und bes
 
 ## Telefonnummern der Bereitschaft
 
-Eine Regel lässt bei einer Person auf der Nummer klingeln, die sie in diesem Projekt für eingehende Anrufe verifiziert hat, und überspringt jeden, der keine hat. Jede Person fügt ihre eigene hinzu:
+Eine Regel lässt bei einer Person auf der Nummer klingeln, die sie in diesem Projekt für eingehende Anrufe verifiziert hat. Wer keine hat, wird auf der Nummer angerufen, die er für Bereitschaftsanrufe verifiziert hat, unter **Telefonnummern für Anrufbenachrichtigungen**. Wer keine von beiden hat, wird übersprungen. Jede Person fügt ihre eigene hinzu:
 
 :::steps
 1. Öffnen Sie **Benutzereinstellungen** > **Alarmierung und Anrufe** > **Eingehende Telefonnummern**. **Alarmierung und Anrufe** ist ein Abschnitt des Seitenmenüs, der eingeklappt beginnt.
-2. Klicken Sie in der Karte **Telefonnummern für eingehende Anrufweiterleitung** auf **Telefonnummer für eingehende Anrufweiterleitung hinzufügen** und geben Sie die Nummer mit Ländervorwahl ein, etwa `+15551234567`.
-3. Geben Sie den 6-stelligen Code, den OneUptime per SMS in der Sprache, in der Sie OneUptime nutzen, an die Nummer sendet, unter **Verifizierungscode** ein und klicken Sie auf **Verifizieren**. **Neuen Code senden** sendet einen weiteren.
+2. Die Karte **Telefonnummer für eingehende Anrufe** sagt, welches Ihrer Telefone klingelt. Klicken Sie auf **Telefonnummer hinzufügen** oder, wenn zurzeit Ihre Nummer für Bereitschaftsanrufe klingelt, auf **Andere Nummer verwenden**, und geben Sie die Nummer mit Ländervorwahl ein, etwa `+15551234567`.
+3. Geben Sie den 6-stelligen Code, den OneUptime per SMS in der Sprache, in der Sie OneUptime nutzen, an die Nummer sendet, unter **Verifizierungscode** ein und klicken Sie auf **Verifizieren**. **Neuen Code senden** sendet einen weiteren. Eine Nummer, die Sie bereits für Bereitschaftsanrufe verifiziert haben, braucht keinen Code.
 :::
 
 Jede Person kann pro Projekt eine verifizierte Nummer haben. Um sie zu ändern, löschen Sie zuerst die alte Nummer. Diese Nummern sind getrennt von den Telefonnummern unter **Benachrichtigungsmethoden**, die die Bereitschaftsalarmierung nutzt. Siehe [Benachrichtigungsmethoden](/docs/notifications/notification-methods).
@@ -197,8 +197,8 @@ Jeder Anruf steht auf der Seite **Anrufprotokolle** der Richtlinie, unter **Grun
 | **Eingeleitet**, **Eskaliert** | Der Anruf läuft noch: Er ist eingegangen und ein Telefon klingelt, oder er ist zu einer späteren Regel weitergegangen. |
 | **Abgeschlossen** | Jemand hat abgenommen, und der Anrufer wurde durchgestellt. |
 | **Keine Antwort** | Jede Eskalationsregel wurde versucht, und niemand hat abgenommen. Der Anrufer hat Ihre **Keine-Antwort-Nachricht** gehört. |
-| **Anrufer hat aufgelegt** | Der Anrufer hat aufgelegt, während das Telefon einer Person klingelte. |
-| **Fehlgeschlagen** | Bei niemandem konnte es klingeln: Keine Eskalationsregel hatte eine Person in Bereitschaft mit einer verifizierten Nummer für eingehende Anrufe (der Anrufer hat Ihre **Niemand-verfügbar-Nachricht** gehört), oder **Anrufe annehmen** ist ausgeschaltet. |
+| **Anrufer hat aufgelegt** | Der Anrufer hat aufgelegt, bevor jemand abgenommen hat. |
+| **Fehlgeschlagen** | Bei niemandem konnte es klingeln: Keine Eskalationsregel hatte eine Person in Bereitschaft mit einer verifizierten Nummer für eingehende Anrufe oder Bereitschaftsanrufe (der Anrufer hat Ihre **Niemand-verfügbar-Nachricht** gehört), oder **Anrufe annehmen** ist ausgeschaltet. |
 
 ## Verpasste Anrufe
 
@@ -269,7 +269,11 @@ Die Nachrichten einer Richtlinie sind ihre Felder `greetingMessage`, `noAnswerMe
 :::
 
 :::details Der Anruf wird angenommen, aber bei niemandem klingelt es
-Das Anrufprotokoll zeigt **Fehlgeschlagen**. Prüfen Sie, dass **Anrufe annehmen** in den **Einstellungen** der Richtlinie eingeschaltet ist, dass im Bereitschaftsplan jeder Regel gerade jemand Bereitschaft hat und dass die Personen, bei denen die Regeln klingeln lassen, unter **Benutzereinstellungen** > **Alarmierung und Anrufe** > **Eingehende Telefonnummern** eine verifizierte Nummer in diesem Projekt haben. Regeln lassen nur bei Mitgliedern des Projekts klingeln.
+Das Anrufprotokoll zeigt **Fehlgeschlagen**. Prüfen Sie, dass **Anrufe annehmen** in den **Einstellungen** der Richtlinie eingeschaltet ist, dass im Bereitschaftsplan jeder Regel gerade jemand Bereitschaft hat und dass die Personen, bei denen die Regeln klingeln lassen, unter **Benutzereinstellungen** > **Alarmierung und Anrufe** > **Eingehende Telefonnummern** oder, für Bereitschaftsanrufe, unter **Benutzereinstellungen** > **Benachrichtigungsmethoden** eine verifizierte Nummer in diesem Projekt haben. Regeln lassen nur bei Mitgliedern des Projekts klingeln.
+:::
+
+:::details Ein Anrufer hat aufgelegt, und das Anrufprotokoll sagt es erst einen Tag später
+Die Nummer wurde hinzugefügt, bevor OneUptime Twilio darum bat, das Ende eines Anrufs zu melden. Öffnen Sie die Nummer in der Twilio-Konsole und setzen Sie **Call status changes** auf `https://<your host>/notification/incoming-call/ended`, mit HTTP POST. Ohne das bleibt ein Anruf, dessen Anrufer beim Vorlesen einer Nachricht auflegt, 26 Stunden lang auf **Eingeleitet** oder **Eskaliert**. Dann beendet OneUptime ihn im Anrufprotokoll und benachrichtigt die Eigentümer der Richtlinie.
 :::
 
 :::details Anrufe landen in der Mailbox

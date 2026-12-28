@@ -8,7 +8,8 @@ import {
   DataStoreKind,
   isDeclaredDataStoreKind,
 } from "Common/Types/DataSecurity/DataStoreKind";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   PluralTemplate,
   Translator,

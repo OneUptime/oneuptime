@@ -141,6 +141,27 @@ describe("schema attributes", () => {
     expect(monitorGo).toContain("stringplanmodifier.RequiresReplace()");
   });
 
+  // OneUptime has no update for a file (#18883).
+  test("so does everything a configuration writes of a resource without an update", () => {
+    const isWritten: RegExp = /(Required|Optional): true/;
+    const schema: string = fileGo.slice(
+      fileGo.indexOf("schemaDefinition()"),
+      fileGo.indexOf("func (r *FileResource) Configure"),
+    );
+    const written: Array<string> = schema
+      .split(/^ {12}"/m)
+      .slice(1)
+      .filter((attribute: string): boolean => {
+        return isWritten.test(attribute);
+      });
+
+    expect(written.length).toBeGreaterThan(1);
+    for (const attribute of written) {
+      expect(attribute).toContain("RequiresReplace()");
+    }
+    expect(fileGo).toContain("OneUptime has no update for this resource");
+  });
+
   test("enum fields get a OneOf validator", () => {
     expect(monitorGo).toContain(
       'stringvalidator.OneOf("Manual", "Website", "Ping")',

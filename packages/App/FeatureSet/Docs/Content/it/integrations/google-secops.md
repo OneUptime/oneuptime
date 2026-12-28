@@ -232,6 +232,7 @@ OneUptime può anche inviare ciò che trova a Google SecOps, così il SIEM in cu
 | Evento di sicurezza | Tipo di evento UDM |
 | --- | --- |
 | Un accesso | `USER_LOGIN` |
+| Una disconnessione | `USER_LOGOUT` |
 | Un processo avviato, aperto, iniettato o terminato | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | Un processo che ha elevato i propri privilegi | `PROCESS_PRIVILEGE_ESCALATION` |
 | Qualsiasi altra attività di processo | `PROCESS_UNCATEGORIZED` |
@@ -247,7 +248,7 @@ In Google Cloud, crea un account di servizio nel progetto a cui è collegata la 
 
 ### Aggiungere la destinazione
 
-Apri **Prodotti → Eventi di sicurezza → Connessioni**. In **Invia al tuo SIEM**, fai clic su **Aggiungi destinazione**, scegli Google SecOps in **SIEM** e fai clic su **Avanti**. Scegli la **Regione**, inserisci il **Nome della risorsa dell'istanza** come per il connettore qui sopra e incolla la chiave in **JSON dell'account di servizio**.
+Apri **Prodotti → Eventi di sicurezza → Connessioni**. In **Invia al tuo SIEM**, fai clic su **Aggiungi destinazione**, scegli Google SecOps in **SIEM** e fai clic su **Avanti**. Scegli la **Regione**, inserisci il **Nome della risorsa dell'istanza** come per il connettore qui sopra e incolla la chiave in **JSON dell'account di servizio**. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'indirizzo la richiede di nuovo.
 
 ### Inviare un evento di prova
 
@@ -260,7 +261,10 @@ In **Cosa inviare**, lascia **Solo rilevamenti**, cioè ciò che hanno trovato l
 
 - Una destinazione invia gli eventi che arrivano dal momento in cui viene salvata, mai la cronologia del progetto, e invia quelli nuovi ogni minuto.
 - Gli avvisi che OneUptime ha importato da Google SecOps non gli vengono mai rimandati.
-- Quando Google SecOps non risponde o rifiuta un lotto, la destinazione mantiene la sua posizione e riprova all'esecuzione successiva. Il suo **Stato** indica **In errore**, e **Visualizza errore** mostra cosa ha risposto Google SecOps.
+- Un evento che Google SecOps rifiuta viene indicato in **Visualizza errore**, e lo **Stato** indica **Alcuni eventi non inviati**. OneUptime lo invia di nuovo dopo cinque minuti, poi meno spesso, per un massimo di 7 giorni; attendono fino a 200 eventi alla volta.
+- Quando Google SecOps non risponde, o rifiuta le impostazioni o tutti gli eventi, la destinazione mantiene la sua posizione e riprova all'esecuzione successiva. Il suo **Stato** indica **In errore**, e **Visualizza errore** mostra cosa ha risposto Google SecOps. Dopo un'ora, i tuoi Amministratori della sicurezza, o i tuoi Proprietari del progetto se non ce ne sono, ricevono un'email.
+- Ciò che è arrivato da più di un giorno e non è stato ancora possibile inviare non viene più inviato. **Visualizza errore** indica quanti eventi erano e quando sono arrivati.
+- Un evento che arriva più di un giorno dopo essersi verificato, ad esempio da un portatile che era offline, non viene inviato. **Visualizza errore** indica quanti erano e quando sono arrivati.
 
 ## Risoluzione dei problemi
 
@@ -305,6 +309,7 @@ Nessuna interrogazione è terminata per questa connessione. Apri **Diagnostica**
 - `Google SecOps alerts fetch returned ...`: Chronicle ha risposto `200`, ma il corpo non era un flusso leggibile di avvisi di rilevamento: vuoto, non JSON o di una forma che il parser non riconosce. Viene segnalato di proposito invece di essere contato come una finestra vuota: trattare un corpo che non è riuscito a leggere come «nessun avviso» farebbe avanzare il cursore oltre tutto ciò che è stato perso.
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`: Chronicle ha accettato la richiesta, l'ha eseguita e ha rifiutato la query nel corpo che ha restituito (`validSnapshotQuery` o `validBaselineQuery` a false, oppure `queryValidationErrors`). È il rifiuto di Google, e non c'è alcuno stato HTTP da nessuna parte.
 - `timed out after 60 seconds with no response`: né l'endpoint OAuth di Google né Chronicle hanno risposto prima che il client rinunciasse (un test di connessione usa una scadenza di 20 secondi per richiesta e riporta la stessa formulazione con quel numero). Non è tornato nulla, quindi il messaggio non attribuisce la colpa a nessuna delle due parti; controlla il traffico in uscita del worker di OneUptime oltre al tenant.
+- `Google SecOps detections search did not complete: Could not reach data source: ...`, o lo stesso con `token exchange` o un altro passaggio: la richiesta non ha ricevuto risposta: un nome che non si risolve, un certificato di cui OneUptime non si fida, o un indirizzo rifiutato. Non è arrivato nessun rilevamento. Verifica che l'app e i worker di OneUptime possano raggiungere `oauth2.googleapis.com` e l'host Chronicle della tua regione, come `us-chronicle.googleapis.com`, in HTTPS, attraverso l'eventuale proxy che usi.
 - Un messaggio che non corrisponde a nessuno dei casi sopra non viene da Google. Uno che inizia con il nome di un campo, `Region`, `Instance resource name` o `Service account JSON`, significa che le impostazioni salvate non superano la validazione: modifica la connessione, o sostituisci la chiave con **Aggiorna le credenziali**. Una connessione portata dal connettore Google SecOps precedente le cui impostazioni salvate non superano più le regole attuali finisce qui finché non viene modificata. Altrimenti il guasto era dal lato di OneUptime: di solito i rilevamenti sono arrivati ed è la loro scrittura nell'archivio di telemetria che è fallita.
 :::
 

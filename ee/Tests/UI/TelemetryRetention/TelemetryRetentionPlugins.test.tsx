@@ -36,7 +36,7 @@ import {
   getEnterpriseLicenseMode,
 } from "../../../Dashboard/Identity/License/EnterpriseLicenseMode";
 import { DashboardEnterprisePlugins } from "@oneuptime/dashboard/Enterprise/EnterprisePlugins";
-import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
+import EnterpriseFeature from "Common/Types/EnterpriseLicense/EnterpriseFeature";
 import { JSONObject } from "Common/Types/JSON";
 import {
   ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS,

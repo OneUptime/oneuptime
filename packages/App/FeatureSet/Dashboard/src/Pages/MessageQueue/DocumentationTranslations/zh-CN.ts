@@ -47,8 +47,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- 一个接收器读取一个区域和一个命名空间：每个区域添加一个实例。",
   "To stream the metrics instead — a CloudWatch Metric Stream through Amazon Data Firehose to the collector's `awsfirehose` receiver — see [Amazon SQS](/docs/telemetry/queues#amazon-sqs).":
     "如果要改为流式传输指标（通过 CloudWatch Metric Stream 和 Amazon Data Firehose 发送到 Collector 的 `awsfirehose` 接收器），请参阅 [Amazon SQS](/docs/telemetry/queues#amazon-sqs)。",
-  "Send a few messages through your queues. Every 10 minutes OneUptime reads the last 15 minutes of spans and lists, under **Queues**, each destination at least 3 of them name (spans of any kind but SERVER). On a self-hosted OneUptime, `MESSAGE_QUEUE_MIN_SPANS` sets that number.":
-    "通过你的队列发送几条消息。OneUptime 每 10 分钟读取最近 15 分钟的 span，并在 **队列** 下列出其中至少 3 个 span 标明的每个目标（除 SERVER 以外任何类型的 span）。在自托管的 OneUptime 上，由 `MESSAGE_QUEUE_MIN_SPANS` 设置这个数量。",
+  "Send a few messages through your queues. Every 10 minutes OneUptime reads the last 15 minutes of spans and lists, under **Queues**, each destination at least 3 of them name (spans of any kind but SERVER).":
+    "通过你的队列发送几条消息。OneUptime 每 10 分钟读取最近 15 分钟的 span，并在 **队列** 下列出其中至少 3 个 span 标明的每个目标（除 SERVER 以外任何类型的 span）。",
   "One datapoint of a broker metric a queue page charts creates its queue too: cloud monitoring metrics arrive late, so each run reads them from the last 60 minutes. Messaging client metrics, and metrics of your own that carry `messaging.system` and `messaging.destination.name`, never create a queue: they show on the **Metrics** tab of one that exists.":
     "队列页面会绘图的 Broker 指标，哪怕只到达一个数据点，也会创建其队列：云监控指标会延迟到达，因此每次运行都会读取最近 60 分钟的数据。消息客户端指标，以及你自己带有 `messaging.system` 和 `messaging.destination.name` 的指标，都不会创建队列：它们显示在已有队列的 **指标** 选项卡上。",
   "Queues are created on their own only while the project is under its [auto-create budget](/docs/telemetry/queues#the-auto-create-budget).":

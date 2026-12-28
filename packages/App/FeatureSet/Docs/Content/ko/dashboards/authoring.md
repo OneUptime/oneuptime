@@ -37,13 +37,13 @@
 
 | 카테고리 | 템플릿 |
 | --- | --- |
-| 모니터링 및 APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 모니터링 및 APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 인시던트 대응 | Incident Dashboard, Alert Dashboard |
-| 인프라 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| 인프라 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **추천**에는 Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard, Metrics Dashboard가 있습니다. 템플릿은 출발점일 뿐 연결이 아닙니다. 대시보드를 만든 뒤에는 원하는 대로 바꾸세요. 나중에 템플릿이 대시보드를 업데이트하는 일은 없습니다.
 
-각 인프라 템플릿은 변수의 [리소스 유형](/docs/dashboards/variables#telemetry-attribute)을 통해 자기 종류의 리소스만 보여 줍니다. swarm이 없는 프로젝트의 Docker Swarm Dashboard는 다른 모든 것의 컨테이너와 로그를 보여 주는 대신 비어 있으며, 비어 있다고 알려 줍니다.
+각 인프라 템플릿은 변수의 [리소스 유형](/docs/dashboards/variables#telemetry-attribute)을 통해 자기 종류의 리소스만 보여 줍니다. swarm이 없는 프로젝트의 Docker Swarm Dashboard는 다른 모든 것의 컨테이너와 로그를 보여 주는 대신 비어 있으며, 비어 있다고 알려 줍니다. 예외는 Active Directory Dashboard의 계정, 그룹, 정책 변경 목록으로, 프로젝트 전체의 보안 이벤트를 보여 줍니다.
 
 ## 편집과 저장
 
@@ -108,7 +108,7 @@ flowchart TB
 
 인시던트, 경고, 모니터, 리소스 목록은 시간 범위와 상관없이 현재 상태를 보여 줍니다.
 
-시간 범위 옆의 자동 새로 고침 메뉴는 5초, 10초, 30초, 1분, 5분, 15분마다 모든 위젯을 다시 읽고, 다음 새로 고침까지 카운트다운을 보여 줍니다. 조사하는 동안에는 화면이 멈춰 있도록 꺼 두세요. 대시보드는 기본 자동 새로 고침으로 열립니다. 편집하는 사람이 다른 간격을 정하지 않으면 꺼져 있습니다.
+시간 범위 옆의 자동 새로 고침 메뉴는 5초, 10초, 30초, 1분, 5분, 15분마다 모든 위젯을 다시 읽고, 다음 새로 고침까지 카운트다운을 보여 줍니다. 스크롤해서 화면 밖으로 나간 위젯은 다시 그 위젯까지 스크롤하면 다시 읽습니다. 다음 새로 고침 때까지 지난 새로 고침의 읽기가 모두 돌아오지 않았다면(서버가 느릴 때처럼), 대시보드는 모든 것을 두 번 요청하지 않고 그 새로 고침을 건너뜁니다. 조사하는 동안에는 화면이 멈춰 있도록 꺼 두세요. 대시보드는 기본 자동 새로 고침으로 열립니다. 편집하는 사람이 다른 간격을 정하지 않으면 꺼져 있습니다.
 
 시간 범위 선택기, 변수, 자동 새로 고침은 대시보드에 위젯이 하나라도 있으면 나타납니다.
 

@@ -13,6 +13,7 @@ import {
   getBackupIntervalInHours,
   getBackupIntervalInMs,
   getNextBackupAt,
+  getNextScheduledBackupAt,
   isBackupDayOfWeek,
   isBackupFrequency,
   parseBackupTimeOfDay,
@@ -390,5 +391,26 @@ describe("BackupSchedule", () => {
     expect(getBackupIntervalInMs(BackupFrequency.Every12Hours)).toBe(12 * hour);
     expect(getBackupIntervalInMs(BackupFrequency.Daily)).toBe(24 * hour);
     expect(getBackupIntervalInMs(BackupFrequency.Weekly)).toBe(7 * 24 * hour);
+  });
+
+  // #12911: a scheduled backup that a restart cut short runs again before the schedule's own time.
+  test("the next scheduled backup is the schedule's time, or a retry that comes first", () => {
+    const next: Date = new Date("2026-10-26T02:00:00.000Z");
+    const retry: Date = new Date("2026-10-25T02:10:00.000Z");
+
+    expect(getNextScheduledBackupAt({ nextBackupAt: next })).toEqual(next);
+    expect(
+      getNextScheduledBackupAt({ nextBackupAt: next, retryBackupAt: retry }),
+    ).toEqual(retry);
+    expect(
+      getNextScheduledBackupAt({
+        nextBackupAt: next.toISOString(),
+        retryBackupAt: null,
+      }),
+    ).toEqual(next);
+    expect(
+      getNextScheduledBackupAt({ retryBackupAt: "not a time" }),
+    ).toBeNull();
+    expect(getNextScheduledBackupAt({})).toBeNull();
   });
 });

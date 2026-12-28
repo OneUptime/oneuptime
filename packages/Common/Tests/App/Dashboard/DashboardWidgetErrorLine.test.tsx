@@ -8,7 +8,14 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import i18next from "i18next";
 import * as React from "react";
 import { initReactI18next } from "react-i18next";
@@ -849,6 +856,27 @@ describe("a long message in a short tile: the icon gives up its room first", () 
     return Boolean(screen.queryByTestId(DASHBOARD_WIDGET_STATE_ICON_TEST_ID));
   }
 
+  /*
+   * The error state watches its box and its words from an effect, which
+   * React runs after the state is drawn. A widget draws it when its read
+   * fails, outside a render the test waits on, so the state can be on the
+   * screen before anything watches it, and a layout then is one nobody
+   * hears: wait until its box is watched.
+   */
+  async function stateIsWatched(): Promise<void> {
+    await waitFor(() => {
+      const state: HTMLElement = screen.getByTestId(
+        DASHBOARD_WIDGET_ERROR_TEST_ID,
+      );
+
+      expect(
+        observers.some((observer: { targets: Array<Element> }): boolean => {
+          return observer.targets.includes(state);
+        }),
+      ).toBe(true);
+    });
+  }
+
   test("it watches the box and the words, and stops when the state goes", () => {
     const view: ReturnType<typeof render> = render(
       <DashboardWidgetError icon={IconProp.ChartBar} error={SERVER_ANSWER} />,
@@ -931,6 +959,7 @@ describe("a long message in a short tile: the icon gives up its room first", () 
     );
 
     await screen.findByTestId(DASHBOARD_WIDGET_ERROR_LINE_TEST_ID);
+    await stateIsWatched();
 
     expect(iconIsDrawn()).toBe(true);
 

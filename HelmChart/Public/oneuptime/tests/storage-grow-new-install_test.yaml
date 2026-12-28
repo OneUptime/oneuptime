@@ -1,0 +1,54 @@
+# On a new install, and under `helm template`, there is no live StatefulSet:
+# the volume templates carry what the values ask for, profile sizes included,
+# and nothing is grown.
+suite: data volumes on a new install
+templates:
+  - templates/clickhouse-statefulset.yaml
+  - templates/clickhouse-configmap.yaml
+  - templates/postgresql-statefulset.yaml
+  - templates/postgresql-primary-configmap.yaml
+  - templates/postgresql-primary-hba-configmap.yaml
+  - templates/valkey-statefulset.yaml
+  - templates/storage-grow.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: takes the profile's ClickHouse size
+    set:
+      scale: small
+    template: templates/clickhouse-statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 50Gi
+
+  - it: takes an explicit Postgres size
+    set:
+      postgresql.primary.persistence.size: 40Gi
+    template: templates/postgresql-statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 40Gi
+
+  - it: takes an explicit Valkey size when its persistence is on
+    set:
+      valkey.master.persistence.enabled: true
+      valkey.master.persistence.size: 16Gi
+    template: templates/valkey-statefulset.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 16Gi
+
+  - it: grows nothing
+    set:
+      clickhouse.persistence.size: 100Gi
+    template: templates/storage-grow.yaml
+    asserts:
+      - hasDocuments:
+          count: 0

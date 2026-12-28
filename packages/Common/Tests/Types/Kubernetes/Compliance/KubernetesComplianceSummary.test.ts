@@ -1,5 +1,6 @@
 import { ComplianceRequirementStatus } from "../../../../Types/DataSecurity/ComplianceRequirementCatalog";
 import {
+  KubernetesComplianceAcceptanceEntry,
   KubernetesComplianceFrameworkResponse,
   KubernetesComplianceResponse,
 } from "../../../../Types/Kubernetes/Compliance/KubernetesComplianceApiTypes";
@@ -8,13 +9,14 @@ import { KubernetesComplianceRequirementResult } from "../../../../Types/Kuberne
 import {
   KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES,
   KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES,
+  KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_SPREAD_MINUTES,
   KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES,
   KUBERNETES_COMPLIANCE_SUMMARY_VERSION,
   KubernetesComplianceSummary,
   KubernetesComplianceSummaryFreshness,
   getKubernetesComplianceSummaryFreshness,
+  getKubernetesComplianceSummaryNextDueAt,
   getLowestKubernetesComplianceScore,
-  isKubernetesComplianceSummaryDue,
   readKubernetesComplianceSummary,
   summarizeKubernetesCompliance,
 } from "../../../../Types/Kubernetes/Compliance/KubernetesComplianceSummary";
@@ -23,7 +25,8 @@ import { describe, expect, test } from "@jest/globals";
 /*
  * EVERY CLUSTER'S HARDENING, KEPT SMALL (#9876): what the summary on each
  * cluster's record keeps of the answer its own Compliance page draws, how
- * it is read back, when it is due again, and how fresh the page says it is.
+ * it is read back, when it is due again if nothing changes (#12345), and
+ * how fresh the page says it is.
  */
 
 function requirement(
@@ -275,60 +278,145 @@ describe("a stored summary, read back", () => {
   });
 });
 
-describe("when a summary is due again", () => {
-  test("never scored: at once", () => {
-    for (const isConnected of [true, false]) {
-      expect(
-        isKubernetesComplianceSummaryDue({
-          refreshedAt: null,
-          isConnected,
-          now: REFRESHED_AT,
-        }),
-      ).toBe(true);
+function acceptance(
+  id: string,
+  expiresAt: Date | null,
+  isExpired: boolean = false,
+): KubernetesComplianceAcceptanceEntry {
+  return {
+    id,
+    framework: KubernetesComplianceFramework.PssBaseline,
+    requirement: "Privileged Containers",
+    object: { kind: "DaemonSet", namespace: "kube-system", name: id },
+    note: "Programs the node's network.",
+    acceptedAt: null,
+    acceptedBy: null,
+    expiresAt: expiresAt ? expiresAt.toISOString() : null,
+    isExpired,
+    isOnCluster: true,
+  };
+}
+
+function minutesUntil(from: Date, to: Date): number {
+  return (to.getTime() - from.getTime()) / 60000;
+}
+
+/*
+ * #12345: a summary is scored again when what it reads changes - the
+ * inventory and the settings mark the cluster due, on the server - and
+ * otherwise once its max age comes, or a finding it accepts expires.
+ */
+describe("when a summary just worked out is due again, nothing changing", () => {
+  test("by its max age of six hours, spread over its last hour by the cluster and the time", () => {
+    expect(KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES).toBe(360);
+    expect(KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_SPREAD_MINUTES).toBe(60);
+
+    const ages: Array<number> = [];
+
+    for (let index: number = 0; index < 500; index++) {
+      const dueAt: Date = getKubernetesComplianceSummaryNextDueAt({
+        clusterId: `cluster-${index}`,
+        refreshedAt: REFRESHED_AT,
+        compliance: compliance([]),
+      });
+
+      ages.push(minutesUntil(REFRESHED_AT, dueAt));
     }
-    expect(
-      isKubernetesComplianceSummaryDue({
-        refreshedAt: "not a date",
-        isConnected: false,
-        now: REFRESHED_AT,
-      }),
-    ).toBe(true);
+
+    expect(Math.min(...ages)).toBeGreaterThanOrEqual(300);
+    expect(Math.max(...ages)).toBeLessThanOrEqual(360);
+    // Spread over the hour, not piled on one minute of it.
+    for (let tenMinutes: number = 0; tenMinutes < 6; tenMinutes++) {
+      expect(
+        ages.filter((age: number): boolean => {
+          return age >= 300 + tenMinutes * 10 && age < 310 + tenMinutes * 10;
+        }).length,
+      ).toBeGreaterThan(40);
+    }
   });
 
-  test("its agent reporting: once the refresh interval has passed", () => {
+  test("the same for the same cluster scored at the same time, wherever it is worked out", () => {
+    const first: Date = getKubernetesComplianceSummaryNextDueAt({
+      clusterId: "11111111-1111-4111-8111-111111111111",
+      refreshedAt: REFRESHED_AT,
+      compliance: compliance([]),
+    });
+
+    expect(
+      getKubernetesComplianceSummaryNextDueAt({
+        clusterId: "11111111-1111-4111-8111-111111111111",
+        refreshedAt: new Date(REFRESHED_AT.getTime()),
+        compliance: compliance([]),
+      }).toISOString(),
+    ).toBe(first.toISOString());
+    // Scored again later, it lands elsewhere in the spread.
+    const later: Date = getKubernetesComplianceSummaryNextDueAt({
+      clusterId: "11111111-1111-4111-8111-111111111111",
+      refreshedAt: minutesAfter(REFRESHED_AT, 5),
+      compliance: compliance([]),
+    });
+    expect(minutesUntil(minutesAfter(REFRESHED_AT, 5), later)).not.toBe(
+      minutesUntil(REFRESHED_AT, first),
+    );
+  });
+
+  test("when a finding it accepts expires first: the finding fails again from then", () => {
+    const expiresAt: Date = minutesAfter(REFRESHED_AT, 90);
+    const answer: KubernetesComplianceResponse = compliance([
+      framework({
+        framework: KubernetesComplianceFramework.PssBaseline,
+        acceptances: [
+          acceptance("forever", null),
+          acceptance("in-three-hours", minutesAfter(REFRESHED_AT, 180)),
+          acceptance("in-ninety-minutes", expiresAt),
+        ],
+      }),
+      framework({
+        framework: KubernetesComplianceFramework.CisKubernetes,
+        acceptances: [
+          acceptance("in-two-hours", minutesAfter(REFRESHED_AT, 120)),
+        ],
+      }),
+    ]);
+
+    expect(
+      getKubernetesComplianceSummaryNextDueAt({
+        clusterId: "cluster-1",
+        refreshedAt: REFRESHED_AT,
+        compliance: answer,
+      }).toISOString(),
+    ).toBe(expiresAt.toISOString());
+  });
+
+  test("an acceptance that expired already, one that expires after the max age, or an older server's answer, changes nothing", () => {
+    const byMaxAge: Date = getKubernetesComplianceSummaryNextDueAt({
+      clusterId: "cluster-1",
+      refreshedAt: REFRESHED_AT,
+      compliance: compliance([]),
+    });
+
+    expect(
+      getKubernetesComplianceSummaryNextDueAt({
+        clusterId: "cluster-1",
+        refreshedAt: REFRESHED_AT,
+        compliance: compliance([
+          framework({
+            framework: KubernetesComplianceFramework.PssBaseline,
+            acceptances: [
+              acceptance("expired", minutesAfter(REFRESHED_AT, -5), true),
+              acceptance("expiring-now", REFRESHED_AT),
+              acceptance("next-week", minutesAfter(REFRESHED_AT, 7 * 24 * 60)),
+            ],
+          }),
+          // An older server's answer lists no acceptances.
+          framework({ framework: KubernetesComplianceFramework.CisKubernetes }),
+        ]),
+      }).toISOString(),
+    ).toBe(byMaxAge.toISOString());
+  });
+
+  test("an inventory change is scored at most this often: the refresh interval stays fifteen minutes", () => {
     expect(KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES).toBe(15);
-    expect(
-      isKubernetesComplianceSummaryDue({
-        refreshedAt: REFRESHED_AT,
-        isConnected: true,
-        now: minutesAfter(REFRESHED_AT, 14),
-      }),
-    ).toBe(false);
-    expect(
-      isKubernetesComplianceSummaryDue({
-        refreshedAt: REFRESHED_AT,
-        isConnected: true,
-        now: minutesAfter(REFRESHED_AT, 15),
-      }),
-    ).toBe(true);
-  });
-
-  test("its agent silent: only once it is an hour old, its inventory not having moved", () => {
-    expect(KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES).toBe(60);
-    expect(
-      isKubernetesComplianceSummaryDue({
-        refreshedAt: REFRESHED_AT.toISOString(),
-        isConnected: false,
-        now: minutesAfter(REFRESHED_AT, 59),
-      }),
-    ).toBe(false);
-    expect(
-      isKubernetesComplianceSummaryDue({
-        refreshedAt: REFRESHED_AT.toISOString(),
-        isConnected: false,
-        now: minutesAfter(REFRESHED_AT, 60),
-      }),
-    ).toBe(true);
   });
 });
 
@@ -347,32 +435,85 @@ describe("how fresh the page says a summary is", () => {
     expect(
       getKubernetesComplianceSummaryFreshness({
         refreshedAt: REFRESHED_AT,
+        dueAt: minutesAfter(REFRESHED_AT, 15),
         isConnected: true,
         now: minutesAfter(
           REFRESHED_AT,
-          KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES,
+          15 + KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES,
         ),
       }),
     ).toBe(KubernetesComplianceSummaryFreshness.Fresh);
   });
 
-  test("late once it is twice the refresh interval old, its agent still reporting", () => {
-    expect(KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES).toBe(30);
+  test("fresh however old, while nothing it reads changed (#12345)", () => {
     expect(
       getKubernetesComplianceSummaryFreshness({
         refreshedAt: REFRESHED_AT,
+        dueAt: minutesAfter(REFRESHED_AT, 340),
         isConnected: true,
-        now: minutesAfter(REFRESHED_AT, 31),
+        now: minutesAfter(REFRESHED_AT, 335),
+      }),
+    ).toBe(KubernetesComplianceSummaryFreshness.Fresh);
+  });
+
+  test("late once it has been due for twice the refresh interval, its agent still reporting", () => {
+    expect(KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES).toBe(30);
+    // Its inventory changed ten minutes after it was scored.
+    const dueAt: Date = minutesAfter(REFRESHED_AT, 15);
+
+    expect(
+      getKubernetesComplianceSummaryFreshness({
+        refreshedAt: REFRESHED_AT,
+        dueAt: dueAt.toISOString(),
+        isConnected: true,
+        now: minutesAfter(dueAt, 30),
+      }),
+    ).toBe(KubernetesComplianceSummaryFreshness.Fresh);
+    expect(
+      getKubernetesComplianceSummaryFreshness({
+        refreshedAt: REFRESHED_AT,
+        dueAt: dueAt.toISOString(),
+        isConnected: true,
+        now: minutesAfter(dueAt, 31),
       }),
     ).toBe(KubernetesComplianceSummaryFreshness.Late);
   });
 
-  test("from the agent's last report once it stopped reporting, however recently scored", () => {
+  test("when it is due is not known, an older server's record: late past its max age and the margin", () => {
+    for (const dueAt of [undefined, null, "not a date"]) {
+      expect(
+        getKubernetesComplianceSummaryFreshness({
+          refreshedAt: REFRESHED_AT,
+          dueAt,
+          isConnected: true,
+          now: minutesAfter(REFRESHED_AT, 360 + 30),
+        }),
+      ).toBe(KubernetesComplianceSummaryFreshness.Fresh);
+      expect(
+        getKubernetesComplianceSummaryFreshness({
+          refreshedAt: REFRESHED_AT,
+          dueAt,
+          isConnected: true,
+          now: minutesAfter(REFRESHED_AT, 360 + 31),
+        }),
+      ).toBe(KubernetesComplianceSummaryFreshness.Late);
+    }
+  });
+
+  test("from the agent's last report once it stopped reporting, however recently scored or long due", () => {
     expect(
       getKubernetesComplianceSummaryFreshness({
         refreshedAt: REFRESHED_AT,
         isConnected: false,
         now: minutesAfter(REFRESHED_AT, 1),
+      }),
+    ).toBe(KubernetesComplianceSummaryFreshness.Disconnected);
+    expect(
+      getKubernetesComplianceSummaryFreshness({
+        refreshedAt: REFRESHED_AT,
+        dueAt: REFRESHED_AT,
+        isConnected: false,
+        now: minutesAfter(REFRESHED_AT, 600),
       }),
     ).toBe(KubernetesComplianceSummaryFreshness.Disconnected);
   });

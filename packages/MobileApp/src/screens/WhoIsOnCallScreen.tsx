@@ -456,9 +456,17 @@ export default function WhoIsOnCallScreen(): React.JSX.Element {
         <SegmentedControl<"all" | "uncovered" | "covered">
           style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
           segments={[
-            { key: "all", label: `All (${uncovered.length + covered.length})` },
-            { key: "uncovered", label: `Needs cover (${uncovered.length})` },
-            { key: "covered", label: `On call (${covered.length})` },
+            {
+              key: "all",
+              label: "All",
+              count: uncovered.length + covered.length,
+            },
+            {
+              key: "uncovered",
+              label: "Needs cover",
+              count: uncovered.length,
+            },
+            { key: "covered", label: "On call", count: covered.length },
           ]}
           selected={coverageFilter}
           onSelect={(value: "all" | "uncovered" | "covered") => {
@@ -470,22 +478,14 @@ export default function WhoIsOnCallScreen(): React.JSX.Element {
 
       {uncovered.length > 0 && coverageFilter !== "covered" ? (
         <View testID="section-uncovered" style={{ marginBottom: spacing.xxl }}>
-          <SectionHeader
-            title="Nobody on call"
-            iconName="warning-outline"
-            count={uncovered.length}
-          />
+          <SectionHeader title="Nobody on call" count={uncovered.length} />
           {renderCards(uncovered)}
         </View>
       ) : null}
 
       {covered.length > 0 && coverageFilter !== "uncovered" ? (
         <View testID="section-covered">
-          <SectionHeader
-            title="On call now"
-            iconName="people-outline"
-            count={covered.length}
-          />
+          <SectionHeader title="On call now" count={covered.length} />
           {renderCards(covered)}
         </View>
       ) : null}

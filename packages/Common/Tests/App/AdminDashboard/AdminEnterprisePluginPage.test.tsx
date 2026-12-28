@@ -259,7 +259,6 @@ describe("the Community admin plugin door (what this jest config resolves)", () 
         "EnterpriseLicenseView",
         "EnterpriseLicensesList",
         "HealthClickhouseCluster",
-        "HealthLogs",
         "HealthOverview",
         "HealthPostgres",
         "HealthQueryConsole",
@@ -288,6 +287,16 @@ describe("the Community admin plugin door (what this jest config resolves)", () 
   test("has no key for the instance log", () => {
     expect([...ADMIN_DASHBOARD_ENTERPRISE_PLUGIN_KEYS]).not.toContain(
       "HealthInstanceLogs",
+    );
+  });
+
+  /*
+   * Nor for the diagnostic logs: every edition's recent log lines, as the
+   * support bundle every edition downloads carries them (#12830).
+   */
+  test("has no key for the diagnostic logs", () => {
+    expect([...ADMIN_DASHBOARD_ENTERPRISE_PLUGIN_KEYS]).not.toContain(
+      "HealthLogs",
     );
   });
 

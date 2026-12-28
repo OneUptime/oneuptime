@@ -12,13 +12,13 @@ La liste de blocage de votre projet peut être appliquée dans les stratégies A
 
 ```mermaid title="D'un blocage à Azure WAF"
 flowchart TB
-    Block["Un blocage de la liste<br/>de blocage"] --> Pass["Le passage de OneUptime,<br/>chaque minute"]
+    Block["Un blocage de la liste<br/>de blocage"] --> Pass["Le passage de OneUptime,<br/>quand un blocage change"]
     Pass --> Rules["Règles personnalisées<br/>de OneUptime dans la<br/>stratégie WAF"]
     Rules --> Requests["Les requêtes de l'adresse<br/>sont bloquées"]
     Pass -->|relit la stratégie| Enforced["Appliqué sur :<br/>Azure WAF (prod-waf)"]
 ```
 
-OneUptime tient ses propres règles personnalisées dans chaque stratégie WAF que vous choisissez, et y place les adresses que la liste de blocage bloque. Chaque minute, il écrit une fois la stratégie avec ce que contient la liste de blocage, puis la relit. Sur la page **Liste de blocage**, la colonne **Appliqué sur** d'un blocage ne nomme Azure WAF (prod-waf) qu'une fois que la stratégie contient le blocage et qu'Azure l'a appliqué ; jusque-là, le blocage n'est pas appliqué.
+OneUptime tient ses propres règles personnalisées dans chaque stratégie WAF que vous choisissez, et y place les adresses que la liste de blocage bloque. Dans la minute qui suit la création, la levée ou la modification d'un blocage, OneUptime écrit une fois la stratégie avec ce que contient la liste de blocage, puis la relit. Il relit en outre la stratégie toutes les quelques minutes, si bien qu'un blocage qui en est retiré dans Azure y est remis. Sur la page **Liste de blocage**, la colonne **Appliqué sur** d'un blocage ne nomme Azure WAF (prod-waf) qu'une fois que la stratégie contient le blocage et qu'Azure l'a appliqué ; jusque-là, le blocage n'est pas appliqué.
 
 ## Avant de commencer
 

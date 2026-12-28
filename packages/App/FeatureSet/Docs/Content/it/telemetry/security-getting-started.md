@@ -22,7 +22,7 @@ Apri **Prodotti → Eventi di sicurezza**. In **Panoramica**, fai clic su **Atti
 
 ### Inviare un attacco di prova
 
-Fai clic su **Invia un attacco di prova**. Una dozzina di accessi falliti da un indirizzo di documentazione attraversa l'elaborazione reale: vengono memorizzati, la regola di forza bruta li rileva e si apre un caso. Nessuno viene allertato e nessun SIEM li riceve.
+Fai clic su **Invia un attacco di prova**. Una dozzina di accessi falliti da un indirizzo di documentazione attraversa l'elaborazione reale: vengono memorizzati, la regola di forza bruta li rileva e si apre un caso. Nessuno viene allertato e nessun SIEM li riceve. Questi eventi appartengono solo alla prova: le altre regole, i feed di threat intelligence e i monitor non li contano, e **Esegui su eventi passati** li lascia fuori.
 
 ### Aprire il caso
 
@@ -72,7 +72,7 @@ La scheda **I tuoi log**, in cima a **Connessioni**, non richiede installazioni.
 | Fortinet FortiGate | Rilevamenti IPS e antivirus, traffico negato, accessi VPN e degli amministratori e modifiche di configurazione dal syslog di FortiGate |
 | Cisco ASA | Connessioni negate, rilevamenti delle minacce e dell'IPS, accessi VPN e degli amministratori e comandi da Cisco ASA e Firepower Threat Defense |
 | Log di audit di Kubernetes | Modifiche al cluster, shell aperte nei pod, secret letti e richieste rifiutate |
-| Attacchi web | Richieste nel log di accesso di un server web che tentano SQL injection, path traversal o Log4Shell, richieste di file sensibili come `/.env` o `/.git/config` che il tuo sito ha rifiutato o non ha, e un file con segreti che il tuo sito ha servito |
+| Attacchi web | Richieste nel log di accesso di un server web o di HAProxy che tentano SQL injection, path traversal o Log4Shell, richieste di file sensibili come `/.env` o `/.git/config` che il tuo sito ha rifiutato o non ha, e un file con segreti che il tuo sito ha servito |
 
 I tuoi log restano come sono. Solo le righe che contano per la sicurezza diventano eventi: mai ogni pagina servita da un server web, né ogni lettura di un'API.
 

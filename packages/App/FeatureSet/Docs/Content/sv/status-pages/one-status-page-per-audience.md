@@ -86,7 +86,7 @@ Väljaren listar bara de statussidor som personen kan läsa, och incidentrollern
 
 ### Bestäm vad varje meddelande säger
 
-Under **Incidenter → Inställningar → Anpassade fält** definierar du de anpassade incidentfält som ditt team svarar på varje gång, till exempel `Impact` (en listruta), `Expected Resolution` (ett datum och en tid) och `Acknowledgement` (ett ja/nej-reglage). Dra dem i den **Ordning** du vill att de ska efterfrågas och listas i, och slå på **Visa vid skapande** så att formuläret för att deklarera frågar efter dem, **Obligatoriskt vid skapande** där ett svar är ett måste, och **Ta med i aviseringar till prenumeranter** för dem som alla målgrupper får läsa. De finns då med i varje sidas standardmeddelande via e-post. Se [Anpassade fält](/docs/incidents/settings#anpassade-fält).
+Under **Incidenter → Inställningar → Fält och arbetsflöde → Anpassade fält** definierar du de anpassade incidentfält som ditt team svarar på varje gång, till exempel `Impact` (en listruta), `Expected Resolution` (ett datum och en tid) och `Acknowledgement` (ett ja/nej-reglage). Dra dem i den **Ordning** du vill att de ska efterfrågas och listas i, och slå på **Visa vid skapande** så att formuläret för att deklarera frågar efter dem, **Obligatoriskt vid skapande** där ett svar är ett måste, och **Ta med i aviseringar till prenumeranter** för dem som alla målgrupper får läsa. De finns då med i varje sidas standardmeddelande via e-post. Se [Anpassade fält](/docs/incidents/settings#anpassade-fält).
 
 ### Ge varje sidas e-post ett eget varumärke (valfritt)
 
@@ -115,7 +115,7 @@ Formuläret varnar dig:
 
 Steget **Detaljer**, direkt efter **Berörda resurser**, frågar efter de anpassade incidentfält som är markerade med **Visa vid skapande** (se [Deklarera en incident](/docs/incidents/declaring-incidents)). Dess svar går till varje sida som incidenten når: värden i anpassade fält tillhör incidenten, inte en statussida.
 
-**Skapa från mall** fyller i fältet från mallen. En malls sidor anges i dess steg **Berörda resurser** när du skapar den, och efteråt på dess kort **Statussideomfång** (**Incidenter → Inställningar → Incidentmallar**). Som med mallens andra fält vinner en lista som du anger själv. En malls sidor fylls i även för den som hanterar incidenter och inte kan läsa statussidor: den som satte upp mallen valde dem åt alla som deklarerar utifrån den.
+**Skapa från mall** fyller i fältet från mallen. En malls sidor anges i dess steg **Berörda resurser** när du skapar den, och efteråt på dess kort **Statussideomfång** (**Incidenter → Inställningar → Mallar och anteckningar → Incidentmallar**). Som med mallens andra fält vinner en lista som du anger själv. En malls sidor fylls i även för den som hanterar incidenter och inte kan läsa statussidor: den som satte upp mallen valde dem åt alla som deklarerar utifrån den.
 
 ### Vem som kommer att aviseras
 
@@ -188,13 +188,13 @@ Kryssrutan visas bara när en bock skulle skicka något: minst en sida du lägge
 
 En sida som läggs till senare får veta vad som händer härnäst: senare offentliga anteckningar, tillståndsändringar och efteranalysen. Den får inte de anteckningar och tillståndsändringar som skickades innan den lades till. Om den behöver komma ikapp publicerar du en offentlig anteckning.
 
-Samma registrering gör att **Försök igen** på en misslyckad avisering om "skapad" fortsätter där den stoppades: sidor som redan har aviserats hoppas över. En sida räknas som aviserad först när alla dess prenumeranter har fått meddelandet; en sida där ett meddelande misslyckades, eller där utskicket stoppades halvvägs, får det igen i sin helhet. Registreringen skrivs allteftersom varje sida blir klar, så det gäller även för ett utskick som avbröts. Den hålls per sida, inte per prenumerant: prenumeranterna på en sida där utskicket stoppades halvvägs och som redan hade fått meddelandet får det en gång till.
+**Försök igen** på en misslyckad avisering om "skapad" fortsätter där den stannade: sidorna som redan har aviserats hoppas över, och på de andra får bara de prenumeranter den som meddelandet inte har skickats till än. En sida räknas som aviserad när alla dess prenumeranter har fått meddelandet.
 
 För att i stället börja om, till exempel efter att ha rättat en mall eller en SMTP-inställning, kryssar du i **Skicka det igen till alla statussidor, även sidorna som redan har nåtts** i bekräftelsen av **Försök igen**: knappen blir **Skicka igen till alla sidor**, registreringen töms, och varje sida som incidenten når nu får den igen. Efter en avisering som gick ut i sin helhet erbjuder **Prenumerantaviseringsstatus** på incidentens **Översikt** **Skicka igen**, som gör samma sak. Båda bekräftelserna listar de sidor den skulle nå nu, eller säger att den inte skulle nå någon; den vanliga bekräftelsen av **Försök igen** listar sidorna som redan har nåtts som inte skickade igen, eftersom den hoppar över dem. Ingen av dem erbjuds för en avisering som hoppades över, eller som fortfarande står i kö eller håller på att skickas, och inte heller till någon som inte får redigera incidenten.
 
 Via API:et skickar du `"miscDataProps": {"notifyAddedStatusPagesOfIncidentCreated": true}` med uppdateringen som ändrar `statusPages`. Att själv sätta tillbaka `subscriberNotificationStatusOnIncidentCreated` till `Pending` skickar fortfarande aviseringen om "skapad" igen till varje sida som incidenten når, som den alltid har gjort: registreringen töms samtidigt. Efter ett fel fortsätter den i stället där det misslyckade utskicket stoppades. För att även skicka den till varje sida efter ett fel lägger du till `"miscDataProps": {"resendIncidentCreatedToAllStatusPages": true}` i den uppdateringen. Den begäran avvisas för en avisering som hoppades över, eller som står i kö eller håller på att skickas.
 
-Att skriva `shouldStatusPageSubscribersBeNotifiedOnIncidentCreated` är inte ett av de här fallen. Den väljs när incidenten deklareras, och ingen projektroll kan ändra den via API:et efteråt. Ett arbetsflöde, som skriver som systemet, och en instans huvudadministratör kan det, men det sparar bara det nya värdet. Att skriva tillbaka den oförändrad, som ett arbetsflöde som kopierar hela incidenten gör, skickar ingenting igen, och att slå på den senare skickar inte aviseringen om "skapad" som incidenten deklarerades utan. Avslagen innan den aviseringen har skickats hoppas den över.
+Att skriva `shouldStatusPageSubscribersBeNotifiedOnIncidentCreated` är inte ett av de här fallen. Den väljs när incidenten deklareras, och ingen projektroll kan ändra den via API:et efteråt. Det kan inte heller ett steg i ett arbetsflöde: det agerar som Projektadministratör eller så som dess **Kör som** säger. Ett steg som skriver fältet avvisas, även ett som kopierar hela incidenten och skriver tillbaka det oförändrat. En instans huvudadministratör kan det, men det sparar bara det nya värdet: att slå på den senare skickar inte aviseringen om "skapad" som incidenten deklarerades utan. Avslagen innan den aviseringen har skickats hoppas den över.
 
 ### Ta bort statussidor
 
@@ -214,7 +214,7 @@ För en incident som är begränsad till vissa statussidor får en e-postadress 
 
 Meddelanden via webhook, Slack och Microsoft Teams slås aldrig ihop. Deras payloads anger statussidan de gäller, och en integration som lyssnar per sida måste se varje sida.
 
-Det gäller bara inom ett utskick. Någon som prenumererar på `Site 03` och `Site 05` och som fick e-postmeddelandet om "skapad" via `Site 03` får det igen när `Site 05` läggs till senare. En incident som inte är begränsad till någon sida skickar ett meddelande per prenumeration, som den alltid har gjort.
+Det gäller bara för ett utskick och dess nya försök. Någon som prenumererar på `Site 03` och `Site 05` och som fick e-postmeddelandet om "skapad" via `Site 03` får det igen när `Site 05` läggs till senare. En incident som inte är begränsad till någon sida skickar ett meddelande per prenumeration, som den alltid har gjort.
 
 ## Vad varje meddelande innehåller
 
@@ -244,7 +244,7 @@ En monitor har en enda status, och varje statussida som listar monitorn visar de
 
 - **Incidentflödet.** Posten om "skapad" för en begränsad incident listar sidorna den är begränsad till. Varje ändring av listan lägger till en post som listar sidorna som lagts till och tagits bort, och om de tillagda sidorna kommer att få aviseringen om "skapad".
 - **Varje prenumerantavisering.** Posten **Prenumerantavisering skickad** i incidentflödet listar under **Visa detaljer** varje sida som utskicket gick till: hur många meddelanden som skickades och hur många som misslyckades i varje kanal, och ämnet som dess e-postmeddelande skickades med. Den listar också sidorna som utskicket hoppade över och varför (redan aviserade, eller visar inte incidenter), sidorna som omfånget utelämnade, och om e-post och SMS skickades en gång per adress. När utskicket lade in värden från anpassade fält i ett meddelande avslutas listan med dem, under **Custom fields sent**.
-- **Aviseringens status.** Varje aviserings statusmeddelande säger, för varje sida, hur många meddelanden som skickades och hur många som misslyckades i varje kanal, och efter ett fel vad **Försök igen** kommer att göra. Ett utskick som avbröts halvvägs, för att dess server startade om eller slutade svara, markeras som misslyckat med ett meddelande som börjar med `Interrupted:`, i stället för att bli kvar som pågående. Se [Kontrollera vad som skickades](/docs/status-pages/subscribers#kontrollera-vad-som-skickades).
+- **Aviseringens status.** Varje aviserings statusmeddelande säger, för varje sida, hur många meddelanden som skickades och hur många som misslyckades i varje kanal, och efter ett fel vad **Försök igen** kommer att göra. Ett utskick vars server startar om eller slutar svara halvvägs fortsätter av sig självt med de prenumeranter som inte har fått det än. Se [Kontrollera vad som skickades](/docs/status-pages/subscribers#kontrollera-vad-som-skickades).
 - **Aviseringsloggar** på varje statussida visar varje meddelande som den sidan har skickat.
 
 Se [Incidentanteckningar, ägare och flöde](/docs/incidents/notes-owners-and-feed) för själva flödet.

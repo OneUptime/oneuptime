@@ -91,6 +91,7 @@ Hoe deze sleutels worden gelezen:
 
 - **Elke sleutel wordt ook gelezen met het voorvoegsel `resource.`.** OTLP-ingestie slaat resource-attributen op onder dat voorvoegsel, dus `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` komt binnen als `resource.team.id`. De sleutels zonder voorvoegsel worden eerst geprobeerd, zodat een waarde op de span wint van een waarde op het hele proces.
 - **Het tabblad Gebruik toont het e-mailadres van een persoon als de aanroep er een heeft, en anders het id.** Rijen met hetzelfde e-mailadres worden bij elkaar opgeteld, zodat één engineer op twee machines één rij is.
+- **Een aanroep die niemand noemt, telt bij de persoon die de gebruiksmetrics van zijn sessie noemen.** Gemini CLI zet `user.email` op zijn metrics en niet op zijn aanroepen, en het id van de sessie op allebei. Kan je rol wel traces maar geen metrics lezen, dan telt het tabblad Gebruik zulke aanroepen onder **Niet toegewezen**.
 - **Een persoon of team dat een opschoonregel verborg, krijgt nooit kosten toegerekend.** Een aanroep waarvan een regel het e-mailadres verborg, wordt onder zijn id getoond als de regel het id heel liet. Anders telt het tabblad Gebruik hem in één rij met kosten die een opschoonregel verborg, of de regel het nu redigeerde, maskeerde of hashte.
 - **Identiteit wordt alleen uit AI-aanroepen gelezen.** `user.id`, `user.email` en `team.id` zijn algemene sleutels die ook browser- en backendspans dragen; alleen spans die al als AI-aanroep zijn herkend, krijgen de kolommen.
 - **Logrecords worden niet gelezen voor identiteit.** Dat doet ertoe voor Codex, dat `user.email` alleen in zijn logs zet.
@@ -185,14 +186,13 @@ Prompts en antwoorden zijn de riskantste gegevens in deze pijplijn: ze bevatten 
 | GitHub Copilot | Uit: `captureContent`, dat beheerde instellingen kunnen vergrendelen met `lockCaptureContent` |
 | LiteLLM | Aan met de standaard `otel`-callback (zet het uit met `turn_off_message_logging`); uit in de OpenTelemetry v2-modus |
 
-Codex stuurt zijn metrieken ook standaard naar OpenAI: zie [OpenAI Codex](/docs/telemetry/openai-codex). Waar je bewust inhoud vastlegt, gelden de **Scrub-regels** en **Drop-filters** van de traces er net zo voor als voor alle andere telemetrie.
+Codex stuurt zijn metrieken ook standaard naar OpenAI: zie [OpenAI Codex](/docs/telemetry/openai-codex). Waar je bewust inhoud vastlegt, maskeer je die of laat je die vallen voordat die wordt opgeslagen, met de regels van de plek waar die binnenkomt. Claude Code, Cursor, Codex en Gemini CLI sturen die in log-events, dus gelden de **Scrub-regels** en **Drop-filters** van de logs, onder **Logboeken → Instellingen**. Voor wat een tool of gateway op spans zet, gelden die van de traces, onder **Traces → Instellingen**. Een regel op het ene raakt het andere niet: zie [Gevoelige gegevens opschonen](/docs/telemetry/drop-filters-and-scrub-rules#gevoelige-gegevens-opschonen).
 
 ## Wat OneUptime nog niet doet
 
 - **Geen beheerkoppelingen met codeertools, behalve die van Cursor.** OneUptime leest de accounts bij OpenAI, Anthropic, Azure, Bedrock en Vertex AI achter de tools, en de Admin API van een Cursor-team ([Accounts bij AI-providers](/docs/telemetry/ai-provider-accounts)), maar niet de Copilot-facturatie van GitHub of de API's van Windsurf of JetBrains.
 - **Kosten zijn een schatting, tenzij een tool ze meldt.** Gemelde kosten worden gebruikt zoals ze zijn; anders prijst OneUptime tokens tegen lijstprijzen. De `cursor.cost.usage` van Cursor is zelf een schatting.
 - **Identiteit op logrecords wordt niet gelezen.** De `user.email` van Codex, die het alleen in logs stuurt, wordt niet aan de uitgaven gekoppeld.
-- **De `cursor.user.email` van Cursor wordt nog niet gelezen**, dus gebruikers van Cursor verschijnen als hun gehele getal `cursor.user.id`.
 - **Codex-spans noemen geen model**, dus OneUptime kan ze niet prijzen: Codex toont tokens per persoon, en zijn kosten alleen in de totalen.
 - **Tools veranderen snel.** Als deze pagina zegt dat een tool geen export heeft, controleer dan de actuele documentatie voordat je rond een gateway bouwt.
 

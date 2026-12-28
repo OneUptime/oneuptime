@@ -1,11 +1,11 @@
 # Microsoft Entra ID
 
-[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) のサインイン、ディレクトリの変更、リスク検出を、OneUptime のセキュリティイベントにインポートします。必要なら、アプリがバックグラウンドで行うサインインや、[Microsoft 365 監査ログ](https://learn.microsoft.com/en-us/purview/audit-log-activities) にある Exchange、SharePoint、OneDrive、Teams のアクティビティもインポートできます。そこではログ、トレース、メトリクスと並べて検索し、他のあらゆるソースと相関付け、重要なものについてオンコールを呼び出せます。OneUptime は作成したアプリの登録で読み取り、テナントでは何も変更しません。
+[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) のサインイン、ディレクトリの変更、リスク検出を、OneUptime のセキュリティイベントにインポートします。必要なら、アプリがバックグラウンドで行うサインインや、[Microsoft 365 監査ログ](https://learn.microsoft.com/en-us/purview/audit-log-activities) にある Exchange、SharePoint、OneDrive、Teams のアクティビティもインポートできます。そこではログ、トレース、メトリクスと並べて検索し、他のあらゆるソースと相関付け、重要なものについてオンコールを呼び出せます。OneUptime は作成したアプリの登録で読み取り、[プレイブック](/docs/telemetry/security-cases#封じ込め)によるユーザーの停止とサインアウトを許可しない限り、テナントでは何も変更しません。
 
 :::cards
 - [接続を設定する](#接続を設定する): アプリの登録、そのアクセス許可、接続のフォーム。
 - [インポートされる内容](#インポートされる内容): どのレコードが対象で、各レコードがどのようにセキュリティイベントになるか。
-- [ポーリングの仕組み](#ポーリングの仕組み): 各ポーリングが読み取る時間枠と、それが前回と 30 分重なる理由。
+- [ポーリングの仕組み](#ポーリングの仕組み): 各ポーリングが読み取る時間枠と、それが前回と 10 分重なる理由。
 - [トラブルシューティング](#トラブルシューティング): 各エラーの意味と変更すべき点。
 :::
 
@@ -92,7 +92,7 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 | `New-InboxRule` や `Set-Mailbox` などの Exchange コマンドレット、Outlook で作成された受信トレイのルール、他人として送信されたメール | API Activity (`6003`) | メールを転送する場合は Medium で、`microsoft365.forwardsMail` が `true` になります |
 | `Add-MailboxPermission` などで付与されたメールボックスのアクセス許可 | User Access Management (`3005`) | Low |
 | SharePoint または OneDrive で共有されたファイル | File Hosting Activity (`6006`) | ゲストや誰でも開けるリンクとの共有は Low で、`microsoft365.sharedOutside` が `true` になります |
-| 追加または削除されたサイト コレクションの管理者 | User Access Management (`3005`) | Low |
+| 追加または削除されたサイト コレクションの管理者 | User Access Management (`3005`) | 追加は Low、削除は Informational |
 | Microsoft Defender for Office 365 が見つけたマルウェアやフィッシングのメール | Detection Finding (`2004`) | マルウェアは High、フィッシングは Medium |
 | Microsoft 365 が発生させたアラート | Detection Finding (`2004`) | アラート自身の重大度 |
 | チームに追加されたアプリ、ボット、コネクタ | Application Lifecycle (`6002`) | Low |
@@ -105,7 +105,7 @@ Exchange 自身のシステムアカウントで実行される内部処理は�
 
 - **レコードは Entra ID が記録した時刻で読み取られます**。変更は `activityDateTime`、サインインは `createdDateTime`、リスク検出は `detectedDateTime` です。
 - **最初のポーリングは 24 時間前までさかのぼります**。そのため、新しい接続にはすぐに最近のレコードが表示されます。
-- **以降の各ポーリングは、保存されたカーソルの 30 分前から始まります。** Microsoft によると、どちらのログも数分遅れて届きます。重なりによって遅れたレコードは次のポーリングで読まれ、重複はプロジェクト内でレコード ID によって除外されます。
+- **以降の各ポーリングは、保存されたカーソルの 10 分前から始まります。** Microsoft によると、どちらのログも数分遅れて届きます。重なりによって遅れたレコードは次のポーリングで読まれ、重複はプロジェクト内でレコード ID によって除外されます。1 時間に 1 回、ポーリングの一つがカーソル前の 3 時間も読み直し、その **Read late records** チェックが見つかった内容を示すため、Microsoft が最大 2 時間遅れて読み取れるようにしたレコードはおよそ 1 時間以内に読まれます。
 - **1 回のポーリングで読むのは、カーソルから最大 24 時間先までです。** カーソルが遅れた接続は、24 時間の時間枠を続けて読んで追いつきます。
 - **Microsoft Entra ID P1 も P2 もないテナント** はディレクトリの変更をインポートし、各実行の **Read sign-ins** チェックが、サインインを読み取れなかったことを警告します。
 - **失敗した実行は何も変えません。** ネットワークエラーや Graph のエラーステータスの後は、カーソルと時間枠の長さはそのままで、次のポーリングが同じ時間枠を読み直します。唯一の例外はタイムアウトしたリクエストです。カーソルはそのままですが、次の時間枠は半分の長さになります。時間内に応答できないほど重い時間枠は、何度試してもタイムアウトするからです。

@@ -16,7 +16,7 @@ flowchart TB
 
 ## Before you begin
 
-- **An account.** On OneUptime Cloud, sign up at [oneuptime.com](https://oneuptime.com/accounts/register) and open the link in the email it sends you. On your own installation, open it in your browser and sign up: the first account becomes the master admin. To install one, see [Docker Compose](/docs/installation/docker-compose).
+- **An account.** On OneUptime Cloud, sign up at [oneuptime.com](https://oneuptime.com/accounts/register) and open the link in the email it sends you. On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. To install one, see [Docker Compose](/docs/installation/docker-compose).
 - **A website to watch.** Any address that answers over HTTP or HTTPS, such as your company's home page.
 
 ## Create a project

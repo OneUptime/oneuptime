@@ -6,7 +6,6 @@ import Link from "Common/UI/Components/Link/Link";
 import ProviderLogoImage from "Common/UI/Components/ProviderLogo/ProviderLogoImage";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import { connectorDocsUrl } from "./SecurityEventConnectionDiagnosticsUtil";
-import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -36,17 +35,12 @@ export interface ComponentProps {
  * is a separate link raised above that overlay, so the two actions are
  * siblings, never one control inside the other.
  *
- * Below lg the tile is a row: the product's logo, name over "category ·
- * Setup guide", and the plus at the end. At lg the grid has four columns,
- * too narrow for "Splunk Enterprise Security" beside a logo, so the tile
- * stands upright (logo and plus on top, the name under them at the tile's
- * full width) and every name stays on one line. The same three children are
- * placed on a grid in both, so nothing is duplicated or reordered for
- * either. Upright, the tile's rows keep their own heights at its top
- * (content-start): a row of tiles is as tall as its tallest, and a tile
- * whose name takes one line would otherwise share the spare height between
- * its rows - its name lower than its neighbours', its plus no longer level
- * with its logo.
+ * The card keeps one calm vertical rhythm at every width: logo and optional
+ * plus on top, full-width product title and category beneath so long names
+ * stay on one line and never collide with the setup guide, a concise
+ * translated description of what it imports, and a bottom-aligned footer
+ * with how alerts arrive (scheduled polling vs pushed alerts) and the setup
+ * guide link.
  *
  * Colour classes are literal and limited to ones Theme.css re-colours for
  * dark mode. Every hover colour on an icon sits on the icon alone, with the
@@ -65,21 +59,40 @@ const SecurityEventProviderTile: FunctionComponent<ComponentProps> = (
       data-testid={`${props.idPrefix}-provider-${definition.provider}`}
       className={
         props.canConnect
-          ? "group relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-lg border border-gray-200 bg-white p-3 transition-colors duration-150 ease-out hover:border-indigo-300 lg:grid-cols-[auto_minmax(0,1fr)] lg:content-start lg:items-start lg:gap-y-3 lg:p-3.5"
-          : "relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 rounded-lg border border-gray-200 bg-white p-3 lg:content-start lg:items-start lg:gap-y-3 lg:p-3.5"
+          ? "group relative flex min-w-0 flex-col rounded-xl border border-gray-200 bg-white p-4 transition-colors duration-150 ease-out hover:border-indigo-300"
+          : "relative flex min-w-0 flex-col rounded-xl border border-gray-200 bg-white p-4"
       }
     >
-      {/* The name is the button's words, so the logo is not read out. */}
-      <ProviderLogoImage logo={definition.logo} size={36} isDecorative={true} />
+      <div className="flex items-center justify-between gap-3">
+        {/* The name is the button's words, so the logo is not read out. */}
+        <ProviderLogoImage
+          logo={definition.logo}
+          size={36}
+          isDecorative={true}
+        />
 
-      <div className="min-w-0 lg:col-span-2 lg:row-start-2">
+        {props.canConnect && (
+          <div
+            aria-hidden="true"
+            data-provider-plus="true"
+            className="shrink-0 text-gray-400"
+          >
+            <Icon
+              icon={IconProp.Add}
+              className="h-4 w-4 group-hover:text-indigo-600"
+            />
+          </div>
+        )}
+      </div>
+
+      <div className="mt-3 min-w-0">
         {props.canConnect ? (
           <button
             type="button"
             data-provider-tile={definition.provider}
             aria-describedby={categoryId}
             onClick={props.onConnect}
-            className="block max-w-full text-left text-sm font-semibold text-gray-900 after:absolute after:inset-0 after:rounded-lg after:content-[''] focus:outline-none focus-visible:after:ring-2 focus-visible:after:ring-indigo-500"
+            className="block max-w-full text-left text-sm font-semibold leading-5 text-gray-900 after:absolute after:inset-0 after:rounded-xl after:content-[''] focus:outline-none focus-visible:after:ring-2 focus-visible:after:ring-indigo-500"
           >
             {/*
              * What a screen reader reads is one sentence, the product where
@@ -95,48 +108,59 @@ const SecurityEventProviderTile: FunctionComponent<ComponentProps> = (
             <span aria-hidden="true">{definition.title}</span>
           </button>
         ) : (
-          <p className="text-sm font-semibold text-gray-900">
+          <p className="text-sm font-semibold leading-5 text-gray-900">
             {definition.title}
           </p>
         )}
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-1 text-xs leading-5 text-gray-500">
-          <span id={categoryId}>{translateString(definition.category)}</span>
-          {/* A dot, not a slash: "EDR / XDR" already has one. */}
-          <span aria-hidden="true">
-            <InlineSeparator markOnly />
-          </span>
-          <Link
-            to={connectorDocsUrl(definition)}
-            openInNewTab={true}
-            className="relative z-10 inline-flex items-center gap-1 rounded font-medium hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-          >
-            {/* As the button: one sentence read, the label alone shown. */}
-            <span className="sr-only">
-              {translateTemplate(PROVIDER_SETUP_GUIDE, {
-                provider: definition.title,
-              })}
-            </span>
-            <span aria-hidden="true">{translateString("Setup guide")}</span>
-            <Icon icon={IconProp.ExternalLink} className="h-3 w-3" />
-            <span className="sr-only">
-              {" "}
-              {translateString("(opens in a new tab)")}
-            </span>
-          </Link>
-        </div>
+
+        <span
+          id={categoryId}
+          className="mt-0.5 block text-xs leading-5 text-gray-500"
+        >
+          {translateString(definition.category)}
+        </span>
       </div>
 
-      {props.canConnect && (
-        <div
-          aria-hidden="true"
-          className="text-gray-400 lg:col-start-2 lg:row-start-1 lg:self-center lg:justify-self-end"
-        >
+      <p className="mb-3 mt-2.5 text-xs leading-5 text-gray-600">
+        {translateString(definition.description)}
+      </p>
+
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3 text-xs leading-5 text-gray-500">
+        <span className="inline-flex items-center gap-1.5">
           <Icon
-            icon={IconProp.Add}
-            className="h-4 w-4 group-hover:text-indigo-600"
+            icon={
+              definition.alertsArePushed
+                ? IconProp.PaperAirplane
+                : IconProp.Clock
+            }
+            className="h-3.5 w-3.5 shrink-0 text-gray-400"
           />
-        </div>
-      )}
+          <span>
+            {translateString(
+              definition.alertsArePushed ? "Sends alerts" : "Scheduled polling",
+            )}
+          </span>
+        </span>
+
+        <Link
+          to={connectorDocsUrl(definition)}
+          openInNewTab={true}
+          className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded font-medium hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        >
+          {/* As the button: one sentence read, the label alone shown. */}
+          <span className="sr-only">
+            {translateTemplate(PROVIDER_SETUP_GUIDE, {
+              provider: definition.title,
+            })}
+          </span>
+          <span aria-hidden="true">{translateString("Setup guide")}</span>
+          <Icon icon={IconProp.ExternalLink} className="h-3 w-3" />
+          <span className="sr-only">
+            {" "}
+            {translateString("(opens in a new tab)")}
+          </span>
+        </Link>
+      </div>
     </li>
   );
 };

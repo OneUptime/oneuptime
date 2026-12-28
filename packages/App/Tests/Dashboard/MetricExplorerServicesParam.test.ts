@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import Service from "Common/Models/DatabaseModels/Service";
 import Dictionary from "Common/Types/Dictionary";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import ObjectID from "Common/Types/ObjectID";
@@ -39,13 +40,22 @@ import {
 } from "../../../Common/Utils/Telemetry/CrossSignalScope";
 import { resolveServiceNamesByIds } from "../../FeatureSet/Dashboard/src/Utils/MetricsCrossSignalPivot";
 
-const getListMock: jest.Mock = ModelAPI.getList as unknown as jest.Mock;
+const getListMock: jest.MockedFunction<typeof ModelAPI.getList> = jest.mocked(
+  ModelAPI.getList,
+);
 const getCurrentProjectIdMock: jest.Mock =
   ProjectUtil.getCurrentProjectId as unknown as jest.Mock;
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "8d1b6b0e-0000-4000-8000-0000000000ff",
 );
+
+function serviceNamed(name: string, id: string): Service {
+  const service: Service = new Service();
+  service.name = name;
+  service.id = new ObjectID(id);
+  return service;
+}
 
 beforeEach(() => {
   getListMock.mockReset();
@@ -149,15 +159,12 @@ describe("resolveServiceNamesByIds", () => {
   test("resolves ids to names through one list call and caches the hit", async () => {
     getListMock.mockResolvedValue({
       data: [
-        {
-          name: "checkout",
-          id: new ObjectID("11111111-aaaa-4aaa-8aaa-111111111111"),
-        },
-        {
-          name: "payments",
-          id: new ObjectID("22222222-bbbb-4bbb-8bbb-222222222222"),
-        },
+        serviceNamed("checkout", "11111111-aaaa-4aaa-8aaa-111111111111"),
+        serviceNamed("payments", "22222222-bbbb-4bbb-8bbb-222222222222"),
       ],
+      count: 2,
+      skip: 0,
+      limit: 2,
     });
 
     const ids: Array<string> = [

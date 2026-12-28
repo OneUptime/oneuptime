@@ -223,18 +223,20 @@ Adicione um filtro por campo que queira verificar; cada um pode ter sua própria
 
 | Nome | O que é |
 | --- | --- |
-| `axios` | Um cliente HTTP baseado em promises: chame `axios(...)`, ou `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` e `create`. O tamanho de requisições e respostas é limitado (10 MB cada), redirecionamentos não são seguidos e o proxy de uma sonda não é usado. |
-| `crypto` | `createHash` e `createHmac` (chame `update()` uma vez e depois `digest()`), `randomBytes`, `randomInt` e `randomUUID`. Não é o módulo `crypto` do Node.js: não há cifras nem assinaturas. |
+| `axios` | Um cliente HTTP baseado em promises: chame `axios(...)`, ou `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` e `create`. Todas as requisições de uma execução juntas são limitadas a 10 MB, e todas as respostas também, redirecionamentos não são seguidos e o proxy de uma sonda não é usado. |
+| `crypto` | `createHash` e `createHmac` (chame `update()` com cada parte e depois `digest()`), `randomBytes`, `randomInt` e `randomUUID`. Não é o módulo `crypto` do Node.js: não há cifras nem assinaturas. |
 | `http`, `https` | Apenas a classe `Agent` deles, para passar ao `axios`: por exemplo, `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Não há `request` nem `get`. |
 | `console.log` | Registra dados para depuração. Só existe `console.log`; `console.error` e os outros não existem. |
 | `oneuptime.captureMetric` | Captura uma métrica personalizada. Veja [Métricas personalizadas](#métricas-personalizadas). |
 | `oneuptime.getTotpCode` | Gera o código atual de um segredo de código de uso único: `await oneuptime.getTotpCode("NAME")`. Veja [Usar segredos do monitor](#usar-segredos-do-monitor). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Esperar dentro do script. Uma espera nunca passa do tempo limite do script. |
 
+A linguagem em si é completa: tudo o que o JavaScript atual tem, e `Intl` com todos os idiomas e fusos horários. Ficaram de fora de propósito `Temporal`, `WebAssembly`, `Atomics` e os módulos (`import`). `Intl.Segmenter` divide em palavras os textos em chinês, japonês, tailandês, lao, khmer e birmanês com um dicionário próprio, então uma palavra rara pode ser dividida em um ponto diferente do de um navegador.
+
 ## Pontos a considerar
 
 - **Tempo limite.** Um script que roda por mais de 60 segundos é interrompido e a verificação falha com "Script execution timed out". Em uma sonda auto-hospedada, `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` muda o limite.
-- **Memória.** Cada execução tem seu próprio sandbox, com limite de memória de 128 MB.
+- **Memória.** Cada execução tem seu próprio sandbox, com limite de memória de 128 MB. Uma execução que precisa de mais de 2 MB pega o restante do que a sonda tem para todos os scripts, 512 MB. Quando outras execuções a estão usando, ela espera até que terminem, e a espera não conta para o tempo limite dela.
 - **Redirecionamentos.** O `axios` não os segue, então uma URL que redireciona faz a requisição falhar. Use a URL final.
 
 ## Solução de problemas

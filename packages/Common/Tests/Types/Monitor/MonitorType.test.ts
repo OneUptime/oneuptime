@@ -21,6 +21,12 @@ describe("MonitorTypeHelper", () => {
         expect(category.monitorTypes.length).toBeGreaterThan(0);
       }
     });
+
+    test("excludes legacy Server / VM from Create Monitor categories", () => {
+      for (const category of MonitorTypeHelper.getMonitorTypeCategories()) {
+        expect(category.monitorTypes).not.toContain(MonitorType.Server);
+      }
+    });
   });
 
   describe("getAllMonitorTypeProps", () => {

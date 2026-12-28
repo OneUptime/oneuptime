@@ -37,7 +37,7 @@ Onder **Lidincidenten** haalt **Verwijderen** op een rij, of op de geselecteerde
 
 ## Eén episode per incident
 
-Een incident kan tegelijk in meerdere episodes zitten. Om elk incident in hooguit één episode te houden, zet u **Een incident kan maar in één episode zitten** aan onder **Incidenten → Instellingen → Lidmaatschap van episodes**. Voor waarschuwingen heet de schakelaar **Een waarschuwing kan maar in één episode zitten**, onder **Waarschuwingen → Instellingen → Lidmaatschap van episodes**. Beide staan uit tot u ze aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen ze wijzigen.
+Een incident kan tegelijk in meerdere episodes zitten. Om elk incident in hooguit één episode te houden, zet u **Een incident kan maar in één episode zitten** aan onder **Incidenten → Instellingen → Velden en workflow → Lidmaatschap van episodes**. Voor waarschuwingen heet de schakelaar **Een waarschuwing kan maar in één episode zitten**, onder **Waarschuwingen → Instellingen → Sjablonen en velden → Lidmaatschap van episodes**. Beide staan uit tot u ze aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen ze wijzigen.
 
 Zolang hij aanstaat, wordt een incident dat in een episode zit aan geen andere toegevoegd:
 
@@ -88,7 +88,7 @@ Voor waarschuwingen stuurt u `alertEpisodeId` en `alertIds` naar `/api/alert-epi
 
 ## Wie een incidentepisode leidt
 
-Het **Overzicht** van een incidentepisode noemt in de kop de **Incidentcommandant** ervan, wie de primaire rol van uw project heeft in de **Episoderollen** van de episode, naast de **Eigenaren** ervan. Zolang niemand die rol heeft en de episode open is, opent **Toewijzen** er direct onder een lijst van de mensen van uw project. Zolang de episode open is, draagt de naam van de commandant de rol over: wijs ernaar en eronder verschijnt **Klik om opnieuw toe te wijzen**, klik er dan op, of druk erop op Enter, en wie u kiest, neemt de rol in één stap over, op de episode en op elk incident erin. Een rol overdragen vereist toestemming om de rollen van de episode te wijzigen: de rollen **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Incidentbeheerder** en **Incidentlid**, of **Edit Incident Episode Role Member** in een aangepaste rol, wanneer hun toestemming deze episode bereikt. Voor ieder ander, en op een opgeloste episode, is de naam gewone tekst. Waarschuwingsepisodes hebben geen rollen.
+Het **Overzicht** van een incidentepisode noemt in de kop de **Incidentcommandant** ervan, wie de primaire rol van uw project heeft in de **Episoderollen** van de episode, naast de **Eigenaren** ervan. Zolang niemand die rol heeft en de episode open is, opent **Toewijzen** er direct onder een lijst van de mensen van uw project. Zolang de episode open is, draagt de naam van de commandant de rol over: wijs ernaar en eronder verschijnt **Klik om opnieuw toe te wijzen**, klik er dan op, of druk erop op Enter, en wie u kiest, neemt de rol in één stap over, op de episode en op elk incident erin. Een incident waarop iemand anders commandant is, houdt die persoon. Een rol overdragen vereist toestemming om de rollen van de episode te wijzigen: de rollen **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Incidentbeheerder** en **Incidentlid**, of **Edit Incident Episode Role Member** in een aangepaste rol, wanneer hun toestemming deze episode bereikt. Voor ieder ander, en op een opgeloste episode, is de naam gewone tekst. Waarschuwingsepisodes hebben geen rollen.
 
 ## De hoofdoorzaak vastleggen
 

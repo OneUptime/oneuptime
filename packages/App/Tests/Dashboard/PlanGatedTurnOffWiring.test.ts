@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -215,19 +216,14 @@ describe("the dashboard asks the server's rule, per value", () => {
       "if (isPlanGatedColumnDefault(getColumnMetadata(model, column), value)) { return null; }",
     );
 
-    const columnPermission: string = readSource(
-      path.join(
-        COMMON_ROOT,
-        "Server",
-        "Types",
-        "Database",
-        "Permissions",
-        "ColumnPermission.ts",
-      ),
+    const repoRoot: string = path.join(APP_ROOT, "..", "..");
+    const rustRbac: string = readRustModuleSource(
+      path.join(repoRoot, "rust", "crates", "ou-db-pg", "src", "rbac"),
     );
 
-    expect(columnPermission).toContain(
-      "isPlanGatedColumnDefault(tableColumnMetadata, (data as any)[key])",
+    expect(rustRbac).toContain("is_disable_only_update(update_data)");
+    expect(rustRbac).toContain(
+      'matches!(k.as_str(), "isEnabled" | "enable" | "isActive")',
     );
   });
 

@@ -273,41 +273,51 @@ const MONITOR_HOST_AND_SERVICE: () => AffectedResources =
 describe("on an Arabic or a Persian page", () => {
   test.each(["ar", "fa"])(
     "on a %s page each English name is a line of its own, read left to right and cut short at its own end",
-    (language: string) => {
+    async (language: string) => {
       drawRows({ language: language, rows: [MONITOR_HOST_AND_SERVICE()] });
 
-      for (const name of [ENGLISH_MONITOR, ENGLISH_HOST]) {
+      // Concrete resources come first: host on the primary line, service and monitor in +2 popover.
+      const hostLine: HTMLElement = nameLineOf(ENGLISH_HOST);
+
+      expect(hostLine).toHaveAttribute("dir", "ltr");
+      expect(hostLine).toHaveClass(...NAME_LINE_CLASSES);
+      // As wide as its words beside its icon, never aligned to its end.
+      expect(hostLine).toHaveClass(...CLAMPED_CLASSES);
+      expect(hostLine).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+      expect(hostLine).not.toHaveClass("truncate");
+
+      fireEvent.click(screen.getByTestId("affected-resources-more"));
+      await screen.findByTestId("affected-resources-popover");
+
+      for (const name of [ENGLISH_SERVICE, ENGLISH_MONITOR]) {
         const line: HTMLElement = nameLineOf(name);
 
         expect(line).toHaveAttribute("dir", "ltr");
-        expect(line).toHaveClass(...NAME_LINE_CLASSES);
-        // As wide as its words beside its icon, never aligned to its end.
-        expect(line).toHaveClass(...CLAMPED_CLASSES);
+        expect(line).toHaveClass(...NAME_LINE_CLASSES, ...CLAMPED_CLASSES);
         expect(line).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
         expect(line).not.toHaveClass("truncate");
       }
-
-      // The service's name, beside its colour: the same line.
-      const service: HTMLElement = nameLineOf(ENGLISH_SERVICE);
-
-      expect(service).toHaveAttribute("dir", "ltr");
-      expect(service).toHaveClass(...NAME_LINE_CLASSES, ...CLAMPED_CLASSES);
-      expect(service).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
-      expect(service).not.toHaveClass("truncate");
     },
   );
 
   test.each(["ar", "fa"])(
     "on a %s page the icons, the rows, the items and the cell keep the page's way",
     (language: string) => {
-      drawRows({ language: language, rows: [MONITOR_HOST_AND_SERVICE()] });
+      drawRows({
+        language: language,
+        rows: [
+          { hosts: [named(new Host(), ENGLISH_HOST)] },
+          { services: [serviceNamed(ENGLISH_SERVICE)] },
+          { monitors: [named(new Monitor(), ENGLISH_MONITOR)] },
+        ],
+      });
 
-      const cell: HTMLElement = cellOf(ENGLISH_MONITOR);
+      const cell: HTMLElement = cellOf(ENGLISH_HOST);
 
       // A column that draws more than words keeps the page's way.
       expect(cell.firstElementChild).not.toHaveAttribute("dir");
 
-      for (const name of [ENGLISH_MONITOR, ENGLISH_HOST, ENGLISH_SERVICE]) {
+      for (const name of [ENGLISH_HOST, ENGLISH_SERVICE, ENGLISH_MONITOR]) {
         const line: HTMLElement = nameLineOf(name);
         const row: HTMLElement = line.parentElement as HTMLElement;
         const iconBox: HTMLElement = row.firstElementChild as HTMLElement;
@@ -335,18 +345,18 @@ describe("on an Arabic or a Persian page", () => {
         expect(item).not.toHaveAttribute("dir");
       }
 
-      // Only the three names read their own way.
+      // Only the name reads its own way inside its cell.
       expect(
         Array.from(cell.querySelectorAll("[dir]")).map(
           (each: Element): string => {
             return each.textContent || "";
           },
         ),
-      ).toEqual([ENGLISH_MONITOR, ENGLISH_HOST, ENGLISH_SERVICE]);
+      ).toEqual([ENGLISH_HOST]);
     },
   );
 
-  test("an Arabic name on an Arabic page is drawn the page's way", () => {
+  test("an Arabic name on an Arabic page is drawn the page's way", async () => {
     drawRows({
       language: "ar",
       rows: [
@@ -357,23 +367,26 @@ describe("on an Arabic or a Persian page", () => {
       ],
     });
 
-    const monitor: HTMLElement = nameLineOf(ARABIC_MONITOR);
-
-    expect(monitor).not.toHaveAttribute("dir");
-    expect(monitor.getAttribute("class")).toBe(
-      RECORD_LINK_NAME_LINE_CLASS_NAME,
-    );
-
     const service: HTMLElement = nameLineOf(ARABIC_SERVICE);
 
     expect(service).not.toHaveAttribute("dir");
     expect(service.getAttribute("class")).toBe(
       RECORD_LINK_NAME_LINE_CLASS_NAME,
     );
-    expect(cellOf(ARABIC_MONITOR).querySelector("[dir]")).toBeNull();
+    expect(cellOf(ARABIC_SERVICE).querySelector("[dir]")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("affected-resources-more"));
+    await screen.findByTestId("affected-resources-popover");
+
+    const monitor: HTMLElement = nameLineOf(ARABIC_MONITOR);
+
+    expect(monitor).not.toHaveAttribute("dir");
+    expect(monitor.getAttribute("class")).toBe(
+      RECORD_LINK_NAME_LINE_CLASS_NAME,
+    );
   });
 
-  test("a row's English and Arabic names each read their own way, side by side in one cell", () => {
+  test("a row's English and Arabic names each read their own way, in the primary slot and popover", async () => {
     drawRows({
       language: "fa",
       rows: [
@@ -387,6 +400,10 @@ describe("on an Arabic or a Persian page", () => {
     });
 
     expect(nameLineOf(ENGLISH_MONITOR)).toHaveAttribute("dir", "ltr");
+
+    fireEvent.click(screen.getByTestId("affected-resources-more"));
+    await screen.findByTestId("affected-resources-popover");
+
     expect(nameLineOf(ARABIC_MONITOR)).not.toHaveAttribute("dir");
   });
 
@@ -397,7 +414,13 @@ describe("on an Arabic or a Persian page", () => {
    * line is handed its widths and its ellipsis here.
    */
   test("a name cut short at its own end still shows in full under the pointer", () => {
-    drawRows({ language: "fa", rows: [MONITOR_HOST_AND_SERVICE()] });
+    drawRows({
+      language: "fa",
+      rows: [
+        { monitors: [named(new Monitor(), ENGLISH_MONITOR)] },
+        { hosts: [named(new Host(), ENGLISH_HOST)] },
+      ],
+    });
 
     const line: HTMLElement = nameLineOf(ENGLISH_MONITOR);
     const item: HTMLElement = line.closest("a")!.parentElement as HTMLElement;
@@ -426,7 +449,10 @@ describe("on an Arabic or a Persian page", () => {
   });
 
   test("a service's name cut short at its own end shows in full under the pointer, as the others do", () => {
-    drawRows({ language: "fa", rows: [MONITOR_HOST_AND_SERVICE()] });
+    drawRows({
+      language: "fa",
+      rows: [{ services: [serviceNamed(ENGLISH_SERVICE)] }],
+    });
 
     const line: HTMLElement = nameLineOf(ENGLISH_SERVICE);
     const item: HTMLElement = line.closest("a")!.parentElement as HTMLElement;
@@ -450,17 +476,26 @@ describe("on an Arabic or a Persian page", () => {
 });
 
 describe("on an English page", () => {
-  test("each name is drawn with its line's classes and no dir; nothing in the cell has one", () => {
+  test("each name is drawn with its line's classes and no dir; nothing in the cell has one", async () => {
     drawRows({ language: "en", rows: [MONITOR_HOST_AND_SERVICE()] });
 
-    for (const name of [ENGLISH_MONITOR, ENGLISH_HOST, ENGLISH_SERVICE]) {
+    const hostLine: HTMLElement = nameLineOf(ENGLISH_HOST);
+
+    expect(hostLine).not.toHaveAttribute("dir");
+    expect(hostLine.getAttribute("class")).toBe(
+      RECORD_LINK_NAME_LINE_CLASS_NAME,
+    );
+    expect(cellOf(ENGLISH_HOST).querySelector("[dir]")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("affected-resources-more"));
+    await screen.findByTestId("affected-resources-popover");
+
+    for (const name of [ENGLISH_SERVICE, ENGLISH_MONITOR]) {
       const line: HTMLElement = nameLineOf(name);
 
       expect(line).not.toHaveAttribute("dir");
       expect(line.getAttribute("class")).toBe(RECORD_LINK_NAME_LINE_CLASS_NAME);
     }
-
-    expect(cellOf(ENGLISH_MONITOR).querySelector("[dir]")).toBeNull();
   });
 
   test("a Persian name reads right to left, as wide as its words", () => {
@@ -797,48 +832,49 @@ describe("every kind of resource, one to a row", () => {
 describe("on a phone's card", () => {
   test.each(["ar", "fa"])(
     "on a %s page each English name is its own line, read left to right; the card's value keeps the page's way",
-    (language: string) => {
+    async (language: string) => {
       drawRows({
         language: language,
         rows: [MONITOR_HOST_AND_SERVICE()],
         isMobile: true,
       });
 
-      for (const name of [ENGLISH_MONITOR, ENGLISH_HOST]) {
-        const line: HTMLElement = nameLineOf(name);
+      const hostLine: HTMLElement = nameLineOf(ENGLISH_HOST);
 
-        expect(line).toHaveAttribute("dir", "ltr");
-        expect(line).toHaveClass(...NAME_LINE_CLASSES, ...CLAMPED_CLASSES);
+      expect(hostLine).toHaveAttribute("dir", "ltr");
+      expect(hostLine).toHaveClass(...NAME_LINE_CLASSES, ...CLAMPED_CLASSES);
 
-        // Its item wraps it rather than cut it short.
-        const item: HTMLElement = line.closest("a")!
-          .parentElement as HTMLElement;
+      // Its item wraps it rather than cut it short.
+      const hostItem: HTMLElement = hostLine.closest("a")!
+        .parentElement as HTMLElement;
 
-        expect(item.getAttribute("class")).toBe(
-          TABLE_CARD_LIST_ITEM_CLASS_NAME,
-        );
-        expect(item).not.toHaveAttribute("dir");
-      }
-
-      expect(nameLineOf(ENGLISH_SERVICE)).toHaveAttribute("dir", "ltr");
-      expect(nameLineOf(ENGLISH_SERVICE)).toHaveClass(
-        ...NAME_LINE_CLASSES,
-        ...CLAMPED_CLASSES,
+      expect(hostItem.getAttribute("class")).toBe(
+        TABLE_CARD_LIST_ITEM_CLASS_NAME,
       );
+      expect(hostItem).not.toHaveAttribute("dir");
 
       /*
-       * The field's value draws more than words (an icon beside each
-       * name), so it keeps the card's way; its names read their own.
+       * The field's value draws more than words (an icon beside the name,
+       * plus the +N badge), so it keeps the card's way; its name reads its own.
        */
-      const value: HTMLElement = nameLineOf(ENGLISH_MONITOR).closest(
-        "dd",
-      ) as HTMLElement;
+      const value: HTMLElement = hostLine.closest("dd") as HTMLElement;
 
       expect(value).not.toHaveAttribute("dir");
       expect(value.getAttribute("class")).toBe(
         TABLE_MOBILE_FIELD_VALUE_CLASS_NAME,
       );
-      expect(within(value).getAllByRole("link")).toHaveLength(3);
+      expect(within(value).getAllByRole("link")).toHaveLength(1);
+
+      fireEvent.click(within(value).getByTestId("affected-resources-more"));
+      await screen.findByTestId("affected-resources-popover");
+
+      for (const name of [ENGLISH_SERVICE, ENGLISH_MONITOR]) {
+        expect(nameLineOf(name)).toHaveAttribute("dir", "ltr");
+        expect(nameLineOf(name)).toHaveClass(
+          ...NAME_LINE_CLASSES,
+          ...CLAMPED_CLASSES,
+        );
+      }
     },
   );
 
@@ -851,8 +887,8 @@ describe("on a phone's card", () => {
 
     // But the title's own isolate (IsolatedText's <bdi>), as always.
     expect(holder.querySelectorAll("[dir]:not(bdi)")).toHaveLength(0);
-    expect(
-      nameLineOf(ENGLISH_MONITOR).closest("dd")!.getAttribute("class"),
-    ).toBe(TABLE_MOBILE_FIELD_VALUE_CLASS_NAME);
+    expect(nameLineOf(ENGLISH_HOST).closest("dd")!.getAttribute("class")).toBe(
+      TABLE_MOBILE_FIELD_VALUE_CLASS_NAME,
+    );
   });
 });

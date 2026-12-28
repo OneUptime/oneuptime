@@ -477,6 +477,10 @@ describe("what a failure means", () => {
     );
   });
 
+  // A device can be read on a port of its own.
+  const ITS_PORT: string =
+    "its SNMP port is open from the probe to it: UDP 161, unless it has another";
+
   test("silence from a v1 or v2c device names the community string first", () => {
     const silence: SnmpWalkMessage = message(SnmpWalkFailureKind.Timeout, {
       version: SnmpVersion.V2c,
@@ -486,6 +490,7 @@ describe("what a failure means", () => {
     expect(silence.detail).toContain(
       "A wrong community string looks exactly like this",
     );
+    expect(silence.detail).toContain(ITS_PORT);
     expect(silence.isFixedInSettings).toBe(true);
   });
 
@@ -495,7 +500,7 @@ describe("what a failure means", () => {
     });
 
     expect(silence.detail).not.toContain("community");
-    expect(silence.detail).toContain("UDP port 161");
+    expect(silence.detail).toContain(ITS_PORT);
   });
 
   test("silence after the device answered is not blamed on credentials that worked", () => {

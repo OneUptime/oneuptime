@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | ウェブサイト、API、Ping、IP、ポート、SSL 証明書、NTP | チェックする URL、ホスト名、または IP アドレス。`monitor_destination_type` が必要です。 |
 | `monitor_destination_type` | string | 同上 | `URL`、`Hostname`、`IP` のいずれかで、モニタータイプが受け付けるものに合わせます。ウェブサイト、API、SSL 証明書のモニターには URL、Ping、IP、ポート、NTP のモニターにはホスト名か IP アドレスです。 |
 | `port` | number | ポート、NTP | チェックする TCP ポート (`443` など)。NTP では、タイムサーバーが応答する UDP ポートで、未設定なら `123` です。 |
+| `require_ldap_answer` | bool | ポート | ポートが接続を受け付けた後に、[LDAP の応答](/docs/monitor/port-monitor#ディレクトリサーバー) も必須にします。 |
 | `request_type` | string | ウェブサイト、API | HTTP メソッド: `GET`、`POST`、`PUT`、`DELETE`、`HEAD`、`PATCH`。未設定ならサーバーは `GET` を使います。 |
 | `request_headers` | map(string) | ウェブサイト、API | 送信するヘッダー: `{ "Accept" = "application/json" }`。 |
 | `request_body` | string | API | テキストで書いたリクエストボディ。 |
@@ -380,7 +381,7 @@ criteria = [
 | ウェブサイト / API | `Is Online`、`Response Time (in ms)`、`Response Status Code`、`Response Body`、`Response Header`、`Response Header Value`、`JavaScript Expression`、`Is Request Timeout` |
 | Ping / IP | `Is Online`、`Response Time (in ms)`、`Packet Loss (in %)`、`Jitter (in ms)`、`Is Request Timeout` |
 | ポート | `Is Online`、`Response Time (in ms)` (ダッシュボードの合計接続時間)、`Port DNS Lookup Time (in ms)`、`Port TCP Connect Time (in ms)`、`Is Request Timeout` |
-| SSL 証明書 | `Is Valid Certificate`、`Is Not A Valid Certificate`、`Is Self Signed Certificate`、`Is Expired Certificate`、`Is Revoked Certificate`、`Expires In Days`、`Expires In Hours` |
+| SSL 証明書 | `Is Valid Certificate`、`Is Not A Valid Certificate`、`Is Self Signed Certificate`、`Is Expired Certificate`、`Is Revoked Certificate`、`Supports Post-Quantum Key Exchange`、`Expires In Days`、`Expires In Hours` |
 | 受信リクエスト | `Incoming Request`、`Request Body`、`Request Header`、`Request Header Value`、`JavaScript Expression` |
 | 受信メール | `Email Received`、`Email Subject`、`Email From Address`、`Email To Address`、`Email Body` |
 | サーバー | `Is Online`、`CPU Usage (in %)`、`Memory Usage (in %)`、`Disk Usage (in %)` (`disk_path` と一緒に)、`Server Process Name` |

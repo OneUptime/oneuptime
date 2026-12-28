@@ -53,7 +53,7 @@ Fai clic su **Scrivi un file di prova** o **Invia una voce di prova**. Uno stora
 Fai clic su **Avanti**, dai un nome all'esportazione e fai clic su **Avvia l'esportazione**. Le prime voci arrivano entro pochi minuti.
 :::
 
-La riga dell'esportazione mostra come sta andando: **In esportazione**, **In errore**, **In pausa**, **In attesa di voci** o **In avvio**. **Invia un test** invia un test con le impostazioni salvate, e **Modifica** le cambia: una credenziale lasciata vuota mantiene quella salvata.
+La riga dell'esportazione mostra come sta andando: **In esportazione**, **In errore**, **In pausa**, **In attesa di voci** o **In avvio**. **Invia un test** invia un test con le impostazioni salvate, e **Modifica** le cambia: una credenziale lasciata vuota mantiene quella salvata. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'indirizzo la richiede di nuovo.
 
 ## Destinazioni
 
@@ -90,6 +90,8 @@ La chiave ha bisogno solo di `s3:PutObject` sulla cartella:
   ]
 }
 ```
+
+Va bene anche un bucket con Object Lock e una conservazione predefinita: con il solo permesso indicato sopra, la chiave di OneUptime non può modificare né rimuovere un file prima che quella conservazione finisca. OneUptime non elimina mai ciò che ha esportato, quindi quanto restano i file dipende dalla conservazione e dalle regole del ciclo di vita del bucket.
 
 ### Storage compatibile con S3
 

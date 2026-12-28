@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## 지원하는 LogQL 기능
 
-- **로그 쿼리**: `=`, `!=`, `=~`, `!~`를 쓰는 스트림 선택기, `or`를 쓸 수 있는 줄 필터 `|=`, `!=`, `|~`, `!~`, 파서 `json`과 `logfmt`, 텍스트, 숫자, 기간, 크기에 대한 레이블 필터(`and`, `or`, `__error__` 포함), `{{.label}}`을 쓰는 `line_format`, `drop`, `keep`, `decolorize`.
+- **로그 쿼리**: `=`, `!=`, `=~`, `!~`를 쓰는 스트림 선택기, `or`를 쓸 수 있는 줄 필터 `|=`, `!=`, `|~`, `!~`, 파서 `json`과 `logfmt`, 텍스트, 숫자, 기간, 크기에 대한 레이블 필터(`and`, `or`, `__error__` 포함), `{{.label}}`과 `{{__line__}}`을 쓰는 `line_format`, `drop`, `keep`, `decolorize`.
 - **메트릭 쿼리**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate`, `absent_over_time`, `unwrap`(`duration()` 또는 `bytes()` 포함)으로 꺼낸 레이블에 대한 `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time`, `quantile_over_time`, 그리고 `offset`.
 - **그 주변**: `by` 또는 `without`을 붙인 `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk`, `bottomk`, 산술 연산, 비교(`bool` 포함), `and`, `or`, `unless`와 `on`, `ignoring`, `group_left`, `group_right`, `sort`, `sort_desc`, `label_replace`, `vector()`.
 
-파서 `pattern`, `regexp`, `unpack`, `label_format`, 이름 있는 필드를 쓰는 `json`, `ip()` 필터, `{{.label}}`을 넘어서는 `line_format` 템플릿은 아직 지원하지 않습니다. 이를 쓰는 쿼리는 그 이름을 알려 주는 메시지와 함께 거부됩니다.
+파서 `pattern`, `regexp`, `unpack`, `label_format`, 이름 있는 필드나 플래그를 쓰는 `json`과 `logfmt`, 값을 지정하는 `drop`과 `keep`, `ip()` 필터, `{{.label}}`과 `{{__line__}}`을 넘어서는 `line_format` 템플릿은 아직 지원하지 않습니다. 이를 쓰는 쿼리는 그 이름을 알려 주는 메시지와 함께 거부됩니다.
 
 ## API
 
@@ -110,6 +110,8 @@ API는 `/api/loki` 아래에서 Loki HTTP API의 경로에 `GET` 또는 `POST`�
 
 시각은 1970년부터의 나노초, Unix 초 또는 RFC 3339이며, 범위는 따로 지정하지 않으면 `end` 전의 1시간입니다. 로그 쿼리는 `limit`개의 줄(기본값 100)로 응답하며, `direction=forward`가 아니면 최신 줄부터 반환합니다. 응답은 Loki 형식이고, 오류는 Loki처럼 일반 텍스트입니다. `/loki/api/v1/status/buildinfo`는 Loki 3 서버로 응답합니다.
 
+메트릭 쿼리의 응답은 몇 초 동안 보관됩니다. 시각이 지금이거나 범위가 지금 끝나는 메트릭 쿼리는 최대 15초에 한 번만 평가되며, 같은 쿼리를 보내고 같은 서비스를 읽을 수 있는 모두가 함께 씁니다. 1시간이 넘는 범위는 최대 30초에 한 번, 하루가 넘는 범위는 45초에 한 번, 1주 이상의 범위는 60초에 한 번 평가됩니다. 그래서 대시보드를 보는 사람들은 하나의 응답을 함께 보며, 가장 최근 포인트는 그만큼 오래되었을 수 있습니다. 그보다 이전 시각이나 범위의 메트릭 쿼리는 요청한 시각 그대로 응답하고, 로그 쿼리는 매번 줄을 읽습니다. 보관된 응답으로 답한 메트릭 쿼리는 1분에 12,000개인 요청 한도에는 포함되지만, 1,200개 한도에는 포함되지 않습니다.
+
 ## 제한
 
 모든 쿼리에는 한도가 있어서, 패널이 많은 대시보드도 OneUptime에 과부하를 주지 못합니다.
@@ -120,10 +122,13 @@ API는 `/api/loki` 아래에서 Loki HTTP API의 경로에 `GET` 또는 `POST`�
 | 파서 뒤의 필터가 일부를 버릴 때 로그 쿼리가 읽는 로그 | 20,000 |
 | ClickHouse가 셀 수 없을 때 메트릭 쿼리가 직접 읽는 로그 | 100,000 |
 | 메트릭 쿼리가 응답하는 시리즈 | 500 |
+| 목록 하나에 담을 수 있는 레이블 또는 값 | 10,000 |
+| 레이블, 값, 시리즈 목록을 만드는 데 쓰는 로그(최신순) | 10,000,000 또는 2GB |
 | 범위 쿼리의 시리즈 하나에 담기는 점 | 11,000 |
 | 읽기 한 번이 돌려주는 로그 | 64MB |
 | 읽기 한 번에 걸릴 수 있는 시간 | 30초 |
-| 프로젝트 하나가 1분에 보낼 수 있는 쿼리 | 1,200 |
+| 프로젝트 하나가 1분에 보낼 수 있는 요청 | 12,000 |
+| 1분 동안의 요청 중 보관된 응답으로 답하지 않는 요청 | 1,200 |
 
 `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`처럼 파이프라인이 줄 필터뿐인 메트릭 쿼리는 로그가 있는 곳에서 세어지므로, 줄을 전혀 읽지 않습니다.
 
@@ -138,7 +143,7 @@ URL이 `/api/loki`로 끝나는지, `Authorization` 헤더에 `Bearer`, 공백, 
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-프로젝트의 대시보드와 클라이언트가 이번 1분 동안 1,200개가 넘는 쿼리를 API에 보냈습니다. 패널은 다음 1분에 다시 불러옵니다. 한도를 넘지 않도록 대시보드를 덜 자주 새로 고치세요.
+프로젝트의 대시보드와 클라이언트가 이번 1분 동안 보관된 응답으로 답하지 못하는 요청을 1,200개 넘게 보냈거나, 전체로 12,000개 넘게 보냈습니다. 패널은 다음 1분에 다시 불러옵니다. 한도를 넘지 않도록 대시보드를 덜 자주 새로 고치세요.
 :::
 
 ## 다음 단계

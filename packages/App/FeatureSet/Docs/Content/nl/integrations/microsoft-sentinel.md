@@ -174,7 +174,7 @@ Registreer een toepassing en geef haar een clientgeheim, zoals in [Een toepassin
 
 ### De bestemming toevoegen
 
-Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Microsoft Sentinel onder **SIEM** en klik op **Volgende**. Vul de **Directory-ID (tenant)**, de **Applicatie-ID (client)** en het **Clientgeheim** in, het **Eindpunt voor logopname** van de pagina **Overview** van het eindpunt voor gegevensverzameling (of van de regel), en de **Onveranderlijke ID van de gegevensverzamelingsregel** uit de **JSON View** van de regel. **Stream** is optioneel: leeg gelaten is het `Custom-OneUptimeSecurityEvents_CL`.
+Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Microsoft Sentinel onder **SIEM** en klik op **Volgende**. Vul de **Directory-ID (tenant)**, de **Applicatie-ID (client)** en het **Clientgeheim** in, het **Eindpunt voor logopname** van de pagina **Overview** van het eindpunt voor gegevensverzameling (of van de regel), en de **Onveranderlijke ID van de gegevensverzamelingsregel** uit de **JSON View** van de regel. **Stream** is optioneel: leeg gelaten is het `Custom-OneUptimeSecurityEvents_CL`. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ### Een testgebeurtenis verzenden en beginnen met verzenden
 
@@ -224,7 +224,11 @@ Het voorbeeldbestand, één rij met elke kolom van de tabel:
 ]
 ```
 
-- De Logs Ingestion API neemt tot 1 MB per aanroep aan, dus rijen gaan in batches van maximaal 500. Een batch die Azure weigert, wordt gesplitst totdat de rij die het niet aanneemt is gevonden en weggelaten, en throttling (`429`) wordt opnieuw geprobeerd.
+- De Logs Ingestion API neemt tot 1 MB per aanroep aan, dus rijen gaan in batches van maximaal 500. Een batch die Azure weigert, wordt gesplitst totdat de rij die het niet aanneemt is gevonden, en throttling (`429`) wordt opnieuw geprobeerd.
+- Een gebeurtenis die Azure weigert, wordt genoemd in **Fout bekijken**, en de **Status** staat op **Sommige gebeurtenissen niet verzonden**. OneUptime verzendt haar na vijf minuten opnieuw, daarna minder vaak, maximaal 7 dagen lang; er wachten maximaal 200 gebeurtenissen tegelijk.
+- Als Azure niet antwoordt, of de instellingen of elke gebeurtenis weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Azure antwoordde. Na een uur krijgen je Beveiligingsbeheerders, of je Projecteigenaren als die er niet zijn, een e-mail.
+- Wat meer dan een dag geleden is binnengekomen en nog niet verzonden kon worden, wordt niet meer verzonden. **Fout bekijken** zegt hoeveel gebeurtenissen dat waren en wanneer ze binnenkwamen.
+- Een gebeurtenis die meer dan een dag nadat ze gebeurde binnenkomt, bijvoorbeeld van een laptop die offline was, wordt niet verzonden. **Fout bekijken** zegt hoeveel dat er waren en wanneer ze binnenkwamen.
 - Een `403` betekent dat de toepassing **Monitoring Metrics Publisher** op de regel mist, en een `404` een verkeerde onveranderlijke ID of stream.
 - Incidenten die OneUptime uit Microsoft Sentinel heeft geïmporteerd, worden nooit naar Microsoft Sentinel teruggestuurd.
 
@@ -239,7 +243,7 @@ De **Laatste fout** van de verbinding bewaart de volledige foutmelding, met refe
   - `AADSTS90002` of `HTTP 404`: die tenant bestaat niet. De **Directory-ID (tenant)** is verkeerd, of hij staat in de andere cloud: controleer **Cloud**.
   - `HTTP 429` of `HTTP 5xx`: Microsoft Entra ID beperkt verzoeken of is niet beschikbaar. De volgende poll probeert het opnieuw.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID antwoordde met iets onbruikbaars, bijvoorbeeld een body die geen JSON is of geen `access_token` heeft. Dat is meestal een proxy of gateway ertussen.
-- `Microsoft Sentinel token request failed:`, zonder status, of `Microsoft Sentinel token request timed out after ... seconds with no response`: het verzoek kreeg geen antwoord. Controleer DNS, TLS en uitgaand HTTPS van de OneUptime-app en -workers naar `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: het verzoek kreeg geen antwoord: een time-out, een naam die niet wordt omgezet, een certificaat dat OneUptime niet vertrouwt, of een geweigerd adres. Controleer DNS, TLS en uitgaand HTTPS van de OneUptime-app en -workers naar `login.microsoftonline.com`.
 :::
 
 :::details Last Error begint met `Microsoft Sentinel incidents list`
@@ -250,7 +254,7 @@ De **Laatste fout** van de verbinding bewaart de volledige foutmelding, met refe
   - `HTTP 429` of `HTTP 5xx`: Azure Resource Manager beperkt verzoeken of is niet beschikbaar. De volgende poll probeert het opnieuw.
   - `HTTP 400`: Azure Resource Manager weigerde het verzoek, dat OneUptime opbouwt en niet je instellingen. Stuur het bericht naar de support van OneUptime.
 - `Microsoft Sentinel incidents list returned ...`: Azure antwoordde `200`, maar zonder leesbare pagina met incidenten, of met een `nextLink` naar een andere host, die de verbinding weigert zodat het token Azure Resource Manager nooit verlaat. Dit wordt gemeld in plaats van als een leeg venster te worden opgevat, zodat de cursor nooit voorbij incidenten gaat die niemand heeft gelezen.
-- `Microsoft Sentinel incidents list failed:`, zonder status, of `Microsoft Sentinel incidents list timed out after ... seconds with no response`: het verzoek kreeg geen antwoord. Controleer uitgaand HTTPS van de OneUptime-workers naar `management.azure.com`, of `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: het verzoek kreeg geen antwoord: een time-out, een naam die niet wordt omgezet, een certificaat dat OneUptime niet vertrouwt, of een geweigerd adres. Controleer uitgaand HTTPS van de OneUptime-workers naar `management.azure.com`, of `management.usgovcloudapi.net`.
 :::
 
 :::details Last Polled is Never en Last Error is leeg

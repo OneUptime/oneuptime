@@ -424,6 +424,16 @@ export default function MonitorUptimeCard({
                 ? `Down ${formatCompactDowntime(win.metrics.downtimeSeconds)}`
                 : "No downtime";
 
+            /*
+             * The figure carries the health colour; the tile itself stays
+             * neutral, so three windows read as three numbers, not as three
+             * warning boxes.
+             */
+            const windowToneColor: string = getUptimeTextColor(
+              win.metrics,
+              theme,
+            );
+
             return (
               <View
                 key={win.key}
@@ -438,14 +448,17 @@ export default function MonitorUptimeCard({
                   gap: 2,
                 }}
               >
-                <AppText variant="caption" tone="secondary">
+                <AppText variant="caption" tone="secondary" weight="500">
                   {win.label}
                 </AppText>
                 <AppText
                   variant="headline"
                   weight="700"
-                  color={getUptimeTextColor(win.metrics, theme)}
-                  style={{ fontVariant: ["tabular-nums"] }}
+                  color={windowToneColor}
+                  style={{
+                    fontVariant: ["tabular-nums"],
+                    letterSpacing: -0.3,
+                  }}
                 >
                   {win.metrics.valueText}
                 </AppText>
@@ -489,8 +502,8 @@ export default function MonitorUptimeCard({
                   style={({ pressed }: { pressed: boolean }): ViewStyle => {
                     return {
                       flex: 1,
-                      height: isSelected ? 30 : 24,
-                      borderRadius: 2,
+                      height: isSelected ? 30 : 26,
+                      borderRadius: 3,
                       backgroundColor: barColor,
                       opacity:
                         pressed || (selectedDayIndex !== null && !isSelected)
@@ -519,6 +532,11 @@ export default function MonitorUptimeCard({
                 backgroundColor: withAlpha(
                   getBarColor(selectedDay.state, theme),
                   theme.dark ? 0.2 : 0.1,
+                ),
+                borderWidth: 1,
+                borderColor: withAlpha(
+                  getBarColor(selectedDay.state, theme),
+                  theme.dark ? 0.34 : 0.22,
                 ),
               }}
             >

@@ -194,6 +194,16 @@ export const CREATE_BUTTONS: Readonly<Record<string, ReadonlyArray<string>>> = {
 };
 
 /*
+ * The Session Replay other-sessions step buttons are icon-only chevron buttons
+ * (ReplayHeader.tsx uses "Older session" / "Newer session" aria-labels, not the
+ * "Older" date-bucket key added to Dashboard locales for Ask AI history).
+ */
+export const SESSION_REPLAY_ICON_STEP_NAMES: ReadonlyArray<string> = [
+  "Older",
+  "Newer",
+];
+
+/*
  * The Session Replay storage budget alerts, as a recommendation card names
  * them (RumAlertTemplates.ts): drawn as the template writes them.
  */
@@ -266,7 +276,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
      *   menu;
      * - links a span's and a log's details draw the same way;
      * - the budget recommendations, as their cards name them;
-     * - the monitor form's If No Data choice Ignore, an enum value;
+     * - the monitor form's If No Data choices Ignore and Treat As Zero,
+     *   enum values;
      * - a permission's Owned scope, as the team permission picker lists it.
      * (The back link, the ended card's buttons and the Health page's four
      * stages are translated since #6369, and the criterion's aggregation
@@ -277,12 +288,12 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
     [SESSION_REPLAY]: [
       "⋯",
       "View session replay",
-      "Older",
-      "Newer",
+      ...SESSION_REPLAY_ICON_STEP_NAMES,
       "1:1",
       "?",
       ...SESSION_REPLAY_BUDGET_RECOMMENDATION_NAMES,
       "Ignore",
+      "Treat As Zero",
       "Owned",
     ],
   };

@@ -174,7 +174,7 @@ Registra una aplicación y dale un secreto de cliente, como en [Registrar una ap
 
 ### Añadir el destino
 
-Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Microsoft Sentinel en **SIEM** y haz clic en **Siguiente**. Rellena el **ID de directorio (tenant)**, el **ID de aplicación (cliente)** y el **Secreto del cliente**, el **Endpoint de ingesta de registros** desde la página **Overview** del punto de conexión de recopilación de datos (o de la regla), y el **ID inmutable de la regla de recopilación de datos** desde la **JSON View** de la regla. **Flujo** es opcional: si queda vacío, es `Custom-OneUptimeSecurityEvents_CL`.
+Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Microsoft Sentinel en **SIEM** y haz clic en **Siguiente**. Rellena el **ID de directorio (tenant)**, el **ID de aplicación (cliente)** y el **Secreto del cliente**, el **Endpoint de ingesta de registros** desde la página **Overview** del punto de conexión de recopilación de datos (o de la regla), y el **ID inmutable de la regla de recopilación de datos** desde la **JSON View** de la regla. **Flujo** es opcional: si queda vacío, es `Custom-OneUptimeSecurityEvents_CL`. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ### Enviar un evento de prueba y empezar a enviar
 
@@ -224,7 +224,11 @@ El archivo de ejemplo, una fila con cada columna de la tabla:
 ]
 ```
 
-- La API Logs Ingestion acepta hasta 1 MB por llamada, así que las filas van en lotes de hasta 500. Un lote que Azure rechaza se divide hasta encontrar la fila que no acepta, que se deja fuera, y la limitación (`429`) se reintenta.
+- La API Logs Ingestion acepta hasta 1 MB por llamada, así que las filas van en lotes de hasta 500. Un lote que Azure rechaza se divide hasta encontrar la fila que no acepta, y la limitación (`429`) se reintenta.
+- Un evento que Azure rechaza se nombra en **Ver error**, y el **Estado** indica **Algunos eventos sin enviar**. OneUptime lo vuelve a enviar a los cinco minutos, y después con menos frecuencia, durante un máximo de 7 días; esperan hasta 200 eventos a la vez.
+- Cuando Azure no responde, o rechaza la configuración o todos los eventos, el destino conserva su posición y vuelve a intentarlo en la siguiente ejecución. Su **Estado** indica **Fallando**, y **Ver error** muestra lo que respondió Azure. Al cabo de una hora, tus Administradores de seguridad, o tus Propietarios del proyecto si no hay ninguno, reciben un correo.
+- Lo que llegó hace más de un día y aún no se pudo enviar ya no se envía. **Ver error** indica cuántos eventos fueron y cuándo llegaron.
+- Un evento que llega más de un día después de ocurrir, como el de un portátil que estuvo sin conexión, no se envía. **Ver error** indica cuántos fueron y cuándo llegaron.
 - Un `403` significa que a la aplicación le falta **Monitoring Metrics Publisher** en la regla, y un `404`, un ID inmutable o un flujo incorrectos.
 - Los incidentes que OneUptime importó de Microsoft Sentinel nunca se le devuelven.
 
@@ -239,7 +243,7 @@ El **Último error** de la conexión guarda el mensaje de error completo, con la
   - `AADSTS90002` o `HTTP 404`: ese inquilino no existe. El **ID de directorio (tenant)** es erróneo, o está en la otra nube: revisa **Nube**.
   - `HTTP 429` o `HTTP 5xx`: Microsoft Entra ID está limitando las solicitudes o no está disponible. El siguiente sondeo lo vuelve a intentar.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID respondió con algo inutilizable, por ejemplo un cuerpo que no es JSON o sin `access_token`. Suele ser un proxy o una pasarela en medio.
-- `Microsoft Sentinel token request failed:`, sin estado, o `Microsoft Sentinel token request timed out after ... seconds with no response`: la solicitud no obtuvo respuesta. Revisa el DNS, el TLS y el HTTPS saliente de la aplicación y los workers de OneUptime hacia `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: la solicitud no obtuvo respuesta: un tiempo de espera agotado, un nombre que no se resuelve, un certificado en el que OneUptime no confía, o una dirección rechazada. Revisa el DNS, el TLS y el HTTPS saliente de la aplicación y los workers de OneUptime hacia `login.microsoftonline.com`.
 :::
 
 :::details Último error empieza por `Microsoft Sentinel incidents list`
@@ -250,7 +254,7 @@ El **Último error** de la conexión guarda el mensaje de error completo, con la
   - `HTTP 429` o `HTTP 5xx`: Azure Resource Manager está limitando las solicitudes o no está disponible. El siguiente sondeo lo vuelve a intentar.
   - `HTTP 400`: Azure Resource Manager rechazó la solicitud, que construye OneUptime y no tus ajustes. Envía el mensaje al soporte de OneUptime.
 - `Microsoft Sentinel incidents list returned ...`: Azure respondió `200`, pero sin una página de incidentes legible, o con un `nextLink` a otro host, que la conexión rechaza para que el token nunca salga de Azure Resource Manager. Se notifica en lugar de tomarse como una ventana vacía, para que el cursor nunca pase de largo incidentes que nadie leyó.
-- `Microsoft Sentinel incidents list failed:`, sin estado, o `Microsoft Sentinel incidents list timed out after ... seconds with no response`: la solicitud no obtuvo respuesta. Revisa el HTTPS saliente de los workers de OneUptime hacia `management.azure.com`, o `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: la solicitud no obtuvo respuesta: un tiempo de espera agotado, un nombre que no se resuelve, un certificado en el que OneUptime no confía, o una dirección rechazada. Revisa el HTTPS saliente de los workers de OneUptime hacia `management.azure.com`, o `management.usgovcloudapi.net`.
 :::
 
 :::details Último sondeo indica Never y Último error está vacío

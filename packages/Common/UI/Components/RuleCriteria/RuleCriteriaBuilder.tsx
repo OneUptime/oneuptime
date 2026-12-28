@@ -30,7 +30,6 @@ import { PillTone } from "../Pill/PillTone";
 import {
   changeRuleCriteriaFilterField,
   changeRuleCriteriaFilterOperator,
-  convertLegacyValuesToRuleCriteria,
   createRuleCriteriaFilter,
   findRuleCriteriaField,
   formatRuleCriteriaMessage,
@@ -42,6 +41,7 @@ import {
   getRuleCriteriaOperatorLabel,
   getRuleCriteriaOperatorsForField,
   getRuleCriteriaValuePlaceholder,
+  getShownRuleCriteria,
   isRuleCriteriaArrayOperator,
   isRuleCriteriaOwnerField,
   normalizeRuleCriteriaValue,
@@ -158,19 +158,17 @@ const RuleCriteriaBuilder: <TEntity>(
     props.legacyValues,
   );
 
-  const legacyCriteria: RuleCriteria = convertLegacyValuesToRuleCriteria({
-    fields: availableFields,
-    values: props.legacyValues,
+  const criteria: RuleCriteria = getShownRuleCriteria(props.fields, {
+    ...props.legacyValues,
+    criteria: props.value,
   });
-
-  const criteria: RuleCriteria = props.value || legacyCriteria;
   const matchesAll: boolean = criteria.filterCondition !== FilterCondition.Any;
 
   useEffect(() => {
     if (!props.value) {
-      props.onChange(legacyCriteria);
+      props.onChange(criteria);
     }
-  }, [props.value, JSON.stringify(legacyCriteria)]);
+  }, [props.value, JSON.stringify(criteria)]);
 
   const updateCriteria: (next: Partial<RuleCriteria>) => void = (
     next: Partial<RuleCriteria>,

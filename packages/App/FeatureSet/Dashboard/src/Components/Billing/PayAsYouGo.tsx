@@ -30,7 +30,6 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
-import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * Pay-as-you-go signposting for Free plan projects.
@@ -48,6 +47,11 @@ export const TELEMETRY_PRICE_PER_GB_TEXT: string = formatPriceInUSD(
   TELEMETRY_PRICE_IN_USD_PER_GB,
 );
 
+/*
+ * What recordings cost on the plans that include them. The Free plan does
+ * not: the server neither records nor bills it (issue #20436), so its card
+ * and notice say which plan the price belongs to.
+ */
 export const SESSION_REPLAY_PRICE_PER_GB_TEXT: string = formatPriceInUSD(
   SESSION_REPLAY_PRICE_IN_USD_PER_GB,
 );
@@ -55,18 +59,6 @@ export const SESSION_REPLAY_PRICE_PER_GB_TEXT: string = formatPriceInUSD(
 export const ACTIVE_MONITOR_PRICE_TEXT: string = formatPriceInUSD(
   ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH,
 );
-
-export const TELEMETRY_PRICE_SENTENCE: string = `${TELEMETRY_PRICE_PER_GB_TEXT} per GB ingested, with ${TELEMETRY_PRICE_RETENTION_IN_DAYS}${NO_BREAK_SPACE}day retention`;
-
-/*
- * Session replay rides on the same ingestion key and is metered at its own,
- * much higher rate. Quoting only the telemetry rate for "what this key costs"
- * would understate a replay-heavy bill twentyfold, so both numbers travel
- * together everywhere the key's price is stated.
- */
-export const SESSION_REPLAY_PRICE_SENTENCE: string = `${SESSION_REPLAY_PRICE_PER_GB_TEXT} per GB, with ${TELEMETRY_PRICE_RETENTION_IN_DAYS}${NO_BREAK_SPACE}day retention`;
-
-export const TELEMETRY_RATES_SENTENCE: string = `Logs, traces, metrics, profiles and security events are billed at ${TELEMETRY_PRICE_SENTENCE}. Session replay recordings are billed at ${SESSION_REPLAY_PRICE_SENTENCE}.`;
 
 export const ACTIVE_MONITOR_PRICE_SENTENCE: string = `${ACTIVE_MONITOR_PRICE_TEXT} per monitor per month`;
 
@@ -214,7 +206,7 @@ export const TelemetryPayAsYouGoCard: FunctionComponent = (): ReactElement => {
       summary={`${translator.translateText(
         "Telemetry is available on the Free plan, but it is not bundled into it. Data you send with an ingestion key is billed as you use it.",
       )} ${translator.translateTemplate(
-        "Logs, traces, metrics, profiles and security events are billed at {{price}} per GB ingested, with {{days}} day retention. Session replay recordings are billed at {{replayPrice}} per GB, with {{days}} day retention.",
+        "Logs, traces, metrics, profiles and security events are billed at {{price}} per GB ingested, with {{days}} day retention. Session replay needs the Growth plan, where recordings are billed at {{replayPrice}} per GB, with {{days}} day retention. Until then nothing is recorded, and nothing is billed for it.",
         prices,
       )}`}
       points={[
@@ -425,23 +417,16 @@ const TelemetryPayAsYouGoModalNotice: FunctionComponent = (): ReactElement => {
         <div
           role="group"
           aria-label={translator.translateText("Session replay")}
-          className="flex items-start justify-between gap-4 py-3"
+          className="py-3"
         >
-          <div className="min-w-0">
-            <h4 className="text-sm font-semibold text-gray-900">
-              {translator.translateText("Session replay")}
-            </h4>
-            <p className="mt-1 text-xs leading-5 text-gray-500">
-              {translator.translateText("Session replay recordings")}
-            </p>
-          </div>
-          <p className="flex-shrink-0 text-right">
-            <span className="block text-xl font-semibold tracking-tight text-gray-900">
-              {SESSION_REPLAY_PRICE_PER_GB_TEXT}
-            </span>{" "}
-            <span className="block text-xs leading-5 text-gray-500">
-              {translator.translateText("per GB")}
-            </span>
+          <h4 className="text-sm font-semibold text-gray-900">
+            {translator.translateText("Session replay")}
+          </h4>
+          <p className="mt-1 text-xs leading-5 text-gray-500">
+            {translator.translateTemplate(
+              "Needs the Growth plan, where recordings are billed at {{price}} per GB. Until then nothing is recorded, and nothing is billed for it.",
+              { price: SESSION_REPLAY_PRICE_PER_GB_TEXT },
+            )}
           </p>
         </div>
       </div>

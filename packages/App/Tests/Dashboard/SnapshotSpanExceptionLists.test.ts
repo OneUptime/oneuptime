@@ -430,13 +430,16 @@ describe("TracesViewer hosts a stored span query", () => {
   test("the un-carried scope is rendered, not merely computed", () => {
     // The module's whole "never silent" guarantee depends on a consumer.
     expect(TRACES_VIEWER).toContain(
-      "const hasScopeHint: boolean = spanScope.notCarried.length > 0;",
+      "const listOnlyFilters: Array<string> = [...spanScope.notCarried];",
+    );
+    expect(TRACES_VIEWER).toContain(
+      "const hasScopeHint: boolean = listOnlyFilters.length > 0;",
     );
     expect(TRACES_VIEWER).toContain(
       "if (!hasScopeHint) { return ( <> {viewer} {addToDashboardDialog} </> ); }",
     );
     expect(TRACES_VIEWER).toContain(
-      "{ filters: getNotCarriedList(spanScope.notCarried) },",
+      "{ filters: getNotCarriedList(listOnlyFilters) },",
     );
   });
 });
@@ -536,10 +539,11 @@ describe("ExceptionsViewer hosts a stored exception-instance query", () => {
      * then fill in. Since issue #4709 the list is not read at all until the
      * fingerprints are in (holdsReads), and reads as loading meanwhile. So
      * for the split exceptions' fingerprints Split by a scrub rule narrows
-     * the chart by (#11026).
+     * the chart by (#11026), and for the window covering every exception a
+     * count's link asks for, `range=all` (#13131).
      */
     expect(EXCEPTIONS_VIEWER).toContain(
-      "const holdsReads: boolean = isWaitingForServiceNames || isResolvingScope || isResolvingSplitScope;",
+      "const holdsReads: boolean = isWaitingForServiceNames || isResolvingScope || isResolvingSplitScope || isFindingCoveringRange;",
     );
     expect(EXCEPTIONS_VIEWER).toContain("isLoading={isLoading || holdsReads}");
   });

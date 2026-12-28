@@ -1134,7 +1134,12 @@ const processCpuTemplate: ServiceAlertTemplate = buildMetricTemplate({
   severity: "Warning",
   metricName: "process.cpu.utilization",
   metricAlias: "service_process_cpu",
-  aggregationType: MetricsAggregationType.Avg,
+  /*
+   * Max, not Avg: OTel process.cpu.utilization emits separate sub-series per
+   * CPU mode (user, system, wait), so averaging across modes divides a 100%
+   * saturated process down to ~0.33-0.50 and makes > 0.85 unreachable.
+   */
+  aggregationType: MetricsAggregationType.Max,
   threshold: 0.85,
   thresholdLabel: "85%",
   unhealthyFilterType: FilterType.GreaterThan,
@@ -1265,7 +1270,12 @@ const javaTemplates: Array<ServiceAlertTemplate> = [
     language: "java",
     metricName: "jvm.memory.used",
     metricAlias: "jvm_non_heap_used",
-    aggregationType: MetricsAggregationType.Sum,
+    /*
+     * Max, not Sum: jvm.memory.used is an instantaneous byte gauge. Summing raw
+     * rows in a 1-minute bucket multiplies memory by scrapes-per-minute (4x at
+     * 15s export interval) and by replica count when service.instance.id is absent.
+     */
+    aggregationType: MetricsAggregationType.Max,
     attributes: { "jvm.memory.type": "non_heap" },
     threshold: 536870912,
     thresholdLabel: "512 MB",

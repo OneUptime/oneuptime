@@ -78,7 +78,7 @@ Autres noms : **Épisode d'incident**, **Épisode d'alerte**. Voir [Épisodes](/
 
 Décide de qui est alerté pour un incident, une alerte ou un épisode, et de qui vient ensuite si personne ne prend en compte. Ses niveaux sont des règles d'escalade.
 
-Autres noms : **Astreinte**, `OnCallDutyPolicy`. Voir [Politiques d'astreinte](/docs/on-call/policies).
+Autres noms : **Astreinte**, **On-Call Duty Policy**, **D'astreinte**, `OnCallDutyPolicy`. Voir [Politiques d'astreinte](/docs/on-call/policies).
 
 ### Règle d'escalade
 
@@ -312,7 +312,7 @@ Voir [Explorateur de traces](/docs/telemetry/traces-explorer#traces-et-spans).
 
 La façon dont votre application dépense son temps CPU et sa mémoire, fonction par fonction, envoyée par un profileur qui pousse ses données vers l'API compatible Pyroscope de OneUptime.
 
-Autres noms : **Profils de performance**, **Profilage continu**. Voir [Profils](/docs/telemetry/profiles).
+Autres noms : **Profils de performance**, **Profileur**, **Profilage continu**. Voir [Profils](/docs/telemetry/profiles).
 
 ### IA / LLM
 

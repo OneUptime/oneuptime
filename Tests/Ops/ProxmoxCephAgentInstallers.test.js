@@ -418,10 +418,12 @@ describe("agents/ProxmoxAgent/install.sh", () => {
       ONEUPTIME_AI_WRITE_TARGETS: "''",
       ONEUPTIME_AI_PROTECTED_TARGETS: "''",
       ONEUPTIME_AI_AGENT_RESOURCE_NAME: "''",
+      ONEUPTIME_AI_AGENT_IMAGE_TAG: "''",
       LOG_LEVEL: "''",
       // Named after its directory, agent/ (ProxmoxAgentContainerNames.test.js).
       PROXMOX_AGENT_CONTAINER_NAME: "'oneuptime-proxmox-agent-agent'",
-      PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME: "'oneuptime-pve-api-failover-agent'",
+      PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME:
+        "'oneuptime-pve-api-failover-agent'",
       PROXMOX_PVE_EXPORTER_CONTAINER_NAME: "'oneuptime-pve-exporter-agent'",
       PROXMOX_AI_AGENT_CONTAINER_NAME: "'oneuptime-proxmox-ai-agent-agent'",
     });
@@ -570,10 +572,12 @@ describe("agents/ProxmoxAgent/install.sh", () => {
       ONEUPTIME_AI_WRITE_TARGETS: "",
       ONEUPTIME_AI_PROTECTED_TARGETS: "",
       ONEUPTIME_AI_AGENT_RESOURCE_NAME: "",
+      ONEUPTIME_AI_AGENT_IMAGE_TAG: "",
       LOG_LEVEL: "debug",
       // An .env without the names: the directory's.
       PROXMOX_AGENT_CONTAINER_NAME: "oneuptime-proxmox-agent-agent",
-      PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME: "oneuptime-pve-api-failover-agent",
+      PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME:
+        "oneuptime-pve-api-failover-agent",
       PROXMOX_PVE_EXPORTER_CONTAINER_NAME: "oneuptime-pve-exporter-agent",
       PROXMOX_AI_AGENT_CONTAINER_NAME: "oneuptime-proxmox-ai-agent-agent",
     });
@@ -888,6 +892,7 @@ describe("agents/CephAgent/install.sh", () => {
       ONEUPTIME_AI_WRITE_TARGETS: "''",
       ONEUPTIME_AI_PROTECTED_TARGETS: "''",
       ONEUPTIME_AI_AGENT_RESOURCE_NAME: "''",
+      ONEUPTIME_AI_AGENT_IMAGE_TAG: "''",
       LOG_LEVEL: "''",
       // Named after its directory, agent/ (CephAgentContainerNames.test.js).
       CEPH_AGENT_CONTAINER_NAME: "'oneuptime-ceph-agent-agent'",
@@ -951,6 +956,7 @@ describe("agents/CephAgent/install.sh", () => {
       ONEUPTIME_AI_WRITE_TARGETS: "osd.*",
       ONEUPTIME_AI_PROTECTED_TARGETS: "cluster",
       ONEUPTIME_AI_AGENT_RESOURCE_NAME: "ceph-prod-ai",
+      ONEUPTIME_AI_AGENT_IMAGE_TAG: "",
       LOG_LEVEL: "warn",
       // An .env without the names: the directory's.
       CEPH_AGENT_CONTAINER_NAME: "oneuptime-ceph-agent-agent",
@@ -1603,9 +1609,7 @@ describe("the .env the installers write, as the real Docker Compose reads it (re
         PVE_NODES: "[192.168.1.10]",
       });
       // ...which is all the failover container has to try, too.
-      expect(
-        serviceEnvironment(config, "pve-api-failover"),
-      ).toMatchObject({
+      expect(serviceEnvironment(config, "pve-api-failover")).toMatchObject({
         PVE_HOST: "192.168.1.10",
         PVE_NODES: "[192.168.1.10]",
       });

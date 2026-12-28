@@ -29,10 +29,10 @@ Fold **Regler** ud, og du får ni sider mere: **Grupperingsregler**, **Vagtregle
 
 ## Hændelsesskabeloner
 
-En hændelsesskabelon er et gemt skelet af en hændelse. I stedet for at skrive den samme titel, den samme liste over monitorer og den samme vagtpolitik igen, hver gang betalingsklyngen vakler, gemmer du den én gang og erklærer fra den.
+En hændelsesskabelon er et gemt skelet af en hændelse. I stedet for at skrive den samme titel, den samme liste over monitorer og den samme vagtpolitik igen, hver gang betalingsklyngen vakler, gemmer du den én gang og erklærer fra den. På OneUptime Cloud kræver hændelsesskabeloner planen **Growth** eller højere.
 
 :::steps
-1. Gå til **Hændelser → Indstillinger → Hændelsesskabeloner** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet hedder **Hændelsesskabeloner**.
+1. Gå til **Hændelser → Indstillinger → Skabeloner og noter → Hændelsesskabeloner** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet hedder **Hændelsesskabeloner**.
 2. Klik på **Opret Hændelsesskabelon**. Navngiv skabelonen på **Skabeloninformation**, og udfyld derefter den hændelse, den erklærer, på **Hændelsesdetaljer**: en **Titel**, en **Hændelsesalvor** og en **Beskrivelse**.
 3. Tryk **Næste** gennem de valgfri trin — de ressourcer, den berører, dens brugerdefinerede felter og dens vagtpolitikker — og udfyld det, som hver hændelse af den slags har til fælles.
 4. Klik på **Opret Hændelsesskabelon** på det sidste trin. Fra nu af tilbydes skabelonen af **Opret fra skabelon** i listen over hændelser.
@@ -56,7 +56,7 @@ Et par hurtige regler:
 - Alle, der kan redigere en skabelon, kan ændre dens detaljer og dens berørte ressourcer, **Indledende hændelsestilstand** og **Skift monitorstatus til** inklusive: Projektejere, Projektadministratorer og Projektmedlemmer, Hændelsesadministratorer og Hændelsesmedlemmer og en rolle med **Edit Incident Template**.
 - Skabeloner understøtter import og eksport i JSON, så du kan flytte en mellem projekter.
 - Uden skabeloner siger listen **Ingen hændelsesskabeloner endnu** med **Opret Hændelsesskabelon** lige nedenunder.
-- Heller ikke uden skabeloner åbner **Opret fra skabelon** i listen over hændelser en dialog **Ingen hændelsesskabeloner**, der siger, hvor skabeloner laves, og dens knap **Create Template** åbner **Hændelser → Indstillinger → Hændelsesskabeloner**.
+- Heller ikke uden skabeloner åbner **Opret fra skabelon** i listen over hændelser en dialog **Ingen hændelsesskabeloner**, der siger, hvor skabeloner laves, og dens knap **Create Template** åbner **Hændelser → Indstillinger → Skabeloner og noter → Hændelsesskabeloner**.
 
 ### Sådan anvendes en skabelon
 
@@ -118,10 +118,10 @@ Et felt, der ikke er med i listen, følger sine egne indstillinger, som med `Def
 
 ## Noteskabeloner
 
-Noteskabeloner giver dem, der reagerer, færdig tekst til opdateringer om hændelsen, så en opdatering på statussiden klokken tre om natten ikke skrives fra bunden af en, der er halvt i søvne.
+Noteskabeloner giver dem, der reagerer, færdig tekst til opdateringer om hændelsen, så en opdatering på statussiden klokken tre om natten ikke skrives fra bunden af en, der er halvt i søvne. På OneUptime Cloud kræver noteskabeloner planen **Growth** eller højere.
 
 :::steps
-1. Gå til **Hændelser → Indstillinger → Noteskabeloner** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet hedder **Skabeloner til offentlige eller private noter for hændelser** — ét bibliotek tjener begge slags noter.
+1. Gå til **Hændelser → Indstillinger → Skabeloner og noter → Noteskabeloner** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet hedder **Skabeloner til offentlige eller private noter for hændelser** — ét bibliotek tjener begge slags noter.
 2. Klik på **Opret Noteskabelon for hændelser**, og udfyld dens ene side: **Skabelonnavn** og **Skabelonbeskrivelse**, begge påkrævet, og derefter selve **Note**, i Markdown, påkrævet: den tekst, en note starter med, når skabelonen vælges.
 3. Gem den. Skabelonen tilbydes af **Skabeloner** på begge notesider og af **Vælg noteskabelon** i dialogerne **Bekræft hændelse** og **Løs hændelse**.
 :::
@@ -161,7 +161,7 @@ Noteskabeloner dukker op, hvor du faktisk har brug for dem: bekræftelsesdialoge
 **Godkendelse af offentlige noter** får offentlige noter på hændelser og hændelsesepisoder godkendt, før de offentliggøres, til de opdateringer, der har brug for et ekstra sæt øjne, før kunderne læser dem. Den er slået fra i alle projekter, indtil du slår den til.
 
 :::steps
-1. Gå til **Hændelser → Indstillinger → Godkendelse af offentlige noter** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+1. Gå til **Hændelser → Indstillinger → Skabeloner og noter → Godkendelse af offentlige noter** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
 2. Klik under **Hvem godkender** på **Tilføj Godkendelsestrin**, og vælg trinnets **Godkendere**: personer, teams eller begge, hvoraf enhver kan godkende en note for trinnet. Et **Navn**, som Juridisk, er valgfrit: noter, der venter på trinnet, viser det.
 3. Slå **Kræv godkendelse, før offentlige noter offentliggøres** til. Fra da af venter en ny offentlig note, ligesom en redigering af en offentliggjort, indtil den er godkendt.
 :::
@@ -178,7 +178,7 @@ Kun Projektejere og Projektadministratorer kan ændre disse indstillinger, og al
 
 ## Notifikationer til abonnenter
 
-Når nogen erklærer en hændelse, starter **Underret statussideabonnenter** markeret, så abonnenterne på statussiden hører om hændelsen, medmindre den, der erklærer den, fjerner markeringen. Hvis dit team arbejder på en hændelse, før nogen udenfor hører om den, kan du i stedet lade feltet starte umarkeret: gå til **Hændelser → Indstillinger → Notifikationer til abonnenter** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`), og slå **Underret statussideabonnenter som standard** fra. Den er slået til i alle projekter, indtil du slår den fra, og gemmes, så snart du slår den om. Kun Projektejere og Projektadministratorer kan ændre den; for alle andre er kontakten låst og siger, hvilken tilladelse den kræver.
+Når nogen erklærer en hændelse, starter **Underret statussideabonnenter** markeret, så abonnenterne på statussiden hører om hændelsen, medmindre den, der erklærer den, fjerner markeringen. Hvis dit team arbejder på en hændelse, før nogen udenfor hører om den, kan du i stedet lade feltet starte umarkeret: gå til **Hændelser → Indstillinger → Skabeloner og noter → Notifikationer til abonnenter** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`), og slå **Underret statussideabonnenter som standard** fra. Den er slået til i alle projekter, indtil du slår den fra, og gemmes, så snart du slår den om. Kun Projektejere og Projektadministratorer kan ændre den; for alle andre er kontakten låst og siger, hvilken tilladelse den kræver.
 
 Mens den er slået fra, starter feltet umarkeret på **Erklær ny hændelse**, uanset om hændelsen erklæres fra hændelseslisten, en skabelon, en advarsel eller en monitor, og dets beskrivelse siger, at det som standard ikke er markeret i dette projekt. Abonnenterne får kun besked, hvis den, der erklærer, markerer det. På opsummeringen, før du sender, står **Skift til Ja** ved siden af dets **Nej** og markerer feltet uden at gå tilbage til **Berørte ressourcer**. Det tilbydes ikke for en privat hændelse, som ingen statusside viser. Kontakten ændrer kun, hvordan feltet starter: hændelsen gemmer, hvordan feltet blev efterladt, og en hændelse, der er erklæret uden underretning, forbliver stille, som [Opret en hændelse](/docs/incidents/declaring-incidents) beskriver.
 
@@ -186,28 +186,28 @@ Hændelsesformularerne i Slack og Microsoft Teams spørger også: deres felt sta
 
 ## Postmortem-skabeloner
 
-En postmortem-skabelon er skelettet til den rapport, du laver efter en hændelse — dine overskrifter, dine opfordringer, dine faste spørgsmål — så hver gennemgang i projektet følger samme form.
+En postmortem-skabelon er skelettet til den rapport, du laver efter en hændelse — dine overskrifter, dine opfordringer, dine faste spørgsmål — så hver gennemgang i projektet følger samme form. På OneUptime Cloud kræver postmortem-skabeloner planen **Growth** eller højere.
 
 :::steps
-1. Gå til **Hændelser → Indstillinger → Postmortem-skabeloner** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet hedder **Postmortem-skabeloner**.
+1. Gå til **Hændelser → Indstillinger → Skabeloner og noter → Postmortem-skabeloner** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet hedder **Postmortem-skabeloner**.
 2. Klik på **Opret Postmortem-skabelon for hændelser**, og udfyld dens ene side: **Skabelonnavn** og **Skabelonbeskrivelse**, begge påkrævet, og derefter **Postmortem-skabelon**, selve teksten, i Markdown, påkrævet.
-3. Gem den. Hver hændelses side **Postmortem** tilbyder nu **Anvend skabelon**. Så længe intet er skrevet, hedder knappen **Start fra skabelon**; når postmortem er skrevet, ligger **Anvend skabelon** i kortets menu **⋯**.
+3. Gem den. Hver hændelses side **Postmortem** tilbyder nu **Anvend skabelon**: i menuen **⋯** på kortet **Postmortem** og i **Start med** under postmortem'en, så længe den er tom.
 :::
 
-Du anvender en fra hændelsen, ikke fra indstillingerne. Åbn en hændelse, vælg **Postmortem** i dens sidemenu (`/dashboard/{projectId}/incidents/{incidentId}/postmortem`), og brug **Anvend skabelon**. Det åbner en dialog **Anvend postmortem-skabelon** med en rullemenu **Vælg skabelon**; vælger du en, indlæses skabelonens tekst i editoren **Postmortem-note**, hvor du redigerer den, før du gemmer. Hændelsesepisoder har den samme side **Postmortem** og trækker på det samme skabelonbibliotek. **Anvend skabelon** vises kun, når projektet har en postmortem-skabelon; er der kun én, er den allerede valgt. Editoren åbner på hændelsens postmortem, som den er, med skabelonen som note, så om den er på statussiden, hvornår den blev offentliggjort, og dens vedhæftninger forbliver, som de var.
+Du anvender en fra hændelsen, ikke fra indstillingerne. Åbn en hændelse, vælg **Postmortem** i dens sidemenu (`/dashboard/{projectId}/incidents/{incidentId}/postmortem`), og brug **Anvend skabelon**. Det åbner en dialog **Anvend postmortem-skabelon** med en rullemenu **Vælg skabelon**; en tom postmortem får den skabelon, du vælger, med det samme for alle, der skriver den, og du ændrer den som dine egne ord. En skrevet postmortem spørger først med **Erstat postmortem?** og gemmer det, den sagde, i sin versionshistorik, så du kan gendanne det. Hændelsesepisoder har også en side **Postmortem** og trækker på det samme skabelonbibliotek: der åbner skabelonen i dialogen **Rediger obduktion**, så du kan ændre den, før du gemmer. **Anvend skabelon** vises kun, når projektet har en postmortem-skabelon; er der kun én, er den allerede valgt. En skabelon ændrer kun, hvad postmortem'en siger, så om den er på statussiden, hvornår den blev offentliggjort, og dens vedhæftninger forbliver, som de var.
 
 ## Postmortem-statusser
 
-Hver hændelses postmortem har en af projektets postmortem-statusser, så **Hændelser → Postmortem-analyser** kan vise, hvilke postmortems der stadig mangler. Rediger dem under **Hændelser → Indstillinger → Postmortem-statusser** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): et nyt projekt har **Ikke startet**, **Kladde**, **Fuldført** og **Ikke nødvendig**, og du tilføjer dine egne, for eksempel **Til gennemgang**, med **Opret Postmortem-status**.
+Hver hændelses postmortem har en af projektets postmortem-statusser, så **Hændelser → Postmortem-analyser** kan vise, hvilke postmortems der stadig mangler. Rediger dem under **Hændelser → Indstillinger → Skabeloner og noter → Postmortem-statusser** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): et nyt projekt har **Ikke startet**, **Kladde**, **Fuldført** og **Ikke nødvendig**, og du tilføjer dine egne, for eksempel **Til gennemgang**, med **Opret Postmortem-status**. På OneUptime Cloud kræver det planen **Growth** eller højere at tilføje eller ændre en status.
 
 **Ikke startet**, **Kladde** og **Fuldført** er indbyggede: OneUptime flytter postmortems til dem, efterhånden som de skrives og offentliggøres, så de kan omdøbes, men ikke slettes eller arkiveres. Hvor en status står, afgør, om en postmortem i den stadig mangler, vist under **Tæller som**. Se [Postmortem-analyser](/docs/incidents/postmortems#følg-hvor-langt-hver-postmortem-er).
 
 ## Brugerdefinerede felter
 
-Med brugerdefinerede felter bærer du dine egne metadata på hver hændelse — navnet på en intern tjeneste, en reference til en ændringsbillet, et kundeniveau — og stiller de samme spørgsmål, hver gang en hændelse erklæres, som dens påvirkning og hvornår den forventes løst.
+Med brugerdefinerede felter bærer du dine egne metadata på hver hændelse — navnet på en intern tjeneste, en reference til en ændringsbillet, et kundeniveau — og stiller de samme spørgsmål, hver gang en hændelse erklæres, som dens påvirkning og hvornår den forventes løst. På OneUptime Cloud kræver brugerdefinerede felter planen **Growth** eller højere.
 
 :::steps
-1. Gå til **Hændelser → Indstillinger → Brugerdefinerede felter** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Siden hedder **Brugerdefinerede hændelsesfelter** og viser felterne i deres **Rækkefølge**, hver kun ved sit **Feltnavn** og sin **Felttype**.
+1. Gå til **Hændelser → Indstillinger → Felter og arbejdsgang → Brugerdefinerede felter** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Siden hedder **Brugerdefinerede hændelsesfelter** og viser felterne i deres **Rækkefølge**, hver kun ved sit **Feltnavn** og sin **Felttype**.
 2. Klik på **Opret Brugerdefineret felt for hændelser**, og udfyld dets **Feltnavn**, **Feltbeskrivelse** og **Felttype** — og, for en rullemenutype, dets muligheder, lige under typen.
 3. For at spørge om feltet, hver gang en hændelse erklæres, åbner du **Flere felter** og slår **Vis ved oprettelse** til, og **Påkrævet ved oprettelse**, hvis det skal besvares.
 4. Gem det, og træk derefter rækken i dens greb derhen, hvor feltet skal stå. **Rediger** på et felts række åbner resten af dets indstillinger.
@@ -301,6 +301,8 @@ På `POST /api/incident` og ved opdateringer af en hændelse er `customFields` e
 }
 ```
 
+En opdatering erstatter værdierne i alle hændelsens brugerdefinerede felter: hvert felt, den udelader, mister sin værdi, og en fil, som kun det felt havde, slettes med den. Vil du ændre ét felt og beholde de andre, så læs hændelsens `customFields`, ret dit felt i dem, og send dem alle.
+
 Når en bruger eller en API-nøgle opretter eller opdaterer en hændelse, skal hver værdi, anmodningen sætter eller ændrer, passe til sit felt, ellers afvises anmodningen med en fejl `400`, der nævner feltet og den værdi, det fik:
 
 | Felttype                                                           | Accepterer                                                     |
@@ -328,7 +330,7 @@ En hændelse, som en formular eller en arbejdsgangs trin **Opret Hændelse (én 
 
 ### Omdøb et felt
 
-Værdier gemmes under feltets navn, så en omdøbning af et felt må flytte dem. Når du gemmer et nyt **Feltnavn**, flytter OneUptime feltets værdi til det nye navn på hver hændelse og hver hændelsesskabelon i projektet og opdaterer de gemte visninger af listen over hændelser, der viser feltet eller filtrerer på det. Flytningen starter ingen arbejdsgang **Ved opdatering: Hændelse**, og den ændrer ikke nogen hændelses tidspunkt for seneste opdatering. Feltets **Skabelonvariabel** forbliver, som den var, så noteskabeloner, brugerdefinerede skabeloner til abonnentnotifikationer og webhook-integrationer, der bruger den, bliver ved med at virke.
+Værdier gemmes under feltets navn, så en omdøbning af et felt må flytte dem. Når du gemmer et nyt **Feltnavn**, flytter OneUptime feltets værdi til det nye navn på hver hændelse og hver hændelsesskabelon i projektet og opdaterer de gemte visninger af listen over hændelser, der viser feltet eller filtrerer på det. Flytningen starter ingen arbejdsgang **Ved opdatering: Hændelse**, og den ændrer ikke nogen hændelses tidspunkt for seneste opdatering. Feltets **Skabelonvariabel** forbliver, som den var, så noteskabeloner, brugerdefinerede skabeloner til abonnentnotifikationer og webhook-integrationer, der bruger den, bliver ved med at virke. De brugerdefinerede felter på alle andre ressourcer omdøbes på samme måde, og et felt, der kopierer et monitorfelt, bliver ved med at kopiere det under dets nye navn.
 
 To omdøbninger afvises: én til et navn, et andet brugerdefineret hændelsesfelt allerede har (sammenlignet uden hensyn til store og små bogstaver), og en API-anmodning, der ville omdøbe flere felter på én gang. Arbejdsgange og API-klienter, der læser eller skriver en værdi ved feltets gamle navn, skal ændres til det nye.
 
@@ -349,7 +351,7 @@ Mulighederne i et felt **Rullemenu (enkeltvalg)** eller **Rullemenu (flervalg)**
 
 Når formularen åbner, tæller den, hvor mange hændelser der har hver værdi. **Ikke længere muligheder** viser hver mulighed, du tager ud, og som en hændelse stadig har, og hver værdi, hændelser har, og som aldrig var en mulighed (en, der blev skrevet via API'et, for eksempel), hver med hvor mange hændelser der har den. For hver kan du beholde den, som den er, eller vælge den mulighed, de hændelser skal have i stedet. **Fortryd** sætter en mulighed tilbage, du tog ud ved en fejl.
 
-Når du gemmer, flyttes en omdøbt mulighed og en værdi, du vælger en mulighed til: på hver hændelse og hændelsesskabelon i projektet, i de gemte visninger af listen over hændelser, der filtrerer på dem, og i de svar, [formularskabeloner](/docs/forms/building) giver for feltet. Som ved et omdøbt felt starter flytningen ingen arbejdsgang **Ved opdatering: Hændelse** og ændrer ingen hændelses tidspunkt for seneste opdatering; fejler den, flyttes intet, og feltet beholder sine gamle muligheder. Arbejdsgange, API-klienter og Terraform-konfigurationer, der skriver en mulighed ved dens gamle tekst, skal have den nye tekst.
+Når du gemmer, flyttes en omdøbt mulighed og en værdi, du vælger en mulighed til: på hver hændelse og hændelsesskabelon i projektet, i de gemte visninger af listen over hændelser, der filtrerer på dem, og i de svar, [formularskabeloner](/docs/forms/building) giver for feltet. Et spørgsmål i en formular, der kun vises ved den mulighed, vises fortsat ved den. Som ved et omdøbt felt starter flytningen ingen arbejdsgang **Ved opdatering: Hændelse** og ændrer ingen hændelses tidspunkt for seneste opdatering; fejler den, flyttes intet, og feltet beholder sine gamle muligheder. Arbejdsgange, API-klienter og Terraform-konfigurationer, der skriver en mulighed ved dens gamle tekst, skal have den nye tekst.
 
 En hændelse, hvis værdi dens felt ikke længere tilbyder, viser værdien, markeret som _ikke længere en mulighed_, på sin side **Brugerdefinerede felter** og i listen over hændelser. At redigere dens andre felter beholder den; vælg en anden mulighed for at ændre den.
 
@@ -378,7 +380,7 @@ Udelad `sort_order`, og et nyt felt kommer sidst i listen. Et tal, du giver, beh
 
 En måling er tiden mellem to øjeblikke i en hændelse. **Tid til bekræftelse** er tiden fra, at en hændelse erklæres, til nogen bekræfter den; **tid til løsning** løber fra, at den erklæres, til den er løst. Du sætter en måling op én gang, og OneUptime beregner den for hver hændelse, også tidligere hændelser, og viser den i et diagram, så du kan se, om dit team bliver hurtigere.
 
-Gå til **Hændelser → Indstillinger → Målinger** (`/dashboard/{projectId}/incidents/settings/measurements`), og vælg **Opret Incident Measurement**. Hver definition har et **navn**, et **startpunkt** og et **slutpunkt**. Dens permanente **nøgle** dannes ud fra navnet, mens du skriver det — "Time to Detect" får `time-to-detect` — så der er intet at udfylde. For at vælge din egen nøgle vælger du **Rediger** ved siden af den, før du opretter målingen.
+Gå til **Hændelser → Indstillinger → Felter og arbejdsgang → Målinger** (`/dashboard/{projectId}/incidents/settings/measurements`), og vælg **Opret Incident Measurement**. Hver definition har et **navn**, et **startpunkt** og et **slutpunkt**. Dens permanente **nøgle** dannes ud fra navnet, mens du skriver det — "Time to Detect" får `time-to-detect` — så der er intet at udfylde. For at vælge din egen nøgle vælger du **Rediger** ved siden af den, før du opretter målingen.
 
 ```mermaid title="En måling er tiden mellem to øjeblikke"
 flowchart TB
@@ -387,7 +389,7 @@ flowchart TB
     resolved -->|"Tid til postmortem"| postmortem["Postmortem bliver offentliggjort"]
 ```
 
-Advarsler og vedligeholdelseshændelser har den samme funktion under **Advarsler → Indstillinger → Målinger** og **Planlagt vedligeholdelse → Indstillinger → Målinger**. Alt nedenfor gælder for alle tre, hver med sine egne øjeblikke.
+Advarsler og vedligeholdelseshændelser har den samme funktion under **Advarsler → Indstillinger → Skabeloner og felter → Målinger** og **Planlagt vedligeholdelse → Indstillinger → Målinger**. Alt nedenfor gælder for alle tre, hver med sine egne øjeblikke.
 
 ### Færdige målinger
 
@@ -437,7 +439,7 @@ Nogle få muligheder, som de fleste målinger aldrig ændrer, er foldet sammen u
 - **Diagramopsummering** er, hvordan **Vis diagram** opsummerer mange hændelser: **Gennemsnit** som standard, eller **Median**, 90., 95. eller 99. percentil, **Længste** eller **Korteste**.
 - **Vis på hændelsessider** sætter målingen på kortet **Målinger** på hver hændelses side (se nedenfor). Den er slået til som standard; slå den fra for en måling, du kun vil have i et diagram. Advarsler og planlagt vedligeholdelse kalder den **Vis på advarselssider** og **Vis på sider for vedligeholdelseshændelser**.
 
-At redigere en måling tilføjer en kontakt **Aktiveret**: slå den fra for at holde op med at måle hændelser. De tal, der allerede er registreret, bevares.
+At redigere en måling tilføjer en kontakt **Aktiveret**: slå den fra for at holde op med at måle hændelser. Dens tal forsvinder fra diagrammerne og fra hændelsernes sider, også for tidligere hændelser, indtil du slår den til igen.
 
 ### Hvad en måling rapporterer
 
@@ -488,7 +490,7 @@ En hændelse, hvor ingen blev tilkaldt, har ingen værdi: **Ikke startet endnu**
 
 Hver måling beregnes forfra, hver gang dataene under den ændres — en post i tilstandstidslinjen, der oprettes, redigeres eller slettes, `Impact Started At`, `Declared At` eller `Postmortem Posted At`, der rettes på hændelsen, eller at dens første tilkald sendes. Intet lappes trinvis, så der er ingen forældet værdi at reparere.
 
-Feltet **Begynder den** på en post i tilstandstidslinjen kan redigeres. Blev en hændelse bekræftet klokken 09:12, men posten siger 09:29, så ret posten, og hver måling, der er afledt af den, flytter sig med.
+Feltet **Begynder den** på en post i tilstandstidslinjen kan redigeres. Blev en hændelse bekræftet klokken 09:12, men posten siger 09:29, så ret posten, og hver måling, der er afledt af den, flytter sig med. Posten før slutter så på det nye tidspunkt, som skal ligge mellem begyndelsen af posten før og posten efter.
 
 ### Diagrammer, API og Terraform
 
@@ -511,18 +513,18 @@ Kommer du fra et værktøj med deklarative definitioner af målinger, kan de ove
 | Time to Mitigate        | **Noget andet**: **Hændelsen bliver erklæret** → **Hændelsen går i en tilstand, du vælger**, en tilstand **Mitigated**, du tilføjer mellem Bekræftet og Løst |
 | Time to Resolve         | Den færdige **Tid til løsning**                                                                     |
 
-Time to Mitigate kræver en tilstand, der ikke findes som standard. Tilføj den under **Hændelser → Indstillinger → Hændelsesstatus** — en ny tilstand tilføjes lige over den løste tilstand, og du kan trække den hvor som helst mellem de andre.
+Time to Mitigate kræver en tilstand, der ikke findes som standard. Tilføj den under **Hændelser → Indstillinger → Tilstande og alvorlighed → Hændelsesstatus** — en ny tilstand tilføjes lige over den løste tilstand, og du kan trække den hvor som helst mellem de andre.
 
 > [!NOTE]
 > **Én ting at vide om historikken.** En måling, du opretter i dag, beregnes også for tidligere hændelser i baggrunden: værdien på hver hændelse og dens punkt i diagrammet. At ændre, hvor en måling starter eller slutter, eller dens enhed, beregner den igen for hver hændelse. Vil du beholde de gamle tal, så opret en ny måling i stedet.
 
 ## Hændelsesroller
 
-Hændelsesroller er de navngivne opgaver, du tildeler folk under en indsats. Definér dem under **Hændelser → Indstillinger → Hændelsesroller** (`/dashboard/{projectId}/incidents/settings/roles`). Tabellen viser hver rolles navn og beskrivelse.
+Hændelsesroller er de navngivne opgaver, du tildeler folk under en indsats. Definér dem under **Hændelser → Indstillinger → Felter og arbejdsgang → Hændelsesroller** (`/dashboard/{projectId}/incidents/settings/roles`). Tabellen viser hver rolles navn og beskrivelse.
 
 Et nyt projekt starter med én rolle, **Hændelsesleder**, den person, der har ansvaret for indsatsen. OneUptime udfylder den for dig: erklærer du en hændelse fra dashboardet uden at vælge nogen til rollen, bliver du dens Hændelsesleder, og en hændelse, der stadig ikke har en, får den første person, der ændrer dens tilstand, medmindre vedkommende allerede har en anden rolle på den. Hændelsesleder kan omdøbes, men ikke slettes, og den besiddes altid af én person. Dens **Slet** er låst og siger hvorfor.
 
-Tilføj de andre roller, dit team bruger, som Responder, Communications Lead eller Scribe, med **Opret Hændelsesrolle**. Formularen er én side: et navn og en beskrivelse og derefter **Flere felter**, foldet sammen, med **Tillad flere brugere**, rollens ikon og dens farve. En ny rolles farve er allerede valgt, en farve, som rollerne i listen ikke bruger endnu, og ikonet er valgfrit, så du åbner kun **Flere felter** for at ændre dem. En rolle besiddes af én person pr. hændelse, medmindre du slår **Tillad flere brugere** til. Projekter, der blev oprettet af tidligere versioner af OneUptime, startede også med Responder, Communications Lead og Observer. De beholder dem, indtil du sletter dem.
+Tilføj de andre roller, dit team bruger, som Responder, Communications Lead eller Scribe, med **Opret Hændelsesrolle**. Formularen er én side: et navn og en beskrivelse og derefter **Flere felter**, foldet sammen, med **Tillad flere brugere**, rollens ikon og dens farve. En ny rolles farve er allerede valgt, en farve, som rollerne i listen ikke bruger endnu, og ikonet er valgfrit, så du åbner kun **Flere felter** for at ændre dem. En rolle besiddes af én person pr. hændelse, medmindre du slår **Tillad flere brugere** til. Så længe nogen har den, afvises en person mere, også via API'et og i en arbejdsgang, med navnet på den, der har den: Giv den i stedet videre med **Tildel på ny**. Projekter, der blev oprettet af tidligere versioner af OneUptime, startede også med Responder, Communications Lead og Observer. De beholder dem, indtil du sletter dem. På OneUptime Cloud kræver det planen **Growth** eller højere at tilføje eller ændre en rolle.
 
 Roller er kun definitioner. Du tildeler folk til dem pr. hændelse — erklæringsguiden spørger på sit trin **Vagt og roller** med et felt **Tildel hændelsesroller**, og hver hændelse har en side **Roller** i sin sidemenu. En monitors kriterier og en grupperingsregel for hændelser kan vælge folk til dem på forhånd. Hver af de formularer spørger med de samme kort, ét pr. rolle: en rolle med mærket **Primær** er Hændelsesleder eller en anden primær rolle, og en rolle til én person fjerner sin vælger, når den har en. På en hændelses kort **Roller** tilbyder en rolle til flere personer **Add More**. **Tildel på ny** giver en rolle fra den person, der har den, til en anden i ét trin og kræver tilladelse til at ændre hændelsens roller (**Edit Incident Member** i en brugerdefineret rolle); **Fjern** tager nogen af en rolle og kræver **Delete Incident Member**. På en hændelse, som din tilladelse ikke når, fordi den er begrænset til nogle etiketter eller til de hændelser, du ejer, er de låst og siger hvorfor.
 
@@ -584,16 +586,17 @@ Advarsler og vedligeholdelseshændelser har det samme kort på deres sider **Num
 
 ## Kontakter for tilknyttede advarsler
 
-At knytte advarsler til en hændelse ændrer aldrig i sig selv deres tilstand. To projektkontakter på kortet **Tilknyttede advarsler** under **Hændelser → Indstillinger → Tilknyttede advarsler** (`/dashboard/{projectId}/incidents/settings/linked-alerts`) lader hændelsen tage sine tilknyttede advarsler med:
+At knytte advarsler til en hændelse ændrer aldrig i sig selv deres tilstand. Tre projektkontakter på kortet **Tilknyttede advarsler** under **Hændelser → Indstillinger → Felter og arbejdsgang → Tilknyttede advarsler** (`/dashboard/{projectId}/incidents/settings/linked-alerts`) holder hændelsen og dens tilknyttede advarsler i takt: de to første lader hændelsen tage sine tilknyttede advarsler med, og den tredje lader advarslerne løse hændelsen:
 
 - **Bekræft tilknyttede advarsler, når hændelsen bekræftes** — at bekræfte hændelsen bekræfter hver tilknyttet advarsel, der ikke er bekræftet endnu, hvilket stopper vagtens eskaleringer for de advarsler.
 - **Løs tilknyttede advarsler, når hændelsen løses** — at løse hændelsen løser hver tilknyttet advarsel, der ikke er løst endnu, undtagen en advarsel, der stadig er knyttet til en anden hændelse, som ikke er løst.
+- **Løs hændelse, når alle tilknyttede advarsler er løst** — at løse den sidste uløste advarsel, der er knyttet til en åben hændelse, løser også hændelsen. En advarsel, der er knyttet til flere hændelser, løser hver af dem, hvis øvrige tilknyttede advarsler allerede er løst.
 
-Begge er slået til i nye projekter; et projekt, der blev oprettet, før de var slået til som standard, beholder den indstilling, det havde. Hver er en kontakt, der gemmes, så snart du slår den om. Kun Projektejere og Projektadministratorer kan ændre dem; for alle andre er kontakterne låst og siger, hvilken tilladelse de kræver. Tilstande sammenlignes efter deres rækkefølge, så egne tilstande tæller med; advarsler går aldrig baglæns, at genåbne en hændelse genåbner ikke dens advarsler, og en advarsel, der knyttes til en hændelse, som allerede er bekræftet eller løst, bringes i takt, mens den knyttes. At slå en kontakt til overdrager de tilknyttede advarslers tilstande til hændelsen: den, der kan ændre en hændelses tilstand, eller knytte en advarsel til en hændelse, der allerede er bekræftet eller løst, flytter også advarslerne uden at have brug for tilladelse til at redigere advarsler. [Tilknyttede advarsler](/docs/incidents/linked-alerts) har de fulde regler, også hvorfor det at løse en advarsel, hvis monitor stadig fejler, får monitoren til at åbne en ny.
+De to første er slået til i nye projekter; et projekt, der blev oprettet, før de var slået til som standard, beholder den indstilling, det havde. Den tredje er slået fra, indtil du slår den til, da det at løse en hændelse kan opdatere dens statussider og underrette deres abonnenter. Hver er en kontakt, der gemmes, så snart du slår den om. Kun Projektejere og Projektadministratorer kan ændre dem; for alle andre er kontakterne låst og siger, hvilken tilladelse de kræver. Tilstande sammenlignes efter deres rækkefølge, så egne tilstande tæller med; advarsler går aldrig baglæns, at genåbne en hændelse genåbner ikke dens advarsler, og en advarsel, der knyttes til en hændelse, som allerede er bekræftet eller løst, bringes i takt, mens den knyttes. At slå en af de to første til overdrager de tilknyttede advarslers tilstande til hændelsen: den, der kan ændre en hændelses tilstand, eller knytte en advarsel til en hændelse, der allerede er bekræftet eller løst, flytter også advarslerne uden at have brug for tilladelse til at redigere advarsler. At slå den tredje til overdrager hændelsens løsning til dens advarsler: den, der løser den sidste af dem, løser hændelsen uden at have brug for tilladelse til at ændre den. [Tilknyttede advarsler](/docs/incidents/linked-alerts) har de fulde regler, også hvorfor det at løse en advarsel, hvis monitor stadig fejler, får monitoren til at åbne en ny.
 
 ## Medlemskab af episoder
 
-En hændelse kan være i flere episoder på én gang. **Hændelser → Indstillinger → Medlemskab af episoder** (`/dashboard/{projectId}/incidents/settings/episode-membership`) har én kontakt, **En hændelse kan kun være i én episode**: mens den er slået til, bliver en hændelse, der er i en episode, ikke føjet til nogen anden, hverken fra dashboardet eller via API'et, en arbejdsgang eller en grupperingsregel, før den er taget ud af den episode. Den er slået fra, indtil du slår den til, og gemmes, så snart du slår den om. Kun Projektejere og Projektadministratorer kan ændre den; for alle andre er kontakten låst og siger, hvilken tilladelse den kræver. At slå den til tager ingen hændelse ud af en episode. [Én episode pr. hændelse](/docs/incidents/episodes#én-episode-pr-hændelse) beskriver, hvad hver måde at tilføje på gør, mens den er slået til.
+En hændelse kan være i flere episoder på én gang. **Hændelser → Indstillinger → Felter og arbejdsgang → Medlemskab af episoder** (`/dashboard/{projectId}/incidents/settings/episode-membership`) har én kontakt, **En hændelse kan kun være i én episode**: mens den er slået til, bliver en hændelse, der er i en episode, ikke føjet til nogen anden, hverken fra dashboardet eller via API'et, en arbejdsgang eller en grupperingsregel, før den er taget ud af den episode. Den er slået fra, indtil du slår den til, og gemmes, så snart du slår den om. Kun Projektejere og Projektadministratorer kan ændre den; for alle andre er kontakten låst og siger, hvilken tilladelse den kræver. At slå den til tager ingen hændelse ud af en episode. [Én episode pr. hændelse](/docs/incidents/episodes#én-episode-pr-hændelse) beskriver, hvad hver måde at tilføje på gør, mens den er slået til.
 
 ## Vagtpolitik
 
@@ -679,24 +682,30 @@ En ejerregel for hændelser kan også tilhøre teams: **Ansvarlige teams** under
 
 **Hændelser → Regler → Grupperingsregler** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) samler beslægtede hændelser i én episode. Går en database ned, og åbner 20 monitorer hændelser inden for fem minutter, kan en regel lægge alle 20 i én episode, som dit team bekræfter og løser samlet. **Advarsler → Regler → Grupperingsregler** gør det samme for advarsler.
 
-**Start fra en skabelon.** Et projekt uden grupperingsregler ser fem færdige regler i stedet for den tomme liste; når der er regler, åbner **Opret fra skabelon** på kortet de samme fem. **Tilføj regel** gemmer en med et enkelt klik — aktiveret, sidst i listen og gældende for hver ny hændelse. Rediger den bagefter som enhver anden regel.
+**Start fra en skabelon.** Et projekt uden grupperingsregler ser syv færdige regler i stedet for den tomme liste; når der er regler, åbner **Opret fra skabelon** på kortet de samme syv. **Tilføj regel** gemmer en med et enkelt klik — aktiveret, sidst i listen og gældende for hver ny hændelse. Rediger den bagefter som enhver anden regel.
 
 | Skabelon                                             | Grupperer                                                  | Tidsvindue  |
 | ---------------------------------------------------- | ---------------------------------------------------------- | ----------- |
 | **Gruppér hændelser fra samme monitor**          | Én episode pr. monitor                                     | 30 minutter |
+| **Gruppér hændelser på den samme berørte ressource** | Én episode pr. berørt ressource, også på tværs af monitorer | 30 minutter |
 | **Gruppér hændelser, der sker samtidig**             | Én fælles episode, uanset monitor                          | 10 minutter |
 | **Gruppér hændelser på forbundne tjenester** | Én episode for tjenester, der kalder hinanden på tjenestekortet | 30 minutter |
 | **Gruppér hændelser efter alvorlighed**              | Én episode pr. alvorsgrad                                  | 30 minutter |
 | **Gruppér gentagelser af samme hændelse**            | Én episode pr. hændelsestitel, tal og store og små bogstaver ignoreret | 1 time |
+| **Saml flappende hændelser** | Én episode pr. monitor med 10 minutters løsningsforsinkelse og 30 minutters genåbningsvindue | 30 minutter |
 
 **Eller besvar to spørgsmål.** **Opret brugerdefineret regel**, eller kortets oprettelsesknap, åbner en formular, der starter som en fungerende regel:
 
-- **Gruppering** — **Gruppér hændelser efter**: **Monitor**, **Alt samlet**, **Forbundne tjenester**, **Alvorlighed**, **Titel** eller **Brugerdefineret**. Brugerdefineret tilføjer et trin **Gruppér efter** med de seks kontakter bag svarene (monitor, alvorsgrad, hændelsestitel, hændelsesetiketter, monitoretiketter og forbundne tjenester; etiketter grupperer efter deres præcise sæt). **Gruppér kun hændelser, der kommer tæt efter hinanden** er slået til som standard: en hændelse går kun ind i en episode, hvis den kommer inden for tidsvinduet fra episodens forrige hændelse. Slået fra bliver matchende hændelser ved med at gå ind i den åbne episode, indtil den er løst. **Navn** følger svaret, indtil du skriver dit eget, og **Aktiveret** er slået til.
+- **Gruppering** — **Gruppér hændelser efter**: **Monitor**, **Berørt ressource**, **Alt samlet**, **Forbundne tjenester**, **Alvorlighed**, **Titel** eller **Brugerdefineret**. Brugerdefineret tilføjer et trin **Gruppér efter** med de syv kontakter bag svarene: **Gruppér efter monitor**, **Gruppér efter hændelsesalvorlighed**, **Gruppér efter hændelsestitel**, **Gruppér efter hændelsesetiketter**, **Gruppér efter monitoretiketter**, **Gruppér efter forbundne tjenester** og **Gruppér efter berørt ressource**. Etiketter grupperer efter deres præcise sæt. **Gruppér kun hændelser, der kommer tæt efter hinanden** er slået til som standard: en hændelse går kun ind i en episode, hvis den kommer inden for tidsvinduet fra episodens forrige hændelse. Slået fra bliver matchende hændelser ved med at gå ind i den åbne episode, indtil den er løst. **Navn** følger svaret, indtil du skriver dit eget, og **Aktiveret** er slået til.
 - **Hvilke hændelser** — **Alle hændelser**, som en ny regel starter på, grupperer hver ny hændelse. **Kun hændelser, der opfylder betingelserne** åbner de betingelser, der indsnævrer reglen.
 
 Alt andet, en regel kan gøre, er foldet sammen under **Flere felter** i slutningen af trinnet **Gruppering**, i tre grupper: **Vagt og ejerskab** (de vagtpolitikker, der køres, når reglen åbner en episode, **Episodeejere** og episodens rolletildelinger), **Episodens livscyklus** (vent på flere hændelser, før en episode åbnes — en kontakt med et antal — derefter genåbn nyligt løste episoder, vent før en episode løses, og løs stille episoder — hver en kontakt med sine minutter) og **Detaljer** (reglens beskrivelse, skabelonerne til episodens titel og beskrivelse, visning af episoder på statussider og episodens etiketter). Sammenfoldet nævner overskriften, hvad det rummer, og hver indstilling, en regel bruger, siger, hvad den er sat til — "Vagtpolitikker: 2", "Genåbn nyligt løste episoder: 30 minutter" — så at redigere en regel skjuler aldrig, hvad den gør. At åbne det tilføjer intet trin: **Opret grupperingsregel for hændelser** står på **Hvilke hændelser**, det sidste trin. Advarselsformularen har ingen indstillinger for statussider eller episoderoller.
 
-At genåbne nyligt løste episoder er den eneste måde, hvorpå en episode kan rykke tilbage op på sin liste over tilstande. Når en matchende hændelse kommer inden for det antal minutter, indstillingen er sat til, flytter OneUptime den løste episode tilbage til din oprettelsestilstand og føjer hændelsen til den. Ingen andre kan det: En tilstandsændring for en episode er bundet af rækkefølgen af dine hændelsestilstande, præcis som en hændelses er, hvad enten den kommer fra dashboardet, Slack, Microsoft Teams, API'et eller Terraform (se [Rækkefølgen er en reel begrænsning](/docs/incidents/states-and-severities#rækkefølgen-er-en-reel-begrænsning-ikke-en-visningspræference)). Genåbningen flytter heller ikke episodens hændelser tilbage: De, der allerede er løst, forbliver løst. Grupperingsregler for advarsler genåbner advarselsepisoder på samme måde.
+At genåbne nyligt løste episoder er den eneste måde, hvorpå en episode kan rykke tilbage op på sin liste over tilstande. Når en matchende hændelse kommer inden for det antal minutter, indstillingen er sat til, flytter OneUptime den løste episode tilbage til din oprettelsestilstand og føjer hændelsen til den. Ingen andre kan det: En tilstandsændring for en episode er bundet af rækkefølgen af dine hændelsestilstande, præcis som en hændelses er, hvad enten den kommer fra dashboardet, Slack, Microsoft Teams, API'et eller Terraform (se [Rækkefølgen er en reel begrænsning](/docs/incidents/states-and-severities#rækkefølgen-er-en-reel-begrænsning-ikke-en-visningspræference)). Genåbningen flytter heller ikke episodens hændelser tilbage: De, der allerede er løst, forbliver løst. Grupperingsregler for advarsler genåbner advarselsepisoder på samme måde. En genåbnet episode kører sine vagtpolitikker igen, som en ny gør.
+
+**Hændelser, en regel tilføjer, meldes samlet.** De hændelser, en grupperingsregel føjer til en episode i de 10 sekunder efter, at én kom til, nævnes i én post i episodens feed, dateret til da den første af dem kom til, og den post slås op én gang i episodens Slack- eller Microsoft Teams-kanal. En storm af tusind hændelser er én besked, ikke tusind. Hændelser, du selv tilføjer, eller som tilføjes via API'et eller en arbejdsgang, slås op, i det øjeblik de tilføjes. Grupperingsregler for advarsler melder de advarsler, de tilføjer, på samme måde.
+
+**En ny episodes tilkald kommer først.** Dens regler og tilkald kører med det samme på den server, der åbnede den. Dens Slack- og Microsoft Teams-kanaler og dens besked **Episode oprettet** kører efter dem i et baggrundsjob, og hver worker kører et fast antal af disse jobs ad gangen (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard): i en storm venter de på deres tur i køen, mens tilkald aldrig venter der. En episode, der er løst, før dens job kører, får ingen egen kanal; dens besked **Episode oprettet** går stadig til de kanaler, dine regler nævner. Stopper serveren undervejs (en udrulning eller et nedbrud), overtager jobbet cirka et minut senere. Det kører hvert trin, der ikke blev færdigt, og en politik, der allerede har tilkaldt, tilkalder ikke igen. Advarselsepisoder gør det samme.
 
 **Forbundne tjenester** grupperer hændelser efter [tjenestekortet](/docs/telemetry/topology), som OneUptime tegner ud fra dine traces. En hændelse går ind i en åben episode for reglen, når en af dens tjenester — dem, der er knyttet til den under **Berørte ressourcer**, og dem, der er knyttet til dens monitorer — er, kalder eller kaldes af en tjeneste for en hændelse, der allerede er i den, så hændelserne fra én fejl, der breder sig til dem, der kalder den, deler én episode. Forbundet betyder ét kald væk: to tjenester, der kun kalder den samme database eller eksterne API, er ikke forbundne. En hændelse uden tjeneste grupperes efter sin første monitor. Listens kolonne **Gruppering** siger "Hændelser på forbundne tjenester deler én episode". Via API'et og Terraform hedder det `groupByConnectedServices`, også på grupperingsregler for advarsler.
 
@@ -725,6 +734,8 @@ Oprettelsesformularen har to trin:
 :::
 
 En regel tilkalder, så snart en hændelse matcher den. For at lade den vente på arbejdstiden i stedet, svarer du **Kun i arbejdstiden** på **Hvornår skal denne regel tilkalde?** under **Flere felter**. **Arbejdstid** starter som mandag til fredag, 09:00 til 17:00, i din egen tidszone: vælg andre dage, et andet **Starttidspunkt** eller **Sluttidspunkt** eller en anden **Tidszone**, og en sætning under valget fortæller, hvad der sker. På listen viser reglen sin arbejdstid under navnet. En hændelse, der matcher uden for de tider, får en kørsel, der venter, som **Venter**, og ikke tilkalder nogen; når arbejdstiden begynder, tilkalder politikken sin første eskaleringsregel og eskalerer som normalt. Bliver hændelsen bekræftet eller løst først, bliver ingen tilkaldt. Ændrer hændelsen sig, mens den venter, så den nu matcher en regel, der tilkalder med det samme, for eksempel fordi dens alvorlighed hæves, begynder kørslen at tilkalde straks, og hændelsens feed fortæller hvorfor.
+
+Arbejdstiden kan også udelade et teams helligdage: vælg en helligdagskalender under **Helligdage**, nedenfor tiderne (se [Vagtplaner](/docs/on-call/schedules)), så venter en hændelse, der matcher på en af dens helligdage, på den næste arbejdsdag. Med arbejdstid mandag til fredag, 08:00 til 16:00, i Europe/Copenhagen og en kalender med 25. december venter en hændelse kl. 17:00 torsdag den 24. december, og tilkaldelsen starter kl. 08:00 mandag den 28. december. På listen siger reglen under navnet, at den ikke tilkalder på helligdage. Via API'et er kalenderen reglens `workingHoursHolidayCalendarId`.
 
 Arbejdstid, der skrives med API'et, Terraform eller MCP-serveren, ligger på de dage, den nævner: hvert ugentligt tidsrums `startTime` og `endTime` skal falde på dets `startDay` og `endDay` i reglens `workingHoursTimezone`, ellers afvises skrivningen med en `400`, der nævner tidsrummet og giver et tidspunkt på den nævnte dag, der kan sendes. En dag, der udelades, udfyldes ud fra tiden, og en ny `workingHoursTimezone`, der skrives uden arbejdstiden, beholder arbejdstiden på sit ur, som formularen gør. En opgradering af OneUptime flyttede hvert gemt tidsrum, hvis tider faldt på en anden dag end den, det nævnte, og ikke på den dag i nogen tidszone, over på den dag, det nævner, på samme klokkeslæt, og sagde det i feedet for hver vagtpolitik, reglen tilkalder. Et tidsrum, som en tidszone kunne forklare, forblev uændret, så det tilkalder som hidtil: reglen viser **Arbejdstid at tjekke** under navnet, og dens formular fortæller, hvad tidsrummet blev gemt som. Vælg de dage, du mener, og gem derefter reglen. Det samme gælder regler for advarsler, advarselsepisoder og hændelsesepisoder.
 

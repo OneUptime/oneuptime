@@ -13,8 +13,19 @@ import { describe, expect, test } from "@jest/globals";
 describe("where a write came from", () => {
   test("Ask AI is one, stored as written", () => {
     expect(WriteSource.AskAi).toBe("AskAi");
-    expect(WRITE_SOURCES).toEqual([WriteSource.AskAi]);
     expect(isWriteSource(WriteSource.AskAi)).toBe(true);
+  });
+
+  test("the postmortem editor writing back what people wrote together is one (#12071)", () => {
+    expect(WriteSource.PostmortemEditor).toBe("PostmortemEditor");
+    expect(isWriteSource(WriteSource.PostmortemEditor)).toBe(true);
+  });
+
+  test("those are all of them", () => {
+    expect(WRITE_SOURCES).toEqual([
+      WriteSource.AskAi,
+      WriteSource.PostmortemEditor,
+    ]);
   });
 
   test("nothing else is: not another word, not its case, not a value of another kind", () => {

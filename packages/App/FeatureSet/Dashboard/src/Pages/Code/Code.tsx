@@ -28,6 +28,8 @@ import {
   readCodeHandoffPromptFromQuery,
 } from "../../Components/AIChat/AskAiCodeHandoff";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import Icon from "Common/UI/Components/Icon/Icon";
+import IconProp from "Common/Types/Icon/IconProp";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -39,6 +41,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import ProductAboutButton from "../../Components/ProductOnboarding/ProductAboutButton";
 import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
 import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 
@@ -198,25 +201,27 @@ const CodePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
       <section
         data-testid="code-tasks"
         aria-labelledby="code-tasks-heading"
-        className={taskCount === 0 ? "hidden" : "mt-10"}
+        className={taskCount === 0 ? "hidden" : "mt-7"}
       >
-        <h2
-          id="code-tasks-heading"
-          className="flex items-baseline gap-2 px-1 text-sm font-semibold text-gray-900"
-        >
-          {translator.translateText("Tasks")}
-          {taskCount ? (
-            <span
-              data-testid="code-tasks-count"
-              className="text-sm font-normal text-gray-500"
+        <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3.5 sm:px-5">
+            <h2
+              id="code-tasks-heading"
+              className="flex items-center gap-2 text-sm font-semibold text-gray-900"
             >
-              {translator.formatNumber(taskCount)}
-            </span>
-          ) : (
-            <></>
-          )}
-        </h2>
-        <div className="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+              {translator.translateText("Tasks")}
+              {taskCount ? (
+                <span
+                  data-testid="code-tasks-count"
+                  className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium tabular-nums text-gray-600"
+                >
+                  {translator.formatNumber(taskCount)}
+                </span>
+              ) : (
+                <></>
+              )}
+            </h2>
+          </div>
           {/*
            * Each row names its repository as the list read it, by the
            * repository's id - however far past any first page it is.
@@ -244,7 +249,7 @@ const CodePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
         <div
           data-testid="code-home-loading"
           role="status"
-          className={`${CODE_COLUMN_CLASS_NAME} pt-4 sm:pt-10`}
+          className={`${CODE_COLUMN_CLASS_NAME} pb-10`}
         >
           <span className="sr-only">
             {translator.translateText("Loading…")}
@@ -252,18 +257,18 @@ const CodePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
           {/* A box and rows in the making, where they will be. */}
           <div
             aria-hidden="true"
-            className="mx-auto h-7 w-56 rounded-lg bg-gray-100 motion-safe:animate-pulse"
+            className="h-8 w-56 rounded-lg bg-gray-100 motion-safe:animate-pulse"
           />
           <div
             aria-hidden="true"
-            className="mt-6 h-40 rounded-2xl border border-gray-200 bg-white shadow-sm"
+            className="mt-5 h-40 rounded-2xl border border-gray-200 bg-white shadow-sm"
           />
-          <div aria-hidden="true" className="mt-10 space-y-3">
+          <div aria-hidden="true" className="mt-7 space-y-3">
             {[0, 1, 2].map((index: number) => {
               return (
                 <div
                   key={index}
-                  className="h-12 rounded-lg bg-gray-100 motion-safe:animate-pulse"
+                  className="h-14 rounded-xl bg-gray-100 motion-safe:animate-pulse"
                 />
               );
             })}
@@ -287,7 +292,7 @@ const CodePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
     if (!data || data.facts.total === 0) {
       return (
-        <div className={`${CODE_COLUMN_CLASS_NAME} pt-2 sm:pt-6`}>
+        <div className={`${CODE_COLUMN_CLASS_NAME} pb-10`}>
           <ConnectGitHubEmptyState
             connection={connection}
             onConnectOtherHost={connectDialog.open}
@@ -310,14 +315,23 @@ const CodePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
     return (
       <div
         data-testid="code-home"
-        className={`${CODE_COLUMN_CLASS_NAME} pb-10 pt-2 sm:pt-10`}
+        className={`${CODE_COLUMN_CLASS_NAME} pb-10`}
       >
-        <h1
-          data-testid="code-home-heading"
-          className="mb-6 text-center text-2xl font-semibold tracking-tight text-gray-900 sm:mb-8 sm:text-3xl"
-        >
-          {translator.translateText("What should AI do?")}
-        </h1>
+        <div className="mb-4 flex flex-wrap items-center gap-2.5">
+          <div
+            aria-hidden="true"
+            className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-200"
+          >
+            <Icon icon={IconProp.Sparkles} className="h-5 w-5" />
+          </div>
+          <h1
+            data-testid="code-home-heading"
+            className="text-xl font-semibold tracking-tight text-gray-900 sm:text-2xl"
+          >
+            {translator.translateText("What should AI do?")}
+          </h1>
+          <ProductAboutButton product={ProductKey.Code} />
+        </div>
 
         <CodeAskBox
           startingRepository={home?.startingRepository || null}

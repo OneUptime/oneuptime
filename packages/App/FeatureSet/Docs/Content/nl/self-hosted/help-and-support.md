@@ -2,6 +2,9 @@
 
 Richt de hulp die OneUptime biedt op uw eigen team: het supportadres, de chat en de hulppagina die mensen zien, waar **Feedback geven** naartoe gaat, wat single sign-on zegt tegen iemand die een uitnodiging nodig heeft, en de verwijzingen naar de mobiele app. Elk ervan kan bij die van OneUptime blijven, naar een adres of link van u wijzen, of worden verborgen.
 
+> [!NOTE]
+> Het aanpassen van Hulp en ondersteuning maakt deel uit van de [OneUptime Enterprise Edition](/docs/self-hosted/enterprise). De Community Edition heeft geen pagina **Hulp en ondersteuning** en elke plek gebruikt de standaardwaarden van OneUptime.
+
 :::cards
 - [Wijzigen waar hulp naartoe gaat](#wijzigen-waar-hulp-naartoe-gaat): Eén pagina in het Admin Dashboard.
 - [Wat elke instelling verandert](#wat-elke-instelling-verandert): Elke plaats, de standaard en de keuzes.
@@ -120,6 +123,10 @@ helpAndSupport:
 - Elke waarde wordt gecontroleerd zoals de pagina die controleert. Een waarde die zou worden geweigerd, zoals een `javascript:`-link, wordt weggelaten, en de pagina en het log van de server zeggen waarom. De andere worden toch ingesteld.
 - Laat een waarde leeg om de standaard van OneUptime te houden. `true` en `false` werken ook voor de twee schakelaars.
 - De pagina markeert elke instelling die uit uw configuratie kwam, totdat u die wijzigt.
+
+## Zonder licentie
+
+Na de proef- of respijtperiode, zonder geldige licentie of met een licentie zonder deze instellingen, kunnen de instellingen niet worden gewijzigd en keert elke plek terug naar de standaardwaarden van OneUptime. Uw opgeslagen instellingen blijven bewaard en gelden weer zodra een licentie is geactiveerd. Op de Community Edition-image gelden altijd de standaardwaarden van OneUptime: opgeslagen waarden blijven in de database staan en gelden weer zodra u terugschakelt.
 
 ## Volgende stappen
 

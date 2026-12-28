@@ -277,6 +277,8 @@ export enum CallOutcomeLine {
    */
   VoicemailMessageLeft = "voicemail-message-left",
   VoicemailNoMessage = "voicemail-no-message",
+  // Voicemail answered it, as a provider said that leaves no messages.
+  Voicemail = "voicemail",
   // A fax machine answered it.
   Fax = "fax",
 }
@@ -292,6 +294,8 @@ export const CALL_VOICEMAIL_MESSAGE_LEFT_MESSAGE: string =
   "The call was not answered: it went to voicemail, and a message was left.";
 export const CALL_VOICEMAIL_NO_MESSAGE_MESSAGE: string =
   "The call was not answered: it went to voicemail, and no message was left.";
+export const CALL_VOICEMAIL_MESSAGE: string =
+  "The call was not answered: it went to voicemail.";
 export const CALL_FAX_MESSAGE: string =
   "The call was not answered: a fax machine picked up.";
 
@@ -303,6 +307,7 @@ export const CALL_FAX_MESSAGE: string =
 export const MACHINE_ANSWERED_CALL_OUTCOMES: ReadonlyArray<CallOutcomeLine> = [
   CallOutcomeLine.VoicemailMessageLeft,
   CallOutcomeLine.VoicemailNoMessage,
+  CallOutcomeLine.Voicemail,
   CallOutcomeLine.Fax,
 ];
 
@@ -327,6 +332,8 @@ export function getCallMachineAnsweredFeedSentence(
       return "It went to voicemail, and a message was left.";
     case CallOutcomeLine.VoicemailNoMessage:
       return "It went to voicemail, and no message was left.";
+    case CallOutcomeLine.Voicemail:
+      return "It went to voicemail.";
     case CallOutcomeLine.Fax:
       return "A fax machine picked up.";
     default:
@@ -353,46 +360,42 @@ export function getCallOutcomeMessage(data: {
 
 /*
  * A CALL STILL RINGING (#11525): what a page's notification says of a call
- * Twilio placed and will tell the end of - placed with its status callback,
- * so its log says Calling: "Call ID: CA0123. Twilio placed the call, and
- * will say how it ended." The callback writes how it ended over it
- * (API/Call.ts). A call placed from a server Twilio has no address to call
- * back on (no HOST), whose log says Success at once, keeps the call's id
- * alone, as every call's notification did before - so that line says
- * nothing for certain, and this one says Calling.
+ * its provider placed and will tell the end of - placed with a status
+ * callback, so its log says Calling: "Call ID: CA0123. Twilio placed the
+ * call, and will say how it ended." The provider's report writes how it
+ * ended over it. A call of which nobody will tell the end - the server has
+ * no address for the outside (no HOST), or its provider reports nothing -
+ * whose log says Success at once, keeps the call's id alone, as every
+ * call's notification did before: that line says nothing for certain, and
+ * this one says Calling.
  */
-export const CALL_AWAITING_OUTCOME_SENTENCE: string =
-  "Twilio placed the call, and will say how it ended.";
-
-export function getCallAwaitingOutcomeMessage(callId: string): string {
+export function getCallAwaitingOutcomeMessage(
+  callId: string,
+  provider: string = "Twilio",
+): string {
   return getCallOutcomeMessage({
     callId: callId,
-    sentence: CALL_AWAITING_OUTCOME_SENTENCE,
+    sentence: `${provider} placed the call, and will say how it ended.`,
   });
 }
 
+const CALL_AWAITING_OUTCOME: RegExp =
+  /^(Call ID: \S+)\. \S.* placed the call, and will say how it ended\.$/;
+
 /*
- * The call's id a "still ringing" line names, read back and checked against
- * its builder; null for any other line - a call's id alone among them.
+ * The call's id a "still ringing" line names, whichever provider placed the
+ * call; null for any other line - a call's id alone among them.
  */
 export function readCallAwaitingOutcomeMessage(
   statusMessage: string | null | undefined,
 ): string | null {
-  const message: string = (statusMessage || "").trim();
-  const ending: string = `. ${CALL_AWAITING_OUTCOME_SENTENCE}`;
-
-  if (!message.endsWith(ending)) {
-    return null;
-  }
-
+  const ringing: RegExpMatchArray | null = (statusMessage || "")
+    .trim()
+    .match(CALL_AWAITING_OUTCOME);
   const placed: { id: string; isCall: boolean } | null =
-    readProviderIdStatusMessage(message.slice(0, -ending.length));
+    readProviderIdStatusMessage(ringing?.[1]);
 
-  return placed &&
-    placed.isCall &&
-    getCallAwaitingOutcomeMessage(placed.id) === message
-    ? placed.id
-    : null;
+  return placed && placed.isCall ? placed.id : null;
 }
 
 const CALL_OUTCOME_WITH_ID: RegExp = /^Call ID: (\S+?)\. ([\s\S]+)$/;
@@ -422,6 +425,7 @@ export function readCallOutcomeMessage(
     [CALL_NOT_CONNECTED_MESSAGE, CallOutcomeLine.NotConnected],
     [CALL_VOICEMAIL_MESSAGE_LEFT_MESSAGE, CallOutcomeLine.VoicemailMessageLeft],
     [CALL_VOICEMAIL_NO_MESSAGE_MESSAGE, CallOutcomeLine.VoicemailNoMessage],
+    [CALL_VOICEMAIL_MESSAGE, CallOutcomeLine.Voicemail],
     [CALL_FAX_MESSAGE, CallOutcomeLine.Fax],
   ];
 

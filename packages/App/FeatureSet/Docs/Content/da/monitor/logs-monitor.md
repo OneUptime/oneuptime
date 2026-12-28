@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Ingen| Default["Standardstatus"]
 ```
 
-Hvert minut tæller OneUptime de logs, der matcher monitorens filtre og er ankommet inden for dens tidsvindue. Det sammenligner antallet med monitorens kriterier fra top til bund, og det første kriterium, der matcher, afgør, hvad der sker. Når intet matcher, går monitoren tilbage til sin standardstatus.
+Hvert minut tæller OneUptime de logs, der matcher monitorens filtre og er skrevet inden for dens tidsvindue. Det sammenligner antallet med monitorens kriterier fra top til bund, og det første kriterium, der matcher, afgør, hvad der sker. Når intet matcher, går monitoren tilbage til sin standardstatus.
 
 ## Før du starter
 
@@ -97,7 +97,7 @@ En log uden alvorlighedsnummer får sin alvorlighed fra sin alvorlighedstekst, u
 ## Sådan evalueres den
 
 - **Hvert minut.** En log-monitor tjekkes ikke af sonder, så den har intet interval at angive og ingen side **Sonder og interval**.
-- **Ét tal pr. evaluering.** Monitoren tæller de logs, der matcher alle filtre og er ankommet inden for **Tidsvindue** før evalueringen. Med **Seneste 5 minutter** kigger hver evaluering fem minutter tilbage, så vinduerne for på hinanden følgende evalueringer overlapper.
+- **Ét tal pr. evaluering.** Monitoren tæller de logs, der matcher alle filtre og er skrevet inden for **Tidsvindue** før evalueringen. Med **Seneste 5 minutter** kigger hver evaluering fem minutter tilbage, så vinduerne for på hinanden følgende evalueringer overlapper.
 - **Ingen logs er et antal på 0.** En tjeneste, der holder op med at logge, giver 0, og det er det, **Logs udebliver** leder efter.
 - **OneUptimes egen nedetid er ikke stilhed.** Så længe tidsvinduet rummer tid, hvor OneUptime selv ikke modtog data (det genstartede, blev opgraderet eller indhentede et efterslæb), venter tjekket: statussen ændres ikke, og ingen hændelse eller advarsel åbnes eller løses. Se [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterier fra top til bund.** Det første kriterium, der matcher, afgør det, så sæt det alvorligste øverst. En grupperet monitor fungerer anderledes: den tjekker alle kriterier for hver gruppe (se [Evalueringen af kriterier er anderledes](#evalueringen-af-kriterier-er-anderledes)).
@@ -119,7 +119,7 @@ En log-monitors kriterier har én **Filtertype**: **Antal logs**, antallet af lo
 | **Unormalt lav** | under det interval |
 | **Unormal** | uden for det interval, i begge retninger |
 
-Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. OneUptime omregner antallet til en rate pr. minut og sammenligner den med vinduer af samme længde omkring samme tidspunkt i tidligere uger, så langt tilbage som **Baseline-vindue** rækker; det, der sker nu, indgår aldrig i sammenligningen. Baselinen dækker kun monitorens tjenester og alvorligheder: dens tekst- og attributfiltre indgår ikke. Minutter uden logs tæller også med, så en tjeneste, der ofte er stille, ikke regnes for usædvanligt lav, fordi den er stille. Et vindue regnes kun for usædvanligt højt i forhold til de vinduer, der indeholdt logs, og kun med mindst 20, 10 eller 5 logs ved følsomheden Lav, Middel eller Høj, så hverken et jobs sædvanlige udbrud eller en stille tjenestes første få linjer udløser det. Indtil monitorens tjenester har to ugers historik, er kriteriet stadig ved at lære og udløses ikke.
+Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. OneUptime omregner antallet til en rate pr. minut og sammenligner den med vinduer af samme længde omkring samme tidspunkt i tidligere uger, så langt tilbage som **Baseline-vindue** rækker; det, der sker nu, indgår aldrig i sammenligningen. Baselinen tæller med alle monitorens filtre, også dens tekst- og attributfiltre. En monitor med et af dem har brug for mere end to ugers gemte logs: gemmes de kortere, bliver kriteriet ved med at lære og udløses aldrig. Minutter uden logs tæller også med, så en tjeneste, der ofte er stille, ikke regnes for usædvanligt lav, fordi den er stille. Et vindue regnes kun for usædvanligt højt i forhold til de vinduer, der indeholdt logs, og kun med mindst 20, 10 eller 5 logs ved følsomheden Lav, Middel eller Høj, så hverken et jobs sædvanlige udbrud eller en stille tjenestes første få linjer udløser det. Indtil monitorens tjenester har to ugers historik, er kriteriet stadig ved at lære og udløses ikke.
 
 En log-monitor, der er oprettet i Opret monitor, starter med reglen for det, du valgte under **Hvad skal denne monitor fortælle dig om?**:
 
@@ -129,7 +129,7 @@ En log-monitor, der er oprettet i Opret monitor, starter med reglen for det, du 
 | **En besked dukker op** | **Mere end** `0` i **Seneste 5 minutter** | Opretter en advarsel, som løser sig selv |
 | **Logs udebliver** | **Præcis** `0` i **Seneste 10 minutter** | Erklærer en hændelse, som løser sig selv |
 
-En log-monitor, der er oprettet via API'et eller Terraform uden kriterier, starter med disse kriterier:
+En log-monitor, der er oprettet via API'et eller Terraform, har kun de kriterier, du giver den. Uden kriterier bliver den aldrig vurderet og forbliver i den status, den startede i. Disse to er en begyndelse:
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
@@ -230,7 +230,7 @@ Værdien af hver Group By-attribut er en [skabelonvariabel](/docs/monitor/incide
 - Op til 10 attributter. Hver særskilt kombination af deres værdier er en gruppe.
 - En log, der mangler en Group By-attribut, tælles med en **tom værdi** for den, så logs uden attributten danner deres egen gruppe, hvis advarsel ikke nævner nogen værdi for den. Kommer alle advarsler uden gruppeværdi, så tjek attributtens nøgle: en logpipeline med et målpræfiks gemmer `con_name` som `sophos.con_name`.
 - Gruppeværdier på over 256 tegn afkortes til 256.
-- Højst **100 grupper** evalueres pr. tjek: de 100 med flest logs. Matcher flere grupper, springes resten over i det tjek, og der logges en advarsel; indsnævr monitorens filtre for at dække dem.
+- **Hver gruppe evalueres ved hvert tjek**, op til 10.000 grupper. Matcher flere, tager tjekket først grupperne med en åben advarsel eller hændelse og derefter dem med flest logs. For resten åbnes eller løses intet ved det tjek, og monitorens log siger, hvor mange de er. Indsnævr så monitorens filtre, eller gruppér efter attributter med færre værdier.
 
 ### Evalueringen af kriterier er anderledes
 
@@ -250,7 +250,7 @@ Kriterierne tjekkes fra top til bund, og det første match afgør det. Et bredt 
 :::
 
 :::details Et anomalikriterium udløses aldrig
-Det er stadig ved at lære: monitorens tjenester har endnu ikke to ugers historik. På en monitor med **Gruppér efter attributter** matcher anomalibetingelser aldrig; brug en tærskel der.
+Det er stadig ved at lære: monitorens tjenester har endnu ikke to ugers historik, eller monitoren filtrerer på tekst eller attribut, og dens logs gemmes ikke i mere end to uger. På en monitor med **Gruppér efter attributter** matcher anomalibetingelser aldrig; brug en tærskel der.
 :::
 
 :::details Gruppeadvarsler kommer uden gruppeværdi

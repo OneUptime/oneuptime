@@ -20,7 +20,7 @@ flowchart TB
     subgraph workload["워크로드"]
         direction LR
         app["OpenTelemetry SDK를<br/>사용하는 앱"]
-        sidecar["사이드카 Collector<br/>(선택 사항)"]
+        sidecar["사이드카 컬렉터<br/>(선택 사항)"]
     end
     app -->|"OTLP"| sidecar
     app -->|"OTLP + token"| ingest["OneUptime"]
@@ -94,7 +94,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 8. `host.id`
 9. `host.name`
 
-플랫폼 자체의 식별자를 의도적으로 먼저 사용합니다. 사이드카 Collector와 애플리케이션의 SDK가 모두 볼 수 있고, 재시작해도 유지되기 때문입니다. SDK는 보통 프로세스마다 새 `service.instance.id`를 만들어 냅니다(Node.js SDK는 기본적으로 그렇게 합니다). 그래서 이것을 먼저 키로 쓰면 ECS 태스크 하나가 두 행으로 나뉩니다. `service.instance.id`는 플랫폼이 자체 식별자를 설정하지 않을 때 사용됩니다. [지원되는 플랫폼](#지원되는-플랫폼)의 **인스턴스 식별자** 열에는 각 플랫폼의 일반적인 구성에서 쓰는 속성이 나와 있습니다.
+플랫폼 자체의 식별자를 의도적으로 먼저 사용합니다. 사이드카 컬렉터와 애플리케이션의 SDK가 모두 볼 수 있고, 재시작해도 유지되기 때문입니다. SDK는 보통 프로세스마다 새 `service.instance.id`를 만들어 냅니다(Node.js SDK는 기본적으로 그렇게 합니다). 그래서 이것을 먼저 키로 쓰면 ECS 태스크 하나가 두 행으로 나뉩니다. `service.instance.id`는 플랫폼이 자체 식별자를 설정하지 않을 때 사용됩니다. [지원되는 플랫폼](#지원되는-플랫폼)의 **인스턴스 식별자** 열에는 각 플랫폼의 일반적인 구성에서 쓰는 속성이 나와 있습니다.
 
 ### 환경 추가하기
 
@@ -126,7 +126,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 
 앱이 한 번도 보내지 않은 숫자는 0으로 표시되지 않습니다. 트레이스를 보내지 않은 앱의 요청, 오류율, 지연 시간 타일에는 **수신된 트레이스 없음**이 표시되고, 텔레메트리가 인스턴스를 밝히지 않는 실행 중인 앱의 **인스턴스** 타일에는 **보고되지 않음**이 표시됩니다. 앱이 트레이스, 로그, 인스턴스, 버전을 보낼 때까지 앱의 **개요** 맨 위에는 **설정 점검**이 표시되어, 텔레메트리 종류마다 한 행씩 **수신**, **수신되지 않음**, **설정 필요** 중 하나와 무엇을 추가해야 하는지 알려 줍니다.
 
-30일 동안 아무것도 보내지 않은 앱은 리비전과 함께 삭제되며, 30일 동안 어떤 인스턴스도 보고하지 않은 리비전도 앱이 아직 실행하고 있지 않다면 삭제됩니다. 자체 호스팅 OneUptime에서는 `CLOUD_APP_RETENTION_DAYS`로 이 30을 설정합니다.
+30일 동안 아무것도 보내지 않은 앱은 리비전과 함께 삭제되며, 30일 동안 어떤 인스턴스도 보고하지 않은 리비전도 앱이 아직 실행하고 있지 않다면 삭제됩니다. 이 일수는 환경의 마지막 텔레메트리부터 거슬러 세므로, 아무것도 보내지 않게 된 환경의 앱은 그대로 남습니다. 자체 호스팅 OneUptime에서는 `CLOUD_APP_RETENTION_DAYS`로 이 30을 설정합니다.
 
 ## 클라우드 환경이 아닌 것
 
@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### 텔레메트리에 클라우드 속성 붙이기
 
 :::tabs
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 태스크, 인스턴스, 복제본 안의 두 번째 컨테이너입니다. 애플리케이션은 `localhost:4318`로 내보내고, Collector의 `resourcedetection` 프로세서가 지나가는 모든 데이터에 `cloud.*`를 붙입니다. 토큰은 Collector가 보관하며, ECS에서는 태스크별 CPU와 메모리도 보냅니다:
 
 ```yaml title="collector.yaml"
@@ -164,27 +164,31 @@ processors:
 ### OneUptime으로 OTLP 내보내기
 
 :::tabs
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, batch]
+      processors: [resourcedetection]
       exporters: [otlphttp/oneuptime]
 ```
 

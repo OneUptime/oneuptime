@@ -86,8 +86,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **每個工作都為自己的序列加上標籤 `scrape_endpoint: <endpoint>`**，讓 OneUptime 知道一個批次是哪些物件的完整列表——已刪除的物件正是這樣離開資產清單的。請讓標籤保持隨附時的樣子。",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **依磁碟區與依主機的延遲保留三個維度**（`usec_per_read_op`、`usec_per_write_op`、`usec_per_mirrored_write_op`）；一條 `metric_relabel_configs` 規則會捨棄 QoS、佇列、SAN 與服務時間的細分，這些細分會讓大型陣列的序列數成倍增加。整個陣列層級的細分會保留。",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **不設 `send_batch_max_size`。** OneUptime 根據一次完整的抓取重建資產清單，所以 `batch` 處理器從不拆分抓取。",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **不設批次大小上限（`max_size: 0`）。** OneUptime 根據一次完整的抓取重建資產清單，因此匯出器的 `sending_queue.batch` 從不拆分抓取。",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "這是代理程式執行的完整 `otel-collector-config.yaml`；`.env` 檔案提供 `${env:...}` 的值：",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

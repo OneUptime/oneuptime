@@ -27,15 +27,11 @@ import path from "path";
  *     project requires, is checked even when the setting has that value
  *     already (SsoRequirementChanges.beforeProjectUpdate /
  *     beforeServerUpdate);
- *   - the app cancels a statement it stops waiting for, and closes its
- *     connection (Common/Server/Infrastructure/Postgres/
- *     CancelOnTimeoutClient); behind PgBouncer, the statement timeout the
- *     app relies on when the cancel cannot reach the database is set on the
- *     app's database role (HelmChart/Docs/Postgres.md): a change to who can
- *     sign in whose write got no answer is held until it would have been
- *     cancelled (ProjectSsoProviderChanges.giveBackAfterFailedWrite); and
- *     PgBouncer gives up on a statement still in its queue before the app
- *     does (pgbouncer.queryWaitTimeoutSeconds).
+ *   - when the app stops waiting for a statement (DATABASE_QUERY_TIMEOUT_MS),
+ *     it cancels it on the database and closes its connection, and behind
+ *     PgBouncer the backend's statement timeout on the app's database role
+ *     still backs that up (HelmChart/Docs/Postgres.md); PgBouncer gives up
+ *     on a statement still in its queue (pgbouncer.queryWaitTimeoutSeconds).
  *
  * Markdown is not compiled, so nothing else notices a guide that falls
  * behind. Other languages follow in the translated docs catch-up.
@@ -354,7 +350,7 @@ describe("the Postgres operations guide", () => {
 
   it("says the app cancels a statement it stops waiting for, and never hands its connection on", () => {
     expect(page).toContain(
-      "When the app stops waiting for a statement (`DATABASE_QUERY_TIMEOUT_MS`, 35 seconds by default) it cancels it on the database",
+      "When the app stops waiting for a statement (`DATABASE_QUERY_TIMEOUT_MS`, 35 seconds by default",
     );
     expect(page).toContain(
       "A transaction the statement was part of is rolled back with that connection, so a write the app reported as failed is never committed later by the next request to borrow the connection.",

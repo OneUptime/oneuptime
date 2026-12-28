@@ -91,7 +91,7 @@ Keep the selected **Probes**, or pick others. A monitor with no probes is never 
 
 ### Choose how often to check
 
-Pick a **Monitoring Interval**, from **Every Minute** to **Every Week**. Synthetic Monitor, Custom JavaScript Code and SSL Certificate monitors are offered intervals of 5 minutes or longer.
+Pick a **Monitoring Interval**, from **Every Minute** to **Every Week**. Synthetic Monitor, Custom JavaScript Code and SSL Certificate monitors are offered intervals of 5 minutes or longer. A probe gives each check 90% of the interval: a failed attempt is retried only when there is time left for another as long, and an attempt of a Website, API, Ping, IP, Port or SSL Certificate check gets only the time left when its timeout is longer. A probe never checks a monitor twice at once: when a check runs past the interval, the next starts as soon as it ends.
 
 ### Create the monitor
 
@@ -103,6 +103,8 @@ Every other type except Manual is created from the **Criteria** step.
 ## Starting from a template or a link
 
 A monitor template, and the links that create a monitor elsewhere in OneUptime (on a metric chart, a network device or a detection rule), open **Create Monitor** with the type picked and the rest filled in. Click **Change** to pick a different type. A template's own form uses the same type picker: see [Monitor Templates](/docs/monitor/monitor-templates).
+
+To make another monitor like one you have, click **Duplicate** in the menu of its row on **Monitors**, or **Duplicate Monitor** on its **Settings** page. The copy has the original's settings, its dependencies and its probes, each on or off as there. It starts with monitoring off, so it doesn't alert twice for the same problem. Owners and the link to a template stay with the original, and so does its access to [monitor secrets](/docs/monitor/monitor-secrets): choose the copy too on each secret its checks use.
 
 Each monitor type has its own page with its settings, its default criteria and examples. Good places to go next:
 

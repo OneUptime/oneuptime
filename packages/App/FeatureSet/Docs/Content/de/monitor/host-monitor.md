@@ -4,7 +4,7 @@ Ein Host-Monitor überwacht einen einzelnen Rechner – seine CPU, seinen Arbeit
 
 :::cards
 - [Den Monitor erstellen](#einen-host-monitor-erstellen): Sechs Schritte im Dashboard.
-- [Vorlagen](#fertige-warnungsvorlagen): Zehn fertige Warnungen für einen verstummten oder neu gestarteten Host, CPU, Arbeitsspeicher, Swap, Festplatte, Inodes, Last, Prozesse und fehlgeschlagene Systemd-Units.
+- [Vorlagen](#fertige-warnungsvorlagen): Elf fertige Warnungen für einen verstummten oder neu gestarteten Host, CPU, Arbeitsspeicher, Swap, Festplatte, Inodes, Last, Prozesse, fehlgeschlagene Systemd-Units und gestoppte Windows-Dienste.
 - [Metriken](#erfasste-metriken): Die Host-Metriken, bei denen Sie warnen können, und ihre Einheiten.
 - [Host oder Server / VM?](#host-monitor-oder-server-vm-monitor): Welchen der beiden Rechner-Monitore Sie verwenden.
 - [Mehrere Festplatten](#hosts-mit-mehreren-festplatten): Ein Monitor für alle Festplatten, ein Vorfall pro Festplatte.
@@ -96,7 +96,7 @@ Klicken Sie auf **Monitor erstellen**. OneUptime öffnet die Seite des Monitors 
 
 ## Fertige Warnungsvorlagen
 
-Die Liste unter **Worüber benachrichtigt wird** bietet zehn Vorlagen. Jede baut einen vollständigen Monitor: eine Abfrage, ein Kriterium, das auslöst, und eines, das wiederherstellt. Die Schwellenwerte sind Ausgangswerte, die Sie anpassen können.
+Die Liste unter **Worüber benachrichtigt wird** bietet elf Vorlagen. Jede baut einen vollständigen Monitor: eine Abfrage, ein Kriterium, das auslöst, und eines, das wiederherstellt. Die Schwellenwerte sind Ausgangswerte, die Sie anpassen können.
 
 Ein Kriterium löst nur aus, wenn die Bedingung in jeder Minute seines Zeitfensters gilt, und es wird 10 % jenseits des Schwellenwerts wiederhergestellt, damit ein Wert, der um die Grenze pendelt, nicht hin- und herspringt.
 
@@ -112,10 +112,11 @@ Ein Kriterium löst nur aus, wenn die Bedingung in jeder Minute seines Zeitfenst
 | High Load Average (1m) | Warnung | `system.cpu.load_average.1m`, Avg, letzte 5 Minuten | Über 4 | Bei oder unter 3,6 |
 | High Process Count | Warnung | `system.processes.count`, Max, letzte 5 Minuten | Über 2000 | Bei oder unter 1800 |
 | Systemd Unit Failed | Warnung | `systemd.unit.state` mit `systemd.unit.active_state = failed`, Max pro `resource.systemd.unit.name`, letzte 5 Minuten | Über 0 | Bei oder unter 0 |
+| Windows Service Stopped | Warnung | `windows.service.status` mit `startup_mode = auto_start`, Max pro `name`, letzte 5 Minuten | Nicht 4 (läuft) | Bei 4 |
 
 **Schweregrad** ist die Bezeichnung, die die Auswahl anzeigt. Vorfall und Warnung, die eine Vorlage erstellt, beginnen mit dem schwersten Vorfall- und Warnungsschweregrad Ihres Projekts; ändern Sie sie in den Kriterien.
 
-- **Host Stopped Reporting** löst aus, wenn zehn Minuten lang nichts vom Host eintrifft: Der Rechner ist ausgefallen oder nicht erreichbar, oder sein Collector läuft nicht mehr, hat die Verbindung zu OneUptime verloren oder sein Token wurde widerrufen. Sobald wieder Daten eintreffen, wird sie aufgelöst. Bleiben die Daten aus, haben die anderen Vorlagen nichts zu vergleichen und behalten ihren letzten Status, daher ist es diese Vorlage, die Ihnen das meldet.
+- **Host Stopped Reporting** löst aus, wenn zehn Minuten lang nichts vom Host eintrifft: Der Rechner ist ausgefallen oder nicht erreichbar, oder sein Collector läuft nicht mehr, hat die Verbindung zu OneUptime verloren oder sein Token wurde widerrufen. Sobald wieder Daten eintreffen, wird sie aufgelöst. Bleiben die Daten aus, haben die anderen Vorlagen nichts zu vergleichen und behalten ihren letzten Status, daher ist es diese Vorlage, die Ihnen das meldet. Bei einem Host, den eine [Sonde](/docs/telemetry/hosts-agentless) seltener als alle 5 Minuten liest, löst die Vorlage aus, sobald zwei Messungen hintereinander fehlen, und eine Prüfung zwischen zwei Messungen ändert nichts.
 - **Host Restarted** löst beim ersten Bericht nach einem Neustart aus: Der Host läuft seit weniger als zehn Minuten. Sie liest `system.uptime` aus dem Scraper `system` des Collectors, den die Standardkonfigurationen von OneUptime einschalten, und wird etwa eine Viertelstunde nach dem Neustart von selbst aufgelöst, sobald jeder Wert ihres Fünf-Minuten-Fensters bei mindestens elf Minuten liegt. Ein ausgefallener Host löst stattdessen **Host Stopped Reporting** aus.
 - **CPU** ist die Belegtzeit (`user` plus `system`), derselbe Wert, den die **Übersicht** des Hosts in Diagrammen zeigt. I/O-Wartezeit und Steal sind nicht enthalten.
 - **Arbeitsspeicher** schließt Puffer und Seitencache aus, sodass ein Host, der überwiegend Cache enthält, sie nicht auslöst.
@@ -125,6 +126,7 @@ Ein Kriterium löst nur aus, wenn die Bedingung in jeder Minute seines Zeitfenst
 - **Lastdurchschnitt** ist eine rohe Länge der Ausführungswarteschlange, nicht durch die Anzahl der Kerne geteilt: 4 ist auf einem Host mit 2 Kernen Sättigung und auf einem mit 32 Kernen Routine; erhöhen Sie ihn daher auf großen Hosts.
 - **Prozessanzahl** vergleicht den größten einzelnen Prozesszustand (`running`, `sleeping`, …), nicht die Gesamtzahl des Hosts, und stimmt daher nicht mit einer Prozessliste überein. Der Scraper für Prozesse meldet unter Linux, macOS und BSD, nicht unter Windows.
 - **Systemd Unit Failed** löst eine Warnung pro systemd-Dienst im Zustand `failed` aus, aus dem Receiver `systemd` des Collectors, den die Standardkonfiguration von OneUptime auf Linux-Hosts mit systemd liest. Sie wird aufgelöst, wenn die Unit wieder läuft oder `systemctl reset-failed` sie zurücksetzt.
+- **Windows Service Stopped** löst eine Warnung pro Dienst mit dem Starttyp **Automatisch** aus, der seit fünf Minuten nicht läuft, aus dem Receiver `windows_service` des Collectors, den die Standardkonfiguration von OneUptime auf Windows-Hosts liest. Sie wird aufgelöst, wenn der Dienst wieder läuft oder auf **Manuell** oder **Deaktiviert** gestellt wird. Dienste, die sich von selbst beenden, etwa Updater, sind ausgenommen: Der Filter des Monitors auf `name` führt sie auf und lässt sich um weitere ergänzen, von denen Sie nichts hören möchten.
 
 ## Android-Geräte
 
@@ -220,7 +222,7 @@ Ein Monitor, den Sie nicht aus einer Vorlage erstellen, beginnt mit zwei Kriteri
 | 2 | Prüfen, ob _Monitorname_ online ist | Die erste Abfrage hat Daten | Markiert den Monitor als **Betriebsbereit**. |
 
 > [!IMPORTANT]
-> Ein Wert von `0` sind Daten: Eine Metrik, die oft null ist, etwa Neustarts oder Fehler, setzt den Monitor nicht auf offline. Um bei einem Wert benachrichtigt zu werden, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Kommen gar keine Daten an und trifft kein Kriterium zu, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Zeit, in der OneUptime selbst keine Daten empfing, gilt nie als fehlende Daten: Eine Prüfung, deren Zeitfenster solche Zeit enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
+> Ein Wert von `0` sind Daten: Eine Metrik, die oft null ist, etwa Neustarts oder Fehler, setzt den Monitor nicht auf offline. Um bei einem Wert benachrichtigt zu werden, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Kommen gar keine Daten an und trifft kein Kriterium zu, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Dasselbe gilt für eine einzelne Ressource, die verstummt, während andere berichten, bis sie wieder berichtet, archiviert wird oder 24 Stunden lang still war. Zeit, in der OneUptime selbst keine Daten empfing, gilt nie als fehlende Daten: Eine Prüfung, deren Zeitfenster solche Zeit enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
 
 ## Hosts mit mehreren Festplatten
 
@@ -268,6 +270,7 @@ In der Abfrage ist **Gruppieren nach** nicht gesetzt. Jede Prüfung liest dann n
 ## Nächste Schritte
 
 :::cards
+- [Hosts ohne Agent](/docs/telemetry/hosts-agentless): Linux-, Windows-, SNMP- oder Bare-Metal-BMC-Hosts über eine Sonde ohne Agent überwachen.
 - [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector): Den Collector installieren und konfigurieren, den dieser Monitor liest.
 - [Server- / VM-Überwachung](/docs/monitor/server-monitor): Der Monitor für Rechner, an den ein Agent Berichte sendet.
 - [Metriken-Überwachung](/docs/monitor/metrics-monitor): Bei jeder Metrik warnen, über Hosts und Dienste hinweg.

@@ -9,6 +9,7 @@ import {
 } from "Common/Types/Telemetry/TraceSpanType";
 import RouteMap, { RouteUtil } from "./RouteMap";
 import PageMap from "./PageMap";
+import { AIInsightResource, getAIInsightResource } from "./AIInsightResource";
 import { ProfilesUrlState, buildProfilesRoute } from "./ProfilesUrlState";
 /*
  * Sibling-relative on purpose: the `Common` package specifier resolves
@@ -57,10 +58,12 @@ import {
  *   MetricMissingRequestMetrics hour, the operations (the requests) its
  *                             metrics would measure
  *
+ * An insight about something else than a service - a host, a cluster, a
+ * function - opens its explorer on that resource, never on the service that
+ * is called the same (AIInsightResource).
+ *
  * Everything here is pure (no network, no React) so App/Tests/Dashboard can
- * exercise the whole matrix in plain Node; the caller resolves service
- * names to ObjectIDs (MetricsCrossSignalPivot.resolveServiceIdsByNames)
- * and passes the result in as `serviceId`.
+ * exercise the whole matrix in plain Node.
  */
 
 /*
@@ -80,10 +83,17 @@ export const LATENCY_REGRESSION_WINDOW_MINUTES: number = 60;
 export const METRIC_DRIFT_WINDOW_MINUTES: number = 14 * 24 * 60;
 export const EXCEPTION_INSIGHT_WINDOW_MINUTES: number = 24 * 60;
 export const DEPLOY_REGRESSION_WINDOW_MINUTES: number = 2 * 60;
+export const FEATURE_FLAG_REGRESSION_WINDOW_MINUTES: number = 60;
 // Common/Utils/Logs/LogInsight's LOG_INSIGHT_WINDOW_MINUTES (pinned in tests).
 export const LOG_FINDING_WINDOW_MINUTES: number = 60;
 // Utils/Metrics/MetricInsight: each look reads one whole hour.
 export const METRIC_INSIGHT_WINDOW_MINUTES: number = 60;
+// LLM quality/loop/cost detectors: recent 1-hour detection window.
+export const LLM_INSIGHT_WINDOW_MINUTES: number = 60;
+// RUM UX detectors: 1h for frustration/vitals, 6h for product funnels.
+export const RUM_FRUSTRATION_WINDOW_MINUTES: number = 60;
+export const RUM_WEB_VITALS_WINDOW_MINUTES: number = 60;
+export const PRODUCT_FUNNEL_WINDOW_MINUTES: number = 6 * 60;
 
 // What a metric name's parts are joined by: not words a search finds it by.
 const METRIC_NAME_SEPARATORS: RegExp = /[._\-/:]/g;
@@ -109,7 +119,8 @@ export type InsightExplorerTarget =
   | "logs"
   | "traces"
   | "exceptions"
-  | "profiles";
+  | "profiles"
+  | "rum";
 
 /**
  * The insight fields the link builder reads. All optional and
@@ -121,13 +132,19 @@ export interface AIInsightExplorerLinkInput {
   insightType?: string | undefined;
   serviceName?: string | undefined;
   /**
-   * Service ObjectID string: the model's telemetryServiceId, or one the
-   * caller resolved from serviceName. When absent the scope degrades to a
-   * `resource.service.name` attribute filter (logs/traces carry resource
-   * attributes under that key at ingest) or, for the exceptions list —
-   * which has no name-shaped filter — to a reported drop.
+   * Service ObjectID string: the model's telemetryServiceId. When absent the
+   * scope degrades to a `resource.service.name` attribute filter (logs/traces
+   * carry resource attributes under that key at ingest) or, for the
+   * exceptions list — which has no name-shaped filter — to a reported drop.
    */
   serviceId?: string | undefined;
+  /**
+   * What the insight is about, by its kind and ID: the model's resourceType
+   * and resourceId. A resource that is no service is what the link is scoped
+   * to, and serviceId and serviceName are not read.
+   */
+  resourceType?: string | undefined;
+  resourceId?: string | undefined;
   /** NewException / ExceptionSpike: the exception group behind the insight. */
   telemetryExceptionId?: string | undefined;
   /** MetricDrift: the drifting metric's name. */
@@ -193,6 +210,34 @@ export interface AIInsightExplorerLinkInput {
         searchText?: string | undefined;
         severities?: Array<string> | undefined;
         operationName?: string | undefined;
+        windowStartTime?: string | undefined;
+        windowEndTime?: string | undefined;
+      }
+    | undefined;
+  /** RUM frustration spike evidence fields for deep-linking into Session Replay. */
+  rumFrustration?:
+    | {
+        rumApplicationId?: string | undefined;
+        route?: string | undefined;
+        windowStartTime?: string | undefined;
+        windowEndTime?: string | undefined;
+      }
+    | undefined;
+  /** RUM Web Vitals regression evidence fields for deep-linking into the RUM overview. */
+  rumWebVitals?:
+    | {
+        rumApplicationId?: string | undefined;
+        metricName?: string | undefined;
+        route?: string | undefined;
+        windowStartTime?: string | undefined;
+        windowEndTime?: string | undefined;
+      }
+    | undefined;
+  /** Product analytics funnel drop evidence fields for deep-linking into Funnels. */
+  productFunnel?:
+    | {
+        rumApplicationId?: string | undefined;
+        savedViewId?: string | undefined;
         windowStartTime?: string | undefined;
         windowEndTime?: string | undefined;
       }
@@ -298,6 +343,14 @@ export const getInsightDetectionWindow: GetInsightDetectionWindowFunction =
       case AIInsightType.DeployRegression:
         windowMinutes = DEPLOY_REGRESSION_WINDOW_MINUTES;
         break;
+      case AIInsightType.LlmBadAnswerSpike:
+      case AIInsightType.LlmToolLoop:
+      case AIInsightType.LlmCostRegression:
+        windowMinutes = LLM_INSIGHT_WINDOW_MINUTES;
+        break;
+      case AIInsightType.FeatureFlagRegression:
+        windowMinutes = FEATURE_FLAG_REGRESSION_WINDOW_MINUTES;
+        break;
       case AIInsightType.MetricDrift:
         windowMinutes = METRIC_DRIFT_WINDOW_MINUTES;
         break;
@@ -305,6 +358,15 @@ export const getInsightDetectionWindow: GetInsightDetectionWindowFunction =
       case AIInsightType.ExceptionSpike:
       case AIInsightType.ExceptionMissingStackTrace:
         windowMinutes = EXCEPTION_INSIGHT_WINDOW_MINUTES;
+        break;
+      case AIInsightType.RumFrustrationSpike:
+        windowMinutes = RUM_FRUSTRATION_WINDOW_MINUTES;
+        break;
+      case AIInsightType.RumWebVitalsRegression:
+        windowMinutes = RUM_WEB_VITALS_WINDOW_MINUTES;
+        break;
+      case AIInsightType.ProductFunnelDrop:
+        windowMinutes = PRODUCT_FUNNEL_WINDOW_MINUTES;
         break;
       default:
         return null;
@@ -366,20 +428,30 @@ function withQueryParams(
   }
 }
 
-interface InsightServiceScope {
-  serviceIds?: Array<string> | undefined;
-  attributes?: Dictionary<string> | undefined;
-}
+type InsightServiceScope = Pick<
+  TelemetryCrossSignalScope,
+  "serviceIds" | "resourceFacetSelections" | "attributes"
+>;
 
 /*
- * Service scope for the logs/traces serializers: the resolved ObjectID when
- * the caller has one, else the name as a verbatim `resource.service.name`
+ * Service scope for the logs/traces serializers: the service's ObjectID when
+ * the insight has one, else the name as a verbatim `resource.service.name`
  * attribute (the same degradation MetricsCrossSignalPivot uses — logs and
- * spans store resource attributes under that key), else nothing.
+ * spans store resource attributes under that key), else nothing. A resource
+ * that is no service goes by its kind's own filter - by its ID alone where
+ * the explorers have none for the kind.
  */
 function buildServiceScope(
   input: AIInsightExplorerLinkInput,
 ): InsightServiceScope {
+  const resource: AIInsightResource | null = getAIInsightResource(input);
+
+  if (resource) {
+    return resource.facetKey
+      ? { resourceFacetSelections: { [resource.facetKey]: [resource.id] } }
+      : { serviceIds: [resource.id] };
+  }
+
   const serviceId: string | null = trimmedOrNull(input.serviceId);
 
   if (serviceId) {
@@ -475,10 +547,8 @@ function buildTraceFindingLink(
   input: AIInsightExplorerLinkInput,
 ): AIInsightExplorerLink | null {
   const serviceScope: InsightServiceScope = buildServiceScope(input);
-  const scopeParams: CrossSignalQueryParams = toTracesExplorerQueryParams({
-    serviceIds: serviceScope.serviceIds,
-    attributes: serviceScope.attributes,
-  });
+  const scopeParams: CrossSignalQueryParams =
+    toTracesExplorerQueryParams(serviceScope);
 
   const filters: Array<[string, string]> = [];
 
@@ -621,8 +691,7 @@ function buildLogFindingLink(
       : trimmedOrNull(input.log?.searchText);
 
   const scope: TelemetryCrossSignalScope = {
-    serviceIds: serviceScope.serviceIds,
-    attributes: serviceScope.attributes,
+    ...serviceScope,
     ...(severityTexts.length > 0 ? { severityTexts } : {}),
     ...(searchText ? { bodyContains: searchText } : {}),
     startTime: window?.startTime,
@@ -714,8 +783,7 @@ function buildMetricFindingLink(
     input.insightType === AIInsightType.MetricMissingRequestMetrics
   ) {
     const serialized: CrossSignalQueryParams = toTracesExplorerQueryParams({
-      serviceIds: serviceScope.serviceIds,
-      attributes: serviceScope.attributes,
+      ...serviceScope,
       startTime: window?.startTime,
       endTime: window?.endTime,
     });
@@ -786,8 +854,7 @@ function buildMetricFindingLink(
 
   const serialized: CrossSignalQueryParams = toMetricsExplorerQueryParams(
     {
-      serviceIds: serviceScope.serviceIds,
-      attributes: serviceScope.attributes,
+      ...serviceScope,
       startTime: window?.startTime,
       endTime: window?.endTime,
     },
@@ -858,8 +925,7 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
 
         const scope: TelemetryCrossSignalScope = {
           severityTexts: [...ERROR_LOG_SPIKE_SEVERITIES],
-          serviceIds: serviceScope.serviceIds,
-          attributes: serviceScope.attributes,
+          ...serviceScope,
           startTime: window?.startTime,
           endTime: window?.endTime,
         };
@@ -885,9 +951,13 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
         };
       }
 
-      // A deploy regression is proven or disproven in its service's spans too.
+      // A deploy, feature-flag, or LLM span insight is investigated in its service's spans.
       case AIInsightType.TraceLatencyRegression:
-      case AIInsightType.DeployRegression: {
+      case AIInsightType.DeployRegression:
+      case AIInsightType.FeatureFlagRegression:
+      case AIInsightType.LlmBadAnswerSpike:
+      case AIInsightType.LlmToolLoop:
+      case AIInsightType.LlmCostRegression: {
         const window: InsightDetectionWindow | null = getInsightDetectionWindow(
           {
             insightType: input.insightType,
@@ -898,8 +968,7 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
         const serviceScope: InsightServiceScope = buildServiceScope(input);
 
         const scope: TelemetryCrossSignalScope = {
-          serviceIds: serviceScope.serviceIds,
-          attributes: serviceScope.attributes,
+          ...serviceScope,
           startTime: window?.startTime,
           endTime: window?.endTime,
         };
@@ -959,19 +1028,23 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
          * List fallback (ExceptionsViewer URL grammar): `status=all` keeps
          * resolved/archived groups visible on arrival, `filters` is a JSON
          * array of [facetKey, value] pairs where `primaryEntityId` takes
-         * the service ObjectID, and a Custom range needs `range` + `start`
-         * + `end`. The list has no name-shaped service filter, so a name
-         * that never resolved to an id is reported dropped rather than
-         * compiled into a `primaryEntityId = '<name>'` predicate that
-         * would match nothing.
+         * the service ObjectID and a resource's own facet key its ID, and a
+         * Custom range needs `range` + `start` + `end`. The list has no
+         * name-shaped service filter, so a name without an id is reported
+         * dropped rather than compiled into a `primaryEntityId = '<name>'`
+         * predicate that would match nothing.
          */
         const params: Dictionary<string> = { status: "all" };
         const dropped: Array<string> = [];
 
-        const serviceId: string | null = trimmedOrNull(input.serviceId);
+        const resource: AIInsightResource | null = getAIInsightResource(input);
+        const entityId: string | null =
+          resource?.id || trimmedOrNull(input.serviceId);
 
-        if (serviceId) {
-          params["filters"] = JSON.stringify([["primaryEntityId", serviceId]]);
+        if (entityId) {
+          params["filters"] = JSON.stringify([
+            [resource?.facetKey || "primaryEntityId", entityId],
+          ]);
         } else if (trimmedOrNull(input.serviceName)) {
           dropped.push("serviceIds");
         }
@@ -1146,6 +1219,113 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
           // An unroutable value: no action rather than a crash.
           return null;
         }
+      }
+
+      case AIInsightType.RumFrustrationSpike: {
+        const rumAppId: string | null = trimmedOrNull(
+          input.rumFrustration?.rumApplicationId,
+        );
+        if (rumAppId) {
+          try {
+            return {
+              target: "rum",
+              label: "Open in Session Replay",
+              icon: IconProp.CursorArrowRays,
+              route: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY] as Route,
+                { modelId: rumAppId },
+              ),
+              dropped: [],
+            };
+          } catch {
+            // Unroutable id — fall back to the RUM applications list.
+          }
+        }
+
+        return {
+          target: "rum",
+          label: "Open in RUM",
+          icon: IconProp.Globe,
+          route: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.RUM_APPLICATIONS] as Route,
+          ),
+          dropped: trimmedOrNull(input.serviceName) ? ["serviceIds"] : [],
+        };
+      }
+
+      case AIInsightType.RumWebVitalsRegression: {
+        const rumAppId: string | null = trimmedOrNull(
+          input.rumWebVitals?.rumApplicationId,
+        );
+        if (rumAppId) {
+          try {
+            return {
+              target: "rum",
+              label: "Open in RUM",
+              icon: IconProp.Gauge,
+              route: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.RUM_APPLICATION_VIEW] as Route,
+                { modelId: rumAppId },
+              ),
+              dropped: [],
+            };
+          } catch {
+            // Unroutable id — fall back to the RUM applications list.
+          }
+        }
+
+        return {
+          target: "rum",
+          label: "Open in RUM",
+          icon: IconProp.Globe,
+          route: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.RUM_APPLICATIONS] as Route,
+          ),
+          dropped: trimmedOrNull(input.serviceName) ? ["serviceIds"] : [],
+        };
+      }
+
+      case AIInsightType.ProductFunnelDrop: {
+        const rumAppId: string | null = trimmedOrNull(
+          input.productFunnel?.rumApplicationId,
+        );
+        if (rumAppId) {
+          try {
+            const baseRoute: Route = RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_FUNNELS
+              ] as Route,
+              { modelId: rumAppId },
+            );
+            const savedViewId: string | null = trimmedOrNull(
+              input.productFunnel?.savedViewId,
+            );
+            const finalRoute: Route | null = savedViewId
+              ? withQueryParams(baseRoute, { view: savedViewId })
+              : baseRoute;
+            if (finalRoute) {
+              return {
+                target: "rum",
+                label: "Open in Funnels",
+                icon: IconProp.Funnel,
+                route: finalRoute,
+                dropped: [],
+              };
+            }
+          } catch {
+            // Unroutable id — fall back to the RUM applications list.
+          }
+        }
+
+        return {
+          target: "rum",
+          label: "Open in RUM",
+          icon: IconProp.Globe,
+          route: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.RUM_APPLICATIONS] as Route,
+          ),
+          dropped: trimmedOrNull(input.serviceName) ? ["serviceIds"] : [],
+        };
       }
 
       default:

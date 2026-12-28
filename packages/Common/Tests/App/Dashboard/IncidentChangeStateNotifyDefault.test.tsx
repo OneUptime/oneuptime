@@ -267,7 +267,7 @@ const renderHeader: (
       eventNumber="INC-42"
       title="Checkout latency above 2s"
       eventStartsAt={START}
-      onActionComplete={jest.fn()}
+      onActionComplete={jest.fn<() => void>()}
       notifyStatusPageSubscribersByDefault={
         notifyStatusPageSubscribersByDefault
       }
@@ -783,7 +783,7 @@ describe("ChangeIncidentState: the default follows the page", () => {
         eventNumber="INC-42"
         title="Checkout latency above 2s"
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
         notifyStatusPageSubscribersByDefault={false}
       />,
     );
@@ -831,7 +831,7 @@ describe("ChangeIncidentState on a private incident", () => {
         eventNumber="INC-42"
         title="Checkout latency above 2s"
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
         isPrivate={isPrivate}
         notifyStatusPageSubscribersByDefault={
           notifyStatusPageSubscribersByDefault
@@ -1006,7 +1006,7 @@ describe("ChangeIncidentState on a private incident", () => {
         eventNumber="INC-42"
         title="Checkout latency above 2s"
         eventStartsAt={START}
-        onActionComplete={jest.fn()}
+        onActionComplete={jest.fn<() => void>()}
         isPrivate={true}
         notifyStatusPageSubscribersByDefault={true}
       />,
