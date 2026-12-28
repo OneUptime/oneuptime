@@ -776,18 +776,28 @@ impl PgService {
                 })
             })
             .collect();
+        let max_order = match find_column(table, spec.column).map(|c| c.sql_type) {
+            Some("smallint") => i64::from(i16::MAX),
+            Some("integer" | "int4") => i64::from(i32::MAX),
+            _ => i64::MAX,
+        };
+        let min_order = match find_column(table, spec.column).map(|c| c.sql_type) {
+            Some("smallint") => i64::from(i16::MIN),
+            Some("integer" | "int4") => i64::from(i32::MIN),
+            _ => i64::MIN,
+        };
         let order_value = if spec.is_numbered_list {
             let max_num = siblings
                 .iter()
                 .filter_map(|s| s.value)
                 .fold(0.0_f64, f64::max)
                 .floor() as i64;
-            json!(max_num + 1)
+            json!(max_num.saturating_add(1).clamp(min_order, max_order))
         } else {
             let sort_order = crate::list_order::SortOrder::from_descending(spec.descending);
             let next_val = crate::list_order::append_value(&siblings, sort_order);
             if next_val.fract() == 0.0 {
-                json!(next_val as i64)
+                json!((next_val as i64).clamp(min_order, max_order))
             } else {
                 json!(next_val)
             }
