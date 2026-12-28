@@ -145,46 +145,10 @@ pub fn iso_from_ms(ms: i64) -> String {
 // ============================================================================
 
 /// Returns `true` if `ip_str` falls within `cidr_or_ip` (supports both exact IP
-/// and IPv4/IPv6 CIDR notation such as `10.0.0.0/24` or `2001:db8::/32`).
+/// and IPv4/IPv6 CIDR notation such as `10.0.0.0/24` or `2001:db8::/32`),
+/// delegated to [`ou_network_events::address_range::ip_matches_cidr`].
 pub fn ip_matches_cidr(ip_str: &str, cidr_or_ip: &str) -> bool {
-    let target = cidr_or_ip.trim();
-    if target.is_empty() {
-        return false;
-    }
-    let Ok(ip) = ip_str.trim().parse::<IpAddr>() else {
-        return false;
-    };
-    if let Some((net_part, prefix_part)) = target.split_once('/') {
-        let Ok(net) = net_part.trim().parse::<IpAddr>() else {
-            return false;
-        };
-        let Ok(prefix) = prefix_part.trim().parse::<u32>() else {
-            return false;
-        };
-        match (ip, net) {
-            (IpAddr::V4(a), IpAddr::V4(b)) if prefix <= 32 => {
-                let mask = if prefix == 0 {
-                    0u32
-                } else {
-                    !0u32 << (32 - prefix)
-                };
-                (u32::from(a) & mask) == (u32::from(b) & mask)
-            }
-            (IpAddr::V6(a), IpAddr::V6(b)) if prefix <= 128 => {
-                let mask = if prefix == 0 {
-                    0u128
-                } else {
-                    !0u128 << (128 - prefix)
-                };
-                (u128::from(a) & mask) == (u128::from(b) & mask)
-            }
-            _ => false,
-        }
-    } else if let Ok(exact) = target.parse::<IpAddr>() {
-        ip == exact
-    } else {
-        false
-    }
+    ou_network_events::address_range::ip_matches_cidr(ip_str, cidr_or_ip)
 }
 
 // ============================================================================

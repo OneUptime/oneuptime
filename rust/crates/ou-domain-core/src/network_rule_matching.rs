@@ -102,109 +102,11 @@ pub fn matches_oid_pattern(value: Option<&str>, pattern: &str) -> bool {
     oid == oid_pattern || oid.starts_with(&format!("{oid_pattern}."))
 }
 
-/// A parsed IPv4 discovery target (`ScanTarget`): a CIDR block, or an octet range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScanTarget {
-    Cidr { network: u32, block_size: u64 },
-    Octets([(u8, u8); 4]),
-}
-
-fn is_octet_text(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 3 && text.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// `ScanTargetUtil.parse`: `192.168.1.0/24`, or four octets each a number or an inclusive
-/// `low-high` range (`10.16-22.0-255.51-66`).
-fn parse_scan_target(raw: &str) -> Option<ScanTarget> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 1000 {
-        return None;
-    }
-    if let Some((address, prefix)) = trimmed.split_once('/') {
-        let parts: Vec<&str> = address.split('.').collect();
-        if parts.len() != 4
-            || !parts.iter().all(|part| is_octet_text(part))
-            || !is_octet_text(prefix)
-        {
-            return None;
-        }
-        let mut base: u32 = 0;
-        for part in parts {
-            let octet: u32 = part.parse().ok()?;
-            if octet > 255 {
-                return None;
-            }
-            base = (base << 8) | octet;
-        }
-        let prefix: u32 = prefix.parse().ok()?;
-        if prefix > 32 {
-            return None;
-        }
-        let host_bits = 32 - prefix;
-        let mask = if host_bits >= 32 {
-            0
-        } else {
-            u32::MAX << host_bits
-        };
-        return Some(ScanTarget::Cidr {
-            network: base & mask,
-            block_size: 1u64 << host_bits,
-        });
-    }
-    let terms: Vec<&str> = trimmed.split('.').collect();
-    if terms.len() != 4 {
-        return None;
-    }
-    let mut ranges = [(0u8, 0u8); 4];
-    for (index, term) in terms.iter().enumerate() {
-        let (start, end) = match term.split_once('-') {
-            Some((start, end)) => (start, end),
-            None => (*term, *term),
-        };
-        if !is_octet_text(start) || !is_octet_text(end) {
-            return None;
-        }
-        let start: u8 = start.parse().ok()?;
-        let end: u8 = end.parse().ok()?;
-        if start > end {
-            return None;
-        }
-        ranges[index] = (start, end);
-    }
-    Some(ScanTarget::Octets(ranges))
-}
-
-fn ipv4_octets(ip: &str) -> Option<[u8; 4]> {
-    let parts: Vec<&str> = ip.trim().split('.').collect();
-    if parts.len() != 4 || !parts.iter().all(|part| is_octet_text(part)) {
-        return None;
-    }
-    let mut octets = [0u8; 4];
-    for (index, part) in parts.iter().enumerate() {
-        octets[index] = part.parse().ok()?;
-    }
-    Some(octets)
-}
-
-/// Whether IPv4 address `ip` is in the discovery target `target` (`ScanTargetUtil.contains`).
+/// Whether IPv4 address `ip` is in the discovery target `target` (`ScanTargetUtil.contains`),
+/// delegated to [`ou_network_events::address_range::scan_target_contains`].
 /// A malformed target or address matches nothing.
 pub fn scan_target_contains(target: &str, ip: &str) -> bool {
-    let (Some(target), Some(octets)) = (parse_scan_target(target), ipv4_octets(ip)) else {
-        return false;
-    };
-    match target {
-        ScanTarget::Cidr {
-            network,
-            block_size,
-        } => {
-            let address = u64::from(u32::from_be_bytes(octets));
-            address >= u64::from(network) && address < u64::from(network) + block_size
-        }
-        ScanTarget::Octets(ranges) => ranges
-            .iter()
-            .zip(octets)
-            .all(|((start, end), octet)| octet >= *start && octet <= *end),
-    }
+    ou_network_events::address_range::scan_target_contains(target, ip)
 }
 
 /// An operator of a rule's conditions (`RuleCriteriaOperator`).
