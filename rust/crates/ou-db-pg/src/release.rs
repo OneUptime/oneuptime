@@ -362,6 +362,13 @@ fn newest_migrations() -> Vec<SqlMigration> {
         migration!(timestamp: 1_809_358_760_000, name: "KeepRunsForNewSeverities"),
         migration!(timestamp: 1_809_358_770_000, name: "KeepCodeHostRepositoryIds"),
         migration!(timestamp: 1_809_358_780_000, name: "DropMcpAuditLog"),
+        SqlMigration {
+            timestamp: 1_809_358_790_000,
+            name: "DropRedundantLeadingIndexes".to_string(),
+            sql: include_str!("../migrations/1809358790000-DropRedundantLeadingIndexes.sql")
+                .to_string(),
+            non_transactional: true,
+        },
     ]
 }
 

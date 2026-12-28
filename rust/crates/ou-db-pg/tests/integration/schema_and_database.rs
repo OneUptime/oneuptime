@@ -107,3 +107,93 @@ async fn the_database_has_the_columns_that_the_schema_describes() -> TestResult 
     );
     Ok(())
 }
+
+/// Plain non-unique btree indexes in `public` whose key columns, operator classes, collations,
+/// sort options, and predicate are already covered by a wider (or unique/primary-key) btree
+/// index on the same table (`#21831`).
+const REDUNDANT_INDEXES: &str = r#"
+    SELECT t.relname::text || '.' || ci.relname::text || ' (covered by ' || cj.relname::text || ')'
+    FROM pg_index i
+    JOIN pg_index j
+      ON j.indrelid = i.indrelid
+     AND j.indexrelid <> i.indexrelid
+    JOIN pg_class t ON t.oid = i.indrelid
+    JOIN pg_class ci ON ci.oid = i.indexrelid
+    JOIN pg_class cj ON cj.oid = j.indexrelid
+    JOIN pg_am am ON am.oid = ci.relam
+    WHERE t.relnamespace = 'public'::regnamespace
+      AND am.amname = 'btree'
+      AND cj.relam = ci.relam
+      AND NOT i.indisunique
+      AND NOT i.indisprimary
+      AND i.indisvalid AND i.indisready
+      AND j.indisvalid AND j.indisready
+      AND pg_get_expr(i.indpred, i.indrelid) IS NOT DISTINCT FROM pg_get_expr(j.indpred, j.indrelid)
+      AND i.indnkeyatts <= j.indnkeyatts
+      AND NOT ('0' = ANY((string_to_array(i.indkey::text, ' '))[1:i.indnkeyatts]))
+      AND (string_to_array(i.indkey::text, ' '))[1:i.indnkeyatts]
+        = (string_to_array(j.indkey::text, ' '))[1:i.indnkeyatts]
+      AND (string_to_array(i.indclass::text, ' '))[1:i.indnkeyatts]
+        = (string_to_array(j.indclass::text, ' '))[1:i.indnkeyatts]
+      AND (string_to_array(i.indcollation::text, ' '))[1:i.indnkeyatts]
+        = (string_to_array(j.indcollation::text, ' '))[1:i.indnkeyatts]
+      AND (string_to_array(i.indoption::text, ' '))[1:i.indnkeyatts]
+        = (string_to_array(j.indoption::text, ' '))[1:i.indnkeyatts]
+      AND (
+        i.indnkeyatts < j.indnkeyatts
+        OR j.indisunique
+        OR j.indisprimary
+        OR ci.relname < cj.relname
+      )
+    ORDER BY t.relname, ci.relname, cj.relname"#;
+
+async fn redundant_indexes(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(REDUNDANT_INDEXES).fetch_all(pool).await
+}
+
+/// No plain btree index in the migrated database may be covered by another btree index on the
+/// same table with the same predicate, leading columns, operator classes, collations, and sort
+/// order (#21831).
+#[tokio::test]
+async fn the_database_has_no_redundant_covered_indexes() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let found = redundant_indexes(&pool).await?;
+    assert!(
+        found.is_empty(),
+        "migrated database contains redundant btree indexes covered by another index: {found:#?}"
+    );
+
+    // Verify the guard catches a newly-added covered leading-column index and ignores an index
+    // with a distinct predicate.
+    sqlx::raw_sql(
+        r#"CREATE INDEX "IDX_test_redundant_leading" ON public."AIAgentLabel" ("aiAgentId");
+           CREATE INDEX "IDX_test_distinct_predicate" ON public."AIAgentLabel" ("aiAgentId")
+               WHERE "labelId" IS NOT NULL;"#,
+    )
+    .execute(&pool)
+    .await?;
+    let caught = redundant_indexes(&pool).await?;
+    assert_eq!(
+        caught.len(),
+        1,
+        "expected exactly 1 redundant index: {caught:?}"
+    );
+    assert!(
+        caught[0].starts_with("AIAgentLabel.IDX_test_redundant_leading (covered by PK_"),
+        "{caught:?}"
+    );
+
+    // Verify the online drop migration covers both link-table prefixes and multi-column prefixes.
+    let drop_migration = ou_db_pg::rust_schema_migrations()
+        .into_iter()
+        .find(|m| m.name == "DropRedundantLeadingIndexes")
+        .ok_or("DropRedundantLeadingIndexes migration missing")?;
+    assert!(drop_migration.non_transactional);
+    assert!(drop_migration
+        .sql
+        .contains(r#"DROP INDEX CONCURRENTLY IF EXISTS public."IDX_6939139a0104e1b331c19f7ea6";"#));
+    assert!(drop_migration
+        .sql
+        .contains(r#"DROP INDEX CONCURRENTLY IF EXISTS public."IDX_c3c061a924f368e2cc68a23308";"#));
+    Ok(())
+}
