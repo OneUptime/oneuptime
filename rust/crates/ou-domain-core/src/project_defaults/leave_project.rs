@@ -965,3 +965,83 @@ impl Leaver<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod schema_guard_tests {
+    use super::*;
+    use ou_schema_ir::pg_tables;
+
+    #[test]
+    fn owner_user_tables_cover_every_owner_user_model_in_schema() {
+        let unconditional: BTreeSet<&str> =
+            UNCONDITIONAL_OWNER_USER_TABLES.iter().copied().collect();
+        let lifecycle: BTreeSet<&str> = LIFECYCLE_OWNER_USER_TABLES
+            .iter()
+            .map(|row| row.table)
+            .collect();
+        assert_eq!(
+            unconditional.len(),
+            UNCONDITIONAL_OWNER_USER_TABLES.len(),
+            "duplicate in UNCONDITIONAL_OWNER_USER_TABLES"
+        );
+        assert_eq!(
+            lifecycle.len(),
+            LIFECYCLE_OWNER_USER_TABLES.len(),
+            "duplicate in LIFECYCLE_OWNER_USER_TABLES"
+        );
+        assert!(
+            unconditional.is_disjoint(&lifecycle),
+            "table in both UNCONDITIONAL_OWNER_USER_TABLES and LIFECYCLE_OWNER_USER_TABLES"
+        );
+
+        let schema_owner_users: BTreeSet<&str> = pg_tables()
+            .iter()
+            .map(|t| t.table_name)
+            .filter(|name| name.ends_with("OwnerUser"))
+            .collect();
+        let covered: BTreeSet<&str> = unconditional.union(&lifecycle).copied().collect();
+        assert_eq!(
+            covered, schema_owner_users,
+            "leave_project owner-user cleanup lists are missing an *OwnerUser table"
+        );
+    }
+
+    #[test]
+    fn personal_leave_tables_cover_every_project_scoped_user_model() {
+        // Project-scoped `User*` tables intentionally handled separately or retained as audit/history:
+        // - `UserOnCallCalendarFeed`: disabled separately by `personal_feed_disabled`.
+        // - `UserNotificationEmailRollupBatch`, `UserOnCallLog`, `UserOnCallLogTimeline`,
+        //   `UserOnCallShiftReminderLog`: historical delivery/escalation logs kept after leaving.
+        const KEPT_OR_SEPARATELY_HANDLED: &[&str] = &[
+            "UserNotificationEmailRollupBatch",
+            "UserOnCallCalendarFeed",
+            "UserOnCallLog",
+            "UserOnCallLogTimeline",
+            "UserOnCallShiftReminderLog",
+        ];
+
+        let mut covered: BTreeSet<&str> = BTreeSet::new();
+        for &t in PERSONAL_NOTIFICATION_TABLES
+            .iter()
+            .chain(PERSONAL_ACCESS_TABLES.iter())
+            .chain(KEPT_OR_SEPARATELY_HANDLED.iter())
+        {
+            if t.starts_with("User") {
+                assert!(
+                    covered.insert(t),
+                    "duplicate User* table {t} in leave_project"
+                );
+            }
+        }
+
+        let schema_user_project_tables: BTreeSet<&str> = pg_tables()
+            .iter()
+            .filter(|t| t.table_name.starts_with("User") && t.find_column("projectId").is_some())
+            .map(|t| t.table_name)
+            .collect();
+        assert_eq!(
+            covered, schema_user_project_tables,
+            "leave_project personal cleanup lists are out of step with project-scoped User* tables"
+        );
+    }
+}

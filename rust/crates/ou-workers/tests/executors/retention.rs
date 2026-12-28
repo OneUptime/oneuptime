@@ -3,6 +3,7 @@
 //! purges (`SoftDeletedRowsPurge`, `OlderRowsPurge`, `TablePurgeWalk`) deleted for good go, and
 //! every other row stays.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -567,4 +568,107 @@ fn every_table_the_purges_take_is_described_by_the_schema() {
             );
         }
     }
+}
+
+/// Walks every PostgreSQL table in the Schema IR with a `deletedAt` column so a newly added
+/// model cannot silently be omitted from soft-delete retention purges (`#21821`).
+#[test]
+fn every_soft_deletable_schema_table_is_in_service_tables_or_explicitly_exempt() {
+    const NOT_PURGED_BY_RETENTION_TABLES: &[&str] = &[
+        "AIConversationMessage",
+        "AIPostmortemRule",
+        "AIRunEvent",
+        "AcmeChallenge",
+        "AutoRemediationDecision",
+        "AutoRemediationRule",
+        "AutoRemediationSuggestion",
+        "CloudApp",
+        "CloudAppRevision",
+        "CloudResource",
+        "CloudResourceInstance",
+        "CustomNotificationChannel",
+        "DashboardOIDC",
+        "DashboardSSO",
+        "DockerResource",
+        "EncryptionSecretPendingRehash",
+        "ExceptionSavedView",
+        "FormOIDC",
+        "FormSSO",
+        "GlobalConfig",
+        "Host",
+        "IncidentPostmortemDocumentEdit",
+        "IncomingCallLogItem",
+        "IoTDevice",
+        "IoTDeviceCredential",
+        "IoTFleet",
+        "KubernetesAiAgent",
+        "KubernetesContainer",
+        "KubernetesResource",
+        "LogDropFilter",
+        "LogPipelineProcessor",
+        "LogRecordingRule",
+        "LogSavedView",
+        "LogScrubRule",
+        "MetricPipelineRule",
+        "MetricRecordingRule",
+        "MetricSavedView",
+        "MetricType",
+        "MonitorTemplateChange",
+        "NetworkDeviceDiscoveryImport",
+        "PodmanResource",
+        "ProjectMilestone",
+        "ProjectSCIM",
+        "ProjectUserPreference",
+        "ResourceAiAgent",
+        "RumApplication",
+        "RumApplicationClient",
+        "RumProductAnalyticsSavedView",
+        "Runbook",
+        "RunbookExecution",
+        "RunbookRule",
+        "Runner",
+        "RunnerJob",
+        "SecurityAutomaticResponseAction",
+        "SecurityBlockCloudWaf",
+        "SecurityBlockDestinationConfirmation",
+        "ServerlessFunction",
+        "ServerlessFunctionInstance",
+        "StatusPageSCIM",
+        "TeamCustomField",
+        "TelemetryExceptionActivity",
+        "TelemetryIngestionKeyRefusal",
+        "TelemetryIngestionTeamLabelBudget",
+        "ToolImportRecord",
+        "ToolImportRun",
+        "TraceDropFilter",
+        "TracePipelineProcessor",
+        "TraceRecordingRule",
+        "TraceSavedView",
+        "TraceScrubRule",
+        "UserPush",
+        "UserWebhook",
+    ];
+
+    let listed: BTreeSet<&str> = SERVICE_TABLES.iter().copied().collect();
+    let exempt: BTreeSet<&str> = NOT_PURGED_BY_RETENTION_TABLES.iter().copied().collect();
+    assert_eq!(
+        listed.len(),
+        SERVICE_TABLES.len(),
+        "duplicate in SERVICE_TABLES"
+    );
+    assert!(
+        listed.is_disjoint(&exempt),
+        "table appears in both SERVICE_TABLES and NOT_PURGED_BY_RETENTION_TABLES"
+    );
+
+    let schema_tables: BTreeSet<&str> = ou_schema_ir::pg_tables()
+        .iter()
+        .filter(|t| t.find_column("deletedAt").is_some())
+        .map(|t| t.table_name)
+        .collect();
+    let covered: BTreeSet<&str> = listed.union(&exempt).copied().collect();
+    assert_eq!(
+        covered, schema_tables,
+        "SERVICE_TABLES is out of step with soft-deletable tables in schema IR"
+    );
 }

@@ -1045,4 +1045,49 @@ mod tests {
         let named: Vec<&str> = ids.iter().chain(&ids[..1]).map(String::as_str).collect();
         assert_eq!(assignment_ids(&named), ids);
     }
+
+    #[test]
+    fn owned_resources_account_for_every_owner_table_with_a_feed_table() {
+        // Resources that have both owner tables and a `<Resource>Feed` table, whose owner feed
+        // entries are written by dedicated domain hooks rather than this shared table.
+        const BESPOKE_OWNER_FEED_RESOURCES: &[&str] = &[
+            "Alert",
+            "AlertEpisode",
+            "Incident",
+            "IncidentEpisode",
+            "Monitor",
+            "OnCallDutyPolicy",
+            "ScheduledMaintenance",
+            "ServiceLevelObjective",
+        ];
+
+        let listed: std::collections::BTreeSet<&str> =
+            OWNED_RESOURCES.iter().map(|r| r.table).collect();
+        let bespoke: std::collections::BTreeSet<&str> =
+            BESPOKE_OWNER_FEED_RESOURCES.iter().copied().collect();
+        assert_eq!(
+            listed.len(),
+            OWNED_RESOURCES.len(),
+            "duplicate entry in OWNED_RESOURCES"
+        );
+        assert!(
+            listed.is_disjoint(&bespoke),
+            "resource appears in both OWNED_RESOURCES and BESPOKE_OWNER_FEED_RESOURCES"
+        );
+
+        let all_tables: std::collections::BTreeSet<&str> = ou_schema_ir::pg_tables()
+            .iter()
+            .map(|t| t.table_name)
+            .collect();
+        let expected: std::collections::BTreeSet<&str> = ou_db_pg::OwnerTableRegistry::ALL
+            .iter()
+            .map(|entry| entry.table_name)
+            .filter(|name| all_tables.contains(format!("{name}Feed").as_str()))
+            .collect();
+        let covered: std::collections::BTreeSet<&str> = listed.union(&bespoke).copied().collect();
+        assert_eq!(
+            covered, expected,
+            "OWNED_RESOURCES is out of step with owner resources that have a <Resource>Feed table"
+        );
+    }
 }

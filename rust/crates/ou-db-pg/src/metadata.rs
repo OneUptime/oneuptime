@@ -485,166 +485,7 @@ pub struct ParentAccessRule {
     pub parent_table: String,
 }
 
-/// Every model Node reads through another record but the owner tables (which
-/// `parent_access_rule` reads off `OwnerTableRegistry`), each with the relation its model names
-/// (`@CanAccessIfCanReadOn("<relation>")`). A test holds it to Node's model files.
-pub(super) const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
-    ("IncidentFeed", "incident"),
-    ("IncidentStateTimeline", "incident"),
-    ("IncidentInternalNote", "incident"),
-    ("IncidentPublicNote", "incident"),
-    ("IncidentVideoCall", "incident"),
-    ("IncidentPostmortemActionItem", "incident"),
-    ("IncidentEpisodeFeed", "incidentEpisode"),
-    ("IncidentEpisodeStateTimeline", "incidentEpisode"),
-    ("IncidentEpisodeInternalNote", "incidentEpisode"),
-    ("IncidentEpisodePublicNote", "incidentEpisode"),
-    ("AlertFeed", "alert"),
-    ("AlertStateTimeline", "alert"),
-    ("AlertInternalNote", "alert"),
-    ("AlertVideoCall", "alert"),
-    ("AlertEpisodeFeed", "alertEpisode"),
-    ("AlertEpisodeStateTimeline", "alertEpisode"),
-    ("AlertEpisodeInternalNote", "alertEpisode"),
-    ("AlertEpisodeMember", "alert"),
-    ("MonitorFeed", "monitor"),
-    ("MonitorStatusTimeline", "monitor"),
-    ("MonitorProbe", "monitor"),
-    ("MonitorGroupResource", "monitorGroup"),
-    ("StatusPageResource", "statusPage"),
-    ("StatusPageGroup", "statusPage"),
-    ("StatusPagePrivateUser", "statusPage"),
-    ("StatusPageDomain", "statusPage"),
-    ("StatusPageSSO", "statusPage"),
-    ("StatusPageOIDC", "statusPage"),
-    ("StatusPageSubscriber", "statusPage"),
-    ("StatusPageHeaderLink", "statusPage"),
-    ("StatusPageFooterLink", "statusPage"),
-    // A list of parents: `parent_list_rule` follows it (`parent_access_rule` follows a single
-    // parent).
-    ("StatusPageAnnouncement", "statusPages"),
-    ("ScheduledMaintenanceFeed", "scheduledMaintenance"),
-    ("ScheduledMaintenanceStateTimeline", "scheduledMaintenance"),
-    ("ScheduledMaintenanceInternalNote", "scheduledMaintenance"),
-    ("ScheduledMaintenancePublicNote", "scheduledMaintenance"),
-    ("WorkflowLog", "workflow"),
-    ("WorkflowVersion", "workflow"),
-    ("WorkflowVariable", "workflow"),
-    ("OnCallDutyPolicyFeed", "onCallDutyPolicy"),
-    ("OnCallDutyPolicyEscalationRule", "onCallDutyPolicy"),
-    ("ServiceFeed", "service"),
-    ("ServiceLevelObjectiveFeed", "serviceLevelObjective"),
-    ("HostFeed", "host"),
-    ("KubernetesClusterFeed", "kubernetesCluster"),
-    ("AlertEpisodeOnCallRuleOwningTeam", "alertEpisodeOnCallRule"),
-    ("AlertMeasurementValue", "alert"),
-    ("AlertOnCallRuleOwningTeam", "alertOnCallRule"),
-    ("CephClusterFeed", "cephCluster"),
-    ("CloudAccountFeed", "cloudAccount"),
-    ("CloudResourceFeed", "cloudResource"),
-    ("DashboardDomain", "dashboard"),
-    ("DashboardOIDC", "dashboard"),
-    ("DashboardPrivateUser", "dashboard"),
-    ("DashboardPrivateUserSession", "dashboard"),
-    ("DashboardSSO", "dashboard"),
-    ("DataAssetFeed", "dataAsset"),
-    ("DataAssetLineage", "downstreamDataAsset"),
-    ("DataAssetUsage", "dataAsset"),
-    ("DataCheck", "dataAsset"),
-    ("DataPipelineRun", "dataPipeline"),
-    ("DataSecurityAiDecision", "dataSecurityIssue"),
-    ("DataSecurityAiProposal", "dataSecurityIssue"),
-    ("DataSecurityIssueFeed", "dataSecurityIssue"),
-    ("DataSecurityIssuePullRequest", "dataSecurityIssue"),
-    ("DataStoreFeed", "dataStore"),
-    ("DatabaseServerEndpoint", "databaseServer"),
-    ("DatabaseServerFeed", "databaseServer"),
-    ("DockerHostFeed", "dockerHost"),
-    ("DockerSwarmClusterFeed", "dockerSwarmCluster"),
-    ("FormDomain", "form"),
-    ("FormOIDC", "form"),
-    ("FormPrivateUser", "form"),
-    ("FormPrivateUserSession", "form"),
-    ("FormSSO", "form"),
-    ("FormSubmissionFollower", "form"),
-    ("FormSubmissionMessage", "form"),
-    ("HostLogSession", "host"),
-    ("IncidentAlert", "incident"),
-    ("IncidentEpisodeMember", "incident"),
-    (
-        "IncidentEpisodeOnCallRuleOwningTeam",
-        "incidentEpisodeOnCallRule",
-    ),
-    ("IncidentEpisodeRoleMember", "incidentEpisode"),
-    ("IncidentMeasurementValue", "incident"),
-    ("IncidentMember", "incident"),
-    ("IncidentOnCallRuleOwningTeam", "incidentOnCallRule"),
-    ("IncidentOwnerRuleOwningTeam", "incidentOwnerRule"),
-    ("IncidentPostmortemComment", "incident"),
-    ("IncidentPostmortemVersion", "incident"),
-    ("IncidentSla", "incident"),
-    ("IncomingCallPolicyPhoneNumber", "incomingCallPolicy"),
-    ("MetricPipelineRule", "service"),
-    ("MonitorTest", "monitor"),
-    ("NetworkSiteStatusTimeline", "site"),
-    ("OnCallDutyPolicyEscalationRuleSchedule", "onCallDutyPolicy"),
-    ("OnCallDutyPolicyEscalationRuleTeam", "onCallDutyPolicy"),
-    ("OnCallDutyPolicyEscalationRuleUser", "onCallDutyPolicy"),
-    ("OnCallDutyPolicyExecutionLog", "onCallDutyPolicy"),
-    ("OnCallDutyPolicyExecutionLogTimeline", "onCallDutyPolicy"),
-    (
-        "OnCallDutyPolicyScheduleCalendarFeed",
-        "onCallDutyPolicySchedule",
-    ),
-    ("OnCallDutyPolicyUserOverride", "onCallDutyPolicy"),
-    ("OpenStackCloudFeed", "openStackCloud"),
-    ("PodmanHostFeed", "podmanHost"),
-    ("ProxmoxClusterFeed", "proxmoxCluster"),
-    (
-        "ScheduledMaintenanceMeasurementValue",
-        "scheduledMaintenance",
-    ),
-    ("SecurityCaseAiAction", "securityCase"),
-    ("SecurityCaseEvidence", "securityCase"),
-    ("SecurityCaseFeed", "securityCase"),
-    ("SecurityCaseNote", "securityCase"),
-    ("SecurityCasePullRequest", "securityCase"),
-    ("SecurityCaseStepCheck", "securityCase"),
-    ("SecurityCaseTask", "securityCase"),
-    ("SecurityDetection", "securityCase"),
-    ("SecurityPlaybookRun", "securityCase"),
-    ("ServiceAINote", "service"),
-    ("ServiceLevelObjectiveBurnRateRule", "serviceLevelObjective"),
-    (
-        "ServiceLevelObjectiveErrorBudgetPolicyTier",
-        "serviceLevelObjective",
-    ),
-    ("ServiceLevelObjectiveMonitorRule", "serviceLevelObjective"),
-    // A list of parents as well, as the announcement's.
-    ("StatusPageAnnouncementTemplate", "statusPages"),
-    ("StatusPageHistoryChartBarColorRule", "statusPage"),
-    ("StatusPageMonitorGroupRule", "statusPage"),
-    ("StatusPageMonitorRule", "statusPage"),
-    ("StatusPagePrivateUserSession", "statusPage"),
-    ("StatusPageSCIM", "statusPage"),
-    ("StatusPageSCIMLog", "statusPage"),
-    (
-        "StatusPageSubscriberNotificationTemplateStatusPage",
-        "statusPage",
-    ),
-    ("StorageArrayFeed", "storageArray"),
-    ("TelemetrySourceMap", "service"),
-    ("UserOnCallLog", "onCallDutyPolicy"),
-    ("UserOnCallLogTimeline", "onCallDutyPolicy"),
-    ("VMwareVCenterFeed", "vmwareVCenter"),
-    (
-        "WorkspaceNotificationRuleOwningTeam",
-        "workspaceNotificationRule",
-    ),
-    ("XcpNgPoolFeed", "xcpNgPool"),
-];
-
-/// The models whose parent read is optional (Node's `@CanAccessIfCanReadOn(..., {
+/// The models whose parent read is optional (Node 18.7.6 `@CanAccessIfCanReadOn(..., {
 /// isParentReadOptional: true })`): a caller who may read none of the parent's records reads
 /// their rows by the rows' own rule - an alert responder an incident's alerts, a telemetry reader
 /// the rules and source maps of services, a person the pages they were sent.
@@ -662,45 +503,20 @@ pub fn is_parent_read_optional(table_name: &str) -> bool {
     PARENT_READ_OPTIONAL.contains(&table_name)
 }
 
-/// Resolves the `@CanAccessIfCanReadOn` parent rule for `table`, checking both explicit mappings
-/// and `*OwnerUser` / `*OwnerTeam` tables derived from `OwnerTableRegistry`.
+/// Resolves the `@CanAccessIfCanReadOn` parent rule for `table` directly from the Schema IR
+/// (covering both explicit child models and `*OwnerUser` / `*OwnerTeam` tables).
 pub fn parent_access_rule(table: &PgTableDescriptor) -> Option<ParentAccessRule> {
-    if let Some((_, rel_name)) = CAN_ACCESS_IF_CAN_READ_ON
-        .iter()
-        .find(|&&(t, _)| t == table.table_name)
-    {
-        // The many-to-one relation and the column that holds its parent's id.
-        if let Some((rel, fk)) = table.relations().iter().find_map(|r| {
-            (r.property_name == *rel_name && r.relation_type == "many-to-one")
-                .then_some(r)
-                .zip(r.join_column)
-        }) {
-            return Some(ParentAccessRule {
-                parent_relation: rel.property_name.to_string(),
-                parent_fk_column: fk.to_string(),
-                parent_table: rel.target_table.to_string(),
-            });
-        }
-    }
-
-    // Owner tables (*OwnerUser / *OwnerTeam) inherit read scope from their owning resource.
-    for entry in OwnerTableRegistry::ALL {
-        if table.table_name == entry.owner_user_table || table.table_name == entry.owner_team_table
-        {
-            let rel_name = table
-                .relations()
-                .iter()
-                .find(|r| r.join_column == Some(entry.fk_column))
-                .map_or(entry.fk_column, |r| r.property_name);
-            return Some(ParentAccessRule {
-                parent_relation: rel_name.to_string(),
-                parent_fk_column: entry.fk_column.to_string(),
-                parent_table: entry.table_name.to_string(),
-            });
-        }
-    }
-
-    None
+    let rel_name = table.can_access_if_can_read_on?;
+    let (rel, fk) = table.relations().iter().find_map(|r| {
+        (r.property_name == rel_name && r.relation_type == "many-to-one")
+            .then_some(r)
+            .zip(r.join_column)
+    })?;
+    Some(ParentAccessRule {
+        parent_relation: rel.property_name.to_string(),
+        parent_fk_column: fk.to_string(),
+        parent_table: rel.target_table.to_string(),
+    })
 }
 
 /// A model read through a list of parents (`@CanAccessIfCanReadOn` naming a many-to-many
@@ -720,12 +536,10 @@ pub struct ParentListRule {
     pub parent_table: String,
 }
 
-/// The list of parents `table`'s rows are read through, for a model whose registry relation is
-/// many-to-many (`parent_access_rule` follows a single parent).
+/// The list of parents `table`'s rows are read through, for a model whose `@CanAccessIfCanReadOn`
+/// relation is many-to-many (`parent_access_rule` follows a single parent).
 pub fn parent_list_rule(table: &PgTableDescriptor) -> Option<ParentListRule> {
-    let (_, relation) = CAN_ACCESS_IF_CAN_READ_ON
-        .iter()
-        .find(|&&(t, _)| t == table.table_name)?;
+    let relation = table.can_access_if_can_read_on?;
     let rel = find_relation(table, relation).filter(|rel| rel.relation_type == "many-to-many")?;
     let join_table = rel.join_table?;
     let (child_fk, parent_fk) = join_table_columns(table, rel);
@@ -738,47 +552,10 @@ pub fn parent_list_rule(table: &PgTableDescriptor) -> Option<ParentListRule> {
     })
 }
 
-/// Node's `@CurrentUserCanAccessRecordBy`: the column naming the user a row belongs to, on the
-/// models that declare one. A caller let through only by `CurrentUser` reaches the rows this
-/// column gives them, and creates rows only for themselves (`TenantPermission`,
-/// `CreatePermission.checkCreateOwnership`).
-pub(super) const CURRENT_USER_COLUMNS: &[(&str, &str)] = &[
-    ("McpOAuthGrant", "userId"),
-    ("ProjectUserProfile", "userId"),
-    ("TableView", "createdByUserId"),
-    ("TeamMember", "userId"),
-    ("User", "_id"),
-    ("UserCall", "userId"),
-    ("UserEmail", "userId"),
-    ("UserIncomingCallNumber", "userId"),
-    ("UserMattermost", "userId"),
-    ("UserMicrosoftTeams", "userId"),
-    ("UserNotificationEmailRollupSetting", "userId"),
-    ("UserNotificationRule", "userId"),
-    ("UserNotificationSetting", "userId"),
-    ("UserOnCallCalendarFeed", "userId"),
-    ("UserOnCallLog", "userId"),
-    ("UserOnCallLogTimeline", "userId"),
-    ("UserOnCallShiftReminder", "userId"),
-    ("UserPush", "userId"),
-    ("UserSMS", "userId"),
-    ("UserSession", "userId"),
-    ("UserSlack", "userId"),
-    ("UserTelegram", "userId"),
-    ("UserTotpAuth", "userId"),
-    ("UserTwoFactorBackupCode", "userId"),
-    ("UserWebAuthn", "userId"),
-    ("UserWebhook", "userId"),
-    ("UserWhatsApp", "userId"),
-    ("WorkspaceUserAuthToken", "userId"),
-];
-
-/// The column naming the user a row of `table_name` belongs to (Node's `getUserColumn()`).
+/// The column naming the user a row of `table_name` belongs to
+/// (`@CurrentUserCanAccessRecordBy`, read directly from the Schema IR).
 pub fn current_user_column(table_name: &str) -> Option<&'static str> {
-    CURRENT_USER_COLUMNS
-        .iter()
-        .find(|&&(t, _)| t == table_name)
-        .map(|&(_, column)| column)
+    find_table(table_name).and_then(|table| table.current_user_can_access_column_by)
 }
 
 /// All `@OwnerOnlyColumn` columns across the 10 user notification/contact tables.

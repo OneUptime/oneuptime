@@ -7,6 +7,7 @@ mod api_names;
 mod column_facts;
 pub mod document;
 mod refused_requests;
+mod shared_lists;
 pub mod validate;
 
 pub use answer_envelope::{answer_envelope, AnswerEnvelope, EnvelopeValue};
@@ -26,6 +27,7 @@ pub use document::{
     DEFAULT_SCHEMA_IR_REL_PATH, DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
 };
 pub use refused_requests::{made_without_a_create, removed_without_a_delete};
+pub use shared_lists::{COUNT_BY_GROUP_REFUSED_TABLES, TELEMETRY_RETENTION_RESOURCE_TABLES};
 pub use validate::{
     expected_clickhouse_base_type, validate_compiled_schema, validate_document,
     validate_document_or_err, SchemaValidationIssue, SchemaValidationReport,
@@ -317,6 +319,10 @@ pub struct PgTableDescriptor {
     pub tenant_column: Option<&'static str>,
     /// Label-based ACL column (`@AccessControlColumn`, typically `"labels"`).
     pub access_control_column: Option<&'static str>,
+    /// Parent relation name declared by `@CanAccessIfCanReadOn`, if any.
+    pub can_access_if_can_read_on: Option<&'static str>,
+    /// Column naming the user a row belongs to (`@CurrentUserCanAccessRecordBy`), if any.
+    pub current_user_can_access_column_by: Option<&'static str>,
     /// Whether cross-tenant queries are permitted (`@MultiTenentQueryAllowed`).
     pub is_multi_tenant_query_allowed: bool,
     /// Whether user queries without tenant header are permitted.

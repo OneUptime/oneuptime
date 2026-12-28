@@ -421,4 +421,24 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn label_and_owner_rule_tables_cover_every_label_or_owner_rule_in_schema() {
+        let listed: std::collections::BTreeSet<&str> =
+            LABEL_AND_OWNER_RULE_TABLES.iter().copied().collect();
+        assert_eq!(
+            listed.len(),
+            LABEL_AND_OWNER_RULE_TABLES.len(),
+            "duplicate in LABEL_AND_OWNER_RULE_TABLES"
+        );
+        let schema_rules: std::collections::BTreeSet<&str> = ou_schema_ir::pg_tables()
+            .iter()
+            .map(|t| t.table_name)
+            .filter(|name| name.ends_with("LabelRule") || name.ends_with("OwnerRule"))
+            .collect();
+        assert_eq!(
+            listed, schema_rules,
+            "LABEL_AND_OWNER_RULE_TABLES must cover every *LabelRule and *OwnerRule in schema IR"
+        );
+    }
 }

@@ -2223,4 +2223,44 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn owner_added_specs_account_for_every_owner_resource_in_schema() {
+        // Owner-table resources that intentionally do not send owner-added emails.
+        const RESOURCES_WITHOUT_OWNER_ADDED_EMAIL: &[&str] = &[
+            "IncidentTemplate",
+            "NetworkSite",
+            "ScheduledMaintenanceTemplate",
+            "Team",
+        ];
+
+        let listed: std::collections::BTreeSet<&str> = OWNER_ADDED_SPECS
+            .iter()
+            .map(|spec| spec.record_table)
+            .collect();
+        let exempt: std::collections::BTreeSet<&str> = RESOURCES_WITHOUT_OWNER_ADDED_EMAIL
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(
+            listed.len(),
+            OWNER_ADDED_SPECS.len(),
+            "duplicate record_table in OWNER_ADDED_SPECS"
+        );
+        assert!(
+            listed.is_disjoint(&exempt),
+            "resource appears in both OWNER_ADDED_SPECS and RESOURCES_WITHOUT_OWNER_ADDED_EMAIL"
+        );
+
+        let schema_owner_resources: std::collections::BTreeSet<&str> =
+            ou_db_pg::OwnerTableRegistry::ALL
+                .iter()
+                .map(|entry| entry.table_name)
+                .collect();
+        let covered: std::collections::BTreeSet<&str> = listed.union(&exempt).copied().collect();
+        assert_eq!(
+            covered, schema_owner_resources,
+            "OWNER_ADDED_SPECS is out of step with OwnerTableRegistry::ALL"
+        );
+    }
 }

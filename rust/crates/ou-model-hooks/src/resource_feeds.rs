@@ -1223,4 +1223,61 @@ mod tests {
         );
         assert_eq!(identifier_line("Host identifier", ""), None);
     }
+
+    #[test]
+    fn resource_feeds_account_for_every_feed_table_in_schema() {
+        // `*Feed` tables that are calendar subscriptions, security/threat feeds, or activity feeds
+        // written by dedicated domain hooks rather than `RESOURCE_FEEDS`.
+        const OTHER_FEED_TABLES: &[&str] = &[
+            "AlertEpisodeFeed",
+            "AlertFeed",
+            "CloudAccountFeed",
+            "DataAssetFeed",
+            "DataSecurityIssueFeed",
+            "DataStoreFeed",
+            "IncidentEpisodeFeed",
+            "IncidentFeed",
+            "MonitorFeed",
+            "OnCallDutyPolicyFeed",
+            "OnCallDutyPolicyScheduleCalendarFeed",
+            "ProjectOnCallCalendarFeed",
+            "ScheduledMaintenanceCalendarFeed",
+            "ScheduledMaintenanceFeed",
+            "SecurityBlocklistFeed",
+            "SecurityCaseFeed",
+            "ServiceLevelObjectiveFeed",
+            "ThreatIntelFeed",
+            "UserOnCallCalendarFeed",
+        ];
+
+        let listed: std::collections::BTreeSet<String> = RESOURCE_FEEDS
+            .iter()
+            .map(|entry| format!("{}Feed", entry.table))
+            .collect();
+        let other: std::collections::BTreeSet<String> = OTHER_FEED_TABLES
+            .iter()
+            .map(|&name| name.to_string())
+            .collect();
+        assert_eq!(
+            listed.len(),
+            RESOURCE_FEEDS.len(),
+            "duplicate entry in RESOURCE_FEEDS"
+        );
+        assert!(
+            listed.is_disjoint(&other),
+            "feed table appears in both RESOURCE_FEEDS and OTHER_FEED_TABLES"
+        );
+
+        let schema_feeds: std::collections::BTreeSet<String> = ou_schema_ir::pg_tables()
+            .iter()
+            .map(|t| t.table_name)
+            .filter(|name| name.ends_with("Feed"))
+            .map(str::to_string)
+            .collect();
+        let covered: std::collections::BTreeSet<String> = listed.union(&other).cloned().collect();
+        assert_eq!(
+            covered, schema_feeds,
+            "RESOURCE_FEEDS is out of step with *Feed tables in schema IR"
+        );
+    }
 }

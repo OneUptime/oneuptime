@@ -1315,4 +1315,61 @@ mod tests {
         assert!(refusal.contains("Checkout, Billing and 3 more"));
         assert!(refusal.contains("monitors"));
     }
+
+    #[test]
+    fn match_and_scope_lists_cover_every_rule_with_emptied_limits() {
+        // Many-to-many relations on rule tables that describe rule *actions/outputs* rather than
+        // match or scope limits (emptying them does not widen what the rule matches).
+        const NON_LIMIT_M2M_RELATIONS: &[&str] = &[
+            "commandRunners",
+            "creatorTeams",
+            "episodeLabels",
+            "episodeMemberRoles",
+            "episodeOwnerTeams",
+            "episodeOwnerUsers",
+            "labelsToAdd",
+            "onCallDutyPolicies",
+            "ownerTeams",
+            "ownerUsers",
+            "postmortemTemplates",
+            "runbooks",
+        ];
+
+        let mut covered: HashSet<(&str, &str)> = HashSet::new();
+        for &(table_name, lists) in MATCH_LISTS.iter().chain(SCOPE_LISTS.iter()) {
+            let table = find_table(table_name);
+            assert!(
+                table.is_some(),
+                "{table_name} in MATCH_LISTS/SCOPE_LISTS is missing from schema IR"
+            );
+            for &list in lists {
+                assert!(
+                    covered.insert((table_name, list)),
+                    "duplicate ({table_name}, {list}) in MATCH_LISTS/SCOPE_LISTS"
+                );
+            }
+        }
+
+        let mut checked_tables = 0usize;
+        for table in ou_schema_ir::pg_tables() {
+            if table.find_column("emptiedLimits").is_none() {
+                continue;
+            }
+            checked_tables += 1;
+            for rel in table.relations() {
+                if rel.relation_type != "many-to-many" {
+                    continue;
+                }
+                let listed = covered.contains(&(table.table_name, rel.property_name));
+                let is_action = NON_LIMIT_M2M_RELATIONS.contains(&rel.property_name);
+                assert!(
+                    listed || is_action,
+                    "rule table {} has many-to-many relation {} that is neither in MATCH_LISTS/SCOPE_LISTS nor NON_LIMIT_M2M_RELATIONS",
+                    table.table_name,
+                    rel.property_name
+                );
+            }
+        }
+        assert!(checked_tables >= 95);
+    }
 }

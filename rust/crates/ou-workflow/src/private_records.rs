@@ -201,3 +201,92 @@ pub async fn is_about_private_record(
         .await?;
     Ok(is_private == Some(true))
 }
+
+#[cfg(test)]
+mod schema_guard_tests {
+    use super::*;
+    use ou_schema_ir::pg_tables;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn read_through_matches_every_schema_table_reading_through_a_private_record() {
+        let listed: BTreeSet<(&str, &str)> = READ_THROUGH.iter().copied().collect();
+        assert_eq!(
+            listed.len(),
+            READ_THROUGH.len(),
+            "duplicate in READ_THROUGH"
+        );
+
+        let mut expected: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for table in pg_tables() {
+            let Some(rel_name) = table.can_access_if_can_read_on else {
+                continue;
+            };
+            let targets_private = table.relations().iter().any(|r| {
+                r.property_name == rel_name && PRIVATE_RECORD_KINDS.contains(&r.target_table)
+            });
+            if targets_private {
+                expected.insert((table.table_name, rel_name));
+            }
+        }
+        assert_eq!(
+            listed, expected,
+            "READ_THROUGH must match every table with @CanAccessIfCanReadOn targeting a private record"
+        );
+    }
+
+    #[test]
+    fn also_part_of_accounts_for_every_other_table_with_fk_to_a_private_record() {
+        // Tables with a foreign key to Incident/Alert/Episode that are independent records rather
+        // than privacy-inheriting parts of the linked private record.
+        const NON_PART_PRIVATE_FK_TABLES: &[&str] = &[
+            "AIConversation",
+            "AutoRemediationDecision",
+            "DataAlert",
+            "DataSecurityIssue",
+            "FormSubmission",
+            "IncidentPostmortemDocument",
+            "IncidentPostmortemDocumentEdit",
+            "RumSessionPin",
+            "RumSessionReplayView",
+            "SecurityCase",
+            "UserOnCallLog",
+            "UserOnCallLogTimeline",
+        ];
+
+        let read_through_tables: BTreeSet<&str> = READ_THROUGH.iter().map(|&(t, _)| t).collect();
+        let also_tables: BTreeSet<&str> = ALSO_PART_OF.iter().map(|&(t, _)| t).collect();
+        let non_part: BTreeSet<&str> = NON_PART_PRIVATE_FK_TABLES.iter().copied().collect();
+        assert!(
+            also_tables.is_disjoint(&non_part),
+            "table appears in both ALSO_PART_OF and NON_PART_PRIVATE_FK_TABLES"
+        );
+
+        let mut schema_other_fk: BTreeSet<&str> = BTreeSet::new();
+        for table in pg_tables() {
+            if PRIVATE_RECORD_KINDS.contains(&table.table_name)
+                || read_through_tables.contains(table.table_name)
+            {
+                continue;
+            }
+            let has_fk = table.relations().iter().any(|r| {
+                r.relation_type == "many-to-one"
+                    && PRIVATE_RECORD_KINDS.contains(&r.target_table)
+                    && r.join_column.is_some()
+            });
+            if has_fk {
+                schema_other_fk.insert(table.table_name);
+            }
+        }
+        let covered: BTreeSet<&str> = also_tables
+            .iter()
+            .copied()
+            .filter(|t| !read_through_tables.contains(t))
+            .chain(non_part.iter().copied())
+            .collect();
+        assert_eq!(
+            covered, schema_other_fk,
+            "ALSO_PART_OF is out of step with tables holding FKs to private records"
+        );
+    }
+}

@@ -450,7 +450,13 @@ mod tests {
         kinds.sort_unstable();
         kinds.dedup();
         assert_eq!(kinds.len(), RESOURCE_RETENTION_TABLES.len());
-        for (_, table) in RESOURCE_RETENTION_TABLES {
+        let mut tables: Vec<&str> = RESOURCE_RETENTION_TABLES
+            .iter()
+            .map(|(_, table)| *table)
+            .collect();
+        // `read_resource_retention` handles `None | Some("OpenTelemetry") => "Service"` directly.
+        tables.push("Service");
+        for &table in &tables {
             let found = ou_schema_ir::find_pg_table(table)
                 .ok_or_else(|| format!("{table} is no Postgres model"));
             assert!(
@@ -459,5 +465,12 @@ mod tests {
                 "{table}"
             );
         }
+        tables.sort_unstable();
+        let mut canonical = ou_schema_ir::TELEMETRY_RETENTION_RESOURCE_TABLES.to_vec();
+        canonical.sort_unstable();
+        assert_eq!(
+            tables, canonical,
+            "read_resource_retention (Service + RESOURCE_RETENTION_TABLES) must cover every table in ou_schema_ir::TELEMETRY_RETENTION_RESOURCE_TABLES"
+        );
     }
 }
