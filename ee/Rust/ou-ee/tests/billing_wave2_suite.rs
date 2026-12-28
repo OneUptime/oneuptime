@@ -6626,3 +6626,147 @@ async fn marketplace_invoice_find_skips_stripe_and_payment_method_delete_seriali
     assert!(mock.take_calls().is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn invoice_pay_hides_missing_invoice_oracle_preserves_5xx_and_invalidates_cache_on_3ds(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let project_id = insert_project(
+        &pool,
+        "PayEdges",
+        Some("cus_pay_edge"),
+        Some("price_growth_m"),
+        Some("sub_pay_edge"),
+        None,
+        Some("active"),
+        None,
+        None,
+    )
+    .await?;
+    let ids = Identities::new();
+    let p_str = ids.known_project(&project_id.to_string());
+    let owner = ids.member(p_str, &["ProjectOwner"])?;
+
+    let prov = Arc::new(ScriptedProvider::new());
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let app = build_pg_billing_router(
+        Arc::new(
+            PgBillingApiState::new(
+                true,
+                "sec",
+                Some(Arc::clone(&prov) as Arc<dyn BillingProvider>),
+                Arc::new(PgBillingStore::new(pool.clone())),
+            )
+            .with_cache(Some(Arc::clone(&cache))),
+        ),
+        ids.auth(),
+    );
+    let pay_body = br#"{"data":{"paymentProviderInvoiceId":"in_edge"}}"#.to_vec();
+
+    // 1. Missing invoice (Stripe 404) returns 400 with the same message as a foreign invoice.
+    prov.invoices_queue
+        .lock()
+        .push_back(Err(BillingError::StripeApi {
+            status: 404,
+            message: "No such invoice: 'in_edge'".into(),
+        }));
+    let (st_404, body_404) = send(
+        &app,
+        "POST",
+        "/billing-invoices/pay",
+        &[owner, tenant(p_str)],
+        Some(pay_body.clone()),
+    )
+    .await?;
+    assert_eq!(st_404, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_404["error"].as_str(),
+        Some("Invoice does not belong to this project.")
+    );
+
+    // 2. Non-404 get_invoice failure still goes through billing_error_response (503).
+    prov.invoices_queue
+        .lock()
+        .push_back(Err(BillingError::ServiceUnavailable("upstream".into())));
+    let (st_503, _) = send(
+        &app,
+        "POST",
+        "/billing-invoices/pay",
+        &[owner, tenant(p_str)],
+        Some(pay_body.clone()),
+    )
+    .await?;
+    assert_eq!(st_503, StatusCode::SERVICE_UNAVAILABLE);
+
+    // 3. Stripe 5xx on pay_invoice_with_options must not be masked as a 400 card decline.
+    let open_invoice = || ou_billing::Invoice {
+        id: "in_edge".into(),
+        amount: 2500,
+        currency_code: "usd".into(),
+        subscription_id: None,
+        status: "open".into(),
+        downloadable_link: "https://inv".into(),
+        customer_id: "cus_pay_edge".into(),
+        invoice_date: now,
+        invoice_number: None,
+        payment_intent_id: Some("pi_3ds".into()),
+    };
+    prov.invoices_queue.lock().push_back(Ok(open_invoice()));
+    prov.invoices_queue
+        .lock()
+        .push_back(Err(BillingError::ServiceUnavailable("reread".into())));
+    prov.pay_queue
+        .lock()
+        .push_back(Err(BillingError::StripeApi {
+            status: 502,
+            message: "Bad gateway from Stripe".into(),
+        }));
+    let (st_502, _) = send(
+        &app,
+        "POST",
+        "/billing-invoices/pay",
+        &[owner, tenant(p_str)],
+        Some(pay_body.clone()),
+    )
+    .await?;
+    assert_eq!(st_502, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // 4. 3DS requires_action returns clientSecret AND forgets cached invoice list freshness.
+    PgBillingStore::remember_invoice_list_read(Some(cache.as_ref()), project_id, now).await;
+    assert!(PgBillingStore::was_invoice_list_read_recently(Some(cache.as_ref()), project_id).await);
+    prov.invoices_queue.lock().push_back(Ok(open_invoice()));
+    prov.invoices_queue.lock().push_back(Ok(open_invoice()));
+    prov.pay_queue
+        .lock()
+        .push_back(Ok(ou_billing::InvoicePaymentResult {
+            invoice_id: "in_edge".into(),
+            status: "open".into(),
+        }));
+    prov.pi_queue
+        .lock()
+        .push_back(Ok(ou_billing::PaymentIntentState {
+            id: "pi_3ds".into(),
+            status: "requires_action".into(),
+            client_secret: Some("pi_3ds_secret_123".into()),
+            payment_method_id: None,
+            last_payment_error_message: None,
+        }));
+    let (st_3ds, body_3ds) = send(
+        &app,
+        "POST",
+        "/billing-invoices/pay",
+        &[owner, tenant(p_str)],
+        Some(pay_body),
+    )
+    .await?;
+    assert_eq!(st_3ds, StatusCode::OK);
+    assert_eq!(body_3ds["clientSecret"].as_str(), Some("pi_3ds_secret_123"));
+    assert!(
+        !PgBillingStore::was_invoice_list_read_recently(Some(cache.as_ref()), project_id).await,
+        "3DS requires_action must invalidate invoice list read cache"
+    );
+    Ok(())
+}

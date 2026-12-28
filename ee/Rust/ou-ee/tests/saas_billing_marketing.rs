@@ -607,5 +607,57 @@ async fn stripe_marketing_pagination_and_saas_billing_marketing_sink_full_flow()
     assert!(keys.contains(&format!("first_payment:{project_id}")));
     assert!(keys.contains(&"subscription_ended:sub_ee_live".to_string()));
 
+    // Free-plan and unknown customers skip Stripe invoice pagination completely.
+    let free_project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (
+               "_id", "version", "name", "slug",
+               "createdByUserId", "createdOwnerEmail",
+               "paymentProviderCustomerId", "paymentProviderPlanId", "planName"
+           ) VALUES (
+               $1, 1, 'EE Free', 'ee-free',
+               $2, 'buyer@ee-saas.test',
+               'cus_ee_free', 'price_free_m', 'Free'
+           )"#,
+    )
+    .bind(free_project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    mock.push_stripe(
+        "/invoices",
+        StatusCode::INTERNAL_SERVER_ERROR,
+        json!({ "error": { "message": "must not be called" } }),
+    );
+    for (event_id, customer_id) in [
+        ("e_free_skip", "cus_ee_free"),
+        ("e_unknown_skip", "cus_ee_unknown_skip"),
+    ] {
+        sink.report_stripe_webhook(
+            &StripeWebhookEvent {
+                id: event_id.into(),
+                event_type: "invoice.paid".into(),
+                data: json!({
+                    "object": {
+                        "id": format!("in_{event_id}"),
+                        "customer": customer_id,
+                        "amount_paid": 1500
+                    }
+                }),
+            },
+            Some(now_ts),
+            None,
+        )
+        .await;
+    }
+    assert_eq!(
+        mock.stripe_replies
+            .lock()
+            .get("/invoices")
+            .map(VecDeque::len),
+        Some(1),
+        "Free-plan and unknown customers must not call Stripe /invoices"
+    );
+
     Ok(())
 }

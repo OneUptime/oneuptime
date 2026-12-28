@@ -500,6 +500,7 @@ async fn resolve_open_invoice_payment_intent(
         "requires_action" | "requires_confirmation"
     ) {
         if let Some(secret) = pi.client_secret {
+            PgBillingStore::forget_invoice_list_read(state.cache.as_deref(), project_id).await;
             return Some((StatusCode::OK, Json(json!({ "clientSecret": secret }))).into_response());
         }
         if require_client_secret_error {
@@ -557,6 +558,12 @@ async fn pg_invoice_pay(
 
     let existing = match provider.get_invoice(&cid, invoice_id).await {
         Ok(inv) => inv,
+        Err(BillingError::StripeApi { status: 404, .. }) => {
+            return thrown(
+                StatusCode::BAD_REQUEST,
+                "Invoice does not belong to this project.",
+            );
+        }
         Err(err) => return billing_error_response(err, &headers),
     };
     if existing.customer_id != cid {
@@ -658,7 +665,9 @@ async fn pg_invoice_pay(
                 }
             }
             match payment_err {
-                BillingError::StripeApi { message, .. } => thrown(
+                BillingError::StripeApi {
+                    status, message, ..
+                } if (400..500).contains(&status) => thrown(
                     StatusCode::BAD_REQUEST,
                     &payment_not_completed_message(&message),
                 ),
