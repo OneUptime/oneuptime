@@ -7,6 +7,7 @@
 //! does not answer, or is limiting requests, says neither ([`NoAnswer`]): it is asked again.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -114,7 +115,7 @@ fn settled(read: Result<TranscriptRead, Stop>) -> Result<TranscriptRead, NoAnswe
 }
 
 /// Who asks: the sign-in or the app of the connection that started the call.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Asker {
     /// Its access token.
     pub access_token: String,
@@ -128,6 +129,19 @@ pub struct Asker {
     pub connected_account: Option<String>,
     /// The Microsoft Teams user an app of the project's own starts meetings as.
     pub organizer_user_id: String,
+}
+
+impl fmt::Debug for Asker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Asker")
+            .field("access_token", &"[REDACTED]")
+            .field("api_base_url", &self.api_base_url)
+            .field("is_sign_in", &self.is_sign_in)
+            .field("granted_scope", &self.granted_scope)
+            .field("connected_account", &self.connected_account)
+            .field("organizer_user_id", &self.organizer_user_id)
+            .finish()
+    }
 }
 
 /// The providers' clients.
