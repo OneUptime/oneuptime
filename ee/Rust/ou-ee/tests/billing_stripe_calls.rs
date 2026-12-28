@@ -10,14 +10,15 @@ mod stripe;
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_billing::{
-    BeforeUsageWrite, BillingError, BillingProvider, BillingSubscription, ExtendTrialRequest,
-    InvoiceCharge, LiveUsageAuthorization, MeteredPaymentCheck, MeteredPlanPrice,
-    MeteredPlanReportOptions, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer,
-    PaymentMethod, ProductType, ServerMeteredPlan, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionPlan, SubscriptionStatus, SubscriptionStatusEntry,
-    SubscriptionStatusPage, Trial, CLIENT_SECRET_MISSING, INVOICE_NOT_GENERATED,
-    MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID,
-    SUBSCRIPTION_ITEM_NOT_FOUND, UNEXPECTED_INVOICE_DISCOUNT,
+    BeforeUsageWrite, BillingError, BillingProvider, BillingSubscription, ChangePlanRequest,
+    CustomerBusinessDetails, ExtendTrialRequest, InvoiceCharge, LiveUsageAuthorization,
+    MeteredPaymentCheck, MeteredPlanPrice, MeteredPlanReportOptions, MeteredSubscription,
+    MeteredUsageWriteOptions, NewCustomer, PaymentMethod, ProductType, ServerMeteredPlan,
+    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlan,
+    SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage, Trial,
+    CLIENT_SECRET_MISSING, INVOICE_NOT_GENERATED, MIN_REQUIRED_PAYMENT_METHOD_NOT_MET,
+    PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID, SUBSCRIPTION_ITEM_NOT_FOUND,
+    UNEXPECTED_INVOICE_DISCOUNT,
 };
 use ou_ee::billing::{
     StripeBillingProvider, DEFAULT_STRIPE_INVOICE_FOOTER, NO_PAYMENT_METHODS_MESSAGE,
@@ -964,7 +965,7 @@ async fn payment_methods_are_listed_as_node_lists_them_the_default_first() -> Te
         .map(|kind| {
             (
                 "GET /payment_methods".to_string(),
-                format!("customer=cus_1&type={kind}"),
+                format!("customer=cus_1&type={kind}&limit=100"),
             )
         })
         .collect();
@@ -2683,6 +2684,290 @@ async fn a_recharge_goes_on_to_the_next_card_when_one_is_declined() -> TestResul
             })
             .await,
         Err(stripe_refused(402, "Your card was declined."))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_change_replacement_key_differs_across_target_plans_and_seats() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+
+    let growth =
+        SubscriptionPlan::from_env_value("Growth,price_growth_m,price_growth_y,22,220,2,14");
+    let scale = SubscriptionPlan::from_env_value("Scale,price_scale_m,price_scale_y,99,990,3,14");
+    let canceled = json!({
+        "id": "sub_old",
+        "customer": "cus_1",
+        "status": "canceled",
+        "items": { "data": [{ "id": "si_old", "price": { "id": "price_growth_m" }, "quantity": 1 }] }
+    });
+    let metered_active = json!({
+        "id": "sub_m_old",
+        "customer": "cus_1",
+        "status": "active",
+        "items": { "data": [{ "id": "si_m_old", "price": { "id": "price_logs" } }] }
+    });
+
+    let mut keys = Vec::new();
+    for (plan, qty) in [(&growth, 1_u64), (&growth, 1), (&scale, 1), (&scale, 2)] {
+        mock.reset(
+            "GET /subscriptions/sub_old",
+            vec![reply(200, canceled.clone())],
+        );
+        mock.reset(
+            "GET /subscriptions/sub_m_old",
+            vec![reply(200, metered_active.clone())],
+        );
+        mock.reset("GET /subscriptions", vec![list(json!([]), false)]);
+        mock.reset(
+            "POST /subscriptions",
+            vec![reply(200, json!({"id": "sub_new"}))],
+        );
+        let outcome = stripe
+            .change_plan_full(ChangePlanRequest {
+                project_id: "proj_1",
+                subscription_id: "sub_old",
+                metered_subscription_id: Some("sub_m_old"),
+                server_metered_plans: &[],
+                new_plan: plan,
+                quantity: qty,
+                is_yearly: false,
+                end_trial_at: None,
+                require_payment_method: false,
+            })
+            .await?;
+        assert_eq!(outcome.subscription_id, "sub_new");
+        let calls = mock.take_calls();
+        let post = calls
+            .iter()
+            .find(|c| c.route() == "POST /subscriptions")
+            .ok_or("missing POST /subscriptions")?;
+        let key = post
+            .header("idempotency-key")
+            .ok_or("missing idempotency-key")?
+            .to_string();
+        assert!(key.starts_with("replace-sub_old-"), "{key}");
+        keys.push(key);
+    }
+    assert_eq!(keys[0], keys[1], "same plan and quantity share a key");
+    assert_ne!(
+        keys[0], keys[2],
+        "different target plan gets a distinct key"
+    );
+    assert_ne!(keys[2], keys[3], "different seat count gets a distinct key");
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscribe_to_metered_plan_cancels_the_new_subscription_when_initial_report_fails(
+) -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+
+    mock.on(
+        "POST /subscriptions",
+        vec![reply(200, json!({"id": "sub_m_leaked"}))],
+    );
+    mock.on(
+        "DELETE /subscriptions/sub_m_leaked",
+        vec![reply(
+            200,
+            json!({"id": "sub_m_leaked", "status": "canceled"}),
+        )],
+    );
+
+    let failing: Arc<dyn ServerMeteredPlan> = Arc::new(Plan {
+        price: MeteredPlanPrice {
+            product_type: ProductType::Logs,
+            price_id: Some("price_logs".to_string()),
+        },
+        reports: Arc::new(Mutex::new(Vec::new())),
+        fail: true,
+    });
+    let err = stripe
+        .subscribe_to_metered_plan(SubscribeToMeteredPlan {
+            project_id: "proj_1",
+            customer_id: "cus_1",
+            server_metered_plans: &[failing],
+            trial_date: None,
+            default_payment_method_id: None,
+            promo_code: None,
+            metadata: &[],
+        })
+        .await;
+    assert_eq!(
+        err,
+        Err(BillingError::PaymentRequired(
+            "Add a payment method.".into()
+        ))
+    );
+    assert!(mock
+        .routes()
+        .iter()
+        .any(|r| r == "DELETE /subscriptions/sub_m_leaked"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn get_payment_methods_and_get_invoices_paginate_across_multiple_pages() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+
+    let card1 = json!({"id": "pm_1", "card": {"brand": "visa", "last4": "4242"}});
+    let card2 = json!({"id": "pm_2", "card": {"brand": "mastercard", "last4": "1111"}});
+    mock.on(
+        "GET /payment_methods",
+        vec![
+            reply(200, json!({"data": [card1], "has_more": true})),
+            reply(200, json!({"data": [card2], "has_more": false})),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+        ],
+    );
+    mock.on(
+        "GET /customers/cus_1",
+        vec![reply(
+            200,
+            json!({"id": "cus_1", "invoice_settings": {"default_payment_method": "pm_2"}}),
+        )],
+    );
+
+    let methods = stripe.get_payment_methods("cus_1").await?;
+    assert_eq!(methods.len(), 2);
+    assert_eq!(methods[0].id, "pm_2");
+    assert!(methods[0].is_default);
+    assert_eq!(methods[1].id, "pm_1");
+
+    let pm_calls = mock.take_calls();
+    let card_queries: Vec<&str> = pm_calls
+        .iter()
+        .filter(|c| c.path == "/payment_methods" && c.query.contains("type=card"))
+        .map(|c| c.query.as_str())
+        .collect();
+    assert_eq!(card_queries.len(), 2);
+    assert!(card_queries[0].contains("limit=100"), "{}", card_queries[0]);
+    assert!(
+        card_queries[1].contains("starting_after=pm_1"),
+        "{}",
+        card_queries[1]
+    );
+
+    let inv_newer = json!({
+        "id": "in_2",
+        "customer": "cus_1",
+        "amount_due": 2000,
+        "currency": "usd",
+        "status": "paid",
+        "created": 1_700_002_000_i64
+    });
+    let inv_older = json!({
+        "id": "in_1",
+        "customer": "cus_1",
+        "amount_due": 1000,
+        "currency": "usd",
+        "status": "open",
+        "created": 1_700_001_000_i64
+    });
+    mock.on(
+        "GET /invoices",
+        vec![
+            reply(200, json!({"data": [inv_newer], "has_more": true})),
+            reply(200, json!({"data": [inv_older], "has_more": false})),
+        ],
+    );
+    let invoices = stripe.get_invoices("cus_1").await?;
+    assert_eq!(invoices.len(), 2);
+    assert_eq!(invoices[0].id, "in_1");
+    assert_eq!(invoices[1].id, "in_2");
+    let inv_calls = mock.take_calls();
+    assert!(
+        inv_calls[1].query.contains("starting_after=in_2"),
+        "{}",
+        inv_calls[1].query
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_payment_method_refuses_when_zero_methods_remain() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+
+    mock.on(
+        "GET /payment_methods/pm_1",
+        vec![reply(200, json!({"id": "pm_1", "customer": "cus_1"}))],
+    );
+    mock.on("GET /payment_methods", always(4, list(json!([]), false)));
+    mock.on(
+        "GET /customers/cus_1",
+        vec![reply(200, json!({"id": "cus_1", "invoice_settings": {}}))],
+    );
+    let err = stripe.delete_payment_method("cus_1", "pm_1").await;
+    assert_eq!(
+        err,
+        Err(BillingError::BadData(
+            MIN_REQUIRED_PAYMENT_METHOD_NOT_MET.to_string()
+        ))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_customer_business_details_clears_line2_and_country() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+
+    mock.on(
+        "POST /customers/cus_1",
+        vec![
+            reply(200, json!({"id": "cus_1"})),
+            reply(200, json!({"id": "cus_1"})),
+        ],
+    );
+    stripe
+        .update_customer_business_details(CustomerBusinessDetails {
+            customer_id: "cus_1",
+            business_details: "Acme Inc",
+            country_code: Some("US"),
+            finance_accounting_email: None,
+            send_invoices_by_email: None,
+        })
+        .await?;
+    stripe
+        .update_customer_business_details(CustomerBusinessDetails {
+            customer_id: "cus_1",
+            business_details: "",
+            country_code: None,
+            finance_accounting_email: None,
+            send_invoices_by_email: None,
+        })
+        .await?;
+
+    let calls = mock.take_calls();
+    assert_eq!(calls.len(), 2);
+    let one_line = calls[0].form();
+    assert!(
+        one_line.contains(&("address[line1]".to_string(), "Acme Inc".to_string())),
+        "{one_line:?}"
+    );
+    assert!(
+        one_line.contains(&("address[line2]".to_string(), String::new())),
+        "{one_line:?}"
+    );
+    let cleared = calls[1].form();
+    assert!(
+        cleared.contains(&("address[line1]".to_string(), String::new())),
+        "{cleared:?}"
+    );
+    assert!(
+        cleared.contains(&("address[line2]".to_string(), String::new())),
+        "{cleared:?}"
+    );
+    assert!(
+        cleared.contains(&("address[country]".to_string(), String::new())),
+        "{cleared:?}"
     );
     Ok(())
 }

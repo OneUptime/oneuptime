@@ -2,6 +2,8 @@
 
 use super::*;
 
+const PAYMENT_METHOD_DELETE_LOCK_NAMESPACE: &str = "billing-payment-method-delete";
+
 // ============================================================================
 // BillingPaymentMethodHooks (#14238)
 // ============================================================================
@@ -205,8 +207,9 @@ impl ModelHooks for BillingPaymentMethodHooks {
         let provider = require_enabled_provider(&runtime)?;
 
         let mut lookup_query = delete_by.query.clone();
-        if let Some(tid) = delete_by.props.normalized_tenant_id() {
-            lookup_query.insert("projectId".to_string(), Value::String(tid));
+        let tenant_id = delete_by.props.normalized_tenant_id();
+        if let Some(ref tid) = tenant_id {
+            lookup_query.insert("projectId".to_string(), Value::String(tid.clone()));
         }
         let mut root_props = InteractionProps::root();
         root_props.ignore_hooks = true;
@@ -225,22 +228,51 @@ impl ModelHooks for BillingPaymentMethodHooks {
             .await?
             .rows;
 
-        for row in rows {
-            let customer_id = row
-                .get("paymentProviderCustomerId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty());
-            let pm_id = row
-                .get("paymentProviderPaymentMethodId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty());
-            if let (Some(cid), Some(pid)) = (customer_id, pm_id) {
-                provider
-                    .delete_payment_method(cid, pid)
-                    .await
-                    .map_err(billing_to_db_error)?;
+        let lock_key = tenant_id.or_else(|| {
+            rows.first()
+                .and_then(|row| row.get("projectId").and_then(Value::as_str))
+                .map(str::to_string)
+        });
+        let held = match lock_key {
+            Some(key) => runtime
+                .semaphore
+                .lock(LockRequest {
+                    namespace: PAYMENT_METHOD_DELETE_LOCK_NAMESPACE.to_string(),
+                    key,
+                    lock_timeout: Some(Duration::from_millis(30_000)),
+                    acquire_timeout: Some(Duration::from_millis(20_000)),
+                    ..LockRequest::default()
+                })
+                .await
+                .ok(),
+            None => None,
+        };
+
+        let result: Result<(), DbError> = async {
+            for row in rows {
+                let customer_id = row
+                    .get("paymentProviderCustomerId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let pm_id = row
+                    .get("paymentProviderPaymentMethodId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                if let (Some(cid), Some(pid)) = (customer_id, pm_id) {
+                    provider
+                        .delete_payment_method(cid, pid)
+                        .await
+                        .map_err(billing_to_db_error)?;
+                }
             }
+            Ok(())
         }
+        .await;
+
+        if let Some(lock) = held {
+            let _ = runtime.semaphore.release(&lock).await;
+        }
+        result?;
         Ok(OnDelete::new(delete_by))
     }
 }
@@ -327,12 +359,13 @@ impl ModelHooks for BillingInvoiceHooks {
                 .map_err(billing_to_db_error)?;
 
             let project = project.ok_or_else(project_not_found)?;
-            let customer_id = project
-                .customer_id
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    DbError::BadData("Payment provider customer id not found.".to_string())
-                })?;
+            let customer_id = project.customer_id.filter(|s| !s.is_empty());
+            if customer_id.is_none() && project.billing_marketplace.is_some() {
+                return Ok(());
+            }
+            let customer_id = customer_id.ok_or_else(|| {
+                DbError::BadData("Payment provider customer id not found.".to_string())
+            })?;
 
             let invoices = provider
                 .get_invoices(&customer_id)

@@ -87,6 +87,7 @@ Workers.Cron
 WorkspaceUserGroupSync
 alert-on-call-rules-on-owner-change
 backups
+billing-payment-method-delete
 fix-production-revert-pr
 fix-regression-round2-manual
 incident-rules-on-change
