@@ -3,8 +3,8 @@
 //! (`getExternalMcpToolReadOnlyStatus`): what a Project Admin's read-only mark is decided on.
 //!
 //! A tool is read for what that decision takes: its name, its server's word and its
-//! fingerprint. What else Node reads of it for people and for the AI (its title, description,
-//! caution, argument names and compensating action) is not read here.
+//! fingerprint. What else is stored on the tool for people and for the AI (its title, description,
+//! caution, and argument names) is not read here.
 
 use std::collections::HashSet;
 

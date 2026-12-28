@@ -3,7 +3,6 @@ use uuid::Uuid;
 
 use super::*;
 use crate::auto_remediation::command_plan::{CommandPlan, PlanExecutionStatus};
-use crate::auto_remediation::runbook_rollback::ForwardRun;
 use crate::auto_remediation::suggestion::{Suggestion, SuggestionType};
 use crate::auto_remediation::telemetry_signals::RunTimes;
 
@@ -72,10 +71,6 @@ fn report_summary_and_look_at_runbook_and_commands_cover_all_branches() {
         times: RunTimes {
             started_at: Some(Utc::now()),
             ended_at: Some(Utc::now()),
-        },
-        run: ForwardRun {
-            runbook_id: with_exec.runbook_id,
-            trigger_details: None,
         },
     };
     assert!(matches!(

@@ -14,10 +14,9 @@
 //! What was found is written by one conditional UPDATE, so of two servers one says it: on the
 //! feed of the incident or alert, and in its channels where a person may have to act. A fix
 //! that helped resolves its incident or alert where its rule says so, and where nobody was asked
-//! about it on its cluster or resource. One that did not is undone: a runbook by the one it names
-//! for that ([`super::runbook_rollback`]), commands each by its own undo
-//! ([`super::command_rollback`]). An undo a restart cut short is taken up by the same sweep.
-//! Paging is never touched: it goes on, or stops, as it would have.
+//! about it on its cluster or resource. A command plan that did not help is undone, each command
+//! by its own undo ([`super::command_rollback`]). An undo a restart cut short is taken up by the
+//! same sweep. Paging is never touched: it goes on, or stops, as it would have.
 //!
 //! What a kubectl command changed is read again while its fix is watched: one that Argo CD, Flux
 //! or anything else on the cluster put back did not hold, whatever the monitors say. Once a
@@ -41,11 +40,8 @@ use super::feed::{say, FixNote};
 use super::git_ops::RevertWatch;
 use super::git_ops_inspector::put_back_now;
 use super::lasting_fix;
-use super::mcp_compensation::RollbackOutcome;
 use super::mcp_plan::{McpCallPlan, McpCallStatus};
-use super::mcp_rollback::undo_mcp_changes;
 use super::resource_type::AiResourceType;
-use super::runbook_rollback::{roll_back_runbook, ForwardRun};
 use super::stored_plan::change;
 use super::suggestion::{
     Suggestion, SuggestionStatus, SuggestionType, VerificationStatus, COLUMNS,
@@ -218,8 +214,6 @@ struct Outcome {
     resolves: bool,
     /// What its recovery was read from, when not from its monitors.
     verified_via: Option<RecoverySignal>,
-    /// The run of its runbook, for what undoes it.
-    runbook_run: Option<ForwardRun>,
 }
 
 impl Outcome {
@@ -230,7 +224,6 @@ impl Outcome {
             is_told,
             resolves: false,
             verified_via: None,
-            runbook_run: None,
         }
     }
 
@@ -276,7 +269,7 @@ async fn verify(
         tell(services, suggestion, &outcome).await;
     }
     if outcome.status == VerificationStatus::Failed {
-        undo(services, suggestion, &outcome, clock.now()).await;
+        undo(services, suggestion, &outcome).await;
     } else if suggestion.suggestion_type == SuggestionType::CommandPlan {
         // Verified, or nothing to verify against: nothing is undone, and a change a GitOps
         // controller puts back gets its lasting pull request (`triggerLastingGitOpsFix`).
@@ -332,8 +325,6 @@ struct DoneFix {
     holds_until_deadline: bool,
     /// When it ran, and how the service was before.
     run: FixRun,
-    /// The run of its runbook.
-    runbook_run: Option<ForwardRun>,
     /// The commands whose change is watched for being put back.
     watched: Vec<PlanCommand>,
 }
@@ -377,7 +368,6 @@ async fn look_at(
 struct RunbookRun {
     status: String,
     times: RunTimes,
-    run: ForwardRun,
 }
 
 impl RunbookRun {
@@ -386,7 +376,7 @@ impl RunbookRun {
             return Ok(None);
         };
         let row = sqlx::query(
-            r#"SELECT "status", "startedAt", "completedAt", "runbookId", "triggerDetails"
+            r#"SELECT "status", "startedAt", "completedAt"
                FROM "RunbookExecution" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(id)
@@ -398,10 +388,6 @@ impl RunbookRun {
                 times: RunTimes {
                     started_at: row.try_get("startedAt")?,
                     ended_at: row.try_get("completedAt")?,
-                },
-                run: ForwardRun {
-                    runbook_id: row.try_get("runbookId")?,
-                    trigger_details: row.try_get("triggerDetails")?,
                 },
             })
         })
@@ -415,14 +401,13 @@ fn look_at_runbook(suggestion: &Suggestion, run: Option<&RunbookRun>, is_over: b
             "No runbook execution was recorded for this suggestion.",
         ));
     }
-    let Some(RunbookRun { status, times, run }) = run else {
+    let Some(RunbookRun { status, times }) = run else {
         return Ran::Settled(Outcome::skipped("The runbook execution no longer exists."));
     };
     let name = suggestion.runbook_name();
     let failed = |note: String, is_told: bool| {
         Ran::Settled(Outcome {
             is_told,
-            runbook_run: Some(run.clone()),
             ..Outcome::failed(note)
         })
     };
@@ -445,7 +430,6 @@ fn look_at_runbook(suggestion: &Suggestion, run: Option<&RunbookRun>, is_over: b
                 times: *times,
                 baseline: None,
             },
-            runbook_run: Some(run.clone()),
             watched: Vec::new(),
         }),
         _ if is_over => failed(
@@ -487,7 +471,6 @@ fn look_at_commands(plan: Option<&CommandPlan>, is_over: bool) -> Ran {
                         plan.telemetry_verification_baseline.as_ref(),
                     ),
                 },
-                runbook_run: None,
                 watched: watched().cloned().collect(),
             })
         }
@@ -558,7 +541,6 @@ fn look_at_mcp_calls(plan: Option<&McpCallPlan>, is_over: bool) -> Ran {
             times: RunTimes::of_mcp_calls(plan),
             baseline: TelemetryBaseline::parse(plan.telemetry_verification_baseline.as_ref()),
         },
-        runbook_run: None,
         watched: Vec::new(),
     })
 }
@@ -614,10 +596,7 @@ async fn judge(
     if let Some(note) = put_back {
         return Ok(Some(Outcome::failed(note)));
     }
-    Ok(outcome.map(|outcome| Outcome {
-        runbook_run: done.runbook_run,
-        ..outcome
-    }))
+    Ok(outcome)
 }
 
 /// Looks whether what the `watched` commands changed was put back, reading each object when it
@@ -865,18 +844,12 @@ async fn tell(services: &RemediationServices, suggestion: &Suggestion, outcome: 
     say(services, suggestion, note).await;
 }
 
-/// Undoes a fix that did not help, as far as this server can, and adds what came of it to its
-/// note (`rollBackAndFollowUp`, `rollBackRunbookAndFollowUp`).
-async fn undo(
-    services: &RemediationServices,
-    suggestion: &Suggestion,
-    outcome: &Outcome,
-    now: DateTime<Utc>,
-) {
-    let undone = match suggestion.suggestion_type {
-        SuggestionType::Runbook => {
-            roll_back_runbook(services, suggestion, outcome.runbook_run.as_ref(), now).await
-        }
+/// Undoes a fix that did not help, as far as this server can, and starts a follow-up round
+/// where applicable (`rollBackAndFollowUp`).
+async fn undo(services: &RemediationServices, suggestion: &Suggestion, outcome: &Outcome) {
+    match suggestion.suggestion_type {
+        // Runbooks have no automatic rollback configuration; escalation continues as normal.
+        SuggestionType::Runbook => {}
         // An undo that did not settle is taken up again, and says then what it came to. Only
         // once it ran may the change get its lasting pull request: not if the undo undid it, is
         // still undoing it, or could not undo all of it - and one the controller had put back,
@@ -888,26 +861,12 @@ async fn undo(
                 if let Some(rollback_status) = undone.status {
                     add_to_note(&services.pool, suggestion, &outcome.note, &undone.summary).await;
                     follow_up_after_command_undo(services, suggestion, rollback_status).await;
-                    return;
                 }
             }
-            return;
         }
-        // Its changes are undone by the undo tools its servers name; the note no longer says
-        // that nothing was undone. Once the undo settled, OneUptime AI tries again through the
-        // servers, proposing what it finds (`rollBackMcpAndFollowUp`,
-        // `triggerCompensatingFollowUp`).
+        // MCP tools have no automatic undo OneUptime can know of; once verification fails,
+        // OneUptime AI tries again through the servers, proposing what it finds.
         SuggestionType::McpToolCalls => {
-            let Some(undone) = undo_mcp_changes(services, suggestion).await else {
-                return;
-            };
-            if undone.outcome == RollbackOutcome::AlreadyAttempted {
-                return;
-            }
-            if undone.outcome != RollbackOutcome::NoRollbackConfigured {
-                let note = without_nothing_was_undone(&outcome.note);
-                add_to_note(&services.pool, suggestion, &note, &undone.summary).await;
-            }
             crate::fix_rules::start_follow_up_mcp_fix(
                 &services.pool,
                 suggestion.project_id,
@@ -916,11 +875,7 @@ async fn undo(
                 suggestion.alert_id,
             )
             .await;
-            return;
         }
-    };
-    if let Some(undone) = undone {
-        add_to_note(&services.pool, suggestion, &outcome.note, &undone).await;
     }
 }
 
@@ -972,31 +927,6 @@ async fn follow_up_after_command_undo(
     }
 }
 
-/// A note without the "Nothing was undone" it ended with, for one whose undo ran
-/// (`stripNothingWasUndoneSuffix`: `/\s*Nothing was undone(?:: review the changes that were
-/// made)?\.?\s*$/i`).
-fn without_nothing_was_undone(note: &str) -> String {
-    let trimmed = note.trim_end_matches(crate::llm::is_js_white_space);
-    for ending in [
-        "nothing was undone: review the changes that were made.",
-        "nothing was undone: review the changes that were made",
-        "nothing was undone.",
-        "nothing was undone",
-    ] {
-        let Some(start) = trimmed.len().checked_sub(ending.len()) else {
-            continue;
-        };
-        if trimmed.is_char_boundary(start) && trimmed[start..].eq_ignore_ascii_case(ending) {
-            return trimmed[..start]
-                .trim_matches(crate::llm::is_js_white_space)
-                .to_string();
-        }
-    }
-    trimmed
-        .trim_matches(crate::llm::is_js_white_space)
-        .to_string()
-}
-
 /// Keeps `note`, and what undoing the fix came to after it, as what its verification found.
 async fn add_to_note(pool: &PgPool, suggestion: &Suggestion, note: &str, undone: &str) {
     let note = format!("{note} {undone}");
@@ -1014,27 +944,6 @@ async fn add_to_note(pool: &PgPool, suggestion: &Suggestion, note: &str, undone:
             suggestion_id = %suggestion.id,
             %error,
             "what undoing a fix came to was not kept in its note"
-        );
-    }
-}
-
-#[cfg(test)]
-mod note_tests {
-    use super::without_nothing_was_undone;
-
-    #[test]
-    fn a_note_whose_undo_ran_no_longer_says_nothing_was_undone() {
-        assert_eq!(
-            without_nothing_was_undone("The fix through MCP servers did not complete — a change failed. Nothing was undone: review the changes that were made."),
-            "The fix through MCP servers did not complete — a change failed."
-        );
-        assert_eq!(
-            without_nothing_was_undone("It was made. nothing was undone.  "),
-            "It was made."
-        );
-        assert_eq!(
-            without_nothing_was_undone("Kept as it is."),
-            "Kept as it is."
         );
     }
 }

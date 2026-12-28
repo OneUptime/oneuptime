@@ -1,7 +1,6 @@
 //! `AutoRemediation:VerifyRemediations`: a fix is watched until its incident or alert is well
 //! again, or its window ends; what was found is on the fix, on the feed and, where a person may
-//! have to act, in the channels; a fix that helped resolves its incident where its rule says so,
-//! and one that did not is undone by the runbook named for that.
+//! have to act, in the channels; a fix that helped resolves its incident where its rule says so.
 
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::auto_remediation::verifier::{verify_remediations, VerificationReport};
@@ -111,7 +110,7 @@ async fn a_fix_that_brought_the_service_back_resolves_the_incident_and_says_so()
 }
 
 #[tokio::test]
-async fn a_runbook_that_failed_is_undone_by_the_one_named_for_that() -> TestResult {
+async fn a_runbook_that_failed_records_failure_without_starting_a_rollback_runbook() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     world.monitor_down().await?;
     let runbook = world.runbook("Deploy the new checkout").await?;
@@ -120,6 +119,8 @@ async fn a_runbook_that_failed_is_undone_by_the_one_named_for_that() -> TestResu
         .runbook_rule("Incident", "Checkout is down", runbook, true)
         .await?;
     let fix_id = fix_the_incident(&world).await?;
+    // Even if legacy rollbackRunbookId JSON is stored on the suggestion, verification must not
+    // start a hidden rollback runbook.
     sqlx::query(
         r#"UPDATE "AutoRemediationSuggestion" SET "runbookTrackRecord" = $2 WHERE "_id" = $1"#,
     )
@@ -141,130 +142,19 @@ async fn a_runbook_that_failed_is_undone_by_the_one_named_for_that() -> TestResu
     let failed = "Runbook \"Deploy the new checkout\" failed — remediation was not verified.";
     let fix = world.fix(fix_id).await?;
     assert_eq!(fix["verificationStatus"], json!("Failed"));
-    assert_eq!(
-        fix["verificationNote"],
-        json!(format!(
-            "{failed} Compensating rollback started runbook \"Roll checkout back\"."
-        ))
-    );
-    let runs = world.runs_of_runbook(undo).await?;
-    let [run] = &runs[..] else {
-        return Err(format!("one rollback was expected: {runs:?}").into());
-    };
-    assert_eq!(run["status"], json!("Scheduled"));
-    assert_eq!(run["triggerType"], json!("AutoRemediation"));
-    assert_eq!(run["incidentId"], json!(world.incident_id.to_string()));
-    assert_eq!(run["inputs"], json!({ "release": "41" }));
-    assert_eq!(
-        run["triggerDetails"],
-        json!({
-            "compensatingRollbackForSuggestionId": fix_id.to_string(),
-            "originalRunbookId": runbook.to_string(),
-            "originalRunbookExecutionId": fix["runbookExecutionId"]
-        })
-    );
-    let run_id = run["_id"].as_str().unwrap_or_default();
-    assert_eq!(world.queued_runs(run_id).await?, 1);
-    assert_eq!(world.runs_started_by(), [("System".to_string(), None)]);
-    let kept = &fix["runbookTrackRecord"];
-    assert_eq!(kept["runs"], json!(3));
-    assert_eq!(
-        kept["compensatingRollback"]["rollbackStatus"],
-        json!("Succeeded")
-    );
-    assert_eq!(
-        kept["compensatingRollback"]["rollbackExecutionId"],
-        json!(run_id)
-    );
+    assert_eq!(fix["verificationNote"], json!(failed));
+    assert!(world.runs_of_runbook(undo).await?.is_empty());
 
     let verified = format!("⚠️ **Auto-remediation verification:** {failed}");
-    let undone = "↩️ **Auto-remediation runbook rollback started** — started rollback runbook \"Roll checkout back\" after \"Deploy the new checkout\" failed verification. Escalation continues as normal.";
-    assert_eq!(
-        said(&world).await?,
-        [entry(&verified, RED_500), entry(undone, GREEN_500)]
-    );
-    assert_eq!(told(&world), [verified, undone.to_string()]);
+    assert_eq!(said(&world).await?, [entry(&verified, RED_500)]);
+    assert_eq!(told(&world), [verified]);
 
-    // Undone once.
+    // Settled once.
     assert_eq!(
         sweep(&world, now + Duration::minutes(1)).await?,
         VerificationReport::default()
     );
-    assert_eq!(world.runs_of_runbook(undo).await?.len(), 1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn an_undo_that_cannot_start_says_why_and_starts_nothing() -> TestResult {
-    let world = ou_testkit::or_skip!(World::new().await?);
-    world.monitor_down().await?;
-    let runbook = world.runbook("Restart checkout").await?;
-    let undo = world.runbook("Stop checkout").await?;
-    world
-        .runbook_rule("Incident", "Checkout is down", runbook, true)
-        .await?;
-    let fix_id = fix_the_incident(&world).await?;
-    let now = Utc::now();
-    world.end_runbook(fix_id, "Failed", now).await?;
-
-    // Each case: the undo it names, what is in the way, and what is said.
-    let cases = [
-        (
-            runbook,
-            None,
-            "rollback rejected** — Configured rollback runbook ID matches the remediation runbook itself; self-rollback cycle rejected.",
-        ),
-        (
-            undo,
-            Some(r#"UPDATE "Runbook" SET "isEnabled" = FALSE WHERE name = 'Stop checkout'"#),
-            "rollback failed** — The configured rollback runbook is disabled.",
-        ),
-        (
-            undo,
-            Some(r#"UPDATE "Runbook" SET "isEnabled" = TRUE, steps = '[]' WHERE name = 'Stop checkout'"#),
-            "rollback failed** — The configured rollback runbook has no steps.",
-        ),
-        (
-            Uuid::new_v4(),
-            None,
-            "rollback failed** — The configured rollback runbook was not found in this project.",
-        ),
-        (
-            undo,
-            Some(r#"UPDATE "Project" SET "enableAi" = FALSE"#),
-            "rollback did not run** — OneUptime AI is turned off for this project (Enable AI, under Project Settings → AI → AI Features), so this command was not sent to its agent.",
-        ),
-    ];
-    for (named, in_the_way, why) in cases {
-        if let Some(sql) = in_the_way {
-            sqlx::query(sql).execute(&world.pool).await?;
-        }
-        sqlx::query(
-            r#"UPDATE "AutoRemediationSuggestion"
-               SET "verificationStatus" = 'Pending', "runbookTrackRecord" = $2
-               WHERE "_id" = $1"#,
-        )
-        .bind(fix_id)
-        .bind(json!({ "rollbackRunbookId": named.to_string() }))
-        .execute(&world.pool)
-        .await?;
-        assert_eq!(sweep(&world, now).await?.failed, 1, "{why}");
-        let last = said(&world).await?.pop().map(|entry| entry.markdown);
-        assert!(
-            last.as_deref()
-                .is_some_and(|last| last.contains(why)
-                    && last.ends_with("Manual intervention may be needed.")),
-            "{last:?} does not say {why}"
-        );
-        let fix = world.fix(fix_id).await?;
-        assert_eq!(
-            fix["runbookTrackRecord"]["compensatingRollback"]["rollbackStatus"],
-            json!("Failed"),
-            "{why}"
-        );
-    }
-    assert_eq!(world.runs_of_runbook(undo).await?.len(), 0);
-    assert_eq!(world.runs_of_runbook(runbook).await?.len(), 1);
+    assert!(world.runs_of_runbook(undo).await?.is_empty());
     Ok(())
 }
 

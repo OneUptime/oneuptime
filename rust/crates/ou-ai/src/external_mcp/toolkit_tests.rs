@@ -428,9 +428,7 @@ async fn mcp_run_toolkit_covers_list_call_lapsed_change_handler_and_error_guards
     assert!(err_call.text.contains("reported an error"));
     assert!(run_handler.finished_called.load(Ordering::SeqCst));
 
-    // Direct call_server_tool & server_tools_now
-    let tools_now = server_tools_now(&access, &srv_ok).await?;
-    assert_eq!(tools_now.len(), 4);
+    // Direct call_server_tool
     let (is_err, text) = call_server_tool(
         &access,
         &srv_ok,

@@ -24,7 +24,6 @@ use ou_ai::auto_remediation::git_ops_inspector::put_back_now;
 use ou_ai::auto_remediation::lasting_fix::{
     after_verification as lasting_after_verification, LastingFixOutcome, LastingFixSkip,
 };
-use ou_ai::auto_remediation::runbook_rollback::roll_back_runbook;
 use ou_ai::auto_remediation::suggestion::{Suggestion, SuggestionType};
 use ou_ai::auto_remediation::RemediationServices;
 use ou_ai::billing::{AiBilling, RechargeGuard};
@@ -3489,8 +3488,6 @@ async fn int_batch_12a_covers_commit_reader_host_memory_lessons_gh_and_closed_po
     };
     let undone = undo_commands(&closed_rem, &stub_fix).await;
     assert!(undone.is_some());
-    let rb_res = roll_back_runbook(&closed_rem, &stub_fix, None, now).await;
-    assert!(rb_res.as_deref().is_some_and(|s| s.contains("failed")));
     let plan_cmd = PlanCommand {
         sequence: 1,
         step_type: CommandStepType::Kubectl,
